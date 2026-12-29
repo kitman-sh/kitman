@@ -206,6 +206,16 @@ type Asked = DiagnosisQuestions & { readonly stalled: Map<string, Stalled> }
 const stalledSubject = ({ runId, taskId }: Stalled) =>
   taskId === undefined ? { type: 'run' as const, id: runId } : { type: 'task' as const, id: taskId }
 
+/** Leaves the stalled work to the unsettled Run its Task has, for which Kitman refused a new Conductor. */
+const leftToUnsettledRun = (step: string, stalled: Stalled, refused: StepFailed) =>
+  action(step, {
+    v: 1,
+    at: stalled.at,
+    kind: 'not_needed',
+    subject: stalledSubject(stalled),
+    reason: clipped(`Conductor not started: ${refused.reason}: ${stalled.why}`)
+  })
+
 /**
  * Asks a person how a Run's stalled work goes on, remembering the Question in `asked`, and journals `asked`, or
  * `not_asked` when Kitman refuses.
@@ -464,13 +474,7 @@ const followFailedRun = (
       Effect.map(started => started.runId),
       Effect.catchTag('StepFailed', refused =>
         (refused.code === 'task_run_unsettled'
-          ? action(`not_needed:${key}`, {
-              v: 1,
-              at,
-              kind: 'not_needed',
-              subject: stalledSubject(stalled),
-              reason: clipped(`Conductor not started: ${refused.reason}: ${why}`)
-            })
+          ? leftToUnsettledRun(`not_needed:${key}`, stalled, refused)
           : goOn(`Kitman refused a new Conductor for it: ${refused.reason}`, again)
         ).pipe(Effect.as(undefined))
       )
@@ -1250,7 +1254,10 @@ const followPartialRun = (
       ).pipe(
         Effect.map(run => run.runId),
         Effect.catchTag('StepFailed', refused =>
-          ask(`Kitman refused its Conductor: ${refused.reason}`).pipe(Effect.as(undefined))
+          (refused.code === 'task_run_unsettled'
+            ? leftToUnsettledRun(`not_needed_partial:${key}`, stalled, refused)
+            : ask(`Kitman refused its Conductor: ${refused.reason}`)
+          ).pipe(Effect.as(undefined))
         )
       )
 
@@ -1393,7 +1400,8 @@ type AnswerOutcome = (typeof answerOutcomes)[number]
  * Carries out a person's answer to the PM's Question about stalled work, on the turn its `question.settled` is read:
  * parks the Task in Backlog with a finding, starts a Conductor, starts the Run again, or hands the Task on to diagnosis,
  * journaling each. The pm agent reads which one the answer asks for; one the PM cannot carry out is journaled as a
- * finding with why, and asked again. A Question of another Run, or one canceled, is left alone.
+ * finding with why, and asked again unless another unsettled Run has the Task. A Question of another Run, or one canceled,
+ * is left alone.
  */
 const followAnswer = (event: RecordedEvent, asked: Asked) =>
   Effect.gen(function* () {

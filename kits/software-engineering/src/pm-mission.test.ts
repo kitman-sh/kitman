@@ -1003,6 +1003,26 @@ describe('pm-mission and a partial Build', () => {
     expect(actions(ran.journal.activities).at(-1)?.reason).toContain('CI stalled again on platform:quality')
   })
 
+  it('leaves a Task whose Run ended partial to the unsettled Run it has when Kitman refuses its Conductor', async () => {
+    const ran = await run({
+      recordedEvents: [buildPartial(), completed()],
+      hostSteps: {
+        'landing_standing:landing:partial:build-1:1': { needed: false, why: 'before_version' },
+        'conductor:build-1:1': scriptedFailure(taskRunUnsettled, 'task_run_unsettled')
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_needed',
+        subject: { type: 'task', id: 'task-1' },
+        reason: expect.stringContaining(`Conductor not started: ${taskRunUnsettled}`)
+      }
+    ])
+    expect(ran.openedQuestions).toEqual([])
+  })
+
   it('goes on following its Mission when a retried Build attempt fails, is resumed and then ends partial', async () => {
     const ran = await run({
       recordedEvents: [

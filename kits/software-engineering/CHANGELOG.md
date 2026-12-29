@@ -36,7 +36,7 @@ What changes for a Kit that forks or imports these Loops.
 
 ### Changed
 
-- **`pm-mission` leaves a Task to the unsettled Run it has.** When Kitman refuses a new Conductor as `task_run_unsettled`, the PM records `not_needed`, or a `finding` when a person's answer asked for the Conductor, and reads its next Event. It no longer parks the Task or asks about it again.
+- **A PM leaves a Task to the unsettled Run it has.** When Kitman refuses a new Conductor of `pm` or `pm-mission` as `task_run_unsettled`, the PM records `not_needed`, or a `finding` when a person's answer asked for the Conductor, and reads its next Event. It no longer parks the Task or asks about it again.
 
 - **`projectActivity` gives a Mission's activity newest first and in short.** Runs, their entries and Task changes come newest first, where entries and Task changes came oldest first, and `newestFirst: true` says so. The whole read is at most 64 KiB, with long texts cut, and `omitted` counts the older Runs, entries and Task changes left out. A fork that reads it, or `read` of `mission-update`, no longer relies on the old order or on having all of it.
 

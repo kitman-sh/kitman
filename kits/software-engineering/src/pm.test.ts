@@ -1117,6 +1117,23 @@ describe('pm and Runs that fail on a Runner host', () => {
     ])
   })
 
+  it('leaves the Task of a partial Run to the unsettled Run it has when Kitman refuses its Conductor', async () => {
+    const first = hostFailed('build-1', 'm-1')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...twoMissions,
+        'conductor_host:land-2:1': scriptedFailure('TSK-2 already has Run build-9', 'task_run_unsettled'),
+        ...thenRead(answered(askedAbout(first), hostFixed))
+      },
+      recordedEvents: [first, hostPartial('land-2', 'm-2', { changeRequestId: 'cr-2', taskId: 'task-2' })]
+    })
+
+    expect(actionKinds(ran.journal.activities)).toContain('not_needed land-2')
+    expect(actionKinds(ran.journal.activities)).not.toContain('not_retried land-2')
+  })
+
   it('names no Child Run: its parent reports the host cause as its own', async () => {
     const ran = await run({
       input: { visionId },

@@ -50,16 +50,19 @@ import { isDateTime } from '@kitman/core/schema'
 import { HttpError } from '../http-error'
 import type { ProgramCaller, RunnerService } from '../services/runner.service'
 
-/**
- * Refusals of a Child Run, or of a started or retried Run, while another Run holds its branch or its Task: they end the
- * Step, where a 500 replays the call.
- */
-const branchHeldCodes: ReadonlySet<string> = new Set(['task_branch_busy', 'epic_landing', 'task_run_unsettled'])
+/** Answers these refusals with a 423, which ends the Step, where a 500 replays the call. */
+const lockedOn =
+  (...codes: readonly string[]) =>
+  <Failure>(failure: Failure) =>
+    failure instanceof ApplicationError && codes.includes(failure.code)
+      ? new HttpError(423, failure.code, failure.message)
+      : failure
 
-export const branchHeld = <Failure>(failure: Failure) =>
-  failure instanceof ApplicationError && branchHeldCodes.has(failure.code)
-    ? new HttpError(423, failure.code, failure.message)
-    : failure
+/** Refusals of a Child Run, or of a retried Run, while another Run holds its branch or its Task. */
+export const branchHeld = lockedOn('task_branch_busy', 'epic_landing', 'task_run_unsettled')
+
+/** A start refused for its busy branch replays until the branch is free, as deployed PMs park the Task when it fails. */
+const taskHeld = lockedOn('task_run_unsettled')
 
 /**
  * An engine built before it could wait crashes on a 503 and replays, as it did on the 500 an unreachable forge was. An
@@ -574,7 +577,7 @@ export const hostStepHandlersFor = ({
               ...(constraints === undefined ? undefined : { constraints }),
               ...(byId === true ? { byId } : undefined)
             })
-            .pipe(Effect.mapError(branchHeld))
+            .pipe(Effect.mapError(taskHeld))
         )
       ),
     stopChild: (request, { lease, options }) =>
@@ -588,7 +591,7 @@ export const hostStepHandlersFor = ({
     startRun: (request, { lease, step, options }) =>
       Effect.flatMap(checked(StartRunStep.request, request), ({ byId: _byId, ...start }) =>
         journal(options.clientId, lease, store =>
-          store.startRun(lease, { step, ...start }).pipe(Effect.mapError(branchHeld))
+          store.startRun(lease, { step, ...start }).pipe(Effect.mapError(taskHeld))
         )
       ),
     runResult: (request, { lease, options }) =>
