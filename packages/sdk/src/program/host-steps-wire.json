@@ -1937,6 +1937,17 @@
               "required": ["taskKey", "title", "change", "at"],
               "additionalProperties": true
             }
+          },
+          "newestFirst": { "type": "boolean", "enum": [true] },
+          "omitted": {
+            "type": "object",
+            "properties": {
+              "runs": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+              "taskChanges": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+              "entries": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
+            },
+            "required": ["runs", "taskChanges", "entries"],
+            "additionalProperties": true
           }
         },
         "required": ["mission", "runs", "taskChanges"],
@@ -6498,6 +6509,15 @@
               "required": ["runId", "questionId", "humanOnly", "occurredAt"],
               "additionalProperties": true
             }
+          },
+          "omitted": {
+            "type": "object",
+            "properties": {
+              "failedRuns": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+              "openQuestions": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
+            },
+            "required": ["failedRuns", "openQuestions"],
+            "additionalProperties": true
           }
         },
         "required": ["failedRuns", "openQuestions"],
@@ -6916,7 +6936,8 @@
               "required": ["id", "name"],
               "additionalProperties": true
             }
-          }
+          },
+          "omittedTasks": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
         },
         "required": ["tasks", "milestones"],
         "additionalProperties": true

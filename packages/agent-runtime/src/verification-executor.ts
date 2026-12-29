@@ -169,6 +169,7 @@ import {
   snapshotKey,
   SnapshotNotMade
 } from './environment-snapshots'
+import type { EnvironmentRoom } from './environment-room'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -286,6 +287,8 @@ export type EnvironmentSandbox = {
   readonly certificate: RunnerCertificate
   /** The Runner's own. Without them every Environment starts from its image. */
   readonly snapshots?: EnvironmentSnapshots
+  /** The Runner's own. Without it, an Environment that no claim is for starts whatever memory is free. */
+  readonly room?: Pick<EnvironmentRoom, 'reserve' | 'startsNone'>
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input
   readonly otherwise: VerificationSandbox | undefined
@@ -300,6 +303,16 @@ const environmentFor = (
   sandbox: VerificationSandbox | EnvironmentSandbox | undefined,
   secrets: readonly string[]
 ): EnvironmentSandbox | undefined => (sandbox?.backend === 'vm' && secrets.length === 0 ? sandbox : undefined)
+
+/** Gives back the memory the claim of `workUnitId` was given when it has no Environment after all. */
+const givingRoomBack = (
+  workUnitId: string,
+  sandbox: VerificationSandbox | EnvironmentSandbox | undefined,
+  inEnvironment: EnvironmentSandbox | undefined
+) =>
+  sandbox?.backend === 'vm' && inEnvironment === undefined
+    ? (sandbox.room?.startsNone(workUnitId) ?? Effect.void)
+    : Effect.void
 
 /** A sandbox checks can run in. Who holds a `VerificationSandbox` with no backend has to refuse, never run on the host. */
 export type RunnableSandbox = Exclude<VerificationSandbox, { readonly backend: undefined }>
@@ -645,7 +658,7 @@ const offeredSnapshots = (
   kind: 'check' | 'measure' | 'command'
 ) =>
   Effect.gen(function* () {
-    const { snapshots, engine, environments, runnerId } = sandbox
+    const { snapshots, engine, environments, runnerId, room } = sandbox
     const { read, at, network } = source
     const { revision } = at
 
@@ -710,7 +723,13 @@ const offeredSnapshots = (
 
     const built = (key: string, image: EnvironmentImage) =>
       builds
-        ? snapshots.build(owner, key, revision, file => Effect.tap(prepare(image, file), () => tried(file)))
+        ? snapshots.build(owner, key, revision, file =>
+            (room?.reserve({ kind: 'preparation', repoBindingId }) ?? Effect.void).pipe(
+              Effect.andThen(prepare(image, file)),
+              Effect.tap(() => tried(file)),
+              Effect.scoped
+            )
+          )
         : Effect.void
 
     const keyOf = ({ image, cpus, memory }: EnvironmentLike) =>
@@ -2950,6 +2969,14 @@ export const afterMergeRunner =
         ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
       }
 
+      yield* (
+        inEnvironment?.room?.reserve({
+          kind: 'after_merge',
+          workUnitId: work.id,
+          repoBindingId: repoBinding.id
+        }) ?? Effect.void
+      )
+
       const opened =
         inEnvironment === undefined
           ? undefined
@@ -3820,6 +3847,8 @@ export const verificationExecutor =
                       ...Object.keys(work.command.secretValues ?? {})
                     ])
 
+              yield* givingRoomBack(work.id, chosen, inEnvironment)
+
               const checkedOut = yield* checkouts
                 .checkout(
                   { runId: work.runId, id: work.id, baseRevision: declared.revision },
@@ -4079,6 +4108,8 @@ export const verificationExecutor =
               chosen,
               given.flatMap(check => check.secrets ?? [])
             )
+
+            yield* givingRoomBack(work.id, chosen, inEnvironment)
 
             const sandbox = inEnvironment === undefined ? yield* runnableSandbox(outsideEnvironment(chosen)) : undefined
 
