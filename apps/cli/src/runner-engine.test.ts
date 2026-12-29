@@ -128,6 +128,7 @@ describe.skipIf(!unixSocketsAllowed)('kitman runner engine install', () => {
           // Environments outlive a restart of the Engine.
           expect(unit).toContain('KillMode=process\n')
           expect(unit).toContain('Delegate=yes\n')
+          expect(unit).toMatch(/^ExecStopPost=-\/bin\/sh -c "read -r own .*\$\$\{own#0::\}/mu)
           expect(unit).not.toContain('kitman-runner-')
           expect(services.enabled.has(engineUnit)).toBe(true)
           expect(services.pid(engineUnit)).toBeDefined()
