@@ -187,7 +187,7 @@ export const runWaitingLine = (waiting: RunWaiting) =>
   waiting.kind === 'queue'
     ? waiting.quotaUntil !== undefined
       ? `${waiting.name}: ${queueWords(waiting)}`
-      : `${waiting.unrunnable === undefined && waiting.updating === undefined && waiting.diskLow === undefined && waiting.hostPressure === undefined ? 'queued' : 'waiting'}: ${queueWords(waiting)}`
+      : `${waiting.unrunnable === undefined && waiting.updating === undefined && waiting.diskLow === undefined && waiting.hostPressure === undefined && waiting.givenBack === undefined ? 'queued' : 'waiting'}: ${queueWords(waiting)}`
     : (forgeWaitWords(waiting) ?? `waiting on ${waiting.kind} ${waiting.name}`)
 
 export const runWaitingReasons = (shown: RunShow) =>
@@ -220,6 +220,9 @@ export const runWaitingReasons = (shown: RunShow) =>
 
         if (waiting.unrunnable === undefined && waiting.hostPressure !== undefined)
           return `Host pressure on a Runner to subside for ${waiting.name}: ${queueWords(waiting)}`
+
+        if (waiting.unrunnable === undefined && waiting.givenBack !== undefined)
+          return `A Runner that finishes ${waiting.name}: ${queueWords(waiting)}`
 
         return `${waiting.unrunnable === undefined ? 'A Runner slot for' : 'A Runner that can run'} ${waiting.name}: ${queueWords(waiting)}`
     }

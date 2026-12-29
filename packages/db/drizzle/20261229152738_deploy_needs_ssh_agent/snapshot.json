@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "d4e265e2-e1f4-42e1-9d43-2010313c987a",
+  "id": "f9958b94-2e92-4a39-8da4-f9673873d0a2",
   "prevIds": [
     "f8c8ccc3-c444-4a1d-9f3e-c48caf82ac34"
   ],
@@ -12,16 +12,16 @@
       "statementTarget": [
         "column",
         "public",
-        "work_units",
-        "unrecorded_leases"
+        "repo_bindings",
+        "deploy_needs_ssh_agent"
       ],
       "writes": [
-        "s|col|public.work_units.unrecorded_leases",
-        "n|col|public.work_units.unrecorded_leases",
-        "e|col|public.work_units.unrecorded_leases"
+        "s|col|public.repo_bindings.deploy_needs_ssh_agent",
+        "n|col|public.repo_bindings.deploy_needs_ssh_agent",
+        "e|col|public.repo_bindings.deploy_needs_ssh_agent"
       ],
       "reads": [
-        "n|tbl|public.work_units",
+        "n|tbl|public.repo_bindings",
         "n|sch|public"
       ]
     }
@@ -31,13 +31,13 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "work_units",
-        "name": "unrecorded_leases",
-        "type": "integer",
+        "table": "repo_bindings",
+        "name": "deploy_needs_ssh_agent",
+        "type": "boolean",
         "typeSchema": null,
         "notNull": true,
         "dimensions": 0,
-        "default": "0",
+        "default": "false",
         "generated": null,
         "identity": null,
         "entityType": "columns"

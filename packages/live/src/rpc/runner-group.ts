@@ -9,6 +9,7 @@ import {
   DeployStatus,
   DeployTargetName,
   DeployTargetRunning,
+  UnusableSshAgent,
   ForgeAccessPurpose,
   FurtherRepositories,
   FurtherRepositoryName,
@@ -97,19 +98,19 @@ const EventFilterValue = Schema.Union([Schema.String, Schema.Finite, Schema.Bool
 export const WorkAvailable = Schema.TaggedStruct('WorkAvailable', {})
 
 /**
- * The replica no longer holds this lease of the Work Unit; stop it and report nothing. It may arrive once the replica
- * holds the Work Unit under a later lease, which it leaves alone. An older API names no lease.
+ * The Work Unit, and the lease of it the signal is about, as the replica may hold the Work Unit again under a newer one
+ * when the signal arrives. An older API leaves the lease out.
  */
-export const LeaseRevoked = Schema.TaggedStruct('LeaseRevoked', {
-  workUnitId: Schema.String,
-  leaseId: Schema.optionalKey(Schema.String)
-})
+const heldWork = { workUnitId: Schema.String, leaseId: Schema.optionalKey(Schema.String) }
+
+/** The replica no longer holds this Work Unit's lease; stop it and report nothing. */
+export const LeaseRevoked = Schema.TaggedStruct('LeaseRevoked', heldWork)
 
 /** The Work Unit's outcome is already recorded; stop it and report nothing. */
-export const Settled = Schema.TaggedStruct('Settled', { workUnitId: Schema.String })
+export const Settled = Schema.TaggedStruct('Settled', heldWork)
 
 /** A cancellation was accepted for this Work Unit; stop it and report it canceled. */
-export const Canceled = Schema.TaggedStruct('Canceled', { workUnitId: Schema.String })
+export const Canceled = Schema.TaggedStruct('Canceled', heldWork)
 
 /** The Run settled; drop its checkouts. */
 export const RunSettled = Schema.TaggedStruct('RunSettled', { runId: Schema.String })
@@ -1211,7 +1212,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
     success: Schema.Struct({
       target: Schema.String,
       running: Schema.optionalKey(DeployTargetRunning),
-      order: Schema.optionalKey(Schema.Array(Schema.String))
+      order: Schema.optionalKey(Schema.Array(Schema.String)),
+      promotes: Schema.optionalKey(Schema.Literal(true)),
+      unusableSshAgents: Schema.optionalKey(Schema.Array(UnusableSshAgent))
     }),
     error: RunnerRpcError
   }),

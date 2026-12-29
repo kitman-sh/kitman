@@ -30,7 +30,9 @@ import * as Schedule from 'effect/Schedule'
 import * as Semaphore from 'effect/Semaphore'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { hostCauseOfError } from './runner-host-cause'
+import { leaseStops, type WorkStop } from './lease-stops'
 import { overlappingClaims, type OverlappingClaims } from './overlapping-claims'
+import { workHolds, type WorkHolds } from './work-holds'
 
 /** How the replica treats a failed control-plane call: only `transient` is retried. */
 export type ControlFailureKind = 'transient' | 'unauthorized' | 'stale_lease' | 'rejected'
@@ -188,8 +190,6 @@ export type RunnerReplicaControl = {
   readonly finished?: (workUnitId: string, leaseId: string) => Effect.Effect<void>
 }
 
-type WorkStop = 'lost' | 'canceled'
-
 /**
  * Pushed signals, shared by a replica's slots. An idle slot waits for work to be signalled instead of polling,
  * and a running Work Unit stops when its lease is revoked, it settles, or it is canceled.
@@ -199,7 +199,7 @@ export type ReplicaSignals = {
   /** How many work signals have arrived; a slot waits for one later than what it last saw. */
   readonly generation: Effect.Effect<number>
   readonly workSignalledAfter: (generation: number) => Effect.Effect<void>
-  /** Waits for a stop of the Work Unit, or of this lease of it. */
+  /** Waits for a stop of this lease, never one of another lease of the Work Unit. */
   readonly stopped: (workUnitId: string, leaseId: string) => Effect.Effect<WorkStop>
   /** Steers pushed for a Work Unit's live Session, each once. */
   readonly steers: (workUnitId: string) => {
@@ -228,8 +228,7 @@ export const makeReplicaSignals: Effect.Effect<ReplicaSignals> = Effect.sync(() 
   let generation = 0
   let nextWork = Deferred.makeUnsafe<void>()
   let reconnect = Deferred.makeUnsafe<void>()
-  /** By Work Unit, or by lease for a stop of that lease alone. */
-  const stops = new Map<string, Deferred.Deferred<WorkStop>>()
+  const stops = leaseStops()
   const mailboxes = new Map<string, Mailbox>()
 
   const mailboxFor = (workUnitId: string) => {
@@ -261,24 +260,12 @@ export const makeReplicaSignals: Effect.Effect<ReplicaSignals> = Effect.sync(() 
       return Effect.andThen(Deferred.await(mailbox.arrived), nextSteer(workUnitId))
     })
 
-  const stopFor = (stopped: string) => {
-    const existing = stops.get(stopped)
-
-    if (existing !== undefined) return existing
-    const created = Deferred.makeUnsafe<WorkStop>()
-    stops.set(stopped, created)
-
-    return created
-  }
-
   const workSignalledAfter = (seen: number): Effect.Effect<void> =>
     Effect.suspend(() => (generation > seen ? Effect.void : Deferred.await(nextWork)))
 
   return {
     push: signal =>
       Effect.sync(() => {
-        const stop = (stopped: string, kind: WorkStop) => Deferred.doneUnsafe(stopFor(stopped), Exit.succeed(kind))
-
         Match.valueTags(signal, {
           WorkAvailable: () => {
             generation += 1
@@ -286,9 +273,9 @@ export const makeReplicaSignals: Effect.Effect<ReplicaSignals> = Effect.sync(() 
             nextWork = Deferred.makeUnsafe<void>()
             Deferred.doneUnsafe(signalled, Exit.void)
           },
-          LeaseRevoked: ({ workUnitId, leaseId }) => stop(leaseId ?? workUnitId, 'lost'),
-          Settled: ({ workUnitId }) => stop(workUnitId, 'lost'),
-          Canceled: ({ workUnitId }) => stop(workUnitId, 'canceled'),
+          LeaseRevoked: lease => stops.stop(lease, 'revoked'),
+          Settled: lease => stops.stop(lease, 'settled'),
+          Canceled: lease => stops.stop(lease, 'canceled'),
           // The Runner's checkouts handle this one.
           RunSettled: () => undefined,
           Steer: ({ workUnitId, messageId, text }) => {
@@ -308,8 +295,7 @@ export const makeReplicaSignals: Effect.Effect<ReplicaSignals> = Effect.sync(() 
       }),
     generation: Effect.sync(() => generation),
     workSignalledAfter,
-    stopped: (workUnitId, leaseId) =>
-      Effect.suspend(() => Effect.raceFirst(Deferred.await(stopFor(workUnitId)), Deferred.await(stopFor(leaseId)))),
+    stopped: (workUnitId, leaseId) => stops.stopped({ workUnitId, leaseId }),
     steers: workUnitId => ({
       next: nextSteer(workUnitId),
       undelivered: Effect.sync(() => mailboxFor(workUnitId).notes.splice(0))
@@ -327,8 +313,7 @@ export const makeReplicaSignals: Effect.Effect<ReplicaSignals> = Effect.sync(() 
       }),
     forget: (workUnitId, leaseId) =>
       Effect.sync(() => {
-        stops.delete(workUnitId)
-        stops.delete(leaseId)
+        stops.forget(leaseId)
         mailboxes.delete(workUnitId)
       }),
     reconnected: Effect.sync(() => {
@@ -415,12 +400,55 @@ const deployLease = (work: WorkUnit, claimAskedAt: bigint) => {
 
 const releaseTimeout = '5 seconds'
 
+/** Why a slot lets a Work Unit it claimed go without reporting an outcome for it. */
+type LetGoReason =
+  /** Kitman refused to renew its lease, or to record its outcome under it. */
+  | 'lease_lost'
+  | 'lease_revoked'
+  /** Another slot of the replica claimed it since. */
+  | 'claimed_again'
+  | 'settled'
+  | 'deploy_cut_off'
+  | 'checks_gone'
+  /** Its executor gave it back for now, such as a Step parked on a Question. */
+  | 'deferred'
+  | 'runner_stopping'
+  | 'failed'
+  /** Its claim was answered once the slot had taken other work. */
+  | 'claim_answered_late'
+
+type LetGo = { readonly reason: LetGoReason; readonly detail?: string }
+
+const logLetGo = (work: WorkUnit, { reason, detail }: LetGo) =>
+  Effect.logInfo('runner_work_let_go', {
+    workUnitId: work.id,
+    leaseId: work.lease.leaseId,
+    capacitySlot: work.lease.capacitySlot,
+    reason,
+    ...(detail === undefined ? undefined : { detail })
+  })
+
+const letGoByFailure = (cause: Cause.Cause<RunnerReplicaError | RunnerReplicaCancellation>): LetGo => {
+  if (Cause.hasInterruptsOnly(cause)) return { reason: 'runner_stopping' }
+  const error = Option.getOrUndefined(Cause.findErrorOption(cause))
+
+  if (!(error instanceof RunnerReplicaError)) return { reason: 'failed' }
+
+  return {
+    reason: error.kind === 'stale_lease' ? 'lease_lost' : 'failed',
+    detail: `${error.message}: ${error.cause.message}`
+  }
+}
+
 const lateLease = (control: RunnerReplicaControl) => {
   const finished = (work: WorkUnit) => control.finished?.(work.id, work.lease.leaseId) ?? Effect.void
 
   return {
     giveBack: (work: WorkUnit) =>
-      control.releaseUnstarted(work.id, leaseInput(work)).pipe(
+      Effect.andThen(
+        logLetGo(work, { reason: 'claim_answered_late' }),
+        control.releaseUnstarted(work.id, leaseInput(work))
+      ).pipe(
         Effect.timeout(releaseTimeout),
         Effect.catch(error => Effect.logWarning('runner_release_failed', error.message)),
         Effect.ensuring(finished(work))
@@ -457,7 +485,9 @@ export function runReplica(
   control: RunnerReplicaControl,
   executor: WorkExecutor,
   signals?: ReplicaSignals,
-  pool: ResourcePool = 'io'
+  pool: ResourcePool = 'io',
+  /** Shared by the replica's slots. */
+  holds: WorkHolds = workHolds()
 ): Effect.Effect<RunReplicaResult, RunnerReplicaError | RunnerReplicaCancellation> {
   const call = <Value>(operation: RunnerReplicaError['operation'], effect: () => Effect.Effect<Value, Error>) =>
     retryTransient(
@@ -482,6 +512,14 @@ export function runReplica(
       if (work === undefined) return { status: 'idle' } as const
 
       const lease = leaseInput(work)
+      const hold = yield* holds.hold(work.id)
+      let letGo: LetGo | undefined
+
+      const lettingGo = (why: LetGo) =>
+        Effect.sync(() => {
+          letGo ??= why
+        })
+
       const held = runsDeployCommand(work) ? deployLease(work, claimAskedAt) : undefined
 
       const leave = executor.leave?.(work.id) ?? Effect.void
@@ -551,6 +589,7 @@ export function runReplica(
         Effect.andThen(renew),
         Effect.flatMap(first => (first?.settled === true ? Effect.void : renewals)),
         Effect.tapError(error => (error instanceof RunnerReplicaCancellation ? Effect.void : leave)),
+        Effect.andThen(lettingGo({ reason: 'settled' })),
         Effect.as({ status: 'settled' as const })
       )
 
@@ -559,15 +598,21 @@ export function runReplica(
           ? Effect.never
           : held.deadline.pipe(
               Effect.andThen(Effect.logWarning('runner_deploy_cut_off', { workUnitId: work.id })),
+              Effect.andThen(lettingGo({ reason: 'deploy_cut_off' })),
               Effect.as<DeferredWork>({ status: 'deferred' })
             )
+
+      // Until its execution starts, what runs, was spent or is left under its Work Unit belongs to an earlier attempt.
+      let started = false
 
       const checksRunning = executor.checksRunning
 
       const checksGone =
         checksRunning === undefined
           ? Effect.succeed(false)
-          : Effect.suspend(() => Effect.map(checksRunning(work), running => !running))
+          : Effect.suspend(() =>
+              started ? Effect.map(checksRunning(work), running => !running) : Effect.succeed(false)
+            )
 
       const hungWithoutChecks =
         checksRunning === undefined
@@ -583,6 +628,7 @@ export function runReplica(
 
                 if (!(yield* checksGone)) continue
                 yield* Effect.logWarning('runner_work_checks_gone', { workUnitId: work.id })
+                yield* lettingGo({ reason: 'checks_gone' })
 
                 const givenBack: DeferredWork = { status: 'deferred' }
 
@@ -594,14 +640,23 @@ export function runReplica(
       const pushedStop =
         signals === undefined
           ? Effect.never
-          : signals.stopped(work.id, work.lease.leaseId).pipe(
+          : signals.stopped(work.id, lease.leaseId).pipe(
               Effect.flatMap(stop =>
                 stop === 'canceled'
                   ? Effect.fail(new RunnerReplicaCancellation())
-                  : Effect.as(leave, { status: 'settled' as const })
+                  : lettingGo({ reason: stop === 'revoked' ? 'lease_revoked' : 'settled' }).pipe(
+                      Effect.andThen(leave),
+                      Effect.as({ status: 'settled' as const })
+                    )
               ),
-              Effect.ensuring(signals.forget(work.id, work.lease.leaseId))
+              Effect.ensuring(signals.forget(work.id, lease.leaseId))
             )
+
+      const claimedAgain = hold.superseded.pipe(
+        Effect.andThen(lettingGo({ reason: 'claimed_again' })),
+        Effect.andThen(leave),
+        Effect.as({ status: 'settled' as const })
+      )
 
       let completed = false
       let leaseLost = false
@@ -610,9 +665,17 @@ export function runReplica(
       let tokens: AttemptTokens | undefined
       let ranModel: string | undefined
 
-      const takeSpent = executor.spent?.(work.id) ?? Effect.undefined
+      const takeSpent = Effect.suspend(() =>
+        started ? (executor.spent?.(work.id) ?? Effect.undefined) : Effect.undefined
+      )
 
-      const reap = executor.reap?.(work) ?? Effect.void
+      const reap = Effect.suspend(() => (started ? (executor.reap?.(work) ?? Effect.void) : Effect.void))
+
+      const execute = Effect.suspend(() => {
+        started = true
+
+        return executor.execute(work)
+      })
 
       // Work whose lease ended is interrupted, then has its processes reaped, so it ends where it hangs on one.
       const endWork = (execution: Fiber.Fiber<unknown, unknown>) =>
@@ -634,6 +697,7 @@ export function runReplica(
         // A claim's lease may be too short for a deploy, or all but ended, so a deploy starts only under a fresh one.
         while (held !== undefined && (yield* held.isRenewalDue)) {
           if ((yield* renew)?.settled !== true) continue
+          yield* lettingGo({ reason: 'settled' })
           completed = true
 
           return { status: 'completed', workUnitId: work.id } as const
@@ -643,7 +707,7 @@ export function runReplica(
         // work before it acts under a stale lease.
         const raced = yield* Effect.uninterruptibleMask(restore =>
           Effect.flatMap(
-            restore(executor.execute(work)).pipe(
+            restore(Effect.andThen(hold.earlierEnded, execute)).pipe(
               Effect.mapError(cause => new RunnerReplicaError({ operation: 'execute', kind: 'rejected', cause })),
               Effect.forkDetach({ startImmediately: true })
             ),
@@ -653,7 +717,7 @@ export function runReplica(
                   Fiber.join(execution),
                   Effect.raceFirst(
                     Effect.raceFirst(workHeartbeat, pastDeadline),
-                    Effect.raceFirst(pushedStop, hungWithoutChecks)
+                    Effect.raceFirst(Effect.raceFirst(pushedStop, claimedAgain), hungWithoutChecks)
                   )
                 )
               ).pipe(
@@ -674,6 +738,7 @@ export function runReplica(
 
         if (outcome.status === 'deferred') {
           crashed = outcome.crashed
+          yield* lettingGo({ reason: 'deferred', ...(crashed === undefined ? undefined : { detail: crashed.reason }) })
           unstarted = outcome.unstarted === true
           tokens = outcome.tokens
           ranModel = outcome.ranModel
@@ -683,6 +748,7 @@ export function runReplica(
 
         // What a settled unit's Harness spent goes back with its lease, which Kitman refuses for anything else.
         if (outcome.status === 'settled') {
+          yield* lettingGo({ reason: 'settled' })
           tokens = 'tokens' in outcome ? outcome.tokens : undefined
           ranModel = 'ranModel' in outcome ? outcome.ranModel : undefined
           completed = tokens === undefined && ranModel === undefined
@@ -717,6 +783,11 @@ export function runReplica(
               error instanceof RunnerReplicaError && error.operation !== 'execute' && error.kind !== 'transient'
           })
         ),
+        Effect.onExit(exit => {
+          const why = letGo ?? (Exit.isFailure(exit) ? letGoByFailure(exit.cause) : undefined)
+
+          return why === undefined ? Effect.void : logLetGo(work, why)
+        }),
         Effect.ensuring(
           Effect.suspend(() =>
             completed || leaseLost
@@ -726,7 +797,7 @@ export function runReplica(
                   const cutOff = tokens === undefined && ranModel === undefined ? yield* takeSpent : undefined
 
                   yield* call('release', () =>
-                    unstarted
+                    unstarted || !started
                       ? control.releaseUnstarted(work.id, lease, crashed)
                       : control.release(work.id, lease, crashed, cutOff?.tokens ?? tokens, cutOff?.ranModel ?? ranModel)
                   )
@@ -739,7 +810,8 @@ export function runReplica(
           )
         ),
         Effect.ensuring(Effect.asVoid(takeSpent)),
-        Effect.ensuring(control.finished?.(work.id, work.lease.leaseId) ?? Effect.void)
+        Effect.ensuring(control.finished?.(work.id, work.lease.leaseId) ?? Effect.void),
+        Effect.ensuring(hold.end)
       )
     })
   )
@@ -995,6 +1067,7 @@ export function superviseReplica(
   )
 ): Effect.Effect<never, RunnerReplicaError> {
   const { signals } = input
+  const holds = workHolds()
 
   // A compute slot holds a permit from before it claims until the work it claimed has stopped.
   const computeGate = (permits: ComputePermits) => {
@@ -1142,7 +1215,7 @@ export function superviseReplica(
               : gatedControl(path)
 
         const exit = yield* Effect.exit(
-          runReplica(claiming, input.executor, signals, pool).pipe(
+          runReplica(claiming, input.executor, signals, pool, holds).pipe(
             Effect.ensuring(claims.end),
             Effect.ensuring(gate?.free ?? Effect.void)
           )

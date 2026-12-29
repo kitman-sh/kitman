@@ -2506,20 +2506,19 @@ describe('Runner RPC group', () => {
       }).pipe(Effect.scoped)
   )
 
-  it.effect('names the lease it revokes, and still watches a later lease the replica claimed meanwhile', () =>
+  it.effect('names the lost lease, and keeps watching the newer one the replica claimed while that was read', () =>
     Effect.gen(function* () {
-      const lookup = yield* Deferred.make<void>()
-      const state: LeaseScript = { leaseState: 'revoked', canceled: false }
-      let leases = 0
+      const leases = ['lease-1', 'lease-2']
+      const reading = yield* Deferred.make<void>()
+      const read = yield* Deferred.make<void>()
 
-      const harness = runnerHarness(state, work, {
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
         claimWorkUnit: () =>
-          Effect.sync(() => {
-            leases += 1
-
-            return { workUnit: { ...work, lease: { ...work.lease, leaseId: `lease-${leases}` } } }
-          }),
-        workUnitLeaseState: () => Effect.as(Deferred.await(lookup), 'revoked' as const)
+          Effect.sync(() => ({ workUnit: { ...work, lease: { ...work.lease, leaseId: leases.shift() ?? '' } } })),
+        workUnitLeaseState: (_actor, _runnerId, { leaseId }) =>
+          leaseId === 'lease-1'
+            ? Effect.andThen(Deferred.succeed(reading, undefined), Effect.as(Deferred.await(read), 'revoked' as const))
+            : Effect.succeed('revoked' as const)
       })
 
       const client = yield* harness.client
@@ -2528,21 +2527,21 @@ describe('Runner RPC group', () => {
         client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
       )
 
-      const change = harness.push({ workspaceId: 'ws-1', workUnitId: 'work-1', claimable: false })
-
       yield* claim
 
       const signals = yield* authorized(
         Stream.runCollect(Stream.take(client.Signals({ runnerReplicaId: 'replica-1' }), 3))
       ).pipe(Effect.forkChild)
 
+      const changed = harness.push({ workspaceId: 'ws-1', workUnitId: 'work-1', claimable: false })
+
       yield* Effect.yieldNow
-      const looking = yield* Effect.forkChild(change)
-      yield* Effect.yieldNow
+      const first = yield* Effect.forkChild(changed)
+      yield* Deferred.await(reading)
       yield* claim
-      yield* Deferred.succeed(lookup, undefined)
-      yield* Fiber.join(looking)
-      yield* change
+      yield* Deferred.succeed(read, undefined)
+      yield* Fiber.join(first)
+      yield* changed
 
       expect(yield* Fiber.join(signals)).toEqual([
         WorkAvailable.make({}),
@@ -2598,9 +2597,9 @@ describe('Runner RPC group', () => {
       expect(yield* Fiber.join(signals)).toEqual([
         WorkAvailable.make({}),
         WorkAvailable.make({}),
-        Canceled.make({ workUnitId: 'work-1' }),
+        Canceled.make({ workUnitId: 'work-1', leaseId: 'lease-1' }),
         WorkAvailable.make({}),
-        Settled.make({ workUnitId: 'work-1' })
+        Settled.make({ workUnitId: 'work-1', leaseId: 'lease-1' })
       ])
     }).pipe(Effect.scoped)
   )

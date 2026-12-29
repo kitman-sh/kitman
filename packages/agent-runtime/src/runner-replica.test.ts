@@ -8,10 +8,11 @@ import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
+import * as Logger from 'effect/Logger'
 import * as Scope from 'effect/Scope'
 import { TestClock } from 'effect/testing'
 import { describe, expect, it } from '@effect/vitest'
-import { Canceled, LeaseRevoked, Steer, WorkAvailable } from '@kitman/live/rpc/runner'
+import { Canceled, LeaseRevoked, Settled, Steer, WorkAvailable } from '@kitman/live/rpc/runner'
 import {
   controlFailureKind,
   failedWhenUnrun,
@@ -28,6 +29,7 @@ import {
   type HarnessSpend,
   type ReplicaSignals,
   type RunnerReplicaControl,
+  type WorkExecutor,
   type ComputePermit,
   type ComputePermits
 } from './runner-replica'
@@ -38,6 +40,7 @@ import { runProcess } from './command'
 import { makeLocalVerificationQueue } from './local-verification-queue'
 import { processAlive, stopProcess } from './detached-process.test-support'
 import { workProcessesByEnvironment, workUnitProcessEnvironment } from './step-processes'
+import { workHolds } from './work-holds'
 
 /** A control-plane response failure, shaped like the SDK's client error. */
 class ControlFault extends Data.TaggedError('ControlFault')<{
@@ -62,6 +65,16 @@ const work = {
     lastHeartbeatAt: '2026-01-01T00:00:00.000Z'
   }
 } as WorkUnit
+
+const deployLeasedUntil = (leaseExpiresAt: string) =>
+  // SAFETY: a partial Verification fixture; runReplica reads only its id, lease, kind and command.
+  ({
+    ...work,
+    kind: 'verification',
+    checks: [],
+    command: { run: 'deploy', args: ['v1.4.0'] },
+    lease: { ...work.lease, leaseExpiresAt }
+  }) as WorkUnit
 
 describe('runReplica', () => {
   it.effect('uses the canonical control-plane sequence without releasing terminal work', () =>
@@ -518,16 +531,6 @@ describe('runReplica', () => {
       expect(heartbeats).toBe(2)
     })
   )
-
-  const deployLeasedUntil = (leaseExpiresAt: string) =>
-    // SAFETY: a partial Verification fixture; runReplica reads only its id, lease, kind and command.
-    ({
-      ...work,
-      kind: 'verification',
-      checks: [],
-      command: { run: 'deploy', args: ['v1.4.0'] },
-      lease: { ...work.lease, leaseExpiresAt }
-    }) as WorkUnit
 
   /** A control plane that offers `workUnit`, renews its lease by `heartbeatWork` and records what it is told. */
   const offering = (workUnit: WorkUnit, heartbeatWork: RunnerReplicaControl['heartbeatWork']) => {
@@ -3596,6 +3599,300 @@ describe('replica signals', () => {
       expect(calls).toEqual(left ? ['left work-1', 'stopped'] : ['stopped'])
     })
   )
+
+  describe('of a check whose lease was lost', () => {
+    const underLease = (leaseId: string) => ({ ...work, lease: { ...work.lease, leaseId } })
+
+    const controlling = (leases: string[], calls: string[]): RunnerReplicaControl => ({
+      heartbeatReplica: () => Effect.void,
+      claim: () =>
+        Effect.sync(() => {
+          const leaseId = leases.shift()
+
+          return leaseId === undefined ? {} : { workUnit: underLease(leaseId) }
+        }),
+      heartbeatWork: (_id, { leaseId }) => (leaseId === 'lease-1' ? Effect.fail(staleLease()) : Effect.void),
+      complete: ({ lease }) => Effect.sync(() => void calls.push(`completed ${lease.leaseId}`)),
+      releaseUnstarted: () => Effect.void,
+      release: () => Effect.sync(() => void calls.push('released'))
+    })
+
+    const loseLease = (control: RunnerReplicaControl, signals: ReplicaSignals) =>
+      Effect.gen(function* () {
+        const lost = yield* Effect.forkChild(runReplica(control, { execute: () => Effect.never }, signals))
+
+        yield* TestClock.adjust('30 seconds')
+        expect(Exit.isFailure(yield* Effect.exit(Fiber.join(lost)))).toBe(true)
+      })
+
+    it.effect.each([
+      { names: 'the lost lease', signal: { workUnitId: 'work-1', leaseId: 'lease-1' } },
+      { names: 'no lease, as an older API sends it', signal: { workUnitId: 'work-1' } }
+    ])('runs it at its next claim though the revocation arrived late and names $names', ({ signal }) =>
+      Effect.gen(function* () {
+        const calls: string[] = []
+        const signals = yield* makeReplicaSignals
+        const control = controlling(['lease-1', 'lease-2'], calls)
+
+        yield* loseLease(control, signals)
+        yield* signals.push(LeaseRevoked.make(signal))
+
+        const again = yield* Effect.forkChild(
+          runReplica(
+            control,
+            { execute: () => Effect.as(Effect.sleep('10 seconds'), { status: 'completed' as const }) },
+            signals
+          )
+        )
+
+        yield* TestClock.adjust('10 seconds')
+        yield* Fiber.join(again)
+
+        expect(calls).toEqual(['completed lease-2'])
+      })
+    )
+
+    it.effect('runs it on when its new claim itself makes Kitman push that the lost lease is revoked', () =>
+      Effect.gen(function* () {
+        const calls: string[] = []
+        const signals = yield* makeReplicaSignals
+        const control = controlling(['lease-1', 'lease-2'], calls)
+
+        yield* loseLease(control, signals)
+
+        const again = yield* Effect.forkChild(
+          runReplica(
+            control,
+            { execute: () => Effect.as(Effect.sleep('10 seconds'), { status: 'completed' as const }) },
+            signals
+          )
+        )
+
+        yield* TestClock.adjust('1 second')
+        yield* signals.push(LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-1' }))
+        yield* TestClock.adjust('9 seconds')
+        yield* Fiber.join(again)
+
+        expect(calls).toEqual(['completed lease-2'])
+      })
+    )
+
+    it.effect('still stops it for a revocation of its own lease that arrives before the slot listens', () =>
+      Effect.gen(function* () {
+        const calls: string[] = []
+        const signals = yield* makeReplicaSignals
+        yield* signals.push(LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-2' }))
+
+        yield* runReplica(controlling(['lease-2'], calls), { execute: () => Effect.never }, signals)
+
+        expect(calls).toEqual([])
+      })
+    )
+
+    it.effect.each([
+      { names: 'the next claim', claims: 2 },
+      { names: 'the third claim, though the second, still waiting, loses its lease too', claims: 3 }
+    ])('stops and reaps the attempt under the lost lease before another slot starts $names', ({ claims }) =>
+      Effect.gen(function* () {
+        const calls: string[] = []
+        const leases = ['lease-1']
+        const last = `lease-${claims}`
+        const signals = yield* makeReplicaSignals
+        // A lost lease is not refused yet: its slot has not renewed it since.
+        const control = { ...controlling(leases, calls), heartbeatWork: () => Effect.void }
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              superviseReplica({
+                control: () => control,
+                slots: ['io-1', 'io-2', 'io-3'],
+                signals,
+                executor: {
+                  execute: ({ lease }) =>
+                    Effect.gen(function* () {
+                      calls.push(`started ${lease.leaseId}`)
+
+                      if (lease.leaseId !== last) return yield* Effect.never
+
+                      return { status: 'completed' as const }
+                    }).pipe(Effect.onInterrupt(() => Effect.sleep('5 seconds'))),
+                  reap: ({ lease }) => Effect.sync(() => void calls.push(`reaped ${lease.leaseId}`))
+                }
+              })
+            )
+
+            for (let claim = 2; claim <= claims; claim += 1) {
+              yield* TestClock.adjust('1 second')
+              leases.push(`lease-${claim}`)
+              yield* signals.push(WorkAvailable.make({}))
+            }
+
+            yield* TestClock.adjust('1 second')
+            expect({ calls: [...calls], unclaimed: leases }).toEqual({ calls: ['started lease-1'], unclaimed: [] })
+            yield* TestClock.adjust('10 seconds')
+          })
+        )
+
+        expect(calls).toEqual([
+          'started lease-1',
+          'reaped lease-1',
+          `started ${last}`,
+          `reaped ${last}`,
+          `completed ${last}`
+        ])
+      })
+    )
+
+    it.effect('gives a claim back as never started when its slot stops while an earlier attempt still ends', () =>
+      Effect.gen(function* () {
+        const calls: string[] = []
+        const holds = workHolds()
+        yield* holds.hold('work-1')
+
+        const waiting = yield* Effect.forkChild(
+          runReplica(
+            {
+              ...controlling(['lease-2'], calls),
+              releaseUnstarted: (_id, { leaseId }) => Effect.sync(() => void calls.push(`unstarted ${leaseId}`))
+            },
+            {
+              execute: () => Effect.die('must not execute'),
+              spent: () => Effect.sync(() => void calls.push('took what the earlier attempt spent')),
+              reap: () => Effect.sync(() => void calls.push('reaped the earlier attempt')),
+              // The earlier attempt's checks are gone, which says nothing of this one.
+              checksRunning: () => Effect.succeed(false)
+            },
+            undefined,
+            'io',
+            holds
+          )
+        )
+
+        yield* TestClock.adjust('2 minutes')
+        expect(calls).toEqual([])
+        yield* Fiber.interrupt(waiting)
+
+        expect(calls).toEqual(['unstarted lease-2'])
+      })
+    )
+  })
+
+  describe('logs why its slot lets claimed work go', () => {
+    const letGo = (input: {
+      readonly control?: Partial<RunnerReplicaControl>
+      readonly executor?: Partial<WorkExecutor>
+      readonly during?: (signals: ReplicaSignals, run: Fiber.Fiber<unknown, unknown>) => Effect.Effect<unknown>
+    }) =>
+      Effect.gen(function* () {
+        const logged: unknown[] = []
+
+        const logger = Logger.make(({ message }) => {
+          const [event, fields] = Array.isArray(message) ? message : [message]
+
+          if (event === 'runner_work_let_go') logged.push(fields)
+        })
+
+        const signals = yield* makeReplicaSignals
+
+        yield* Effect.gen(function* () {
+          const run = yield* Effect.forkChild(
+            runReplica(
+              {
+                heartbeatReplica: () => Effect.void,
+                claim: () => Effect.succeed({ workUnit: work }),
+                heartbeatWork: () => Effect.void,
+                complete: () => Effect.void,
+                releaseUnstarted: () => Effect.void,
+                release: () => Effect.void,
+                ...input.control
+              },
+              { execute: () => Effect.never, ...input.executor },
+              signals
+            )
+          )
+
+          yield* TestClock.adjust('1 second')
+          yield* input.during?.(signals, run) ?? Effect.void
+          yield* TestClock.adjust('2 minutes')
+          yield* Effect.exit(Fiber.join(run))
+        }).pipe(Effect.provide(Logger.layer([logger])))
+
+        return logged
+      })
+
+    const named = { workUnitId: 'work-1', leaseId: 'lease-1', capacitySlot: 'slot-1' }
+
+    it.effect.each([
+      {
+        reason: 'lease_lost',
+        detail: 'heartbeatWork failed (stale_lease): stale',
+        input: { control: { heartbeatWork: () => Effect.fail(staleLease()) } }
+      },
+      {
+        reason: 'lease_revoked',
+        input: {
+          during: (signals: ReplicaSignals) =>
+            signals.push(LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-1' }))
+        }
+      },
+      {
+        reason: 'settled',
+        input: {
+          during: (signals: ReplicaSignals) => signals.push(Settled.make({ workUnitId: 'work-1', leaseId: 'lease-1' }))
+        }
+      },
+      { reason: 'settled', input: { control: { heartbeatWork: () => Effect.succeed({ settled: true }) } } },
+      { reason: 'settled', input: { executor: { execute: () => Effect.succeed({ status: 'settled' as const }) } } },
+      {
+        reason: 'settled',
+        input: {
+          control: {
+            claim: () => Effect.succeed({ workUnit: deployLeasedUntil('2026-01-01T00:01:00.000Z') }),
+            heartbeatWork: () => Effect.succeed({ settled: true })
+          },
+          executor: { execute: () => Effect.die('a settled deploy must not start') }
+        }
+      },
+      { reason: 'checks_gone', input: { executor: { checksRunning: () => Effect.succeed(false) } } },
+      {
+        reason: 'runner_stopping',
+        input: { during: (_: ReplicaSignals, run: Fiber.Fiber<unknown, unknown>) => Fiber.interrupt(run) }
+      },
+      { reason: 'deferred', input: { executor: { execute: () => Effect.succeed({ status: 'deferred' as const }) } } },
+      {
+        reason: 'deferred',
+        detail: 'cannot lock ref',
+        input: {
+          executor: {
+            execute: () =>
+              Effect.succeed({
+                status: 'deferred' as const,
+                unstarted: true as const,
+                crashed: { reason: 'cannot lock ref' }
+              })
+          }
+        }
+      },
+      {
+        reason: 'failed',
+        detail: 'execute failed (rejected): executor_failed',
+        input: { executor: { execute: () => Effect.fail(new TestFailure({ message: 'executor_failed' })) } }
+      }
+    ])('as $reason, with its Work Unit ($detail)', ({ reason, detail, input }) =>
+      Effect.gen(function* () {
+        expect(yield* letGo(input)).toEqual([{ ...named, reason, ...(detail === undefined ? undefined : { detail }) }])
+      })
+    )
+
+    it.effect('but not work whose outcome it reported', () =>
+      Effect.gen(function* () {
+        expect(yield* letGo({ executor: { execute: () => Effect.succeed({ status: 'completed' as const }) } })).toEqual(
+          []
+        )
+      })
+    )
+  })
 
   it.effect('hands each pushed steer to its Work Unit once, and keeps the rest for when the Session ends', () =>
     Effect.gen(function* () {

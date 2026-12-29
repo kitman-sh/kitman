@@ -1,4 +1,5 @@
 import { timingSafeEqualBytes } from '@kitman/core/crypto'
+import * as Clock from 'effect/Clock'
 import * as Console from 'effect/Console'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -9,12 +10,14 @@ import type * as Duration from 'effect/Duration'
 import { connect, createServer, type Socket } from 'node:net'
 import { environmentAddressGuard } from './address-guard'
 import { serveControl } from './control'
-import { type NameReading, nameIn } from './destination'
+import { nameIn } from './destination'
 import type { EgressFiles } from './egress-files'
 import { engineAnswer, type EnginePrelude, readPrelude } from './engine-prelude'
 import { blockedReason, type EnvironmentPolicy, listedAsPrivate, policyReason, type VmId } from './policy'
 import { openPolicies, type Policies } from './policy-files'
-import { type Refusal, refusalLine, type RefusalReason } from './refusal'
+import { isHostRefusal, type Refusal, refusalLine, type RefusalReason } from './refusal'
+import { refusalAnswers } from './refusal-answer'
+import { refusedHostsByVm, type RefusedHosts } from './refused-hosts'
 import { endWith, readUntil, relay } from './sockets'
 import { addressesOf, type Connect, connectedTo, connectedToFirst, type Lookup, machineLookup } from './upstream'
 
@@ -26,6 +29,8 @@ export class EgressNotStarted extends Data.TaggedError('EgressNotStarted')<{ rea
 
 export type EgressOptions = {
   readonly files: EgressFiles
+  /** The directory of its Runner's authorities, which its Environments trust. */
+  readonly authorities: string
   /** Its port on this machine's loopback, the only place smolvm asks. Running VMs hold it, so a restart must keep it. */
   readonly port: number
   /** The version of the `kitman` that runs it, which it names on its control socket; undefined from a checkout. */
@@ -57,7 +62,7 @@ class ConnectionRefused extends Data.TaggedError('EgressConnectionRefused')<{
   readonly host?: string
 }> {}
 
-const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) => {
+const decider = (options: EgressOptions, policies: Policies, refusedHosts: RefusedHosts, token: Uint8Array) => {
   const {
     report = refusal => Console.log(refusalLine(refusal)),
     lookup = machineLookup,
@@ -66,6 +71,7 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
   } = options
 
   const guard = environmentAddressGuard(options.addressGuard, options.interfaces)
+  const answerRefusal = refusalAnswers(options.authorities)
 
   /** Why `policy` refuses `host` at an `address` it has, or undefined if it lets it through. */
   const addressReason = (policy: EnvironmentPolicy, host: string, address: string, port: number) =>
@@ -103,6 +109,10 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
   const serve = (socket: Socket, { vm, address, port, firstBytes, ...shown }: EnginePrelude) =>
     Effect.gen(function* () {
       let redirected = false
+      /** All the program sent before its connection was decided on. */
+      let received = firstBytes
+      /** Whether any of it was sent on. */
+      let carried = false
 
       const redirect = Effect.sync(() => {
         if (!redirected) socket.write(Buffer.from([engineAnswer.redirect]))
@@ -112,13 +122,12 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
       /** smolvm gives at most what came in 100 ms, and passes the rest on only once it is redirected. */
       const readOn = (within: Duration.Input) =>
         Effect.suspend(() => {
-          let bytes = firstBytes
-          const nameless = Effect.sync(() => ({ found: 'none' as const, bytes }))
+          const nameless = Effect.succeed({ found: 'none' as const })
 
           return Effect.andThen(
             redirect,
             readUntil(socket, firstBytes, read => {
-              bytes = read
+              received = read
               const name = nameIn(read)
 
               return name === 'more' ? undefined : name
@@ -130,7 +139,7 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
         })
 
       yield* Effect.gen(function* () {
-        const early: NameReading = nameIn(firstBytes)
+        const early = nameIn(firstBytes)
         const seen = early === 'more' || early === 'none' ? undefined : early
         const refuse = (reason: RefusalReason) => Effect.fail(new ConnectionRefused({ reason, ...seen }))
 
@@ -140,7 +149,7 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
 
         if (known === undefined) return yield* refuse('unknown_vm')
         const within = listedAsPrivate(known, address, port) ? nameToListedWithin : nameWithin
-        const { found: name, bytes } = early === 'more' ? yield* readOn(within) : { found: early, bytes: firstBytes }
+        const { found: name } = early === 'more' ? yield* readOn(within) : { found: early }
         const policy = policies.get(vm)
 
         if (name === 'none' && (policy === undefined || !listedAsPrivate(policy, address, port)))
@@ -164,7 +173,8 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
           ),
           Effect.gen(function* () {
             yield* redirect
-            upstream.write(bytes)
+            carried = true
+            upstream.write(received)
             yield* relay(socket, upstream)
           })
         )
@@ -172,8 +182,23 @@ const decider = (options: EgressOptions, policies: Policies, token: Uint8Array) 
         Effect.catchTag('EgressConnectionRefused', ({ reason, host }) =>
           Effect.gen(function* () {
             yield* report({ vm, ...(host === undefined ? undefined : { host }), port, reason })
+            const name = nameIn(received)
 
-            // Once redirected, a connection can be refused only by closing it.
+            if (isHostRefusal(reason) && name !== 'more' && name !== 'none') {
+              const refused = { host: name.host, reason }
+              refusedHosts.add(vm, { ...refused, at: yield* Clock.currentTimeMillis })
+
+              if (!carried)
+                yield* answerRefusal({
+                  socket,
+                  received,
+                  refused,
+                  trusted: policies.get(vm)?.trusts,
+                  accept: redirect
+                })
+            }
+
+            // Once redirected, a connection without an answer can be refused only by closing it.
             if (!redirected) yield* Effect.timeoutOption(endWith(socket, engineAnswer.deny), '1 second')
           })
         )
@@ -236,7 +261,7 @@ const privateDirectory = (directory: string) =>
 
 /**
  * Decides every connection out of the Environments whose Engine shows its token, until its scope closes: it connects
- * them itself to the hosts their policies list, and refuses all others.
+ * them itself to the hosts their policies list, and refuses all others, with an answer where the program named one.
  */
 export const startEgress = (options: EgressOptions) =>
   Effect.gen(function* () {
@@ -250,8 +275,9 @@ export const startEgress = (options: EgressOptions) =>
 
     const token = yield* keptToken(files.token)
     const policies = yield* openPolicies(files.policies)
-    const run = yield* FiberSet.makeRuntime()
-    const decide = decider(options, policies, Buffer.from(token, 'hex'))
+    const run = yield* FiberSet.makeRuntime<FileSystem.FileSystem>()
+    const refusedHosts = refusedHostsByVm()
+    const decide = decider(options, policies, refusedHosts, Buffer.from(token, 'hex'))
 
     const server = createServer({ allowHalfOpen: true, pauseOnConnect: true }, socket => {
       // Without a listener, an error ends the process. The close after it is what counts.
@@ -271,6 +297,7 @@ export const startEgress = (options: EgressOptions) =>
     yield* fs.remove(files.socket, { force: true })
     yield* serveControl(files.socket, {
       policies,
+      refusedHosts,
       binding: { address: `127.0.0.1:${port}`, token },
       kitman: options.kitman
     })

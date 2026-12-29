@@ -352,8 +352,8 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         const stopped = (held: HeldWorkUnit, signal: RunnerSignal) =>
           Effect.andThen(
+            // The connection may have claimed the Work Unit again while its lease was read.
             Effect.sync(() => {
-              // The connection may have claimed the Work Unit again while its earlier lease was looked up.
               if (runner.held.get(held.workUnitId) === held) runner.held.delete(held.workUnitId)
             }),
             offer(signal)
@@ -372,19 +372,14 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         const check = (held: HeldWorkUnit, notification: WorkSignalFanoutNotification) =>
           Effect.gen(function* () {
+            const lease = { workUnitId: held.workUnitId, leaseId: held.lease.leaseId }
+
             if (notification.workUnitId === held.workUnitId) {
-              const state = yield* leaseState(runner.actor, runner.runnerId, {
-                workUnitId: held.workUnitId,
-                leaseId: held.lease.leaseId
-              })
+              const state = yield* leaseState(runner.actor, runner.runnerId, lease)
 
-              if (state === 'revoked')
-                return yield* stopped(
-                  held,
-                  LeaseRevoked.make({ workUnitId: held.workUnitId, leaseId: held.lease.leaseId })
-                )
+              if (state === 'revoked') return yield* stopped(held, LeaseRevoked.make(lease))
 
-              if (state === 'settled') return yield* stopped(held, Settled.make({ workUnitId: held.workUnitId }))
+              if (state === 'settled') return yield* stopped(held, Settled.make(lease))
 
               if (held.kind === 'agent_step' && notification.sessionUpdated === true)
                 yield* offer(SessionUpdated.make({ workUnitId: held.workUnitId }))
@@ -397,7 +392,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
               })
 
               if (commands.items.some(command => command.kind === 'cancel' && command.status === 'accepted'))
-                yield* offer(Canceled.make({ workUnitId: held.workUnitId }))
+                yield* offer(Canceled.make(lease))
             }
           }).pipe(Effect.catch(error => Effect.logWarning('runner_signal_check_failed', loggedFailure(error))))
 
