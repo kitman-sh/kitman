@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { tmpdir } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineConfig } from 'vitest/config'
 import { threadBudget } from './scripts/thread-budget.ts'
@@ -26,13 +26,19 @@ const fsModuleCachePath = join(
 )
 
 // One run over every workspace shares one worker pool, rather than each workspace waiting on its dependencies' tests.
-// Workers are capped: one per core (23 on the 24-core operator machine) takes ~15 GB beside its kind clusters and
-// starves the test Postgres into refused connections and timeouts.
+// A third of the tests' time is spent waiting, so there are more workers than cores: 6 on a GitHub runner's 4.
+// They are capped: one per core (23 on the 24-core operator machine) takes ~15 GB beside its kind clusters and starves
+// the test Postgres into refused connections and timeouts.
+const maxWorkers = threadBudget(process.env.VITEST_MAX_WORKERS) ?? Math.min(8, Math.ceil(availableParallelism() * 1.5))
+
+// Vitest does not hand the root's `maxWorkers` to the projects, which would each take one per core. This variable it does.
+process.env.VITEST_MAX_WORKERS = String(maxWorkers)
+
 export default defineConfig({
   test: {
     fsModuleCache: true,
     fsModuleCachePath,
-    maxWorkers: threadBudget(process.env.VITEST_MAX_WORKERS) ?? 8,
+    maxWorkers,
     sequence: {
       sequencer: WeightedShardSequencer
     },
