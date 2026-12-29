@@ -6024,8 +6024,7 @@ export const RunnerServiceLive = Layer.effect(
             .where(eq(runVerifications.id, lease.workUnitId))
             .limit(1)
 
-          // It may read another branch than the Run's base, whose platform and constraints are not the Run's.
-          if (verification?.requestJson?.profileOf !== undefined) return { added: [] }
+          const onlyReadsProfile = verification?.requestJson?.profileOf !== undefined
 
           const held = unit.kind === 'agent_step' ? stepAttempts : runVerifications
 
@@ -6037,13 +6036,14 @@ export const RunnerServiceLive = Layer.effect(
 
           if (work !== undefined && work.repoBindingId !== null)
             yield* recordProjectPlatform(db, {
-              runId: unit.runId,
+              runId: onlyReadsProfile ? undefined : unit.runId,
               repoBindingId: work.repoBindingId,
               platform: profile.platform,
               branch: profile.branch
             })
 
-          if (profile.constraints.length === 0) return { added: [] }
+          // It may read another branch than the Run's base, whose platform and constraints are not the Run's.
+          if (onlyReadsProfile || profile.constraints.length === 0) return { added: [] }
 
           const added = yield* holdConfigConstraintsIn(db, {
             runId: unit.runId,
