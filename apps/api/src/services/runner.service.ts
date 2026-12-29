@@ -15,6 +15,7 @@ import {
   RunnerCapabilitiesUpdate as RunnerCapabilitiesUpdateSchema,
   DefaultRunnerHeartbeatStaleAfterSeconds,
   mergeContainersOutsideSlice,
+  type RefusedPush,
   type RunnerAppliedSettings,
   DetectedHarnessIds,
   runnerCredentialStatus,
@@ -659,6 +660,12 @@ export interface RunnerServiceValue {
     actor: ActorContext,
     runnerId: string,
     input: { readonly lease: ProgramLease; readonly checkpoint: StepCheckpoint }
+  ) => Effect.Effect<void, Error>
+  /** Asks a person about a push of an agent Step the forge refused for a workflow file, under its lease. */
+  readonly askAboutRefusedPush?: (
+    actor: ActorContext,
+    runnerId: string,
+    input: { readonly lease: ProgramLease } & RefusedPush & { readonly commit?: string }
   ) => Effect.Effect<void, Error>
   /** The last checkpoint the Step's earlier attempts left, for this attempt to continue from. */
   readonly resumeCheckpoint?: (
@@ -1995,6 +2002,7 @@ export const RunnerServiceLive = Layer.effect(
 
         if (
           capabilities.appliesChanges &&
+          capabilities.pushesFinishedWork &&
           capabilities.isolates &&
           measures &&
           resolves &&
@@ -2680,7 +2688,8 @@ export const RunnerServiceLive = Layer.effect(
             : { mergeTarget: claimed.launch.mergeTarget }),
           ...(claimed.launch.applyChange === undefined || attempt.checkout !== 'write'
             ? undefined
-            : { applyChange: claimed.launch.applyChange })
+            : { applyChange: claimed.launch.applyChange }),
+          ...(claimed.launch.finishedWork === true ? { finishedWork: true as const } : undefined)
         } satisfies AgentStepWorkUnit
       })
 
@@ -3048,6 +3057,7 @@ export const RunnerServiceLive = Layer.effect(
               : { harnessProviders: runner.capabilities.harnessProviders }),
             sandboxBackends: runner.capabilities.sandboxBackends,
             appliesChanges: runner.capabilities.applyChange === true,
+            pushesFinishedWork: runner.capabilities.finishedWork === true,
             isolates: runner.capabilities.isolate === true,
             projectPlatforms: projectPlatformsOf(runner.capabilities)
           },
@@ -3178,10 +3188,20 @@ export const RunnerServiceLive = Layer.effect(
         return yield* requireRunnerCredential(actor, runner).pipe(
           Effect.andThen(allowed(runner)),
           Effect.flatMap(binding =>
-            bindingCredential(binding, {
-              runnerId: runner.id,
-              purpose: asked.purpose,
-              ...(asked.repository === undefined ? undefined : { narrowOnly: true })
+            Effect.gen(function* () {
+              const workflows =
+                programs !== undefined &&
+                asked.purpose === 'push' &&
+                asked.repository === undefined &&
+                'workUnitId' in asked.subject &&
+                (yield* programs.workflowsGranted(asked.subject.workUnitId))
+
+              return yield* bindingCredential(binding, {
+                runnerId: runner.id,
+                purpose: asked.purpose,
+                ...(asked.repository === undefined ? undefined : { narrowOnly: true }),
+                ...(workflows ? { workflows } : undefined)
+              })
             })
           ),
           Effect.filterOrFail(
@@ -5587,6 +5607,13 @@ export const RunnerServiceLive = Layer.effect(
           yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
 
           yield* programs.recordCheckpoint({ ...lease, leaseOwnerId: runner.id }, checkpoint)
+        }),
+      askAboutRefusedPush: (actor, runnerId, { lease, ...refused }) =>
+        Effect.gen(function* () {
+          const { programs, runner } = yield* checkpointRunner(actor, runnerId)
+          yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
+
+          yield* programs.askAboutRefusedPush({ ...lease, leaseOwnerId: runner.id }, refused)
         }),
       resumeCheckpoint: (actor, runnerId, lease) =>
         Effect.gen(function* () {

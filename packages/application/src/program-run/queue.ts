@@ -146,6 +146,7 @@ const workNeed = (
     readonly kind: WorkUnitKind
     readonly sandbox: string | null
     readonly appliesChange: boolean
+    readonly finishedWork: boolean
     readonly inRepository: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean

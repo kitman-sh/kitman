@@ -3104,6 +3104,60 @@ contract('Runner RPC group against Postgres', () => {
     )
 
     it.live(
+      'asks a person about a push refused for a workflow file, and asks for that permission once they grant it',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('forge-workflows', 'write')
+
+          const workflowsAsked = Effect.gen(function* () {
+            const before = tokensAsked.length
+
+            for (const purpose of ['fetch', 'push'] as const)
+              yield* mine.as(mine.rpc.ForgeAccess({ lease: mine.lease, purpose }))
+
+            return tokensAsked.slice(before).map(asked => asked?.workflows)
+          })
+
+          yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(stepAttempts)
+                .set({ branch: 'feature/images' })
+                .where(eq(stepAttempts.id, mine.lease.workUnitId))
+            )
+          )
+          yield* mine.as(
+            mine.rpc.AskAboutRefusedPush({
+              lease: mine.lease,
+              file: '.github/workflows/images.yml',
+              missing: 'workflows permission'
+            })
+          )
+
+          const [question] = yield* inRuntime(
+            Effect.flatMap(Db, db => db.select().from(questions).where(eq(questions.runId, mine.run.id)))
+          )
+
+          expect(question?.prompt).toContain('.github/workflows/images.yml')
+          expect(yield* workflowsAsked).toEqual([undefined, undefined])
+
+          yield* inRuntime(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.answerQuestion({
+                questionId: question?.id ?? '',
+                value: 'Permission granted',
+                answeredByUserId: 'user-1',
+                idempotencyKey: createId()
+              })
+            )
+          )
+
+          expect(yield* workflowsAsked).toEqual([undefined, true])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
       'refuses `push` for a Work Unit with a read checkout, and audits it',
       () =>
         Effect.gen(function* () {

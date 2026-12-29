@@ -359,6 +359,7 @@ export const poolOf = (need: WorkNeed): ResourcePool => need.pool ?? 'io'
 /** What `agentStepCapabilities` reads of an agent Step. */
 export const agentStepNeedColumns = {
   appliesChange: sql<boolean>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
+  finishedWork: sql<boolean>`${stepAttempts.launchJson}->'finishedWork' IS NOT NULL`,
   inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`,
   stepPlatform
 }
@@ -366,9 +367,11 @@ export const agentStepNeedColumns = {
 /** What an agent Step needs of its Runner: one in a repository is held to the base's Repository Profile. */
 export const agentStepCapabilities = (step: {
   readonly appliesChange: boolean
+  readonly finishedWork: boolean
   readonly inRepository: boolean
 }): readonly RunnerCapability[] => [
   ...(step.appliesChange ? (['applyChange'] as const) : []),
+  ...(step.finishedWork ? (['finishedWork'] as const) : []),
   ...(step.inRepository ? (['profile'] as const) : [])
 ]
 

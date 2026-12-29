@@ -388,6 +388,7 @@ const agentStep = (
     readonly deferredName?: string
     readonly timeoutMillis?: number
     readonly applyChange?: { readonly revision: string }
+    readonly finishedWork?: true
     readonly repoBindingId?: string
     /** `write` in a repository when left out, and `none` in none. */
     readonly checkout?: 'none'
@@ -427,6 +428,7 @@ const agentStep = (
         outputSchema: { type: 'object' },
         ...(options.timeoutMillis === undefined ? undefined : { timeoutMillis: options.timeoutMillis }),
         ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
+        ...(options.finishedWork === undefined ? undefined : { finishedWork: options.finishedWork }),
         ...(options.choices === undefined ? undefined : { choices: options.choices }),
         ...(options.cannotServe === undefined ? undefined : { cannotServe: options.cannotServe })
       },
@@ -1046,6 +1048,7 @@ const secondRunner = (
   capabilities: {
     readonly measure?: boolean
     readonly applyChange?: boolean
+    readonly finishedWork?: boolean
     readonly profile?: boolean
     readonly command?: boolean
     readonly deployBesideSlots?: boolean
@@ -4759,6 +4762,32 @@ contract('Claiming the oldest Run first', () => {
 
       expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
       expect(yield* run(withStep(store => store.workWaitingOnRunner(outdated)))).toEqual([])
+    })
+  )
+
+  it.live('keeps a Step whose finished work waits to be pushed for a Runner that pushes it', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(runsKitman(space, '0.200.0'))
+      const runId = yield* run(openRun(space, hoursAgo(1)))
+      yield* run(agentStep(space, runId, { finishedWork: true }))
+      const outdated = { ...runner(space).claimant, harnesses: ['pi'], sandboxBackends: ['host'], measures: true }
+      const order = { ...outdated, idempotencyKey: createId() }
+
+      expect(yield* run(withStep(store => store.claimOrder(order)))).toMatchObject({ kinds: [] })
+      expect(yield* run(withStep(store => store.claimOrder({ ...order, pushesFinishedWork: true })))).toMatchObject({
+        kinds: ['agent_step']
+      })
+      expect(yield* run(queuedOf(runId))).toMatchObject([
+        {
+          unrunnable:
+            'Runner "One-slot runner" runs kitman 0.200.0, which does not run Steps whose finished work waits to be pushed'
+        }
+      ])
+
+      yield* run(secondRunner(space, { finishedWork: true }))
+
+      expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
     })
   )
 

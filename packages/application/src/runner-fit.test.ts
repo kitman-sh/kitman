@@ -276,7 +276,7 @@ describe('why no online Runner can run a Work Unit', () => {
   test('an agent Step in a repository waits for a Runner that reads the Repository Profile', () => {
     const need = (inRepository: boolean) => ({
       ...codexStep,
-      capabilities: agentStepCapabilities({ appliesChange: false, inRepository })
+      capabilities: agentStepCapabilities({ appliesChange: false, finishedWork: false, inRepository })
     })
 
     const older = personal('ada', { harnesses: ['codex'] })

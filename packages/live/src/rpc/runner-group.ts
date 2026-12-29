@@ -38,6 +38,7 @@ import {
   ResolvedChecks,
   TranscriptAppendEntry,
   WorkDomain,
+  RefusedPush,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
   WorkUnitCompletion,
@@ -308,6 +309,20 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   Rpc.make('ResumeCheckpoint', {
     payload: { lease: ProgramLease },
     success: Schema.UndefinedOr(ResumedCheckpoint),
+    error: RunnerRpcError
+  }),
+  /**
+   * Asks a person about a push of the Step the forge refused for a workflow file. With `commit` the Step's work is
+   * finished as that commit and its checkpoint holds it: once released, the Step is offered again when the Question
+   * closes, to push that work. Without, the agent works on and the Question is asked once.
+   */
+  Rpc.make('AskAboutRefusedPush', {
+    payload: {
+      lease: ProgramLease,
+      ...RefusedPush.fields,
+      commit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)))
+    },
+    success: Schema.Void,
     error: RunnerRpcError
   }),
   /** Checkpoint refs of settled Runs still on their forges, for the replica to delete. */

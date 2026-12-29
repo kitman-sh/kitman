@@ -146,6 +146,7 @@ export const idleRunnerRpc: RunnerRpcClient = {
   checkpointFileParts: unexpected('checkpointFileParts'),
   completeCheckpointFile: unexpected('completeCheckpointFile'),
   saveCheckpoint: () => Effect.void,
+  askAboutRefusedPush: unexpected('askAboutRefusedPush'),
   resumeCheckpoint: () => Effect.undefined,
   settledCheckpoints: Effect.succeed([]),
   forgetCheckpoints: () => Effect.void,

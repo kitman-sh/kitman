@@ -81,6 +81,8 @@ type Claimant = TeamReach &
     readonly projectPlatforms?: readonly ProjectPlatform[]
     /** The Runner applies a merged change. */
     readonly appliesChanges?: boolean
+    /** The Runner pushes finished work held for a person. */
+    readonly pushesFinishedWork?: boolean
     readonly now?: Date
   }
 
@@ -97,7 +99,7 @@ export interface WorkWaitingOnRunner {
 
 type VerificationCapability = Exclude<
   RunnerCapability,
-  'applyChange' | 'deployBesideSlots' | 'deployFromRelease' | 'deploySecrets'
+  'applyChange' | 'finishedWork' | 'deployBesideSlots' | 'deployFromRelease' | 'deploySecrets'
 >
 
 const VerificationCapabilities: readonly VerificationCapability[] = [
@@ -370,7 +372,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const steps =
-        claimant.appliesChanges === true && claimant.readsProfiles === true
+        claimant.appliesChanges === true && claimant.pushesFinishedWork === true && claimant.readsProfiles === true
           ? []
           : yield* db
               .select({
@@ -387,9 +389,14 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
               .where(
                 and(
-                  offeredStep(db, { ...claimant, appliesChanges: true, readsProfiles: true }, now),
+                  offeredStep(
+                    db,
+                    { ...claimant, appliesChanges: true, pushesFinishedWork: true, readsProfiles: true },
+                    now
+                  ),
                   or(
                     claimant.appliesChanges === true ? undefined : agentStepNeedColumns.appliesChange,
+                    claimant.pushesFinishedWork === true ? undefined : agentStepNeedColumns.finishedWork,
                     claimant.readsProfiles === true ? undefined : agentStepNeedColumns.inRepository
                   )
                 )
@@ -398,13 +405,13 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const waiting = [
-        ...steps.map(({ choices, sandbox, appliesChange, inRepository, stepPlatform, ...step }) => ({
+        ...steps.map(({ choices, sandbox, appliesChange, finishedWork, inRepository, stepPlatform, ...step }) => ({
           ...step,
           need: {
             kind: 'agent_step',
             choices,
             sandbox,
-            capabilities: agentStepCapabilities({ appliesChange, inRepository }),
+            capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository }),
             projectPlatform: stepPlatform
           } satisfies WorkNeed
         })),

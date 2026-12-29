@@ -222,6 +222,8 @@ export type ProgramStepLaunch = {
   readonly mergeTarget?: string
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
+  /** The agent's work is finished and held at the attempt's checkpoint, as the forge refused its push: no agent runs again. */
+  readonly finishedWork?: true
   /** The Step is handed no steers: they wait for the Run's next agent Step that takes them. */
   readonly steers?: 'leave'
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
