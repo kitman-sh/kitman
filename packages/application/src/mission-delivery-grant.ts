@@ -133,30 +133,36 @@ export const isHumanStartedReleaseRun = (
   run.startedByRunId === null &&
   (isHumanStartedRun(run) || run.triggerJson.metadata?.['releaseNowByHuman'] === true)
 
-/** The Mission's grant that holds at `now`: neither revoked nor expired, of a Mission that has not ended. */
+/**
+ * The Mission's grant that holds at `now`: neither revoked nor expired, of a Mission that has not ended. A revocation
+ * under way is waited for, so none that has committed is missed, unless `lock` is false, for a read that allows nothing.
+ */
 export const liveDeliveryGrantIn = (
   tx: Transaction,
-  { workspaceId, missionId, now }: { readonly workspaceId: string; readonly missionId: string; readonly now: Date }
-) =>
-  Effect.map(
-    tx
-      .select({ grant: missionDeliveryGrants })
-      .from(missionDeliveryGrants)
-      .innerJoin(missions, eq(missions.id, missionDeliveryGrants.missionId))
-      .where(
-        and(
-          eq(missionDeliveryGrants.workspaceId, workspaceId),
-          eq(missionDeliveryGrants.missionId, missionId),
-          sql`${missionDeliveryGrants.revokedAt} IS NULL`,
-          sql`(${missionDeliveryGrants.expiresAt} IS NULL OR ${missionDeliveryGrants.expiresAt} > ${now.toISOString()}::timestamptz)`,
-          notInArray(missions.status, ['completed', 'canceled'])
-        )
+  {
+    workspaceId,
+    missionId,
+    now,
+    lock = true
+  }: { readonly workspaceId: string; readonly missionId: string; readonly now: Date; readonly lock?: boolean }
+) => {
+  const live = tx
+    .select({ grant: missionDeliveryGrants })
+    .from(missionDeliveryGrants)
+    .innerJoin(missions, eq(missions.id, missionDeliveryGrants.missionId))
+    .where(
+      and(
+        eq(missionDeliveryGrants.workspaceId, workspaceId),
+        eq(missionDeliveryGrants.missionId, missionId),
+        sql`${missionDeliveryGrants.revokedAt} IS NULL`,
+        sql`(${missionDeliveryGrants.expiresAt} IS NULL OR ${missionDeliveryGrants.expiresAt} > ${now.toISOString()}::timestamptz)`,
+        notInArray(missions.status, ['completed', 'canceled'])
       )
-      // A revocation under way is waited for, so none that has committed is missed.
-      .for('share', { of: missionDeliveryGrants })
-      .limit(1),
-    ([row]) => row?.grant
-  )
+    )
+    .limit(1)
+
+  return Effect.map(lock ? live.for('share', { of: missionDeliveryGrants }) : live, ([row]) => row?.grant)
+}
 
 export const grantCovers = (
   grant: Pick<DeliveryGrantRow, 'ceiling' | 'deployTargetsJson'>,

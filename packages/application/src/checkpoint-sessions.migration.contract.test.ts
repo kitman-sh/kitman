@@ -39,6 +39,8 @@ const workUnitHostCause = '20261225175131_work_unit_host_cause'
 
 const unrecordedLeases = await Effect.runPromise(migrationNamed('unrecorded_leases'))
 
+const unrecordedClaims = await Effect.runPromise(migrationNamed('unrecorded_claims'))
+
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
 const countedSessionKey = 'step-checkpoints/workspace/review-1/session.gz'
@@ -195,7 +197,8 @@ contract('keeping checkpoint sessions as Run Files', () => {
                 runnerReplicaClaimTurn,
                 resourceClasses,
                 workUnitHostCause,
-                unrecordedLeases
+                unrecordedLeases,
+                unrecordedClaims
               ],
               name => migrations.apply(name)
             )
