@@ -2,44 +2,51 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
-import { machineProcesses, psProcesses } from './machine-processes'
+import { CheckPostgresImage } from './check-postgres-container'
+import { runCommand } from './command'
+import { machineProcesses } from './machine-processes'
 
-const second = 1000
+const visible = await Effect.runPromise(machineProcesses)
 
-const minute = 60 * second
-
-const hour = 60 * minute
-
-describe('psProcesses', () => {
-  it('reads each pid, age and command line', () => {
-    expect(
-      psProcesses(
-        '      1 5-11:57:45 /sbin/init splash\n  35460    02:03:04 kitman mcp run\n 628972       17:30 kitman verify run\n'
-      )
-    ).toEqual([
-      { pid: 1, ageMillis: 5 * 24 * hour + 11 * hour + 57 * minute + 45 * second, command: '/sbin/init splash' },
-      { pid: 35_460, ageMillis: 2 * hour + 3 * minute + 4 * second, command: 'kitman mcp run' },
-      { pid: 628_972, ageMillis: 17 * minute + 30 * second, command: 'kitman verify run' }
-    ])
-  })
-
-  it('reads none of a listing with a row it cannot read', () => {
-    expect(psProcesses(' 1 5-11:57:45 /sbin/init\n 2 - kitman verify run\n')).toBeUndefined()
-    expect(psProcesses('')).toBeUndefined()
-  })
-})
-
-const visible = await Effect.runPromise(machineProcesses.pipe(Effect.provide(BunServices.layer)))
+const dockerHere = await Effect.runPromise(
+  runCommand('docker', ['image', 'inspect', CheckPostgresImage]).pipe(
+    Effect.as(visible !== undefined),
+    Effect.orElseSucceed(() => false),
+    Effect.provide(BunServices.layer)
+  )
+)
 
 describe.skipIf(visible === undefined)('machineProcesses', () => {
-  it.live('finds a running process by its whole command line', () =>
+  it.live('finds a running process with its parent, exact arguments, program and start', () =>
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-      const child = yield* spawner.spawn(ChildProcess.make('sh', ['-c', 'sleep 300; :', 'kitman', 'verify', 'run']))
-      const found = (yield* machineProcesses)?.find(({ pid }) => pid === child.pid)
+      const argv = ['sh', '-c', 'sleep 300; :', 'two words', '']
+      const child = yield* spawner.spawn(ChildProcess.make('sh', argv.slice(1)))
+      const processes = (yield* machineProcesses) ?? []
+      const own = processes.find(({ pid }) => pid === process.pid)
+      const found = processes.find(({ pid }) => pid === child.pid)
 
-      expect(found?.command).toMatch(/ kitman verify run$/)
-      expect(found?.ageMillis).toBeLessThan(minute)
+      expect(own?.executable).toBe(process.execPath)
+      expect(found).toMatchObject({ parent: process.pid, argv })
+      expect(found?.startedAt).toBeGreaterThan(own?.startedAt ?? Infinity)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe.skipIf(!dockerHere)('machineProcesses beside docker', () => {
+  it.live("finds a container's process by the pid docker gives, in a cgroup named for it", () =>
+    Effect.gen(function* () {
+      const id = yield* Effect.acquireRelease(
+        Effect.map(
+          runCommand('docker', ['run', '--detach', '--rm', '--entrypoint', 'sleep', CheckPostgresImage, '300']),
+          started => started.trim()
+        ),
+        started => Effect.ignore(runCommand('docker', ['rm', '--force', '--volumes', started]))
+      )
+
+      const pid = Number(yield* runCommand('docker', ['inspect', '--format', '{{.State.Pid}}', id]))
+
+      expect((yield* machineProcesses)?.find(process => process.pid === pid)?.cgroup).toContain(id)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

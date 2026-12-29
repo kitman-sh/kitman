@@ -1,4 +1,4 @@
-import * as Clock from 'effect/Clock'
+import { newerKitmanVersion } from '@kitman/core'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import type * as Scope from 'effect/Scope'
@@ -93,13 +93,6 @@ const removeCheckPostgresOfGoneProcesses = checkPostgresProcesses.pipe(
   Effect.flatMap(containers => removeContainers(containers.flatMap(({ id, state }) => (state === 'gone' ? [id] : []))))
 )
 
-/** `docker ps`'s `.CreatedAt`, such as `2026-12-21 18:06:39 +0100 CET`, in milliseconds; NaN for anything else. */
-const createdAtMillis = (createdAt: string) => {
-  const [date, time, zone = ''] = createdAt.split(' ')
-
-  return Date.parse(`${date}T${time}${zone.replace(/^([+-]\d{2})(\d{2})$/, '$1:$2')}`)
-}
-
 /** The check Postgres containers of a `kitman verify run` of Kitman before 0.145.2, which names no process on them. */
 const unnamedVerifyRunCheckPostgres = Effect.map(
   runCommand(
@@ -110,50 +103,97 @@ const unnamedVerifyRunCheckPostgres = Effect.map(
       '--filter',
       `label=${CheckPostgresLabel}=${verifyRunOwner}`,
       '--format',
-      `{{.ID}}\t{{.CreatedAt}}\t{{.Label "${CheckPostgresProcessLabel}"}}`
+      `{{.ID}} {{.Label "${CheckPostgresProcessLabel}"}}`
     ],
     { timeout: '10 seconds' }
   ),
   listing =>
     listing.split('\n').flatMap(line => {
-      const [id = '', createdAt = '', owner = ''] = line.split('\t').map(field => field.trim())
+      const [id = '', owner] = line.trim().split(/\s+/)
 
-      return id === '' || owner !== '' ? [] : [{ id, createdAt: createdAtMillis(createdAt) }]
+      return id === '' || owner !== undefined ? [] : [id]
     })
 )
 
-/** A command line that may start a `kitman verify run`'s Postgres: that command, or a Runner, whose queue runs it. */
-const startsVerifyRuns = /(?:^|\s)(?:verify(?:\s+-\S+(?:\s+[^-\s]\S*)?)*?\s+run|runner\s+start)(?:\s|$)/
+/** Each running container's full id, and its process as the daemon's machine numbers it. */
+const containerPids = (ids: readonly string[]) =>
+  Effect.map(
+    runCommand('docker', ['inspect', '--format', '{{.Id}} {{.State.Pid}}', ...ids], { timeout: '10 seconds' }),
+    listing =>
+      listing.split('\n').flatMap(line => {
+        const [id = '', pid] = line.trim().split(/\s+/)
 
-/** How far a correction of the machine's clock may put a container's creation before its process's start. */
-const clockCorrection = 5 * 60_000
+        return id === '' || !(Number(pid) > 0) ? [] : [{ id, pid: Number(pid) }]
+      })
+  )
 
-const mayOwn = (containerAge: number) => (candidate: MachineProcess) =>
-  candidate.pid !== process.pid &&
-  startsVerifyRuns.test(candidate.command) &&
-  candidate.ageMillis + clockCorrection >= containerAge
+/** Where `argv` names the command `kitman <group> <action>`, however `kitman` was started; -1 for another. */
+const commandIndex = ({ argv }: MachineProcess, group: string, action: string) => {
+  const index = argv.indexOf(group)
+
+  return argv.includes(action, index + 1) ? index : -1
+}
+
+/** The version of a `kitman` of the managed install, from its program's file. */
+const managedVersion = ({ executable }: MachineProcess) =>
+  /\/kitman\/versions\/v?(\d+\.\d+\.\d+)\/kitman(?: \(deleted\))?$/.exec(executable ?? '')?.[1]
+
+/** Whether the process is known to be of a Kitman that names its process on the check Postgres it starts. */
+const namesItself = (candidate: MachineProcess) => {
+  const version = managedVersion(candidate)
+
+  return candidate.pid === process.pid || (version !== undefined && !newerKitmanVersion('0.145.2', version))
+}
+
+/**
+ * Whether `parent` is the Runner supervisor that started `child`, not a wrapper such as `timeout`: it is a `kitman`
+ * itself, or runs from the same checkout.
+ */
+const supervises = (parent: MachineProcess, child: MachineProcess) => {
+  if (child.parent !== parent.pid) return false
+  const program = parent.argv.slice(0, commandIndex(parent, 'runner', 'start'))
+
+  return program.length === 1 || program.every((argument, index) => argument === child.argv[index])
+}
+
+/**
+ * The processes that may have started a check Postgres without naming themselves on it: a `kitman verify run`, or a
+ * Runner, whose queue runs checks. Supervised Runners came after 0.145.2, so neither they nor their supervisors do.
+ */
+const unnamedOwners = (processes: readonly MachineProcess[]) => {
+  const runners = processes.filter(candidate => commandIndex(candidate, 'runner', 'start') !== -1)
+
+  const unsupervised = runners.filter(
+    runner => !runners.some(other => supervises(runner, other) || supervises(other, runner))
+  )
+
+  return [...processes.filter(candidate => commandIndex(candidate, 'verify', 'run') !== -1), ...unsupervised].filter(
+    candidate => !namesItself(candidate)
+  )
+}
 
 const removeUnnamedVerifyRunCheckPostgres = Effect.gen(function* () {
-  const containers = yield* unnamedVerifyRunCheckPostgres
+  const ids = yield* unnamedVerifyRunCheckPostgres
 
-  if (containers.length === 0) return
+  if (ids.length === 0) return
 
-  // On another machine's daemon, the run may go on there.
+  // Others can reach a daemon that listens elsewhere from machines whose processes this one does not see.
   if ((yield* dockerEndpoint)?.kind !== 'unix') return
+  const containers = yield* containerPids(ids)
 
-  // Then this process's own containers could be among them.
-  if ((yield* processIdentity(process.pid)) === undefined) return
-
-  // Read after the containers, so the process of each one listed is already there.
+  // Read after the containers, so the owner of each one listed is already there.
   const processes = yield* yield* MachineProcesses
 
   if (processes === undefined) return
-  const now = yield* Clock.currentTimeMillis
+  const owners = unnamedOwners(processes)
 
   yield* removeContainers(
-    containers.flatMap(({ id, createdAt }) =>
-      Number.isNaN(createdAt) || processes.some(mayOwn(now - createdAt)) ? [] : [id]
-    )
+    containers.flatMap(({ id, pid }) => {
+      // A Unix socket can lead to a VM or another machine, where the pid is not this container's process.
+      const container = processes.find(candidate => candidate.pid === pid && candidate.cgroup.includes(id))
+
+      return container === undefined || owners.some(({ startedAt }) => startedAt <= container.startedAt) ? [] : [id]
+    })
   )
 })
 

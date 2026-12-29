@@ -1,59 +1,79 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- reads /proc synchronously, for callers given no FileSystem
-import { readFileSync, readlinkSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
-import type { ChildProcessSpawner } from 'effect/process'
-import { runCommand } from './command'
+import { procStatFields } from './process-identity'
 
-export type MachineProcess = { readonly pid: number; readonly ageMillis: number; readonly command: string }
+export type MachineProcess = {
+  readonly pid: number
+  readonly parent: number
+  /** In milliseconds since the machine's boot, which no correction of its clock moves. */
+  readonly startedAt: number
+  readonly argv: readonly string[]
+  /** The program's file; `undefined` when this user may not see it, as for another user's process. */
+  readonly executable: string | undefined
+  /** The contents of its `/proc/<pid>/cgroup`. */
+  readonly cgroup: string
+}
 
 /** The inode Linux gives the PID namespace that sees every process of the machine, containers' included. */
 const initialPidNamespace = 'pid:[4026531836]'
 
-/** Whether `ps` shows this process the command line of every other, whoever's it is. */
-const seesEveryProcess = Effect.sync(() => {
-  if (process.platform !== 'linux') return process.platform === 'darwin'
+/** Linux counts a process's start in these, whatever the kernel's own tick is. */
+const millisPerTick = 10
 
+/** Whether `/proc` shows this process every other, whoever's it is. */
+const seesEveryProcess = () =>
+  process.platform === 'linux' &&
+  readlinkSync('/proc/self') === String(process.pid) &&
+  readlinkSync('/proc/self/ns/pid') === initialPidNamespace &&
+  // Empty or unreadable where /proc is mounted with `hidepid`.
+  readFileSync('/proc/1/cmdline', 'utf8') !== ''
+
+const executableOf = (pid: number) => {
   try {
-    return (
-      readlinkSync('/proc/self') === String(process.pid) &&
-      readlinkSync('/proc/self/ns/pid') === initialPidNamespace &&
-      // Empty or unreadable where /proc is mounted with `hidepid`.
-      readFileSync('/proc/1/cmdline', 'utf8') !== ''
-    )
+    return readlinkSync(`/proc/${pid}/exe`)
   } catch {
-    return false
+    return undefined
+  }
+}
+
+/** The process `pid`; none when it ended meanwhile. */
+const readProcess = (pid: number): readonly MachineProcess[] => {
+  try {
+    const stat = procStatFields(readFileSync(`/proc/${pid}/stat`, 'utf8'))
+
+    return [
+      {
+        pid,
+        parent: Number(stat.parent),
+        startedAt: Number(stat.startedAt) * millisPerTick,
+        argv: readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').slice(0, -1),
+        executable: executableOf(pid),
+        cgroup: readFileSync(`/proc/${pid}/cgroup`, 'utf8')
+      }
+    ]
+  } catch (error) {
+    if (!existsSync(`/proc/${pid}`)) return []
+    throw error
+  }
+}
+
+/** Every process of this machine, whoever's it is; `undefined` when this process may not see them all, as on macOS. */
+export const machineProcesses = Effect.sync((): readonly MachineProcess[] | undefined => {
+  try {
+    return seesEveryProcess()
+      ? readdirSync('/proc')
+          .filter(name => /^\d+$/.test(name))
+          .flatMap(name => readProcess(Number(name)))
+      : undefined
+  } catch {
+    return undefined
   }
 })
 
-/** The rows of `ps -o pid=,etime=,args=`; `undefined` when there are none or one cannot be read. */
-export const psProcesses = (listing: string): readonly MachineProcess[] | undefined => {
-  const rows = listing.split('\n').filter(row => row.trim() !== '')
-
-  const processes = rows.flatMap(row => {
-    const [, pid, days = '0', hours = '0', minutes, seconds, command = ''] =
-      /^\s*(\d+)\s+(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)(?:\s+(.*))?$/.exec(row) ?? []
-
-    if (pid === undefined) return []
-
-    const ageSeconds = ((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds)
-
-    return [{ pid: Number(pid), ageMillis: ageSeconds * 1000, command }]
-  })
-
-  return rows.length === 0 || processes.length < rows.length ? undefined : processes
-}
-
-/** Every process of this machine, whoever's it is; `undefined` when this process may not see them all. */
-export const machineProcesses = Effect.gen(function* () {
-  if (!(yield* seesEveryProcess)) return undefined
-
-  return psProcesses(
-    yield* runCommand('ps', ['-axww', '-o', 'pid=,etime=,args='], { timeout: '10 seconds', env: { LC_ALL: 'C' } })
-  )
-}).pipe(Effect.orElseSucceed(() => undefined))
-
 /** What {@link machineProcesses} finds; tests substitute a machine's. */
-export const MachineProcesses = Context.Reference<
-  Effect.Effect<readonly MachineProcess[] | undefined, never, ChildProcessSpawner.ChildProcessSpawner>
->('kitman/agent-runtime/MachineProcesses', { defaultValue: () => machineProcesses })
+export const MachineProcesses = Context.Reference<Effect.Effect<readonly MachineProcess[] | undefined>>(
+  'kitman/agent-runtime/MachineProcesses',
+  { defaultValue: () => machineProcesses }
+)
