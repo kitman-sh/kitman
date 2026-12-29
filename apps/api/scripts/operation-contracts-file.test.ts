@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import type { JsonValue } from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
@@ -9,56 +10,102 @@ import { operationContractsFile } from './operation-contracts-file'
 
 const generatedPath = 'packages/sdk/src/openapi-operation-contracts.generated.ts'
 
-const gitAttributes = new URL('../../../.gitattributes', import.meta.url).pathname
+const task = { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' } } }
 
-const listTasks = {
-  schemas: { aaaa: { type: 'object', title: 'ListTasksInput' }, bbbb: { type: 'array', title: 'Tasks' } },
-  contracts: { listTasks: { inputSchemaId: 'aaaa', outputSchemaId: 'bbbb' } }
-}
-
-describe('operationContractsFile', () => {
-  it('puts each schema and each operation on a line of its own', () => {
-    const lines = operationContractsFile(listTasks.schemas, listTasks.contracts).split('\n')
-
-    expect(lines.filter(line => line.includes('ListTasksInput'))).toHaveLength(1)
-    expect(lines.filter(line => /\bTasks\b/u.test(line))).toHaveLength(1)
-    expect(lines.filter(line => line.includes('listTasks'))).toHaveLength(1)
-  })
-
-  it.effect('conflicts, rather than merging lines, when two branches change the same operation', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const repository = yield* contractsRepository(operationContractsFile(listTasks.schemas, listTasks.contracts))
-
-      yield* repository.git('checkout', '--quiet', '-b', 'one')
-      yield* repository.commit(
-        'listTasks returns Teams',
-        operationContractsFile(
-          { ...listTasks.schemas, cccc: { type: 'object', title: 'Teams' } },
-          { listTasks: { inputSchemaId: 'aaaa', outputSchemaId: 'cccc' } }
-        )
-      )
-
-      yield* repository.git('checkout', '--quiet', 'main')
-      yield* repository.git('checkout', '--quiet', '-b', 'two')
-      yield* repository.commit(
-        'listTasks returns Templates',
-        operationContractsFile(
-          { ...listTasks.schemas, cccd: { type: 'object', title: 'Templates' } },
-          { listTasks: { inputSchemaId: 'aaaa', outputSchemaId: 'cccd' } }
-        )
-      )
-
-      expect(yield* repository.gitExit('merge', '--no-edit', 'one')).not.toBe(0)
-      expect(yield* repository.git('diff', '--name-only', '--diff-filter=U')).toBe(`${generatedPath}\n`)
-
-      const merged = yield* fs.readFileString(repository.generated)
-      expect(merged.split('\n').filter(line => line.includes('"listTasks"'))).toHaveLength(1)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+const withField = (name: string, after: string) => ({
+  ...task,
+  properties: Object.fromEntries(
+    Object.entries(task.properties).flatMap(entry =>
+      entry[0] === after ? [entry, [name, { type: 'number' }]] : [entry]
+    )
   )
 })
 
-/** A git repository with this repository's `.gitattributes` and `initial` as the generated contracts on `main`. */
+/** The contracts of operations that each take and return `schema`, by a hash as the generator makes them. */
+const fileOf = (operations: { readonly [name: string]: { readonly [field: string]: JsonValue } }) =>
+  operationContractsFile(
+    Object.fromEntries(Object.entries(operations).map(([name, schema]) => [`hash of ${name}`, schema])),
+    Object.fromEntries(
+      Object.keys(operations).map(name => [
+        name,
+        { inputSchemaId: `hash of ${name}`, outputSchemaId: `hash of ${name}` }
+      ])
+    )
+  )
+
+const base = { getTask: task, listTasks: task }
+
+/** What git makes of two branches from `base`: the merged file, or undefined for a conflict. */
+const mergeOf = (one: string, two: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const repository = yield* contractsRepository(fileOf(base))
+
+    yield* repository.git('checkout', '--quiet', '-b', 'one')
+    yield* repository.commit('one', one)
+    yield* repository.git('checkout', '--quiet', 'main')
+    yield* repository.git('checkout', '--quiet', '-b', 'two')
+    yield* repository.commit('two', two)
+
+    return (yield* repository.gitExit('merge', '--no-edit', 'one')) === 0
+      ? yield* fs.readFileString(repository.generated)
+      : undefined
+  }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+
+describe('operationContractsFile', () => {
+  it.effect('exports each schema by its operation, whatever characters it has', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-contracts-' })
+      const schema = { ...task, description: 'A `Task`, "quoted", ${not} $code, \\n and \n — ›' }
+
+      yield* fs.writeFileString(path.join(directory, 'contracts.ts'), fileOf({ getTask: schema }))
+
+      const written = yield* Effect.promise(() => import(path.join(directory, 'contracts.ts')))
+
+      expect(written.generatedOpenApiOperationContracts).toEqual({
+        getTask: { inputSchemaId: 'getTask.input', outputSchemaId: 'getTask.output' }
+      })
+      expect(written.generatedOpenApiSchemas).toEqual({ 'getTask.input': schema, 'getTask.output': schema })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('merges two branches that each add an operation', () =>
+    Effect.gen(function* () {
+      const merged = yield* mergeOf(
+        fileOf({ ...base, archiveTask: task }),
+        fileOf({ ...base, updateTask: withField('done', 'id') })
+      )
+
+      expect(merged).toBe(fileOf({ ...base, archiveTask: task, updateTask: withField('done', 'id') }))
+    })
+  )
+
+  it.effect('merges two branches that change a type the same operations use', () =>
+    Effect.gen(function* () {
+      const changed = (schema: typeof task) => ({ getTask: schema, listTasks: schema })
+      const merged = yield* mergeOf(fileOf(changed(withField('a', 'id'))), fileOf(changed(withField('b', 'title'))))
+
+      const both = {
+        ...task,
+        properties: { id: { type: 'string' }, a: { type: 'number' }, title: { type: 'string' }, b: { type: 'number' } }
+      }
+
+      expect(merged).toBe(fileOf(changed(both)))
+    })
+  )
+
+  it.effect('conflicts when two branches change the same value', () =>
+    Effect.gen(function* () {
+      const described = (description: string) => fileOf({ ...base, listTasks: { ...task, type: description } })
+
+      expect(yield* mergeOf(described('array'), described('string'))).toBeUndefined()
+    })
+  )
+})
+
+/** A git repository with `initial` as the generated contracts on `main`. */
 const contractsRepository = (initial: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -117,7 +164,6 @@ const contractsRepository = (initial: string) =>
       })
 
     yield* fs.makeDirectory(path.dirname(generated), { recursive: true })
-    yield* fs.writeFileString(path.join(repository, '.gitattributes'), yield* fs.readFileString(gitAttributes))
     yield* git('init', '--quiet', '--initial-branch=main')
     yield* commit('base', initial)
 

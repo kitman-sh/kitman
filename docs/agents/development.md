@@ -175,7 +175,7 @@ An image that has `kitman-environment-ready` on its `PATH` is started only once 
 
 ## Docs index
 
-The CLI and Code Mode search a docs index built from `apps/web/content/docs` and the SDK's Kit, Agent and Loop types, generated into `apps/mcp/src/docs/docs-index.generated.ts`. After changing either, regenerate it with `bun apps/mcp/scripts/generate-docs-index.ts`; `docs-search.test.ts` fails while it is out of date. The site renders the same guides at `/docs/<slug>`, and the app at `/knowledge/docs/<slug>`; a section's link is its heading's id there.
+The CLI and Code Mode search a docs index built from `apps/web/content/docs` and the SDK's Kit, Agent and Loop types, generated into `apps/mcp/src/docs/docs-index.generated.ts` with a line for each line of a guide, so git merges changes to different ones. After changing either, regenerate it with `bun apps/mcp/scripts/generate-docs-index.ts`; `docs-search.test.ts` fails while it is out of date. The site renders the same guides at `/docs/<slug>`, and the app at `/knowledge/docs/<slug>`; a section's link is its heading's id there.
 
 ## The public site
 
@@ -222,7 +222,7 @@ It also ranks the Runs by tokens per Loop, Step, Agent and Run, `--limit` rows e
 
 When changing API contracts, inspect [the contract generator](../../apps/api/scripts/generate-code-mode-contracts.ts) and regenerate with `bun --filter @kitman/api generate:code-mode-contracts`. Include generated changes with their source change. The API test script checks generated contract freshness before running tests.
 
-`packages/sdk/src/openapi-operation-contracts.generated.ts` holds one schema or operation per line. `.gitattributes` marks it `-merge`, so a merge where both sides changed it conflicts instead of merging its lines: two lines for one operation would leave a duplicate key, and a clean line merge can still miss a schema the merged sources need. Don't settle that conflict by hand; regenerate the file from the merged sources, as [after merging the target branch](#after-merging-the-target-branch) says. The freshness check fails until you do.
+`packages/sdk/src/openapi-operation-contracts.generated.ts` holds each operation's schemas spelled out, one value per line, so git merges two branches that change different operations or fields. A clean merge can still lack what the merged sources need, such as one branch's new field in an operation the other added. The freshness check fails then. Regenerate the file, as [after merging the target branch](#after-merging-the-target-branch) says; do that for a conflict in it too, and don't settle it by hand.
 
 Database commands are separate: `db:generate` generates migrations, while `db:migrate` applies them to the configured database. Select the command that matches the requested work.
 
