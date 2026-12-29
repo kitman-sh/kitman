@@ -109,7 +109,7 @@ import {
 } from './command-repositories'
 import { readTagVersions } from './tag-versions'
 import { readCommitHistory } from './commit-history'
-import { changedFilesBetween } from './changed-checks'
+import { changedFilesBetween, deletedFilesBetween } from './changed-checks'
 import {
   checkDockerAlias,
   checkDockerClientConfig,
@@ -2115,7 +2115,10 @@ const compareRevisions = (work: VerificationWorkUnit, spec: CompareSpec, checkou
     return yield* completed({ history: read.history })
   })
 
-/** The Surfaces the repository declares at the Run's base branch head, or which of those named a change touches. */
+/**
+ * The Surfaces the repository declares at the Run's base branch head, which of those named a change touches, or which
+ * of the files named it deletes.
+ */
 const readSurfacesOf = (work: VerificationWorkUnit, spec: SurfacesSpec, checkouts: ReturnType<typeof runCheckouts>) =>
   Effect.gen(function* () {
     if (spec.kind === 'describe') {
@@ -2132,6 +2135,12 @@ const readSurfacesOf = (work: VerificationWorkUnit, spec: SurfacesSpec, checkout
     const { checkout, completed } = yield* checkoutWithTags(work, checkouts)
 
     for (const commit of [spec.from, spec.to]) yield* checkouts.hold(work.repoBinding, commit)
+
+    if (spec.kind === 'deleted') {
+      const deleted = new Set(yield* deletedFilesBetween(gitAt(checkout), spec.from, spec.to))
+
+      return yield* completed({ surfaces: { kind: 'deleted', files: spec.files.filter(file => deleted.has(file)) } })
+    }
 
     const changed = yield* changedFilesBetween(gitAt(checkout), spec.from, spec.to)
 

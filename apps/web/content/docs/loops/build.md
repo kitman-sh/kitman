@@ -135,6 +135,7 @@ Mostly for the Loops that start this one.
 | `scope` | The last review's scope judgement, which a Build fixing what it left takes as `scope`. |
 | `blockingCounts` | Each Review round's blocking count, first to last, which decides whether a Rebuild may follow. |
 | `judgedCriteria` | The Task's acceptance criteria as Kitman read them for the last review, which judged them; absent for a Build without a Task. |
+| `look` | What the last review round saw of each Surface the change touches, before and after it, as Run Files; absent when it touches none. |
 | `followUp` | The follow-up Task that lists the minor findings Review left; absent when the Build knows of none. |
 | `approval` | Whether the last Review's approval was recorded, or why not, when nothing was left unsettled. |
 | `landed` | What Conductor did with the ChangeRequest, when the Build was told to land it. |

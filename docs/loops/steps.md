@@ -94,6 +94,24 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 
 ## From `@kitman-sh/software-engineering`
 
+### `surfaceLooked`
+
+`steps.surfaceLooked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/look.ts`](../../kits/software-engineering/src/look.ts). Called by Build, Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `surface` | `string` | yes |  |
+| `described` | `{ binding, surfaces, problems }` | yes |  |
+| `looker` | `string` | yes |  |
+| `from` | `string` | yes |  |
+| `to` | `string` | yes |  |
+| `files` | `number` | yes | The Run Files this Look may keep. |
+| `open` | `({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats? })[]` | yes | The open findings of earlier Looks at this Surface. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ surface: string; outcome: 'no-targets' \| 'no-capture' \| 'not-up' \| 'unsupported' \| 'capture-failed' \| 'looked'; reason?: string; pairs: ({ target, variant, before?, after?, cause? })[]; findings: ({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats? })[]; absenceUnproven?: ({ target, removedFile, causes })[] }` |
+
 ### `currentCriteria`
 
 Not exported: another Step of [`kits/software-engineering/src/current-criteria.ts`](../../kits/software-engineering/src/current-criteria.ts) calls it. Called by Build.
@@ -1243,6 +1261,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge?, gaps?, judged? }` | no | That earlier review's scope judgement, which the first round judges again. |
 | `answeredCriteria` | `string[]` | no | The Task's acceptance criteria as Kitman read them when the implementer answered them. With it, each round reads them again before its Review, which judges them as the Task has them then. |
 | `judgedCriteria` | `string[]` | no | The Task's acceptance criteria the earlier review that gave `earlier` and `scope` judged; when the Task has others now, the first round judges them afresh. |
+| `look` | `{ described, looker }` | no | Looks at each Surface the change touches, beside each Review, at the commits the round pinned; no Look when left out. The calling Loop needs the `surfaces` capability. |
 | `round` | `number` | yes |  |
 | `maxRounds` | `number` | no | The rounds the rally has before it stops. |
 | `rebuttals` | `({ findingId, reason })[]` | yes | For the reviewers to judge. |
@@ -1250,7 +1269,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Reviewed` | result | `head`, `rebound?`, `conflict?`, `findings`, `verdicts`, `scope?`, `outOfScopeFindings?`, `criteria?`, `review` |
+| `Reviewed` | result | `head`, `rebound?`, `conflict?`, `findings`, `verdicts`, `scope?`, `outOfScopeFindings?`, `criteria?`, `review`, `looked?` |
 | `SameEvidence` | result | `head`, `rebound?`, `conflict?` |
 | `Unchanged` | result | `head`, `reverted` |
 | `BaseUnpinned` | error | `message` |
@@ -1311,6 +1330,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge?, gaps?, judged? }` | no | That earlier review's scope judgement, which the first round judges again. |
 | `answeredCriteria` | `string[]` | no | The Task's acceptance criteria as Kitman read them when the implementer answered them. With it, each round reads them again before its Review, which judges them as the Task has them then. |
 | `judgedCriteria` | `string[]` | no | The Task's acceptance criteria the earlier review that gave `earlier` and `scope` judged; when the Task has others now, the first round judges them afresh. |
+| `look` | `{ described, looker }` | no | Looks at each Surface the change touches, beside each Review, at the commits the round pinned; no Look when left out. The calling Loop needs the `surfaces` capability. |
 | `maxRounds` | `number` | yes | Review rounds before the rally stops. |
 | `guidance` | `string` | no | What the fixer is told before the findings, such as what each fix has to keep. |
 | `fixes` | `'open' \| 'blocking'` | no | What each round fixes; `open` when left out. `open`: every open finding and what Review finds not done of the Task, each fixed or rebutted, until the rally stops. `blocking`: what blocks alone, none of it rebutted, until nothing blocks or the last round; what Review finds not done is only reported, in `scope`. |
@@ -1318,10 +1338,10 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Settled` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
-| `DisputeStands` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
-| `FindingsReturned` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
-| `RoundCap` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?` |
+| `Settled` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?`, `look?` |
+| `DisputeStands` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?`, `look?` |
+| `FindingsReturned` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?`, `look?` |
+| `RoundCap` | result | `head`, `round`, `settled`, `scope?`, `criteria?`, `outOfScope`, `blockingCounts`, `review`, `claims`, `conflicts`, `reproducing?`, `conclusion?`, `look?` |
 | `Unchanged` | result | `head`, `reverted` |
 | `BaseUnpinned` | error | `message` |
 | `Halted` | error | `reason`, `message`, `measurement?` |

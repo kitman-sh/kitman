@@ -34,6 +34,9 @@ export const surfacesDeferred = (step: string) =>
 export const changedSurfacesDeferred = (step: string) =>
   DurableDeferred.make(`changed_surfaces/${step}`, { success: Schema.Array(Schema.String), error: StepFailed })
 
+export const deletedFilesDeferred = (step: string) =>
+  DurableDeferred.make(`deleted_files/${step}`, { success: Schema.Array(Schema.String), error: StepFailed })
+
 const taken = <Success extends Schema.Constraint>(
   name: string,
   deferred: DurableDeferred.DurableDeferred<Success, typeof StepFailed>,
@@ -72,6 +75,26 @@ export const changedSurfaces = (
           from: change.from,
           to: change.to,
           surfaces: described.surfaces.map(surface => ({ name: surface.name, paths: surface.paths }))
+        })
+  )
+
+/**
+ * Those of `files`, by their paths from the repository's root, that are in the commit `from` and not in `to`, each a
+ * full SHA. A renamed file is deleted at its old path; one that only changed, or that `from` lacks, is left out.
+ */
+export const deletedFiles = (
+  name: string,
+  files: readonly string[],
+  change: { readonly from: string; readonly to: string }
+) =>
+  takeStep(name, 'verify', 'verify', name =>
+    files.length === 0
+      ? Effect.succeed<readonly string[]>([])
+      : taken(name, deletedFilesDeferred(name), {
+          kind: 'deleted',
+          from: change.from,
+          to: change.to,
+          files: [...new Set(files)]
         })
   )
 

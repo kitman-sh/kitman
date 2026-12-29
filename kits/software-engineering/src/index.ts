@@ -54,6 +54,7 @@ import firewatch, {
 import { Implemented, implemented } from './implemented'
 import { landed } from './landed'
 import { Opened, opened } from './opened'
+import { SurfaceLook, surfaceLooked } from './look'
 import plan, {
   BranchBroken,
   branchChecked,
@@ -319,6 +320,7 @@ export const steps = {
   planReviewed,
   rallied,
   reviewed,
+  surfaceLooked,
   fixed,
   refined,
   reproduced,
@@ -433,6 +435,8 @@ export { BuildBlocked, RebuildUnchanged, Rebuilt, standing, TakenOver }
 export { ChangeBuilt, isNothingToDo, NothingToDo }
 
 export { landed }
+
+export { SurfaceLook, surfaceLooked }
 
 /** What Release's Steps end in, for a Layer that replaces one. */
 export {

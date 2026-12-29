@@ -743,6 +743,7 @@ describe('build', () => {
         expect(run.steps.map(step => step.name)).toEqual([
           'write-back:started',
           'criteria:start',
+          'surfaces',
           'implemented/implement',
           'implemented/declared',
           'rallied/reviewed/sync',
@@ -1424,9 +1425,10 @@ describe('build', () => {
         const reproduced = yield* testLoop(build, script(verified('r0', [check('regression', 'failed')])))
         const unreproduced = yield* testLoop(build, script(verified('r0', [check('regression', 'passed')])))
 
-        expect(reproduced.steps.map(step => step.name).slice(0, 5)).toEqual([
+        expect(reproduced.steps.map(step => step.name).slice(0, 6)).toEqual([
           'write-back:started',
           'criteria:start',
+          'surfaces',
           'reproduced/reproduce',
           'reproduced/verify',
           'implemented/implement'
@@ -2697,9 +2699,10 @@ describe('build', () => {
           activities
         })
 
-        expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 6)).toEqual([
           'write-back:started',
           'criteria:start',
+          'surfaces',
           'implemented/implement',
           'implemented/criteria',
           'implemented/declared'
@@ -4556,9 +4559,10 @@ describe('build', () => {
           activities: host().activities
         })
 
-        expect(run.steps.map(step => step.name).slice(0, 4)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
           'write-back:started',
           'criteria:start',
+          'surfaces',
           'reproduced/verify',
           'implemented/implement'
         ])
@@ -4645,6 +4649,7 @@ describe('build', () => {
           expect(run.steps.map(step => step.name)).toEqual([
             'write-back:started',
             'criteria:start',
+            'surfaces',
             'implemented/careful',
             'rallied/reviewed/sync',
             'rallied/reviewed/verify',

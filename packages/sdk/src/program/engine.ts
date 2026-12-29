@@ -63,6 +63,7 @@ import {
   surfacesDeferred,
   captureDeferred,
   changedSurfacesDeferred,
+  deletedFilesDeferred,
   commandDeferred,
   claimDeferred,
   letGoDeferred,
@@ -640,9 +641,9 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         deferredName: (commandLaunch !== undefined
           ? commandDeferred
           : launch.surfaces !== undefined
-            ? launch.surfaces.kind === 'changed'
-              ? changedSurfacesDeferred
-              : surfacesDeferred
+            ? { describe: surfacesDeferred, changed: changedSurfacesDeferred, deleted: deletedFilesDeferred }[
+                launch.surfaces.kind
+              ]
             : launch.train !== undefined
               ? trainDeferred
               : launch.compare !== undefined

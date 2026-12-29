@@ -4,7 +4,9 @@ import {
   type DescribedSurfacesReading,
   type SurfaceDefinition,
   type SurfaceRef,
-  type SurfaceRefusal
+  type SurfaceRefusal,
+  type SurfacesReading,
+  type SurfacesSpec
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { runs, stepAttempts } from '@kitman/db'
@@ -31,6 +33,15 @@ export const describedSurfaces = (repoBindingId: string, read: DescribedSurfaces
   })),
   problems: [...read.problems]
 })
+
+/** What the Step that asked for `spec` gives of what its Runner `read`; undefined when that answers something else. */
+export const surfacesResult = (spec: SurfacesSpec, repoBindingId: string, read: SurfacesReading | undefined) => {
+  if (spec.kind === 'describe') return read?.kind === 'described' ? describedSurfaces(repoBindingId, read) : undefined
+
+  if (spec.kind === 'changed') return read?.kind === 'changed' ? [...read.surfaces] : undefined
+
+  return read?.kind === 'deleted' ? [...read.files] : undefined
+}
 
 export const surfaceRefused = (refusal: SurfaceRefusal, message: string) => new ApplicationError(refusal, message)
 

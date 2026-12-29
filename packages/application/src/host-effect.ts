@@ -12,8 +12,10 @@ import {
   type SurfaceRef,
   tagVersion
 } from '@kitman/core'
+import { withRunFileAddresses } from '@kitman/core/run-file-link'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
+import { webAddress } from '@kitman/core/web-address'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -51,6 +53,7 @@ import {
   type ProgramLease,
   type RunChangeRequestTarget
 } from './program-run.store'
+import { runFileLink } from './run-file-search'
 
 /** A comment on one line of a file in the ChangeRequest's head. */
 export type ReviewAnchor = { readonly file: string; readonly line: number; readonly body: string }
@@ -1041,6 +1044,11 @@ const historyOf = (writer: RunChangeRequests): RevisionHistory => ({
   parents: revision => writer.parents({ revision })
 })
 
+/** Where people open Kitman, for what it links to from a forge. */
+export const WebAppUrl = Context.Reference<string>('@kitman/application/WebAppUrl', {
+  defaultValue: () => 'http://localhost:3010'
+})
+
 export const HostEffectsLive = Layer.effect(
   HostEffects,
   Effect.gen(function* () {
@@ -1048,6 +1056,10 @@ export const HostEffectsLive = Layer.effect(
     const events = yield* EventService
     const ledger = yield* ExternalEffectLedger
     const forges = yield* ForgeWrites
+    const webAppUrl = yield* WebAppUrl
+
+    const linkingRunFiles = (body: string, runId: string) =>
+      withRunFileAddresses(body, fileId => webAddress(webAppUrl, runFileLink(runId, fileId)))
 
     /** Refuses a Surface whose `baseCommit` is not on the first of its `branches` that exists. */
     const requireOnTarget = (ref: SurfaceRef, { repository, branches }: Omit<SurfaceStanding, 'definition'>) =>
@@ -1116,6 +1128,7 @@ export const HostEffectsLive = Layer.effect(
 
         const number = target.changeRequestNumber
         const { threadId, summary, anchors } = effect
+        const body = linkingRunFiles(effect.body, target.runId)
 
         const performed = yield* throughLedger(ledger, {
           prepared,
@@ -1125,15 +1138,15 @@ export const HostEffectsLive = Layer.effect(
             anchors !== undefined
               ? comments.anchor({ number, anchors, marker })
               : summary !== undefined
-                ? comments.upsert({ number, key: summary, body: effect.body })
+                ? comments.upsert({ number, key: summary, body })
                 : threadId === undefined
-                  ? comments.post({ number, body: effect.body, marker })
-                  : comments.reply({ number, threadId, body: effect.body, marker }),
+                  ? comments.post({ number, body, marker })
+                  : comments.reply({ number, threadId, body, marker }),
           lookup:
             anchors !== undefined
               ? comments.findAnchored({ number, count: anchors.length, marker })
               : summary !== undefined
-                ? comments.findUpserted({ number, key: summary, body: effect.body })
+                ? comments.findUpserted({ number, key: summary, body })
                 : threadId === undefined
                   ? comments.find({ number, marker })
                   : comments.findReply({ number, threadId, marker })
@@ -1196,9 +1209,9 @@ export const HostEffectsLive = Layer.effect(
         )
 
         const lookup = writer.find({ sourceBranch: target.sourceBranch, effectMarker: marker })
+        const body = linkingRunFiles(effect.body, target.runId)
 
-        const rewrite = (number: string) =>
-          writer.rewrite({ number, title: effect.title, body: effect.body, effectMarker: marker })
+        const rewrite = (number: string) => writer.rewrite({ number, title: effect.title, body, effectMarker: marker })
 
         const prepared = yield* prepareIn(ledger, {
           workUnitId: lease.workUnitId,
@@ -1224,7 +1237,7 @@ export const HostEffectsLive = Layer.effect(
                   sourceBranch: target.sourceBranch,
                   targetBranch: target.targetBranch,
                   title: effect.title,
-                  body: effect.body,
+                  body,
                   effectMarker: marker
                 })
               : yield* rewrite(existing.number)
@@ -1285,8 +1298,9 @@ export const HostEffectsLive = Layer.effect(
         const lookup = writer.find({ sourceBranch: target.sourceBranch, effectMarker: marker })
         const openNow = writer.openBetween({ sourceBranch: target.sourceBranch, targetBranch: target.targetBranch })
 
-        const rewrite = (number: string) =>
-          writer.rewrite({ number, title: request.title, body: request.body, effectMarker: marker })
+        const body = linkingRunFiles(request.body, target.runId)
+
+        const rewrite = (number: string) => writer.rewrite({ number, title: request.title, body, effectMarker: marker })
 
         const record = (opened: RunChangeRequest & { readonly title: string }, by: 'run' | 'person') =>
           Effect.gen(function* () {
@@ -1342,7 +1356,7 @@ export const HostEffectsLive = Layer.effect(
             sourceBranch: target.sourceBranch,
             targetBranch: target.targetBranch,
             title: request.title,
-            body: request.body,
+            body,
             effectMarker: marker
           })
           .pipe(
