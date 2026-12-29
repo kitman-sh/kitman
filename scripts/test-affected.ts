@@ -248,16 +248,19 @@ const runsChanged = (command: string, changed: readonly string[]) =>
 
 /**
  * Chooses among the suites beside Vitest's those `changed` affects that end in time beside it, or, on one worker, in
- * half of the time: those whose own tests changed, and one of them always, then the others, the shortest first in each.
+ * half of the time: those whose own tests changed, then the others, the shortest first in each. The first whose own tests
+ * changed may take all of the time, but one that takes longer than that never runs.
  */
 export const chooseSuites = (
   changed: readonly string[],
   distanceOf: ReadonlyMap<string, number>,
-  workers: number
+  workers: number,
+  among: readonly Suite[] = suites
 ): SuiteChoice => {
   const everySuite = anyMatches(changed, everySuiteReads)
-  const own = suitesOf(changed)
-  const reached = suitesOf([...distanceOf.keys()])
+  const own = new Set([...suitesOf(changed)].map(({ run }) => run))
+  const isOwn = ({ run }: Suite) => own.has(run)
+  const reached = new Set([...suitesOf([...distanceOf.keys()])].map(({ run }) => run))
   const limit = workers === 1 ? runSeconds / 2 : runSeconds
 
   const ending = (some: readonly Suite[]) =>
@@ -266,17 +269,17 @@ export const chooseSuites = (
       lanes(workers)
     )
 
-  const affected = suites
-    .filter(suite => everySuite || own.has(suite) || reached.has(suite) || anyMatches(changed, suite.reads))
-    .toSorted((one, other) => Number(own.has(other)) - Number(own.has(one)) || one.seconds - other.seconds)
+  const affected = among
+    .filter(suite => everySuite || isOwn(suite) || reached.has(suite.run) || anyMatches(changed, suite.reads))
+    .toSorted((one, other) => Number(isOwn(other)) - Number(isOwn(one)) || one.seconds - other.seconds)
 
   const run: Suite[] = []
   const changedLeft: Suite[] = []
   const left: Suite[] = []
 
   for (const suite of affected)
-    if ((own.has(suite) && run.length === 0) || ending([...run, suite]) <= limit) run.push(suite)
-    else if (own.has(suite)) changedLeft.push(suite)
+    if (ending([...run, suite]) <= (isOwn(suite) && run.length === 0 ? runSeconds : limit)) run.push(suite)
+    else if (isOwn(suite)) changedLeft.push(suite)
     else left.push(suite)
 
   return { run, changedLeft, left, seconds: ending(run) }
@@ -396,6 +399,11 @@ export const commandArgv = (
 /** As vitest.config.ts has it. */
 const defaultWorkers = 8
 
+/** Whether the change affects tests, but none that ends in time. */
+export const nothingFits = (choice: Choice, others: SuiteChoice) =>
+  choice.run.length + others.run.length === 0 &&
+  choice.changedLeft.length + choice.left.length + others.changedLeft.length + others.left.length > 0
+
 /** Says which tests a change runs, and which it leaves to CI. */
 export const choiceLines = (changed: readonly string[], choice: Choice, others: SuiteChoice) => {
   const isChanged = new Set(changed)
@@ -425,7 +433,12 @@ export const choiceLines = (changed: readonly string[], choice: Choice, others: 
       ? []
       : [
           `CHANGED SUITES LEFT TO CI, as they take longer than this run has. CI runs them before the merge. Run each one you worked on yourself: ${others.changedLeft.map(({ run }) => `\`${run}\``).join(', ')}`
-        ])
+        ]),
+    ...(nothingFits(choice, others)
+      ? [
+          'NO TEST RUNS HERE: each one the change may affect takes longer than this run has. This passes without a test, as CI runs every test before the merge.'
+        ]
+      : [])
   ]
 }
 
@@ -634,6 +647,8 @@ const main = Effect.gen(function* () {
   )
 
   yield* Effect.forEach(choiceLines(changed, choice, others), line => Console.log(line), { discard: true })
+
+  if (nothingFits(choice, others)) return
 
   const commands = affectedCommands(base.value, changed, choice.run, others)
   const postgres = yield* Config.option(Config.String('POSTGRES_URL'))

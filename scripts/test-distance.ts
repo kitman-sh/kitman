@@ -169,7 +169,7 @@ export const runSeconds = 80
  * Seconds that test files took on a busy Runner, where that is far more than their recorded time gives: most start real
  * processes. Each is the most seen in the test checks of 29 December 2026, for files that took 30 or more.
  */
-const runnerSeconds = new Map([
+export const runnerSeconds = new Map([
   ['packages/agent-runtime/src/verification-executor.checks.test.ts', 129],
   ['apps/cli/src/runner-start.environments.test.ts', 93],
   ['packages/agent-runtime/src/agent-step-executor.core.test.ts', 92],
@@ -224,8 +224,8 @@ export type Choice = {
 
 /**
  * Chooses among `tests` those the change affects that `workers` end within `seconds`: the changed ones, the shortest
- * first so that most of them run, and one always; then the nearest others. The same change to the same files always gives
- * the same choice.
+ * first so that most of them run; then the nearest others. One that alone takes longer than that never runs, as it would
+ * be stopped each time. The same change to the same files always gives the same choice.
  */
 export const chooseTests = (options: {
   readonly tests: readonly string[]
@@ -278,9 +278,7 @@ export const chooseTests = (options: {
 
   const changedTests = nearest.filter(file => isChanged.has(file)).toSorted((one, other) => cost(one) - cost(other))
 
-  for (const file of changedTests)
-    if (own.length === 0) own.push(file)
-    else if (!fits(file, own)) changedLeft.push(file)
+  for (const file of changedTests) if (!fits(file, own)) changedLeft.push(file)
 
   for (const file of nearest) if (!isChanged.has(file) && !fits(file, others)) left.push(file)
 

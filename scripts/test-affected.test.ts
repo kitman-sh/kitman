@@ -19,12 +19,13 @@ import {
   isDocOnlyChange,
   mergeBase,
   needsDbMigrate,
+  nothingFits,
   resultsIn,
   runWithin,
   suites,
   vitestFilesOf
 } from './test-affected'
-import { chooseTests, costOf, endsIn, runSeconds } from './test-distance'
+import { chooseTests, costOf, endsIn, runnerSeconds, runSeconds } from './test-distance'
 
 const root = `${import.meta.dir}/..`
 
@@ -286,13 +287,34 @@ describe('chooseTests', () => {
     expect(choice.changedLeft.length).toBeGreaterThan(0)
   })
 
-  test('takes one changed test always, the shortest, and says nothing when all run', () => {
-    expect(changedTests({ 'a/long.test.ts': 900, 'a/longer.test.ts': 901 }, 8).choice).toMatchObject({
-      run: ['a/long.test.ts'],
-      changedLeft: ['a/longer.test.ts']
-    })
-    expect(changedTests({ 'a/short.test.ts': 5 }, 1).lines).not.toContain('CHANGED')
+  test.each([2, 5])('leaves a changed test longer than the run to CI, and fills the time of %i workers', workers => {
+    const own = 'packages/agent-runtime/src/verification-executor.checks.test.ts'
+    const near = 'packages/agent-runtime/src/near.test.ts'
+
+    const distanceOf = new Map([
+      [own, 0],
+      [near, 1]
+    ])
+
+    const choice = chooseTests({ tests: [own, near], distanceOf, changed: [own], workers })
+
+    expect(choice).toEqual({ run: [near], changedLeft: [own], left: [] })
+    expect(choiceLines([own], choice, noSuites).join('\n')).toContain(own)
+    expect(nothingFits(choice, noSuites)).toBe(false)
   })
+
+  test('says plainly that no test runs when nothing affected ends in time', () => {
+    const { choice, lines } = changedTests({ 'a/long.test.ts': 900 }, 8)
+
+    expect(choice).toEqual({ run: [], changedLeft: ['a/long.test.ts'], left: [] })
+    expect(nothingFits(choice, noSuites)).toBe(true)
+    expect(lines).toContain('NO TEST RUNS HERE')
+    expect(lines).toContain('CHANGED TEST FILES LEFT TO CI')
+    expect(nothingFits({ run: [], changedLeft: [], left: [] }, noSuites)).toBe(false)
+  })
+
+  test('names no changed test as left when all run', () =>
+    expect(changedTests({ 'a/short.test.ts': 5 }, 1).lines).not.toContain('CHANGED'))
 
   test('takes a changed test, and leaves out another that one worker cannot finish', () => {
     const own = 'packages/a/own.test.ts'
@@ -320,6 +342,17 @@ describe('chooseTests', () => {
     expect(costOf(file)).toBeGreaterThan(70)
     expect(costOf(file, { [file]: 9.9 })).toBeLessThan(20)
   })
+
+  test('knows only test files that exist by what they took on the Runner', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const gone = yield* Effect.filter([...runnerSeconds.keys()], file =>
+        Effect.map(fs.exists(`${root}/${file}`), exists => !exists)
+      )
+
+      expect(gone).toEqual([])
+    }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 
   test('takes no more than ends in the seconds it is given', () => {
     const tests = ['packages/a/a.test.ts', 'packages/a/b.test.ts']
@@ -357,7 +390,7 @@ describe('chooseSuites', () => {
     expect(affectedCommands('abc', ['bun.lock'], [], { run, changedLeft, left }).join(' ')).not.toContain('test:unit')
   })
 
-  test('takes those whose own test file changed first, one always, and names the others before the run', () => {
+  test('takes those whose own test file changed first, and names the others before the run', () => {
     const changed = ['kits/software-engineering/src/plan.test.ts', 'packages/npm-release/src/a.test.ts', 'bun.lock']
     const choice = chooseSuites(changed, new Map(), 1)
 
@@ -368,6 +401,16 @@ describe('chooseSuites', () => {
     const lines = choiceLines(changed, { run: [], changedLeft: [], left: [] }, choice).join('\n')
 
     expect(lines).toMatch(/CHANGED SUITES LEFT TO CI.*: `bun run --filter @kitman\/npm-release test`/u)
+  })
+
+  test.each([1, 2, 5])('leaves a changed one longer than the run to CI, and takes others, on %i workers', workers => {
+    const unit = `${kit} test:unit`
+    const among = suites.map(suite => (suite.run === unit ? { ...suite, seconds: runSeconds + 1 } : suite))
+    const changed = ['kits/software-engineering/src/plan.test.ts']
+    const { run, changedLeft } = chooseSuites(changed, new Map(), workers, among)
+
+    expect(runs(changedLeft)).toEqual([unit])
+    expect(runs(run)).toEqual(['bun run --filter @kitman/loop-docs test'])
   })
 
   test('counts how many run side by side', () => {
