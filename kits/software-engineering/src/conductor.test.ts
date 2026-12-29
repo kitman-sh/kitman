@@ -3285,6 +3285,67 @@ describe('conductor', () => {
       expect(output(run.result)).toMatchObject({ status: 'handed_back', fixRounds: 1 })
     })
 
+    describe.each([
+      [{ merged: true }, { status: 'merged', reason: 'Someone else merged the ChangeRequest' }],
+      [{ merged: false }, { status: 'needs_you', reason: 'The ChangeRequest was closed' }]
+    ])('when the ChangeRequest closes with %o during a Question that waits for a person', (closing, ended) => {
+      const closed = event('change_request.closed', { changeRequestId: 'cr-1', ...closing })
+
+      it('stops asking for another round', async () => {
+        const run = await stoppingOn(
+          {
+            outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } },
+            first: { 'roundAllowed#2/answeredOrClosed': 'closed' },
+            events: { 'roundAllowed#2/closed': closed }
+          },
+          [red('h1'), red('h2')]
+        )
+
+        expect(output(run.result)).toMatchObject({ ...ended, fixRounds: 1, passes: 2 })
+        expect(run.stopped.map(launch => launch.step)).toEqual(['roundAllowed#2/rounds'])
+        expect(run.questions).toHaveLength(1)
+      })
+
+      it('stops asking whether to keep going, and counts no look for it', async () => {
+        const run = await stoppingOn({
+          input: { maxCycles: 1 },
+          outputs: { 'looked/caughtUp/level/sync': { status: 'up_to_date' } },
+          first: { 'looked#2/answeredOrClosed': 'closed' },
+          events: { 'looked#2/closed': closed }
+        })
+
+        expect(output(run.result)).toMatchObject({ ...ended, passes: 1 })
+        expect(run.stopped.map(launch => launch.step)).toEqual(['looked#2/continue'])
+        expect(run.questions).toHaveLength(1)
+      })
+    })
+
+    it('asks how the stop goes on when nobody answers whether another round may run', async () => {
+      const run = await stoppingOn(
+        {
+          outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } },
+          first: { 'roundAllowed#2/answeredOrClosed': 'closed' },
+          answers: { 'stopAsked/stopped': 'Stop here' }
+        },
+        [red('h1'), red('h2')]
+      )
+
+      expect(run.questions.map(question => question.step)).toEqual(['roundAllowed#2/rounds', 'stopAsked/stopped'])
+      expect(output(run.result)).toMatchObject({ status: 'handed_back', fixRounds: 1 })
+    })
+
+    it('asks how the stop goes on when nobody answers whether to keep going', async () => {
+      const run = await stoppingOn({
+        input: { maxCycles: 1 },
+        outputs: { 'looked/caughtUp/level/sync': { status: 'up_to_date' } },
+        first: { 'looked#2/answeredOrClosed': 'closed' },
+        answers: { 'stopAsked/stopped': 'Stop here' }
+      })
+
+      expect(run.questions.map(question => question.step)).toEqual(['looked#2/continue', 'stopAsked/stopped'])
+      expect(output(run.result)).toMatchObject({ status: 'needs_you', passes: 1 })
+    })
+
     it('gives a person who has it try again new fix rounds, and counts those it ran before', async () => {
       const fixed = { verdict: 'fixed', summary: 'Fixed the parser' }
 

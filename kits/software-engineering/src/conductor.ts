@@ -625,12 +625,16 @@ export class Onward extends Schema.TaggedClass<Onward>()('Onward', { at: Conduct
 /** A person made the Run stop, as by closing the ChangeRequest or answering so, and is not asked about it. */
 const ByPerson = { byPerson: Schema.optionalKey(Schema.Literal(true)) }
 
+/** The look ended before it read the ChangeRequest, so it is no pass. */
+const Unread = { unread: Schema.optionalKey(Schema.Literal(true)) }
+
 /** The Run stops for a person, for `reason`; held, with the files a catch-up could not settle in `conflicts`. */
 export class NeedsYou extends Schema.TaggedClass<NeedsYou>()('NeedsYou', {
   at: Conducting,
   reason: Schema.String,
   conflicts: Schema.optional(Schema.Array(Schema.String)),
-  ...ByPerson
+  ...ByPerson,
+  ...Unread
 }) {}
 
 /** The ChangeRequest is ready: held, or left for a person to merge. */
@@ -639,7 +643,8 @@ export class Ready extends Schema.TaggedClass<Ready>()('Ready', { at: Conducting
 /** Someone else merged the ChangeRequest. */
 export class MergedElsewhere extends Schema.TaggedClass<MergedElsewhere>()('MergedElsewhere', {
   at: Conducting,
-  reason: Schema.String
+  reason: Schema.String,
+  ...Unread
 }) {}
 
 /** The ChangeRequest goes back to Build with what still stands. */
@@ -926,14 +931,31 @@ export const stopLeftToPerson = step('stopLeftToPerson', {
         )
 })
 
+/**
+ * Waits for a person's answer to a Question without a default until the ChangeRequest closes: the answer, or how the
+ * ChangeRequest ended; `Unanswered` when neither came in 30 days.
+ */
+const answeredOrClosed = <Answer, E, R>(charge: Charge, at: Conducting, answered: Effect.Effect<Answer, E, R>) =>
+  Effect.gen(function* () {
+    const closed = waitFor('closed', {
+      event: 'change_request.closed',
+      filter: { changeRequestId: charge.changeRequestId },
+      timeout: stopLook
+    }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
+
+    const settled = yield* first('answeredOrClosed', { answered, closed })
+
+    return settled._tag === 'answered'
+      ? { answer: settled.value }
+      : (closedBy(charge, at, settled.value, 'Someone else') ?? new Unanswered())
+  })
+
 /** Asks a person how a Run that stopped for `reason` goes on, until they answer or the ChangeRequest closes. */
 export const stopAsked = step('stopAsked', {
   payload: { charge: Charge, at: Conducting, reason: Schema.String, handsBack: Schema.Boolean },
   success: Schema.Union([TryAgain, LeftStopped, Unanswered, NeedsYou, MergedElsewhere]),
   run: ({ charge, at, reason, handsBack }) =>
     Effect.gen(function* () {
-      const { changeRequestId } = charge
-
       const answered = ask('stopped', {
         prompt: `Conductor stopped on this ChangeRequest: ${reason}\n\nNo PM drives its Task, so nothing goes on until you say how.`,
         options: [
@@ -953,17 +975,11 @@ export const stopAsked = step('stopAsked', {
         default: null
       })
 
-      const closed = waitFor('closed', {
-        event: 'change_request.closed',
-        filter: { changeRequestId },
-        timeout: stopLook
-      }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
+      const settled = yield* answeredOrClosed(charge, at, answered)
 
-      const settled = yield* first('answeredOrClosed', { answered, closed })
+      if (!('answer' in settled)) return settled
 
-      if (settled._tag === 'closed') return closedBy(charge, at, settled.value, 'Someone else') ?? new Unanswered()
-
-      return settled.value === tryAgainAnswer ? new TryAgain() : new LeftStopped()
+      return settled.answer === tryAgainAnswer ? new TryAgain() : new LeftStopped()
     })
 })
 
@@ -1094,15 +1110,15 @@ export const roundAllowed = step('roundAllowed', {
     limit: Schema.Int,
     /** What still stands, as the Question names it. */
     standing: Schema.String,
-    /** Nobody but a person takes a hand-back on, so the Question waits for one. */
-    waits: Schema.optional(Schema.Boolean)
+    /** Nobody but a person takes a hand-back on, so the Question waits for one until this ChangeRequest closes. */
+    waits: Schema.optional(Schema.Struct({ charge: Charge, at: Conducting }))
   },
-  success: Schema.Union([RoundTaken, RoundsSpent]),
-  run: ({ kind, taken, limit, standing, waits = false }) =>
+  success: Schema.Union([RoundTaken, RoundsSpent, NeedsYou, MergedElsewhere]),
+  run: ({ kind, taken, limit, standing, waits }) =>
     Effect.gen(function* () {
       if (taken < limit) return new RoundTaken({ limit })
 
-      const answer = yield* ask('rounds', {
+      const answered = ask('rounds', {
         prompt: `Conductor has run ${taken} ${kind} rounds, its limit, and ${standing} still stands. Hand the ChangeRequest back to Build?`,
         options: [
           {
@@ -1115,11 +1131,18 @@ export const roundAllowed = step('roundAllowed', {
         recommendationReason:
           'More rounds here have not settled it, and Build fixes and reviews the change as a whole.',
         // A full-auto Team stops the loop rather than going round again.
-        ...(waits ? { default: null } : { default: handBackAnswer, auto: handBackAnswer, timeout: '1 hour' })
+        ...(waits === undefined
+          ? { default: handBackAnswer, auto: handBackAnswer, timeout: '1 hour' }
+          : { default: null })
       })
 
-      return answer === handBackAnswer
-        ? new RoundsSpent(waits ? { byPerson: true } : {})
+      const settled =
+        waits === undefined ? { answer: yield* answered } : yield* answeredOrClosed(waits.charge, waits.at, answered)
+
+      if (!('answer' in settled)) return settled._tag === 'Unanswered' ? new RoundsSpent() : settled
+
+      return settled.answer === handBackAnswer
+        ? new RoundsSpent(waits === undefined ? {} : { byPerson: true })
         : new RoundTaken({ limit: limit + 1 })
     })
 })
@@ -3556,25 +3579,36 @@ export const looked = step('looked', {
       const begun = pastLimit ? yield* passTurn(looking) : looking
       const waits = pastLimit && (yield* stopLeftToPerson({ charge }))
 
-      const goOn = pastLimit
-        ? yield* ask('continue', {
-            prompt: `Conductor has looked at this ChangeRequest ${looks} times without ${goal}. Keep going?`,
-            options: ['Keep going', 'Stop'],
-            recommended: 'Stop',
-            recommendationReason: `${looks} looks have not ${hold ? 'held it ready' : 'landed it'}, so something needs a person rather than another look.`,
-            ...(waits ? { default: null } : { default: 'Stop', timeout: '1 hour' })
-          })
-        : undefined
-
-      if (goOn === 'Stop')
-        return new NeedsYou({
-          at: begun,
-          reason: stoppedReason(charge, looks),
-          ...(waits ? { byPerson: true } : undefined)
+      if (pastLimit) {
+        const answered = ask('continue', {
+          prompt: `Conductor has looked at this ChangeRequest ${looks} times without ${goal}. Keep going?`,
+          options: ['Keep going', 'Stop'],
+          recommended: 'Stop',
+          recommendationReason: `${looks} looks have not ${hold ? 'held it ready' : 'landed it'}, so something needs a person rather than another look.`,
+          ...(waits ? { default: null } : { default: 'Stop', timeout: '1 hour' })
         })
 
+        const settled = waits ? yield* answeredOrClosed(charge, begun, answered) : { answer: yield* answered }
+
+        if (!('answer' in settled) && settled._tag !== 'Unanswered') {
+          const ended = { at: settled.at, reason: settled.reason, unread: true as const }
+
+          return settled._tag === 'MergedElsewhere'
+            ? new MergedElsewhere(ended)
+            : new NeedsYou({ ...ended, byPerson: true })
+        }
+
+        if (!('answer' in settled) || settled.answer === 'Stop')
+          return new NeedsYou({
+            at: begun,
+            reason: stoppedReason(charge, looks),
+            unread: true,
+            ...(waits && 'answer' in settled ? { byPerson: true } : undefined)
+          })
+      }
+
       // The answer can come an hour later, so the look reads again.
-      const carried = goOn === undefined ? read : undefined
+      const carried = pastLimit ? undefined : read
       const reported = carried ?? (yield* pipelineStatus('pipeline', { changeRequestId, ...readsBehind(charge) }))
       const pipeline = asRequired(reported)
 
@@ -3988,7 +4022,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.3.0',
+  version: '3.4.0',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [
@@ -4089,8 +4123,7 @@ export default defineLoop({
           read: next.read
         })
 
-        // A look a person stopped read nothing.
-        if (look._tag !== 'NeedsYou' || look.reason !== stoppedReason(charge, cycle - 1)) passes = looksBefore + cycle
+        if (!('unread' in look)) passes = looksBefore + cycle
 
         if (look._tag !== 'CiFixDue' && look._tag !== 'Wanted') {
           next = look
@@ -4135,7 +4168,7 @@ export default defineLoop({
 
         const waits: boolean = !ciFixesSpent && rounds[kind] >= limits[kind] && (yield* stopLeftToPerson({ charge }))
 
-        const round: RoundTaken | RoundsSpent = ciFixesSpent
+        const round: RoundTaken | RoundsSpent | NeedsYou | MergedElsewhere = ciFixesSpent
           ? new RoundsSpent()
           : yield* roundAllowed({
               kind,
@@ -4148,8 +4181,13 @@ export default defineLoop({
                       .filter(isBlocking)
                       .map(finding => finding.id)
                       .join(', '),
-              ...(waits ? { waits } : undefined)
+              ...(waits ? { waits: { charge, at: look.at } } : undefined)
             })
+
+        if (round._tag === 'NeedsYou' || round._tag === 'MergedElsewhere') {
+          next = round
+          continue
+        }
 
         if (round._tag === 'RoundsSpent') {
           next = yield* handedBack({

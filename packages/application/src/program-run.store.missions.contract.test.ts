@@ -1084,6 +1084,30 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 expect(yield* run(withStore(store => store.pmStanding(calledLease)))).toEqual({ driven: true })
 
+                // The PM's Delivery Owner is no member of the private Team, so cannot read how its Run ends.
+                const hiddenTeam = `${id}-standing-hidden-${createId()}`
+                const hidden = yield* run(admitWith({ missionId: driven.missionId }))
+                const hiddenLease = yield* pmLease(hidden.id)
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* seedTeam(db, { workspaceId, teamId: hiddenTeam, key: 'SHT' })
+                      yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, hiddenTeam))
+                      yield* db.update(runs).set({ teamId: hiddenTeam }).where(eq(runs.id, hidden.id))
+                    })
+                  )
+                )
+
+                const hiddenStanding = run(withStore(store => store.pmStanding(hiddenLease)))
+
+                expect(yield* hiddenStanding).toEqual({ driven: false })
+
+                yield* run(
+                  withDb(db => db.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: 'user-1' }))
+                )
+                expect(yield* hiddenStanding).toEqual({ driven: true })
+
                 yield* run(failChild(driven.childLease))
                 expect(yield* standing).toEqual({ driven: false })
 
