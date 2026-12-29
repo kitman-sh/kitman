@@ -5,7 +5,7 @@ import { parseMarkdown, type Node } from 'comark'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { fileURLToPath } from 'node:url'
-import { buildDocsIndex } from './docs-index-build'
+import { buildDocsIndex, GuidesUrl } from './docs-index-build'
 import { docsIndexModule, GuideMissing, readDocsSources, scopeTasksModule } from './docs-index-sources'
 import { docsIndex } from './docs-index.generated'
 import { pinnedLink, readDoc, searchDocs } from './docs-search'
@@ -212,6 +212,14 @@ describe('docs index', () => {
       )
     }).pipe(Effect.provide(BunServices.layer))
   )
+
+  it('is generated with a line for each line of a guide, so changes to two of them merge', () => {
+    const lines = docsIndexModule([
+      { path: 'cli', title: 'CLI', level: 1, link: `${GuidesUrl}/cli`, text: 'One.\n\nTwo "quoted".' }
+    ]).split('\n')
+
+    expect(lines).toEqual(expect.arrayContaining(['"One.",', '"",', String.raw`"Two \"quoted\".",`]))
+  })
 
   it.effect('the scope-tasks text is generated from the guide in this checkout', () =>
     Effect.gen(function* () {
