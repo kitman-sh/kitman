@@ -17,6 +17,7 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { implementer, investigator } from './agents'
+import { taskBased } from './blockers'
 import { notVerifiedSection, scopeFindings, withoutOutput } from './change-request-body'
 import { baseOf, TargetBranchField } from './delivery'
 import { opened } from './opened'
@@ -644,7 +645,7 @@ const fixRounds = 2
  */
 export default defineLoop({
   id: 'hillclimb',
-  version: '2.1.1',
+  version: '2.2.1',
   title: 'Hillclimb',
   intent: 'task',
   description: 'Improves a measured number one verified step at a time, keeping only the steps that prove a gain.',
@@ -660,6 +661,9 @@ export default defineLoop({
     Effect.gen(function* () {
       const limits = limitsOf(input)
       const target = input.branch ?? input.targetBranch
+
+      yield* taskBased(input)
+
       const discovery = yield* discovered({ focus: input.focus })
       const { opportunities } = discovery
       const harness = yield* harnessed({ journeys: discovery.journeys, target, ...limits })

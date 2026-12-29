@@ -1,8 +1,15 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- written in one call as each file ends, outside any Effect
-import { closeSync, mkdirSync, openSync, renameSync, writeFileSync, writeSync } from 'node:fs'
+import { appendFileSync, closeSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
 import { dirname } from 'node:path'
-import { JUnitReporter, type Reporter, type SerializedError, type TestModule, type Vitest } from 'vitest/node'
+import {
+  JUnitReporter,
+  type Reporter,
+  type SerializedError,
+  type TestCase,
+  type TestModule,
+  type Vitest
+} from 'vitest/node'
 
 const opening = Buffer.from('<?xml version="1.0" encoding="UTF-8" ?>\n<testsuites name="vitest tests">\n')
 
@@ -20,6 +27,12 @@ const reportOf = (vitest: Vitest, modules: readonly TestModule[], errors: readon
     .then(() => reporter.onTestRunEnd([...modules], [...errors]))
     .then(() => `${lines.join('\n')}\n`)
 }
+
+/**
+ * Where a run whose report is at `report` names each failed test as it fails, one a line: `file > test`. Only a run that
+ * is stopped leaves it, and only for its last file does it say more than the report.
+ */
+export const failedTestsFile = (report: string) => `${report}.failed.txt`
 
 /** What a report has between its opening and closing `testsuites`. */
 const suitesOf = (report: string) =>
@@ -41,6 +54,12 @@ export class KeptJUnitReporter implements Reporter {
   onInit(vitest: Vitest) {
     this.vitest = vitest
     mkdirSync(dirname(this.file), { recursive: true })
+    rmSync(failedTestsFile(this.file), { force: true })
+  }
+
+  onTestCaseResult(test: TestCase) {
+    if (test.result().state === 'failed')
+      appendFileSync(failedTestsFile(this.file), `${test.module.relativeModuleId} > ${test.fullName}\n`)
   }
 
   onTestModuleEnd(module: TestModule) {
@@ -56,6 +75,7 @@ export class KeptJUnitReporter implements Reporter {
       : reportOf(this.vitest, modules, errors).then(report => {
           writeFileSync(`${this.file}.partial`, report)
           renameSync(`${this.file}.partial`, this.file)
+          rmSync(failedTestsFile(this.file), { force: true })
         })
   }
 
