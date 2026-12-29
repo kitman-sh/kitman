@@ -653,18 +653,19 @@ export const diskLowWords = (paused: readonly { readonly name: string }[]) =>
     : `Runners ${listed(paused.map(runner => `"${runner.name}"`))} paused claiming work because their disks are low`
 
 /** The host pressure a Runner reports as a Runner Problem. */
-export type HostPressure = 'host_overloaded' | 'memory_pressure'
+export type HostPressure = 'host_overloaded' | 'memory_pressure' | 'memory_short'
 
 /** A host pressure a Runner reports, with what it measured, such as `9% RAM free`. */
 export type HostPressureReport = { readonly code: HostPressure; readonly reading?: string | undefined }
 
 const pressureWords: Record<HostPressure, string> = {
   host_overloaded: 'other processes contend for its host CPU',
-  memory_pressure: 'its host is under memory pressure'
+  memory_pressure: 'its host is under memory pressure',
+  memory_short: 'the first in line needs more memory than it has free'
 }
 
-/** What a Runner under host pressure holds back: `compute` work while it takes the rest, or all new work. */
-export type HeldUnderPressure = 'compute work' | 'new work'
+/** What a Runner under host pressure holds back: one kind of work while it takes the rest, or all new work. */
+export type HeldUnderPressure = 'compute work' | 'work that needs an Environment' | 'new work'
 
 /** Why work waits on Runners that hold it back under host pressure, naming each pressure and its reading. */
 export const hostPressureWords = (

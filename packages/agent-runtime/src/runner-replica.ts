@@ -72,6 +72,8 @@ export type HarnessSpend = { readonly tokens: AttemptTokens; readonly ranModel?:
 type DeferredWork = {
   readonly status: 'deferred'
   readonly crashed?: ProgramCrash
+  /** The work never started, for the reason in `crashed`: a command given back so is offered again, not ended. */
+  readonly unstarted?: true
   readonly tokens?: AttemptTokens
   readonly ranModel?: string
 }
@@ -176,8 +178,12 @@ export type RunnerReplicaControl = {
     /** The model that Harness ran. */
     ranModel?: string
   ) => Effect.Effect<void, Error>
-  /** Gives back work that never started, to be offered again as if never claimed. */
-  readonly releaseUnstarted: (workUnitId: string, lease: WorkUnitLeaseInput) => Effect.Effect<void, Error>
+  /** Gives back work that never started, to be offered again: as if never claimed, unless `crashed` says why it did not. */
+  readonly releaseUnstarted: (
+    workUnitId: string,
+    lease: WorkUnitLeaseInput,
+    crashed?: ProgramCrash
+  ) => Effect.Effect<void, Error>
   /** Runs once this slot is done with the Work Unit it claimed under that lease, however that work ended. */
   readonly finished?: (workUnitId: string, leaseId: string) => Effect.Effect<void>
 }
@@ -597,6 +603,7 @@ export function runReplica(
       let completed = false
       let leaseLost = false
       let crashed: ProgramCrash | undefined
+      let unstarted = false
       let tokens: AttemptTokens | undefined
       let ranModel: string | undefined
 
@@ -664,6 +671,7 @@ export function runReplica(
 
         if (outcome.status === 'deferred') {
           crashed = outcome.crashed
+          unstarted = outcome.unstarted === true
           tokens = outcome.tokens
           ranModel = outcome.ranModel
 
@@ -715,7 +723,9 @@ export function runReplica(
                   const cutOff = tokens === undefined && ranModel === undefined ? yield* takeSpent : undefined
 
                   yield* call('release', () =>
-                    control.release(work.id, lease, crashed, cutOff?.tokens ?? tokens, cutOff?.ranModel ?? ranModel)
+                    unstarted
+                      ? control.releaseUnstarted(work.id, lease, crashed)
+                      : control.release(work.id, lease, crashed, cutOff?.tokens ?? tokens, cutOff?.ranModel ?? ranModel)
                   )
                 }).pipe(
                   // A call waits for the API to come back, and a Runner stopped while it is away must still exit;

@@ -7,7 +7,6 @@ import {
   type AnswerSchemaJson,
   type EarlierAnswer,
   journalSuccess,
-  runQuestionAskedEvent,
   storableNeedsDecision,
   type Question,
   type QuestionAdvice,
@@ -32,14 +31,13 @@ import {
   workUnits
 } from '@kitman/db'
 import { teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
-import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lte, or, type SQL, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from '../errors'
-import { visibleEvents } from '../event-visibility'
 import { lockEventWaits, lockLeasedEventWaits } from '../event-waits'
-import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
+import { notify, resolveRun } from '../notifications'
 import { offerResume, resolveDeferred, type Transaction } from '../program-journal'
 import { resolveReleaseTriggerIn } from '../release-trigger'
 import { questionFromRow, questionRow } from '../run.service'
@@ -57,6 +55,7 @@ import { requireMissionPm } from './park-task'
 import { lockVerification, refuseWaitingDeploy } from './verifications'
 import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
+import { pmReadsQuestionIn } from './pm-turn-reopen'
 import {
   type ProgramLease,
   type StoreContext,
@@ -106,6 +105,14 @@ export interface QuestionsStore {
     readonly byAgent?: true
     readonly idempotencyKey: string
   }) => Effect.Effect<Question, Error>
+  /**
+   * Withdraws a Question the Run opened with `openQuestion`, recording its `question.settled` as canceled and taking it
+   * out of its addressee's Inbox; `withdrawn` is false when it had settled first.
+   */
+  readonly withdrawQuestion: (
+    lease: ProgramLease,
+    question: { readonly questionId: string }
+  ) => Effect.Effect<{ readonly questionId: string; readonly withdrawn: boolean }, Error>
   /**
    * Opens a Question as `putQuestion` does, journaled by `step`, whose settling records `question.settled` for the
    * Run to read rather than resuming it.
@@ -369,20 +376,7 @@ const pmTurnHolderIn = (
 
     if (!runningRun(child) || child.parentRunId !== pm.id) return undefined
 
-    const readable = yield* visibleEvents(
-      tx,
-      [
-        {
-          eventType: runQuestionAskedEvent,
-          correlation: { ...subjects },
-          data: { runId: run.id, questionId: question.id, ...subjects }
-        }
-      ],
-      run.workspaceId,
-      { person: deliveryOwnerOf(pm) }
-    )
-
-    return readable.length > 0 ? child.id : undefined
+    return (yield* pmReadsQuestionIn(tx, pm, run, question.id, subjects)) ? child.id : undefined
   })
 
 /**
@@ -816,6 +810,29 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
         })
       )
       .pipe(noticed),
+  withdrawQuestion: (lease, { questionId }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          yield* lockLeasedEventWaits(tx, lease.workUnitId)
+          const { run } = yield* requireRunLease(tx, lease)
+
+          const [asked] = yield* tx
+            .select({ waitId: questions.waitId })
+            .from(questions)
+            .where(and(eq(questions.id, questionId), eq(questions.runId, run.id), eq(questions.settlesAsEvent, true)))
+            .limit(1)
+
+          if (asked === undefined) return yield* new ApplicationNotFoundError(`Question ${questionId} not found`)
+
+          const canceled = yield* cancelQuestionsIn(tx, run, yield* currentDate, eq(questions.id, questionId))
+
+          if (canceled.length > 0) yield* resolveRun(run.id, ['question_waiting'], asked.waitId)
+
+          return { questionId, withdrawn: canceled.length > 0 }
+        })
+      )
+      .pipe(noticed),
   openQuestion: (lease, step, { timeoutMillis, ...question }) =>
     Effect.map(
       questionsStore({ db, noticed, feedbackFiler, ...context }).putQuestion(lease, {
@@ -1209,20 +1226,17 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
     })
 })
 
-/**
- * Cancels the open Questions of a Run that settled, since an answer would reach no one, recording `question.settled`
- * for each one `openQuestion` opened.
- */
-export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSelect, now: Date) =>
+/** Cancels the Run's open Questions `where` matches, recording `question.settled` for each one `openQuestion` opened. */
+const cancelQuestionsIn = (tx: Transaction, run: typeof runs.$inferSelect, now: Date, where?: SQL) =>
   Effect.gen(function* () {
     const locked = yield* tx
       .select({ id: questions.id })
       .from(questions)
-      .where(and(eq(questions.runId, run.id), eq(questions.status, 'open')))
+      .where(and(eq(questions.runId, run.id), eq(questions.status, 'open'), where))
       .orderBy(asc(questions.id))
       .for('update')
 
-    if (locked.length === 0) return
+    if (locked.length === 0) return []
 
     const canceled = yield* tx
       .update(questions)
@@ -1256,7 +1270,16 @@ export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSe
           { id: question.id, name: question.stepKey, at: now, missionId: question.pmMissionId },
           { status: 'canceled' }
         )
+
+    return canceled
   })
+
+/**
+ * Cancels the open Questions of a Run that settled, since an answer would reach no one, recording `question.settled`
+ * for each one `openQuestion` opened.
+ */
+export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSelect, now: Date) =>
+  Effect.asVoid(cancelQuestionsIn(tx, run, now))
 
 /** The code Kitman refuses an answer to a human-only Question with, when anyone but a person gave it. */
 export const humanOnlyCode = 'HumanOnly'

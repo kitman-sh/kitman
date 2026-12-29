@@ -18,6 +18,7 @@ import {
   slotsHeld,
   diskLowWords,
   hostPressureWords,
+  type HeldUnderPressure,
   updateDrainWords,
   unseenWorkWords,
   type ClaimTurn,
@@ -67,6 +68,7 @@ import {
   acceptingReplicasOf,
   admitsClaimFor,
   agentStepCapabilities,
+  agentStepEnvironment,
   agentStepNeedColumns,
   claimantsOf,
   drainingForUpdate,
@@ -130,6 +132,15 @@ const needsOf = (row: {
   ...projectNeeds(row.stepPlatform)
 })
 
+const heldUnder = ({
+  takesWork,
+  hostPressure
+}: ReturnType<typeof heldBackByHostPressure>[number]): HeldUnderPressure => {
+  if (!takesWork) return 'new work'
+
+  return hostPressure.some(({ code }) => code === 'memory_short') ? 'work that needs an Environment' : 'compute work'
+}
+
 const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
     readonly kind: WorkUnitKind
@@ -146,6 +157,7 @@ const workNeed = (
     readonly compare: boolean
     readonly command: boolean
     readonly profile: boolean
+    readonly namesSecrets: boolean
     readonly resourceClass: ResourceClass
     readonly requestedByUserId: string | null
     readonly stepPlatform: ProjectPlatform | null
@@ -163,7 +175,8 @@ const workNeed = (
         choices: openChoices(stepLaunch(row)),
         sandbox: row.sandbox,
         capabilities: agentStepCapabilities(row),
-        projectPlatform: row.stepPlatform
+        projectPlatform: row.stepPlatform,
+        ...agentStepEnvironment(row)
       }
     case 'verification':
       return verificationNeed(row)
@@ -695,7 +708,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
               hostPressure: hostPressureWords(
                 pressuredRunners.map(runner => ({
                   name: runner.name,
-                  holds: runner.takesWork ? 'compute work' : 'new work',
+                  holds: heldUnder(runner),
                   pressure: runner.hostPressure
                 }))
               )

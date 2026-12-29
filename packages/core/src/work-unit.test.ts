@@ -1,8 +1,8 @@
 import { guard } from './schema'
 import { describe, expect, test } from 'vitest'
 import {
-  isSkippedFilesCommand,
-  skippedFilesCheck,
+  isTestFilesCommand,
+  testFilesCheck,
   wholeCheck,
   WorkUnit,
   WorkUnitClaimResult,
@@ -40,7 +40,7 @@ const workUnit = {
   checks: [{ name: 'test', command: 'bun run test' }]
 }
 
-describe('skippedFilesCheck', () => {
+describe('testFilesCheck', () => {
   const check = {
     name: 'test',
     command: 'test:affected',
@@ -50,22 +50,25 @@ describe('skippedFilesCheck', () => {
   }
 
   test('keeps what the check is under a command of its own, which only that check has', () => {
-    const { command, ...rest } = skippedFilesCheck(check, 'digest')
+    const { command, ...rest } = testFilesCheck(check, 'digest')
 
     expect(rest).toEqual({ name: 'test', workingDirectory: 'web', readsTarget: true })
     expect([check.command, check.fullCommand]).not.toContain(command)
-    expect(isSkippedFilesCommand(check, command)).toBe(true)
-    expect(isSkippedFilesCommand({ ...check, command: 'test:changed' }, command)).toBe(false)
-    expect(isSkippedFilesCommand(check, check.command)).toBe(false)
+    expect(command).toBe('test:affected # on the files of skipped tests, or failed ones, digest')
+    expect(isTestFilesCommand(check, command)).toBe(true)
+    // As Runners before KIT-1614 named it.
+    expect(isTestFilesCommand(check, 'test:affected # on the files of skipped tests, digest')).toBe(true)
+    expect(isTestFilesCommand({ ...check, command: 'test:changed' }, command)).toBe(false)
+    expect(isTestFilesCommand(check, check.command)).toBe(false)
   })
 
   test('never answers for a whole check, and stays within what evidence holds', () => {
     const long = { ...check, command: 'x'.repeat(2_000) }
-    const { command } = skippedFilesCheck(long, 'f'.repeat(16))
+    const { command } = testFilesCheck(long, 'f'.repeat(16))
 
     expect(command.length).toBeLessThanOrEqual(2_000)
-    expect(isSkippedFilesCommand(long, command)).toBe(true)
-    expect(isSkippedFilesCommand(wholeCheck({ ...check, fullCommand: check.command }), command)).toBe(false)
+    expect(isTestFilesCommand(long, command)).toBe(true)
+    expect(isTestFilesCommand(wholeCheck({ ...check, fullCommand: check.command }), command)).toBe(false)
   })
 })
 

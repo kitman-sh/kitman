@@ -96,6 +96,23 @@ export const moveHeldBackIn = (tx: Transaction, run: RunRow, entry: { readonly m
     return `it needs ${lacking.map(capability => `\`${capability}\``).join(', ')}, which the ${run.parentRunId === null ? 'Run that started it' : 'PM Run'} was not granted; it moves once that Run does`
   })
 
+/** The version a new Run of `run`'s Loop would start on now, when that is not the one it ran and nothing holds it back. */
+export const newerVersionOf = (tx: Transaction, run: RunRow) =>
+  Effect.gen(function* () {
+    if (run.kitBundleDigest === null || (yield* onDevVersion(tx, run.kitVersionId))) return undefined
+
+    const latest = yield* latestLoopOf(tx, run)
+
+    if (
+      latest === undefined ||
+      latest.entry.digest === run.kitBundleDigest ||
+      (yield* moveHeldBackIn(tx, run, latest.entry)) !== undefined
+    )
+      return undefined
+
+    return manifestOf(latest.entry.manifest).version ?? latest.entry.digest.slice(0, 12)
+  })
+
 /**
  * Moves a PM Run, or a PM's Child Run, whose `nextEvents` read an Event woke, to the Loop version its Loop resolves to
  * now when that is not the one it runs, granted what that version declares as admission would grant it: its journal and

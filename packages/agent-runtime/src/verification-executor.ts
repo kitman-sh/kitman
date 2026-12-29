@@ -2,6 +2,7 @@ import {
   checkTests,
   failedTestOfLine,
   failedTestsOf,
+  maxFailedTests,
   outputTailWithParallelFailures,
   parallelCommandOutput,
   parallelFailureOfLine,
@@ -24,6 +25,7 @@ import {
   privateHostsIgnoredLine,
   type CheckEvidence,
   type CheckTests,
+  type FailuresSince,
   MeasureSample,
   type ParallelFailure,
   type ParallelFailureOutput,
@@ -40,7 +42,7 @@ import {
   type ReleasedDeploy,
   type RepositoryCheck,
   type SelectedCheck,
-  skippedFilesCheck,
+  testFilesCheck,
   wholeCheck,
   type ResolvedChecks,
   type SecretDestination,
@@ -64,6 +66,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
+import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
@@ -74,6 +77,8 @@ import * as HttpClient from 'effect/http/HttpClient'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import {
   BranchConflict,
+  ForgeUnreachable,
+  gitFetch,
   nothingStaged,
   unmergedPaths,
   pushWork,
@@ -113,12 +118,13 @@ import {
   type CheckRevisions,
   type EnvironmentLike,
   type EnvironmentResult,
-  type OfferedSnapshots
+  type OfferedSnapshots,
+  type RunnerCertificate
 } from './check-environment'
 import type { CheckEnvironments } from './check-environments'
 import { isKeepableCheckFile } from './check-files'
 import { deployTag } from './deploy-script'
-import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
+import { failedSetup, refusedToStart, releasedDeployCommand, type NotStarted } from './released-deploy'
 import {
   approvedCommand,
   openCommandRepositories,
@@ -163,6 +169,7 @@ import {
   snapshotKey,
   SnapshotNotMade
 } from './environment-snapshots'
+import type { EnvironmentRoom } from './environment-room'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -276,8 +283,12 @@ export type EnvironmentSandbox = {
   readonly image?: EnvironmentImage
   /** The Runner's own, for its checks to outlive its process. */
   readonly environments: CheckEnvironments
+  /** The certificate of the Runner's authority, in PEM. */
+  readonly certificate: RunnerCertificate
   /** The Runner's own. Without them every Environment starts from its image. */
   readonly snapshots?: EnvironmentSnapshots
+  /** The Runner's own. Without it, an Environment that no claim is for starts whatever memory is free. */
+  readonly room?: Pick<EnvironmentRoom, 'reserve' | 'startsNone'>
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input
   readonly otherwise: VerificationSandbox | undefined
@@ -292,6 +303,16 @@ const environmentFor = (
   sandbox: VerificationSandbox | EnvironmentSandbox | undefined,
   secrets: readonly string[]
 ): EnvironmentSandbox | undefined => (sandbox?.backend === 'vm' && secrets.length === 0 ? sandbox : undefined)
+
+/** Gives back the memory the claim of `workUnitId` was given when it has no Environment after all. */
+const givingRoomBack = (
+  workUnitId: string,
+  sandbox: VerificationSandbox | EnvironmentSandbox | undefined,
+  inEnvironment: EnvironmentSandbox | undefined
+) =>
+  sandbox?.backend === 'vm' && inEnvironment === undefined
+    ? (sandbox.room?.startsNone(workUnitId) ?? Effect.void)
+    : Effect.void
 
 /** A sandbox checks can run in. Who holds a `VerificationSandbox` with no backend has to refuse, never run on the host. */
 export type RunnableSandbox = Exclude<VerificationSandbox, { readonly backend: undefined }>
@@ -637,7 +658,7 @@ const offeredSnapshots = (
   kind: 'check' | 'measure' | 'command'
 ) =>
   Effect.gen(function* () {
-    const { snapshots, engine, environments, runnerId } = sandbox
+    const { snapshots, engine, environments, runnerId, room } = sandbox
     const { read, at, network } = source
     const { revision } = at
 
@@ -702,7 +723,13 @@ const offeredSnapshots = (
 
     const built = (key: string, image: EnvironmentImage) =>
       builds
-        ? snapshots.build(owner, key, revision, file => Effect.tap(prepare(image, file), () => tried(file)))
+        ? snapshots.build(owner, key, revision, file =>
+            (room?.reserve({ kind: 'preparation', repoBindingId }) ?? Effect.void).pipe(
+              Effect.andThen(prepare(image, file)),
+              Effect.tap(() => tried(file)),
+              Effect.scoped
+            )
+          )
         : Effect.void
 
     const keyOf = ({ image, cpus, memory }: EnvironmentLike) =>
@@ -2045,6 +2072,18 @@ const passedIn = (ran: RanCheck, failures: Failures): Failures => {
   }
 }
 
+/** Those of `failures` that `ran` shows failed too. */
+const failedIn = (ran: RanCheck, failures: Failures): Failures => {
+  const unmatched = new Set(
+    printedNotReported([...withStatus(ran.statuses, 'failed'), ...ran.printed], failures.printed)
+  )
+
+  return {
+    reported: failures.reported.filter(id => outcomeIn(ran.statuses, id) === 'failed'),
+    printed: failures.printed.filter(name => !unmatched.has(name))
+  }
+}
+
 /** Whether a check's head run's failed tests each passed at the baseline; when it names none, whether the baseline passed. */
 const passedAtBaseline = (head: RanCheck, baseline: RanCheck) => {
   const failures = failuresOf(head)
@@ -2113,12 +2152,12 @@ const withOutcomesOf = (held: RanCheck, again: RanCheck): RanCheck => {
 const skippedIn = (ran: RanCheck) =>
   ran.statuses.size > 0 ? withStatus(ran.statuses, 'skipped') : ran.evidence.tests.skippedTests
 
-/** What the baseline is asked of a check: all it covers, only the tests the head skipped, or nothing. */
+/** What the baseline is asked of a check: all it covers, only the tests the head failed or skipped, or nothing. */
 type BaselineAsk =
   | { readonly asks: 'whole' | 'nothing' }
   | {
-      readonly asks: 'skipped'
-      /** The files that hold the skipped tests at the baseline; none when each is new. */
+      readonly asks: 'files'
+      /** The files that hold those tests at the baseline; none when each is new. */
       readonly files: readonly string[]
       /** As the evidence names it: its command is a key of its own, as it answers for these files alone. */
       readonly check: SelectedCheck
@@ -2130,15 +2169,15 @@ type BaselineAsk =
 /** The most a command that names the files takes, well below what a shell accepts as one argument. */
 const longestFileList = 64_000
 
-/** Asks the baseline of the `skipped` tests alone; undefined when the file of one is unknown, or there are too many. */
+/** Asks the baseline of `tests` alone; undefined when the file of one is unknown, or there are too many. */
 const askedOfFiles = (
   check: SelectedCheck,
-  skipped: readonly string[],
+  tests: readonly string[],
   tracked: { readonly baseline: readonly string[]; readonly head: readonly string[] }
 ): BaselineAsk | undefined => {
   const atBaseline = testFilesAmong(tracked.baseline)
   const atHead = testFilesAmong(tracked.head)
-  const found = skipped.map(id => ({ id, files: atBaseline(id) }))
+  const found = tests.map(id => ({ id, files: atBaseline(id) }))
 
   if (found.some(({ id, files }) => files.length === 0 && atHead(id).length === 0)) return undefined
   const files = [...new Set(found.flatMap(test => test.files))].sort()
@@ -2147,9 +2186,9 @@ const askedOfFiles = (
   const digest = testDigest(encodeUnknownJsonStringSync([check.command, check.workingDirectory ?? '.', files]))
 
   return {
-    asks: 'skipped',
+    asks: 'files',
     files,
-    check: skippedFilesCheck(check, digest),
+    check: testFilesCheck(check, digest),
     runs: check.command,
     toldBy: ran => {
       const reported = new Set(
@@ -2673,17 +2712,9 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
 
     const env = yield* checkouts.transferEnv(work.repoBinding, 'fetch')
 
-    yield* pastNewCredential(
-      env,
-      gitAt(checkout).with({ env, timeout: '5 minutes' })(
-        'fetch',
-        '--quiet',
-        '--force',
-        '--prune',
-        'origin',
-        '+refs/tags/*:refs/tags/*'
-      )
-    )
+    yield* gitFetch(gitAt(checkout), env, ['--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'], {
+      timeout: '5 minutes'
+    })
 
     const completed = (evidence: Omit<VerificationEvidence, 'head'>) =>
       Effect.gen(function* () {
@@ -2938,6 +2969,14 @@ export const afterMergeRunner =
         ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
       }
 
+      yield* (
+        inEnvironment?.room?.reserve({
+          kind: 'after_merge',
+          workUnitId: work.id,
+          repoBindingId: repoBinding.id
+        }) ?? Effect.void
+      )
+
       const opened =
         inEnvironment === undefined
           ? undefined
@@ -3113,8 +3152,8 @@ const notStartedOutcome = ({ failed, failureClass }: NotStarted) =>
   }) satisfies WorkUnitOutcome
 
 /** A command that could not be set up to run fails: nothing ran, so it is not interrupted. */
-const notStarted = (run: string, released?: ReleasedDeploy) => (error: { readonly message: string }) =>
-  Effect.succeed(setupFailed(`${run} could not be set up to run`, error, released))
+const notStarted = (run: string, released?: ReleasedDeploy) =>
+  failedSetup(`${run} could not be set up to run`, released)
 
 /**
  * Runs a `command` Step's Repository Command once in the checkout, with its arguments, environment and Secrets, and keeps
@@ -3296,24 +3335,37 @@ const keepCommandLog = (
     )
   )
 
+/** How often what a command changed is pushed again when the branch it goes to cannot be fetched. */
+const commandPushRetries = 5
+
 /**
  * Commits what a command changed and pushes it to the Run's branch, never by force: commits pushed meanwhile are merged
- * in. Undefined when it changed nothing.
+ * in. Undefined when it changed nothing. While the branch cannot be fetched only the push is tried again, after
+ * `retryWait` and then twice as long each time: the command itself may not run twice.
  */
 const pushCommandChange = (
   checkouts: RunCheckouts,
   work: VerificationWorkUnit,
   worktree: string,
   branch: string,
-  signOff: boolean
+  signOff: boolean,
+  retryWait: Duration.Input
 ) =>
   Effect.gen(function* () {
     yield* stageAll(worktree)
 
     if (yield* nothingStaged(gitAt(worktree))) return undefined
 
-    return yield* pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
-      checkouts.transferEnv(work.repoBinding, purpose)
+    return yield* preparing(
+      pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
+        checkouts.transferEnv(work.repoBinding, purpose)
+      ).pipe(
+        Effect.retry({
+          schedule: Schedule.exponential(retryWait),
+          times: commandPushRetries,
+          while: error => error instanceof ForgeUnreachable
+        })
+      )
     )
   })
 
@@ -3593,6 +3645,8 @@ export const verificationExecutor =
     readonly revokedSecrets?: CommandRevocations
     /** How often a command's Secrets are checked for revocation; every 30 seconds by default. */
     readonly revocationEvery?: Duration.Input
+    /** The first wait before what a command changed is pushed again when its branch cannot be fetched; a minute by default. */
+    readonly commandPushRetryWait?: Duration.Input
     /** The threads each check may use; this host's budget at concurrency 1 by default. */
     readonly threadBudget?: number | undefined
     /** Per-verification CPU, RAM, and worker budget enforced via env vars and (on Linux) systemd scopes. */
@@ -3793,6 +3847,8 @@ export const verificationExecutor =
                       ...Object.keys(work.command.secretValues ?? {})
                     ])
 
+              yield* givingRoomBack(work.id, chosen, inEnvironment)
+
               const checkedOut = yield* checkouts
                 .checkout(
                   { runId: work.runId, id: work.id, baseRevision: declared.revision },
@@ -3917,7 +3973,14 @@ export const verificationExecutor =
                   : yield* Effect.result(
                       Effect.andThen(
                         opened?.environment.bringChange(head) ?? Effect.void,
-                        pushCommandChange(checkouts, work, head, command.branch, declared.signOff)
+                        pushCommandChange(
+                          checkouts,
+                          work,
+                          head,
+                          command.branch,
+                          declared.signOff,
+                          input.commandPushRetryWait ?? '1 minute'
+                        )
                       )
                     )
 
@@ -4045,6 +4108,8 @@ export const verificationExecutor =
               chosen,
               given.flatMap(check => check.secrets ?? [])
             )
+
+            yield* givingRoomBack(work.id, chosen, inEnvironment)
 
             const sandbox = inEnvironment === undefined ? yield* runnableSandbox(outsideEnvironment(chosen)) : undefined
 
@@ -4395,23 +4460,33 @@ export const verificationExecutor =
                 // A pipeline check runs there only where it failed at the head, to tell a failure the baseline shares.
                 if (check.pipeline === true) return { asks: ran?.evidence.status === 'failed' ? 'whole' : 'nothing' }
 
-                // One that ran only what the change affects shows nothing there, so the whole of it does once it failed.
-                const passed = ran === undefined ? heldAtHead(check)?.passed === true : ran.evidence.status === 'passed'
+                if (check.fullCommand === undefined) return { asks: 'whole' }
 
-                if (check.fullCommand === undefined || !passed) return { asks: 'whole' }
+                // Stored evidence without a report names no test to ask of.
+                if (ran === undefined) return { asks: heldAtHead(check)?.passed === true ? 'nothing' : 'whole' }
 
-                // A stored pass without a report names no skipped test to ask of.
-                if (ran === undefined) return { asks: 'nothing' }
-
+                const { status, tests } = ran.evidence
+                const failures = failuresOf(ran)
                 const skipped = skippedIn(ran).filter(id => !ranInAnyHead(id))
 
-                if (skipped.length === 0 || ran.evidence.tests.skipsSince?.baselineTree === baselineTree)
+                if (status === 'failed') {
+                  if (tests.failuresSince?.baselineTree === baselineTree) return { asks: 'nothing' }
+
+                  if (tests.reports === 0 || hasNone(failures) || named(failures).length >= maxFailedTests)
+                    return { asks: 'whole' }
+                } else if (skipped.length === 0 || tests.skipsSince?.baselineTree === baselineTree)
                   return { asks: 'nothing' }
 
-                if (known.some(entry => entry.tree === baselineTree && sameCheck(wholeCheck(check))(entry)))
+                // What is stored of the whole check there does for any but a failure that needs each test's outcome.
+                if (
+                  !failedOnPostgres.some(failed => failed === ran) &&
+                  known.some(entry => entry.tree === baselineTree && sameCheck(wholeCheck(check))(entry))
+                )
                   return { asks: 'whole' }
 
-                return askedOfFiles(check, skipped, yield* trackedFiles) ?? { asks: 'whole' }
+                const failed = status === 'failed' ? [...failures.reported, ...failures.printed] : []
+
+                return askedOfFiles(check, [...failed, ...skipped], yield* trackedFiles) ?? { asks: 'whole' }
               })
 
             const asked = yield* Effect.forEach(checks, check =>
@@ -4424,23 +4499,30 @@ export const verificationExecutor =
               return check === undefined ? evidence : wholeCheck(check)
             }
 
+            const narrowed = asked.flatMap(({ check, ask }) =>
+              ask.asks === 'files' && ask.files.length > 0 ? [{ ...ask, of: check }] : []
+            )
+
+            const failedAtHead = (check: SelectedCheck) =>
+              [...firstHead, ...heldHead].some(
+                ran => ran.evidence.status === 'failed' && sameCheck(check)(ran.evidence)
+              )
+
             // The baseline's evidence of such a failure is run again, for the outcome of each of its tests.
             const rejudged = (entry: KnownEvidence) =>
-              entry.tree === baselineTree && failedOnPostgres.some(ran => sameCheck(wholeOf(ran.evidence))(entry))
-
-            const askedOfSkipped = asked.flatMap(({ ask }) =>
-              ask.asks === 'skipped' && ask.files.length > 0 ? [ask] : []
-            )
+              entry.tree === baselineTree &&
+              (failedOnPostgres.some(ran => sameCheck(wholeOf(ran.evidence))(entry)) ||
+                narrowed.some(ask => failedAtHead(ask.of) && sameCheck(ask.check)(entry)))
 
             const atBaselineToo = [
               ...asked.flatMap(({ check, ask }) => (ask.asks === 'whole' ? [wholeCheck(check)] : [])),
-              ...askedOfSkipped.map(ask => ask.check)
+              ...narrowed.map(ask => ask.check)
             ]
 
             const saysNothing = (entry: KnownEvidence) =>
               entry.tree === baselineTree &&
               knownTests(entry) === undefined &&
-              askedOfSkipped.some(ask => sameCheck(ask.check)(entry))
+              narrowed.some(ask => sameCheck(ask.check)(entry))
 
             const runBaselineChecks =
               (runner = runChecksIn) =>
@@ -4448,9 +4530,7 @@ export const verificationExecutor =
                 Effect.gen(function* () {
                   const run = runner(baseline)
 
-                  const ask = askedOfSkipped.find(
-                    ({ check }) => check.name === call.name && check.command === call.command
-                  )
+                  const ask = narrowed.find(({ check }) => check.name === call.name && check.command === call.command)
 
                   if (ask === undefined) return yield* run(call)
 
@@ -4482,21 +4562,23 @@ export const verificationExecutor =
 
             if (comparable) yield* ownRepositoryFor(baseline, baselineDue)
 
-            const runAtBaseline = (due: readonly SelectedCheck[], name: string) => {
+            const runAtBaseline = (due: readonly SelectedCheck[], name: string, stored = baselineKnown) => {
               const dueCount = due.filter(
                 check =>
-                  !baselineKnown.some(
+                  !stored.some(
                     entry => entry.tree === baselineTree && entry.name === check.name && entry.command === check.command
                   )
               ).length
 
-              const baselineConcurrency = dueCount > 1 ? checkConcurrency : 1
+              // A narrowed check rewrites the checkout's history while it runs.
+              const rewritesHistory = due.some(check => narrowed.some(ask => sameCheck(ask.check)(check)))
+              const baselineConcurrency = dueCount > 1 && !rewritesHistory ? checkConcurrency : 1
 
               return runChecks(
                 baseline,
                 due,
                 baselineTree,
-                baselineKnown,
+                stored,
                 runBaselineChecks(baselineConcurrency > 1 ? runParallelChecksIn : runChecksIn),
                 keeper(`${name}-`),
                 services(`${work.id}-${name}`),
@@ -4509,11 +4591,11 @@ export const verificationExecutor =
             const firstAtBaseline = comparable ? yield* runAtBaseline(atBaselineToo, 'baseline') : []
 
             const untold = firstAtBaseline.filter(ran =>
-              askedOfSkipped.some(ask => sameCheck(ask.check)(ran.evidence) && !ask.toldBy(ran))
+              narrowed.some(ask => sameCheck(ask.check)(ran.evidence) && !ask.toldBy(ran))
             )
 
             const isUntold = (ask: BaselineAsk) =>
-              ask.asks === 'skipped' && untold.some(ran => sameCheck(ask.check)(ran.evidence))
+              ask.asks === 'files' && untold.some(ran => sameCheck(ask.check)(ran.evidence))
 
             const askWhole: BaselineAsk = { asks: 'whole' }
             const compared = asked.map(({ check, ask }) => ({ check, ask: isUntold(ask) ? askWhole : ask }))
@@ -4531,10 +4613,10 @@ export const verificationExecutor =
             const atBaselineOf = (evidence: { readonly name: string; readonly command: string }) => {
               const ask = askOf(evidence)
 
-              return ask?.asks === 'skipped' ? ask.check : wholeOf(evidence)
+              return ask?.asks === 'files' ? ask.check : wholeOf(evidence)
             }
 
-            // A rerun that fails a skipped test has the whole check run there after all.
+            // A rerun that fails a test the first run did not has the whole check run there after all.
             const mayRunLater = compared.some(({ check, ask }) => check.pipeline !== true && ask.asks !== 'whole')
 
             if (!pipelineOnly && !mayRunLater)
@@ -4713,7 +4795,7 @@ export const verificationExecutor =
               if (ask?.asks === 'nothing' && held?.baselineTree === baselineTree && evidence !== first.evidence)
                 return { ...evidence, tests: { ...evidence.tests, skipsSince: held } }
 
-              if (ask?.asks !== 'skipped') return evidence
+              if (ask?.asks !== 'files') return evidence
               const ran = baselineRan.find(other => sameCheck(other.evidence)(ask.check))
 
               const atBaseline =
@@ -4740,9 +4822,57 @@ export const verificationExecutor =
                   }
             }
 
+            /** A failure's settled evidence with how its failed tests compare with a baseline asked of them alone. */
+            const withFailuresSince = (first: RanCheck, evidence: RanCheck['evidence']): RanCheck['evidence'] => {
+              const ask = askOf(evidence)
+              const failed = evidence.tests.failedTests ?? []
+              const failures = failuresOf(first)
+              const asked = new Set(named(failures))
+
+              const compared = (atBaseline: FailuresSince['atBaseline']) => ({
+                ...evidence,
+                tests: { ...evidence.tests, failuresSince: { baselineTree, atBaseline } }
+              })
+
+              if (evidence.status !== 'failed' || first.evidence.status !== 'failed') return evidence
+
+              if (ask?.asks === 'nothing' && evidence === first.evidence) return evidence
+
+              if (failed.length === 0 || !failed.every(name => asked.has(name))) {
+                if (evidence.tests.failuresSince === undefined) return evidence
+                const { failuresSince: _ofOtherFailures, ...tests } = evidence.tests
+
+                return { ...evidence, tests }
+              }
+
+              if (ask?.asks === 'nothing') {
+                const held = first.evidence.tests.failuresSince
+
+                return held?.baselineTree === baselineTree ? compared(held.atBaseline) : evidence
+              }
+
+              if (ask?.asks !== 'files') return evidence
+
+              if (ask.files.length === 0) return compared('notAllRan')
+              const ran = baselineRan.find(other => sameCheck(other.evidence)(ask.check))
+
+              if (ran === undefined) return evidence
+              const failedThere = new Set(named(failedIn(ran, failures)))
+              const passedThere = new Set(named(passedIn(ran, failures)))
+
+              if (failed.every(name => failedThere.has(name))) return compared('failed')
+
+              if (failed.some(name => failedThere.has(name))) return compared('someFailed')
+
+              return compared(failed.every(name => passedThere.has(name)) ? 'passed' : 'notAllRan')
+            }
+
+            const withComparison = (first: RanCheck, evidence: RanCheck['evidence']) =>
+              withFailuresSince(first, withSkipsSince(first, evidence))
+
             const ranHeadChecks = yield* Effect.forEach(
               firstHead,
-              (ran, index) => Effect.map(settledHead(ran, index + 1), settled => withSkipsSince(ran, settled)),
+              (ran, index) => Effect.map(settledHead(ran, index + 1), settled => withComparison(ran, settled)),
               { concurrency: checkConcurrency }
             )
 
@@ -4750,7 +4880,7 @@ export const verificationExecutor =
               heldHead,
               (held, index) =>
                 Effect.map(settledHead(held, firstHead.length + index + 1), settled => {
-                  const evidence = withSkipsSince(held, settled)
+                  const evidence = withComparison(held, settled)
 
                   return evidence === held.evidence ? [] : [{ ...evidence, rechecked: true }]
                 }),
@@ -4759,25 +4889,31 @@ export const verificationExecutor =
 
             const headChecks = [...ranHeadChecks, ...recheckedHeadChecks.flat()]
 
-            // A failure is compared with the whole check, so one the baseline shares is not charged to the change.
-            const failedOnRerun = compared.filter(
+            // A failure those files say nothing of is compared with the whole check, so one the baseline shares is not
+            // charged to the change.
+            const uncompared = compared.filter(
               ({ check, ask }) =>
                 check.pipeline !== true &&
                 ask.asks !== 'whole' &&
-                headChecks.some(evidence => evidence.status === 'failed' && sameCheck(check)(evidence))
+                headChecks.some(
+                  evidence =>
+                    evidence.status === 'failed' &&
+                    sameCheck(check)(evidence) &&
+                    evidence.tests.failuresSince?.baselineTree !== baselineTree
+                )
             )
 
-            const ofFailedOnRerun = (evidence: RanCheck['evidence']) =>
-              failedOnRerun.some(({ ask }) => ask.asks === 'skipped' && sameCheck(ask.check)(evidence))
+            const ofUncompared = (evidence: RanCheck['evidence']) =>
+              uncompared.some(({ ask }) => ask.asks === 'files' && sameCheck(ask.check)(evidence))
 
             const wholeOfFailed = yield* runAtBaseline(
-              failedOnRerun.map(({ check }) => wholeCheck(check)),
-              'baseline-whole'
+              uncompared.map(({ check }) => wholeCheck(check)),
+              'baseline-whole',
+              known
             )
 
             const baselineChecks = [...baselineRan, ...wholeOfFailed].flatMap(({ evidence }) =>
-              ofFailedOnRerun(evidence) ||
-              known.some(entry => entry.tree === baselineTree && sameCheck(evidence)(entry))
+              ofUncompared(evidence) || known.some(entry => entry.tree === baselineTree && sameCheck(evidence)(entry))
                 ? []
                 : [evidence]
             )
@@ -4824,7 +4960,9 @@ export const verificationExecutor =
       }),
       // A command's error on a Runner that is still running fails its Step; only a Runner that stops interrupts it.
       Effect.catch(error => {
-        if (work.command === undefined || error instanceof CheckEnvironmentLost) return Effect.fail(error)
+        // A command meets `ForgeUnreachable` here only before it runs, so it can be offered again.
+        if (work.command === undefined || error instanceof CheckEnvironmentLost || error instanceof ForgeUnreachable)
+          return Effect.fail(error)
         const hostCause = hostCauseOfError(error)
 
         return Effect.succeed<WorkUnitOutcome>({

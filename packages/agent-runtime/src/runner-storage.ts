@@ -28,6 +28,8 @@ export type RunnerDataLayout = {
   readonly egress: string
   /** What each Runner measured of its Environments and has yet to hand on (`<root>/sizes/<runnerId>.json`). */
   readonly sizes: string
+  /** Each Runner's certificate authorities (`<root>/authorities/<runnerId>`), whose keys only its user reads. */
+  readonly authorities: string
 }
 
 /**
@@ -47,7 +49,8 @@ export const runnerDataLayout = (dataDir: string): RunnerDataLayout => {
     scratch: `${normalized}/scratch`,
     engines: `${normalized}/engines`,
     egress: `${normalized}/egress`,
-    sizes: `${normalized}/sizes`
+    sizes: `${normalized}/sizes`,
+    authorities: `${normalized}/authorities`
   }
 }
 

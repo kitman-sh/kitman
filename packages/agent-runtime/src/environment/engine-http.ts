@@ -41,6 +41,7 @@ import {
 import { EngineHealth } from './engine-health'
 import { type EngineAnswer, type EngineRequest, isSuccess, requestEngine } from './engine-request'
 import { workOf } from './environment-sizes'
+import { trustCertificate } from './environment-trust'
 import { linuxVmHost, type VmHost } from './vm-host'
 
 const label = {
@@ -53,6 +54,8 @@ const label = {
   cpuMillis: 'kitman.cpu-millis',
   /** The id Egress holds its policy by, for whichever process starts or resumes it: that of its VM, once it had one. */
   policy: 'kitman.policy',
+  /** Set on an Environment made from a snapshot, whose programs were running before it started. */
+  restored: 'kitman.restored',
   /** The boot of the machine its VM last started in. */
   boot: 'kitman.boot',
   /** The cgroup of the VM it last had: smolvm no longer names the VM once that has ended. */
@@ -614,7 +617,12 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
           body: jsonBody({
             ...body,
             name: id,
-            labels: present({ [label.runner]: runnerId, ...workLabels(work), [label.policy]: heldBy })
+            labels: present({
+              [label.runner]: runnerId,
+              ...workLabels(work),
+              [label.policy]: heldBy,
+              [label.restored]: 'from' in body ? 'yes' : undefined
+            })
           })
         },
         slow
@@ -679,6 +687,17 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         yield* execute(environment, operation, awaitReady)
         yield* nameAllowedHosts(environment, operation)
       }).pipe(Effect.catchTag('EngineRefused', refused => Effect.fail(imageRefusal(refused)))),
+    trust: (environment, certificate) =>
+      Effect.gen(function* () {
+        const operation = "have an Environment trust its Runner's certificate"
+        const { labels } = yield* liveMachine(environment)
+        const isRestored = labels[label.restored] !== undefined
+        const { stdoutB64 } = yield* execute(environment, operation, trustCertificate(certificate, { isRestored }))
+        const refused = Buffer.from(stdoutB64, 'base64').toString('utf8').trim()
+
+        if (refused !== '')
+          yield* Effect.logWarning('environment_java_without_certificate', { environment, reason: refused })
+      }),
     pause: environment =>
       Effect.gen(function* () {
         if ((yield* liveMachine(environment)).state === 'paused') return

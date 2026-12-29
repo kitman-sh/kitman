@@ -662,6 +662,8 @@ export type PmShow = {
   readonly runId: string | null
   /** The PM Run and its Child Runs driving Missions you can see, while a PM is on; left out by an older server. */
   readonly runs?: readonly PmRunVersion[]
+  /** The active Missions you can see that no Child Run drives, or only a paused one, while a PM is on, and since when; absent from an older server. */
+  readonly undrivenMissions?: readonly { readonly missionId: string; readonly name: string; readonly since: string }[]
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
   /** Questions whose PM turn lapsed unanswered, newest first; absent from an older server. */
   readonly lapsedTurns?: readonly PmLapsedTurn[]
