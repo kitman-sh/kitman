@@ -2222,7 +2222,6 @@ export const targetWatched = step('targetWatched', {
   success: Schema.Union([Again, ...Ended]),
   run: ({ charge, at: before, pipeline, ready }) =>
     Effect.gen(function* () {
-      // The merge Question can wait long enough for a person to make it a draft.
       if (yield* isKnownDraft(charge.changeRequestId)) return yield* leftDraft(before)
 
       if ((pipeline.targetChecks ?? []).length === 0) return new Ready({ at: before, reason: ready })
@@ -3272,7 +3271,6 @@ export const landedInLine = step('landedInLine', {
           const others = from.evicted.filter(evicted => evicted.changeRequestId !== changeRequestId)
           const left = { ...at, baton: { ...from, evicted: others } }
 
-          // The train's checks can take long enough for a person to make it a draft.
           if (yield* isKnownDraft(changeRequestId)) return yield* leftDraft(left)
 
           return evictedOut(charge, yield* passTurn(left), head, why)
@@ -3498,7 +3496,6 @@ export const mergedOnTurn = step('mergedOnTurn', {
       if (against._tag !== 'TargetPassed') return against
       const { at } = against
 
-      // The train and the target's checks can take long enough for a person to make it a draft.
       if (yield* isDraft(changeRequestId)) return yield* leftDraft(at)
 
       const merged = yield* landed({
@@ -3888,7 +3885,11 @@ export const looked = step('looked', {
       const mergesUnasked = at.mergeAgreed === head || (charge.merge && unaccepted.length === 0)
 
       // Read again, as a person may have changed it since this look began; an unasked merge reads it on its turn.
-      if ((pipeline.draft === true || !mergesUnasked) && (yield* isDraft(changeRequestId))) return yield* leftDraft(at)
+      const draft = mergesUnasked
+        ? pipeline.draft === true && (yield* isDraft(changeRequestId))
+        : yield* isKnownDraft(changeRequestId)
+
+      if (draft) return yield* leftDraft(at)
 
       const rerunFailedOnly = notRun.length > 0 && notRun.every(item => item.includes('and the rerun failed'))
 

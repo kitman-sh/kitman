@@ -553,7 +553,6 @@ const conducting = async (
       readonly level?: boolean
       readonly merge?: boolean
       readonly hold?: boolean
-      readonly unattended?: boolean
     }
   } = {}
 ) => {
@@ -878,19 +877,25 @@ describe('Conductor in line for its target', () => {
     expect(run.output).toMatchObject({ status: 'needs_you', reason: draftLeft })
   })
 
-  it.each([undefined, true])(
-    'asks nothing about one made a draft since its read (unattended: %p)',
-    async unattended => {
-      const run = await conducting(one, {
-        input: { merge: false, ...(unattended === undefined ? undefined : { unattended }) },
-        hostSteps: { 'looked/draft': { available: false, queued: false, draft: true } }
-      })
+  it('asks nothing about one made a draft since its read', async () => {
+    const run = await conducting(one, { input: { merge: false }, hostSteps: { 'looked/draft': draft } })
 
-      expect(run.output).toMatchObject({ status: 'needs_you', reason: draftLeft })
-      expect(run.questions).toEqual([])
-      expect(run.offers).toEqual([])
-    }
-  )
+    expect(run.output).toMatchObject({ status: 'needs_you', reason: draftLeft })
+    expect(run.questions).toEqual([])
+    expect(run.offers).toEqual([])
+  })
+
+  it('asks to merge when the draft state cannot be read before the Question', async () => {
+    const run = await conducting(one, {
+      input: { merge: false },
+      hostSteps: { 'looked/draft': scriptedFailure('GitHub answered 502') }
+    })
+
+    expect(names(run)).toContain('looked/draft')
+    expect(names(run)).toContain('looked/merge')
+    expect(run.output).toMatchObject({ status: 'ready' })
+    expect(run.merges).toEqual([])
+  })
 
   it('says that one it holds is a draft', async () => {
     const run = await conducting(one, {

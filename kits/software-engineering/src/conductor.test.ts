@@ -2156,6 +2156,26 @@ describe('conductor', () => {
           expect(run.merges).toEqual([])
         }
       )
+
+      it.each([
+        ['is a draft', { available: false, queued: false, draft: true }, 'The ChangeRequest is a draft'],
+        ['cannot be read', scriptedFailure('GitHub answered 502'), 'verify never ran some of its tests']
+      ])('stops as needs you at unrun tests when the draft state %s', async (_, draft, reason) => {
+        const run = await Effect.runPromise(
+          conductorOn([green(before)], {
+            input: unattended,
+            hostSteps: { 'looked/draft': draft },
+            verifications: { 'looked/headReviewed/approved/verify': skippedNew(before) },
+            children: { 'looked/headReviewed/approved/review': reviewed([]) },
+            events: mergeable
+          })
+        )
+
+        expect(run.steps.map(step => step.name)).toContain('looked/draft')
+        expect(output(run.result)).toMatchObject({ status: 'needs_you', reason: expect.stringContaining(reason) })
+        expect(run.questions).toEqual([])
+        expect(run.merges).toEqual([])
+      })
     })
 
     it('reviews a head it pushed itself in full auto, approves it and merges with nobody asked', async () => {
