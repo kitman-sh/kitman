@@ -291,6 +291,29 @@ describe('kitman run attach', () => {
       )
   )
 
+  it.live('leaves Claude Code the plugins the person installed', () =>
+    machine(() =>
+      Effect.gen(function* () {
+        const sessions: HarnessSession[] = []
+        let blocked = true
+
+        yield* attach(conversationApi(), session =>
+          Effect.gen(function* () {
+            sessions.push(session)
+            blocked = yield* exists(`${session.cwd}/claude-plugins`).pipe(
+              Effect.provide(BunServicesLayer.layer),
+              Effect.orDie
+            )
+          })
+        )
+
+        expect(sessions[0]?.binary).toBe('claude')
+        expect(sessions[0]?.env).not.toHaveProperty('CLAUDE_CODE_PLUGIN_CACHE_DIR')
+        expect(blocked).toBe(false)
+      })
+    )
+  )
+
   it.live('falls back to an installed Harness when the preferred one is not installed', () =>
     machine(() =>
       Effect.gen(function* () {

@@ -301,7 +301,7 @@ const failedTestLines = (check: StepFailedCheck) =>
   check.failedTests === undefined ? [] : ['Failing tests:', ...check.failedTests.map(test => `- ${test}`)]
 
 const checkLine = (check: StepFailedCheck) =>
-  `- ${check.name} (\`${check.command}\`, ${check.step}, tree ${check.tree}, evidence ${check.evidenceId})${check.preExisting ? ' also fails on the base' : ''}`
+  `- ${check.name} (\`${check.command}\`, ${check.step}, tree ${check.tree}, evidence ${check.evidenceId})${check.preExisting ? ' also fails where the branch began' : ''}`
 
 const checkLines = (check: StepFailedCheck) =>
   [checkLine(check), ...failedTestLines(check).map(line => `  ${line}`)].join('\n')

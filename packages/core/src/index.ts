@@ -80,6 +80,8 @@ export * from './work-unit'
 
 export * from './tokens'
 
+export * from './command-failures'
+
 export * from './test-report'
 
 export * from './check-log'

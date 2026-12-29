@@ -177,6 +177,15 @@ export const workUnits = pgTable(
     leaseAttempt: integer('lease_attempt').default(0).notNull(),
     /** Releases in a row whose program crashed; a release without a crash resets it. */
     consecutiveCrashes: integer('consecutive_crashes').default(0).notNull(),
+    /**
+     * An orchestration's leases in a row, its latest included, with nothing recorded in the Run's journal. A lease given
+     * back, or cut short as its Runner no longer serves the Work Unit, starts the count again.
+     */
+    unrecordedLeases: integer('unrecorded_leases').default(0).notNull(),
+    /** An orchestration's claims in a row, however each lease ended, with nothing recorded in the Run's journal. */
+    unrecordedClaims: integer('unrecorded_claims').default(0).notNull(),
+    /** When the first of `unrecorded_claims` was made. */
+    unrecordedSince: timestamp('unrecorded_since'),
     settledAt: timestamp('settled_at'),
     /** The cause on its own host its Runner reported failing it for: a retry fails the same way until a person fixes it. */
     hostCause: text('host_cause').$type<RunnerHostCause>(),

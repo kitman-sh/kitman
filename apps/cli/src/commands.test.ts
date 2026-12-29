@@ -2786,6 +2786,50 @@ describe('CLI commands', () => {
       )
   )
 
+  for (const json of [true, false])
+    it.live(`runner doctor shows the state of each Runner’s SSH agent${json ? ' in JSON' : ''}`, () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const withAgent = (id: string, sshAgent: 'ready' | 'empty' | 'not_set') =>
+            runner({
+              id,
+              capabilities: herdrRunnerCapabilities({ harnesses: { harnesses: [], unavailable: [] }, sshAgent })
+            })
+
+          const fetch = fakeFetch(input =>
+            new URL(input.toString()).pathname === '/v1/workspaces/ws-2/runners'
+              ? Response.json({
+                  items: [
+                    withAgent('runner-1', 'ready'),
+                    withAgent('runner-2', 'empty'),
+                    withAgent('runner-3', 'not_set')
+                  ]
+                })
+              : new Response(null, { status: 404 })
+          )
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+          yield* run(['runner', 'doctor', ...(json ? ['--json'] : []), '--api-url', 'https://api.kitman.test'], fetch)
+
+          const printed = yield* logged
+
+          if (json)
+            expect(decodeJsonStringSync(printed)).toMatchObject({
+              items: [
+                { id: 'runner-1', sshAgent: 'ready' },
+                { id: 'runner-2', sshAgent: 'empty', sshAgentFix: expect.stringContaining('ssh-add') },
+                { id: 'runner-3', sshAgent: 'not_set' }
+              ]
+            })
+          else {
+            expect(printed).toMatch(/runner-2\): ssh_agent_unusable: .*holds no keys/u)
+            expect(printed.match(/ssh_agent_unusable/gu)).toHaveLength(1)
+          }
+        })
+      )
+    )
+
   describe('runner doctor on a Linux machine that runs runner-1', () => {
     const doctor = (options: {
       readonly json: boolean

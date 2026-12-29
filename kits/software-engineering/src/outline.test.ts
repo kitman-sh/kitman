@@ -53,26 +53,26 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect(Object.fromEntries([...read].map(([id, outline]) => [id, stepsOf(outline).size]))).toEqual({
       backport: 5,
-      build: 70,
+      build: 80,
       deploy: 24,
-      errand: 10,
+      errand: 19,
       'file-tasks': 2,
       firewatch: 11,
-      hillclimb: 46,
+      hillclimb: 56,
       hindsight: 8,
       land: 7,
       'land-epic': 4,
-      plan: 67,
+      plan: 87,
       'mission-update': 6,
-      pm: 63,
-      'pm-mission': 111,
-      release: 35,
+      pm: 64,
+      'pm-mission': 112,
+      release: 39,
       'release-set': 6,
       research: 8,
-      review: 19,
-      revert: 10,
-      conductor: 179,
-      sweep: 26,
+      review: 20,
+      revert: 11,
+      conductor: 178,
+      sweep: 27,
       'talk-to-pm': 2,
       tidy: 18
     })
@@ -163,11 +163,14 @@ describe('the shipped Loops read for their outlines', () => {
   })
 
   it("nests the outline of a Step the SDK defines, such as Conductor's level, in its node", async () => {
+    const conductorLines = (await Bun.file(path.resolve(import.meta.dir, 'conductor.ts')).text()).split('\n')
+    const calledAt = conductorLines.findIndex(line => line.includes('yield* level({')) + 1
+
     const level = nodesIn((await outlines).get('conductor') ?? []).find(
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1091' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: `src/conductor.ts:${calledAt}` })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []
@@ -230,6 +233,7 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : []))).toEqual([
       'deliverable',
+      'blockersAwaited',
       'reproduced',
       'implemented',
       'implemented',
@@ -262,6 +266,7 @@ describe('the shipped Loops read for their outlines', () => {
     expect([...new Set(ends.flatMap(end => end.failure ?? []))]).toEqual([
       'BuildTargetMissing',
       'BuildOutcomeRefused',
+      'BlockersConflict',
       'BuildBlocked'
     ])
     expect(ends.filter(end => end.statuses === undefined && end.failure === undefined && end.fails !== true)).toEqual(
@@ -269,13 +274,13 @@ describe('the shipped Loops read for their outlines', () => {
     )
   })
 
-  it('shows Release as its eight Steps and every status it can end with, before a Run starts', async () => {
+  it('shows Release as its nine Steps and every status it can end with, before a Run starts', async () => {
     const outline = (await outlines).get('release') ?? []
     const own = nodesIn(outline, { intoSteps: false })
 
     expect([
       ...new Set(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : [])))
-    ]).toEqual(['deploy', 'gate', 'cut', 'notes', 'adopt', 'approve', 'land', 'publish'])
+    ]).toEqual(['ready', 'deploy', 'gate', 'cut', 'notes', 'adopt', 'approve', 'land', 'publish'])
 
     const statuses = new Set(own.flatMap(node => (node.kind === 'end' ? (node.statuses ?? []) : [])))
 
@@ -284,6 +289,7 @@ describe('the shipped Loops read for their outlines', () => {
         'not_due',
         'gate_failed',
         'services_not_started',
+        'deploy_not_ready',
         'version_taken',
         'nothing_to_release',
         'drafted',
@@ -405,7 +411,7 @@ describe('the shipped Loops read for their outlines', () => {
     ])
   })
 
-  it("shows Plan's four menu choices, its ticket Step as one node marked as many, and every end", async () => {
+  it("shows Plan's four menu choices, its ticket Steps under one node marked as many, and every end", async () => {
     const outline = (await outlines).get('plan') ?? []
     const nodes = nodesIn(outline, { intoSteps: false })
 
@@ -441,12 +447,13 @@ describe('the shipped Loops read for their outlines', () => {
       true
     ])
 
-    const many = nodes.filter(node => node.kind === 'many')
+    const many = nodes
+      .filter(node => node.kind === 'many')
+      .map(({ nodes: each }) => [
+        ...new Set(nodesIn(each, { intoSteps: false }).flatMap(node => (node.kind === 'step' ? [node.step] : [])))
+      ])
 
-    expect(many).toMatchObject([
-      { kind: 'many', nodes: [{ kind: 'step', step: 'ticketBuilt', defined: true }] },
-      { kind: 'many', nodes: [{ kind: 'step', step: 'branchVerified', defined: true }] }
-    ])
+    expect(many).toEqual([['ticketBuilt', 'ticketBased', 'integrationCaughtUp'], ['branchVerified']])
   })
 
   it('suffixes no Step of Plan by hand', async () => {
