@@ -6,7 +6,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as TestClock from 'effect/testing/TestClock'
 import { makeCheckEnvironments } from './check-environments'
-import { Engine, EnvironmentImage, type EnvironmentWork, GiB } from './environment/engine'
+import { Engine, EngineRefused, EnvironmentImage, type EnvironmentWork, GiB } from './environment/engine'
 import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
 
 const minutes = (count: number) => count * 60_000
@@ -239,6 +239,34 @@ describe("a Runner's check Environments", () => {
       yield* environments.sweep(() => Effect.die('no checks were left'))
 
       expect(yield* units).toEqual(['running'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are known as not removed from when the Engine refuses to delete them until it has', () =>
+    Effect.gen(function* () {
+      const { create, engine } = yield* left
+      let refuses = true
+
+      const environments = makeCheckEnvironments({
+        engine: {
+          ...engine,
+          remove: environment =>
+            refuses
+              ? Effect.fail(new EngineRefused({ operation: 'delete an Environment', reason: 'it was busy' }))
+              : engine.remove(environment)
+        },
+        runnerId: 'runner-1',
+        noteKey: 'note-key'
+      })
+
+      const id = yield* Effect.scoped(
+        environments.using({ workUnitId: undefined, kind: 'preparation' }, create({ kind: 'preparation' }))
+      )
+
+      expect(environments.wasNotRemoved(id)).toBe(true)
+      refuses = false
+      yield* environments.sweep(() => Effect.succeed([]))
+      expect(environments.wasNotRemoved(id)).toBe(false)
     }).pipe(Effect.scoped)
   )
 

@@ -1,5 +1,6 @@
+import { unclaimedEnvironmentRetentionDays } from '@kitman/core/runner-environment'
 import { currentDate, toDate } from '@kitman/core/time'
-import { runFiles, runnerSizes, runs, workUnits } from '@kitman/db'
+import { runFiles, runnerSizes, runnerUnclaimedEnvironments, runs, workUnits } from '@kitman/db'
 import { sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { KitmanDb } from './db'
@@ -18,7 +19,7 @@ type RetentionOptions = { readonly retentionDays?: number; readonly batchSize?: 
 
 /** Deletes the rows of `table` whose `ctid` the query `expired` selects, and returns how many. */
 const pruneInBatches = (
-  table: typeof workUnits | typeof runFiles | typeof runnerSizes,
+  table: typeof workUnits | typeof runFiles | typeof runnerSizes | typeof runnerUnclaimedEnvironments,
   { retentionDays, batchSize = retentionBatchSize }: RetentionOptions & { readonly retentionDays: number },
   expired: (cutoff: string) => SQL
 ) =>
@@ -88,5 +89,20 @@ export const pruneRunnerSizes = (options?: RetentionOptions) =>
       SELECT size.ctid
       FROM ${runnerSizes} AS size
       WHERE size.ended_at < ${cutoff}::timestamp
+    `
+  )
+
+/**
+ * Deletes `runner_unclaimed_environments` whose Runner reported nothing of them for `retentionDays` (default 30 days),
+ * in bounded batches. Returns the total number of rows deleted.
+ */
+export const pruneUnclaimedEnvironments = (options?: RetentionOptions) =>
+  pruneInBatches(
+    runnerUnclaimedEnvironments,
+    { retentionDays: unclaimedEnvironmentRetentionDays, ...options },
+    cutoff => sql`
+      SELECT made.ctid
+      FROM ${runnerUnclaimedEnvironments} AS made
+      WHERE greatest(made.wanted_at, made.started_at, made.ended_at) < ${cutoff}::timestamp
     `
   )

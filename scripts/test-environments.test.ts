@@ -2,10 +2,10 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
-import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import { realVmTests } from '../apps/cli/real-vm-tests'
-import { coveredByRealVmTests, realVmJobs, realVmTestFile } from './real-vm-jobs'
+import { commandsPerJob, coveredByRealVmTests, realVmJobs, realVmJobsOf, realVmTestFile } from './real-vm-jobs'
+import { isCovered, reachedFrom, resolved, specifiersIn } from './real-vm-reach'
 import { allSuites, workersFor } from './test-environments'
 
 // Each case starts Vitest, which is slow on a busy machine.
@@ -117,92 +117,55 @@ test('records nothing as a check, and reports each suite for Kitman to read', ()
 
 const root = import.meta.dir.slice(0, -'/scripts'.length)
 
-const filesOf = (pattern: string) => [...new Bun.Glob(pattern).scanSync(root)]
-
-/** What `file` names in its `../fixtures`: a file, or all of a directory. */
-const fixturesNamedBy = Effect.fnUntraced(function* (file: string, text: string) {
-  if (!text.includes("'../fixtures'")) return []
-  const path = yield* Path.Path
-  const fixtures = path.join(path.dirname(file), '../fixtures')
-  const names = [...text.matchAll(/'(\w[\w./-]*)'/gu)].map(([, name]) => `${fixtures}/${name}`)
-
-  return filesOf(`${fixtures}/**`).filter(fixture =>
-    names.some(name => fixture === name || fixture.startsWith(`${name}/`))
-  )
-})
-
-/** The repository's files that `file` imports, or names by a path from it or the root, beside it or in its fixtures. */
-const namedBy = Effect.fnUntraced(function* (file: string) {
-  const fs = yield* FileSystem.FileSystem
-  const text = yield* fs.readFileString(`${root}/${file}`)
-  const beside = [...text.matchAll(/import\.meta\.dirname\}\/([\w./-]+\.\w+)/gu)].map(([, path]) => `./${path}`)
-  const fromRoot = [...text.matchAll(/root\}\/([\w./-]+\.\w+)/gu)].map(([, path]) => `${root}/${path}`)
-  const neighbours = [...text.matchAll(/'([\w-]+\.ts)'/gu)].map(([, path]) => `./${path}`)
-  const imported = new Bun.Transpiler({ loader: 'ts' }).scanImports(text).map(({ path }) => path)
-  const directory = `${root}/${file}`.replace(/\/[^/]*$/u, '')
-
-  const named = [...imported, ...beside, ...fromRoot, ...neighbours].flatMap(path => {
-    try {
-      const found = Bun.resolveSync(path, directory)
-
-      return found.startsWith(`${root}/`) && !found.includes('/node_modules/') ? [found.slice(root.length + 1)] : []
-    } catch {
-      return []
-    }
-  })
-
-  return [...named, ...(yield* fixturesNamedBy(file, text))]
-})
+const textOf = (file: string) => Bun.spawnSync(['cat', `${root}/${file}`]).stdout.toString()
 
 const isOnlyForTests = (file: string) => /(?:\.test|\.test-support|\.fixture|-for-tests)\.ts$/u.test(file)
 
-/** `tests`, and every file they reach through the files that `follows` says to read. */
-const reachedFrom = Effect.fnUntraced(function* (
-  tests: readonly string[],
-  follows: (file: string) => boolean = isOnlyForTests
-) {
-  const reached = new Set(tests)
+const filesOf = (pattern: string) => [...new Bun.Glob(pattern).scanSync(root)]
 
-  // A Set gives what is added to it while it is read.
-  for (const file of reached)
-    if (file.endsWith('.ts') && follows(file)) for (const named of yield* namedBy(file)) reached.add(named)
+/** The file of this repository Bun takes `specifier` in `file` for. */
+const resolvedByBun = (file: string, specifier: string) => {
+  try {
+    const found = Bun.resolveSync(specifier, `${root}/${file.slice(0, file.lastIndexOf('/'))}`)
 
-  return [...reached]
-})
-
-/** What the real-VM tests reach that almost every change does, or that decides nothing about a VM. */
-const notCovered = [
-  /^(?:packages\/(?:core|live|oversight|sdk)|apps\/mcp)\//u,
-  /^packages\/agent-runtime\/src\/(?:env|repository-conventions)\.ts$/u,
-  /^apps\/cli\/src\/(?:auth|commands|errors|herdr-runner-credential|index|init|mcp-auth|running-kitman-version|test-support)\.ts$/u
-]
-
-const isLeft = (file: string) => notCovered.some(pattern => pattern.test(file))
-
-/** They bring together every part of the Runner. Of what only they name, the list has what they run VMs with. */
-const gathering =
-  /^packages\/agent-runtime\/src\/(?:agent-step-executor|harness-adapters|herdr-core-agent-backend|herdr-executor|runner-host-cause|verification-executor)\.ts$/u
+    return found.startsWith(`${root}/`) && !found.includes('/node_modules/') ? found.slice(root.length + 1) : undefined
+  } catch {
+    return undefined
+  }
+}
 
 describe('the real-VM tests', () => {
-  test('are run by a change to any code of the CLI and the Runner they reach', () =>
-    Effect.gen(function* () {
-      const tests = filesOf(`apps/cli/${realVmTests}`)
-      const reached = yield* reachedFrom(tests, file => !isLeft(file) && !gathering.test(file))
+  test('are run by a change to any code of the CLI and the Runner they reach, without a list of it', () => {
+    const reached = [
+      'apps/cli/src/runner-engine.ts',
+      'apps/cli/src/environments.test-support.ts',
+      'scripts/platform-images.sh',
+      'scripts/compile-kitman.ts',
+      'packages/agent-runtime/src/certificate-trust.ts',
+      'packages/agent-runtime/src/step-secrets.ts',
+      'packages/agent-runtime/src/tcp-forwarder.ts',
+      'packages/agent-runtime/src/unresolved-dependencies.ts',
+      'packages/agent-runtime/fixtures/program-rpc-server.ts',
+      'packages/agent-runtime/fixtures/packages/relay/loops/prober.ts'
+    ]
 
-      expect(tests.length).toBeGreaterThan(5)
-      expect(reached).toContain('packages/agent-runtime/src/certificate-trust.ts')
-      expect(reached).toEqual(
-        expect.arrayContaining([
-          'scripts/platform-images.sh',
-          'scripts/compile-kitman.ts',
-          'packages/agent-runtime/src/tcp-forwarder.ts',
-          'packages/agent-runtime/src/unresolved-dependencies.ts',
-          'packages/agent-runtime/fixtures/program-rpc-server.ts',
-          'packages/agent-runtime/fixtures/packages/relay/loops/prober.ts'
-        ])
+    expect(coveredByRealVmTests(reached)).toEqual(reached)
+  })
+
+  test('are followed to the same files Bun resolves the imports to', () => {
+    const wrong = [...reachedFrom(filesOf(`apps/cli/${realVmTests}`))]
+      .filter(file => file.endsWith('.ts'))
+      .flatMap(file =>
+        specifiersIn(textOf(file)).flatMap(specifier => {
+          const expected = resolvedByBun(file, specifier)
+          const isRight = resolved(file, specifier) === expected || (expected !== undefined && !isCovered(expected))
+
+          return isRight ? [] : [`${file}: ${specifier}`]
+        })
       )
-      expect(reached.filter(file => !isLeft(file) && coveredByRealVmTests([file]).length === 0)).toEqual([])
-    }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
+
+    expect(wrong).toEqual([])
+  })
 
   test('are run by a change to the image, and not by one they do not cover', () => {
     expect(
@@ -225,6 +188,28 @@ describe('the real-VM tests', () => {
     const inJobs = realVmJobs.flat().flatMap(files => files.split(' ').map(realVmTestFile))
 
     expect(inJobs.toSorted()).toEqual(filesOf(`apps/cli/${realVmTests}`).toSorted())
+  })
+
+  test('have a place in CI without an entry in the list, so two changes can each add one', () => {
+    const names = realVmJobs.flat().flatMap(files => files.split(' '))
+    const added = realVmJobsOf([...names, 'one-more', 'another'])
+
+    // In commands of their own, as nobody knows yet how long they take.
+    expect(added.flat()).toEqual(expect.arrayContaining(['one-more', 'another']))
+    expect(added.flat().toSorted()).toEqual([...realVmJobs.flat(), 'one-more', 'another'].toSorted())
+    expect(added).toHaveLength(realVmJobs.length)
+
+    const many = realVmJobsOf([...names, ...Array.from({ length: 30 }, (_, index) => `new-${index}`)])
+
+    expect(Math.max(...many.map(commands => commands.length))).toBe(commandsPerJob)
+    expect(many.flat().flatMap(files => files.split(' '))).toHaveLength(names.length + 30)
+  })
+
+  test('have no command for a file that is gone', () => {
+    const names = realVmJobs.flat().flatMap(files => files.split(' '))
+
+    expect(realVmJobsOf(names.filter(name => name !== 'measurements')).flat()).not.toContain('')
+    expect(realVmJobsOf(['engine'])).toEqual([['engine']])
   })
 
   test('run in CI for a change that touches what they cover, and all when it cannot tell what changed', () => {
@@ -279,21 +264,20 @@ describe('the real-VM tests', () => {
     expect([undefined, 1, 6].map(workersFor)).toEqual([2, 1, 2])
   })
 
-  test('are the only test files that start an Engine, so no ordinary run starts a VM', () =>
-    Effect.gen(function* () {
-      const real = new Set(filesOf(`apps/cli/${realVmTests}`))
+  test('are the only test files that start an Engine, so no ordinary run starts a VM', () => {
+    const real = new Set(filesOf(`apps/cli/${realVmTests}`))
 
-      const others = filesOf('{apps,packages,kits,scripts}/**/*.test.{ts,tsx}').filter(
-        file => !real.has(file) && !file.includes('node_modules/')
-      )
+    const others = filesOf('{apps,packages,kits,scripts}/**/*.test.{ts,tsx}').filter(
+      file => !real.has(file) && !file.includes('node_modules/')
+    )
 
-      const starting = yield* Effect.filter(others, file =>
-        Effect.map(reachedFrom([file]), reached => reached.includes('apps/cli/src/engine-service.test-support.ts'))
-      )
+    const starting = others.filter(file =>
+      reachedFrom([file], isOnlyForTests, () => true).has('apps/cli/src/engine-service.test-support.ts')
+    )
 
-      expect(others.length).toBeGreaterThan(500)
-      expect(starting).toEqual([])
-    }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
+    expect(others.length).toBeGreaterThan(500)
+    expect(starting).toEqual([])
+  })
 
   test('are left out of an ordinary run, which says so', () => {
     const ran = Bun.spawnSync(['bun', '--bun', 'vitest', 'run', 'apps/cli/src/environments-'], {

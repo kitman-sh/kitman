@@ -88,6 +88,8 @@ export const makeCheckEnvironments = ({
   const testVms = new Map<string, number>()
   /** How Environments ended, until Kitman has taken it. */
   const ends = new Map<string, ReportedEnvironmentEnd>()
+  /** Those the Engine did not delete when it was asked to. */
+  const notRemoved = new Set<string>()
 
   const signatureOf = (environment: string, text: string) => hmacSha256(noteKey, `${environment}:${text}`, 'base64url')
 
@@ -137,9 +139,12 @@ export const makeCheckEnvironments = ({
 
   const deleted = (environment: string) =>
     engine.remove(environment).pipe(
-      Effect.catch(({ message }) =>
-        Effect.logWarning('check_environment_not_removed', { environment, reason: message })
-      ),
+      Effect.tap(() => Effect.sync(() => notRemoved.delete(environment))),
+      Effect.catch(({ message }) => {
+        notRemoved.add(environment)
+
+        return Effect.logWarning('check_environment_not_removed', { environment, reason: message })
+      }),
       Effect.ensuring(Effect.sync(() => inUse.delete(environment)))
     )
 
@@ -226,6 +231,8 @@ export const makeCheckEnvironments = ({
     /** Deletes one that no work ran in, and reports no end of it. */
     discard: deleted,
     isLeft,
+    /** Whether the Engine did not delete one when it was asked to, so that it may still run. */
+    wasNotRemoved: (environment: string) => notRemoved.has(environment),
     /** Says that an attempt carries on in one that `leftBy` gave, so that its loss, if one was noted, was none. */
     carryOn: (environment: string) =>
       Effect.sync(() => {

@@ -18,6 +18,7 @@ import type { ChildProcessSpawner } from 'effect/process'
 import { isKeepableCheckFile } from './check-files'
 import { certificateVariables } from './certificate-trust'
 import type { CheckEnvironments } from './check-environments'
+import type { EnvironmentReports } from './environment-reports'
 import {
   type CheckPostgres,
   checkPostgresContainer,
@@ -152,6 +153,10 @@ export type CheckEnvironmentSpec = {
   readonly engine: EngineValue
   readonly runnerId: string
   readonly environments: CheckEnvironments
+  /** Tells Kitman of the Environment a `project`'s image is built in. */
+  readonly reports?: EnvironmentReports | undefined
+  /** Called with each Environment that started. */
+  readonly onStarted?: ((environment: string) => Effect.Effect<void>) | undefined
   /**
    * By digest, or an archive in the Engine's `images` directory; Kitman's own image by default. A `project`'s
    * Dockerfile is built in it.
@@ -1124,6 +1129,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             : yield* projectImage({
                 engine,
                 environments,
+                reports: spec.reports,
                 shell,
                 files: spec.files,
                 project,
@@ -1135,6 +1141,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               })
 
         const like = { image, ...size }
+        const { onStarted = () => Effect.void } = spec
 
         const using = <E, R>(made: Effect.Effect<Environment, E, R>) =>
           environments
@@ -1163,6 +1170,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           return Effect.gen(function* () {
             restored = yield* using(lost(engine.restore(snapshot.file, { runnerId, work, network: newest })))
             yield* lost(engine.start(restored))
+            yield* onStarted(restored)
             isStarted = true
             yield* readied(restored, snapshot)
 
@@ -1198,6 +1206,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           )
 
           yield* engine.start(created).pipe(imageFailure(project))
+          yield* onStarted(created)
 
           return yield* readied(created)
         })

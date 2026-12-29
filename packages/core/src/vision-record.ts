@@ -128,7 +128,7 @@ export const MeasureNoValue = Schema.Literals([
   'unrecorded',
   /** No change it counts has happened since it was added and its Vision became active. */
   'no_change',
-  /** Its recording Schedule has not fired yet. */
+  /** Its recording Schedule has not fired since a change it counts, or not at all. */
   'awaiting_schedule',
   /** A change it counts has happened, so Kitman should have recorded a value. */
   'overdue',
