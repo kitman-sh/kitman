@@ -18,6 +18,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import { Notifications } from '@kitman/tasks/application'
+import { behindBranchOf } from './branch-sync'
 import { KitmanDb } from './db'
 import { ApplicationError, DeliveryGrantRequired } from './errors'
 import { EventService } from './event.service'
@@ -1790,6 +1791,16 @@ export const HostEffectsLive = Layer.effect(
 
           if (!('held' in target) || target.held === 'recorded') {
             const head = yield* made(target.sourceBranch)
+            const { kept = [] } = target
+
+            const behind = yield* behindBranchOf(
+              db,
+              writer,
+              { id: target.repository.repoBindingId, workspaceId: target.workspaceId, teamId: target.teamId },
+              kept
+            ).pipe(Effect.provideService(Notifications, notifications))
+
+            if (behind !== undefined) return yield* new EffectUnconfirmedError(behind, { recordedUnknown: false })
 
             return {
               repoBindingId: target.repository.repoBindingId,

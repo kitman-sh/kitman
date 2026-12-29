@@ -81,8 +81,18 @@ export const turnWords = (entry: Extract<RunWaiting, { readonly kind: 'claim' }>
     ? `Waiting for its turn on ${entry.resource}, held by ${entry.heldBy.name ?? entry.heldBy.actorId} since ${entry.heldBy.since}: ${entry.heldBy.reason}`
     : `Waiting for its turn on ${entry.resource}, held by ${entry.holder === undefined ? 'a Run of a private Team' : `Run ${entry.holder.runId} of ${entry.holder.loopId}`}`
 
-/** The Step a forge that did not answer holds up, and when it asks again; undefined for a wait on anything else. */
+/**
+ * The branch behind its base that holds the Run up, or the Step a forge that did not answer holds up and when it asks
+ * again; undefined for a wait on anything else.
+ */
 export const forgeWaitWords = (entry: RunWaiting) => {
+  if (entry.kind === 'clock' && entry.behind !== undefined) {
+    const { branch, base, runId, reason } = entry.behind
+    const how = runId === undefined ? '' : `, in Run ${runId}`
+
+    return `Waiting until Kitman takes ${base} into ${branch}${reason === undefined ? how : `: ${reason}`}`
+  }
+
   const step = entry.kind === 'clock' ? unconfirmedStepOf(entry.name) : undefined
 
   return entry.kind === 'clock' && step !== undefined

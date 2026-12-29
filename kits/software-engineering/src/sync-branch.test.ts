@@ -1,0 +1,104 @@
+import { testLoop } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import { describe, expect, it } from 'bun:test'
+import syncBranch from './sync-branch'
+
+const input = { branch: 'integration/inbox', base: 'main', lead: 'user-lead', syncsBranch: true }
+
+const repository = {
+  repoBinding: { id: 'repo-1', provider: 'github', host: 'github.com', owner: 'acme', name: 'web' },
+  defaultBranch: 'main'
+}
+
+const conflicted = { status: 'unsettled' as const, files: ['src/a.ts'], reason: 'both sides changed it' }
+
+const started = (
+  script: Partial<Parameters<typeof testLoop<typeof syncBranch.input.Type, typeof syncBranch.output.Type, never>>[1]>
+) => Effect.runPromise(testLoop(syncBranch, { input, context: { repository }, ...script }))
+
+describe('sync-branch', () => {
+  it('starts when Kitman says the branch is behind', () => {
+    expect(syncBranch.when).toEqual([
+      { event: 'branch.behind', input: { branch: 'branch', repoBindingId: 'repository' } }
+    ])
+  })
+
+  it('ends a clean merge with no agent of its own, no Child Run and nobody asked', async () => {
+    const run = await started({ outputs: { sync: { status: 'merged', settled: [], base: 'main-2' } } })
+
+    expect(run.result).toEqual(
+      Exit.succeed({ status: 'synced', reason: 'Merged main into integration/inbox', base: 'main-2' })
+    )
+    expect(run.agentLaunches).toMatchObject([{ step: 'sync', mergeTarget: 'main', leavesConflicts: true }])
+    expect(run.childLaunches).toEqual([])
+    expect(run.questions).toEqual([])
+  })
+
+  it('has a conflict settled in a Run of its own, asking nobody', async () => {
+    const run = await started({
+      outputs: { sync: conflicted },
+      children: { 'settle:1': { status: 'landed', reason: 'Landed it', base: 'main-2' } }
+    })
+
+    expect(run.result).toEqual(Exit.succeed({ status: 'synced', reason: 'Landed it', base: 'main-2' }))
+    expect(run.childLaunches).toMatchObject([
+      {
+        step: 'settle:1',
+        loop: 'settle-branch',
+        input: { branch: 'integration/inbox', base: 'main', repoBindingId: 'repo-1' }
+      }
+    ])
+    expect(run.questions).toEqual([])
+  })
+
+  it('asks the lead once it cannot be settled, and settles afresh on Try again', async () => {
+    const run = await started({
+      outputs: { sync: conflicted },
+      children: {
+        'settle:1': { status: 'conflict', reason: 'src/a.ts means two things', files: ['src/a.ts'] },
+        'settle:2': { status: 'nothing', reason: 'It has everything', base: 'main-3' }
+      },
+      answers: { 'unsettled:1': 'Try again' }
+    })
+
+    expect(run.result).toEqual(Exit.succeed({ status: 'synced', reason: 'It has everything', base: 'main-3' }))
+    expect(run.questions).toMatchObject([
+      {
+        step: 'unsettled:1',
+        to: 'user-lead',
+        humanOnly: true,
+        prompt: expect.stringContaining('src/a.ts means two things')
+      }
+    ])
+  })
+
+  it('leaves it to the person who says so, and reads partial', async () => {
+    const run = await started({
+      outputs: { sync: conflicted },
+      children: { 'settle:1': { status: 'needs_you', reason: 'Its ChangeRequest did not merge' } },
+      answers: { 'unsettled:1': 'Leave it to me' }
+    })
+
+    expect(run.result).toEqual(
+      Exit.succeed({
+        status: 'left',
+        reason: 'Its ChangeRequest did not merge',
+        unsettled: ['Its ChangeRequest did not merge']
+      })
+    )
+  })
+
+  it('asks whom it acts for about an epic in no Mission, when settling it failed', async () => {
+    const run = await started({
+      input: { branch: 'epic/kit-1', base: 'main' },
+      outputs: { sync: conflicted },
+      refusedChildren: { 'settle:1': { code: 'loop_not_published', reason: 'Loop "settle-branch" is not published' } },
+      answers: { 'unsettled:1:unaddressed': 'Leave it to me' }
+    })
+
+    expect(run.result).toMatchObject(Exit.succeed({ status: 'left' }))
+    expect(run.questions).toHaveLength(1)
+    expect(run.questions[0]).not.toHaveProperty('to')
+  })
+})

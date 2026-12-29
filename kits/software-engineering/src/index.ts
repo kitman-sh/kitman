@@ -165,6 +165,8 @@ import research, { researched, researchReviewed } from './research'
 import hindsight, { found, improved, proposed } from './hindsight'
 import land from './land'
 import landEpic from './land-epic'
+import settleBranch from './settle-branch'
+import syncBranch from './sync-branch'
 import revert from './revert'
 import review, {
   Built as ReviewBuilt,
@@ -316,6 +318,8 @@ export const loops = {
   hindsight,
   land,
   'land-epic': landEpic,
+  'sync-branch': syncBranch,
+  'settle-branch': settleBranch,
   review,
   revert,
   conductor,
@@ -700,6 +704,8 @@ export {
   hindsight,
   land,
   landEpic,
+  syncBranch,
+  settleBranch,
   review,
   revert,
   conductor,

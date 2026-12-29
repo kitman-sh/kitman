@@ -15,6 +15,7 @@ import { TaskProgress } from '@kitman/tasks/application'
 import { PmAlreadyOn, PmMissionInVision, PmNotAllowed, PmNotOn, PmSubjectClosed } from '@kitman/tasks/domain'
 import { and, eq, isNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { syncBranchesAnewIn } from './branch-sync-records'
 import { ApplicationNotFoundError } from './errors'
 import { storeEventIn } from './event.service'
 import { pmEventKeys } from './mission-event-names'
@@ -308,6 +309,7 @@ export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
             idempotencyKey
           })
           yield* recordThroughAgentIn(tx, { ...start, title: row.name, runId: run.id }, 'pm_turned_on')
+          yield* syncBranchesAnewIn(tx, subject)
 
           return { runId: run.id, status: run.status }
         })
@@ -404,6 +406,7 @@ export const retakePmIn = (tx: Transaction, run: { readonly id: string }) =>
     yield* refuseUndrivable(subject, row)
     yield* setPm(tx, subject, run.id)
     yield* tx.update(pmRuns).set({ endedAt: null }).where(eq(pmRuns.runId, run.id))
+    yield* syncBranchesAnewIn(tx, subject)
   })
 
 /**

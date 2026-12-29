@@ -305,6 +305,16 @@ const declaredIntents = {
       "The Output's `status` is one of `landed`, `ready`, `nothing`, `elsewhere`, `busy`, `needs_you` and `moved`, and its `reason` says why the Run ended there."
     ]
   },
+  'settle-branch': {
+    goal: 'Settle the conflicts between a branch and the branch it is made from, and land the checked result, or say why it did not.',
+    doneWhen: [
+      "The Output's `status` is one of `landed`, `nothing`, `conflict` and `needs_you`, and its `reason` says why the Run ended there."
+    ]
+  },
+  'sync-branch': {
+    goal: 'Bring the branch up to date with the branch it is made from, or leave a person what could not be settled.',
+    doneWhen: ["The Output's `status` is one of `synced` and `left`, and its `reason` says why the Run ended there."]
+  },
   'land-epic': {
     goal: "Keep the epic's branch up to date and merge it to the default branch once every sub-task is done.",
     doneWhen: [
@@ -579,6 +589,22 @@ const endings = {
         { status, reason: `main ${status}` }
       ])
     )
+  }),
+  'settle-branch': endingsOf({
+    conditions: [endedWith('reason')],
+    outputs: {
+      landed: { status: 'landed', reason: 'main went into integration/inbox', base: 'main-head', changeRequest },
+      nothing: { status: 'nothing', reason: 'integration/inbox already has everything on main' },
+      conflict: { status: 'conflict', reason: 'src/a.ts conflicts', files: ['src/a.ts'] },
+      needs_you: { status: 'needs_you', reason: 'A check fails', changeRequest }
+    }
+  }),
+  'sync-branch': endingsOf({
+    conditions: [endedWith('reason')],
+    outputs: {
+      synced: { status: 'synced', reason: 'Merged main into integration/inbox', base: 'main-head' },
+      left: { status: 'left', reason: 'src/a.ts conflicts', unsettled: ['src/a.ts conflicts'] }
+    }
   }),
   'land-epic': endingsOf({
     conditions: [endedWith('reason')],

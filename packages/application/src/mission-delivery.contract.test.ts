@@ -4,11 +4,13 @@ import { digestSha256 } from '@kitman/core/crypto'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
+  branchSyncs,
   changeRequests,
   changeRequestTasks,
   members,
   milestones,
   organizations,
+  questions,
   missions as projects,
   releaseCommits,
   releases,
@@ -1070,6 +1072,105 @@ contract('A Project page says where its work is, what waits and what it released
 
       expect(repository?.latestRun).toMatchObject({ runId: shipped, outcome: 'deployed', failed: false })
       expect(repository?.releases.map(entry => entry.tag)).toContain('0.15.1')
+    })
+  )
+
+  it.live('shows how up to date Kitman keeps its branches, and which waits for a person', () =>
+    Effect.gen(function* () {
+      const syncRun = (runId: string) => ({
+        id: runId,
+        workspaceId,
+        teamId: team,
+        loopId: 'sync-branch',
+        resourceVersion: 1,
+        claimable: false,
+        status: 'running' as const,
+        stateJson: { stepStates: [], resultMetadata: {} },
+        triggerJson: { event: 'branch.behind', eventId: runId, occurredAt: hours(1).toISOString(), metadata: {} },
+        repoBindingId: platform
+      })
+
+      const sync = (branch: string, row: Partial<typeof branchSyncs.$inferInsert>) => ({
+        repoBindingId: platform,
+        branch,
+        workspaceId,
+        baseBranch: 'main',
+        missionId: project,
+        ...row
+      })
+
+      const set = (branch: string, row: Partial<typeof branchSyncs.$inferInsert>) =>
+        run(KitmanDb.use(db => db.update(branchSyncs).set(row).where(eq(branchSyncs.branch, branch))))
+
+      const shown = Effect.map(
+        read(project),
+        delivery => delivery?.repositories.find(entry => entry.repoBindingId === platform)?.branchSyncs
+      )
+
+      yield* run(
+        KitmanDb.use(db =>
+          Effect.gen(function* () {
+            yield* db.update(milestones).set({ targetBranch: 'flows' }).where(eq(milestones.id, milestone))
+            yield* db.insert(runs).values([syncRun(`${id}-sync-1`), syncRun(`${id}-sync-2`)])
+            yield* db.insert(branchSyncs).values([
+              sync('release/0.15', { syncedAt: hours(1), requestedAt: hours(2), runId: `${id}-sync-2` }),
+              sync('flows', {
+                baseBranch: 'release/0.15',
+                milestoneId: milestone,
+                requestedAt: hours(1),
+                runId: `${id}-sync-1`
+              }),
+              sync('release/0.14', { syncedAt: hours(90) })
+            ])
+          })
+        )
+      )
+
+      expect(yield* shown).toEqual([
+        { branch: 'flows', baseBranch: 'release/0.15', state: 'syncing', runId: `${id}-sync-1` },
+        {
+          branch: 'release/0.15',
+          baseBranch: 'main',
+          state: 'level',
+          syncedAt: expect.any(String),
+          runId: `${id}-sync-2`
+        }
+      ])
+
+      yield* run(
+        KitmanDb.use(db =>
+          db.insert(questions).values({
+            id: `${id}-unsettled`,
+            workspaceId,
+            teamId: team,
+            runId: `${id}-sync-1`,
+            stepKey: 'unsettled:1',
+            waitId: `${id}-unsettled`,
+            deferredName: 'ask/unsettled:1',
+            prompt: 'Try again?',
+            responderPolicyJson: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
+            status: 'open'
+          })
+        )
+      )
+      expect((yield* shown)?.[0]).toMatchObject({ branch: 'flows', state: 'asks' })
+
+      yield* run(
+        KitmanDb.use(db =>
+          db
+            .update(runs)
+            .set({ status: 'completed' })
+            .where(eq(runs.id, `${id}-sync-1`))
+        )
+      )
+      yield* set('flows', { leftAt: hours(0), refusal: 'src/a.ts conflicts' })
+      expect((yield* shown)?.[0]).toMatchObject({ branch: 'flows', state: 'left', reason: 'src/a.ts conflicts' })
+
+      yield* set('flows', { leftAt: null, refusal: 'Its Run ended failed' })
+      expect((yield* shown)?.[0]).toMatchObject({ state: 'failed', reason: 'Its Run ended failed' })
+
+      yield* set('flows', { requestedAt: null, refusal: null })
+      expect((yield* shown)?.[0]).toMatchObject({ state: 'due' })
     })
   )
 

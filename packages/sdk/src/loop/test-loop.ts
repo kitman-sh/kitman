@@ -517,6 +517,7 @@ type AgentLaunchRecord = {
   readonly skill?: string
   readonly secrets?: readonly string[]
   readonly mergeTarget?: string
+  readonly leavesConflicts?: true
   readonly applyChange?: ChangeToApply
   readonly questions?: 'refuse'
   readonly steers?: 'leave'
@@ -697,6 +698,7 @@ const scriptedHost = (
             ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
             ...(launch.secrets === undefined ? undefined : { secrets: launch.secrets }),
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
+            ...(launch.leavesConflicts === undefined ? undefined : { leavesConflicts: launch.leavesConflicts }),
             ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
             ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
             ...(launch.steers === undefined ? undefined : { steers: launch.steers }),

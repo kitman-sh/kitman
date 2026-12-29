@@ -34,6 +34,7 @@ import {
   createTasks,
   CreateTasksResult,
   defineLoop,
+  deliveryBase,
   file,
   first,
   note,
@@ -1213,6 +1214,17 @@ const commenter = defineLoop({
   run: () => Effect.as(comment('post', { changeRequestId: 'cr-123', body: 'No findings.' }), { posted: true })
 })
 
+const startsFromBase = defineLoop({
+  id: 'base-test',
+  title: 'Base test',
+  input: Schema.Struct({}),
+  output: Schema.Struct({}),
+  agents: {},
+  checkout: 'none',
+  capabilities: ['change_request'],
+  run: () => Effect.as(deliveryBase('base'), {})
+})
+
 const noter = defineLoop({
   id: 'noter-test',
   title: 'Noter test',
@@ -1328,6 +1340,44 @@ describe('host effects', () => {
         kind: 'finish',
         detail: { status: 'failed', failureSummary: expect.stringContaining('could not reach the forge') }
       })
+    })
+  )
+
+  it.effect('waits a week, not three hours, for the branch its work starts from', () =>
+    Effect.gen(function* () {
+      const plane = controlPlane()
+
+      const port: ProgramPorts = {
+        ...plane.port,
+        capabilities: {
+          ...plane.port.capabilities,
+          runHostStep: () =>
+            Effect.fail(
+              new RunnerRpcError({
+                code: 'effect_unconfirmed',
+                message: 'integration/inbox is behind main, so work waits until Kitman has taken it in',
+                status: 503
+              })
+            )
+        }
+      }
+
+      const replay = () =>
+        runProgram(startsFromBase, work(structuredClone(plane.journal), {}, ['change_request']), port)
+
+      const waits = () => plane.writes.flatMap(entry => (entry.kind === 'clock' ? [Number(entry.detail)] : []))
+      let outcome = yield* replay()
+
+      while (outcome === 'suspended') {
+        plane.resolve(`DurableClock/base/unconfirmed/${waits().length}`, null)
+        outcome = yield* replay()
+      }
+
+      const waited = waits().reduce((total, millis) => total + millis, 0)
+
+      expect(outcome).toBe('failed')
+      expect(Math.max(...waits())).toBe(30 * 60_000)
+      expect(Math.floor(waited / (24 * 60 * 60_000))).toBe(7)
     })
   )
 

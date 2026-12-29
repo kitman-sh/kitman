@@ -244,7 +244,13 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
   const onForge = shown.waiting.flatMap(entry => forgeWaitWords(entry) ?? [])
 
   if (onForge.length > 0 && (shown.display.state === 'queued' || shown.display.state === 'running'))
-    return { kind: 'queued', title: 'Waiting for the forge', items: onForge }
+    return {
+      kind: 'queued',
+      title: shown.waiting.some(entry => entry.kind === 'clock' && entry.behind !== undefined)
+        ? 'Waiting for its branch'
+        : 'Waiting for the forge',
+      items: onForge
+    }
 
   const places = [
     ...shown.waiting.flatMap(entry => (entry.kind === 'queue' ? [entry] : [])),

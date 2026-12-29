@@ -241,7 +241,7 @@ const filledIn = (parts: readonly string[], text: string, shortest: 0 | 1): read
 const launchedAgent = ['agent', 'agentWork', 'agentWorkOnce']
 
 /** Their launch is an Activity too, and all of it when it fails. */
-const launchedAsAgent = ['agentWorkAs', 'syncBase', 'applyChange']
+const launchedAsAgent = ['agentWorkAs', 'syncBase', 'syncBaseCleanly', 'applyChange']
 
 /** `suggestVerification` still stands in the outlines of Kits built with it. */
 const asked = ['ask', 'suggestVerification']
@@ -1770,7 +1770,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     compare: ['compare'],
     train: ['buildTrain'],
     versions: ['versions'],
-    sync: ['syncBase'],
+    sync: ['syncBase', 'syncBaseCleanly'],
     apply: ['applyChange'],
     step: [],
     stop: ['childRetryDropped']

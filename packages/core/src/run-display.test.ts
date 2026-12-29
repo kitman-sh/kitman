@@ -434,6 +434,20 @@ describe('runDisplay', () => {
     })
   })
 
+  test('a Run whose base branch is behind says it waits for its sync, in which Run or why it is not done', () => {
+    const waiting = { kind: 'clock', name: 'kitman:target-branch/unconfirmed/2', firesAt: '2026-12-29T09:16:23.000Z' }
+    const behind = { branch: 'integration/inbox', base: 'master' }
+
+    const summary = (more: { readonly runId: string } | { readonly reason: string }) =>
+      runDisplay(input(run('running'), { waiting: [{ ...waiting, kind: 'clock', behind: { ...behind, ...more } }] }))
+        .summary
+
+    expect(summary({ runId: 'run-7' })).toBe('Waiting until Kitman takes master into integration/inbox, in Run run-7')
+    expect(summary({ reason: 'src/a.ts conflicts' })).toBe(
+      'Waiting until Kitman takes master into integration/inbox: src/a.ts conflicts'
+    )
+  })
+
   test('a failed or expired Run is failed, with its failure summary, whether or not a Runner is online', () => {
     expect(
       runDisplay(input(run('failed', { failureSummary: 'verify:2 failed: test' }), { runnerOnline: false }))

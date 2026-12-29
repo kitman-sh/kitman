@@ -28,6 +28,7 @@ import type { AnswerSchema } from '@kitman/core/question-answer'
 import type { ChangeToApply } from '../loop/steps'
 import {
   StepFailed,
+  DeliveryBaseStep,
   type EventFilter,
   type FileRequest,
   type HostStepImplementations,
@@ -164,6 +165,7 @@ export type ProgramCapabilities = {
     readonly secrets?: readonly string[]
     readonly timeoutMillis?: number
     readonly mergeTarget?: string
+    readonly leavesConflicts?: true
     readonly applyChange?: ChangeToApply
     readonly questions?: 'refuse'
     readonly steers?: 'leave'
@@ -495,10 +497,13 @@ export const refusedStep = (cause: Error) => {
 }
 
 /** Minutes a Step waits before each new ask for an effect Kitman could not confirm, about three hours in all. */
-const unconfirmedWaits = [1, 2, 4, 8, 15, 30, 30, 30, 30, 30]
+const unconfirmedWaits: readonly number[] = [1, 2, 4, 8, 15, 30, 30, 30, 30, 30]
 
-const unconfirmedClocks = (step: string) =>
-  unconfirmedWaits.map((minutes, wait) =>
+/** The same for the branch a Run starts from, which may wait days for a person to settle its conflicts: a week in all. */
+const baseBranchWaits: readonly number[] = [...unconfirmedWaits, ...Array.from({ length: 7 * 24 * 2 }, () => 30)]
+
+const unconfirmedClocks = (step: string, waits: readonly number[]) =>
+  waits.map((minutes, wait) =>
     DurableClock.make({ name: unconfirmedClockName(step, wait + 1), duration: `${minutes} minutes` })
   )
 
@@ -506,7 +511,7 @@ const unconfirmedClocks = (step: string) =>
  * A Step's durable waits, inside its Activity: the program suspends rather than crashes, and the replay asks once, past
  * the waits already over.
  */
-const unconfirmedWaiting = (step: string) =>
+const unconfirmedWaiting = (step: string, waits: readonly number[]) =>
   Effect.gen(function* () {
     const engine = yield* Effect.serviceOption(WorkflowEngine.WorkflowEngine)
     const instance = yield* Effect.serviceOption(WorkflowEngine.WorkflowInstance)
@@ -525,7 +530,7 @@ const unconfirmedWaiting = (step: string) =>
         Effect.provideService(WorkflowEngine.WorkflowInstance, instance.value)
       )
 
-    const clocks = unconfirmedClocks(step)
+    const clocks = unconfirmedClocks(step, waits)
     let over = 0
 
     for (const clock of clocks) {
@@ -557,7 +562,11 @@ type UnconfirmedWaiting = Effect.Success<ReturnType<typeof unconfirmedWaiting>>
  * of Kitman's means this turn ends, and a replay asks again. An effect Kitman could not confirm is asked for again
  * after a wait, once per replay, and fails the Step once the waits run out.
  */
-export const requested = <A, R>(step: string, request: Effect.Effect<A, Error, R>) => {
+export const requested = <A, R>(
+  step: string,
+  request: Effect.Effect<A, Error, R>,
+  waits: readonly number[] = unconfirmedWaits
+) => {
   const ask = (waiting: UnconfirmedWaiting, wait: number): Effect.Effect<A, StepFailed, R> =>
     request.pipe(
       Effect.catch(cause =>
@@ -586,7 +595,7 @@ export const requested = <A, R>(step: string, request: Effect.Effect<A, Error, R
         )
   }
 
-  return Effect.flatMap(unconfirmedWaiting(step), waiting => ask(waiting, waiting.over)).pipe(
+  return Effect.flatMap(unconfirmedWaiting(step, waits), waiting => ask(waiting, waiting.over)).pipe(
     // An RPC client dies on a payload its schema refuses, with the issue as the cause.
     Effect.catchDefect(defect =>
       defect instanceof Error && SchemaIssue.isIssue(defect.cause)
@@ -682,6 +691,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.secrets === undefined ? undefined : { secrets: launch.secrets }),
         ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
         ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
+        ...(launch.leavesConflicts === undefined ? undefined : { leavesConflicts: launch.leavesConflicts }),
         ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
         ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
         ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
@@ -899,7 +909,13 @@ const runnerHostSteps = (
   services: Context.Context<FileServices>
 ): HostStepImplementations => ({
   ...hostStepImplementations(step =>
-    hostStepCall(step, payload => requested(payload.step, capabilities.runHostStep(payload)))
+    hostStepCall(step, payload =>
+      requested(
+        payload.step,
+        capabilities.runHostStep(payload),
+        step.id === DeliveryBaseStep.id ? baseBranchWaits : unconfirmedWaits
+      )
+    )
   ),
   file: (request, step) => keepFile(capabilities, step, request).pipe(Effect.provideContext(services))
 })

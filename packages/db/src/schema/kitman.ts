@@ -221,6 +221,8 @@ export type ProgramStepLaunch = {
   readonly timeoutMillis?: number
   /** The branch whose head the Runner merges into the checkout before the agent starts. */
   readonly mergeTarget?: string
+  /** The Runner drops a merge an agent would have to settle, and starts none. */
+  readonly leavesConflicts?: true
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
   /** The agent's work is finished and held at the attempt's checkpoint, as the forge refused its push: no agent runs again. */
@@ -2616,6 +2618,42 @@ export const runIntegrationBranches = pgTable(
   table => [
     uniqueIndex('run_integration_branches_run_repo_uidx').on(table.runId, table.repoBindingId),
     index('run_integration_branches_repo_branch_idx').on(table.repoBindingId, table.branch)
+  ]
+)
+
+/**
+ * How a Mission's, Milestone's or epic's own branch on a repository keeps up with `baseBranch`, the branch it is made
+ * from. Times are Kitman's; a revision is `baseBranch`'s head then.
+ */
+export const branchSyncs = pgTable(
+  'branch_syncs',
+  {
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    branch: text('branch').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    baseBranch: text('base_branch').notNull(),
+    missionId: text('mission_id').references(() => missions.id, { onDelete: 'set null' }),
+    milestoneId: text('milestone_id').references(() => milestones.id, { onDelete: 'set null' }),
+    epicTaskId: text('epic_task_id').references((): AnyPgColumn => tasks.id, { onDelete: 'set null' }),
+    checkedAt: timestamp('checked_at', { withTimezone: true }),
+    syncedAt: timestamp('synced_at', { withTimezone: true }),
+    syncedRevision: text('synced_revision'),
+    requestedAt: timestamp('requested_at', { withTimezone: true }),
+    requestedRevision: text('requested_revision'),
+    /** The Run the last request started. */
+    runId: text('run_id').references(() => runs.id, { onDelete: 'set null' }),
+    /** Why the last request started no Run, or its Run synced nothing. */
+    refusal: text('refusal'),
+    /** When a person was left its conflict; nobody is asked about it again. */
+    leftAt: timestamp('left_at', { withTimezone: true }),
+    ...timestamps
+  },
+  table => [
+    primaryKey({ columns: [table.repoBindingId, table.branch] }),
+    index('branch_syncs_mission_idx').on(table.missionId),
+    index('branch_syncs_run_idx').on(table.runId)
   ]
 )
 

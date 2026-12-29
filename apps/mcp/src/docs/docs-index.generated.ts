@@ -773,49 +773,49 @@ export const docsIndex: readonly DocSection[] = [
     "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `summary` | One line on what the Run found. |\n| `proposals` | The Memory and Task proposals filed from the findings. |\n| `leftOut` | Findings left out, and why. |\n| `improvements` | The findings it started fixing, each with the Loop and Run that took it. |\n| `notStarted` | Findings with a fix that no Run started on, and why. |"
   },
   {
-    "title": "All 23 Loops",
+    "title": "All 25 Loops",
     "path": "loops",
     "level": 1,
     "link": "https://kitman.sh/docs/loops",
     "text": "Every trick Kitman knows. Start one by hand, on a schedule, or from an event.\n\nA Loop is a program that gets one kind of work done. These come with Kitman. [Teach it yours](/docs/teach/first-loop)."
   },
   {
-    "title": "All 23 Loops › Change the code",
+    "title": "All 25 Loops › Change the code",
     "path": "loops#change-the-code",
     "level": 2,
     "link": "https://kitman.sh/docs/loops#change-the-code",
     "text": "## Change the code\n\n- [Build](/docs/loops/build) Takes a Task. Writes the change, has it reviewed, fixes it, and opens a pull request with the evidence.\n- [Errand](/docs/loops/errand) A small change by one agent, with no review rally. You look it over.\n- [Tidy](/docs/loops/tidy) Finds the cleanup worth most. Say so, and it opens it as one pull request.\n- [Hillclimb](/docs/loops/hillclimb) Makes a number better, one proven step at a time.\n- [Sweep](/docs/loops/sweep) Rounds up the dependency bot’s updates into one pull request, and merges it once it’s reviewed and green."
   },
   {
-    "title": "All 23 Loops › Think first",
+    "title": "All 25 Loops › Think first",
     "path": "loops#think-first",
     "level": 2,
     "link": "https://kitman.sh/docs/loops#think-first",
     "text": "## Think first\n\n- [Plan](/docs/loops/plan) Turns a goal into Tasks small enough to build, in the right order.\n- [Research](/docs/loops/research) Answers a question from the source, and shows you where it looked.\n- [File Tasks](/docs/loops/file-tasks) Turns tickets into Tasks with their order, once a reviewer agrees."
   },
   {
-    "title": "All 23 Loops › Get it merged",
+    "title": "All 25 Loops › Get it merged",
     "path": "loops#get-it-merged",
     "level": 2,
     "link": "https://kitman.sh/docs/loops#get-it-merged",
-    "text": "## Get it merged\n\n- [Review](/docs/loops/review) Two reviewers read a change and write one review.\n- [Conductor](/docs/loops/conductor) Takes a pull request the last mile. Up to date, green, approved, merged.\n- [Land](/docs/loops/land) Merges one branch into another, through a pull request.\n- [Land epic](/docs/loops/land-epic) Keeps an epic’s branch fresh, and merges it when every part is done.\n- [Backport](/docs/loops/backport) Applies a merged change to another branch, and lands it there.\n- [Revert](/docs/loops/revert) Takes a merged change back out, and puts its Task back in progress."
+    "text": "## Get it merged\n\n- [Review](/docs/loops/review) Two reviewers read a change and write one review.\n- [Conductor](/docs/loops/conductor) Takes a pull request the last mile. Up to date, green, approved, merged.\n- [Land](/docs/loops/land) Merges one branch into another, through a pull request.\n- [Land epic](/docs/loops/land-epic) Keeps an epic’s branch fresh, and merges it when every part is done.\n- [Sync branch](/docs/loops/sync-branch) Keeps a Mission’s own branch up to date with the branch it came from.\n- [Settle branch](/docs/loops/settle-branch) Settles what conflicts between two branches, and lands it reviewed and green.\n- [Backport](/docs/loops/backport) Applies a merged change to another branch, and lands it there.\n- [Revert](/docs/loops/revert) Takes a merged change back out, and puts its Task back in progress."
   },
   {
-    "title": "All 23 Loops › Ship it",
+    "title": "All 25 Loops › Ship it",
     "path": "loops#ship-it",
     "level": 2,
     "link": "https://kitman.sh/docs/loops#ship-it",
     "text": "## Ship it\n\n- [Release](/docs/loops/release) Runs your checks, picks the version, writes the notes, tags, and deploys.\n- [Release set](/docs/loops/release-set) Releases several repositories together. None is tagged until every one is ready.\n- [Deploy](/docs/loops/deploy) Deploys a tag, and asks before it takes live work away."
   },
   {
-    "title": "All 23 Loops › Keep watch",
+    "title": "All 25 Loops › Keep watch",
     "path": "loops#keep-watch",
     "level": 2,
     "link": "https://kitman.sh/docs/loops#keep-watch",
     "text": "## Keep watch\n\n- [Firewatch](/docs/loops/firewatch) An alert fires. It finds the cause, and offers the fix.\n- [Hindsight](/docs/loops/hindsight) Reads last week’s Runs, and suggests what to do better."
   },
   {
-    "title": "All 23 Loops › Drive a Mission",
+    "title": "All 25 Loops › Drive a Mission",
     "path": "loops#drive-a-mission",
     "level": 2,
     "link": "https://kitman.sh/docs/loops#drive-a-mission",
@@ -1228,6 +1228,34 @@ export const docsIndex: readonly DocSection[] = [
     "text": "## Every output\n\nMostly for the Loops that start this one.\n\n| Output | What it is |\n| --- | --- |\n| `scope` | The scope seat's judgement of the Task's scope; absent when there was no Task to judge against. |\n| `approvedFindings` | In a review since an approved head, the findings about code that head already had; they never block. One in a case the Task lists as Out of scope keeps its case as `item`, at its own severity. |\n| `outOfScopeFindings` | The majors and minors in cases the Task lists as Out of scope, earlier reviews' among them; they never block. |\n| `followUps` | Each earlier finding, as fixed, changed but not fixed, or still there. |\n| `verdicts` | The panel's verdict on each rebuttal: accepted or not. |\n| `artifactId` | The Artifact holding the review. |\n| `next` | What happened after a ChangeRequest's review. |\n| `deliversTo` | Where the reviewed delivery lands and the layer it came from. |"
   },
   {
+    "title": "Settle branch",
+    "path": "loops/settle-branch",
+    "level": 1,
+    "link": "https://kitman.sh/docs/loops/settle-branch",
+    "text": "Settles what conflicts between two branches, and lands it reviewed and green."
+  },
+  {
+    "title": "Settle branch › Start it",
+    "path": "loops/settle-branch#start-it",
+    "level": 2,
+    "link": "https://kitman.sh/docs/loops/settle-branch#start-it",
+    "text": "## Start it\n\n**On the web**\n\nYou don’t. [Sync branch](/docs/loops/sync-branch) calls it when a branch conflicts.\n\n**In a terminal**\n\n```sh\nkitman run start settle-branch --input branch=release/next --input base=main\n```\n\n**With your agent**\n\n> Settle release/next with main in Kitman."
+  },
+  {
+    "title": "Settle branch › What you give it",
+    "path": "loops/settle-branch#what-you-give-it",
+    "level": 2,
+    "link": "https://kitman.sh/docs/loops/settle-branch#what-you-give-it",
+    "text": "## What you give it\n\n| Input | What it is |\n| --- | --- |\n| `branch` | The branch to bring up to date: the Run starts from it, and its ChangeRequest merges into it. |\n| `base` | The branch to merge into it, such as the default branch. |\n| `repoBindingId` | The repository both are in; the Team's default repository when left out. |\n\nIn a terminal, each is `--input <name>=<value>`. `kitman loop input settle-branch` sets one for every Run."
+  },
+  {
+    "title": "Settle branch › What you get",
+    "path": "loops/settle-branch#what-you-get",
+    "level": 2,
+    "link": "https://kitman.sh/docs/loops/settle-branch#what-you-get",
+    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | landed: the settled merge is in the branch; nothing: the branch had everything; conflict: the agent could not settle some files, and nothing was opened; needs_you: the ChangeRequest with the settled merge did not land. |\n| `reason` | Why it ended as it did, in a line. |\n| `base` | The commit of `base` it merged. |\n| `files` | The files the agent could not settle, on conflict. |\n| `changeRequest` | The ChangeRequest into the branch. |"
+  },
+  {
     "title": "Sweep",
     "path": "loops/sweep",
     "level": 1,
@@ -1254,6 +1282,41 @@ export const docsIndex: readonly DocSection[] = [
     "level": 2,
     "link": "https://kitman.sh/docs/loops/sweep#what-you-get",
     "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | nothing_to_sweep: the bots have nothing open; reported: nothing could be batched or it did not pass; opened: the ChangeRequest waits for a person; landed: it is merged. |\n| `summary` | What the sweep did, in a line. |\n| `landed` | The updates the batch took in. |\n| `left` | Left for a person: updates that go alone, are held, or dropped out of the batch. |\n| `reportArtifactId` | The Artifact holding the report, when it wrote one. |\n| `changeRequest` | The batch's ChangeRequest, when it opened one. |\n| `unsettled` | That the ChangeRequest is open with no Conductor to land it, so the Run reads partial. |"
+  },
+  {
+    "title": "Sync branch",
+    "path": "loops/sync-branch",
+    "level": 1,
+    "link": "https://kitman.sh/docs/loops/sync-branch",
+    "text": "Keeps a Mission’s own branch up to date with the branch it came from."
+  },
+  {
+    "title": "Sync branch › Start it",
+    "path": "loops/sync-branch#start-it",
+    "level": 2,
+    "link": "https://kitman.sh/docs/loops/sync-branch#start-it",
+    "text": "## Start it\n\n**On the web**\n\nYou don’t. Kitman starts one within the hour when the branch falls behind. The Mission’s page shows how it stands.\n\n**In a terminal**\n\n```sh\nkitman mission show \"Single sign-on\"\n```\n\n**With your agent**\n\n> Is the Single sign-on Mission’s branch up to date?"
+  },
+  {
+    "title": "Sync branch › What you give it",
+    "path": "loops/sync-branch#what-you-give-it",
+    "level": 2,
+    "link": "https://kitman.sh/docs/loops/sync-branch#what-you-give-it",
+    "text": "## What you give it\n\n| Input | What it is |\n| --- | --- |\n| `branch` | The Mission's, Milestone's or epic's own branch to bring up to date, which the Run works on. |\n| `repoBindingId` | The repository it is in; the Team's default repository when left out. |\n\nIn a terminal, each is `--input <name>=<value>`. `kitman loop input sync-branch` sets one for every Run."
+  },
+  {
+    "title": "Sync branch › What you get",
+    "path": "loops/sync-branch#what-you-get",
+    "level": 2,
+    "link": "https://kitman.sh/docs/loops/sync-branch#what-you-get",
+    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | synced: the branch has the recent work of the branch it is made from; left: a person was left what Kitman could not settle, and work that starts from the branch waits for them. |\n| `reason` | Why it ended as it did, in a line. |\n| `base` | The commit it took in. |\n| `unsettled` | What a person was left, so the Run reads partial. |"
+  },
+  {
+    "title": "Sync branch › Every input",
+    "path": "loops/sync-branch#every-input",
+    "level": 2,
+    "link": "https://kitman.sh/docs/loops/sync-branch#every-input",
+    "text": "## Every input\n\nMost of these are for other Loops, or set by Kitman.\n\n| Input | What it is |\n| --- | --- |\n| `base` | Set by Kitman: the branch it is made from, which the Run merges into it. |\n| `lead` | Set by Kitman: the Mission's lead, whom the Run asks about a conflict it cannot settle. |\n| `syncsBranch` | Marks the Loop that works on the branch itself: Kitman puts the Run there beside any other, never force-pushing it. |"
   },
   {
     "title": "Talk to PM",
@@ -1407,7 +1470,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "missions-and-views#where-a-missions-work-is-and-release-now",
     "level": 3,
     "link": "https://kitman.sh/docs/missions-and-views#where-a-missions-work-is-and-release-now",
-    "text": "### Where a Mission's work is, and Release now\n\nA Mission's page, under **Release**, shows **Where its work is** for each repository its Tasks work in that you may read:\n\n- the branch its Releases tag: its [target branch](#the-branch-a-missions-a-milestones-or-a-tasks-work-merges-into), else the default branch;\n- the open ChangeRequest that delivers its target branch into the default branch, and whether it is level with it, behind it, in conflict with it, or not yet compared, as the forge's Events last told Kitman. Kitman reads no forge on a clock for this;\n- its Tasks whose merges Kitman recorded on that branch, directly or through an epic's or a Milestone's branch delivered into it, that no full Release contains yet, with their ChangeRequests;\n- its Releases: those that contain its Tasks' ChangeRequests or that its Release Runs cut, newest first, at most 20;\n- its latest Release Run, whether it failed, and the tag it published;\n- the Input Defaults the Mission's close takes there, in the Team it would release in, for each of Release's When Clauses it starts, each with the layer it comes from.\n\nA Mission with no target branch shows the same on the default branch. A target branch that is the default branch needs nothing to deliver it. A repository you may not read is left out, with its branches and ChangeRequests, and so is a Task or ChangeRequest of a Team you may not see.\n\n**Release now** starts a Release by hand, whatever the Mission's release trigger and whether or not it is done. Pick what it acts as: **The Mission's close**, which cuts the Mission's version, or the next free patch once a full Release of it is out, or a Milestone's close, which cuts the next release candidate of it. The Run starts as the When Clause that such a close's `release.due` Event matches and its Team has on, of the Loop with the `release` role there, so it takes that clause's Input Defaults; where more than one applies, pick one. That Loop is Release, or a Loop of another id the Team deploys with the `release` role. When the close would start two such Loops, each with a When Clause the Team has on, Release now and the close itself start neither and name both, and the page names them under **Where its work is**: turn one's When Clause off for the Team, or remove it, to keep one. It ships the Tasks whose merges Kitman recorded on the branch it tags: a Task marked Done with nothing merged ships nothing. Before it starts, it shows, per repository, the tag it cuts, the branch it gates and tags and the one that delivers into, whether it merges a ChangeRequest first or tags what already merged, the Tasks it ships, the Deploy Target it deploys to, and where each Input field came from; **Start Release** starts exactly that plan, and refuses if anything in it changed since, so preview it again. When the latest Release of the same close in a repository published its tag and failed after it, as a failed deploy does, Release now deploys that tag again and cuts no second version; a Release that published nothing starts again. While a Release of it still runs, it starts none there. This is also how a Mission that will never close gets its work out. A Release started by hand does not count as the close's own: when the Milestone or Mission does close under its trigger, that still starts its Release.\n\nFrom a terminal, `kitman mission show <mission>` shows the same, and `kitman mission release <mission> [--milestone <milestone>] [--repository <repository>] [--when <clause>]` shows what Release now would do; add `--yes` to start that plan. `--json` prints the data. Code Mode's `missions.get` gives the same per repository in `repositories`; `missions.release` with `preview: true` says what it would do and returns its `plan`, and called again with `confirm` set to that plan it starts it.\n\n[Release Flows](/docs/release-flows) shows the common flows built from these settings, such as a release branch per Mission or git-flow, and how to compose your own."
+    "text": "### Where a Mission's work is, and Release now\n\nA Mission's page, under **Release**, shows **Where its work is** for each repository its Tasks work in that you may read:\n\n- the branch its Releases tag: its [target branch](#the-branch-a-missions-a-milestones-or-a-tasks-work-merges-into), else the default branch;\n- the open ChangeRequest that delivers its target branch into the default branch, and whether it is level with it, behind it, in conflict with it, or not yet compared, as the forge's Events last told Kitman. Kitman reads no forge on a clock for this;\n- how up to date its own branch, its Milestones' and its open epics' are, and which waits for a person;\n- its Tasks whose merges Kitman recorded on that branch, directly or through an epic's or a Milestone's branch delivered into it, that no full Release contains yet, with their ChangeRequests;\n- its Releases: those that contain its Tasks' ChangeRequests or that its Release Runs cut, newest first, at most 20;\n- its latest Release Run, whether it failed, and the tag it published;\n- the Input Defaults the Mission's close takes there, in the Team it would release in, for each of Release's When Clauses it starts, each with the layer it comes from.\n\nA Mission with no target branch shows the same on the default branch. A target branch that is the default branch needs nothing to deliver it. A repository you may not read is left out, with its branches and ChangeRequests, and so is a Task or ChangeRequest of a Team you may not see.\n\n**Release now** starts a Release by hand, whatever the Mission's release trigger and whether or not it is done. Pick what it acts as: **The Mission's close**, which cuts the Mission's version, or the next free patch once a full Release of it is out, or a Milestone's close, which cuts the next release candidate of it. The Run starts as the When Clause that such a close's `release.due` Event matches and its Team has on, of the Loop with the `release` role there, so it takes that clause's Input Defaults; where more than one applies, pick one. That Loop is Release, or a Loop of another id the Team deploys with the `release` role. When the close would start two such Loops, each with a When Clause the Team has on, Release now and the close itself start neither and name both, and the page names them under **Where its work is**: turn one's When Clause off for the Team, or remove it, to keep one. It ships the Tasks whose merges Kitman recorded on the branch it tags: a Task marked Done with nothing merged ships nothing. Before it starts, it shows, per repository, the tag it cuts, the branch it gates and tags and the one that delivers into, whether it merges a ChangeRequest first or tags what already merged, the Tasks it ships, the Deploy Target it deploys to, and where each Input field came from; **Start Release** starts exactly that plan, and refuses if anything in it changed since, so preview it again. When the latest Release of the same close in a repository published its tag and failed after it, as a failed deploy does, Release now deploys that tag again and cuts no second version; a Release that published nothing starts again. While a Release of it still runs, it starts none there. This is also how a Mission that will never close gets its work out. A Release started by hand does not count as the close's own: when the Milestone or Mission does close under its trigger, that still starts its Release.\n\nFrom a terminal, `kitman mission show <mission>` shows the same, and `kitman mission release <mission> [--milestone <milestone>] [--repository <repository>] [--when <clause>]` shows what Release now would do; add `--yes` to start that plan. `--json` prints the data. Code Mode's `missions.get` gives the same per repository in `repositories`; `missions.release` with `preview: true` says what it would do and returns its `plan`, and called again with `confirm` set to that plan it starts it.\n\n[Release Flows](/docs/release-flows) shows the common flows built from these settings, such as a release branch per Mission or git-flow, and how to compose your own."
   },
   {
     "title": "Missions and Saved Views › Releasing a Mission's repositories together",
@@ -1429,6 +1492,13 @@ export const docsIndex: readonly DocSection[] = [
     "level": 3,
     "link": "https://kitman.sh/docs/missions-and-views#the-branch-a-missions-a-milestones-or-a-tasks-work-merges-into",
     "text": "### The branch a Mission's, a Milestone's or a Task's work merges into\n\nA Mission can name a target branch, such as `release/next`, to keep its work off the default branch. It is one name, used in each repository the Mission's Tasks work in. Set it on the Mission's page under **Release**, or under **Settings → Delivery and releases**; leave it empty to merge into each repository's default branch.\n\nTwo finer layers sit under it, for a Team that branches per Milestone and for a fix that must go to a maintenance line:\n\n- **A Milestone** can name its own, such as `release/next-m1`, while you edit it on its Mission's page. Its Tasks that name none use it. It is made from, and delivers into, its Mission's target branch, or the default branch when the Mission names none.\n- **A Task** can name its own, such as `release/1.x`, under **Target branch** in its properties. It builds against that branch whatever its Milestone and Mission say, and a sub-task builds against it whatever its epic says too; an epic Task's own branch is the one its epic branch is made from and delivers into. It is a destination: Kitman delivers it nowhere further. When it is missing, Kitman makes it from the Milestone's or Mission's branch, or from the default branch.\n\nEach layer's branch is made from, and delivers into, the next layer's: a Milestone's into its Mission's, and a Mission's into the repository's default branch. A merge into any of a Task's layers lands the Task.\n\nA Run starts from, and its ChangeRequest targets, the first branch named in this order:\n\n1. The Run's own `branch`, as a launch from a checkout gives it.\n2. The target of the ChangeRequest the Run continues or reads.\n3. Its epic's branch, when its Task lands on an epic branch and is a sub-task that names no target branch of its own, or the epic Task itself.\n4. The Task's own target branch.\n5. Its Milestone's target branch.\n6. Its Mission's target branch.\n7. The repository's default branch.\n\nLayers 4 to 6 do not apply when the Run's own delivery target is the default branch, as for a hotfix, or when the repository is a plain git remote, where Kitman cannot make branches.\n\nWhen the target branch does not exist yet, Kitman makes it from the next layer's before the Run's first Step, making that one first when it is missing too. An epic branch is made from its epic Task's target branch. Conductor merges each ChangeRequest into its own target, so a Build on a Milestone's Task opens its ChangeRequest against the Milestone's branch and Conductor merges it there. Plan's integration branch starts from the target branch and delivers to it, in each repository its tickets work in. A Plan started for a Mission uses the Mission's, also with no Task; when something above it in this list wins, or the repository is a plain git remote, where Kitman makes no branches, the Run page says why. A Milestone's Release gates and tags the Milestone's branch when it names one; `release.due` carries it as `branch`, and the branch it delivers into as `base`. A Mission's Release, including the one its last Milestone's close cuts, gates and tags the Mission's branch. A Task whose own target branch is neither the branch a Release tags nor its Milestone's ships there, and is left out of that Release. When the last Milestone's Tasks in a repository all ship elsewhere, the Mission's close still releases there from its earlier Milestones' work. Every Run's page, and `kitman run show`, names its base branch and which of these layers it came from.\n\nA Run given a Milestone's or a Mission's branch as its `branch` is told where that branch delivers, as the Input's `deliversInto`: a Milestone's branch into its Mission's, and a Mission's into the default branch. It is the field a landing Loop reads when it is given no `target`.\n\nSetting or clearing a target branch, or moving a Task to another Milestone or Mission, moves no open ChangeRequest and no merged work: only Runs that start after it take the new branch.\n\nFrom a terminal, `kitman release mission <mission> branch [<name>|none]`, `kitman release milestone <mission> <milestone> branch [<name>|none]` and `kitman release task <task> branch [<name>|none]` read, set or clear them. In Code Mode, `missions.targetBranch`, `missions.milestoneTargetBranch` and `tasks.targetBranch` do the same."
+  },
+  {
+    "title": "Missions and Saved Views › It stays up to date",
+    "path": "missions-and-views#it-stays-up-to-date",
+    "level": 4,
+    "link": "https://kitman.sh/docs/missions-and-views#it-stays-up-to-date",
+    "text": "#### It stays up to date\n\nKitman takes the default branch into a Mission's branch every hour, while the Mission is active. It does the same for a Milestone's branch and an epic's, each from the branch it was made from. You set nothing up, and it needs no PM.\n\n- **No conflict**: Kitman merges it, with no agent.\n- **A conflict**: an agent settles it, your checks run, and it lands like any other change.\n- **The agent can't settle it**: Kitman asks the Mission's lead, once.\n\nA Build that would start from a branch that is behind waits for this first. Its Task's Run says so. Turn on a PM, or make a Mission active again, and its branches are brought up to date before the next Build starts. The Mission's page shows how each branch stands."
   },
   {
     "title": "Missions and Saved Views › What each Release contains",

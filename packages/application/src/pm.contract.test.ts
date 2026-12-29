@@ -2,7 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { members, missions, organizations, pmRuns, runs, users, visions } from '@kitman/db'
+import { branchSyncs, members, missions, organizations, pmRuns, repoBindings, runs, users, visions } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { MissionCommands, VisionCommands } from '@kitman/tasks/application'
@@ -420,6 +420,89 @@ contract('a PM turned on for a Vision or a standalone Mission, against Postgres'
       expect(yield* failure(Effect.flatMap(RunOperations, operations => operations.resume(failed.runId)))).toEqual(
         new PmMissionInVision({ missionId, visionId })
       )
+    })
+  )
+
+  it.live('has the branches synced again once a PM is turned on, and once its Vision or Mission is active again', () =>
+    Effect.gen(function* () {
+      const branch = `integration/${createId()}`
+      const missionId = yield* run(missionOf('Synced'))
+      const visionId = yield* run(visionOf('Synced'))
+
+      const synced = Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const now = toDate(wallClockMillis())
+        const row = { workspaceId, repoBindingId: `${id}-repo`, branch, baseBranch: 'main', missionId }
+
+        yield* db
+          .insert(repoBindings)
+          .values({
+            id: row.repoBindingId,
+            workspaceId,
+            provider: 'github',
+            host: 'github.com',
+            owner: 'acme',
+            name: 'app',
+            defaultTargetBranch: 'main'
+          })
+          .onConflictDoNothing()
+        yield* db
+          .insert(branchSyncs)
+          .values({ ...row, checkedAt: now, syncedAt: now })
+          .onConflictDoUpdate({
+            target: [branchSyncs.repoBindingId, branchSyncs.branch],
+            set: { checkedAt: now, syncedAt: now }
+          })
+      })
+
+      const isDue = Effect.flatMap(KitmanDb, db =>
+        Effect.map(
+          db.select().from(branchSyncs).where(eq(branchSyncs.branch, branch)),
+          ([row]) => row?.checkedAt === null && row.syncedAt === null
+        )
+      )
+
+      const missionBecomes = (status: 'paused' | 'active') =>
+        Effect.flatMap(MissionCommands, commands =>
+          commands.update({ workspaceId, projectId: missionId, status, actor: as(owner) })
+        )
+
+      const visionBecomes = (status: 'paused' | 'active') =>
+        Effect.flatMap(VisionCommands, commands =>
+          commands.update({ workspaceId, visionId: VisionId.make(visionId), status, actor: as(owner) })
+        )
+
+      yield* run(synced)
+      expect(yield* run(isDue)).toBe(false)
+
+      yield* run(start({ kind: 'mission', id: missionId }))
+      expect(yield* run(isDue)).toBe(true)
+
+      yield* run(synced)
+      yield* run(missionBecomes('paused'))
+      expect(yield* run(isDue)).toBe(false)
+      yield* run(missionBecomes('active'))
+      expect(yield* run(isDue)).toBe(true)
+
+      yield* run(stop({ kind: 'mission', id: missionId }))
+      yield* run(
+        Effect.flatMap(VisionCommands, commands =>
+          commands.linkProject({
+            workspaceId,
+            visionId: VisionId.make(visionId),
+            projectId: missionId,
+            actor: as(owner)
+          })
+        )
+      )
+      yield* run(synced)
+      yield* run(start({ kind: 'vision', id: visionId }))
+      expect(yield* run(isDue)).toBe(true)
+
+      yield* run(synced)
+      yield* run(visionBecomes('paused'))
+      yield* run(visionBecomes('active'))
+      expect(yield* run(isDue)).toBe(true)
     })
   )
 

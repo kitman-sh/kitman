@@ -17,6 +17,7 @@ export const lentSteps = new Map<string, LentStep>(
   Object.entries({
     agentWorkAs: { name: 1, agent: 2 },
     syncBase: { name: 0, agent: 1 },
+    syncBaseCleanly: { name: 0, agent: 1 },
     applyChange: { name: 0, agent: 1 },
     converse: { name: 0, agent: 1 },
     ask: named,

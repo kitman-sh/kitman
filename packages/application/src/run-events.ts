@@ -43,6 +43,7 @@ import { readRunFailure } from './run-failure'
 import { missionLandMergedIn } from './mission-land-merged'
 import { ancestorDepth } from './mission-of-run'
 import { currentRunsBelow, failedCheck, reportsUnsettled, unstartedJudge } from './runs-below'
+import { branchSyncEndedIn } from './branch-sync-records'
 import { pmRunEndedIn } from './pm'
 
 type RunRow = typeof runs.$inferSelect
@@ -781,4 +782,5 @@ export const runSettledEventIn = (tx: Transaction, run: RunRow) =>
 
         yield* intakeIn(tx, yield* storeEventIn(tx, { ...event, correlation: { runId: run.id, ...related } }))
         yield* missionLandMergedIn(tx, run)
+        yield* branchSyncEndedIn(tx, run)
       })

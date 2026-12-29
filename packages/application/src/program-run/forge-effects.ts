@@ -9,6 +9,7 @@ import {
   type ActorType,
   type ForgeKind
 } from '@kitman/core'
+import type { TargetBranchLayers } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
@@ -76,6 +77,17 @@ export type RunChangeRequestTarget = {
    * from its Project's and that from the default branch.
    */
   readonly madeFirst?: readonly { readonly branch: string; readonly from: string }[]
+  /** The base branch and those beneath it that Kitman keeps up to date with what they are made from, deepest first. */
+  readonly kept?: readonly KeptBranch[]
+}
+
+/** A Mission's, Milestone's or epic's own branch, which takes in the branch it is made from. */
+export type KeptBranch = {
+  readonly branch: string
+  readonly from: string
+  readonly missionId?: string
+  readonly milestoneId?: string
+  readonly epicTaskId?: string
 }
 
 /**
@@ -2011,7 +2023,7 @@ const reusableReview = (
   })
 
 /** A repository as its forge names it; none for a plain git remote. */
-const forgeTarget = (row: typeof repoBindings.$inferSelect): ChangeRequestRepository | undefined => {
+export const forgeTarget = (row: typeof repoBindings.$inferSelect): ChangeRequestRepository | undefined => {
   const { provider } = row
 
   return provider === 'generic_git'
@@ -2060,6 +2072,46 @@ const epicTaskOf = (input: JsonValue | null) =>
     : undefined
 
 /**
+ * Those of `made` that are a Mission's, a Milestone's or an epic's, with whose they are. A Task's own target branch,
+ * such as a maintenance line, is a destination the default branch never goes into.
+ */
+const keptBranches = (
+  tx: Transaction,
+  run: typeof runs.$inferSelect,
+  taskId: string | null,
+  layers: TargetBranchLayers,
+  made: readonly { readonly branch: string; readonly from: string }[]
+) =>
+  Effect.gen(function* () {
+    const [task] =
+      taskId === null
+        ? []
+        : yield* tx
+            .select({ missionId: tasks.missionId, milestoneId: tasks.milestoneId })
+            .from(tasks)
+            .where(eq(tasks.id, taskId))
+            .limit(1)
+
+    const missionId = task === undefined ? run.contextJson?.mission?.id : (task.missionId ?? undefined)
+    const isEpic = (branch: string) => run.baseBranchLayer === 'epic' && branch === run.baseBranch
+
+    const isTask = (branch: string) =>
+      layers.task === branch || (run.baseBranchLayer === 'task' && branch === run.baseBranch)
+
+    const whose = (branch: string) => {
+      if (isEpic(branch)) return taskId === null ? undefined : { epicTaskId: taskId }
+
+      return layers.milestone === branch && task?.milestoneId != null ? { milestoneId: task.milestoneId } : undefined
+    }
+
+    return made.flatMap((each): readonly KeptBranch[] =>
+      isTask(each.branch) && !isEpic(each.branch)
+        ? []
+        : [{ ...each, ...(missionId === undefined ? undefined : { missionId }), ...whose(each.branch) }]
+    )
+  })
+
+/**
  * The Run's base branch: a target branch made from the next layer's, a Milestone's from its Project's and that from the
  * default branch, or an epic's made from its epic Task's target branch; refused when it is the default branch.
  */
@@ -2080,6 +2132,8 @@ export const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
     const itself = first.findIndex(made => made.branch === run.baseBranch)
     // Only the layers beneath the base branch are made before it.
     const madeFirst = itself === -1 ? first : first.slice(0, itself)
+    const sourceBranch = run.baseBranch
+    const targetBranch = first[itself]?.from ?? (from === sourceBranch ? row.defaultTargetBranch : from)
 
     return {
       workspaceId: run.workspaceId,
@@ -2087,9 +2141,13 @@ export const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
       runId: run.id,
       rootRunId: yield* rootRunOf(tx, run),
       repository: target,
-      sourceBranch: run.baseBranch,
-      targetBranch: first[itself]?.from ?? (from === run.baseBranch ? row.defaultTargetBranch : from),
+      sourceBranch,
+      targetBranch,
       ...(madeFirst.length === 0 ? undefined : { madeFirst }),
+      kept: yield* keptBranches(tx, run, layersOf, layers, [
+        ...madeFirst,
+        { branch: sourceBranch, from: targetBranch }
+      ]),
       openedByRunId: run.id
     } satisfies RunChangeRequestTarget
   })

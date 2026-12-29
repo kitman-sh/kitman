@@ -38,6 +38,7 @@ import {
   MeasureSchedulesLive,
   TranscriptStoreLive,
   ReleaseTriggersLive,
+  BranchSyncsLive,
   ReleaseRecordsLive,
   DeliveryTargetsLive
 } from '@kitman/application'
@@ -440,6 +441,8 @@ const HostEffectsAppLive = HostEffectsLive.pipe(
   )
 )
 
+const BranchSyncsAppLive = BranchSyncsLive.pipe(Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive)))
+
 const ReleaseRecordsAppLive = ReleaseRecordsLive.pipe(
   Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive, ReleaseHistoriesAppLive))
 )
@@ -595,6 +598,7 @@ const AppServices = Layer.mergeAll(
   WorkspaceAccessAppLive,
   TranscriptStoreAppLive,
   ReleaseTriggersLive.pipe(Layer.provide(ApplicationDbLive)),
+  BranchSyncsAppLive,
   ReleaseRecordsAppLive,
   MissionReleasesLive.pipe(Layer.provide(NotifyingDbLive)),
   DeliveryTargetsLive.pipe(Layer.provide(ApplicationDbLive)),

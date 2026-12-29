@@ -2027,6 +2027,49 @@ contract('ProgramRunStore journal against Postgres', () => {
       })
   )
 
+  it.live('gives a base sync that leaves conflicts what the Runner dropped the merge for, with no Output', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit(loopSlug))
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+      yield* run(
+        withStore(store =>
+          store.startAgentStep(lease, {
+            step: 'sync',
+            deferredName: 'sync/sync',
+            role: 'implementer',
+            agentId: 'agent-implementer',
+            prompt: 'Settle nothing',
+            outputSchema: { type: 'object' },
+            mergeTarget: 'master',
+            leavesConflicts: true
+          })
+        )
+      )
+      yield* run(withStore(store => store.suspend(lease)))
+
+      const claimed = yield* run(claimStepOf(admitted.id))
+      const unsettledSync = { files: ['README.md'], reason: 'both sides rewrote it' }
+
+      expect(claimed.launch).toMatchObject({ mergeTarget: 'master', leavesConflicts: true })
+
+      yield* run(
+        withStore(store =>
+          store.completeAgentStep(stepLease(claimed), {
+            status: 'completed',
+            revision: 'a'.repeat(40),
+            syncedTarget: 'b'.repeat(40),
+            unsettledSync
+          })
+        )
+      )
+
+      expect((yield* run(claimRun(admitted.id))).journal.deferreds['sync/sync']).toEqual(
+        journalSuccess({ status: 'unsettled', ...unsettledSync, base: 'b'.repeat(40), head: 'a'.repeat(40) })
+      )
+    })
+  )
+
   it.live('checks rules at a write boundary with evidence, and leaves them unchecked, saying why, without it', () =>
     Effect.gen(function* () {
       const admitted = yield* run(admit(loopSlug, ['rule:protected_paths:secrets/**']))

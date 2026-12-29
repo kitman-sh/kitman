@@ -490,6 +490,8 @@
       "exported": "steps.relanded"
     }
   ],
+  "sync-branch": [],
+  "settle-branch": [],
   "review": [
     {
       "name": "ranged",

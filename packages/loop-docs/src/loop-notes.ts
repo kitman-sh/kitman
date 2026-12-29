@@ -26,7 +26,10 @@ export type LoopNotes = {
 export const loopGroups: readonly { readonly title: string; readonly loops: readonly LoopKey[] }[] = [
   { title: 'Change the code', loops: ['build', 'errand', 'tidy', 'hillclimb', 'sweep'] },
   { title: 'Think first', loops: ['plan', 'research', 'file-tasks'] },
-  { title: 'Get it merged', loops: ['review', 'conductor', 'land', 'land-epic', 'backport', 'revert'] },
+  {
+    title: 'Get it merged',
+    loops: ['review', 'conductor', 'land', 'land-epic', 'sync-branch', 'settle-branch', 'backport', 'revert']
+  },
   { title: 'Ship it', loops: ['release', 'release-set', 'deploy'] },
   { title: 'Keep watch', loops: ['firewatch', 'hindsight'] },
   { title: 'Drive a Mission', loops: ['pm', 'pm-mission', 'talk-to-pm', 'mission-update'] }
@@ -138,6 +141,19 @@ export const loopNotes: NotesByLoop = {
     terminal: ['kitman run start land-epic ENG-100'],
     agent: 'Land the epic ENG-100 with Kitman.',
     inputs: ['taskId', 'merge']
+  },
+  'sync-branch': {
+    says: 'Keeps a Mission’s own branch up to date with the branch it came from.',
+    web: 'You don’t. Kitman starts one within the hour when the branch falls behind. The Mission’s page shows how it stands.',
+    terminal: ['kitman mission show "Single sign-on"'],
+    agent: 'Is the Single sign-on Mission’s branch up to date?',
+    inputs: ['branch', 'repoBindingId']
+  },
+  'settle-branch': {
+    says: 'Settles what conflicts between two branches, and lands it reviewed and green.',
+    web: 'You don’t. [Sync branch](/docs/loops/sync-branch) calls it when a branch conflicts.',
+    terminal: ['kitman run start settle-branch --input branch=release/next --input base=main'],
+    agent: 'Settle release/next with main in Kitman.'
   },
   backport: {
     says: 'Applies a merged change to another branch, and lands it there.',
