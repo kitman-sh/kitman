@@ -320,7 +320,12 @@ describe('the platform check', () => {
       'bun run check:web-bundle-size',
       'bun --filter @kitman/site build'
     ])
-    expect(steps.slice(1).filter(step => step.if !== '!cancelled()')).toEqual([])
+    // The bundle's size means nothing without the build before it, nor anything without the set-up.
+    expect(
+      steps.map(
+        step => /^\$\{\{ !cancelled\(\) && steps\.([\w-]+)\.outcome == 'success' \}\}$/u.exec(step.if ?? '')?.[1]
+      )
+    ).toEqual([undefined, 'set-up', 'set-up', 'set-up', 'web', 'set-up'])
   })
 
   test.each([

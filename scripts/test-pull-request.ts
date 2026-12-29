@@ -6,7 +6,7 @@ import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
-import { runScript } from './script'
+import { runScript, ScriptError } from './script'
 import { changedFiles, exitAs, git, isDocOnlyChange, mergeBase, repositoryAt, vitestFilesOf } from './test-affected'
 import { affectsEveryTest, distances, importsIn, packageOf } from './test-distance'
 import { weightOf } from './vitest-shard-sequencer'
@@ -16,7 +16,8 @@ export const wholeRunShards = 14
 
 /**
  * The most shards for a change's own choice of tests. Of the pull request runs in which a change broke a Vitest test, from
- * 26 to 29 December 2026, 3 shards of the nearest tests still fail each one, and 2 miss one. They were few, so one more.
+ * 26 to 29 December 2026, 3 shards of the nearest tests still fail each one, and 2 miss one, four failures aside that looked like
+ * timing. They were few, so one more.
  */
 export const maxShards = 4
 
@@ -41,8 +42,16 @@ export const wholeRepositoryTests: readonly string[] = [
   'packages/db/src/migration-history.test.ts'
 ]
 
-/** What every test in CI runs on, beside what `affectsEveryTest` names. */
-const setUpInCi = /^\.github\/(?:actions\/|workflows\/ci\.yml$)|\/package\.json$/u
+/**
+ * What can break any test, or any of a workspace, beside what `affectsEveryTest` names. The scripts every shard starts
+ * with, such as the sequencer, are not here: a break in one fails a single shard too.
+ */
+const setUpInCi = [
+  '.github/{actions/**,workflows/ci.yml}',
+  '**/package.json',
+  'bunfig.toml',
+  '**/{*test-setup,*test-global-setup,mounted-setup}.ts'
+].map(glob => new Bun.Glob(glob))
 
 export type PullRequestTests =
   | { readonly kind: 'every'; readonly shards: number }
@@ -70,7 +79,7 @@ export const choosePullRequestTests = (options: {
 }): PullRequestTests => {
   const { tests, distanceOf, changed, weights } = options
 
-  if (affectsEveryTest(changed) || changed.some(file => setUpInCi.test(file))) return everyTest
+  if (affectsEveryTest(changed) || changed.some(file => setUpInCi.some(glob => glob.match(file)))) return everyTest
 
   if (changed.length === 0 || isDocOnlyChange(changed)) return { kind: 'some', run: [], left: [], shards: 0 }
 
@@ -121,12 +130,27 @@ const chosen = Effect.gen(function* () {
   return choosePullRequestTests({ tests: vitestFilesOf(files), distanceOf, changed })
 })
 
+/** What Vitest gets for one shard of `choice`; undefined without a file, as it would then run every one. */
+export const vitestArguments = (choice: PullRequestTests, shard: string) => {
+  if (choice.kind === 'every') return [shard]
+
+  return choice.run.length === 0 ? undefined : [shard, ...choice.run]
+}
+
 const main = Effect.gen(function* () {
+  const shard = process.argv[2]
+
+  if (shard === undefined || (shard !== '--shards' && !/^--shard=\d+\/\d+$/u.test(shard)))
+    return yield* new ScriptError({ message: 'Give --shards, or a shard such as --shard=2/4' })
+
   const choice = yield* chosen
-  const shard = process.argv[2] ?? ''
 
   if (shard === '--shards')
     return yield* Console.log(`[${Array.from({ length: choice.shards }, (_, index) => index + 1).join(',')}]`)
+
+  const run = vitestArguments(choice, shard)
+
+  if (run === undefined) return yield* Console.log('No test reads what changed, so none runs.')
 
   yield* Console.log(
     choice.kind === 'every'
@@ -138,7 +162,7 @@ const main = Effect.gen(function* () {
         }`
   )
 
-  yield* exitAs('bun', ['run', 'test:vitest', shard, ...(choice.kind === 'every' ? [] : choice.run)])
+  yield* exitAs('bun', ['run', 'test:vitest', ...run])
 })
 
 if (import.meta.main) runScript(main)

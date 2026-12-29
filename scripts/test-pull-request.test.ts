@@ -5,8 +5,10 @@ import * as FileSystem from 'effect/FileSystem'
 import { vitestFilesOf } from './test-affected'
 import {
   choosePullRequestTests,
+  everyTest,
   maxShards,
   shardSeconds,
+  vitestArguments,
   wholeRepositoryTests,
   wholeRunShards
 } from './test-pull-request'
@@ -76,6 +78,10 @@ describe('the tests of a pull request', () => {
     'bun.lock',
     'vitest.config.ts',
     'packages/core/package.json',
+    'bunfig.toml',
+    'packages/db/src/migration-test-global-setup.ts',
+    'apps/mcp/src/code-mode.test-setup.ts',
+    'apps/web/test/mounted-setup.ts',
     '.github/workflows/ci.yml',
     '.github/actions/platform/action.yml'
   ])('are all of them for a change to %s, which any test may depend on', file => {
@@ -113,5 +119,22 @@ describe('scripts/test-pull-request.ts --shards', () => {
 
     expect(ran.exitCode, ran.stderr.toString()).toBe(0)
     expect(ran.stdout.toString()).toBe('[1,2,3,4,5,6,7,8,9,10,11,12,13,14]\n')
+  })
+  test('fails without a shard, instead of running every test at once', () => {
+    const ran = Bun.spawnSync(['bun', `${root}/scripts/test-pull-request.ts`], { cwd: root })
+
+    expect(ran.stdout.toString()).toContain('--shard=')
+    expect(ran.exitCode).toBe(1)
+  })
+})
+
+describe('what a shard has Vitest run', () => {
+  test('is the chosen files, no name when every test runs, and nothing without a file', () => {
+    expect(vitestArguments({ kind: 'some', run: [near], left: [], shards: 1 }, '--shard=1/1')).toEqual([
+      '--shard=1/1',
+      near
+    ])
+    expect(vitestArguments(everyTest, '--shard=1/14')).toEqual(['--shard=1/14'])
+    expect(vitestArguments({ kind: 'some', run: [], left: [], shards: 0 }, '--shard=1/1')).toBeUndefined()
   })
 })

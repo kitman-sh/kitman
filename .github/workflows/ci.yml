@@ -121,20 +121,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/platform
+      - id: set-up
+        uses: ./.github/actions/platform
         with:
           postgres: 'false'
           herdr-core: 'false'
       - run: bun scripts/verify-container-closure.ts
-      - if: '!cancelled()'
+      - if: ${{ !cancelled() && steps.set-up.outcome == 'success' }}
         run: bun run lint
-      - if: '!cancelled()'
+      - if: ${{ !cancelled() && steps.set-up.outcome == 'success' }}
         run: bun run typecheck
-      - if: '!cancelled()'
+      - id: web
+        if: ${{ !cancelled() && steps.set-up.outcome == 'success' }}
         run: bun --filter @kitman/web build
-      - if: '!cancelled()'
+      - if: ${{ !cancelled() && steps.web.outcome == 'success' }}
         run: bun run check:web-bundle-size
-      - if: '!cancelled()'
+      - if: ${{ !cancelled() && steps.set-up.outcome == 'success' }}
         run: bun --filter @kitman/site build
 
   test-rest:
