@@ -1,0 +1,1 @@
+CREATE INDEX "step_attempts_workspace_waiting_idx" ON "step_attempts" ("workspace_id") WHERE "status" = 'waiting';
