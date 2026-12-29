@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId, mintStepCredential } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -298,6 +298,8 @@ const refusedOperations = (attemptId: string) =>
   )
 
 contract('The Kitman API records what it refuses a Step attempt', () => {
+  beforeAll(() => Effect.runPromise(Effect.all([app, seeded], { discard: true })))
+
   it.live(
     'makes an MCP ask human-only, naming the operation, after the API refused its Step attempt one with PeopleOnly',
     () =>

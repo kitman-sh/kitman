@@ -2656,7 +2656,11 @@ const verifyResult = (
               durationMs: head.durationMs,
               evidenceId: head.id,
               ...(head.status === 'failed'
-                ? { outputTail: head.outputTail, ...failedTestsField(head) }
+                ? {
+                    outputTail: head.outputTail,
+                    ...failedTestsField(head),
+                    ...(head.testsJson?.timedOut === true ? { timedOut: true } : undefined)
+                  }
                 : environmentFailureField(head)),
               ...(check.suggested === true ? { suggested: true } : undefined),
               ...(check.suggested === true && notStarted(head)

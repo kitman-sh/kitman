@@ -55,7 +55,9 @@ import {
   type TrainSpec,
   type VerificationEvidence,
   type WorkUnitOutcome,
-  missingDirectoryOutput
+  missingDirectoryOutput,
+  noFailuresSeen,
+  seeFailures
 } from '@kitman/core'
 import { hostCauseOfError, verifiedOnHost } from './runner-host-cause'
 import type { DiskSpace } from './step-containers'
@@ -84,8 +86,9 @@ import {
   nothingStaged,
   unmergedPaths,
   pushWork,
-  pastNewCredential,
   replaceBranch,
+  transferred,
+  withForgeAccess,
   workUnitCredentials,
   unfetchable,
   repositoryClone,
@@ -1118,7 +1121,7 @@ type CheckFileKeeper = ReturnType<typeof checkFileKeeper>
  * A check's tests, by the JUnit reports it left in `filesDir` and the failed ones it `printed`, and each reported test's
  * status by its full id; an unreadable report counts as none.
  */
-const checkedTests = (filesDir: string, printed: readonly string[]) =>
+const checkedTests = (filesDir: string, printed: readonly string[], failedBesidesTests: boolean) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -1131,7 +1134,7 @@ const checkedTests = (filesDir: string, printed: readonly string[]) =>
       )
     )
 
-    return { tests: checkTests(reports.flat(), printed), statuses: testOutcomes(reports.flat()) }
+    return { tests: checkTests(reports.flat(), printed, failedBesidesTests), statuses: testOutcomes(reports.flat()) }
   }).pipe(Effect.orElseSucceed(() => ({ tests: checkTests([], printed), statuses: testOutcomes([]) })))
 
 /** Fails the verification: the checks cannot run as the repository declares them. */
@@ -1463,6 +1466,20 @@ const printedFailures = (output: string) =>
     )
   }).pipe(Effect.orElseSucceed(() => []))
 
+/** Whether the whole output at `output` shows anything failing besides tests; so too when it cannot be read. */
+const failuresBesidesTests = (output: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    const seen = yield* fs.stream(output).pipe(
+      Stream.decodeText,
+      Stream.splitLines,
+      Stream.runFold(() => noFailuresSeen, seeFailures)
+    )
+
+    return seen.besidesTests
+  }).pipe(Effect.orElseSucceed(() => true))
+
 const maxParallelFailures = 10
 
 /** Far more lines than the tail keeps, so a secret printed over several lines is redacted whole. */
@@ -1616,7 +1633,8 @@ const runCheck = <E, R>(
 
     const printed = ran.exitCode === 0 ? [] : yield* printedFailures(output)
     const failedInParallel = ran.exitCode === 0 ? [] : yield* parallelFailures(output)
-    const { tests: checked, statuses } = yield* checkedTests(filesDir, printed)
+    const failedBesidesTests = ran.exitCode !== 0 && (yield* failuresBesidesTests(output))
+    const { tests: checked, statuses } = yield* checkedTests(filesDir, printed, failedBesidesTests)
     const { failedTests, ...tests } = checked
 
     if (keepGate?.wait !== undefined) yield* keepGate.wait
@@ -2278,6 +2296,22 @@ export const afterFreshService = (
   judging?: Failures,
   skipped: readonly string[] = []
 ): RanCheck['evidence'] => {
+  const evidence = judgedByBoth(first, again, judging, skipped)
+  const { timedOut: _timedOut, ...tests } = evidence.tests
+
+  const timedOut =
+    evidence.status === 'failed' &&
+    [first, again].every(ran => ran.evidence.status === 'passed' || ran.evidence.tests.timedOut === true)
+
+  return { ...evidence, tests: { ...tests, ...(timedOut ? { timedOut } : undefined) } }
+}
+
+const judgedByBoth = (
+  first: RanCheck,
+  again: RanCheck,
+  judging: Failures | undefined,
+  skipped: readonly string[]
+): RanCheck['evidence'] => {
   const failures = failuresOf(first)
   const judged = judging ?? failures
   const firstPassed = first.evidence.status === 'passed'
@@ -2737,9 +2771,9 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
       { seed: false, removeOnClose: true }
     )
 
-    const env = yield* checkouts.transferEnv(work.repoBinding, 'fetch')
+    const access = yield* checkouts.transferAccess(work.repoBinding, 'fetch')
 
-    yield* gitFetch(gitAt(checkout), env, ['--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'], {
+    yield* gitFetch(gitAt(checkout), access, ['--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'], {
       timeout: '5 minutes'
     })
 
@@ -2832,7 +2866,7 @@ const holdPush = (
     worktree,
     work,
     refused,
-    pushEnv: checkouts.transferEnv(work.repoBinding, 'push'),
+    pushAccess: checkouts.transferAccess(work.repoBinding, 'push'),
     bundle: { since: targetHead(work), base },
     record:
       holdRefusedPush === undefined
@@ -2854,7 +2888,7 @@ const deliverTrain = (
   holdRefusedPush: HoldRefusedPush | undefined
 ) =>
   Effect.gen(function* () {
-    yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferEnv(work.repoBinding, 'push'))
+    yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferAccess(work.repoBinding, 'push'))
 
     const built: WorkUnitOutcome | HeldBack = { status: 'completed', evidence }
 
@@ -2896,9 +2930,9 @@ const buildTrain = (
     for (const head of spec.heads) {
       const present =
         (yield* succeeds(git('cat-file', '-e', `${head}^{commit}`))) ||
-        (yield* succeeds(
-          Effect.flatMap(checkouts.transferEnv(work.repoBinding, 'fetch'), env =>
-            pastNewCredential(env, git.with({ env, timeout: '5 minutes' })('fetch', '--quiet', 'origin', head))
+        (yield* transferred(
+          Effect.flatMap(checkouts.transferAccess(work.repoBinding, 'fetch'), access =>
+            withForgeAccess(access, env => git.with({ env, timeout: '5 minutes' })('fetch', '--quiet', 'origin', head))
           )
         ))
 
@@ -3443,7 +3477,7 @@ const pushChange = (
 ) =>
   preparing(
     pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
-      checkouts.transferEnv(work.repoBinding, purpose)
+      checkouts.transferAccess(work.repoBinding, purpose)
     ).pipe(
       Effect.retry({
         schedule: Schedule.exponential(retryWait),
@@ -3616,10 +3650,9 @@ const commitsOfTree = (
     // Newest first, so a few find a train whose branch another has replaced; the rest are not worth the wait.
     return yield* Effect.filter(lacked.slice(0, 5), commit =>
       Effect.gen(function* () {
-        const env = yield* checkouts.transferEnv(work.repoBinding, 'fetch')
+        const access = yield* checkouts.transferAccess(work.repoBinding, 'fetch')
 
-        yield* pastNewCredential(
-          env,
+        yield* withForgeAccess(access, env =>
           gitAt(worktree).with({ env, timeout: '1 minute' })('fetch', '--quiet', 'origin', commit)
         ).pipe(Effect.ignore)
 

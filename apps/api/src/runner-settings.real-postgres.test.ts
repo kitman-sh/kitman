@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import {
   createId,
@@ -209,6 +209,8 @@ const applied = {
 } as const
 
 contract('Runner settings on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.effect(
     'a Runner without settings shows the defaults, and its first report of its environment is adopted once',
     () =>

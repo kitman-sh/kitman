@@ -1,4 +1,4 @@
-import { freemem, loadavg, totalmem } from 'node:os'
+import { cpus, freemem, loadavg, totalmem } from 'node:os'
 import type { RunnerLoad, VerificationWorkUnit, WorkUnit, WorkUnitOutcome } from '@kitman/core'
 import { resourcePool, type ResourceClass } from '@kitman/core/resource-class'
 import * as DateTime from 'effect/DateTime'
@@ -23,7 +23,10 @@ export const resourceClassOf = (work: WorkUnit): ResourceClass =>
 
 /** What a Runner reads of its machine. */
 export type RunnerMachine = {
+  /** Those the Runner may use. */
   readonly cores: number
+  /** All it has, which its load is on. */
+  readonly machineCores: number
   readonly totalMemoryMb: number
   readonly loadAverage: () => readonly number[]
   readonly freeMemoryMb: () => number
@@ -33,6 +36,7 @@ const megabytes = (bytes: number) => Math.floor(bytes / 1_048_576)
 
 export const hostMachine = (): RunnerMachine => ({
   cores: effectiveCores(),
+  machineCores: cpus().length,
   totalMemoryMb: megabytes(totalmem()),
   loadAverage: () => loadavg(),
   freeMemoryMb: () => megabytes(freemem())
@@ -89,6 +93,7 @@ export const withVerificationEnvironment =
           ...outcome.evidence,
           environment: {
             cores: Math.max(0, Math.floor(input.machine.cores)),
+            machineCores: input.machine.machineCores,
             totalMemoryMb: Math.max(0, Math.floor(input.machine.totalMemoryMb)),
             isolated: work.resourceClass === 'exclusive',
             started,

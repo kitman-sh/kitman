@@ -512,7 +512,7 @@ const ending = (
  */
 export default defineLoop({
   id: 'sweep',
-  version: '2.2.0',
+  version: '2.2.1',
   intent: {
     goal: "Land the dependency bot's safe updates together in one verified ChangeRequest and explain each update it left out.",
     doneWhen: [

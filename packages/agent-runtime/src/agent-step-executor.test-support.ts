@@ -9,10 +9,14 @@ import { Compression } from '@kitman/core/compression'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
+import * as Predicate from 'effect/Predicate'
 import * as Queue from 'effect/Queue'
 import * as Schedule from 'effect/Schedule'
+import * as TestClock from 'effect/testing/TestClock'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import {
   agentStepExecutor as stepExecutorOf,
   type StepCheckpoints,
@@ -45,6 +49,57 @@ export const forge = Effect.gen(function* () {
 
   return origin
 })
+
+/** Serves `origin` as the forge `work` names, answering 401 to the first `refusals` transfers `refuses` picks. */
+export const forgeRefusing = (origin: string, refusals: number, refuses: (args: readonly string[]) => boolean) =>
+  Effect.gen(function* () {
+    const real = yield* ChildProcessSpawner.ChildProcessSpawner
+    const passwords: (string | undefined)[] = []
+    let asked = 0
+
+    const spawner = ChildProcessSpawner.make(command => {
+      const header = Predicate.isTagged(command, 'StandardCommand')
+        ? command.options.env?.['GIT_CONFIG_VALUE_0']
+        : undefined
+
+      if (!Predicate.isTagged(command, 'StandardCommand') || !Predicate.isString(header)) return real.spawn(command)
+
+      if (refuses(command.args.filter(Predicate.isString))) {
+        asked += 1
+        passwords.push(atob(header.replace('Authorization: Basic ', '')).split(':')[1])
+
+        if (asked <= refusals)
+          return real.spawn(
+            ChildProcess.make('sh', [
+              '-c',
+              `echo "fatal: could not read Username for 'https://github.com': terminal prompts disabled" >&2; exit 128`
+            ])
+          )
+      }
+
+      return real.spawn(
+        ChildProcess.make(command.command, command.args, {
+          ...command.options,
+          env: {
+            ...command.options.env,
+            GIT_CONFIG_COUNT: '2',
+            GIT_CONFIG_KEY_1: `url.${origin}.insteadOf`,
+            GIT_CONFIG_VALUE_1: 'https://github.com/kitman/demo.git'
+          }
+        })
+      )
+    })
+
+    return { asked: () => asked, passwords, layer: Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner) }
+  })
+
+/** What `running` comes to, with the waits between its retries passed at once. */
+export const afterRetries = <A, E>(running: Fiber.Fiber<A, E>) =>
+  TestClock.adjust('1 second').pipe(
+    Effect.andThen(TestClock.withLive(Effect.sleep('20 millis'))),
+    Effect.repeat({ until: () => running.pollUnsafe() !== undefined }),
+    Effect.andThen(Fiber.join(running))
+  )
 
 export const repositoryConfig = (body: string) =>
   `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
