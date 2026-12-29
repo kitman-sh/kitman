@@ -23,7 +23,6 @@ import {
   images,
   kitmanImage,
   realEngineTests,
-  required,
   startedMachine,
   stillDetached
 } from './environments.test-support'
@@ -198,36 +197,32 @@ export default defineRepository({
         )
         expect(answeredAfter).toHaveLength(1)
 
-        // As for the next test, only `test:environments` measures it.
-        if (required) expect(answeredAfter[0]).toBeLessThan(5000)
-
+        expect(answeredAfter[0]).toBeLessThan(5000)
         expect(saves).toBe(1)
         expect(yield* left).toEqual([])
       }).pipe(Effect.provide(BunServices.layer)),
     { timeout: 900_000 }
   )
 
-  // A machine busy with other tests can take longer, so only `test:environments` measures it.
-  if (required)
-    it.effect('answers from a VM started from saved state in under 5 s', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const { machines, machine: source, binding } = yield* startedMachine
-        const detached = yield* machines.shell(source, detach)
-        const saved = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-saved-' })}/state.checkpoint`
-        yield* fs.writeFile(saved, yield* machines.checkpoint(source))
+  it.effect('answers from a VM started from saved state in under 5 s', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { machines, machine: source, binding } = yield* startedMachine
+      const detached = yield* machines.shell(source, detach)
+      const saved = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-saved-' })}/state.checkpoint`
+      yield* fs.writeFile(saved, yield* machines.checkpoint(source))
 
-        const [took, answer] = yield* Effect.timed(
-          Effect.gen(function* () {
-            const machine = yield* machines.restore(saved)
-            yield* machines.start(machine, binding('b'))
+      const [took, answer] = yield* Effect.timed(
+        Effect.gen(function* () {
+          const machine = yield* machines.restore(saved)
+          yield* machines.start(machine, binding('b'))
 
-            return yield* machines.shell(machine, stillDetached)
-          })
-        )
+          return yield* machines.shell(machine, stillDetached)
+        })
+      )
 
-        expect(answer).toBe(detached)
-        expect(Duration.toMillis(took)).toBeLessThan(5000)
-      }).pipe(Effect.provide(BunServices.layer))
-    )
+      expect(answer).toBe(detached)
+      expect(Duration.toMillis(took)).toBeLessThan(5000)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
 })

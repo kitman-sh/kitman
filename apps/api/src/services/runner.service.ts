@@ -262,6 +262,7 @@ import {
   type ClaimPass,
   expectedSize,
   holdConfigConstraintsIn,
+  recordDeployNeedsSshAgent,
   recordProjectPlatform,
   attachedToWorkspace,
   attachedWork,
@@ -2702,6 +2703,7 @@ export const RunnerServiceLive = Layer.effect(
             ? undefined
             : { baseline: `origin/${claimed.baselineBranch}` }),
           ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
+          ...(claimed.repoBinding?.deployNeedsSshAgent === true ? { deployNeedsSshAgent: true } : undefined),
           ...(claimed.launch.network === undefined ? undefined : { network: claimed.launch.network }),
           ...hosts,
           ...(Object.keys(policies).length === 0 ? undefined : { policies }),
@@ -2752,6 +2754,7 @@ export const RunnerServiceLive = Layer.effect(
         },
         repoBinding: workUnitRepoBinding(claimed.repoBinding),
         ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
+        ...(claimed.repoBinding.deployNeedsSshAgent ? { deployNeedsSshAgent: true } : undefined),
         revision: verification.revision,
         ...(claimed.baselineBranch === null ? undefined : { baseline: `origin/${claimed.baselineBranch}` }),
         checks: [...verification.checksJson],
@@ -6061,13 +6064,19 @@ export const RunnerServiceLive = Layer.effect(
             .where(eq(held.id, lease.workUnitId))
             .limit(1)
 
-          if (work !== undefined && work.repoBindingId !== null)
+          if (work !== undefined && work.repoBindingId !== null) {
             yield* recordProjectPlatform(db, {
               runId: unit.runId,
               repoBindingId: work.repoBindingId,
               platform: profile.platform,
               branch: profile.branch
             })
+            yield* recordDeployNeedsSshAgent(db, {
+              repoBindingId: work.repoBindingId,
+              needed: profile.deployNeedsSshAgent === true,
+              branch: profile.branch
+            })
+          }
 
           if (profile.constraints.length === 0) return { added: [] }
 

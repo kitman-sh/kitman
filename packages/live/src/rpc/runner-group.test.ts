@@ -125,6 +125,23 @@ describe('the PipelineStatus Runner RPC', () => {
   })
 })
 
+describe("the PipelineStatus Runner RPC's failing pipeline", () => {
+  it('carries the checks the target does not require and the commits without a sign-off', () => {
+    const success = RunnerRpcs.requests.get('PipelineStatus')?.successSchema ?? Schema.Never
+
+    const status = {
+      head: 'abc',
+      status: 'failed',
+      source: 'forge',
+      jobs: [{ name: 'DCO', status: 'failed' }],
+      unrequired: { checks: ['DCO'], status: 'success' },
+      missingSignOff: { checks: ['DCO'], commits: ['c0c0f63d5'] }
+    }
+
+    expect(Schema.decodeSync(success)(Schema.encodeUnknownSync(success)(status))).toEqual(status)
+  })
+})
+
 describe('the RecordDeploy Runner RPC', () => {
   it('refuses a blank tag or revision', () => {
     const payload = RunnerRpcs.requests.get('RecordDeploy')?.payloadSchema ?? Schema.Never

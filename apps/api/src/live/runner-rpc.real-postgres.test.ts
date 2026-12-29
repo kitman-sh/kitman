@@ -782,7 +782,7 @@ contract('Runner RPC group against Postgres', () => {
         const received = yield* Fiber.join(signals)
 
         expect(received[0]).toEqual(WorkAvailable.make({}))
-        expect(received.at(-1)).toEqual(Canceled.make({ workUnitId: work.id }))
+        expect(received.at(-1)).toEqual(Canceled.make({ workUnitId: work.id, leaseId: work.lease.leaseId }))
 
         expect(yield* authorized(rpc.Heartbeat({ workUnitId: work.id, lease }))).toEqual({
           settled: false,
@@ -2862,7 +2862,8 @@ contract('Runner RPC group against Postgres', () => {
       Effect.gen(function* () {
         const { verificationId, holder, taker } = yield* verifying('verification-revoked')
 
-        expect(yield* holder.claim(1)).toBe(verificationId)
+        const { workUnit: lost } = yield* holder.answer(1)
+        expect(lost?.id).toBe(verificationId)
 
         const received = yield* holder.signalsUntil(
           'LeaseRevoked',
@@ -2882,7 +2883,9 @@ contract('Runner RPC group against Postgres', () => {
           )
         )
 
-        expect(received.at(-1)).toEqual(LeaseRevoked.make({ workUnitId: verificationId }))
+        expect(received.at(-1)).toEqual(
+          LeaseRevoked.make({ workUnitId: verificationId, leaseId: lost?.lease.leaseId ?? '' })
+        )
       }).pipe(Effect.scoped),
     30_000
   )
@@ -2893,14 +2896,17 @@ contract('Runner RPC group against Postgres', () => {
       Effect.gen(function* () {
         const { runId, verificationId, holder } = yield* verifying('verification-settled')
 
-        expect(yield* holder.claim(60)).toBe(verificationId)
+        const { workUnit: held } = yield* holder.answer(60)
+        expect(held?.id).toBe(verificationId)
 
         const received = yield* holder.signalsUntil(
           'Settled',
           inRuntime(Effect.flatMap(ProgramRunStore, store => store.stop(runId)))
         )
 
-        expect(received.at(-1)).toEqual(Settled.make({ workUnitId: verificationId }))
+        expect(received.at(-1)).toEqual(
+          Settled.make({ workUnitId: verificationId, leaseId: held?.lease.leaseId ?? '' })
+        )
       }).pipe(Effect.scoped),
     30_000
   )

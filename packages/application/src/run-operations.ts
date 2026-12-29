@@ -874,6 +874,7 @@ const resumeRunIn = (
           leaseExpiresAt: null,
           lastHeartbeatAt: null,
           claimIdempotencyKey: null,
+          leaseAttempt: 0,
           consecutiveCrashes: 0,
           settledAt: null,
           hostCause: null,

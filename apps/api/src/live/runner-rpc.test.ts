@@ -30,6 +30,7 @@ import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core/errors'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as DateTime from 'effect/DateTime'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
@@ -817,16 +818,34 @@ describe('Runner RPC group', () => {
             result: { closed: true }
           },
           branchPipeline: {
-            request: { branch: 'main' },
-            reaches: ['branchPipeline', { branch: 'main' }],
-            answer: { head: 'abc', status: 'success', jobs: [{ name: 'test', status: 'success' }] },
-            result: { head: 'abc', status: 'success', jobs: [{ name: 'test', status: 'success' }] }
+            request: { branch: 'kitman/train/main', requiredBy: 'main' },
+            reaches: ['branchPipeline', { branch: 'kitman/train/main', requiredBy: 'main' }],
+            answer: {
+              head: 'abc',
+              status: 'failed',
+              jobs: [{ name: 'e2e', status: 'failed' }],
+              unrequired: { checks: ['e2e'], status: 'success' }
+            },
+            result: {
+              head: 'abc',
+              status: 'failed',
+              jobs: [{ name: 'e2e', status: 'failed' }],
+              unrequired: { checks: ['e2e'], status: 'success' }
+            }
           },
           mergeQueue: {
             request: { changeRequestId: 'cr-1' },
             reaches: ['mergeQueue', { changeRequestId: 'cr-1' }],
-            answer: { available: true, queued: false },
-            result: { available: true, queued: false }
+            answer: {
+              available: true,
+              queued: false,
+              removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
+            },
+            result: {
+              available: true,
+              queued: false,
+              removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
+            }
           },
           enqueueChangeRequest: {
             request: { changeRequestId: 'cr-1', head: 'abc' },
@@ -1012,6 +1031,12 @@ describe('Runner RPC group', () => {
               taskSplit: [{ criteria: ['Emails totals'], taskId: 'task-2', taskKey: 'KIT-2' }],
               taskSplitAsked: []
             }
+          },
+          blockersInBase: {
+            request: { ticket: { taskId: 'task-1', repoBindingId: 'repo-2' } },
+            reaches: ['blockersInBase', { ticket: { taskId: 'task-1', repoBindingId: 'repo-2' } }],
+            answer: { status: 'none' },
+            result: { status: 'none' }
           },
           proposal: {
             request: { proposalId: 'proposal-1', revision: 2 },
@@ -2476,9 +2501,54 @@ describe('Runner RPC group', () => {
         expect(yield* Fiber.join(signals)).toEqual([
           WorkAvailable.make({}),
           WorkAvailable.make({}),
-          LeaseRevoked.make({ workUnitId: 'work-1' })
+          LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-1' })
         ])
       }).pipe(Effect.scoped)
+  )
+
+  it.effect('names the lost lease, and keeps watching the newer one the replica claimed while that was read', () =>
+    Effect.gen(function* () {
+      const leases = ['lease-1', 'lease-2']
+      const reading = yield* Deferred.make<void>()
+      const read = yield* Deferred.make<void>()
+
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+        claimWorkUnit: () =>
+          Effect.sync(() => ({ workUnit: { ...work, lease: { ...work.lease, leaseId: leases.shift() ?? '' } } })),
+        workUnitLeaseState: (_actor, _runnerId, { leaseId }) =>
+          leaseId === 'lease-1'
+            ? Effect.andThen(Deferred.succeed(reading, undefined), Effect.as(Deferred.await(read), 'revoked' as const))
+            : Effect.succeed('revoked' as const)
+      })
+
+      const client = yield* harness.client
+
+      const claim = authorized(
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+      )
+
+      yield* claim
+
+      const signals = yield* authorized(
+        Stream.runCollect(Stream.take(client.Signals({ runnerReplicaId: 'replica-1' }), 3))
+      ).pipe(Effect.forkChild)
+
+      const changed = harness.push({ workspaceId: 'ws-1', workUnitId: 'work-1', claimable: false })
+
+      yield* Effect.yieldNow
+      const first = yield* Effect.forkChild(changed)
+      yield* Deferred.await(reading)
+      yield* claim
+      yield* Deferred.succeed(read, undefined)
+      yield* Fiber.join(first)
+      yield* changed
+
+      expect(yield* Fiber.join(signals)).toEqual([
+        WorkAvailable.make({}),
+        LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-1' }),
+        LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-2' })
+      ])
+    }).pipe(Effect.scoped)
   )
 
   it.effect('wakes an idle slot when a Run settles, since its leases stop counting against the replica', () =>
@@ -2527,9 +2597,9 @@ describe('Runner RPC group', () => {
       expect(yield* Fiber.join(signals)).toEqual([
         WorkAvailable.make({}),
         WorkAvailable.make({}),
-        Canceled.make({ workUnitId: 'work-1' }),
+        Canceled.make({ workUnitId: 'work-1', leaseId: 'lease-1' }),
         WorkAvailable.make({}),
-        Settled.make({ workUnitId: 'work-1' })
+        Settled.make({ workUnitId: 'work-1', leaseId: 'lease-1' })
       ])
     }).pipe(Effect.scoped)
   )

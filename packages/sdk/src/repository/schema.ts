@@ -84,7 +84,7 @@ export const RepositoryCheck = Schema.Union([
     readsTarget: Schema.optionalKey(Schema.Boolean),
     /**
      * When it runs. `inner`, the default: in every round of a Build, before each review. `gate`: once, before the change
-     * lands. A check with `pipeline` or `readsTarget` is a `gate` when this is left out.
+     * lands, and by `kitman verify run --changed` only when named. A check with `pipeline` or `readsTarget` is a `gate` when this is left out.
      */
     tier: Schema.optionalKey(Schema.Literals(['inner', 'gate'])),
     /**
@@ -120,7 +120,8 @@ const deployFilesMax = 100
 /**
  * The `deploy` command. `files` are what decides what it does besides its script and the config, such as a chart: each a
  * file or a directory, from the config's directory. A Deploy Target that names Runners deploys a change to one only once
- * a person approved it.
+ * a person approved it. `sshAgent` says it reaches something through its Runner's SSH agent, so a Release tags nothing
+ * while that agent holds no key or does not answer.
  */
 export const RepositoryDeployCommand = Schema.Union([
   NonEmptyString,
@@ -133,7 +134,8 @@ export const RepositoryDeployCommand = Schema.Union([
           Schema.makeFilter(file => !file.startsWith('/') || "Expected a path from the config's directory")
         )
       ).check(Schema.isMaxLength(deployFilesMax))
-    )
+    ),
+    sshAgent: Schema.optionalKey(Schema.Boolean)
   })
 ])
 

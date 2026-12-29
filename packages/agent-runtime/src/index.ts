@@ -74,6 +74,8 @@ export * from './sandbox-host'
 
 export * from './kvm-host'
 
+export * from './ssh-agent'
+
 export * from './srt-sandbox'
 
 export * from './srt-harness-probe'
@@ -81,6 +83,8 @@ export * from './srt-harness-probe'
 export * from './sandbox-command'
 
 export * from './docker-sandbox'
+
+export * from './agent-container-processes'
 
 export * from './check-docker'
 

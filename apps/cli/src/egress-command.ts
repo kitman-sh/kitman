@@ -1,5 +1,6 @@
 import { startEgress } from '@kitman/agent-runtime/egress/egress'
 import { egressFiles, egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
+import { runnerAuthorityDirectory } from '@kitman/agent-runtime/runner-authority'
 import { resolveRunnerDataDir } from '@kitman/agent-runtime/runner-storage'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
@@ -26,12 +27,20 @@ export const egressCommand = ({ action, runnerId, port, directory }: EgressComma
 
     if (port === undefined) return yield* new CliError({ message: 'egress serve requires --port <port>' })
 
-    const files =
-      directory === undefined
-        ? egressFiles((yield* resolveRunnerDataDir).dataDir, runnerId)
-        : egressFilesIn((yield* Path.Path).resolve(directory))
+    const given = directory === undefined ? undefined : (yield* Path.Path).resolve(directory)
+    const inDataDir = `/egress/${runnerId}`
 
-    yield* startEgress({ files, port, kitman: yield* RunningKitmanVersion })
+    // The service has none of the Runner's environment, which may say where its data directory is.
+    const dataDir =
+      given?.endsWith(inDataDir) === true ? given.slice(0, -inDataDir.length) : (yield* resolveRunnerDataDir).dataDir
+
+    const files = given === undefined ? egressFiles(dataDir, runnerId) : egressFilesIn(given)
+    yield* startEgress({
+      files,
+      authorities: runnerAuthorityDirectory(dataDir, runnerId),
+      port,
+      kitman: yield* RunningKitmanVersion
+    })
     yield* Console.log(`Egress decides on 127.0.0.1:${port} and takes policies on ${files.socket}`)
 
     return yield* Effect.never

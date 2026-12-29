@@ -2,6 +2,8 @@
 import { readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 
+import type { ResourcePool } from '@kitman/core/resource-class'
+
 /** The CPUs a cgroup v2 `cpu.max` allows, as `400000 100000` for 4, or none for `max` or no file (not Linux, cgroup v1). */
 export const cpuQuota = (cpuMax: string | undefined) => {
   const [max, period] = (cpuMax ?? 'max').trim().split(/\s+/)
@@ -92,12 +94,16 @@ export const effectiveCores = (
 /** Splits the cores between the Runner's concurrent attempts, so each does not size its thread pools to all of them. */
 export const threadBudget = (cores: number, concurrency: number) => Math.max(2, Math.floor(cores / concurrency))
 
-/**
- * Threads for each check, and for whatever an agent starts: the cores split between the compute work running at once, so
- * no tool sizes its pools to the whole machine.
- */
+/** Threads for each check: the cores split between the compute work running at once. */
 export const computeThreadBudget = (computeConcurrency: number, cores = effectiveCores()) =>
   threadBudget(cores, computeConcurrency)
+
+/**
+ * Threads for whatever an agent starts: the cores split between all the work running at once. An agent holds an io slot,
+ * so split between the compute work alone, a full Runner's agents would each take a check's share beside the checks.
+ */
+export const agentThreadBudget = (concurrency: Readonly<Record<ResourcePool, number>>, cores = effectiveCores()) =>
+  threadBudget(cores, concurrency.io + concurrency.compute)
 
 export const threadBudgetVariables = [
   'GOMAXPROCS',

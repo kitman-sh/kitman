@@ -1,7 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import type { VerificationWorkUnit } from '@kitman/core'
-import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
@@ -12,6 +12,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
 import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
 import * as Schedule from 'effect/Schedule'
 import * as TestClock from 'effect/testing/TestClock'
 import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
@@ -22,7 +23,13 @@ import { type EnvironmentSize, SizeReports } from './environment/environment-siz
 import { measuredEngine } from './environment/measured-engine'
 import { CheckPostgresUnavailable } from './check-postgres-container'
 import { reportsHere } from './environment-reports.test-support'
-import { makeEnvironmentSnapshots, snapshotKey, SnapshotNotMade, snapshotRetryTime } from './environment-snapshots'
+import {
+  makeEnvironmentSnapshots,
+  snapshotAboutFile,
+  snapshotKey,
+  SnapshotNotMade,
+  snapshotRetryTime
+} from './environment-snapshots'
 import type { EnvironmentSandbox } from './verification-executor'
 
 const declaring = (profile: RepositoryProfile) => ({
@@ -92,6 +99,7 @@ const notBuiltSaid = (said: string[]) =>
 /** A Runner that keeps snapshots, and verifies one Work Unit after another. */
 const runner = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
   const here = yield* engineRunningHere()
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-snapshots-' })
   const snapshots = yield* makeEnvironmentSnapshots({ directory })
@@ -108,7 +116,18 @@ const runner = Effect.gen(function* () {
     kept,
     /** Waits until the Runner has built `count` in all, and the last can be started from. */
     built: (count: number) =>
-      Effect.map(kept, names => here.saved.length === count && names.length > 0).pipe(
+      Effect.gen(function* () {
+        const last = here.saved.at(-1)
+
+        if (here.saved.length !== count || last === undefined) return false
+
+        const about = yield* fs
+          .readFileString(path.join(path.dirname(last), snapshotAboutFile))
+          .pipe(Effect.orElseSucceed(() => ''))
+
+        // A file still being written does not decode.
+        return Option.isSome(decodeJsonStringOption(about))
+      }).pipe(
         Effect.repeat({ until: ready => ready, schedule: Schedule.spaced('20 millis') }),
         Effect.timeout('20 seconds')
       ),

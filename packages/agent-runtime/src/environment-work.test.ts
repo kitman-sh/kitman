@@ -10,6 +10,7 @@ import * as FileSystem from 'effect/FileSystem'
 import { agentStepExecutor } from './agent-step-executor'
 import { engineRunningHere } from './check-engine.test-support'
 import { CheckEnvironmentLost } from './check-environment'
+import { refusal } from './check-environment.test-support'
 import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork, declaringCommands, syncWork } from './checked-origin.test-support'
 import {
@@ -158,6 +159,28 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
       const same = yield* commanding('touch app/VERSION; mkdir empty')
       expect((yield* verifying(here.engine, same.work)).evidence?.pushed).toBeUndefined()
       expect(yield* same.repository.branches).toEqual(before)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('ends in what it printed last when it fails, with what it was refused only in the end of its output', () =>
+    Effect.gen(function* () {
+      let refuse: Effect.Effect<void> = Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ command }) =>
+          Effect.suspend(() => (command.some(word => word.includes('no version given')) ? refuse : Effect.void))
+      })
+
+      refuse = here.memory.refuseHost('environment-1', { host: 'telemetry.example', reason: 'not_allowed' })
+      const { work } = yield* commanding(`echo '${refusal('registry.example.test')}'; echo no version given; exit 3`)
+
+      expect((yield* verifying(here.engine, work)).evidence?.commanded).toMatchObject({
+        exitCode: 3,
+        lastLine: 'no version given',
+        outputTail: expect.stringMatching(
+          /no version given\nDocker was refused registry\.example\.test: .*\nnetwork_host_refused: .* telemetry\.example: /u
+        )
+      })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
