@@ -1024,7 +1024,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unrequired?: ({ head, checks, unsigned? })[] \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
+| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unrequired?: ({ head, checks, unsigned? })[] \| null; unsettled?: string[] \| null; notStarted?: string \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
 
 ### `backportStarted`
 
@@ -1266,21 +1266,35 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `Unapproved` | error | `head`, `why` |
 | `Conflict` | error | `files`, `reason` |
 
+### `relanded`
+
+`steps.relanded` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/landed.ts`](../../kits/software-engineering/src/landed.ts). Called by Backport, Build, Land, Land epic, Revert, Sweep.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `landing` | `{ changeRequestId, taskId?, merge?, hold?, level?, freshMerge?, head?, notRun?, notRunAccepted?, unattended?, branch?, maxCycles?, releaseTrigger?, backportTo?, offersBackports?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes | Conductor's Input. |
+| `reason` | `string` | yes | Why Kitman started no Conductor. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `ConductorUnpublished` | result | `reason` |
+| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unrequired?: ({ head, checks, unsigned? })[] \| null; unsettled?: string[] \| null; notStarted?: string \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
+
 ### `landed`
 
 `steps.landed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/landed.ts`](../../kits/software-engineering/src/landed.ts). Called by Build.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `changeRequestId` | `string` | yes | The open ChangeRequest to land. |
-| `notRun` | `string[]` | no | Why each test verify never ran on its head is unverified. |
-| `taskId` | `string` | no | The Task it delivers. |
-| `branch` | `string` | no | The base branch it merges into, when the Run's Input named one. |
-| `deliveryTarget` | `'default_branch' \| 'epic_branch'` | no | The Run's own delivery target, over its Mission's, Team's and Workspace's. |
+| `changeRequestId` | `string` | yes | The open ChangeRequest to see through to merge; the Run works on its branch. |
+| `taskId` | `string` | no | The Task the ChangeRequest delivers, whose release trigger and delivery target the Run uses. |
+| `notRun` | `string[]` | no | Why each test verify never ran is unverified, for the person asked whether to merge. |
+| `branch` | `string` | no | The target branch, for merging it in on a conflict, when Kitman does not say the ChangeRequest's own. |
+| `deliveryTarget` | `'default_branch' \| 'epic_branch'` | no | This Run's own delivery target, over its Mission's, Team's and Workspace's; `default_branch` ships a hotfix. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unrequired?: ({ head, checks, unsigned? })[] \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
+| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unrequired?: ({ head, checks, unsigned? })[] \| null; unsettled?: string[] \| null; notStarted?: string \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
 
 ### `opened`
 

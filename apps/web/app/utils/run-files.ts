@@ -4,6 +4,7 @@ import {
   isRunFileRefusalReason,
   LiveEventTypes,
   runFileRefusalWords,
+  runFileTryWords,
   storageLimitWords
 } from '@kitman/core/browser'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -161,7 +162,13 @@ export type ShownFile = RunFileView & {
 export const shownFile = (file: RunFileView, context: StateContext): ShownFile => ({
   ...file,
   state: fileState(file, context),
-  label: `${file.name}, ${kindNames[file.kind]}, ${runFileMakers[file.madeBy].label.toLowerCase()}, ${formatBytes(file.byteSize)}`
+  label: [
+    file.name,
+    kindNames[file.kind],
+    runFileMakers[file.madeBy].label.toLowerCase(),
+    formatBytes(file.byteSize),
+    ...runFileTryWords(file)
+  ].join(', ')
 })
 
 const isGone = (file: RunFileView) =>

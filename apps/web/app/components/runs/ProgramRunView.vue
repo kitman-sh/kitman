@@ -2,6 +2,7 @@
 import { AsyncResult, Atom, useAtomValue } from '@effect/atom-vue'
 import type { KitmanClientError, TeamTask } from '@kitman-sh/sdk/effect'
 import type { Run, RunActionList, RunActionSummary, RunActionTaken, RunGraphNode, RunShow, Task } from '@kitman/core'
+import { checkStallWords } from '@kitman/core/check-stall'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { DropdownMenuItem } from '@nuxt/ui'
@@ -855,6 +856,19 @@ const statusColor = (status: string) => {
               :workspace-id="run.workspaceId"
             />
           </CommonMainActionRank>
+          <UAlert
+            v-if="shown.stalledChecks"
+            color="warning"
+            variant="soft"
+            icon="i-lucide-timer-off"
+            :title="shown.stalledChecks.length === 1 ? 'A check was ended as stalled' : `Checks were ended as stalled ${shown.stalledChecks.length} times`"
+          >
+            <template #description>
+              <ul>
+                <li v-for="stall in shown.stalledChecks" :key="`${stall.step} ${stall.attempt} ${stall.stalledAt}`">{{ checkStallWords(stall) }}</li>
+              </ul>
+            </template>
+          </UAlert>
           <PmRatings v-if="personId" :questions="shown.questions" :user-id="personId" />
           <UAlert
             v-if="actionError"

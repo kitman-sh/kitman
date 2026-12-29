@@ -112,6 +112,10 @@ const value = <A>(result: Exit.Exit<A, unknown>) => {
   return result.value
 }
 
+const notPublished = { code: 'loop_not_published', reason: 'Loop "conductor" is not published' }
+
+const unlanded = [expect.stringContaining('is open for a person to merge')]
+
 describe('sweep', () => {
   it('classifies each bot ChangeRequest with a reason, lands the batch, and closes what it superseded', () =>
     Effect.runPromise(
@@ -150,7 +154,7 @@ describe('sweep', () => {
           { number: '14', head: 'h14', note: expect.stringContaining('Landed in') }
         ])
         expect(run.childLaunches).toMatchObject([{ step: 'land', loop: 'conductor', input: { merge: true } }])
-        expect(sweep.version).toBe('2.2.1')
+        expect(sweep.version).toBe('2.3.0')
         expect(sweep.schedule).toBeDefined()
       })
     ))
@@ -735,4 +739,39 @@ describe('sweep', () => {
       })
     )
   )
+
+  it('asks what to do with a batch while Kitman finds no Conductor, a new one or one an earlier Sweep left open', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const url = 'https://code.example/acme/app/pull/7'
+        const body = `Supersedes:\n\n- !11 ${zod.title} (${zod.url}) at h11`
+
+        const sweeping = ({ activities }: ReturnType<typeof host>) =>
+          testLoop(sweep, {
+            input: {},
+            outputs: {
+              'assessed/assess': assessed,
+              'batched/batch': { applied: ['11', '14'], dropped: [], summary: 'zod and lodash patches' }
+            },
+            verifications: { 'batched/verify': passing, 'listed/earlier-verify': passing },
+            refusedChildren: { land: notPublished },
+            answers: { 'relanded/unpublished': 'Taken over' },
+            activities
+          })
+
+        const batched = yield* sweeping(host())
+        const earlier = yield* sweeping(host(undefined, [{ id: 'cr-7', number: '7', url, body }]))
+
+        expect(value(batched.result)).toMatchObject({
+          status: 'opened',
+          changeRequest: { id: 'cr-9' },
+          unsettled: unlanded
+        })
+        expect(value(earlier.result)).toMatchObject({
+          status: 'opened',
+          changeRequest: { id: 'cr-7' },
+          unsettled: unlanded
+        })
+      })
+    ))
 })

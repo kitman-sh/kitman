@@ -1,5 +1,5 @@
 import { mintStepCredential } from '@kitman/core'
-import { decodeJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { type CallToolResult, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server'
@@ -1174,6 +1174,7 @@ describe('search_run_files and test_failures', () => {
               runId: 'run-1',
               name: 'platform-quality.log',
               step: 'verify:1',
+              verificationAttempt: 2,
               madeBy: 'check',
               contentType: 'text/x-log',
               byteSize: 1024,
@@ -1203,6 +1204,7 @@ describe('search_run_files and test_failures', () => {
       })
 
       expect(result.structuredContent).toEqual(payload)
+      expect(encodeUnknownJsonStringSync(result.content)).toContain('platform-quality.log:12, try 2 (')
       const url = new URL(requests[0]?.url ?? 'https://invalid.test')
 
       expect(url.pathname).toBe('/v1/step-attempts/attempt-1/run-files/search')

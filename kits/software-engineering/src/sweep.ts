@@ -1,7 +1,6 @@
 import {
   agent,
   artifact,
-  call,
   ChangeRequestResult,
   closeChangeRequest,
   defineLoop,
@@ -22,6 +21,8 @@ import { implementer } from './agents'
 import { landingTierOf, notVerifiedSection, verifyHead, withoutOutput } from './change-request-body'
 import { opened } from './opened'
 import conductor from './conductor'
+import { unlandedOutput, UnlandedFields } from './conductor-output'
+import { conducted } from './landed'
 import { OneSentence } from './text-limits'
 
 const assessor = agent('assessor')
@@ -87,7 +88,8 @@ const Output = Schema.Struct({
   }),
   changeRequest: Schema.optional(ChangeRequestResult).annotate({
     description: "The batch's ChangeRequest, when it opened one."
-  })
+  }),
+  ...UnlandedFields
 })
 
 type Output = typeof Output.Type
@@ -512,7 +514,7 @@ const ending = (
  */
 export default defineLoop({
   id: 'sweep',
-  version: '2.2.1',
+  version: '2.3.0',
   intent: {
     goal: "Land the dependency bot's safe updates together in one verified ChangeRequest and explain each update it left out.",
     doneWhen: [
@@ -527,7 +529,7 @@ export default defineLoop({
   agents: { assessor: 'investigator', implementer: 'implementer' },
   checkout: 'write',
   schedule: { rule: { frequency: 'weekly', daysOfWeek: [1], hour: 6, minute: 0 }, timezone: 'UTC' },
-  capabilities: ['agent_work', 'verify', 'change_request', 'read_change_request', 'merge_change_request'],
+  capabilities: ['agent_work', 'verify', 'change_request', 'read_change_request', 'merge_change_request', 'ask'],
   calls: () => [conductor],
   run: input =>
     Effect.gen(function* () {
@@ -545,7 +547,7 @@ export default defineLoop({
       if (found._tag === 'LeftOpen') {
         const { changeRequest, landing, notRun } = found
 
-        const landed = yield* call('land', conductor, landingOf(changeRequest.id, notRun, input.branch)).pipe(
+        const landed = yield* conducted('land', landingOf(changeRequest.id, notRun, input.branch)).pipe(
           Effect.catchTag('StepFailed', refused =>
             refused.code === 'task_branch_busy' ? Effect.succeed({ held: refused.reason }) : Effect.fail(refused)
           )
@@ -562,7 +564,11 @@ export default defineLoop({
 
         const summary = takenOnSummary(changeRequest, landed)
 
-        if (landed.status !== 'merged') return yield* ending('opened', summary, placing(landing, []), { changeRequest })
+        if (landed.status !== 'merged')
+          return {
+            ...(yield* ending('opened', summary, placing(landing, []), { changeRequest })),
+            ...unlandedOutput(landed)
+          } satisfies Output
 
         const { moved } = yield* superseded({ landing, batchUrl: changeRequest.url })
 
@@ -586,14 +592,17 @@ export default defineLoop({
 
       const { landing, head } = made
       const { changeRequest } = yield* opened(batchRequest(made, left))
-      const landed = yield* call('land', conductor, landingOf(changeRequest.id, testsNotRunReasons(head), input.branch))
+      const landed = yield* conducted('land', landingOf(changeRequest.id, testsNotRunReasons(head), input.branch))
       const heading = batchHeading(changeRequest, landed)
 
       if (landed.status !== 'merged')
-        return yield* ending('opened', openSummary(changeRequest, landed), placing(landing, left), {
-          changeRequest,
-          heading
-        })
+        return {
+          ...(yield* ending('opened', openSummary(changeRequest, landed), placing(landing, left), {
+            changeRequest,
+            heading
+          })),
+          ...unlandedOutput(landed)
+        } satisfies Output
 
       const { moved } = yield* superseded({ landing, batchUrl: changeRequest.url })
       const placed = placing(landing, left, moved)

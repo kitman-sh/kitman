@@ -96,6 +96,7 @@ import { readReviewQueue } from './review-queue'
 import {
   devLoop,
   requireDeployedLoop,
+  resolveChildLoop,
   resolveProgramAgent,
   resolveProgramLoop,
   runManifest,
@@ -944,6 +945,8 @@ const resumeRunIn = (
         .set({
           status: 'waiting',
           rerunFailed: true,
+          attempt: sql`${runVerifications.attempt} + 1`,
+          resumedAt: now,
           failureSummary: null,
           resultJson: null,
           completedAt: null,
@@ -1111,10 +1114,19 @@ type Reader = KitmanDbValue | Transaction
 
 type KeyResolver = (workspaceId: string, key: string) => Effect.Effect<{ readonly taskId: string }, TaskNotFound>
 
+type LaunchScope = LoopScope & {
+  readonly loop: string
+  /** Set for a rerun of a Child Run of this Run, which resolves as that child did. */
+  readonly parentRunId?: string
+}
+
 /** The manifest of the version a Loop resolves to where it would run. */
-const loopManifest = (db: Reader, where: LoopScope & { readonly loop: string }) =>
+const loopManifest = (db: Reader, { parentRunId, ...where }: LaunchScope) =>
   Effect.gen(function* () {
-    const resolved = yield* resolveProgramLoop(db, where)
+    const resolved =
+      parentRunId === undefined
+        ? yield* resolveProgramLoop(db, where)
+        : yield* resolveChildLoop(db, { ...where, parentRunId })
 
     if (resolved === undefined)
       return yield* new ApplicationError('loop_not_published', `Loop "${where.loop}" is not published`)
@@ -1662,7 +1674,7 @@ export const RunOperationsLive = Layer.effect(
       })
 
     /** A Run's manifest, or the manifest of the version a Loop resolves to where it would run. */
-    const manifestFor = (where: { readonly run: typeof runs.$inferSelect } | (LoopScope & { readonly loop: string })) =>
+    const manifestFor = (where: { readonly run: typeof runs.$inferSelect } | LaunchScope) =>
       Effect.gen(function* () {
         if (!('run' in where)) return yield* loopManifest(db, where)
         const manifest = yield* runManifest(db, where.run)
@@ -2462,6 +2474,7 @@ export const RunOperationsLive = Layer.effect(
             journaled,
             verified,
             failedChecks,
+            stalls,
             closures,
             events,
             artifacts,
@@ -2508,6 +2521,10 @@ export const RunOperationsLive = Layer.effect(
                 .from(runVerifications)
                 .where(and(eq(runVerifications.runId, runId), failedCheck))
                 .orderBy(asc(runVerifications.createdAt)),
+              stalls: db
+                .select({ step: runVerifications.step, stalls: runVerifications.stallsJson })
+                .from(runVerifications)
+                .where(and(eq(runVerifications.runId, runId), sql`${runVerifications.stallsJson} <> '[]'::jsonb`)),
               closures: db
                 .select()
                 .from(runClosures)
@@ -2613,6 +2630,10 @@ export const RunOperationsLive = Layer.effect(
           const runTokens = tokensSpent(shown.steps.map(step => step.tokens))
           const tokensWithChildRuns = tokenTotal([runTokens, descendants.tokens])
 
+          const stalledChecks = stalls
+            .flatMap(verification => verification.stalls.map(stall => ({ step: verification.step, ...stall })))
+            .toSorted((left, right) => Date.parse(left.stalledAt) - Date.parse(right.stalledAt))
+
           const asksBelow = below.get(runId) ?? []
           const slotWait = slotWaitOf(runId)
 
@@ -2641,6 +2662,7 @@ export const RunOperationsLive = Layer.effect(
               occurredAt: event.occurredAt.toISOString()
             })),
             evidence: evidence.flat(),
+            ...(stalledChecks.length === 0 ? undefined : { stalledChecks }),
             steers: [...steers],
             ...(runTokens === undefined ? undefined : { tokens: runTokens }),
             ...(tokensWithChildRuns === undefined ? undefined : { tokensWithChildRuns }),
@@ -2874,7 +2896,15 @@ export const RunOperationsLive = Layer.effect(
               const task = from.taskId === null ? undefined : yield* namedTask(from.workspaceId, from.taskId)
               const loop = action.loop ?? action.id
               const teamId = (loop === buildLoopId && task !== undefined ? task.teamId : from.teamId) ?? undefined
-              const manifest = yield* manifestFor({ loop, workspaceId: from.workspaceId, teamId })
+              const rerun = loop === from.loopId
+
+              const manifest = yield* manifestFor({
+                loop,
+                workspaceId: from.workspaceId,
+                teamId,
+                ...(rerun && from.parentRunId !== null ? { parentRunId: from.parentRunId } : undefined)
+              })
+
               const declared = launchInputSchema(manifest.input).properties
 
               // A field this Run took from an Input Default is the offered Run's to resolve, not its own Input.
@@ -2939,7 +2969,6 @@ export const RunOperationsLive = Layer.effect(
               if (missing.length > 0) return yield* inputMissing(loop, missing)
 
               const taskId = from.taskId
-              const rerun = loop === from.loopId
 
               // A Child Run's rerun is its parent's to take, not a second top-level Build.
               const reuses =
