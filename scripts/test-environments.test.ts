@@ -271,7 +271,7 @@ describe('the real-VM tests', () => {
     )
 
     const starting = others.filter(file =>
-      reachedFrom([file], isOnlyForTests).has('apps/cli/src/engine-service.test-support.ts')
+      reachedFrom([file], isOnlyForTests, () => true).has('apps/cli/src/engine-service.test-support.ts')
     )
 
     expect(others.length).toBeGreaterThan(500)

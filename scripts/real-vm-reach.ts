@@ -79,14 +79,20 @@ export const isCovered = (file: string) => !notCovered.some(pattern => pattern.t
 const gathering =
   /^packages\/agent-runtime\/src\/(?:agent-step-executor|herdr-executor|runner-host-cause|verification-executor)\.ts$/u
 
-/** `tests`, and every file they reach that is covered by them, through the files that `follows` says to read. */
-export const reachedFrom = (tests: readonly string[], follows = (file: string) => !gathering.test(file)) => {
+/**
+ * `tests`, and every file they reach that `counts`, through the files that `follows` says to read. As CI asks it, those
+ * are the files the real-VM tests cover.
+ */
+export const reachedFrom = (
+  tests: readonly string[],
+  follows = (file: string) => !gathering.test(file),
+  counts = isCovered
+) => {
   const reached = new Set(tests)
 
   // A Set gives what is added to it while it is read.
   for (const file of reached)
-    if (file.endsWith('.ts') && follows(file))
-      for (const named of namedBy(file)) if (isCovered(named)) reached.add(named)
+    if (file.endsWith('.ts') && follows(file)) for (const named of namedBy(file)) if (counts(named)) reached.add(named)
 
   return reached
 }

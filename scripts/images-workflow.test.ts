@@ -277,6 +277,10 @@ describe('the platform check', () => {
         (_, index) => `bun run test:environments --job '\${{ matrix.files[${index}] }}'`
       )
     )
+
+    // A job may have fewer commands than steps, and `--job ''` is refused.
+    for (const [index, command] of commands.entries())
+      if (index > 0) expect(command.if).toContain(`matrix.files[${index}]`)
   })
 
   test('passes without images when none were affected, and with them once they are built', () => {
