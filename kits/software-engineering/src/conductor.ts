@@ -3780,6 +3780,7 @@ export const looked = step('looked', {
               { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
               { value: 'Wait', description: 'Leaves the merge to a person.' }
             ],
+            // pm-mission hands a merge on to a person unless this is `Merge`.
             recommended: notRun.length === 0 ? 'Merge' : 'Wait',
             recommendationReason:
               notRun.length === 0
