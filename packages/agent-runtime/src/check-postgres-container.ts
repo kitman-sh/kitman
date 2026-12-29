@@ -64,11 +64,13 @@ export const checkPostgresReady = (container: string): readonly [string, ...stri
 /**
  * The Postgres of one checkout `id`, as CI configures its service, in the Docker that `docker` runs its CLI for:
  * published on that Docker's 127.0.0.1 only, and removed with its scope. `runArguments` add to its `docker run`.
+ * `unremoved` holds the container's name from when its scope closes or its start fails until docker has removed it.
  */
 export const checkPostgresContainer = <E extends { readonly _tag: string }, R>({
   docker,
   id,
-  runArguments = []
+  runArguments = [],
+  unremoved = new Set()
 }: {
   readonly docker: (
     args: readonly string[],
@@ -76,6 +78,7 @@ export const checkPostgresContainer = <E extends { readonly _tag: string }, R>({
   ) => Effect.Effect<string, CheckPostgresUnavailable | E, R>
   readonly id: string
   readonly runArguments?: readonly string[]
+  readonly unremoved?: Set<string>
 }) =>
   Effect.gen(function* () {
     const superuserPassword = randomHex()
@@ -116,13 +119,18 @@ export const checkPostgresContainer = <E extends { readonly _tag: string }, R>({
         ],
         // The first start pulls the image.
         '30 minutes'
-      ),
+        // A `docker run` that fails or times out can still have made its container.
+      ).pipe(Effect.onError(() => Effect.sync(() => unremoved.add(container)))),
       // A busy daemon can take past 10 seconds to remove it, and the scope's close must not leave it running.
       () =>
-        Effect.ignore(
-          docker(['rm', '--force', '--volumes', container], '1 minute').pipe(
-            Effect.retry({ schedule: Schedule.spaced('1 second'), times: 2, while: whileUnavailable })
-          )
+        Effect.sync(() => unremoved.add(container)).pipe(
+          Effect.andThen(
+            docker(['rm', '--force', '--volumes', container], '1 minute').pipe(
+              Effect.retry({ schedule: Schedule.spaced('1 second'), times: 2, while: whileUnavailable })
+            )
+          ),
+          Effect.andThen(Effect.sync(() => unremoved.delete(container))),
+          Effect.ignore
         )
     )
 

@@ -413,10 +413,13 @@ describe('the check Postgres containers left behind', () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
-  /** A docker that keeps the containers it is told to run, and removes none while `refusesRemoval`. */
+  /**
+   * A docker that keeps the containers it is told to run, removes none while `refusesRemoval`, and reports each run as
+   * failed while `failsStart`.
+   */
   const dockerKeepingContainers = Effect.gen(function* () {
     const real = yield* ChildProcessSpawner.ChildProcessSpawner
-    const state = { refusesRemoval: false }
+    const state = { refusesRemoval: false, failsStart: false }
     let kept: { readonly id: string; readonly name: string; readonly labels: ReadonlyMap<string, string> }[] = []
 
     const valuesOf = (args: readonly string[], flag: string) =>
@@ -469,10 +472,13 @@ describe('the check Postgres containers left behind', () => {
       if (!Predicate.isTagged(command, 'StandardCommand') || command.command !== 'docker') return real.spawn(command)
       const args = command.args.map(String)
 
+      if (args[0] === 'rm' && state.refusesRemoval) return real.spawn(ChildProcess.make('false', []))
+      const answered = answer(args)
+
       return real.spawn(
-        args[0] === 'rm' && state.refusesRemoval
+        args[0] === 'run' && state.failsStart
           ? ChildProcess.make('false', [])
-          : ChildProcess.make('printf', ['%s', answer(args)])
+          : ChildProcess.make('printf', ['%s', answered])
       )
     })
 
@@ -499,6 +505,24 @@ describe('the check Postgres containers left behind', () => {
           Effect.repeat({ schedule: Schedule.spaced('100 millis'), times: 50, until: left => !left })
         )
 
+        expect(docker.names()).toEqual([going.container])
+      }).pipe(Effect.scoped, Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, docker.spawner))
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('go when docker made them but reported their start as failed', () =>
+    Effect.gen(function* () {
+      const docker = yield* dockerKeepingContainers
+
+      yield* Effect.gen(function* () {
+        const start = dockerCheckPostgres('runner-1', 'replica-1', { sweepAbandonedOnStart: false })
+        const going = yield* start('going')
+
+        docker.state.failsStart = true
+        yield* start('failed').pipe(Effect.scoped, Effect.flip)
+        expect(docker.names()).toEqual([going.container, expect.stringContaining('failed')])
+
+        yield* removeAbandonedCheckPostgres
         expect(docker.names()).toEqual([going.container])
       }).pipe(Effect.scoped, Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, docker.spawner))
     }).pipe(Effect.provide(BunServices.layer))

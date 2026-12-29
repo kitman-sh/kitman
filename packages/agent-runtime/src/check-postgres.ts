@@ -84,13 +84,38 @@ const checkPostgresProcesses = Effect.gen(function* () {
   )
 })
 
+/** The names of this process's check Postgres containers whose check has ended and which docker has not yet removed. */
+const unremovedCheckPostgres = new Set<string>()
+
+const removeUnremovedCheckPostgres = Effect.gen(function* () {
+  if (unremovedCheckPostgres.size === 0) return
+
+  const listing = yield* runCommand(
+    'docker',
+    ['ps', '--all', '--filter', `label=${CheckPostgresLabel}`, '--format', '{{.Names}}'],
+    { timeout: '10 seconds' }
+  )
+
+  const left = listing
+    .split('\n')
+    .map(name => name.trim())
+    .filter(name => unremovedCheckPostgres.has(name))
+
+  yield* removeContainers(left)
+
+  for (const name of left) unremovedCheckPostgres.delete(name)
+})
+
+const removeCheckPostgresOfGoneProcesses = checkPostgresProcesses.pipe(
+  Effect.flatMap(containers => removeContainers(containers.flatMap(({ id, state }) => (state === 'gone' ? [id] : []))))
+)
+
 /**
  * Removes the check Postgres containers whose process is gone, whoever started them, as a killed `kitman verify run`
- * leaves its own; without docker, none.
+ * leaves its own, and those of this process whose check has ended but docker did not remove; without docker, none.
  */
-export const removeAbandonedCheckPostgres = checkPostgresProcesses.pipe(
-  Effect.flatMap(containers => removeContainers(containers.flatMap(({ id, state }) => (state === 'gone' ? [id] : [])))),
-  Effect.ignore
+export const removeAbandonedCheckPostgres = Effect.ignore(removeUnremovedCheckPostgres).pipe(
+  Effect.andThen(Effect.ignore(removeCheckPostgresOfGoneProcesses))
 )
 
 export const removeAbandonedCheckPostgresEvery = (interval: Duration.Input) =>
@@ -138,8 +163,8 @@ export const checkPostgresSocketUrl = (postgres: CheckPostgres, dir: string) =>
 
 /**
  * The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service, run in `cgroupParent`. Each
- * start also removes what killed processes left unless `sweepAbandonedOnStart` is `false` (for daemons that already
- * sweep at startup and periodically).
+ * start also removes what ended checks and killed processes left unless `sweepAbandonedOnStart` is `false` (for
+ * daemons that already sweep at startup and periodically).
  */
 export const dockerCheckPostgres =
   (
@@ -162,6 +187,7 @@ export const dockerCheckPostgres =
       return yield* checkPostgresContainer({
         docker,
         id,
+        unremoved: unremovedCheckPostgres,
         runArguments: [
           ...cgroupParentArgs(cgroupParent),
           ...cpuSharesArgs('compute'),

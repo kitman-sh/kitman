@@ -1124,7 +1124,9 @@ A check Postgres names the process that started it in its `kitman.check-postgres
 PID namespace, the pid and when it started. When that process was killed, as a `kitman verify run` can be, the container
 is removed by the next check Postgres started on the machine, or by a Runner there at its start and every 2 minutes. One
 whose process still runs is kept, and so is one from another machine, boot or PID namespace, unless it belongs to a
-stopped Replica of the Runner. A container without the label, from an older Kitman, is not removed this way.
+stopped Replica of the Runner. A container without the label, from an older Kitman, is not removed this way. When docker
+does not remove a container as its check ends, or fails a start that made one, the process that started it removes it at
+its next such sweep, though it still runs itself.
 
 An agent on `host` gets `DOCKER_HOST` set to a Unix socket of its attempt's, served by the Runner in front of the
 daemon its own `docker` reaches (`DOCKER_HOST`, else the current context's; a daemon not on a Unix socket gets no
