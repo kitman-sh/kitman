@@ -2041,6 +2041,21 @@ export const DeliverySettings = Schema.Struct({
 
 export type DeliverySettings = typeof DeliverySettings.Type
 
+/** What a person lets the Mission's PM deliver without asking. */
+export const DeliveryGrant = Schema.Struct({
+  id: Schema.String,
+  /** Each includes those before it. */
+  ceiling: Schema.Literals(['merge', 'tag', 'deploy']),
+  /** The Deploy Targets it covers; empty unless `ceiling` is `deploy`. */
+  deployTargets: Schema.Array(Schema.String),
+  /** The id of the person who gave it. */
+  grantedBy: Schema.String,
+  /** When it ends, as an ISO timestamp; left out when it does not expire. */
+  expiresAt: Schema.optionalKey(Schema.String)
+})
+
+export type DeliveryGrant = typeof DeliveryGrant.Type
+
 /** What the Mission's PM decides a work Run's Question from. */
 export const PmQuestionGrounds = Schema.Struct({
   question: Schema.Struct({
@@ -2091,7 +2106,9 @@ export const PmQuestionGrounds = Schema.Struct({
     targetBranch: Schema.optionalKey(Schema.String)
   }),
   /** One entry for each Team whose work the Run delivers, as set now; a Control Plane before this field leaves it out. */
-  deliverySettings: Schema.optionalKey(Schema.Array(DeliverySettings))
+  deliverySettings: Schema.optionalKey(Schema.Array(DeliverySettings)),
+  /** The Mission's delivery grant that holds now; left out when it has none, and by a Control Plane before this field. */
+  deliveryGrant: Schema.optionalKey(DeliveryGrant)
 })
 
 export type PmQuestionGrounds = typeof PmQuestionGrounds.Type

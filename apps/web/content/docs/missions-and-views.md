@@ -97,7 +97,17 @@ Whether the PM decides a release Question it does get follows the settings of th
 | `auto`               | `manual`                     | A person decides                                                                                             |
 | `gated`              | any                          | A person decides                                                                                             |
 
-A Question about a deploy that would take live work away from its target is always a person's to decide, as is every Question of a rollback. So is a release whose settings Kitman cannot read. A release that ships the work of several Teams, in one repository or several together, is the PM's only when it is for all of those Teams, also one whose Tasks the release does not show. The reason the PM records names the setting that decided. Merging into the default branch stays a person's to decide.
+A Question about a deploy that would take live work away from its target is always a person's to decide, as is every Question of a rollback. So is a release whose settings Kitman cannot read. A release that ships the work of several Teams, in one repository or several together, is the PM's only when it is for all of those Teams, also one whose Tasks the release does not show. The reason the PM records names the setting that decided. Merging into the default branch stays a person's to decide, unless the Mission has a delivery grant.
+
+Where a person decides by these settings, the Mission's delivery grant lets the PM decide up to its ceiling:
+
+| Grant up to | What the PM decides                                                                                         |
+| ----------- | ----------------------------------------------------------------------------------------------------------- |
+| `merge`     | Merging a ChangeRequest, into the default branch too                                                        |
+| `tag`       | That, approving a release and releasing a merge                                                             |
+| `deploy`    | That, and going on to the next Deploy Target when the grant names it; for any other target a person decides |
+
+The PM reads the grant again right before it answers, so a Question goes to a person when the grant was ended or expired meanwhile. No grant covers a deploy that would take live work away, what follows a failed deploy, or a rollback. A merge of work with tests Kitman never ran is a person's to decide, with a grant or without.
 
 #### When a Task does not converge
 
