@@ -550,13 +550,32 @@ describe('the check Postgres containers an earlier Kitman left without naming th
     })
   )
 
-  it.effect('go while a Runner supervisor and its worker run from a checkout', () =>
+  it.effect.each([
+    { typed: ['bun', 'apps/cli/src/index.ts'] },
+    { typed: ['bun', './index.ts'] },
+    { typed: ['bun', '../cli/src/index.ts'] },
+    { typed: ['/usr/bin/bun', '/work/apps/cli/src/index.ts'] }
+  ])('go while a Runner supervisor started as $typed and its worker run from a checkout', ({ typed }) =>
+    Effect.gen(function* () {
+      const start = ['runner', 'start', 'runner-1']
+      const worker = ['/usr/bin/bun', '/work/apps/cli/src/index.ts', ...start]
+
+      expect(
+        yield* swept([left], [running([...typed, ...start], { pid: 100 }), running(worker, { pid: 101, parent: 100 })])
+      ).toEqual(['left'])
+    })
+  )
+
+  it.effect('stay while an older Runner from a checkout that a wrapper started runs', () =>
     Effect.gen(function* () {
       const start = ['bun', '/work/apps/cli/src/index.ts', 'runner', 'start', 'runner-1']
 
-      expect(yield* swept([left], [running(start, { pid: 100 }), running(start, { pid: 101, parent: 100 })])).toEqual([
-        'left'
-      ])
+      expect(
+        yield* swept(
+          [left],
+          [running(['timeout', '1d', ...start], { pid: 100 }), running(start, { pid: 101, parent: 100 })]
+        )
+      ).toEqual([])
     })
   )
 

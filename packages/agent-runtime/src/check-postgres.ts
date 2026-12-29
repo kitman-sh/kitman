@@ -145,15 +145,19 @@ const namesItself = (candidate: MachineProcess) => {
   return candidate.pid === process.pid || (version !== undefined && !newerKitmanVersion('0.145.2', version))
 }
 
+/** Whether `typed`, an argument as a person gave it, can be the absolute path `resolved`. */
+const resolvesTo = (typed: string, resolved: string | undefined) =>
+  typed === resolved || resolved?.endsWith(`/${typed.replace(/^(?:\.{1,2}\/)+/, '')}`) === true
+
 /**
  * Whether `parent` is the Runner supervisor that started `child`, not a wrapper such as `timeout`: it is a `kitman`
- * itself, or runs from the same checkout.
+ * itself, or runs from the same checkout, where it starts `child` by absolute paths.
  */
 const supervises = (parent: MachineProcess, child: MachineProcess) => {
   if (child.parent !== parent.pid) return false
   const program = parent.argv.slice(0, commandIndex(parent, 'runner', 'start'))
 
-  return program.length === 1 || program.every((argument, index) => argument === child.argv[index])
+  return program.length === 1 || program.every((argument, index) => resolvesTo(argument, child.argv[index]))
 }
 
 /**
