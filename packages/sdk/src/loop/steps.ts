@@ -283,10 +283,12 @@ export type VerificationLaunch = Launch & {
   readonly rerunFailed?: boolean
   /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
   readonly reuseProof?: boolean
-  /** `compute` when left out; a resolve, versions, compare or train only does git work, and is always `io`. */
+  /** `compute` when left out; a profile read, resolve, versions, compare or train only does git work, and is always `io`. */
   readonly resourceClass?: ResourceClass
   /** Benchmarks the revision against `base` (the Run's base branch head when left out) in place of checks. */
   readonly measure?: MeasureLaunch
+  /** Only reads the Repository Profile at the head of a branch, in place of checks. */
+  readonly profile?: ProfileLaunch
   /** Resolves revisions to the commits they name now, in place of checks. */
   readonly resolve?: ResolveLaunch
   /** Deploys a release tag with the repository's `deploy` command, in place of checks. */
@@ -311,6 +313,8 @@ export type CommandLaunch = {
   readonly secrets?: readonly string[]
   readonly timeoutMillis?: number
 }
+
+export type ProfileLaunch = { readonly branch: string }
 
 export type ResolveLaunch = { readonly revisions: readonly string[] }
 

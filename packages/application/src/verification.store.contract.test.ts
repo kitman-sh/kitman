@@ -225,7 +225,7 @@ const seed = Effect.gen(function* () {
     loopSlug,
     manifest: {
       id: loopSlug,
-      capabilities: ['verify', 'measure', 'ask', 'publish_release', 'merge_change_request'],
+      capabilities: ['verify', 'measure', 'ask', 'publish_release', 'merge_change_request', 'read_change_request'],
       checkout: 'write'
     },
     bundle: 'verifier'
@@ -2185,6 +2185,122 @@ contract('Evidence against Postgres', () => {
         expect(yield* at({ branch, revision: 'ABCDEF1' })).toEqual(checks)
         expect(yield* at({ branch: 'main', revision })).toBeUndefined()
         expect(yield* at({ branch, revision: '1234567890abcdef1234567890abcdef12345678' })).toBeUndefined()
+      })
+  )
+
+  it.live('refuses a Repository Profile read that also asks for work another capability covers', () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate(loopSlug, { repoBindingId: bareRepoBindingId }))
+      const revisions = { base: 'main', head: 'release/1.x' }
+
+      const asked = {
+        checks: { checks: ['test'] },
+        resolve: { resolve: { revisions: ['main'] } },
+        versions: { versions: {} },
+        compare: { compare: revisions }
+      } as const
+
+      for (const [work, request] of Object.entries(asked)) {
+        const refused = yield* run(
+          Effect.flip(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.startVerification(lease, {
+                step: work,
+                deferredName: `profile/${work}`,
+                profile: { branch: 'main' },
+                ...request
+              })
+            )
+          )
+        )
+
+        expect(refused).toMatchObject({ code: 'step_refused', message: expect.stringContaining(work) })
+      }
+
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
+    })
+  )
+
+  it.live(
+    "reads another branch's Repository Profile on a Runner, running no check, and settles the Step with where",
+    () =>
+      Effect.gen(function* () {
+        const branch = `release/read-${wallClockMillis()}`
+        const revision = 'd'.repeat(40)
+        const checks = [{ name: 'quality', command: 'scripts/check.sh', pipeline: true }]
+        const { run: admitted, lease } = yield* run(orchestrate(loopSlug, { repoBindingId: bareRepoBindingId }))
+
+        const launch = (step: string) =>
+          run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.startVerification(lease, { step, deferredName: `profile/${step}`, profile: { branch } })
+            )
+          )
+
+        const claimed = Effect.gen(function* () {
+          for (;;) {
+            const found = yield* run(claimVerification)
+
+            if (found === undefined || found.verification.runId === admitted.id) return found
+            yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(found))))
+          }
+        })
+
+        const settled = (step: string) =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select()
+                .from(runJournalDeferreds)
+                .where(and(eq(runJournalDeferreds.runId, admitted.id), eq(runJournalDeferreds.name, `profile/${step}`)))
+            )
+          ).pipe(Effect.flatMap(([row]) => Effect.orDie(decodeJournalExit(row?.exitJson ?? null))))
+
+        yield* launch('read')
+        const reading = yield* claimed
+
+        if (reading === undefined) return yield* Effect.die('no verification claimed')
+
+        expect(reading.baselineBranch).toBe(branch)
+        expect(reading.unit.resourceClass).toBe('io')
+
+        // Its Runner stops at the refusal, once Kitman holds what it read.
+        const refused = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.resolveChecks(verificationLease(reading), { file: 'kitman.config.ts', checks, branch, revision })
+          )
+        )
+
+        expect(refused).toHaveProperty('refused')
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.completeVerification(verificationLease(reading), { status: 'failed', failureSummary: 'refused' })
+          )
+        )
+        expect(yield* settled('read')).toEqual(Exit.succeed({ branch, revision }))
+        expect(
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              repositoryProfileChecksAt(db, { repoBindingId: bareRepoBindingId, branch, revision })
+            )
+          )
+        ).toEqual(checks)
+
+        // A file that does not evaluate leaves nothing read, so the Step fails with why.
+        yield* launch('broken')
+        const broken = yield* claimed
+
+        if (broken === undefined) return yield* Effect.die('no verification claimed')
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.completeVerification(verificationLease(broken), {
+              status: 'failed',
+              failureSummary: 'kitman.config.ts does not evaluate'
+            })
+          )
+        )
+        expect(Exit.isFailure(yield* settled('broken'))).toBe(true)
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
       })
   )
 

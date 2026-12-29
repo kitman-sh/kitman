@@ -220,6 +220,7 @@ describe('why no online Runner can run a Work Unit', () => {
     compare: false,
     command: false,
     profile: false,
+    profileOnly: false,
     resourceClass: 'compute' as const,
     requestedByUserId: null,
     verificationPlatform: null,
@@ -238,6 +239,14 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(unrunnable([older], inTeam, verify)?.why).toContain('does not run work that reads kitman.config.ts')
     expect(unrunnable([current], inTeam, command)).toBeUndefined()
     expect(unrunnable([current], inTeam, verify)).toBeUndefined()
+  })
+
+  test('a verification that only reads the Repository Profile needs no Environment, as one that runs checks does', () => {
+    const verify = { ...verification, deploy: false, deployScriptFound: false, profile: true }
+
+    expect(verificationNeed(verify)).toMatchObject({ environment: 'checks' })
+    expect(verificationNeed({ ...verify, profileOnly: true })).not.toHaveProperty('environment')
+    expect(verificationNeed({ ...verify, profileOnly: true }).capabilities).toEqual(['profile'])
   })
 
   test.each(['deploy', 'measure', 'command'] as const)(
@@ -397,6 +406,7 @@ describe('which work a Runner claims beside its slots', () => {
     compare: false,
     command: false,
     profile: false,
+    profileOnly: false,
     resourceClass: 'compute' as const,
     requestedByUserId: 'ada',
     verificationPlatform: null,
