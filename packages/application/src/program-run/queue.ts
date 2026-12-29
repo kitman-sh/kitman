@@ -170,7 +170,6 @@ const workNeed = (
     readonly profile: boolean
     readonly heldWork: boolean
     readonly profileOnly: boolean
-    readonly namesSecrets: boolean
     readonly resourceClass: ResourceClass
     readonly requestedByUserId: string | null
     readonly stepPlatform: ProjectPlatform | null

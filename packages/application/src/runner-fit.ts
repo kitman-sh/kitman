@@ -56,7 +56,6 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import { namedDeploy, runsBesideSlots } from './named-deploys'
 import type { Transaction } from './program-journal'
-import { namesSecrets } from './program-run/environment-room'
 import { runRequester } from './program-run/shared'
 import { stepPlatform, verificationPlatform } from './project-platform'
 import {
@@ -555,7 +554,6 @@ export const verificationNeedColumns = {
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
   heldWork: sql<boolean>`${runVerifications.heldWorkJson} IS NOT NULL`,
   profileOnly: onlyReadsProfile,
-  namesSecrets,
   resourceClass: workUnits.resourceClass,
   requestedByUserId: runRequester,
   verificationPlatform,
@@ -575,7 +573,6 @@ type VerificationNeeds = {
   readonly profile: boolean
   readonly heldWork: boolean
   readonly profileOnly: boolean
-  readonly namesSecrets: boolean
   readonly resourceClass: ResourceClass
   readonly requestedByUserId: string | null
   readonly verificationPlatform: ProjectPlatform | null
@@ -611,8 +608,7 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   pool: resourcePool(verification.resourceClass),
   capabilities: verificationCapabilities(verification),
   projectPlatform: verification.verificationPlatform,
-  ...(!verification.namesSecrets &&
-  !verification.heldWork &&
+  ...(!verification.heldWork &&
   ((verification.profile && !verification.profileOnly) ||
     verification.measure ||
     (verification.command && !verification.deployCommand))

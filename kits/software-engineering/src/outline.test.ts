@@ -5,16 +5,15 @@ import type { LoopOutline, OutlineNode } from '@kitman/core/loop-outline'
 import { runOutline, type ReturnedRun, type RunOutlineNode } from '@kitman/core/run-outline'
 import { describe, expect, it, setDefaultTimeout } from 'bun:test'
 import * as Effect from 'effect/Effect'
-import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import path from 'node:path'
-import { parseSync } from 'oxc-parser'
 import deploy from './deploy'
 import errand from './errand'
 import firewatch from './firewatch'
 import hillclimb from './hillclimb'
 import { readKitOutlines } from './outlines.test-support'
 import release from './release'
+import { readStepCalls } from './step-calls.test-support'
 import sweep from './sweep'
 import tidy from './tidy'
 
@@ -44,6 +43,8 @@ const nodesIn = (outline: LoopOutline, { intoSteps = true } = {}): OutlineNode[]
 
 const outlines = readKitOutlines()
 
+const stepCalls = readStepCalls(path.resolve(import.meta.dir, '..'))
+
 /** Where each Step and Child Run its `run` can ask for is written, once each. */
 const stepsOf = (outline: LoopOutline) =>
   new Set(nodesIn(outline).flatMap(node => (node.kind === 'step' || node.kind === 'call' ? [node.at] : [])))
@@ -51,116 +52,36 @@ const stepsOf = (outline: LoopOutline) =>
 describe('the shipped Loops read for their outlines', () => {
   it('holds every Step each Loop can ask for, helpers in other files included', async () => {
     const read = await outlines
+    const { loops } = await stepCalls
 
-    expect(Object.fromEntries([...read].map(([id, outline]) => [id, stepsOf(outline).size]))).toEqual({
-      backport: 7,
-      build: 82,
-      deploy: 24,
-      errand: 19,
-      'file-tasks': 2,
-      firewatch: 11,
-      hillclimb: 56,
-      hindsight: 8,
-      land: 9,
-      'land-epic': 6,
-      plan: 87,
-      'mission-update': 6,
-      pm: 64,
-      'pm-mission': 115,
-      release: 39,
-      'release-set': 6,
-      research: 8,
-      review: 20,
-      revert: 13,
-      conductor: 189,
-      sweep: 28,
-      'talk-to-pm': 2,
-      tidy: 18
+    expect([...loops.keys()].toSorted()).toEqual([...read.keys()].toSorted())
+
+    const missed = [...loops].flatMap(([id, calls]) => {
+      const steps = stepsOf(read.get(id) ?? [])
+
+      return calls.filter(({ at }) => !steps.has(at)).map(({ place }) => `${id}: ${place}`)
     })
+
+    // The reader does not follow a helper given to `pipe` that returns the function taking the Effect. Once it does, this
+    // is empty.
+    expect(missed).toEqual(['conductor: src/conductor.ts endedOn handedBack'])
   })
 
-  it('reaches every place the Kit asks a lent Step for by a written name', async () => {
-    const reached = new Set([...(await outlines).values()].flatMap(outline => [...stepsOf(outline)]))
+  it('is held to a second reading that finds the Steps itself', async () => {
+    const read = await outlines
+    const { loops, lost } = await stepCalls
 
-    const lent = new Set([
-      'call',
-      ...[...(await outlines).values()].flatMap(outline =>
-        nodesIn(outline).flatMap(node => (node.kind === 'step' && node.defined !== true ? [node.step] : []))
-      )
-    ])
+    expect(lost).toEqual([])
 
-    const named: string[] = []
+    // It may not know a new way to write a call, which the outline reader does, but it sees most of each Loop.
+    const blind = [...read].filter(([id, outline]) => {
+      const steps = [...stepsOf(outline)].filter(at => at.startsWith('src/'))
+      const seen = new Set(loops.get(id)?.map(({ at }) => at))
 
-    for (const file of new Bun.Glob('src/*.ts').scanSync(path.resolve(import.meta.dir, '..'))) {
-      if (file.endsWith('.test.ts')) continue
-      const source = await Bun.file(path.resolve(import.meta.dir, '..', file)).text()
-      const { program } = parseSync(file, source)
+      return steps.filter(at => seen.has(at)).length <= steps.length / 2
+    })
 
-      const fromSdk = new Set(
-        program.body.flatMap(statement =>
-          statement.type === 'ImportDeclaration' && statement.source.value === '@kitman-sh/sdk/loop'
-            ? statement.specifiers.flatMap(specifier =>
-                lent.has(specifier.local.name) && specifier.local.name !== 'agent' ? [specifier.local.name] : []
-              )
-            : []
-        )
-      )
-
-      const agents = new Set(
-        program.body.flatMap(statement => {
-          if (statement.type === 'ImportDeclaration')
-            return statement.source.value === './agents'
-              ? statement.specifiers.map(specifier => specifier.local.name)
-              : []
-
-          return statement.type === 'VariableDeclaration'
-            ? statement.declarations.flatMap(({ id, init }) =>
-                id.type === 'Identifier' &&
-                init?.type === 'CallExpression' &&
-                init.callee.type === 'Identifier' &&
-                init.callee.name === 'agent'
-                  ? [id.name]
-                  : []
-              )
-            : []
-        })
-      )
-
-      const pending: unknown[] = [program]
-
-      for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-        if (Array.isArray(node)) {
-          pending.push(...node)
-          continue
-        }
-
-        if (!Predicate.isObject(node)) continue
-
-        if (
-          Predicate.hasProperty(node, 'type') &&
-          node.type === 'CallExpression' &&
-          Predicate.hasProperty(node, 'callee') &&
-          Predicate.hasProperty(node, 'arguments') &&
-          Predicate.isObject(node.callee) &&
-          (Predicate.hasProperty(node.callee, 'name') && Predicate.isString(node.callee.name)
-            ? fromSdk.has(node.callee.name) || agents.has(node.callee.name)
-            : Predicate.hasProperty(node.callee, 'callee') &&
-              Predicate.hasProperty(node.callee.callee, 'name') &&
-              node.callee.callee.name === 'agent') &&
-          Array.isArray(node.arguments) &&
-          Predicate.hasProperty(node.arguments[0], 'type') &&
-          ['Literal', 'TemplateLiteral', 'ConditionalExpression'].includes(String(node.arguments[0].type)) &&
-          Predicate.hasProperty(node, 'start') &&
-          Predicate.isNumber(node.start)
-        )
-          named.push(`${file}:${source.slice(0, node.start).split('\n').length}`)
-
-        pending.push(...Object.values(node))
-      }
-    }
-
-    expect(named.length).toBeGreaterThan(150)
-    expect(named.filter(at => !reached.has(at))).toEqual([])
+    expect(blind.map(([id]) => id)).toEqual([])
   })
 
   it("nests the outline of a Step the SDK defines, such as Conductor's level, in its node", async () => {
