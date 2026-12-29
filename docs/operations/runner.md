@@ -1126,13 +1126,16 @@ Mode gives each sandbox sidecar a temp directory of its own, `kitman-code-mode-s
 sidecar. One a killed process left is removed by the next Code Mode process on the machine once it is 6 hours old.
 The check Postgres and docker sandbox containers are removed with their anonymous volumes.
 
-A check Postgres names the process that started it in its `kitman.check-postgres-process` label: the machine's boot, the
-PID namespace, the pid and when it started. When that process was killed, as a `kitman verify run` can be, the container
-is removed by the next check Postgres started on the machine, or by a Runner there at its start and every 2 minutes. One
+A check Postgres on the machine's own docker ends with the process that started it, however that process ends. The
+process holds the stdin of its `docker run` open for as long as the check needs the database. Once that stdin closes, the
+container stops and docker removes it. So a killed `kitman verify run` leaves none, with or without a Runner on the machine, and neither does a
+`docker rm` that failed. Killing that `docker run` ends the database too.
+
+A check Postgres also names that process in its `kitman.check-postgres-process` label: the machine's boot, the PID
+namespace, the pid and when it started. One that is still there though its process is gone, as from an older Kitman, is
+removed by the next check Postgres started on the machine, or by a Runner there at its start and every 2 minutes. One
 whose process still runs is kept, and so is one from another machine, boot or PID namespace, unless it belongs to a
-stopped Replica of the Runner. A container without the label, from an older Kitman, is not removed this way. When docker
-does not remove a container as its check ends, or fails a start that made one, the process that started it removes it at
-its next such sweep, though it still runs itself.
+stopped Replica of the Runner. A container without the label, from a still older Kitman, is not removed this way.
 
 An agent on `host` gets `DOCKER_HOST` set to a Unix socket of its attempt's, served by the Runner in front of the
 daemon its own `docker` reaches (`DOCKER_HOST`, else the current context's; a daemon not on a Unix socket gets no

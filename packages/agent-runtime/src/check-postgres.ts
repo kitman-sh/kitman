@@ -8,7 +8,7 @@ import {
   checkPostgresSandboxPort,
   CheckPostgresUnavailable
 } from './check-postgres-container'
-import { runCommand } from './command'
+import { holdCommand, runCommand } from './command'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { processIdentity, processState } from './process-identity'
 import { cpuSharesArgs } from './resource-budget'
@@ -84,38 +84,13 @@ const checkPostgresProcesses = Effect.gen(function* () {
   )
 })
 
-/** The names of this process's check Postgres containers whose check has ended and which docker has not yet removed. */
-const unremovedCheckPostgres = new Set<string>()
-
-const removeUnremovedCheckPostgres = Effect.gen(function* () {
-  if (unremovedCheckPostgres.size === 0) return
-
-  const listing = yield* runCommand(
-    'docker',
-    ['ps', '--all', '--filter', `label=${CheckPostgresLabel}`, '--format', '{{.Names}}'],
-    { timeout: '10 seconds' }
-  )
-
-  const left = listing
-    .split('\n')
-    .map(name => name.trim())
-    .filter(name => unremovedCheckPostgres.has(name))
-
-  yield* removeContainers(left)
-
-  for (const name of left) unremovedCheckPostgres.delete(name)
-})
-
-const removeCheckPostgresOfGoneProcesses = checkPostgresProcesses.pipe(
-  Effect.flatMap(containers => removeContainers(containers.flatMap(({ id, state }) => (state === 'gone' ? [id] : []))))
-)
-
 /**
  * Removes the check Postgres containers whose process is gone, whoever started them, as a killed `kitman verify run`
- * leaves its own, and those of this process whose check has ended but docker did not remove; without docker, none.
+ * leaves its own; without docker, none.
  */
-export const removeAbandonedCheckPostgres = Effect.ignore(removeUnremovedCheckPostgres).pipe(
-  Effect.andThen(Effect.ignore(removeCheckPostgresOfGoneProcesses))
+export const removeAbandonedCheckPostgres = checkPostgresProcesses.pipe(
+  Effect.flatMap(containers => removeContainers(containers.flatMap(({ id, state }) => (state === 'gone' ? [id] : [])))),
+  Effect.ignore
 )
 
 export const removeAbandonedCheckPostgresEvery = (interval: Duration.Input) =>
@@ -162,9 +137,9 @@ export const checkPostgresSocketUrl = (postgres: CheckPostgres, dir: string) =>
   `postgres://${postgres.user}:${postgres.password}@localhost/kitman?host=${encodeURIComponent(dir)}`
 
 /**
- * The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service, run in `cgroupParent`. Each
- * start also removes what ended checks and killed processes left unless `sweepAbandonedOnStart` is `false` (for
- * daemons that already sweep at startup and periodically).
+ * The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service, run in `cgroupParent`. It ends
+ * with this process, however this process ends. Each start also removes what killed processes left unless
+ * `sweepAbandonedOnStart` is `false` (for daemons that already sweep at startup and periodically).
  */
 export const dockerCheckPostgres =
   (
@@ -177,17 +152,14 @@ export const dockerCheckPostgres =
       const cgroupParent = options.cgroupParent === undefined ? undefined : yield* options.cgroupParent
       const owner = yield* processIdentity(process.pid)
 
-      const docker = (args: readonly string[], timeout: Duration.Input) =>
-        runCommand('docker', args, { timeout }).pipe(
-          Effect.mapError(error => new CheckPostgresUnavailable({ reason: error.message }))
-        )
+      const unavailable = (error: Error) => new CheckPostgresUnavailable({ reason: error.message })
 
       if (options.sweepAbandonedOnStart !== false) yield* removeAbandonedCheckPostgres
 
       return yield* checkPostgresContainer({
-        docker,
+        docker: (args, timeout) => runCommand('docker', args, { timeout }).pipe(Effect.mapError(unavailable)),
+        hold: (args, timeout) => holdCommand('docker', args, { timeout }).pipe(Effect.mapError(unavailable)),
         id,
-        unremoved: unremovedCheckPostgres,
         runArguments: [
           ...cgroupParentArgs(cgroupParent),
           ...cpuSharesArgs('compute'),

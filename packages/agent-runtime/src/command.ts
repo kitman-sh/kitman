@@ -2,6 +2,7 @@ import type * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
+import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -21,6 +22,12 @@ export class CommandFailed extends Data.TaggedError('CommandFailed')<{
     return `${this.command} failed: ${this.reason}`
   }
 }
+
+const commandFailed = (command: string, exitCode: number, stderr: string) =>
+  new CommandFailed({
+    command,
+    reason: `exit code ${exitCode}${stderr.trim() === '' ? '' : `: ${stderr.trim().slice(-500)}`}`
+  })
 
 /** Runs a local command to completion and succeeds with its stdout. */
 export const runCommand = (
@@ -56,11 +63,7 @@ export const runCommand = (
       { concurrency: 3 }
     )
 
-    if (exitCode !== 0)
-      return yield* new CommandFailed({
-        command,
-        reason: `exit code ${exitCode}${stderr.trim() === '' ? '' : `: ${stderr.trim().slice(-500)}`}`
-      })
+    if (exitCode !== 0) return yield* commandFailed(command, exitCode, stderr)
 
     return stdout
   }).pipe(
@@ -70,6 +73,41 @@ export const runCommand = (
       orElse: () => Effect.fail(new CommandFailed({ command, reason: 'timed out' }))
     })
   )
+
+/**
+ * Runs a local command until the scope closes, and succeeds at its first output. Its stdin stays open until then, or
+ * until this process ends in any way.
+ */
+export const holdCommand = (command: string, args: readonly string[], options: { readonly timeout: Duration.Input }) =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const handle = yield* spawner.spawn(ChildProcess.make(command, args, { stdin: 'pipe', killSignal: 'SIGKILL' }))
+    const said = yield* Deferred.make<void>()
+    const errors = outputTail()
+
+    const stdout = yield* Stream.runForEach(handle.stdout, () => Deferred.succeed(said, undefined)).pipe(
+      Effect.forkScoped
+    )
+
+    const stderr = yield* Stream.runForEach(Stream.decodeText(handle.stderr), text =>
+      Effect.sync(() => errors.add(text))
+    ).pipe(Effect.forkScoped)
+
+    const ended = Effect.gen(function* () {
+      yield* Fiber.join(stdout)
+      yield* Fiber.join(stderr)
+      const exitCode = yield* handle.exitCode
+
+      return yield* commandFailed(command, exitCode, errors.text())
+    })
+
+    yield* Effect.raceFirst(Deferred.await(said), ended).pipe(
+      Effect.timeoutOrElse({
+        duration: options.timeout,
+        orElse: () => Effect.fail(new CommandFailed({ command, reason: 'timed out' }))
+      })
+    )
+  })
 
 const withheldVariables = new Set(['LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', claudeSubscriptionVariable])
 
