@@ -39,6 +39,7 @@ import {
   mintStepCredential,
   type DeployFile,
   type HarnessProviders,
+  type ProgramCrash,
   type ReportedSize,
   type ReportedUnclaimedEnvironment,
   type RunnerCapabilities,
@@ -49,7 +50,13 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { isUnansweredQuestion, StepOutputSubmissionResult } from '@kitman/core/loop'
 import { standardResponse } from '@kitman/core/schema'
 import { TestFailure } from '@kitman/core/test-failure'
-import { rpcCommandRepositories, runCommand, verificationExecutor } from '@kitman/agent-runtime'
+import {
+  type CheckStalled,
+  makeCheckHistory,
+  rpcCommandRepositories,
+  runCommand,
+  verificationExecutor
+} from '@kitman/agent-runtime'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
@@ -5496,6 +5503,109 @@ contract('Runner RPC group against Postgres', () => {
           secretDestinations: { CHECK_TOKEN: { scope: 'team', hosts: ['proxy.example.test'], version: 'v1' } }
         })
       })
+  )
+
+  it.live(
+    'runs the checks that finished once when the last of three stalls and its verification is tried again (KIT-1244)',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-stalled-check`, true)
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            yield* store.startVerification(mine.lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'origin/main'
+            })
+            yield* store.suspend(mine.lease)
+          })
+        )
+
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-stalled-check-' })
+        const origin = `${dir}/origin`
+        const git = (...args: string[]) => runCommand('git', ['-C', origin, ...args])
+        const ran = (name: string) => `echo ${name} >> ${dir}/ran`
+
+        const checks = {
+          lint: ran('lint'),
+          typecheck: ran('typecheck'),
+          test: `${ran('test')}; [ -e ${dir}/stalled ] || { touch ${dir}/stalled; sleep 60; }`
+        }
+
+        yield* fs.makeDirectory(origin)
+        yield* fs.writeFileString(
+          `${origin}/kitman.config.ts`,
+          `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${encodeUnknownJsonStringSync({ checks })})\n`
+        )
+        yield* git('init', '--quiet', '--initial-branch', 'main')
+        yield* git('add', '--all')
+        yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', 'main')
+
+        const verify = verificationExecutor({
+          rootDir: `${dir}/runner`,
+          known: ({ id: workUnitId, lease }, trees, at) =>
+            mine.as(mine.rpc.KnownEvidence({ lease: { ...lease, workUnitId }, trees: [...trees], ...at })),
+          resolveChecks: ({ id: workUnitId, lease }, profile) =>
+            mine.as(
+              mine.rpc.ResolveChecks({
+                lease: { ...lease, workUnitId },
+                ...(profile === undefined ? undefined : { profile })
+              })
+            ),
+          checkHistory: makeCheckHistory({ floor: '5 seconds' })
+        })
+
+        // The path stays opaque: this package's typecheck cannot compile the CLI's JSX.
+        const cliCommands = `${import.meta.dirname}/../../../cli/src/commands.ts`
+
+        const {
+          deferredStalledVerification
+        }: {
+          deferredStalledVerification: (stalled: CheckStalled) => { status: 'deferred'; crashed: ProgramCrash }
+        } = yield* Effect.promise(() => import(cliCommands))
+
+        /** Claims the verification and runs it as `kitman runner start` does, giving it back when a check stalls. */
+        const attempt = Effect.gen(function* () {
+          const { workUnit } = yield* mine.as(
+            mine.rpc.Claim({
+              runnerReplicaId: mine.runner.replicaId,
+              capacitySlot: 'slot-2',
+              pool: 'compute',
+              idempotencyKey: createId()
+            })
+          )
+
+          if (workUnit?.kind !== 'verification') return yield* Effect.die('the verification was not claimed')
+          const { id: workUnitId, lease } = workUnit
+
+          const outcome = yield* verify({
+            ...workUnit,
+            repoBinding: { ...workUnit.repoBinding, repositoryUrl: origin }
+          }).pipe(Effect.catchTag('CheckStalled', stalled => Effect.succeed(deferredStalledVerification(stalled))))
+
+          if (outcome.status === 'deferred') {
+            const { status: _status, ...given } = outcome
+            yield* mine.as(mine.rpc.Release({ workUnitId, lease, ...given }))
+          } else
+            yield* mine.as(
+              mine.rpc.Complete({ workUnitId, lease, idempotencyKey: `${workUnitId}:${lease.fencingToken}`, outcome })
+            )
+
+          return outcome.status
+        })
+
+        expect(yield* attempt).toBe('deferred')
+        expect(yield* attempt).toBe('completed')
+
+        const runs = (yield* fs.readFileString(`${dir}/ran`)).trim().split('\n')
+
+        expect(runs.toSorted()).toEqual(['lint', 'test', 'test', 'typecheck'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    180_000
   )
 
   it.live(

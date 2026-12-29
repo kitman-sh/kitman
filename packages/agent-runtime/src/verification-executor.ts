@@ -53,6 +53,7 @@ import {
   type CompareSpec,
   type Train,
   type TrainSpec,
+  type TreeEvidence,
   type VerificationEvidence,
   type WorkUnitOutcome,
   missingDirectoryOutput,
@@ -72,6 +73,7 @@ import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
+import * as Semaphore from 'effect/Semaphore'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
@@ -1584,14 +1586,14 @@ const withFinished = (output: string, { passed, failed, skipped }: Omit<CheckTes
  */
 const ranOutOfTime = ({ evidence }: RanCheck) => evidence.status === 'failed' && evidence.exitCode === undefined
 
-const runCheck = <E, R>(
+/** Runs `check`'s command; `kept` then keeps its files and gives what it came to, within the same scope. */
+const endedCheck = <E, R>(
   worktree: string,
   check: VerificationWorkUnit['checks'][number],
   run: (call: CheckCall) => Effect.Effect<EnvironmentResult, E, R>,
   keeper: { readonly keep: CheckFileKeeper; readonly prefix: string } | undefined,
   services: CheckServices,
-  postgres: CheckDatabase | undefined,
-  keepGate?: { readonly wait?: Effect.Effect<void> | undefined; readonly done?: Effect.Effect<void> | undefined }
+  postgres: CheckDatabase | undefined
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -1644,46 +1646,58 @@ const runCheck = <E, R>(
 
     const durationMs = ranUnredacted.ranMillis ?? (yield* Clock.currentTimeMillis) - startedAt
 
-    if ('stalled' in ranUnredacted) return yield* new CheckStalled({ check: check.name, after: ranUnredacted.stalled })
+    const exposed = 'exposed' in held ? held.exposed : []
+
+    if (exposed.length > 0) yield* redactCheckFiles(output, filesDir, exposed)
+
+    if ('stalled' in ranUnredacted) {
+      yield* keeper?.keep({ check: check.name, prefix: keeper.prefix, output, filesDir }) ?? Effect.void
+
+      return yield* new CheckStalled({ check: check.name, after: ranUnredacted.stalled })
+    }
 
     if (history !== undefined && ranUnredacted.exitCode !== undefined)
       yield* history.of.ran(historic, Duration.millis(durationMs))
-    const exposed = 'exposed' in held ? held.exposed : []
     const ran = { ...ranUnredacted, output: replacingSecrets(exposed)(ranUnredacted.output) }
-
-    if (exposed.length > 0) yield* redactCheckFiles(output, filesDir, exposed)
 
     const printed = ran.exitCode === 0 ? [] : yield* printedFailures(output)
     const failedInParallel = ran.exitCode === 0 ? [] : yield* parallelFailures(output)
     const failedBesidesTests = ran.exitCode !== 0 && (yield* failuresBesidesTests(output))
     const { tests: checked, statuses } = yield* checkedTests(filesDir, printed, failedBesidesTests)
     const { failedTests, ...tests } = checked
-
-    if (keepGate?.wait !== undefined) yield* keepGate.wait
-
-    const fileIds =
-      keeper === undefined
-        ? undefined
-        : yield* keeper.keep({ check: check.name, prefix: keeper.prefix, output, filesDir })
-
     const saidLast = ran.exitCode === undefined ? withFinished(ran.output, tests) : ran.output
 
-    return {
-      evidence: {
-        name: check.name,
-        command: check.command,
-        status: ran.exitCode === 0 ? 'passed' : 'failed',
-        ...(ran.exitCode === undefined ? undefined : { exitCode: ran.exitCode }),
-        durationMs,
-        outputTail: outputTailWithParallelFailures(failedInParallel, saidLast),
-        ...(fileIds === undefined ? undefined : { fileIds }),
-        tests: { ...tests, ...(ran.exitCode === 0 || failedTests === undefined ? undefined : { failedTests }) }
-      },
-      statuses,
-      printed,
-      onPostgres: database !== undefined
-    } satisfies RanCheck
-  }).pipe(Effect.ensuring(keepGate?.done ?? Effect.void), Effect.scoped)
+    const kept = Effect.gen(function* () {
+      const fileIds =
+        keeper === undefined
+          ? undefined
+          : yield* keeper.keep({ check: check.name, prefix: keeper.prefix, output, filesDir })
+
+      return {
+        evidence: {
+          name: check.name,
+          command: check.command,
+          status: ran.exitCode === 0 ? 'passed' : 'failed',
+          ...(ran.exitCode === undefined ? undefined : { exitCode: ran.exitCode }),
+          durationMs,
+          outputTail: outputTailWithParallelFailures(failedInParallel, saidLast),
+          ...(fileIds === undefined ? undefined : { fileIds }),
+          tests: { ...tests, ...(ran.exitCode === 0 || failedTests === undefined ? undefined : { failedTests }) }
+        },
+        statuses,
+        printed,
+        onPostgres: database !== undefined
+      } satisfies RanCheck
+    })
+
+    return { kept }
+  })
+
+const runCheck = <E, R>(...input: Parameters<typeof endedCheck<E, R>>) =>
+  endedCheck(...input).pipe(
+    Effect.flatMap(({ kept }) => kept),
+    Effect.scoped
+  )
 
 /** Rewrites `file` with the Secret `values` it holds replaced, decoded as `text` does. */
 const redactSecretsIn = (file: string, values: readonly string[], text: TextDecoder) =>
@@ -1781,6 +1795,23 @@ type WarmBaseSource = {
   ) => Effect.Effect<string | undefined, Error, Effect.Services<ReturnType<RunCheckouts['checkout']>>>
 }
 
+/** What a verification's checks have come to, by tree, for a stalled one to give back with it. */
+const finishedChecks = () => {
+  const trees: { readonly at: Omit<TreeEvidence, 'checks'>; readonly checks: Map<string, CheckEvidence> }[] = []
+
+  return {
+    /** Notes each result at a tree; a later one of the same check takes the place of the one before. */
+    noting: (at: Omit<TreeEvidence, 'checks'>) => {
+      const checks = new Map<string, CheckEvidence>()
+      trees.push({ at, checks })
+
+      return (evidence: CheckEvidence) =>
+        Effect.sync(() => void checks.set(`${evidence.name}\u0000${evidence.command}`, evidence))
+    },
+    found: () => trees.flatMap(({ at, checks }) => (checks.size === 0 ? [] : [{ ...at, checks: [...checks.values()] }]))
+  }
+}
+
 const runChecks = <E, R>(
   worktree: string,
   checks: VerificationWorkUnit['checks'],
@@ -1791,7 +1822,8 @@ const runChecks = <E, R>(
   services: CheckServices,
   setup: SetupStep | undefined,
   warmBase?: WarmBaseSource,
-  concurrency = 1
+  concurrency = 1,
+  finished: (ran: RanCheck) => Effect.Effect<void> = () => Effect.void
 ) =>
   Effect.gen(function* () {
     const due = checks.filter(
@@ -1847,31 +1879,49 @@ const runChecks = <E, R>(
         ? Math.max(1, concurrency)
         : 1
 
-    const keptGates =
-      checkConcurrency > 1 && keeper !== undefined ? due.map(() => Deferred.makeUnsafe<void>()) : undefined
+    const stalled = yield* Deferred.make<never, CheckStalled>()
+    const slots = yield* Semaphore.make(checkConcurrency)
+    const turns = due.map(check => ({ check, over: Deferred.makeUnsafe<void>() }))
 
-    const results = yield* Effect.forEach(
-      due,
-      (check, index) => {
-        const previousGate = keptGates?.[index - 1]
-        const ownGate = keptGates?.[index]
+    // A stall ends the commands beside it, but a check whose command has ended still keeps its files and its result.
+    const runUntilStall = (call: CheckCall) => Effect.raceFirst(run(call), Deferred.await(stalled))
 
-        const keepGate =
-          ownGate === undefined
-            ? undefined
-            : {
-                wait: previousGate === undefined ? undefined : Deferred.await(previousGate),
-                done: Deferred.succeed(ownGate, undefined)
-              }
+    const ranBeforeStall = ({ check, over }: (typeof turns)[number], index: number) =>
+      Effect.gen(function* () {
+        const { kept } = yield* slots.withPermit(
+          Effect.gen(function* () {
+            if (yield* Deferred.isDone(stalled)) return yield* Deferred.await(stalled)
 
-        return runCheck(worktree, check, run, keeper, services, postgres, keepGate)
-      },
-      { concurrency: checkConcurrency }
-    )
+            return yield* endedCheck(worktree, check, runUntilStall, keeper, services, postgres)
+          })
+        )
+
+        // Files are kept in the checks' order, which decides whose are left out when the Run has no room for all.
+        const previous = turns[index - 1]
+
+        if (previous !== undefined) yield* Deferred.await(previous.over)
+        const ran = yield* kept
+        yield* finished(ran)
+
+        return [ran]
+      }).pipe(
+        Effect.scoped,
+        Effect.catchIf(
+          error => error instanceof CheckStalled,
+          error => Effect.as(Deferred.fail(stalled, error), [])
+        ),
+        Effect.ensuring(Deferred.succeed(over, undefined))
+      )
+
+    const results = yield* Effect.forEach(turns, ranBeforeStall, {
+      concurrency: checkConcurrency === 1 ? 1 : 'unbounded'
+    })
+
+    if (yield* Deferred.isDone(stalled)) return yield* Deferred.await(stalled)
 
     if (trunkBaseFiber !== undefined) yield* Fiber.await(trunkBaseFiber)
 
-    return results
+    return results.flat()
   })
 
 /**
@@ -4091,6 +4141,7 @@ export const verificationExecutor =
 
       // Only a Verification that runs a command, a measure or checks is watched: the modes above run no check process.
       const watched = input.checksUnderWay?.watching(work.id) ?? (execution => execution)
+      const finished = finishedChecks()
 
       return yield* watched(
         Effect.scoped(
@@ -4594,8 +4645,16 @@ export const verificationExecutor =
               )
 
             const comparable = headTree !== baselineTree
+            const headRevision = yield* commitOf(head)
+            const noteAtHead = finished.noting({ revision: headRevision, tree: headTree, setup })
 
-            const baselineRevision = comparable ? (yield* gitAt(baseline)('rev-parse', 'HEAD')).trim() : undefined
+            const baselineRevision = comparable ? yield* commitOf(baseline) : undefined
+
+            const noteAtBaseline = finished.noting({
+              revision: baselineRevision ?? headRevision,
+              tree: baselineTree,
+              setup
+            })
 
             // A failure stored before a fresh service could judge it, as a baseline's is, runs again at the head.
             const headKnown = known.filter(
@@ -4665,7 +4724,8 @@ export const verificationExecutor =
               services(work.id),
               atBase.setup,
               warmBaseContext,
-              headConcurrency
+              headConcurrency,
+              ran => noteAtHead(ran.evidence)
             ).pipe(Effect.scoped)
 
             const failedOnPostgres = firstHead.filter(
@@ -4827,6 +4887,10 @@ export const verificationExecutor =
 
             if (comparable) yield* ownRepositoryFor(baseline, baselineDue)
 
+            /** Whether a run of some tests' files alone says too little of them, so the whole check runs instead. */
+            const isUntoldRun = (ran: RanCheck) =>
+              narrowed.some(ask => sameCheck(ask.check)(ran.evidence) && !ask.toldBy(ran))
+
             const runAtBaseline = (due: readonly SelectedCheck[], name: string, stored = baselineKnown) => {
               const dueCount = due.filter(
                 check =>
@@ -4849,15 +4913,14 @@ export const verificationExecutor =
                 services(`${work.id}-${name}`),
                 atBase.setup,
                 warmBaseContext,
-                baselineConcurrency
+                baselineConcurrency,
+                ran => (isUntoldRun(ran) ? Effect.void : noteAtBaseline(ran.evidence))
               ).pipe(Effect.scoped)
             }
 
             const firstAtBaseline = comparable ? yield* runAtBaseline(atBaselineToo, 'baseline') : []
 
-            const untold = firstAtBaseline.filter(ran =>
-              narrowed.some(ask => sameCheck(ask.check)(ran.evidence) && !ask.toldBy(ran))
-            )
+            const untold = firstAtBaseline.filter(isUntoldRun)
 
             const isUntold = (ask: BaselineAsk) =>
               ask.asks === 'files' && untold.some(ran => sameCheck(ask.check)(ran.evidence))
@@ -4888,8 +4951,6 @@ export const verificationExecutor =
               yield* Effect.ignore(
                 checkouts.removeWorktree({ runId: work.runId, id: `${work.id}-baseline` }, work.repoBinding)
               )
-
-            const headRevision = (yield* gitAt(head)('rev-parse', 'HEAD')).trim()
 
             /** The check run once more at the head's revision, in a clean checkout with a fresh install and service. */
             const onFreshService = (
@@ -5181,17 +5242,25 @@ export const verificationExecutor =
 
             const ranHeadChecks = yield* Effect.forEach(
               firstHead,
-              (ran, index) => Effect.map(settledHead(ran, index + 1), settled => withComparison(ran, settled)),
+              (ran, index) =>
+                settledHead(ran, index + 1).pipe(
+                  Effect.map(settled => withComparison(ran, settled)),
+                  Effect.tap(noteAtHead)
+                ),
               { concurrency: checkConcurrency }
             )
 
             const recheckedHeadChecks = yield* Effect.forEach(
               heldHead,
               (held, index) =>
-                Effect.map(settledHead(held, firstHead.length + index + 1), settled => {
-                  const evidence = withComparison(held, settled)
+                Effect.gen(function* () {
+                  const evidence = withComparison(held, yield* settledHead(held, firstHead.length + index + 1))
 
-                  return evidence === held.evidence ? [] : [{ ...evidence, rechecked: true }]
+                  if (evidence === held.evidence) return []
+                  const rechecked = { ...evidence, rechecked: true }
+                  yield* noteAtHead(rechecked)
+
+                  return [rechecked]
                 }),
               { concurrency: checkConcurrency }
             )
@@ -5251,6 +5320,10 @@ export const verificationExecutor =
               }
             } satisfies WorkUnitOutcome
           })
+        )
+      ).pipe(
+        Effect.catchTag('CheckStalled', ({ check, after }) =>
+          Effect.fail(new CheckStalled({ check, after, finished: finished.found() }))
         )
       )
     }).pipe(

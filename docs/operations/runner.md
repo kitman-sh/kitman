@@ -1643,6 +1643,13 @@ skips, or a skip the baseline shares, causes no rerun. It
 reports one result per check and tree: status, exit code, duration and the last 4,000 characters of output
 with credentials redacted. A verification whose lease runs out is claimed again under a new lease.
 
+A check that goes 10 minutes, or as long as its longest run on that Runner took, with no output and no CPU time is ended as
+stalled, and the verification is offered again. The Replica gives back what the checks that finished came to, so the next
+try runs only those without a result. A failure on a shared service that no fresh one judged still runs again. The Run
+page, `kitman run show` and `runs.show` say which check stalled, for how long and on which try. A check that stalls on
+5 tries fails the Step, which names it; resuming the Run gives it 5 more. Each try keeps its own log of a check, and the Run's
+files show the try from the second on.
+
 In [`vm`](#vms-for-agents-and-checks) the Postgres and a pipeline check's Docker are the Environment's own; what follows is
 of the other sandboxes. A check marked as the pipeline (`pipeline: true`, such as `scripts/check.sh`) never reaches the
 host's Docker: srt still blocks `/var/run/docker.sock`, and the check's `DOCKER_HOST` names a rootless Docker daemon of

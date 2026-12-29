@@ -4773,6 +4773,165 @@ contract('Evidence against Postgres', () => {
     })
   )
 
+  describe('a verification whose check stalls', () => {
+    const programs = <A>(use: (store: ProgramRunStore['Service']) => Effect.Effect<A, Error>) =>
+      run(Effect.flatMap(ProgramRunStore, use))
+
+    const claimOf = (runId: string) =>
+      Effect.gen(function* () {
+        for (
+          let claimed = yield* run(claimVerification);
+          claimed !== undefined;
+          claimed = yield* run(claimVerification)
+        ) {
+          if (claimed.verification.runId === runId) return verificationLease(claimed)
+          const leftover = verificationLease(claimed)
+          yield* programs(store => store.releaseVerification(leftover))
+        }
+
+        return yield* Effect.die('the verification was not offered')
+      })
+
+    const verifying = (revision: string) =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* run(orchestrate())
+
+        const { verificationId } = yield* programs(store =>
+          store.startVerification(lease, {
+            step: 'verify',
+            deferredName: 'verify/verify',
+            revision,
+            checks: ['lint', 'test']
+          })
+        )
+
+        yield* programs(store => store.suspend(lease))
+
+        return { runId: admitted.id, verificationId }
+      })
+
+    const stalls = (lease: ProgramLease, finished: readonly TreeEvidence[] = []) =>
+      programs(store =>
+        store.releaseVerification(lease, {
+          reason: 'test made no progress. The Runner ended it as an infrastructure failure.',
+          failureClass: 'CheckStalled',
+          stalled: { check: 'test', silentMs: 600_000, finished }
+        })
+      )
+
+    const showOf = (runId: string) => run(Effect.flatMap(RunOperations, operations => operations.show(runId)))
+
+    it.live('keeps the failure of a check that finished for the next try, and shows which check stalled', () =>
+      Effect.gen(function* () {
+        const at = tree('stalls-once')
+        const { runId } = yield* verifying('stalls-once')
+        const first = yield* claimOf(runId)
+        yield* resolvedFromProfile(first)
+        yield* stalls(first, [evidence('stalls-once', at, [{ ...failed('lint'), outputTail: `FAIL ${apiToken}` }])])
+
+        const second = yield* claimOf(runId)
+        expect(second.attempt).toBe(2)
+        expect(yield* programs(store => store.knownEvidence(second, [at]))).toMatchObject([{ name: 'lint' }])
+
+        yield* programs(store =>
+          store.completeVerification(second, {
+            status: 'completed',
+            evidence: { head: evidence('stalls-once', at, [passed('test')]) }
+          })
+        )
+
+        const shown = yield* showOf(runId)
+
+        expect(shown.stalledChecks).toMatchObject([{ step: 'verify', check: 'test', silentMs: 600_000, attempt: 1 }])
+        expect(shown.evidence.map(({ name, status }) => ({ name, status }))).toEqual([
+          { name: 'lint', status: 'failed' },
+          { name: 'test', status: 'passed' }
+        ])
+        expect(encodeUnknownJsonStringSync(shown.evidence)).not.toContain(apiToken)
+      })
+    )
+
+    it.live('keeps the log of every try under the same name', () =>
+      Effect.gen(function* () {
+        const { runId } = yield* verifying('stalls-with-logs')
+
+        const keepLog = (lease: ProgramLease, text: string) =>
+          run(
+            Effect.flatMap(RunFileStore, store =>
+              store.slot(
+                { workspaceId, runId, verification: lease },
+                {
+                  step: 'verify',
+                  madeBy: 'check',
+                  name: 'test.log',
+                  contentType: 'text/x-log',
+                  byteSize: text.length,
+                  sha256: digestSha256(text, 'hex')
+                }
+              )
+            )
+          )
+
+        const first = yield* claimOf(runId)
+        yield* resolvedFromProfile(first)
+        yield* keepLog(first, 'waits for a lock')
+        yield* stalls(first)
+
+        const second = yield* claimOf(runId)
+        yield* keepLog(second, 'got the lock')
+        // A Runner that stops gives the verification back, and the next one starts its checks over.
+        yield* programs(store => store.releaseVerification(second))
+
+        yield* keepLog(yield* claimOf(runId), 'got it again')
+
+        const kept = yield* run(Effect.flatMap(RunFileStore, store => store.list({ workspaceId, runId }, {})))
+
+        expect(kept.map(file => [file.name, file.verificationAttempt])).toEqual([
+          ['test.log', 1],
+          ['test.log', 2],
+          ['test.log', 3]
+        ])
+      })
+    )
+
+    it.live('fails naming the check once it stalled on 5 tries, however its Runners stop between them', () =>
+      Effect.gen(function* () {
+        const at = tree('stalls-always')
+        const { runId, verificationId } = yield* verifying('stalls-always')
+
+        for (let given = 1; given <= 5; given += 1) {
+          const lease = yield* claimOf(runId)
+          yield* resolvedFromProfile(lease)
+          yield* stalls(lease, given === 1 ? [evidence('stalls-always', at, [failed('lint')])] : [])
+
+          if (given === 5) break
+          expect((yield* run(verificationOf(verificationId)))?.status).toBe('waiting')
+          const stopped = yield* claimOf(runId)
+          yield* programs(store => store.releaseVerification(stopped))
+        }
+
+        const settled = yield* run(verificationOf(verificationId))
+        expect(settled?.status).toBe('failed')
+        expect(settled?.failureSummary).toContain('The check "test" stalled on 5 tries')
+        expect((yield* showOf(runId)).stalledChecks?.map(stall => stall.attempt)).toEqual([1, 3, 5, 7, 9])
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(runs).set({ status: 'failed', failureSummary: 'Step verify failed' }).where(eq(runs.id, runId))
+          )
+        )
+        yield* run(Effect.flatMap(RunOperations, operations => operations.resume(runId)))
+
+        const resumed = yield* claimOf(runId)
+        // A person's Resume asks for the failures again and gives the check all its tries.
+        expect(yield* programs(store => store.knownEvidence(resumed, [at]))).toEqual([])
+        yield* stalls(resumed)
+        expect((yield* run(verificationOf(verificationId)))?.status).toBe('waiting')
+        yield* programs(store => store.stop(runId))
+      })
+    )
+  })
+
   it.live('keeps a check’s files as made by that check, and its evidence lists their ids and no other Run’s', () =>
     Effect.gen(function* () {
       const log = (fileScope: RunFileScope, name: string) =>

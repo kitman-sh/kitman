@@ -132,7 +132,8 @@ import {
   PolicyName,
   type PolicyScope,
   whenClauseName,
-  runFileRefusalWords
+  runFileRefusalWords,
+  runFileTryWords
 } from '@kitman/core'
 import type { KitInstall } from '@kitman/core/kit-install'
 import { KitmanAgentCapabilityNames } from '@kitman/core/agent-capabilities'
@@ -148,6 +149,7 @@ import { webAddress } from '@kitman/core/web-address'
 import { RepoBindingCredentialProviderTypes, RepoBindingProviders } from '@kitman/core/repo-binding'
 import { runDisplayLabels } from '@kitman/core/run-display'
 import { runGraphLayout, ticketOutcomeLabels } from '@kitman/core/run-tickets'
+import { checkStallWords } from '@kitman/core/check-stall'
 import { stepFallbackWords } from '@kitman/core/step-fallback'
 import { tokenCountWords, type TokenTotal } from '@kitman/core/tokens'
 import { repositoryKey } from '@kitman/core/run-launch'
@@ -155,6 +157,7 @@ import { defaultRunnerCapabilities } from '@kitman/core/runner'
 import type {
   AppliedPriority,
   applyRunnerPriority,
+  CheckStalled,
   DiskSpace,
   DockerProbe,
   DockerStepContainerOptions,
@@ -336,6 +339,7 @@ import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import * as Deferred from 'effect/Deferred'
+import * as Duration from 'effect/Duration'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
@@ -7198,6 +7202,7 @@ const runShowLines = (shown: RunShow) => [
     ...claimLines(step)
   ]),
   ...evidenceLines(shown.evidence),
+  ...(shown.stalledChecks ?? []).map(stall => terminalText(checkStallWords(stall))),
   ...shown.steers.map(
     steer => `Steer ${steer.delivery}${steer.step === undefined ? '' : ` in ${steer.step}`}: ${steer.text}`
   ),
@@ -7675,7 +7680,9 @@ function runCommand(args: readonly string[]): CliEffect {
         return yield* print(result, value => [
           ...(value.matches.length === 0
             ? [`No matches across ${value.filesScanned} file${value.filesScanned === 1 ? '' : 's'}`]
-            : value.matches.map(hit => `${hit.file.name}:${hit.lineNumber}  ${hit.link}  ${hit.line}`)),
+            : value.matches.map(hit =>
+                [`${hit.file.name}:${hit.lineNumber}`, ...runFileTryWords(hit.file), hit.link, hit.line].join('  ')
+              )),
           ...(value.stoppedBy === undefined
             ? []
             : ['Stopped: this search read as much as one request may, and goes on with the cursor below.']),
@@ -8000,6 +8007,7 @@ const runFileLines = (listed: RunFileList) => {
     [
       file.id,
       file.name,
+      ...runFileTryWords(file),
       file.madeBy,
       file.kind,
       byteSize(file.byteSize),
@@ -10499,10 +10507,15 @@ export const deferredUnfetchedVerification = (unreachable: { readonly message: s
 })
 
 /** Gives a stalled verification back unrun with its error class, so Kitman retries it and names it if retries run out. */
-export const deferredStalledVerification = (stalled: { readonly message: string }) => ({
+export const deferredStalledVerification = (stalled: CheckStalled) => ({
   status: 'deferred' as const,
   crashed: {
     reason: stalled.message.slice(0, 500),
-    failureClass: 'CheckStalled' as const
+    failureClass: 'CheckStalled' as const,
+    stalled: {
+      check: stalled.check,
+      silentMs: Math.round(Duration.toMillis(stalled.after)),
+      finished: stalled.finished ?? []
+    }
   }
 })
