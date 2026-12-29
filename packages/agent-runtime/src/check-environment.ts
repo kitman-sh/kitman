@@ -51,7 +51,7 @@ import {
   GiB
 } from './environment/engine'
 import type { EnvironmentSecrets } from './egress/policy'
-import type { EnvironmentSecretRefusal } from './egress/secret-refusals'
+import { type EnvironmentSecretRefusal, secretsNotInHeader, secretsPerhapsNotInHeader } from './egress/secret-refusals'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
 import { environmentBundle } from './environment/environment-trust'
@@ -71,7 +71,6 @@ import {
 import { forcedInstall, type SetupStep } from './repository-conventions'
 import { verificationBudget, type VerificationBudget } from './resource-budget'
 import { workUnitVariable } from './step-processes'
-import { secretsNotInHeader, secretsPerhapsNotInHeader } from './step-secrets'
 import { tempDirectoryScoped } from './temp-directory'
 
 export { CheckEnvironmentLost }

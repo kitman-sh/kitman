@@ -51,3 +51,23 @@ export const openSecretRefusals = () => {
 }
 
 export type SecretRefusals = ReturnType<typeof openSecretRefusals>
+
+const secretsNamed = (references: readonly string[]) => {
+  const names = [...new Set(references.map(reference => reference.split('/').at(-1)))]
+
+  return `${names.length === 1 ? 'the Secret' : 'the Secrets'} ${names.join(', ')}`
+}
+
+/** What work says that connected to the hosts of the Secrets of `references` without HTTP. */
+export const secretsNotInHeader = (references: readonly string[]) =>
+  `secret_not_in_header: A connection to a host of ${secretsNamed(references)} was not HTTP. In a sandbox Kitman swaps a Secret only in the header of an HTTPS request, so it cannot reach its host as its value this way.`
+
+/** What work that failed says of connections that named no host, and so may have been for those of the Secrets `refused`. */
+export const secretsPerhapsNotInHeader = (
+  refused: readonly { readonly port: number; readonly reference: string }[]
+) => {
+  const ports = [...new Set(refused.map(({ port }) => port))]
+  const secrets = secretsNamed(refused.map(({ reference }) => reference))
+
+  return `secret_not_in_header: A connection to port ${ports.join(' and to port ')} that was not HTTP named no host, and was refused. If it was for a host of ${secrets}: in a sandbox Kitman swaps a Secret only in the header of an HTTPS request.`
+}
