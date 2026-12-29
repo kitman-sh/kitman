@@ -810,6 +810,15 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         if (vm !== undefined) egress.refusals.set(vm, refused)
         expect(yield* engine.secretRefusals(id)).toEqual(refused)
 
+        const pushed = [
+          { host: 'registry.example', repository: 'acme/app', tag: 'v1', digest: `sha256:${'a'.repeat(64)}` }
+        ]
+
+        expect(yield* engine.pushedImages(id)).toEqual([])
+
+        if (vm !== undefined) egress.pushedImages.set(vm, pushed)
+        expect(yield* engine.pushedImages(id)).toEqual(pushed)
+
         yield* engine.assign(id, { ...spec.work, runId: 'run-2' })
         expect([...egress.policies.values()]).toEqual([{ ...held, work: { ...spec.work, runId: 'run-2' } }])
 

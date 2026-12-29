@@ -842,6 +842,13 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
 
         return yield* whileEgressRestarts(egress.secretRefusals(heldBy))
       }),
+    pushedImages: environment =>
+      Effect.gen(function* () {
+        const operation = 'say what images an Environment pushed'
+        const { heldBy } = yield* policyOf(operation, yield* machineOf(environment))
+
+        return yield* whileEgressRestarts(egress.pushedImages(heldBy))
+      }),
     refusedHosts: environment =>
       Effect.gen(function* () {
         const { labels } = yield* machineOf(environment)

@@ -80,12 +80,20 @@ export const verifyingOn = Effect.fnUntraced(function* (
     work: VerificationWorkUnit,
     options: Pick<
       Parameters<typeof verificationExecutor>[0],
-      'budget' | 'checkHistory' | 'checkTimeout' | 'resolveChecks' | 'revokedSecrets' | 'revocationEvery'
+      | 'budget'
+      | 'checkHistory'
+      | 'checkTimeout'
+      | 'registryPush'
+      | 'resolveChecks'
+      | 'revokedSecrets'
+      | 'revocationEvery'
     > & {
       readonly in?: 'srt' | 'vm'
+      /** Has a `build` with `platforms` run in `vm`, wherever the rest does. */
+      readonly imageBuildsInVm?: boolean
     } = {}
   ) => {
-    const { in: backend = 'vm', ...rest } = options
+    const { in: backend = 'vm', imageBuildsInVm = false, ...rest } = options
 
     return verificationExecutor({
       rootDir,
@@ -93,6 +101,7 @@ export const verifyingOn = Effect.fnUntraced(function* (
       sandbox: backend === 'vm' ? vm : srt,
       postgres: dockerCheckPostgres(runnerId, 'replica-1'),
       docker: dockerCheckDaemon({ runnerId, replicaId: 'replica-1', image, registryImage: image }),
+      ...(imageBuildsInVm ? { imageBuilds: () => Effect.succeed(vm) } : undefined),
       ...rest
     })(work)
   }

@@ -234,7 +234,36 @@ export default defineRepository({
 - `emulate: true` lets a Runner of another architecture build a platform under emulation. It is false when left out, and needs `platforms` beside it.
 - `directory` is a path from the config's directory, where the command runs. Left out, it runs in the config's directory.
 
-A config that extends another replaces its `build` whole, and `kitman validate` prints the command with its platforms. A Loop's `command` Step that names `build` runs its command line as it runs any other command's; Kitman does not yet pick a Runner by `platforms`, or start `build` for a Release.
+A config that extends another replaces its `build` whole, and `kitman validate` prints the command with its platforms. Kitman does not yet pick a Runner by `platforms`, or start `build` for a Release.
+
+A Loop's `command` Step that names a `build` with `platforms` runs it in an Environment, whatever the Runner's setting for checks, so its Runner needs `vm` as a sandbox: any other refuses it by name.
+
+### Pushing the images
+
+Name in `sandbox.registry` the [Registry Connection](/docs/cli) the build pushes with. The build can then `docker push` and `docker buildx build --push` with no login of its own:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  sandbox: { registry: 'images' },
+  commands: { build: { command: 'scripts/build-images', platforms: ['linux/amd64'] } }
+})
+```
+
+- The build pushes to one repository: the connection's path prefix. A connection without one is refused, so add it again with `--path-prefix`.
+- Only merged code pushes. The build runs at a commit the default branch holds, with that branch's command line, and is refused at any other commit, for a connection that branch does not name, or with an `env` its Step sets; use `args`. So a Loop cannot push a preview image of a change under review.
+- The credential never enters the Environment. Docker's config there holds a reference that works only for that repository's paths at that registry. The Runner's Egress swaps it for a short-lived token of the registry, and refuses it anywhere else, for another repository and for a request for another token.
+- Only the build gets the reference: no agent Step, check or other command does.
+- The registry's host is allowed without listing it. One at a private address still needs its entry in `sandbox.network`.
+- The Step's result lists each manifest the registry took, in `images`, with its repository, tag and digest. A build that runs past its limit has no result, so its failure names them.
+
+Some builds do not work this way:
+
+- A tool must read `registrytoken` from Docker's config, as Docker and Buildx do. One that only logs in with a user name and a password cannot push.
+- The build cannot pull from another repository of the same registry host. With a connection for Docker Hub, take base images from another registry.
+- A registry that takes uploads at an address outside the repository's own paths is refused there.
+- A `build` with `platforms` cannot name further `repositories`.
 
 ## A change to the repository's gate
 

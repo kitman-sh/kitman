@@ -143,3 +143,5 @@ export * from './local-verification-queue'
 export * from './verification-executor'
 
 export * from './command-repositories'
+
+export * from './image-push'

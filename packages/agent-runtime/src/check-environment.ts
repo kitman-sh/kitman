@@ -1,4 +1,4 @@
-import { environmentNetworkHosts, missingDirectoryOutput, sha256Hex } from '@kitman/core'
+import { environmentNetworkHosts, missingDirectoryOutput, type PushedImage, sha256Hex } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { networkHostsOverlap } from '@kitman/core/network-host'
 import * as Clock from 'effect/Clock'
@@ -246,6 +246,8 @@ export type EnvironmentCall = {
   readonly stall?: StallBound | undefined
   /** The Secrets whose references `env` holds, which Egress swaps while the script runs, as each change has them. */
   readonly secrets?: SubscriptionRef.SubscriptionRef<EnvironmentSecrets> | undefined
+  /** The files of a Docker configuration directory that this script alone uses, by their path in it. */
+  readonly dockerConfig?: Readonly<Record<string, string>> | undefined
 }
 
 const root = environmentRoot
@@ -571,6 +573,21 @@ const runScript = `mkdir -p "$3/files" "$3/tmp" || exit 1
 cd -- "$2" 2>/dev/null || { printf %s "$4"; exit 127; }
 exec sh -c "$1"`
 
+/** Where the script that is given one has its Docker configuration. */
+const dockerConfigPath = `${environmentRoot}/docker-config`
+
+/** Makes the directory $1 of the files that follow, each as its path and what it holds. */
+const writeFiles = `set -e
+umask 077
+directory=$1
+shift
+rm -rf "$directory"
+while [ $# -gt 0 ]; do
+  mkdir -p "$(dirname -- "$directory/$1")"
+  printf %s "$2" >"$directory/$1"
+  shift 2
+done`
+
 /** Prints the numbers of the processes that `$1`, a Work Unit's or check's id, started. */
 const markedProcesses = `marked() {
   grep -lzE "^${workUnitVariable}=(.*:)?$1(:.*)?$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3
@@ -814,6 +831,8 @@ export type CheckEnvironment = {
 export type EnvironmentResult = ProcessResult & {
   /** How long it ran in all, when an earlier attempt started it. */
   readonly ranMillis?: number
+  /** What a script with a `dockerConfig` pushed, as Egress saw it. */
+  readonly pushedImages?: readonly PushedImage[]
 }
 
 type HostError = Effect.Error<ReturnType<typeof gitAlone>>
@@ -1582,6 +1601,9 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
             const noted = { checkout: checkout.number, processesId: call.processesId, reaped: call.reaped }
 
+            if (call.dockerConfig !== undefined)
+              yield* own(environment, writeFiles, dockerConfigPath, ...Object.entries(call.dockerConfig).flat())
+
             if (!call.usesDocker) return noted
             yield* dockerReady(environment)
 
@@ -1634,6 +1656,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               env: {
                 ...(isTrusting ? certificateVariables(environmentBundle) : undefined),
                 ...call.env,
+                ...(call.dockerConfig === undefined ? undefined : { DOCKER_CONFIG: dockerConfigPath }),
                 KITMAN_RUN_FILES_DIR: `${scratchPath(place.number)}/files`,
                 TMPDIR: `${scratchPath(place.number)}/tmp`
               }
@@ -1765,6 +1788,17 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                 Effect.void
             )
 
+          const pushedImages =
+            call.dockerConfig === undefined
+              ? undefined
+              : yield* engine.pushedImages(environment).pipe(
+                  // The images are pushed whether or not Kitman learns of them.
+                  Effect.tapError(({ message }) =>
+                    Effect.logWarning('pushed_images_not_read', { environment, reason: message })
+                  ),
+                  Effect.orElseSucceed(() => [])
+                )
+
           if (call.reaped) {
             yield* own(environment, reap, processesId)
             yield* copyFiles(environment, scratch, call.filesDir)
@@ -1777,7 +1811,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           // An earlier attempt did so already before it went on to a later step.
           if (started.dockerHeld !== undefined && isLast) yield* emptyDocker(environment, started.dockerHeld)
 
-          return { ...ran, ...ranFor }
+          return { ...ran, ...ranFor, ...(pushedImages === undefined ? undefined : { pushedImages }) }
         }).pipe(preparing)
     }
 

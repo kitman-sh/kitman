@@ -25,7 +25,7 @@ const arranged: readonly (readonly string[])[] = [
   ['measurements', 'checks', 'project-image-builds'],
   ['lint', 'harness-agents certificate-project-image'],
   ['project-types', 'engine-machine engine-service-apart', 'programs'],
-  ['engine certificate', 'image project-image-lacks'],
+  ['engine certificate', 'image project-image-lacks', 'image-pushes'],
   ['lint-in-srt project-image-refusals', 'cpu-shares terminals engine-service check-pushes'],
   ['mediated-machines docker-builds project-images harnesses', 'egress refused-host']
 ]
@@ -80,6 +80,7 @@ const alsoCovered = [
   'packages/agent-runtime/src/{egress,environment}/*',
   // Only the files that bring the whole Runner together name these, and `reachedFrom` does not follow those. Add one here
   // when a real-VM test is about it.
+  'packages/agent-runtime/src/image-push.ts',
   'packages/agent-runtime/src/package-cache.ts',
   'packages/agent-runtime/src/step-secrets.ts',
   'docker/environment/*',

@@ -27,6 +27,7 @@ const registry: SecretRegistry = {
 }
 
 const request = (overrides: Partial<SecretRequest>): SecretRequest => ({
+  method: 'GET',
   headers: [],
   host: 'api.github.com',
   port: 443,
