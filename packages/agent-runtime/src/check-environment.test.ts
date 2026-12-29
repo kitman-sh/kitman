@@ -10,9 +10,11 @@ import { budget, failing, none, passing, reportedBy, sandboxed } from './check-e
 import { makeCheckEnvironments } from './check-environments'
 import { CheckStalled, makeCheckHistory } from './check-stall'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
+import { processAlive } from './detached-process.test-support'
 import { HarnessAdapters, harnessNetworkHosts, modelHosts } from './harness-adapters'
 import { lfsObject, withLfsObject } from './git-lfs.test-support'
 import { type EngineValue, type EnvironmentNetwork } from './environment/engine'
+import { runFileCapability } from './run-file-capability.test-support'
 import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
 
 // The scripts are written for the GNU tools of an Environment, and read Linux's /proc.
@@ -250,7 +252,12 @@ export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain
   it.live('ask the baseline only of the files of the tests a passing check skipped', () =>
     Effect.gen(function* () {
       const file = "it's.test.ts"
-      const repository = yield* checkedOrigin({ main: { [file]: 'reads', 'other.test.ts': '' }, feature: {} })
+
+      const repository = yield* checkedOrigin({
+        main: { [file]: 'reads', 'other.test.ts': '' },
+        feature: { 'feature.txt': '' }
+      })
+
       const here = yield* engineRunningHere()
 
       const junit = (body: string) =>
@@ -261,7 +268,7 @@ export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain
         checkedWork(repository, [
           {
             name: 'test',
-            command: `if test "$(git rev-parse HEAD)" = ${repository.feature}; then ${junit('<skipped/>')}; else ${junit('')}; git status --porcelain; git diff --name-only "$KITMAN_BASE_REVISION" HEAD; fi`,
+            command: `if test -f feature.txt; then ${junit('<skipped/>')}; else ${junit('')}; git status --porcelain; git diff --name-only "$KITMAN_BASE_REVISION" HEAD; fi`,
             fullCommand: 'echo whole'
           }
         ])
@@ -276,7 +283,7 @@ export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain
         checkedWork(repository, [
           {
             name: 'test',
-            command: `if test "$(git rev-parse HEAD)" = ${repository.feature}; then ${junit('<skipped/>')}; fi`,
+            command: `if test -f feature.txt; then ${junit('<skipped/>')}; fi`,
             fullCommand: 'git rev-parse HEAD'
           }
         ])
@@ -359,13 +366,71 @@ export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain
             command: `echo '${report}' >"$KITMAN_RUN_FILES_DIR/junit.xml"; ln -s /etc/passwd "$KITMAN_RUN_FILES_DIR/a.txt"
 setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
           },
-          { name: 'after', command: `p=$(cat /tmp/${repository.feature}); rm /tmp/${repository.feature}; ! kill -0 $p` }
+          {
+            name: 'after',
+            // A stopped process stays a zombie until its parent reaps it, which a busy machine delays.
+            command: `p=$(cat /tmp/${repository.feature}); rm /tmp/${repository.feature}
+case $(sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null) in '' | [ZX]*) ;; *) exit 1 ;; esac`
+          }
         ])
       )
 
       expect(outcome.evidence?.head.checks).toMatchObject([
         { status: 'passed', tests: { ranDigests: [expect.any(String)] } },
         { status: 'passed' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  // Linux shows no environment while a process starts a program, and its many arguments make each start last longer.
+  it.live(
+    'stop what they leave running while it starts another program',
+    () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        const here = yield* engineRunningHere()
+
+        const leaving = Array.from({ length: 20 }, (_, index) => ({
+          name: `leaves-${index}`,
+          command: `set -- $(yes | head -n 100000)
+setsid ${'/usr/bin/env '.repeat(80)} /bin/sh -c 'exec /bin/sleep 300' "$@" >/dev/null 2>&1 & echo $!`
+        }))
+
+        const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, leaving))
+        const checks = outcome.evidence?.head.checks ?? []
+        const left = checks.map(({ outputTail }) => Number(outputTail))
+
+        expect(checks.map(({ status }) => status)).toEqual(leaving.map(() => 'passed'))
+        expect(left.every(pid => Number.isInteger(pid) && pid > 0)).toBe(true)
+        expect(left.filter(processAlive)).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    120_000
+  )
+
+  it.live('let what they leave running finish its cleanup when stopped', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      const here = yield* engineRunningHere()
+      const cleaned = `/tmp/${repository.feature}-cleaned`
+      const ready = `/tmp/${repository.feature}-ready`
+
+      const outcome = yield* verifying(
+        { sandbox: inVm(here.engine) },
+        checkedWork(repository, [
+          {
+            name: 'leaves',
+            command: `setsid sh -c 'trap "sh -c \\"sleep 1; echo cleaned >${cleaned}\\"; exit" TERM
+: >${ready}
+while :; do sleep 0.1; done' >/dev/null 2>&1 &
+until [ -e ${ready} ]; do sleep 0.1; done`
+          },
+          { name: 'after', command: `rm ${ready}; cat ${cleaned} && rm ${cleaned}` }
+        ])
+      )
+
+      expect(outcome.evidence?.head.checks.map(({ status, outputTail }) => [status, outputTail?.trim()])).toEqual([
+        ['passed', ''],
+        ['passed', 'cleaned']
       ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -444,11 +509,11 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
 
       const outcome = yield* verifying(
         { sandbox: inVm(here.engine), checkTimeout: '1 second' },
-        checkedWork(repository, [{ name: 'slow', command: 'sleep 60' }, passing])
+        checkedWork(repository, [{ name: 'slow', command: 'echo started; sleep 60' }, passing])
       )
 
       expect(outcome.evidence?.head.checks).toMatchObject([
-        { name: 'slow', status: 'failed', outputTail: 'Timed out' },
+        { name: 'slow', status: 'failed', outputTail: 'started\nTimed out' },
         { name: 'test', status: 'passed' }
       ])
       expect(outcome.evidence?.head.checks[0]).not.toHaveProperty('exitCode')
@@ -531,6 +596,77 @@ setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
         expect(yield* here.engine.list({})).toEqual([])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
+
+  it.live('name each host they were refused once, in the output of the check that was refused it', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      let refuse: (host: string) => Effect.Effect<void> = () => Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ name }) =>
+          name === 'first' || name === 'second'
+            ? Effect.suspend(() =>
+                Effect.forEach(['same.example', 'same.example', `${name}.example`], host => refuse(host), {
+                  discard: true
+                })
+              )
+            : Effect.void
+      })
+
+      refuse = host => here.memory.refuseHost('environment-1', { host, reason: 'not_allowed' })
+
+      const checks = [
+        { name: 'first', command: 'echo one' },
+        { name: 'quiet', command: 'echo nothing' },
+        { name: 'second', command: 'echo two; exit 1' }
+      ]
+
+      const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, checks))
+
+      const refused = (host: string, other: string) =>
+        `network_host_refused: Kitman refused the connection to ${host}: it is not on the list of hosts and ports this work may reach. A person can allow it in the Workspace's or the Team's settings. Refused for the same reason: ${other}.\n`
+
+      expect(outcome.evidence?.head.checks).toMatchObject([
+        { name: 'first', status: 'passed', outputTail: `one\n${refused('same.example', 'first.example')}` },
+        { name: 'quiet', status: 'passed', outputTail: 'nothing\n' },
+        { name: 'second', status: 'failed', outputTail: `two\n${refused('same.example', 'second.example')}` }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keep what a failed check printed last in its evidence, and every host it was refused in its log', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      const hosts = Array.from({ length: 100 }, (_, nth) => `telemetry-${nth}.example`)
+      const reasons = ['not_allowed', 'blocked_by_workspace', 'blocked_by_team', 'private_address'] as const
+      const { runFiles, storage, body } = runFileCapability()
+      let refuseAll: Effect.Effect<void> = Effect.void
+
+      const here = yield* engineRunningHere({
+        before: ({ name }) => Effect.suspend(() => (name === 'fails' ? refuseAll : Effect.void))
+      })
+
+      refuseAll = Effect.forEach(
+        hosts,
+        (host, nth) => here.memory.refuseHost('environment-1', { host, reason: reasons[nth % 4] ?? 'not_allowed' }),
+        { discard: true }
+      )
+
+      const outcome = yield* verifying(
+        { sandbox: inVm(here.engine), runFiles: { client: runFiles, storage } },
+        checkedWork(repository, [{ name: 'fails', command: "printf 'why it failed %.0s' $(seq 100); exit 1" }])
+      )
+
+      const [check] = outcome.evidence?.head.checks ?? []
+      expect(check?.outputTail?.match(/why it failed/gu)?.length).toBeGreaterThan(90)
+      expect(check?.outputTail?.match(/^network_host_refused: /gmu)).toHaveLength(4)
+
+      const logged = body('fails.log')
+
+      for (const host of hosts)
+        expect(logged).toContain(`network_host_refused: Kitman refused the connection to ${host}: `)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 
   it.live('keep the results of checks that pass while Egress is down', () =>
     Effect.gen(function* () {

@@ -18,6 +18,7 @@ import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import { ApplicationError } from './errors'
 import { EventService } from './event.service'
+import { branchFailureRead, failureRead, pipelineOf, type Unrequired } from './failed-pipeline'
 import { kitmanApprovalIngress } from './kitman-approval'
 import { inheritedApprovalEvent, type RevisionHistory } from './approved-revision'
 import { reportedPipelineIngress } from './reported-pipeline'
@@ -41,6 +42,7 @@ import {
   type IntegrationTarget,
   type OwnChangeRequest
 } from './program-run/forge-effects'
+import type { BlockersInBase, PlannedTicket } from './program-run/blocker-deliveries'
 import type { LandingGroundsRequest, LandingTarget } from './program-run/pm-nonconvergence'
 import {
   ProgramRunStore,
@@ -219,6 +221,19 @@ export type RunChangeRequests = {
    * not say, or keeps some of the branch's rules from Kitman.
    */
   readonly checksRequired: (input: { readonly branch: string }) => Effect.Effect<boolean | undefined, Error>
+  /**
+   * The checks the forge holds a merge into `branch` for, by name; undefined where it names none, asks for the whole
+   * pipeline, or does not say.
+   */
+  readonly requiredChecks: (input: { readonly branch: string }) => Effect.Effect<readonly string[] | undefined, Error>
+  /**
+   * The commits `head` adds to `branch`, oldest first, that neither their author nor their committer signed off;
+   * undefined where it adds more than Kitman reads and those it read are signed off.
+   */
+  readonly unsignedCommits: (input: {
+    readonly branch: string
+    readonly head: string
+  }) => Effect.Effect<readonly string[] | undefined, Error>
   /** Every check the forge has on a commit, each run of one that ran more than once. */
   readonly checksAt: (input: { readonly revision: string }) => Effect.Effect<readonly CommitCheck[], Error>
   readonly reviewThreads: (input: { readonly number: string }) => Effect.Effect<readonly OpenReviewThread[], Error>
@@ -226,7 +241,18 @@ export type RunChangeRequests = {
   readonly openBy: (input: { readonly author: string }) => Effect.Effect<readonly OpenChangeRequest[], Error>
 }
 
-export type MergeQueueState = { readonly available: boolean; readonly queued: boolean }
+export type MergeQueueState = {
+  readonly available: boolean
+  readonly queued: boolean
+  /** The last time the queue let it go, for one not in it, where the forge says. */
+  readonly removed?: {
+    /** The forge's own word for why. */
+    readonly reason: string
+    readonly at: string
+    /** The checks that failed in the queue; left out where none did or they could not be read. */
+    readonly failedChecks?: readonly string[]
+  }
+}
 
 export type EnqueueOutcome =
   | { readonly status: 'queued' | 'merged' }
@@ -288,6 +314,10 @@ export type PipelineState = {
   readonly behind?: boolean
   /** Read where asked for: the forge merges into the target only once its own checks pass; left out where Kitman cannot tell. */
   readonly forgeChecksRequired?: boolean
+  /** While it fails on the forge: the failing checks the target does not require, and its status without them. */
+  readonly unrequired?: Unrequired
+  /** While a sign-off check fails: that check, and the commits without a sign-off where they could be read. */
+  readonly missingSignOff?: { readonly checks: readonly string[]; readonly commits?: readonly string[] }
   /**
    * While it fails, conflicts, is behind or must take in its target, or while the repository approves checks that read the target:
    * the head of its target branch and the forge's checks on it.
@@ -469,6 +499,14 @@ export class HostEffects extends Context.Service<
         readonly repoBindingId?: string
       }
     ) => Effect.Effect<BranchChangeRequestOutcome, Error>
+    /**
+     * Whether the Run's base branch, or its integration branch for a `ticket`, has each blocker's change that another
+     * plan's integration branch took, as the forge's history says.
+     */
+    readonly blockersInBase: (
+      lease: ProgramLease,
+      request: { readonly ticket?: PlannedTicket }
+    ) => Effect.Effect<BlockersInBase, Error>
     /** Merges a ChangeRequest in the Run's Team once per Run and Step, through the ledger. */
     readonly merge: (
       lease: ProgramLease,
@@ -479,15 +517,19 @@ export class HostEffects extends Context.Service<
         readonly rebase?: boolean
       }
     ) => Effect.Effect<MergeOutcome, Error>
-    /** Reads the head of a branch of the Run's repository and the forge's checks on it. */
+    /**
+     * Reads the head of a branch of the Run's repository and the forge's checks on it; failing, judged by the checks
+     * `requiredBy` requires where it names one.
+     */
     readonly branchPipeline: (
       lease: ProgramLease,
-      request: { readonly branch: string }
+      request: { readonly branch: string; readonly requiredBy?: string }
     ) => Effect.Effect<
       {
         readonly head?: string
         readonly status: 'none' | 'running' | 'success' | 'failed'
         readonly jobs: readonly PipelineJob[]
+        readonly unrequired?: Unrequired
         readonly readAt: string
       },
       Error
@@ -623,14 +665,6 @@ export class HostEffects extends Context.Service<
     ) => Effect.Effect<string | undefined, Error>
   }
 >()('HostEffects') {}
-
-/** One failed job fails the pipeline; one still going keeps it running. */
-const pipelineOf = (jobs: readonly PipelineJob[]) =>
-  jobs.some(job => job.status === 'failed')
-    ? 'failed'
-    : jobs.some(job => job.status === 'running')
-      ? 'running'
-      : 'success'
 
 /**
  * Whether a commit's checks prove it to a gate: one passed, none failed, and none is unfinished without a pass. A merge
@@ -1566,7 +1600,8 @@ export const HostEffectsLive = Layer.effect(
           prerelease: found.prerelease === true || tagVersion(request.tag).prerelease,
           ...(request.previousTag === undefined ? undefined : { previousTag: request.previousTag }),
           ...(request.branch === undefined ? undefined : { branch: request.branch }),
-          takeOver: false
+          takeOver: false,
+          adopted: true
         })
 
         return {
@@ -1617,6 +1652,74 @@ export const HostEffectsLive = Layer.effect(
             created: kept.created
           }
         }),
+      blockersInBase: (lease, { ticket }) =>
+        Effect.gen(function* () {
+          const found = yield* programs.blockerDeliveries(lease, ticket)
+
+          if (found === undefined) return { status: 'none' }
+
+          const readAt = (yield* currentDate).toISOString()
+          const writer = yield* forges.changeRequests(found.repository)
+
+          const headOf = (given: NonNullable<typeof found.madeFrom>) =>
+            Effect.gen(function* () {
+              for (const branch of [given.branch, ...(given.else ?? [])]) {
+                const revision = yield* writer.branchHead({ branch })
+
+                if (revision !== null) return { branch, revision }
+              }
+
+              return yield* new ApplicationError('step_refused', `The forge has no branch "${given.branch}"`)
+            })
+
+          const base =
+            found.base.revision === undefined
+              ? yield* headOf(found.base)
+              : { branch: found.base.branch, revision: found.base.revision }
+
+          const madeFrom = found.madeFrom === undefined ? undefined : yield* headOf(found.madeFrom)
+
+          const holds = (head: { readonly revision: string }, revisions: readonly string[]) =>
+            Effect.gen(function* () {
+              for (const ancestor of revisions)
+                if (yield* writer.contains({ revision: head.revision, ancestor })) return true
+
+              return false
+            })
+
+          const blockers = yield* Effect.forEach(found.blockers, ({ changes, ...blocker }) =>
+            Effect.gen(function* () {
+              const held = yield* Effect.forEach(changes, revisions =>
+                Effect.gen(function* () {
+                  const inBase = yield* holds(base, revisions)
+
+                  return { inBase, beneath: madeFrom === undefined ? inBase : yield* holds(madeFrom, revisions) }
+                })
+              )
+
+              return {
+                ...blocker,
+                state: held.every(({ inBase }) => inBase)
+                  ? held.every(({ beneath }) => beneath)
+                    ? 'landed'
+                    : 'merged_in'
+                  : held.every(({ inBase, beneath }) => inBase || beneath)
+                    ? 'behind'
+                    : 'missing'
+              } as const
+            })
+          )
+
+          return {
+            status: 'read',
+            repoBindingId: found.repository.repoBindingId,
+            base,
+            ...(madeFrom === undefined ? undefined : { madeFrom }),
+            ...(found.start === undefined ? undefined : { start: found.start }),
+            blockers,
+            readAt
+          }
+        }),
       branch: (lease, request) =>
         Effect.gen(function* () {
           const target = yield* programs.branchTarget(lease, request.repoBindingId)
@@ -1636,15 +1739,25 @@ export const HostEffectsLive = Layer.effect(
         }),
       branchChangeRequest,
       merge: (lease, { step, changeRequestId, head, rebase }) => merge(lease, step, changeRequestId, head, rebase),
-      branchPipeline: (lease, { branch }) =>
+      branchPipeline: (lease, { branch, requiredBy }) =>
         Effect.gen(function* () {
           const target = yield* programs.repositoryTarget(lease, 'read_change_request')
           const readAt = (yield* currentDate).toISOString()
-          const read = yield* (yield* forges.changeRequests(target.repository)).pipelineAt({ branch })
+          const reader = yield* forges.changeRequests(target.repository)
+          const read = yield* reader.pipelineAt({ branch })
 
           if (read === null) return { status: 'none', jobs: [], readAt }
 
-          return { ...read, status: read.jobs.length === 0 ? 'none' : pipelineOf(read.jobs), readAt }
+          const status = read.jobs.length === 0 ? 'none' : pipelineOf(read.jobs)
+
+          return {
+            ...read,
+            status,
+            readAt,
+            ...(status === 'failed' && requiredBy !== undefined
+              ? yield* branchFailureRead(reader, { requiredBy, jobs: read.jobs })
+              : undefined)
+          }
         }),
       greenRevision: (lease, revisions) =>
         Effect.gen(function* () {
@@ -1786,7 +1899,17 @@ export const HostEffectsLive = Layer.effect(
           if (jobs.length > 0) {
             const status = pipelineOf(jobs)
 
-            return { head, status, source: 'forge', jobs, ...about, ...(yield* onTarget(status)) } as const
+            return {
+              head,
+              status,
+              source: 'forge',
+              jobs,
+              ...about,
+              ...(yield* onTarget(status)),
+              ...(status === 'failed'
+                ? yield* failureRead(reader, { branch: target.targetBranch, head, jobs })
+                : undefined)
+            } as const
           }
 
           const reported = yield* programs.reportedPipeline({

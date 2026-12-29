@@ -44,7 +44,7 @@ const lockedBuildsOf = (tx: Transaction, taskIds: readonly string[]) =>
  * The blockers a person overrode to start the Build, as its trigger recorded them: by key, or by id where the person
  * could not read the blocker. They do not hold that Build.
  */
-const overriddenFor = (build: typeof runs.$inferSelect): ReadonlySet<string> => {
+export const blockersOverridden = (build: typeof runs.$inferSelect): ReadonlySet<string> => {
   const overridden = build.triggerJson.metadata?.['blockersOverridden']
   const blockers = RuntimeType.isJsonObject(overridden) ? overridden['blockers'] : undefined
 
@@ -53,7 +53,7 @@ const overriddenFor = (build: typeof runs.$inferSelect): ReadonlySet<string> => 
 
 /** Whether an open blocker of the Build's Task holds it, past those it was started over. */
 const holds = (build: typeof runs.$inferSelect, blocker: { readonly id: string; readonly key: string }) => {
-  const overridden = overriddenFor(build)
+  const overridden = blockersOverridden(build)
 
   return !overridden.has(blocker.id) && !overridden.has(blocker.key)
 }

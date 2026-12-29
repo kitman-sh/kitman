@@ -98,6 +98,14 @@ export const DeployTargetRunning = Schema.Struct({
 
 export type DeployTargetRunning = typeof DeployTargetRunning.Type
 
+/** An online Runner that may take a deploy needing its SSH agent, which holds no key (`empty`) or does not answer. */
+export const UnusableSshAgent = Schema.Struct({
+  runner: Schema.String,
+  state: Schema.Literals(['empty', 'unreachable'])
+})
+
+export type UnusableSshAgent = typeof UnusableSshAgent.Type
+
 /** A Runner a Deploy Target names; its name is its id once Kitman no longer has the Runner. */
 export const DeployTargetRunner = Schema.Struct({
   id: Schema.String,
