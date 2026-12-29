@@ -1154,6 +1154,32 @@ describe('pm and Runs that fail on a Runner host', () => {
     expect(prompts(ran)[0]).toContain('build-1, build-2')
   })
 
+  it('says how many failed Runs it did not catch up on when one read does not hold them all', async () => {
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...twoMissions,
+        'host_catch_up:mission:m-1': {
+          failedRuns: [],
+          openQuestions: [],
+          omitted: { failedRuns: 7, openQuestions: 0 }
+        },
+        'host_catch_up:mission:m-2': {
+          failedRuns: [],
+          openQuestions: [],
+          omitted: { failedRuns: 0, openQuestions: 3 }
+        }
+      },
+      recordedEvents: [visionStatus('active', 'canceled')]
+    })
+
+    expect(
+      workActionsOf(ran.journal.activities).flatMap(({ entry }) =>
+        entry.kind === 'not_caught_up' ? [[entry.subject?.id, entry.reason]] : []
+      )
+    ).toEqual([['m-1', expect.stringMatching(/: 7 failed Runs$/u)]])
+  })
+
   it('retries once, from the attempt that failed, each Run its Question named after a person says the host is fixed', async () => {
     const first = hostFailed('build-1', 'm-1')
     const failures = [first, hostFailed('build-2', 'm-2')]

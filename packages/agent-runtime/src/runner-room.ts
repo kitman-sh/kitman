@@ -5,8 +5,8 @@ import { type CpuAccounting, externalCpuShare, type HostPressureSample } from '.
 
 const gib = 1024 ** 3
 
-/** What `auto` leaves the machine's other users at least. */
-const leastMemoryLeft = 2 * gib
+/** What is left free of a machine's memory: 2 GiB or a tenth, whichever is more. */
+export const memoryKeptFree = (memoryBytes: number) => Math.max(2 * gib, memoryBytes / 10)
 
 const cpuWindowMillis = 60_000
 
@@ -44,8 +44,7 @@ export const runnerRoom = (
   others: OthersUse
 ): Pick<RunnerAppliedSettings, 'memoryGib' | 'cpuCores' | 'othersUse'> => {
   const memoryLeft =
-    leftBeside(size.memoryBytes, size.machineMemoryBytes, others.memoryBytes ?? 0) -
-    Math.max(leastMemoryLeft, size.memoryBytes / 10)
+    leftBeside(size.memoryBytes, size.machineMemoryBytes, others.memoryBytes ?? 0) - memoryKeptFree(size.memoryBytes)
 
   const coresLeft = leftBeside(size.cores, size.machineCores, others.cores ?? 0)
 

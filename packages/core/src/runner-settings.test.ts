@@ -3,6 +3,7 @@ import * as Schema from 'effect/Schema'
 import {
   autoComputeConcurrency,
   defaultRunnerSettings,
+  environmentWorkOf,
   poolConcurrency,
   RunnerSettings,
   RunnerSettingsUpdate,
@@ -163,5 +164,15 @@ describe('Runner settings', () => {
     expect(vmWorkOf({ ...settings, checkSandbox: 'vm' })).toEqual(['checks'])
     expect(vmWorkOf({ ...settings, sandbox: 'vm' })).toEqual(['agents', 'checks'])
     expect(vmWorkOf({ ...settings, sandbox: 'vm', checkSandbox: 'srt' })).toEqual(['agents'])
+  })
+
+  it('name the work a Runner runs in Environments by what it applies, and its agents only once it says so', () => {
+    const settings = { ...defaultRunnerSettings(true), sandbox: 'vm' as const }
+
+    expect(environmentWorkOf({ settings })).toEqual(['checks'])
+    expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'srt' } })).toEqual(['checks'])
+    expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'vm' } })).toEqual(['agents', 'checks'])
+    expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'srt', checkSandbox: 'srt' } })).toEqual([])
+    expect(environmentWorkOf({ settings: defaultRunnerSettings(true) })).toEqual([])
   })
 })

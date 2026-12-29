@@ -1,5 +1,12 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
-import type { HarnessProviders, ProjectPlatform, ResourceClass, ResourcePool, RunnerCapabilities } from '@kitman/core'
+import type {
+  HarnessProviders,
+  ProjectPlatform,
+  ResourceClass,
+  ResourcePool,
+  RunnerCapabilities,
+  RunnerVmWork
+} from '@kitman/core'
 import { createId, journalSuccess, queueWords, type RunDisplayState } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
@@ -20,11 +27,13 @@ import {
   repoBindings,
   resourceClaims,
   runnerHarnessHolds,
+  runnerLosses,
   runnerReplicas,
   runnerWorkspaceAttachments,
   runners,
   runJournalActivities,
   runs,
+  runVerifications,
   stepAttempts,
   taskTeams,
   teamDeliverySettings,
@@ -53,10 +62,12 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import { KitmanDb, KitmanDbLive } from './db'
+import { recordSizes } from './expected-size'
 import { approveUnchangedDeployFiles, UnchangedDeployFiles } from './deploy-approvals.test-support'
 import { deployedLoop } from './deployed-loop.test-support'
 import { insertAgentStepUnit, insertOrchestration } from './program-journal'
 import { claimInOrder, ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration } from './program-run.store'
+import { lossesLimit } from './program-run/lost-runners'
 import {
   claimHoursPerPriorityLevel,
   claimLatestOverdue,
@@ -453,6 +464,7 @@ const runner = (
     readonly teamIds?: readonly string[]
     readonly projectPlatforms?: readonly ProjectPlatform[]
     readonly harnessesInSrt?: readonly string[]
+    readonly appliesChanges?: boolean
     /** The Workspace's other Runner, as `secondRunner` adds it. */
     readonly second?: true
     readonly personalOwnerUserId?: string
@@ -478,13 +490,19 @@ const runner = (
     sandboxBackends: ['host'],
     ...(overrides.projectPlatforms === undefined ? undefined : { projectPlatforms: overrides.projectPlatforms }),
     ...(overrides.harnessesInSrt === undefined ? undefined : { harnessesInSrt: overrides.harnessesInSrt }),
-    ...(overrides.harnessProviders === undefined ? undefined : { harnessProviders: overrides.harnessProviders })
+    ...(overrides.harnessProviders === undefined ? undefined : { harnessProviders: overrides.harnessProviders }),
+    ...(overrides.appliesChanges === undefined ? undefined : { appliesChanges: overrides.appliesChanges })
   }
 
   const measures = overrides.measures ?? true
 
+  type Claiming = Parameters<typeof answered>
+
   /** The claim a Runner's slot makes: the kinds in order, each until one gives a Work Unit. */
-  const claim = (
+  const claim = (...claiming: Claiming) => Effect.map(answered(...claiming), ({ work }) => work)
+
+  /** What `claim` gives, and what was held back for memory. */
+  const answered = (
     idempotencyKey: string = createId(),
     heldOnly?: boolean,
     takes: {
@@ -499,6 +517,8 @@ const runner = (
       readonly deploysBesideSlots?: boolean
       readonly withoutChecks?: boolean
       readonly carriesOn?: readonly string[]
+      /** The Runner runs its checks in Environments, and has this much memory for one more; no limit when undefined. */
+      readonly inEnvironments?: { readonly freeMemoryMib: number | undefined; readonly work?: readonly RunnerVmWork[] }
     } = {},
     capacitySlot = slotOf(idempotencyKey)
   ) =>
@@ -515,9 +535,18 @@ const runner = (
         ...(takes.carriesOn === undefined ? undefined : { carriesOn: takes.carriesOn })
       }
 
-      const order = store.claimOrder({
+      const environments =
+        takes.inEnvironments === undefined
+          ? undefined
+          : {
+              inEnvironments: takes.inEnvironments.work ?? (['checks'] as const),
+              freeMemoryMib: takes.inEnvironments.freeMemoryMib
+            }
+
+      const asking = {
         ...claimant,
         ...capabilities,
+        ...environments,
         measures,
         idempotencyKey,
         heldOnly,
@@ -525,13 +554,24 @@ const runner = (
         ...(takes.resolveOnly === undefined ? undefined : { resolveOnly: takes.resolveOnly }),
         ...(takes.isolates === undefined ? undefined : { isolates: takes.isolates }),
         ...deploying
-      })
+      }
 
-      const { work } = yield* claimInOrder(order, (kind, turn) =>
+      const order = (pass: { readonly withoutEnvironments?: boolean | undefined }) =>
+        store.claimOrder({ ...asking, ...pass })
+
+      const { work, heldBack } = yield* claimInOrder(order, (kind, pass) =>
         Effect.gen(function* () {
+          const { turn } = pass
+
           const claims = {
             orchestration: store.claimOrchestration({ ...claimant, idempotencyKey, turn, sandboxBackends: ['host'] }),
-            agent_step: store.claimAgentStep({ ...claimant, ...capabilities, idempotencyKey, turn }),
+            agent_step: store.claimAgentStep({
+              ...claimant,
+              ...capabilities,
+              ...environments,
+              ...pass,
+              idempotencyKey
+            }),
             finished_judgement: store.claimAgentStep({
               ...claimant,
               ...capabilities,
@@ -540,8 +580,9 @@ const runner = (
             }),
             verification: store.claimVerification({
               ...claimant,
+              ...environments,
+              ...pass,
               idempotencyKey,
-              turn,
               measures,
               ...(overrides.projectPlatforms === undefined
                 ? undefined
@@ -565,10 +606,10 @@ const runner = (
         })
       )
 
-      return work
+      return { work, heldBack }
     })
 
-  return { claimant: { ...slotless, capacitySlot: 'slot-1', pool: 'io' as const }, claim }
+  return { claimant: { ...slotless, capacitySlot: 'slot-1', pool: 'io' as const }, claim, answered }
 }
 
 const limitReplica = (space: Workspace, ioConcurrency: number, computeConcurrency = 1) =>
@@ -638,16 +679,18 @@ const personalRunner = (home: Workspace) => {
     const store = yield* ProgramRunStore
     const idempotencyKey = createId()
 
-    const { work } = yield* claimInOrder(store.claimOrder({ ...claimant, idempotencyKey }), (kind, turn) =>
-      Effect.gen(function* () {
-        if (kind === 'verification')
-          return (yield* store.claimVerification({ ...claimant, idempotencyKey, turn }))?.verification.id
+    const { work } = yield* claimInOrder(
+      () => store.claimOrder({ ...claimant, idempotencyKey }),
+      (kind, { turn }) =>
+        Effect.gen(function* () {
+          if (kind === 'verification')
+            return (yield* store.claimVerification({ ...claimant, idempotencyKey, turn }))?.verification.id
 
-        if (kind === 'agent_step')
-          return (yield* store.claimAgentStep({ ...claimant, idempotencyKey, turn }))?.attempt.id
+          if (kind === 'agent_step')
+            return (yield* store.claimAgentStep({ ...claimant, idempotencyKey, turn }))?.attempt.id
 
-        return undefined
-      })
+          return undefined
+        })
     )
 
     return work
@@ -770,6 +813,8 @@ const verifying = (
     /** `io` when left out, so it competes with the other work these tests queue. */
     readonly resourceClass?: ResourceClass
     readonly projectPlatform?: ProjectPlatform
+    /** The check it runs, by the name its size is recorded under. */
+    readonly check?: string
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -784,7 +829,9 @@ const verifying = (
         ...(options.resolve === true
           ? { resolve: { revisions: ['origin/main'] } }
           : options.measure === undefined
-            ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
+            ? options.check === undefined
+              ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
+              : { checks: [options.check] }
             : { measure: { plan, samples: 3, calibrate: true } })
       })
     )
@@ -819,12 +866,17 @@ const deployingTo = (
   })
 
 /** A Run whose command other than `deploy` waits for a Runner. */
-const commanding = (space: Workspace, createdAt: Date) =>
+const commanding = (space: Workspace, createdAt: Date, resourceClass?: ResourceClass) =>
   Effect.gen(function* () {
     const runId = yield* openRun(space, createdAt)
     yield* orchestrate(space, runId)
     yield* program(space, (store, lease) =>
-      store.startVerification(lease, { step: 'seed', deferredName: 'command/seed', command: { run: 'seed' } })
+      store.startVerification(lease, {
+        step: 'seed',
+        deferredName: 'command/seed',
+        ...(resourceClass === undefined ? undefined : { resourceClass }),
+        command: { run: 'seed' }
+      })
     )
 
     return runId
@@ -1776,6 +1828,324 @@ contract('Claiming the oldest Run first', () => {
       expect(yield* run(claim(createId(), false, takes))).toBeUndefined()
     })
   )
+
+  describe('a claim of a Runner that runs its checks in Environments', () => {
+    const compute = { pool: 'compute', resourceClass: 'compute' } as const
+    const takes = (freeMemoryMib?: number) => ({ pool: compute.pool, inEnvironments: { freeMemoryMib } })
+
+    const checking = (space: Workspace, check: string, hours: number) =>
+      verifying(space, hoursAgo(hours), { resourceClass: compute.resourceClass, check })
+
+    /** Has the Workspace's Runner have learned what each check of the repository needs, and its setup 1 GiB. */
+    const learned = (space: Workspace, checks: Readonly<Record<string, number>>) =>
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+
+        const works = [
+          { work: { kind: 'setup' as const }, memoryMib: 1024 },
+          ...Object.entries(checks).map(([check, memoryMib]) => ({
+            work: { kind: 'check' as const, check },
+            memoryMib
+          }))
+        ]
+
+        yield* recordSizes(db, {
+          runnerId: `${space.id}-runner`,
+          workspaceIds: [space.id],
+          sizes: works.flatMap(({ work, memoryMib }) =>
+            [1, 2, 3].map(() => ({
+              id: createId(),
+              environment: 'environment-1',
+              repoBindingId: space.repoBindingId,
+              work,
+              peakMemoryMib: memoryMib,
+              cpuMillis: 60_000,
+              durationMillis: 60_000,
+              partial: false,
+              endedAt: hoursAgo(1).toISOString()
+            }))
+          )
+        })
+      })
+
+    it.live('is offered a small check first in line, with its size, and held back by a large one there', () =>
+      Effect.gen(function* () {
+        const sizes = { lint: 2048, test: 9000 }
+        const smallFirst = yield* run(workspace)
+        yield* run(learned(smallFirst, sizes))
+        const small = yield* run(checking(smallFirst, 'lint', 3))
+        yield* run(checking(smallFirst, 'test', 2))
+        const offered = yield* run(runner(smallFirst).answered(createId(), false, takes(4096)))
+
+        expect(offered.work?.runId).toBe(small)
+        expect(offered.work).toMatchObject({ unit: { expected: { memoryMib: 2048 } } })
+        expect(offered.heldBack).toBeUndefined()
+
+        const largeFirst = yield* run(workspace)
+        yield* run(learned(largeFirst, sizes))
+        const large = yield* run(checking(largeFirst, 'test', 3))
+        yield* run(checking(largeFirst, 'lint', 2))
+        const held = yield* run(runner(largeFirst).answered(createId(), false, takes(4096)))
+
+        expect(held.work).toBeUndefined()
+        expect(held.heldBack).toMatchObject({ runId: large, neededMemoryMib: 9000, freeMemoryMib: 4096 })
+        expect(yield* run(leasesOn(largeFirst))).toEqual([])
+      })
+    )
+
+    it.live('is offered what was held back once a running Environment ends and leaves it memory', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(learned(space, { lint: 2048, test: 9000 }))
+        const { claim, answered } = runner(space)
+        const running = yield* run(checking(space, 'lint', 4))
+        const large = yield* run(checking(space, 'test', 3))
+        const first = yield* run(claim(createId(), false, takes()))
+
+        expect(first?.runId).toBe(running)
+        expect((yield* run(answered(createId(), false, takes(8999)))).heldBack?.runId).toBe(large)
+        yield* run(complete(first?.id ?? ''))
+        expect((yield* run(answered(createId(), false, takes(9000)))).work?.runId).toBe(large)
+      })
+    )
+
+    it.live('expects the default of work whose size was never recorded', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const check = yield* run(checking(space, 'test', 3))
+        const { answered } = runner(space)
+
+        expect((yield* run(answered(createId(), false, takes(6143)))).heldBack).toMatchObject({
+          runId: check,
+          neededMemoryMib: 6144,
+          freeMemoryMib: 6143
+        })
+        expect((yield* run(answered(createId(), false, takes(6144)))).work).toMatchObject({
+          runId: check,
+          unit: { expected: { memoryMib: 6144 } }
+        })
+      })
+    )
+
+    it.live('starts work of any size when it gives no limit, and when its Runner uses no Environments', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(learned(space, { test: 900_000 }))
+        const first = yield* run(checking(space, 'test', 3))
+        const second = yield* run(checking(space, 'test', 2))
+        const { claim } = runner(space)
+
+        expect((yield* run(claim(createId(), false, takes())))?.runId).toBe(first)
+
+        const elsewhere = yield* run(claim(createId(), false, { pool: 'compute' }))
+        expect(elsewhere?.runId).toBe(second)
+        expect(elsewhere).not.toHaveProperty('unit.expected')
+      })
+    )
+
+    const unitOf = (runId: string) =>
+      Effect.gen(function* () {
+        const [unit] = yield* (yield* KitmanDb)
+          .select({ id: workUnits.id })
+          .from(workUnits)
+          .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'verification')))
+
+        return unit?.id ?? ''
+      })
+
+    /** Has the Work Unit of a claim lose its Runner. */
+    const lost = (workUnitId: string) =>
+      Effect.flatMap(KitmanDb, db =>
+        db
+          .update(workUnits)
+          .set({ leaseExpiresAt: hoursAgo(1) })
+          .where(eq(workUnits.id, workUnitId))
+      )
+
+    it.live('is offered a check that runs on in an Environment its Runner has, whatever memory is free', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const large = yield* run(checking(space, 'test', 3))
+        const left = yield* run(checking(space, 'lint', 2))
+        const { answered } = runner(space)
+        const carriesOn = [yield* run(unitOf(left))]
+
+        const behind = yield* run(answered(createId(), false, { ...takes(0), carriesOn }))
+        expect(behind.work).toMatchObject({ runId: left, unit: { expected: { memoryMib: 6144 } } })
+        expect(behind.heldBack?.runId).toBe(large)
+
+        const first = yield* run(answered(createId(), false, { ...takes(0), carriesOn: [yield* run(unitOf(large))] }))
+        expect(first.work?.runId).toBe(large)
+        expect(first.heldBack).toBeUndefined()
+      })
+    )
+
+    it.live('ends a command whose Runner was lost while a check is held back', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const command = yield* run(commanding(space, hoursAgo(2), compute.resourceClass))
+        const { claim, answered } = runner(space)
+        const running = yield* run(claim(createId(), false, { ...takes(), deploys: true }))
+        expect(running?.runId).toBe(command)
+
+        yield* run(lost(running?.id ?? ''))
+        const check = yield* run(checking(space, 'test', 3))
+        const answer = yield* run(answered(createId(), false, { ...takes(0), deploys: true }))
+
+        expect(answer.work).toBeUndefined()
+        expect(answer.heldBack?.runId).toBe(check)
+        expect(
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select({ status: workUnits.status })
+                .from(workUnits)
+                .where(eq(workUnits.id, running?.id ?? ''))
+            )
+          )
+        ).not.toEqual([{ status: 'active' }])
+      })
+    )
+
+    it.live('fails a check that keeps losing its Runners rather than hold it back', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const check = yield* run(checking(space, 'test', 3))
+        const { claim, answered } = runner(space)
+        const running = yield* run(claim(createId(), false, takes()))
+        yield* run(lost(running?.id ?? ''))
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            const [verification] = yield* db
+              .select({ deferredName: runVerifications.deferredName })
+              .from(runVerifications)
+              .where(eq(runVerifications.id, running?.id ?? ''))
+
+            yield* db.insert(runnerLosses).values(
+              Array.from({ length: lossesLimit - 1 }, () => ({
+                id: createId(),
+                runnerId: `${space.id}-runner`,
+                workspaceId: space.id,
+                runId: check,
+                deferredName: verification?.deferredName ?? '',
+                workUnitId: running?.id ?? '',
+                lostAt: hoursAgo(1)
+              }))
+            )
+          })
+        )
+
+        expect(yield* run(answered(createId(), false, takes(0)))).toEqual({ work: undefined, heldBack: undefined })
+        // The check settled, so its program goes on.
+        expect(yield* run(queuedOf(check))).toMatchObject([{ name: 'program' }])
+      })
+    )
+
+    it.live('neither sizes nor holds back work that names Secrets, which runs outside Environments', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const check = yield* run(checking(space, 'test', 4))
+        const command = yield* run(commanding(space, hoursAgo(3), compute.resourceClass))
+        const selected = yield* run(checking(space, 'lint', 2))
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            yield* db
+              .update(runVerifications)
+              .set({ commandJson: { run: 'seed', secrets: ['API_TOKEN'] } })
+              .where(eq(runVerifications.runId, command))
+            yield* db
+              .update(runVerifications)
+              .set({ checksJson: [{ name: 'lint', command: 'lint', secrets: ['API_TOKEN'] }] })
+              .where(eq(runVerifications.runId, selected))
+          })
+        )
+        const { answered } = runner(space)
+        const next = () => run(answered(createId(), false, { ...takes(0), deploys: true }))
+        const answers = [yield* next(), yield* next(), yield* next()]
+
+        expect(answers.map(({ work }) => work?.runId)).toEqual([command, selected, undefined])
+        expect(answers.map(({ heldBack }) => heldBack?.runId)).toEqual([check, check, check])
+        expect(answers[0]?.work).not.toHaveProperty('unit.expected')
+      })
+    )
+
+    it.live('is offered an applyChange Step while an agent Step is held back', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const agent = yield* run(stepping(space, hoursAgo(3)))
+        const applying = yield* run(openRun(space, hoursAgo(2)))
+        yield* run(agentStep(space, applying, { applyChange: { revision: 'a'.repeat(40) } }))
+        const { answered } = runner(space, { appliesChanges: true })
+        const inEnvironments = { freeMemoryMib: 100, work: ['agents'] } as const
+        const answer = yield* run(answered(createId(), false, { inEnvironments }))
+
+        expect(answer.work?.runId).toBe(applying)
+        expect(answer.heldBack?.runId).toBe(agent)
+      })
+    )
+
+    it.live('says a waiting check is held back by memory, with what is needed and free', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const problem = { message: 'x', fix: 'x', startedAt: hoursAgo(1).toISOString() }
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runners)
+              .set({
+                settingsJson: { checkSandbox: 'vm' },
+                problemsJson: [{ ...problem, code: 'memory_short', reading: '9 GiB needed, 4 GiB free' }]
+              })
+              .where(eq(runners.id, `${space.id}-runner`))
+          )
+        )
+        const check = yield* run(checking(space, 'test', 3))
+        const resolve = yield* run(verifying(space, hoursAgo(2), { resolve: true }))
+
+        expect((yield* run(queuedOf(check)))[0]?.hostPressure).toBe(
+          'Runner "One-slot runner" is online but holds back work that needs an Environment because the first in line needs more memory than it has free (9 GiB needed, 4 GiB free)'
+        )
+        expect((yield* run(queuedOf(resolve)))[0]).not.toHaveProperty('hostPressure')
+      })
+    )
+
+    it.live('is offered a resolveRevisions Step and an agent Step while a check is held back', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const check = yield* run(verifying(space, hoursAgo(4)))
+        const agent = yield* run(stepping(space, hoursAgo(3)))
+        yield* run(verifying(space, hoursAgo(2.5)))
+        const resolve = yield* run(verifying(space, hoursAgo(2), { resolve: true }))
+        const { answered } = runner(space)
+
+        const next = () => run(answered(createId(), false, { resolves: true, inEnvironments: { freeMemoryMib: 100 } }))
+
+        const answers = [yield* next(), yield* next(), yield* next()]
+
+        expect(answers.map(({ work }) => work?.runId)).toEqual([agent, resolve, undefined])
+        expect(answers.map(({ heldBack }) => heldBack?.runId)).toEqual([check, check, check])
+      })
+    )
+
+    it.live('gives a retried claim the lease it holds, whatever memory is free by then', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(checking(space, 'test', 3))
+        const { claim } = runner(space)
+        const retried = createId()
+        const first = yield* run(claim(retried, false, takes()))
+
+        expect(first).toBeDefined()
+        expect(yield* run(claim(retried, false, takes(0)))).toMatchObject({
+          id: first?.id,
+          unit: { expected: { memoryMib: 6144 } }
+        })
+      })
+    )
+  })
 
   it.live('counts a resolveRevisions Step against the slots of a Runner that takes it in one', () =>
     Effect.gen(function* () {
