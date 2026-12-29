@@ -132,6 +132,9 @@ const unrecordedLeasesMigration = await Effect.runPromise(migrationNamed('unreco
 /** Adds the repository columns an admission reads. */
 const repoTokensMigration = await Effect.runPromise(migrationNamed('repo_tokens'))
 
+/** Adds the Release column the Mission's delivery reads. */
+const missionDeliveryGrantsMigration = await Effect.runPromise(migrationNamed('mission_delivery_grants'))
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -198,7 +201,13 @@ contract('the Mission rename migration', () => {
 
   it.live("finds the published Release in the Mission's delivery, its release.due and Schedule in Mission names", () =>
     Effect.gen(function* () {
-      yield* run(Effect.flatMap(Migrations, migrations => migrations.apply(runIntegrationBranchesMigration)))
+      yield* run(
+        Effect.flatMap(Migrations, migrations =>
+          Effect.forEach([runIntegrationBranchesMigration, missionDeliveryGrantsMigration], name =>
+            migrations.apply(name)
+          )
+        )
+      )
 
       const delivery = yield* run(
         Effect.flatMap(MissionReleases, releases =>

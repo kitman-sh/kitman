@@ -375,6 +375,8 @@ export interface ForgeEffectsStore {
       readonly squashed?: boolean
       /** False when recording a tag made outside the Run so an existing forge webhook Release stands. */
       readonly takeOver?: boolean
+      /** The tag was already on the repository; this Run did not publish it, though an earlier one may have. */
+      readonly adopted?: boolean
     }
   ) => Effect.Effect<void, Error>
   /** Checks the lease and `write_back`, and gives the Run's Task the Run's milestone. */
@@ -1192,6 +1194,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             url: release.url,
             runId: run.id,
             ...(release.takeOver === undefined ? undefined : { takeOver: release.takeOver }),
+            ...(release.adopted === undefined ? undefined : { adopted: release.adopted }),
             publishedAt: yield* currentDate
           })
         })

@@ -159,8 +159,11 @@ export const distances = (
   return found
 }
 
-/** The recorded seconds of tests one worker is given: a loaded Runner takes longer, and must end within the limit. */
-export const secondsPerWorker = 60
+/**
+ * The recorded seconds of tests one worker is given. A Runner took 1.25 times as long as recorded in ordinary runs, 1.7
+ * times under load, and over 2.1 times for one file in ten: 85 s then, of the 110 a run may take with its start.
+ */
+export const secondsPerWorker = 40
 
 export type Choice = {
   /** The test files to run, nearest first: the changed ones, then as many others as the budget holds. */
@@ -182,10 +185,12 @@ export const chooseTests = (options: {
   readonly distanceOf: ReadonlyMap<string, number>
   readonly changed: readonly string[]
   readonly workers: number
+  /** The recorded seconds other tests take of the same workers. */
+  readonly taken?: number
   readonly weights?: Readonly<Record<string, number>>
 }): Choice => {
-  const { tests, distanceOf, changed, workers, weights } = options
-  const budget = secondsPerWorker * workers
+  const { tests, distanceOf, changed, workers, taken = 0, weights } = options
+  const budget = Math.max(0, secondsPerWorker * workers - taken)
   const changedPackages = new Set(changed.map(packageOf))
   const any = affectsEveryTest(changed)
   const ofPackage = new Map<string, number>()

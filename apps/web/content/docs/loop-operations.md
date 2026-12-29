@@ -176,7 +176,7 @@ Land also keeps a Milestone's or a Mission's target branch mergeable without any
 
 Start a Conductor for each ChangeRequest. They fix pipelines, settle conflicts and answer review comments side by side, and line up to merge. What happens at the front of the line depends on your forge:
 
-- **The branch has a GitHub merge queue, or the GitLab project uses merge trains.** Conductor puts the ChangeRequest in it and watches. If the queue throws it out, Conductor merges the branch in and fixes what broke, and stops for you when the same commit is thrown out twice.
+- **The branch has a GitHub merge queue, or the GitLab project uses merge trains.** Conductor puts the ChangeRequest in it and watches. If the queue throws it out, Conductor names the checks that failed there where GitHub says, merges the branch in and fixes what broke, and stops for you when the same commit is thrown out twice.
 - **It has neither, and one ChangeRequest is ready.** Conductor merges it at once.
 - **It has neither, and several are ready.** Conductor checks up to eight of them together on the branch `kitman/train/<target>`. When they pass, all of them merge without a pipeline each. When they fail, it finds the one that breaks them, comments the evidence on it, merges the ones before it and tries the rest again.
 
