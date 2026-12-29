@@ -2283,6 +2283,52 @@ describe('superviseReplica', () => {
       }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
     )
 
+    it.effect('and counts a slot out once that is to stop just as its turn comes', () =>
+      Effect.gen(function* () {
+        let [cap, compute] = [0, 2]
+        const permits = computePermits(Effect.sync(() => cap))
+        const claims: string[] = []
+        yield* Effect.forkScoped(
+          superviseReplica({
+            concurrency: Effect.sync(() => computeSlots(compute)),
+            permits,
+            signals: yield* makeReplicaSignals,
+            control: idleControl(claims),
+            executor: { execute: () => Effect.never }
+          })
+        )
+        yield* TestClock.adjust(0)
+
+        // Nobody tells of the room, so the slot finds it as it looks whether it should stop.
+        ;[cap, compute] = [1, 0]
+        yield* TestClock.adjust('1 minute')
+        expect(claims).toEqual([])
+
+        // One idle slot looks for work, as before.
+        compute = 2
+        yield* TestClock.adjust('10 seconds')
+        expect(claims).toEqual(['compute-1'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('and none to a slot of a process that borrows its permits from now on', () =>
+      Effect.gen(function* () {
+        const { permits, order, queued, check, slot, end } = yield* onePermit
+        queued.push('build')
+        yield* slot
+        yield* check('agent')
+
+        yield* permits.borrowFrom(lent => lent)
+        yield* TestClock.adjust(0)
+        expect(order).toEqual(['agent'])
+
+        yield* Effect.andThen(end('first'), end('agent'))
+        yield* TestClock.adjust('10 minutes')
+        expect(order).toEqual(['agent'])
+        expect(yield* permits.held).toBe(0)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
     it.effect('to a slot again, without a new signal, when exclusive work held it back in its turn', () =>
       Effect.gen(function* () {
         const permits = computePermits(Effect.succeed(1))

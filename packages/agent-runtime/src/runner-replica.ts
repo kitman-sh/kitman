@@ -1451,8 +1451,12 @@ export function superviseReplica(
             claiming = false
           }
 
+          let stopped = false
+
+          // It may be told twice, when its turn for a permit comes at the same moment.
           const stop = () => {
-            idle -= 1
+            if (!stopped) idle -= 1
+            stopped = true
 
             return true
           }
@@ -1492,7 +1496,7 @@ export function superviseReplica(
               busySlots -= 1
               idle += 1
             }),
-            past: Effect.map(concurrency, limit => (index >= limit || busySlots >= limit) && stop()),
+            past: Effect.map(concurrency, limit => stopped || ((index >= limit || busySlots >= limit) && stop())),
             spare: Effect.sync(() => idle > 1 && stop())
           }
         }
