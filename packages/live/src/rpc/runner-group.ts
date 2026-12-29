@@ -96,8 +96,14 @@ const EventFilterValue = Schema.Union([Schema.String, Schema.Finite, Schema.Bool
 /** Work may be claimable: a hint, since the claim stays authoritative. */
 export const WorkAvailable = Schema.TaggedStruct('WorkAvailable', {})
 
-/** The replica no longer holds this Work Unit's lease; stop it and report nothing. */
-export const LeaseRevoked = Schema.TaggedStruct('LeaseRevoked', { workUnitId: Schema.String })
+/**
+ * The replica no longer holds this lease of the Work Unit; stop it and report nothing. It may arrive once the replica
+ * holds the Work Unit under a later lease, which it leaves alone. An older API names no lease.
+ */
+export const LeaseRevoked = Schema.TaggedStruct('LeaseRevoked', {
+  workUnitId: Schema.String,
+  leaseId: Schema.optionalKey(Schema.String)
+})
 
 /** The Work Unit's outcome is already recorded; stop it and report nothing. */
 export const Settled = Schema.TaggedStruct('Settled', { workUnitId: Schema.String })

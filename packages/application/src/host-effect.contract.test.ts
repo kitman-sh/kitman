@@ -150,6 +150,8 @@ interface ForgeBehaviour {
   unreadRevision: string | undefined
   /** The branch rules read fails, as when the forge does not answer. */
   unreadRules: boolean
+  /** What every read and write of a ChangeRequest or branch fails with, as while GitLab or its sign-in is down. */
+  down: Error | undefined
 }
 
 /** A forge that keeps the comments posted to it, and can lose the answer to a post. */
@@ -188,7 +190,8 @@ const forge = () => {
     repositoryId: forgeRepositoryId,
     racedOpen: false,
     unreadRevision: undefined,
-    unreadRules: false
+    unreadRules: false,
+    down: undefined
   }
 
   const unreachable = () => new ForgeProviderError('PROVIDER_UNAVAILABLE', 'GitLab provider is unavailable')
@@ -634,7 +637,10 @@ const forge = () => {
     behaviour,
     layer: Layer.succeed(ForgeWrites)({
       comments: () => Effect.succeed(comments),
-      changeRequests: () => Effect.succeed(changeRequests),
+      changeRequests: () =>
+        Effect.suspend(() =>
+          behaviour.down === undefined ? Effect.succeed(changeRequests) : Effect.fail(behaviour.down)
+        ),
       releases: () => Effect.succeed(releases),
       configuration: () => Effect.die(new Error('Runs make no configuration merge requests'))
     })
@@ -4185,6 +4191,70 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         { code: 'effect_unconfirmed', recordedUnknown: true },
         { code: 'effect_unconfirmed', recordedUnknown: true }
       ])
+    })
+  )
+
+  it.effect('every read and write of the forge waits for one that is down, and still fails on its refusal', () =>
+    Effect.gen(function* () {
+      const reads = (yield* run(orchestrate(conductor))).lease
+      const merges = (yield* run(orchestrate(planner))).lease
+      const branches = (yield* run(orchestrate(lander))).lease
+      const approves = (yield* run(orchestrate(approver))).lease
+
+      const tidies = yield* run(orchestrate(tidier, { input: { revision: 'abc1234' } }))
+      yield* run(openChangeRequest(tidies.lease, 'change-request', 'Batch'))
+
+      type Ask = (effects: HostEffects['Service']) => Effect.Effect<unknown, Error>
+
+      const asked = {
+        pipelineStatus: effects => effects.pipelineStatus(reads, { changeRequestId }),
+        branchPipeline: effects => effects.branchPipeline(reads, { branch: 'main' }),
+        mergeQueue: effects => effects.mergeQueue(reads, { changeRequestId }),
+        reviewThreads: effects => effects.reviewThreads(reads, { changeRequestId }),
+        openChangeRequests: effects => effects.openChangeRequests(reads, { authors: ['renovate-bot'] }),
+        ownChangeRequests: effects => effects.ownChangeRequests(tidies.lease),
+        integrationBranch: effects => effects.integrationBranch(merges),
+        branch: effects => effects.branch(branches, { branch: 'release/down' }),
+        enqueue: effects => effects.enqueue(merges, { changeRequestId, head: 'abc' }),
+        closeChangeRequest: effects =>
+          effects.closeChangeRequest(merges, { step: 'close', number: '123', head: 'abc', note: 'Landed' }),
+        rerunPipeline: effects => effects.rerunPipeline(merges, { step: 'rerun', changeRequestId }),
+        approveChangeRequest: effects =>
+          effects.approveChangeRequest(approves, {
+            step: 'approve',
+            changeRequestId,
+            head: 'a'.repeat(40),
+            summary: 'No findings.'
+          })
+      } satisfies Record<string, Ask>
+
+      const failures = (down: Error) =>
+        Effect.gen(function* () {
+          host.behaviour.down = down
+
+          const failed = yield* Effect.forEach(Object.entries<Ask>(asked), ([name, ask]) =>
+            Effect.map(run(Effect.flip(Effect.asVoid(Effect.flatMap(HostEffects, ask)))), error => [
+              name,
+              'code' in error ? error.code : error.message
+            ])
+          ).pipe(Effect.ensuring(Effect.sync(() => void (host.behaviour.down = undefined))))
+
+          return Object.fromEntries(failed)
+        })
+
+      const all = (code: string) => Object.fromEntries(Object.keys(asked).map(name => [name, code]))
+
+      expect(yield* failures(new ForgeProviderError('GITLAB_HTTP_502', 'GitLab answered 502'))).toEqual(
+        all('effect_unconfirmed')
+      )
+      expect(
+        yield* failures(
+          Object.assign(new Error('GitLab token refresh got no answer'), { status: 503, code: 'forge_unavailable' })
+        )
+      ).toEqual(all('effect_unconfirmed'))
+      expect(yield* failures(new ForgeProviderError('GITLAB_HTTP_404', 'GitLab answered 404'))).toEqual(
+        all('GITLAB_HTTP_404')
+      )
     })
   )
 

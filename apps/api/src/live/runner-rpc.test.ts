@@ -30,6 +30,7 @@ import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core/errors'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as DateTime from 'effect/DateTime'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
@@ -2476,9 +2477,55 @@ describe('Runner RPC group', () => {
         expect(yield* Fiber.join(signals)).toEqual([
           WorkAvailable.make({}),
           WorkAvailable.make({}),
-          LeaseRevoked.make({ workUnitId: 'work-1' })
+          LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-1' })
         ])
       }).pipe(Effect.scoped)
+  )
+
+  it.effect('names the lease it revokes, and still watches a later lease the replica claimed meanwhile', () =>
+    Effect.gen(function* () {
+      const lookup = yield* Deferred.make<void>()
+      const state: LeaseScript = { leaseState: 'revoked', canceled: false }
+      let leases = 0
+
+      const harness = runnerHarness(state, work, {
+        claimWorkUnit: () =>
+          Effect.sync(() => {
+            leases += 1
+
+            return { workUnit: { ...work, lease: { ...work.lease, leaseId: `lease-${leases}` } } }
+          }),
+        workUnitLeaseState: () => Effect.as(Deferred.await(lookup), 'revoked' as const)
+      })
+
+      const client = yield* harness.client
+
+      const claim = authorized(
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+      )
+
+      const change = harness.push({ workspaceId: 'ws-1', workUnitId: 'work-1', claimable: false })
+
+      yield* claim
+
+      const signals = yield* authorized(
+        Stream.runCollect(Stream.take(client.Signals({ runnerReplicaId: 'replica-1' }), 3))
+      ).pipe(Effect.forkChild)
+
+      yield* Effect.yieldNow
+      const looking = yield* Effect.forkChild(change)
+      yield* Effect.yieldNow
+      yield* claim
+      yield* Deferred.succeed(lookup, undefined)
+      yield* Fiber.join(looking)
+      yield* change
+
+      expect(yield* Fiber.join(signals)).toEqual([
+        WorkAvailable.make({}),
+        LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-1' }),
+        LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-2' })
+      ])
+    }).pipe(Effect.scoped)
   )
 
   it.effect('wakes an idle slot when a Run settles, since its leases stop counting against the replica', () =>

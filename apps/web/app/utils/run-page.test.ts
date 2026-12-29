@@ -731,6 +731,18 @@ describe('runBanner', () => {
     })
   })
 
+  test('says a running Run waits for a forge that did not answer, and when it asks again', () => {
+    const firesAt = '2026-12-24T09:16:23.000Z'
+
+    expect(
+      runBanner(shownAs('running', { waiting: [{ kind: 'clock', name: 'looked#7/pipeline/unconfirmed/2', firesAt }] }))
+    ).toEqual({
+      kind: 'queued',
+      title: 'Waiting for the forge',
+      items: [`The forge did not answer looked#7/pipeline, asking again at ${firesAt}`]
+    })
+  })
+
   test('shows nothing beyond the header for a queued Run with no place yet, running, succeeded and stopped', () => {
     const quiet: readonly RunDisplayState[] = ['queued', 'running', 'succeeded', 'stopped']
 

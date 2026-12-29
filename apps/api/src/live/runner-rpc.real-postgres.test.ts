@@ -2836,7 +2836,10 @@ contract('Runner RPC group against Postgres', () => {
           )
         )
 
-        expect(received.at(-1)).toEqual(LeaseRevoked.make({ workUnitId: verificationId }))
+        expect(received.at(-1)).toEqual({
+          ...LeaseRevoked.make({ workUnitId: verificationId }),
+          leaseId: expect.any(String)
+        })
       }).pipe(Effect.scoped),
     30_000
   )

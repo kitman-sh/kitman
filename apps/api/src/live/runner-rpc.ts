@@ -352,7 +352,10 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         const stopped = (held: HeldWorkUnit, signal: RunnerSignal) =>
           Effect.andThen(
-            Effect.sync(() => runner.held.delete(held.workUnitId)),
+            Effect.sync(() => {
+              // The connection may have claimed the Work Unit again while its earlier lease was looked up.
+              if (runner.held.get(held.workUnitId) === held) runner.held.delete(held.workUnitId)
+            }),
             offer(signal)
           )
 
@@ -375,7 +378,11 @@ export const runnerRpcLayer = Effect.gen(function* () {
                 leaseId: held.lease.leaseId
               })
 
-              if (state === 'revoked') return yield* stopped(held, LeaseRevoked.make({ workUnitId: held.workUnitId }))
+              if (state === 'revoked')
+                return yield* stopped(
+                  held,
+                  LeaseRevoked.make({ workUnitId: held.workUnitId, leaseId: held.lease.leaseId })
+                )
 
               if (state === 'settled') return yield* stopped(held, Settled.make({ workUnitId: held.workUnitId }))
 

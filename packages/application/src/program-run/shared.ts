@@ -31,7 +31,23 @@ import {
   type WorkUnitKind
 } from '@kitman/db'
 import { runContextNotPrivate, runReadByEveryReaderOf, runTeamNotPrivate } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  not,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -382,6 +398,10 @@ const passClaimTurn = (
         .where(eq(runnerReplicas.id, claim.runnerReplicaId))
   })
 
+/** The Work Unit's lapsed leases as its lease is replaced: one still on it ran out rather than being given back. */
+const lapsedLeasesOf = (unit: Pick<typeof workUnits.$inferSelect, 'kind' | 'leaseId' | 'lapsedLeases'>) =>
+  unit.kind === 'orchestration' && unit.leaseId !== null ? unit.lapsedLeases + 1 : unit.lapsedLeases
+
 export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSelect, claim: LeasingClaim, now: Date) =>
   Effect.gen(function* () {
     yield* passClaimTurn(tx, unit, claim, now)
@@ -398,6 +418,7 @@ export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSele
         lastHeartbeatAt: now,
         claimIdempotencyKey: claim.idempotencyKey,
         leaseAttempt: unit.leaseAttempt + 1,
+        lapsedLeases: lapsedLeasesOf(unit),
         claimRank: 0,
         updatedAt: now
       })
@@ -452,6 +473,18 @@ export const heartbeatLease = (
 
 /** Crashes in a row after which a program's Run fails rather than being offered again. */
 export const maxProgramCrashes = 5
+
+/** Leases in a row that ran out with nothing recorded after which a program's Run fails rather than being offered again. */
+export const maxLapsedLeases = 5
+
+/** Whether the Work Unit's lease, once it runs out, is the last its program is given. */
+export const onLastLease = gte(workUnits.lapsedLeases, maxLapsedLeases - 1)
+
+/** Starts the count of lapsed leases again, as the program recorded something under this one. */
+export const madeProgress = (tx: Transaction, unit: Pick<typeof workUnits.$inferSelect, 'id' | 'lapsedLeases'>) =>
+  unit.lapsedLeases === 0
+    ? Effect.void
+    : Effect.asVoid(tx.update(workUnits).set({ lapsedLeases: 0 }).where(eq(workUnits.id, unit.id)))
 
 /** Why Kitman refuses the Run's program whatever it does: its Kit was built for a Runner protocol no longer served. */
 const programRefusal = (tx: Transaction, runId: string) =>

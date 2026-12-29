@@ -5072,6 +5072,8 @@ function startCanonicalHerdrRunnerCommand(input: {
           const runKitProgram = programProcessExecutor({
             bundles,
             apiUrl: input.apiUrl,
+            isSettled: work =>
+              Effect.map(heartbeat({ workUnitId: work.id, lease: leaseOf(work) }), ({ settled }) => settled),
             ...(sharedSandbox === undefined ? undefined : { sandbox: sharedSandbox })
           })
 

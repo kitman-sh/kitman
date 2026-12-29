@@ -1,6 +1,6 @@
 import type { RunActorRef, RunAlignment, RunEvidence, RunShow, RunSteer, RunWaiting } from '@kitman/core'
 import { queueWords } from '@kitman/core/run-queue'
-import { turnWords } from '@kitman/core/run-display'
+import { forgeWaitWords, turnWords } from '@kitman/core/run-display'
 import { stepFallbackWords } from '@kitman/core/step-fallback'
 import { notAppliedReason } from '@kitman/core/target-date-answer'
 import { LiveEventTypes } from '@kitman/core/browser'
@@ -188,7 +188,7 @@ export const runWaitingLine = (waiting: RunWaiting) =>
     ? waiting.quotaUntil !== undefined
       ? `${waiting.name}: ${queueWords(waiting)}`
       : `${waiting.unrunnable === undefined && waiting.updating === undefined && waiting.diskLow === undefined && waiting.hostPressure === undefined ? 'queued' : 'waiting'}: ${queueWords(waiting)}`
-    : `waiting on ${waiting.kind} ${waiting.name}`
+    : (forgeWaitWords(waiting) ?? `waiting on ${waiting.kind} ${waiting.name}`)
 
 export const runWaitingReasons = (shown: RunShow) =>
   shown.waiting.map(waiting => {
@@ -200,7 +200,7 @@ export const runWaitingReasons = (shown: RunShow) =>
       case 'child':
         return `Child Run ${waiting.name}`
       case 'clock':
-        return `Clock ${waiting.name} until ${waiting.firesAt}`
+        return forgeWaitWords(waiting) ?? `Clock ${waiting.name} until ${waiting.firesAt}`
       case 'event':
         return `Event ${waiting.event} for ${waiting.name} until ${waiting.timesOutAt}`
       case 'verification':

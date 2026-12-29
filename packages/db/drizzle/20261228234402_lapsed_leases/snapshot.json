@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "9ddd8672-6139-4c93-b75d-f68161a38c42",
+  "prevIds": [
+    "09061c44-d9cb-49d2-9f87-2e6c0972fbde"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_units",
+        "lapsed_leases"
+      ],
+      "writes": [
+        "s|col|public.work_units.lapsed_leases",
+        "n|col|public.work_units.lapsed_leases",
+        "e|col|public.work_units.lapsed_leases"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "lapsed_leases",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

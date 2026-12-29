@@ -320,6 +320,62 @@ contract('ProgramRunStore journal against Postgres', () => {
   )
 
   it.live(
+    'fails a Run whose lease ran out five times in a row with nothing recorded, and says what it recorded last',
+    () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const claimLease = Effect.map(claimRun(admitted.id), leaseOf)
+
+        const ranOut = (lease: ProgramLease) =>
+          withDb(db =>
+            db
+              .update(workUnits)
+              .set({ leaseExpiresAt: toDate(wallClockMillis() - 60_000) })
+              .where(eq(workUnits.id, lease.workUnitId))
+          )
+
+        const sweep = withStore(store => store.reofferExpiredLeases())
+        const lapse = Effect.flatMap(claimLease, ranOut)
+
+        const state = withDb(db =>
+          db
+            .select({ status: runs.status, failureSummary: runs.failureSummary })
+            .from(runs)
+            .where(eq(runs.id, admitted.id))
+        )
+
+        const record = (name: string) =>
+          Effect.flatMap(claimLease, lease =>
+            Effect.andThen(
+              withStore(store => store.recordActivity(lease, { name, attempt: 1, exit: journalSuccess('done') })),
+              ranOut(lease)
+            )
+          )
+
+        // Taken over by the next claim, or swept first: each counts once.
+        yield* run(Effect.repeat(lapse, { times: 2 }))
+        yield* run(Effect.andThen(lapse, sweep))
+        yield* run(record('step/reported'))
+        yield* run(sweep)
+
+        for (let lapses = 0; lapses < 3; lapses++) yield* run(Effect.andThen(lapse, sweep))
+        expect(yield* run(state)).toEqual([{ status: 'running', failureSummary: null }])
+
+        yield* run(lapse)
+        yield* run(sweep)
+
+        expect(yield* run(state)).toEqual([
+          {
+            status: 'failed',
+            failureSummary:
+              'It was stuck: its lease ran out 5 times in a row with nothing recorded. The last it recorded was "step/reported".'
+          }
+        ])
+        expect(yield* run(activeWorkUnits(admitted.id))).toBe(0)
+      })
+  )
+
+  it.live(
     'refuses at its first crash a program whose Kit was built for a Runner protocol Kitman no longer serves',
     () =>
       Effect.gen(function* () {
