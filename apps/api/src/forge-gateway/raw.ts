@@ -20,7 +20,9 @@ export const rawOperations = {
   setDraft: { verb: 'threads.update', label: 'changing a ChangeRequest draft state' },
   retarget: { verb: 'threads.update', label: "changing a ChangeRequest's target branch" },
   enqueueMerge: { verb: 'threads.merge', label: 'adding a ChangeRequest to the merge queue' },
-  isQueued: { verb: 'threads.merge', label: 'reading the merge queue' },
+  dequeueMerge: { verb: 'threads.merge', label: 'taking a ChangeRequest out of the merge queue' },
+  queueEntry: { verb: 'threads.merge', label: 'reading the merge queue' },
+  queueOrder: { verb: 'threads.merge', label: 'reading the order of the merge queue' },
   queueRemoval: { verb: 'threads.merge', label: 'reading why a ChangeRequest left the merge queue' },
   hasMergeQueue: { verb: 'threads.merge', label: 'reading whether a branch has a merge queue' },
   revert: { verb: 'threads.create', label: 'reverting a merged ChangeRequest' },
@@ -59,8 +61,11 @@ interface RawTable {
   readonly setDraft: (repo: RepoRef, target: DraftTarget, draft: boolean) => Raw<boolean | undefined>
   readonly retarget: (repo: RepoRef, number: string, targetBranch: string) => Raw<void>
   readonly enqueueMerge: (repo: RepoRef, target: QueueTarget) => Raw<void>
-  /** A missing merge queue or train reads as not queued. */
-  readonly isQueued: (repo: RepoRef, target: QueueTarget) => Raw<boolean>
+  readonly dequeueMerge: (repo: RepoRef, target: QueueTarget) => Raw<void>
+  /** Undefined for one not in it, as where the merge queue or train is missing. */
+  readonly queueEntry: (repo: RepoRef, target: QueueTarget) => Raw<QueueEntry | undefined>
+  /** The numbers of the ChangeRequests in `branch`'s merge queue, the next to merge first; undefined when it does not say. */
+  readonly queueOrder: (repo: RepoRef, branch: string) => Raw<readonly string[] | undefined>
   /** The last time the merge queue let the ChangeRequest go; undefined when it never did. */
   readonly queueRemoval: (repo: RepoRef, target: QueueTarget) => Raw<QueueRemoval | undefined>
   /** Whether ChangeRequests into `branch` land through a merge queue, or a GitLab project's merge trains. */
@@ -145,6 +150,14 @@ export interface DraftTarget {
   readonly title: string
 }
 
+/** An entry in the forge's merge queue. */
+export interface QueueEntry {
+  /** The forge says it cannot merge behind what is ahead of it. */
+  readonly unmergeable: boolean
+  /** The commit the queue made to run its checks on, where it got that far. */
+  readonly revision?: string
+}
+
 /** An entry that left the forge's merge queue. */
 export interface QueueRemoval {
   /** The forge's own word for why, such as `failed_checks`, `merge_conflict`, `manual` or `merged`. */
@@ -209,7 +222,38 @@ const GitHubQueueNode = Schema.Struct({
   node: Schema.NullOr(
     Schema.Struct({
       id: Schema.String,
-      mergeQueueEntry: Schema.optionalKey(Schema.NullOr(Schema.Struct({ id: Schema.String })))
+      mergeQueueEntry: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({
+            id: Schema.String,
+            state: Schema.optionalKey(Schema.String),
+            headCommit: Schema.optionalKey(Schema.NullOr(Schema.Struct({ oid: Schema.String })))
+          })
+        )
+      )
+    })
+  )
+})
+
+const GitHubQueueOrder = Schema.Struct({
+  repository: Schema.NullOr(
+    Schema.Struct({
+      mergeQueue: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({
+            entries: Schema.optionalKey(
+              Schema.Struct({
+                nodes: Schema.Array(
+                  Schema.Struct({
+                    position: Schema.Finite,
+                    pullRequest: Schema.NullOr(Schema.Struct({ number: Id }))
+                  })
+                )
+              })
+            )
+          })
+        )
+      )
     })
   )
 })
@@ -317,6 +361,7 @@ const writes = new Set<RawOperation>([
   'setDraft',
   'retarget',
   'enqueueMerge',
+  'dequeueMerge',
   'revert',
   'approveAt',
   'anchorComments',
@@ -479,17 +524,50 @@ function githubTable(provider: ForgeProvider): Partial<RawTable> {
           { pullRequestId: target.nodeId, expectedHeadOid: target.sourceSha }
         )
       ),
-    isQueued: (_repo, target) =>
+    dequeueMerge: (_repo, target) =>
+      Effect.asVoid(
+        graphql(
+          'dequeueMerge',
+          Schema.Unknown,
+          'mutation($pullRequestId:ID!){dequeuePullRequest(input:{id:$pullRequestId}){mergeQueueEntry{id}}}',
+          { pullRequestId: target.nodeId }
+        )
+      ),
+    queueEntry: (_repo, target) =>
       graphql(
-        'isQueued',
+        'queueEntry',
         GitHubQueueNode,
-        'query($pullRequestId:ID!){node(id:$pullRequestId){... on PullRequest{id mergeQueueEntry{id}}}}',
+        'query($pullRequestId:ID!){node(id:$pullRequestId){... on PullRequest{id mergeQueueEntry{id state headCommit{oid}}}}}',
         { pullRequestId: target.nodeId }
       ).pipe(
-        Effect.flatMap(({ node }) =>
-          node !== null && node.id === target.nodeId
-            ? Effect.succeed(node.mergeQueueEntry !== undefined && node.mergeQueueEntry !== null)
-            : Effect.fail(unreadable(provider.forge, 'isQueued', false))
+        Effect.flatMap(({ node }) => {
+          if (node === null || node.id !== target.nodeId)
+            return Effect.fail(unreadable(provider.forge, 'queueEntry', false))
+          const entry = node.mergeQueueEntry
+
+          return Effect.succeed(
+            entry === undefined || entry === null
+              ? undefined
+              : {
+                  unmergeable: entry.state === 'UNMERGEABLE',
+                  ...(entry.headCommit === undefined || entry.headCommit === null
+                    ? undefined
+                    : { revision: entry.headCommit.oid })
+                }
+          )
+        })
+      ),
+    queueOrder: (repo, branch) =>
+      graphql(
+        'queueOrder',
+        GitHubQueueOrder,
+        'query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$branch){entries(first:100){nodes{position pullRequest{number}}}}}}',
+        { owner: repo.owner, name: repo.name, branch }
+      ).pipe(
+        Effect.map(({ repository }) =>
+          repository?.mergeQueue?.entries?.nodes
+            .toSorted((one, other) => one.position - other.position)
+            .flatMap(({ pullRequest }) => (pullRequest === null ? [] : [String(pullRequest.number)]))
         )
       ),
     queueRemoval: (_repo, target) =>
@@ -619,12 +697,18 @@ function gitlabTable(provider: ForgeProvider): Partial<RawTable> {
           body: { sha: target.sourceSha }
         })
       ),
-    isQueued: (repo, target) =>
+    queueEntry: (repo, target) =>
       readOrAbsent(
-        'isQueued',
+        'queueEntry',
         GitLabTrain,
         `${path(repo)}/merge_trains/${encodeURIComponent(target.targetBranch)}`
-      ).pipe(Effect.map(train => (train ?? []).some(entry => String(entry.merge_request?.iid) === target.number))),
+      ).pipe(
+        Effect.map(train =>
+          (train ?? []).some(entry => String(entry.merge_request?.iid) === target.number)
+            ? { unmergeable: false }
+            : undefined
+        )
+      ),
     hasMergeQueue: repo =>
       read('hasMergeQueue', GitLabTrains, 'GET', path(repo)).pipe(
         Effect.map(project => project.merge_trains_enabled === true)
@@ -798,7 +882,9 @@ export function rawCalls(provider: ForgeProvider) {
       run('retarget', retarget => retarget(repo, number, targetBranch)),
     enqueueMerge: (repo: RepoRef, target: QueueTarget) => run('enqueueMerge', enqueue => enqueue(repo, target)),
     hasMergeQueue: (repo: RepoRef, branch: string) => run('hasMergeQueue', has => has(repo, branch)),
-    isQueued: (repo: RepoRef, target: QueueTarget) => run('isQueued', isQueued => isQueued(repo, target)),
+    dequeueMerge: (repo: RepoRef, target: QueueTarget) => run('dequeueMerge', dequeue => dequeue(repo, target)),
+    queueEntry: (repo: RepoRef, target: QueueTarget) => run('queueEntry', entry => entry(repo, target)),
+    queueOrder: (repo: RepoRef, branch: string) => run('queueOrder', order => order(repo, branch)),
     queueRemoval: (repo: RepoRef, target: QueueTarget) => run('queueRemoval', removal => removal(repo, target)),
     revert: (repo: RepoRef, number: string, sha: string) => run('revert', revert => revert(repo, number, sha)),
     isRebasing: (repo: RepoRef, number: string) => run('isRebasing', isRebasing => isRebasing(repo, number)),

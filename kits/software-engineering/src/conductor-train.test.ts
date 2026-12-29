@@ -1774,6 +1774,109 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     expect(run.questions).toEqual([])
   })
 
+  const conflicting = { ...inQueue, unmergeable: true, ahead: ['7', '8'], readAt: '2026-12-24T10:02:00.000Z' }
+  const waits = `${landing}/conflictLooked`
+  const step = (of: string, nth: number) => (nth === 1 ? of : `${of}#${nth}`)
+
+  it('takes one that conflicts with its target out of the queue before it catches up, waiting for nothing', async () => {
+    const run = await conducting(own, {
+      reads: [readyAt(own.head), { ...readyAt(own.head), conflicts: true }],
+      hostSteps: { [queue]: available, [`${landing}/queueLooked/queue`]: conflicting },
+      outputs: twice
+    })
+
+    const order = names(run)
+
+    expect(order).toContain(`${landing}/dequeue`)
+    expect(order.indexOf(`${landing}/dequeue`)).toBeLessThan(order.indexOf('looked#2/caughtUp/level/sync'))
+    expect(order).not.toContain(`${waits}/target-moved`)
+  })
+
+  it('stays out of the queue while what was ahead of it is there, and queues again once all of that left', async () => {
+    const stillThere = Array.from({ length: 6 }, (_, look) => [
+      `${step(waits, look + 1)}/queue`,
+      { ...available, ahead: ['8', '9'], readAt: '2026-12-24T10:04:00.000Z' }
+    ])
+
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: conflicting,
+        ...Object.fromEntries(stillThere),
+        [`${waits}#7/queue`]: { ...available, ahead: ['9'] },
+        'looked#2/mergedOnTurn/queue': available
+      },
+      events: { 'looked#2/mergedOnTurn/queueLanded/queueLooked/moved': closed }
+    })
+
+    const order = names(run)
+    const looks = run.waits.filter(({ step }) => step.endsWith('/target-moved'))
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+    expect(looks.map(({ timeoutMillis }) => timeoutMillis)).toEqual(Array.from({ length: 7 }, () => 120_000))
+    expect(order.filter(name => name.endsWith('/enqueue'))).toHaveLength(2)
+    expect(order.filter(name => name.endsWith('/sync'))).toEqual([])
+    expect(run.questions).toEqual([])
+  })
+
+  it('watches one again that a person put back in the queue while it waited', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: conflicting,
+        [`${waits}/queue`]: inQueue,
+        'looked#2/mergedOnTurn/queue': inQueue
+      },
+      events: { 'looked#2/mergedOnTurn/queueLanded/queueLooked/moved': closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged' })
+    expect(names(run).filter(name => name.endsWith('/enqueue'))).toHaveLength(1)
+  })
+
+  it('leaves one a person took out just before it would to them', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: conflicting,
+        [`${landing}/dequeue`]: { status: 'left' },
+        [`${landing}/queueLooked#2/queue`]: {
+          ...available,
+          removed: { reason: 'manual', at: '2026-12-24T10:02:01Z' }
+        }
+      }
+    })
+
+    expect(run.output).toMatchObject({
+      status: 'needs_you',
+      reason: 'Someone took it out of the merge queue of main'
+    })
+    expect(names(run).filter(name => name.endsWith('/sync'))).toEqual([])
+  })
+
+  it('waits for its turn when the forge will not take it out of the queue', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: conflicting,
+        [`${landing}/dequeue`]: scriptedFailure('GitHub answered 403')
+      },
+      events: { [`${landing}/queueLooked#2/moved`]: closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+  })
+
+  it('never takes out an entry that can merge', async () => {
+    const run = await conducting(own, {
+      hostSteps: { [queue]: available, [`${landing}/queueLooked/queue`]: { ...inQueue, unmergeable: false } },
+      events: { [`${landing}/queueLooked#2/moved`]: closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged' })
+    expect(names(run)).not.toContain(`${landing}/dequeue`)
+  })
+
   it('stops for a person when the queue keeps finding a conflict the target never shows', async () => {
     const run = await behindAnEntry('MERGE_CONFLICT', () => undefined)
 

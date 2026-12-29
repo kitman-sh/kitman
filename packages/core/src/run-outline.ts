@@ -1686,6 +1686,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     branch_pipeline: ['branchPipeline'],
     merge_queue: ['mergeQueue'],
     enqueue_change_request: ['enqueueChangeRequest'],
+    dequeue_change_request: ['dequeueChangeRequest'],
     approve_change_request: ['approveChangeRequest'],
     close_change_request: ['closeChangeRequest'],
     rerun_pipeline: ['rerunPipeline'],

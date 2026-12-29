@@ -11,6 +11,7 @@ import {
   Conflict,
   comment,
   defineLoop,
+  dequeueChangeRequest,
   enqueueChangeRequest,
   EpicDelivery,
   first,
@@ -3030,42 +3031,75 @@ export class StillAhead extends Schema.TaggedClass<StillAhead>()('StillAhead', {
   moved: Schema.Boolean,
   /** Whether the forge had worked out if the ChangeRequest conflicts with its target. */
   decided: Schema.Boolean,
-  since: Schema.optional(Schema.String)
+  since: Schema.optional(Schema.String),
+  /** The ChangeRequests still in the queue that were ahead of it, by number, where the forge says. */
+  ahead: Schema.optionalKey(Schema.Array(Schema.String))
 }) {}
 
-/** Waits one look for the target to move, then reads whether `head` conflicts with it now, which a catch-up settles. */
+/** The forge's merge queue at a look, for one that waits outside it; undefined while the forge cannot be read. */
+const queueWithout = (changeRequestId: string) =>
+  mergeQueue('queue', { changeRequestId }).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
+
+/**
+ * Waits one look for the target to move, then reads whether `head` conflicts with it now, which a catch-up settles.
+ * When all that was ahead of it left the queue without a conflict showing, there is nothing left to wait for.
+ */
 export const conflictLooked = step('conflictLooked', {
-  payload: { charge: Charge, at: Conducting, head: Schema.String, waiting: StillAhead },
+  payload: {
+    charge: Charge,
+    at: Conducting,
+    head: Schema.String,
+    waiting: StillAhead,
+    /** When it began to wait, for how often it looks. */
+    waitingFrom: Schema.optional(Schema.String)
+  },
   success: Schema.Union([StillAhead, Again, NeedsYou, MergedElsewhere]),
-  run: ({ charge, at, head, waiting }) =>
+  run: ({ charge, at, head, waiting, waitingFrom }) =>
     Effect.gen(function* () {
+      const { changeRequestId } = charge
+
+      // No Event tells that an entry ahead left the queue without merging.
+      const quietLook =
+        waiting.ahead !== undefined && isFreshEntry(waitingFrom, waiting.since) ? freshQueueLook : queueLook
+
       const woke = yield* waitFor('target-moved', {
         ...mergedInto(charge, at.repository, waiting.since),
-        timeout: waiting.decided ? queueLook : undecidedLook
+        timeout: waiting.decided ? quietLook : undecidedLook
       }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
 
       const closed = closedBy(charge, at, woke, 'Someone else')
 
       if (closed !== undefined) return closed
 
-      const read = yield* pipelineStatus('conflict-read', { changeRequestId: charge.changeRequestId })
+      // Before the conflict, so an entry ahead gone by now has merged into what that is read against.
+      const queue = waiting.ahead === undefined ? undefined : yield* queueWithout(changeRequestId)
+      const read = yield* pipelineStatus('conflict-read', { changeRequestId })
 
-      if (read.head !== head) return new Again({ at })
+      if (read.head !== head || queue?.queued === true) return new Again({ at })
 
       if (read.conflicts === true) return new Again({ at: { ...at, behind: true } })
 
+      const moved = waiting.moved || woke !== undefined
+      const decided = read.conflicts !== undefined
+      const inQueue = queue?.ahead
+      const ahead = inQueue === undefined ? waiting.ahead : waiting.ahead?.filter(number => inQueue.includes(number))
+
+      if (decided && ahead?.length === 0) return new Again({ at: { ...at, behind: moved } })
+
       return new StillAhead({
-        moved: waiting.moved || woke !== undefined,
-        decided: read.conflicts !== undefined,
-        since: read.readAt ?? waiting.since
+        moved,
+        decided,
+        since: read.readAt ?? waiting.since,
+        ...(ahead === undefined ? undefined : { ahead })
       })
     })
 })
 
 /**
- * The forge's merge queue took `head` out for a conflict, which merging the target in settles. When it conflicts with
- * an entry ahead of it instead, the target shows that only once the entry merged. The entry may leave the queue without
- * merging too, which nothing tells, so it tries the queue again now and then.
+ * `head` left the forge's merge queue for a conflict, which merging the target in settles. When it conflicts with an
+ * entry ahead of it instead, the target shows that only once the entry merged. The entry may leave the queue without
+ * merging too: given what was `ahead`, it waits until all of that left; else nothing tells, so it tries the queue again
+ * now and then.
  */
 const queueConflicted = (
   charge: Charge,
@@ -3073,8 +3107,14 @@ const queueConflicted = (
   {
     head,
     readAt,
-    withTarget
-  }: { readonly head: string; readonly readAt: string | undefined; readonly withTarget: boolean }
+    withTarget,
+    ahead
+  }: {
+    readonly head: string
+    readonly readAt: string | undefined
+    readonly withTarget: boolean
+    readonly ahead?: readonly string[] | undefined
+  }
 ) =>
   Effect.gen(function* () {
     const queueConflicts = countedAt(before.queueConflicts, head)
@@ -3089,10 +3129,17 @@ const queueConflicted = (
 
     if (withTarget) return new Again({ at: { ...at, behind: true } })
 
-    let waiting = new StillAhead({ moved: false, decided: true, since: readAt })
+    let waiting = new StillAhead({
+      moved: false,
+      decided: true,
+      since: readAt,
+      ...(ahead === undefined ? undefined : { ahead })
+    })
 
-    for (let look = 1; look <= looks; look++) {
-      const next = yield* conflictLooked({ charge, at, head, waiting })
+    const mostLooks = ahead === undefined ? looks : queueLooks
+
+    for (let look = 1; look <= mostLooks; look++) {
+      const next = yield* conflictLooked({ charge, at, head, waiting, waitingFrom: readAt })
 
       if (next._tag !== 'StillAhead') return next
       waiting = next
@@ -3119,9 +3166,12 @@ const dequeuedFor = ({ payload }: LoopEvent) =>
 
 /** What a look at the forge's merge queue found. */
 export class QueueLooked extends Schema.TaggedClass<QueueLooked>()('QueueLooked', {
-  status: Schema.Literals(['queued', 'merged', 'closed', 'evicted', 'conflicted', 'removed', 'unread']),
-  /** Conflicted, whether the forge shows the conflict with the target itself. */
+  /** `unmergeable` is still in the queue, though the forge says it conflicts there. */
+  status: Schema.Literals(['queued', 'unmergeable', 'merged', 'closed', 'evicted', 'conflicted', 'removed', 'unread']),
+  /** Unmergeable or conflicted, whether the forge shows the conflict with the target itself. */
   withTarget: Schema.optionalKey(Schema.Boolean),
+  /** Unmergeable, the numbers of the ChangeRequests ahead of it, where the forge says. */
+  ahead: Schema.optionalKey(Schema.Array(Schema.String)),
   revision: Schema.optional(Schema.String),
   why: Schema.optional(Schema.String),
   /** The checks that failed in the queue, where the forge says. */
@@ -3189,7 +3239,17 @@ export const queueLooked = step('queueLooked', {
         Effect.catchTag('StepFailed', ({ reason }) => Effect.succeed({ unread: reason }))
       )
 
-      if ('queued' in queue && queue.queued) return new QueueLooked({ status: 'queued', readAt: queue.readAt })
+      if ('queued' in queue && queue.queued) {
+        if (queue.unmergeable !== true) return new QueueLooked({ status: 'queued', readAt: queue.readAt })
+        const { conflicts } = yield* pipelineStatus('unmergeable', { changeRequestId })
+
+        return new QueueLooked({
+          status: 'unmergeable',
+          withTarget: conflicts === true,
+          readAt: queue.readAt,
+          ...(queue.ahead === undefined ? undefined : { ahead: queue.ahead })
+        })
+      }
 
       const removed = 'queued' in queue ? removalOf(queue, enteredAt) : undefined
       const reason = removed?.reason ?? told
@@ -3221,8 +3281,9 @@ export const queueLooked = step('queueLooked', {
 
 /**
  * Lands the ChangeRequest through the forge's own merge queue: puts `pipeline`'s head in it unless it is `queued`, gives
- * the turn on, and watches until the queue merges it or throws it out. The queue tests and orders what is in it, so
- * nothing here batches, merges or checks anything besides.
+ * the turn on, and watches until the queue merges it or throws it out. One the forge says conflicts there it takes out
+ * itself, and settles without waiting for its turn. The queue tests and orders what is in it, so nothing here batches,
+ * merges or checks anything besides.
  */
 export const queueLanded = step('queueLanded', {
   payload: {
@@ -3274,6 +3335,25 @@ export const queueLanded = step('queueLanded', {
           case 'queued':
             since = found.readAt
             continue
+
+          case 'unmergeable': {
+            // The forge would take it out only on its turn, and refuses pushes to its branch until then.
+            const { status } = yield* dequeueChangeRequest('dequeue', { changeRequestId }).pipe(
+              Effect.catchTag('StepFailed', () => Effect.succeed({ status: 'left' as const }))
+            )
+
+            since = found.readAt
+
+            // Someone else took it out, or it could not be: the queue's next read says which.
+            if (status === 'left') continue
+
+            return yield* queueConflicted(charge, at, {
+              head,
+              readAt: found.readAt,
+              withTarget: found.withTarget === true,
+              ahead: found.ahead
+            })
+          }
 
           case 'unread':
             if (unread < unreadQueueLooks) continue
@@ -4131,7 +4211,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.4.1',
+  version: '3.5.0',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [

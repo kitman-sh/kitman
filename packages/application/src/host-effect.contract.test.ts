@@ -392,6 +392,14 @@ const forge = () => {
 
         return { status: 'queued' }
       }),
+    dequeue: ({ number }) =>
+      Effect.suspend(() => {
+        const wasQueued = enqueued.delete(number)
+
+        return behaviour.loseResponse
+          ? Effect.fail(new ForgeProviderError('EXTERNAL_EFFECT_UNKNOWN', 'The answer was lost'))
+          : Effect.succeed({ status: wasQueued ? 'dequeued' : 'left' })
+      }),
     rerunFailed: input =>
       Effect.suspend(() => {
         if (behaviour.refuseRerun !== undefined) return Effect.fail(behaviour.refuseRerun)
@@ -4681,6 +4689,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         integrationBranch: effects => effects.integrationBranch(merges),
         branch: effects => effects.branch(branches, { branch: 'release/down' }),
         enqueue: effects => effects.enqueue(merges, { step: 'enqueue', changeRequestId, head: 'abc' }),
+        dequeue: effects => effects.dequeue(merges, { step: 'dequeue', changeRequestId }),
         closeChangeRequest: effects =>
           effects.closeChangeRequest(merges, { step: 'close', number: '123', head: 'abc', note: 'Landed' }),
         rerunPipeline: effects => effects.rerunPipeline(merges, { step: 'rerun', changeRequestId }),
@@ -5724,6 +5733,37 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
     })
+  )
+
+  it.effect(
+    "takes a ChangeRequest out of its forge's merge queue once a Step, and tells its own removal from others'",
+    () =>
+      Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(planner))
+
+        const dequeue = (step: string, by: ProgramLease = lease) =>
+          Effect.flatMap(HostEffects, effects => effects.dequeue(by, { step, changeRequestId }))
+
+        host.enqueued.set('123', 'abc')
+        host.behaviour.loseResponse = true
+        expect(yield* run(Effect.flip(dequeue('dequeue')))).toMatchObject({ code: 'effect_unconfirmed' })
+        host.behaviour.loseResponse = false
+        expect(host.enqueued.has('123')).toBe(false)
+        expect(yield* run(dequeue('dequeue'))).toEqual({ status: 'dequeued' })
+
+        // Queued again since, the same Step takes nothing out.
+        host.enqueued.set('123', 'def')
+        expect(yield* run(dequeue('dequeue'))).toEqual({ status: 'dequeued' })
+        expect(host.enqueued.get('123')).toBe('def')
+
+        host.enqueued.delete('123')
+        expect(yield* run(dequeue('dequeue#2'))).toEqual({ status: 'left' })
+        expect(yield* run(dequeue('dequeue#2'))).toEqual({ status: 'left' })
+
+        const refused = yield* run(Effect.flip(dequeue('dequeue', (yield* run(orchestrate(reviewer))).lease)))
+
+        expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+      })
   )
 
   const approve = (lease: ProgramLease, step: string, changeRequest: string, head: string) =>

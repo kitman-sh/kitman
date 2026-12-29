@@ -1128,10 +1128,11 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, unrequired?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised?, mergeAgreed? }` | yes |  |
 | `head` | `string` | yes |  |
 | `waiting` | `StillAhead` | yes |  |
+| `waitingFrom` | `string` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `StillAhead` | result | `moved`, `decided`, `since?` |
+| `StillAhead` | result | `moved`, `decided`, `since?`, `ahead?` |
 | `Again` | result | `at`, `read?` |
 | `NeedsYou` | result | `at`, `reason`, `conflicts?`, `byPerson?`, `unread?` |
 | `MergedElsewhere` | result | `at`, `reason`, `unread?` |
@@ -1148,7 +1149,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `QueueLooked` | result | `status`, `withTarget?`, `revision?`, `why?`, `failedChecks?`, `readAt?` |
+| `QueueLooked` | result | `status`, `withTarget?`, `ahead?`, `revision?`, `why?`, `failedChecks?`, `readAt?` |
 
 ### `queueLanded`
 

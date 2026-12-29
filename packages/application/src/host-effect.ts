@@ -202,6 +202,7 @@ export type RunChangeRequests = {
   readonly mergeQueue: (input: { readonly number: string }) => Effect.Effect<MergeQueueState, Error>
   /** Puts it in the forge's merge queue at `head`, once; one already in it stays. */
   readonly enqueue: (input: { readonly number: string; readonly head: string }) => Effect.Effect<EnqueueOutcome, Error>
+  readonly dequeue: (input: { readonly number: string }) => Effect.Effect<DequeueOutcome, Error>
   /**
    * The ChangeRequest's head and the forge's jobs on it, none where the forge ran no pipeline, and whether it conflicts
    * with or must take in its target, where the forge has worked that out, and with `behind`, whether the branch lacks
@@ -250,6 +251,10 @@ export type RunChangeRequests = {
 export type MergeQueueState = {
   readonly available: boolean
   readonly queued: boolean
+  /** It is in the queue, but the forge says it conflicts there. */
+  readonly unmergeable?: boolean
+  /** The numbers ahead of an `unmergeable` one, or of all in the queue for one not in it, where the forge says. */
+  readonly ahead?: readonly string[]
   readonly draft: boolean
   /** The last time the queue let it go, for one not in it, where the forge says. */
   readonly removed?: {
@@ -265,6 +270,9 @@ export type EnqueueOutcome =
   | { readonly status: 'queued' | 'merged' }
   | { readonly status: 'moved'; readonly head: string }
   | { readonly status: 'refused'; readonly reason: string }
+
+/** `left` for one that was not in the queue. */
+export type DequeueOutcome = { readonly status: 'dequeued' | 'left' }
 
 export type OpenChangeRequest = {
   readonly number: string
@@ -554,6 +562,14 @@ export class HostEffects extends Context.Service<
       lease: ProgramLease,
       request: { readonly step: string; readonly changeRequestId: string; readonly head: string }
     ) => Effect.Effect<EnqueueOutcome, Error>
+    /**
+     * Takes a ChangeRequest in the Run's Team out of its forge's merge queue once per Run and Step, through the ledger,
+     * so a repeat takes its own removal for no one else's.
+     */
+    readonly dequeue: (
+      lease: ProgramLease,
+      request: { readonly step: string; readonly changeRequestId: string }
+    ) => Effect.Effect<DequeueOutcome, Error>
     /** Tags and publishes a release on the Run's repository once per Run and Step, through the ledger. */
     readonly release: (
       lease: ProgramLease,
@@ -894,7 +910,7 @@ const throughLedger = (
     return 'applied'
   })
 
-type LedgerKind = HostEffect['kind'] | 'merge_change_request' | 'publish_release'
+type LedgerKind = HostEffect['kind'] | 'merge_change_request' | 'dequeue_change_request' | 'publish_release'
 
 type LedgerTarget = {
   readonly workspaceId: string
@@ -2013,6 +2029,53 @@ export const HostEffectsLive = Layer.effect(
 
           return entered
         }).pipe(waitingOnForge('place in the merge queue')),
+      dequeue: (lease, { step, changeRequestId }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.hostEffectTarget(lease, {
+            capability: 'merge_change_request',
+            changeRequestId
+          })
+
+          const forge = yield* forges.changeRequests(target.repository)
+          const number = target.changeRequestNumber
+          const now = yield* currentDate
+          const isOut = Effect.map(forge.mergeQueue({ number }), queue => !queue.queued)
+
+          const prepared = yield* prepareIn(ledger, {
+            workUnitId: lease.workUnitId,
+            step,
+            kind: 'dequeue_change_request',
+            target,
+            writer: forge,
+            resourceKind: 'merge_queue_entry',
+            parentResourceId: number,
+            marker: markerOf(target.runId, step),
+            normalizedRequest: { bodyDigest: canonicalSha256({ dequeue: number }) },
+            now
+          })
+
+          // Nothing was asked of the forge yet, so someone else took it out.
+          if (prepared.state === 'prepared' && (yield* isOut)) return { status: 'left' } as const
+
+          let outcome: DequeueOutcome | undefined
+
+          const performed = yield* throughLedger(ledger, {
+            prepared,
+            ownerId: lease.leaseOwnerId,
+            now: now.toISOString(),
+            execute: Effect.map(forge.dequeue({ number }), answered => {
+              outcome = answered
+
+              return { id: answered.status }
+            }),
+            lookup: Effect.map(isOut, out => (out ? { id: 'dequeued' } : null))
+          })
+
+          if (performed !== 'applied')
+            return yield* notPerformed('dequeue_change_request', `ChangeRequest "${changeRequestId}"`, performed)
+
+          return outcome ?? ({ status: 'dequeued' } as const)
+        }).pipe(waitingOnForge('removal from the merge queue')),
       landingGrounds: (lease, request) =>
         Effect.gen(function* () {
           const { branches, ...told } = yield* programs.landingTarget(lease, request)

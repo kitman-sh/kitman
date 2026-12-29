@@ -463,6 +463,16 @@ export type MergeResult = typeof MergeResult.Type
 export const MergeQueue = Schema.Struct({
   available: Schema.Boolean,
   queued: Schema.Boolean,
+  /**
+   * It is in the queue, but the forge says it conflicts with what is ahead of it; left out otherwise. GitHub takes such
+   * an entry out only on its turn, and GitLab at once.
+   */
+  unmergeable: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The numbers of the ChangeRequests ahead of one that is `unmergeable`, or of all in the queue for one not in it, the
+   * next to merge first; left out where the forge does not say.
+   */
+  ahead: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The ChangeRequest is an open draft; left out by a Kitman from before it said. */
   draft: Schema.optionalKey(Schema.Boolean),
   /** The last time the queue let it go, for one not in it, where the forge says: GitHub does, GitLab does not. */
@@ -497,6 +507,15 @@ export const Enqueued = Schema.Union([
 ])
 
 export type Enqueued = typeof Enqueued.Type
+
+export const DequeueChangeRequestRequest = Schema.Struct({ changeRequestId: Schema.String })
+
+export const Dequeued = Schema.Struct({
+  /** `dequeued` when this Step took it out; `left` when it was no longer in the queue, which `mergeQueue` says more of. */
+  status: Schema.Literals(['dequeued', 'left'])
+})
+
+export type Dequeued = typeof Dequeued.Type
 
 export const ApproveChangeRequestRequest = Schema.Struct({
   changeRequestId: Schema.String,
@@ -1462,6 +1481,15 @@ export const EnqueueChangeRequestStep = defineStep({
   double: () => Effect.succeed({ status: 'queued' as const })
 })
 
+export const DequeueChangeRequestStep = defineStep({
+  id: 'dequeueChangeRequest',
+  kind: 'dequeue_change_request',
+  capability: 'merge_change_request',
+  request: DequeueChangeRequestRequest,
+  result: Dequeued,
+  double: () => Effect.succeed({ status: 'dequeued' as const })
+})
+
 export const ApproveChangeRequestStep = defineStep({
   id: 'approveChangeRequest',
   kind: 'approve_change_request',
@@ -2400,6 +2428,7 @@ export const hostSteps = [
   BranchPipelineStep,
   MergeQueueStep,
   EnqueueChangeRequestStep,
+  DequeueChangeRequestStep,
   ApproveChangeRequestStep,
   CloseChangeRequestStep,
   RerunPipelineStep,
@@ -2761,7 +2790,8 @@ export const branchPipeline = BranchPipelineStep.step
 /**
  * Whether the ChangeRequest's target branch lands through its forge's own merge queue, GitHub's or a GitLab project's
  * merge trains, whether the ChangeRequest is in it, and whether it is a draft, read when the Step runs. For one GitHub's
- * queue took out, `removed` says why, when and which checks failed there.
+ * queue took out, `removed` says why, when and which checks failed there. `unmergeable` says that GitHub already knows a
+ * queued one conflicts, and `ahead` what is ahead of it.
  */
 export const mergeQueue = MergeQueueStep.step
 
@@ -2771,6 +2801,13 @@ export const mergeQueue = MergeQueueStep.step
  * GitLab sends no such Event, so read `mergeQueue` again on its next pipeline or mergeability.
  */
 export const enqueueChangeRequest = EnqueueChangeRequestStep.step
+
+/**
+ * Takes the ChangeRequest out of its forge's merge queue, such as to push to its branch, which GitHub refuses while it is
+ * queued. GitHub gives the removal the reason it gives a person's, so only this Step's answer tells the two apart. It
+ * fails where the forge cannot do it, as GitLab.
+ */
+export const dequeueChangeRequest = DequeueChangeRequestStep.step
 
 /**
  * The Runs waiting for a resource this Run holds, oldest first, each with the ChangeRequest it claims for and the `offer`
