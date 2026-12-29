@@ -944,6 +944,8 @@ const resumeRunIn = (
         .set({
           status: 'waiting',
           rerunFailed: true,
+          attempt: sql`${runVerifications.attempt} + 1`,
+          resumedAt: now,
           failureSummary: null,
           resultJson: null,
           completedAt: null,
@@ -2462,6 +2464,7 @@ export const RunOperationsLive = Layer.effect(
             journaled,
             verified,
             failedChecks,
+            stalls,
             closures,
             events,
             artifacts,
@@ -2508,6 +2511,10 @@ export const RunOperationsLive = Layer.effect(
                 .from(runVerifications)
                 .where(and(eq(runVerifications.runId, runId), failedCheck))
                 .orderBy(asc(runVerifications.createdAt)),
+              stalls: db
+                .select({ step: runVerifications.step, stalls: runVerifications.stallsJson })
+                .from(runVerifications)
+                .where(and(eq(runVerifications.runId, runId), sql`${runVerifications.stallsJson} <> '[]'::jsonb`)),
               closures: db
                 .select()
                 .from(runClosures)
@@ -2613,6 +2620,10 @@ export const RunOperationsLive = Layer.effect(
           const runTokens = tokensSpent(shown.steps.map(step => step.tokens))
           const tokensWithChildRuns = tokenTotal([runTokens, descendants.tokens])
 
+          const stalledChecks = stalls
+            .flatMap(verification => verification.stalls.map(stall => ({ step: verification.step, ...stall })))
+            .toSorted((left, right) => Date.parse(left.stalledAt) - Date.parse(right.stalledAt))
+
           const asksBelow = below.get(runId) ?? []
           const slotWait = slotWaitOf(runId)
 
@@ -2641,6 +2652,7 @@ export const RunOperationsLive = Layer.effect(
               occurredAt: event.occurredAt.toISOString()
             })),
             evidence: evidence.flat(),
+            ...(stalledChecks.length === 0 ? undefined : { stalledChecks }),
             steers: [...steers],
             ...(runTokens === undefined ? undefined : { tokens: runTokens }),
             ...(tokensWithChildRuns === undefined ? undefined : { tokensWithChildRuns }),

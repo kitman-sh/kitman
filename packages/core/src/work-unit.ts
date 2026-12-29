@@ -2,6 +2,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import { CalverFormat } from './calver'
+import { CheckStall } from './check-stall'
 import { Id, Timestamp } from './common'
 import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
@@ -969,37 +970,6 @@ export const WorkUnitFailureClass = Schema.Literals([
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
 
-/** Why a Runner could not run a Work Unit's program or verification, and the end of what it wrote, unredacted. */
-export const ProgramCrash = Schema.Struct({
-  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  output: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(programCrashOutputChars))),
-  /** `output` starts partway through what the program wrote. */
-  outputCut: Schema.optionalKey(Schema.Boolean),
-  /** The error class behind the failure, carried into the Step's failure code if retries run out. */
-  failureClass: Schema.optionalKey(WorkUnitFailureClass),
-  /** The cause on the Runner's own host, as the Runner found it. */
-  hostCause: Schema.optionalKey(RunnerHostCause)
-})
-
-export type ProgramCrash = typeof ProgramCrash.Type
-
-/** Releases an uncompleted WorkUnit after verifying the complete lease tuple. */
-export const WorkUnitReleaseInput = Schema.Struct({
-  workUnitId: Id,
-  lease: WorkUnitLeaseInput,
-  /** The Runner gives it back because it could not run it: a program crashed, or an executor failed. */
-  crashed: Schema.optionalKey(ProgramCrash),
-  /**
-   * The Runner never started it: it is offered again, a command included. As if never claimed, unless `crashed` says
-   * why, as when its repository could not be fetched: a verification then waits first, and fails once it keeps happening.
-   */
-  unstarted: Schema.optionalKey(Schema.Literal(true)),
-  /** What a parked agent Step's Harness reported it spent before the Runner gave it back. */
-  tokens: Schema.optionalKey(AttemptTokens),
-  /** The model an agent Step's Harness ran, as its session named it. */
-  ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)))
-})
-
 /** One check's run at a tree: what an EvidenceRef records. */
 /** The most of a check's output its evidence keeps. */
 export const checkOutputTailLimit = 8000
@@ -1027,6 +997,49 @@ export const TreeEvidence = Schema.Struct({
   /** A digest of how the checkout was set up for its checks; absent from older Runners. */
   setup: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
   checks: Schema.Array(CheckEvidence).check(Schema.isMaxLength(50))
+})
+
+/** A check its Runner ended as it made no progress, and what the verification's other checks came to before that. */
+export const StalledCheck = Schema.Struct({
+  check: CheckStall.fields.check,
+  silentMs: CheckStall.fields.silentMs,
+  /** The checks that finished, by tree, which the next try does not run again. */
+  finished: Schema.Array(TreeEvidence).check(Schema.isMaxLength(2))
+})
+
+export type StalledCheck = typeof StalledCheck.Type
+
+/** Why a Runner could not run a Work Unit's program or verification, and the end of what it wrote, unredacted. */
+export const ProgramCrash = Schema.Struct({
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  output: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(programCrashOutputChars))),
+  /** `output` starts partway through what the program wrote. */
+  outputCut: Schema.optionalKey(Schema.Boolean),
+  /** The error class behind the failure, carried into the Step's failure code if retries run out. */
+  failureClass: Schema.optionalKey(WorkUnitFailureClass),
+  /** The cause on the Runner's own host, as the Runner found it. */
+  hostCause: Schema.optionalKey(RunnerHostCause),
+  /** The check that stalled, when one did. */
+  stalled: Schema.optionalKey(StalledCheck)
+})
+
+export type ProgramCrash = typeof ProgramCrash.Type
+
+/** Releases an uncompleted WorkUnit after verifying the complete lease tuple. */
+export const WorkUnitReleaseInput = Schema.Struct({
+  workUnitId: Id,
+  lease: WorkUnitLeaseInput,
+  /** The Runner gives it back because it could not run it: a program crashed, or an executor failed. */
+  crashed: Schema.optionalKey(ProgramCrash),
+  /**
+   * The Runner never started it: it is offered again, a command included. As if never claimed, unless `crashed` says
+   * why, as when its repository could not be fetched: a verification then waits first, and fails once it keeps happening.
+   */
+  unstarted: Schema.optionalKey(Schema.Literal(true)),
+  /** What a parked agent Step's Harness reported it spent before the Runner gave it back. */
+  tokens: Schema.optionalKey(AttemptTokens),
+  /** The model an agent Step's Harness ran, as its session named it. */
+  ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)))
 })
 
 /** A write checkout's change since the Run began, bounded and redacted by the Runner; Kitman bounds it again. */

@@ -700,6 +700,7 @@ const searchMatch = (
       runId: file.runId,
       name: file.name,
       step: file.step,
+      ...(file.verificationAttempt === null ? undefined : { verificationAttempt: file.verificationAttempt }),
       madeBy: file.madeBy,
       contentType: file.contentType,
       byteSize: file.byteSize,
