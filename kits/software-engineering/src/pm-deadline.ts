@@ -1,5 +1,4 @@
 import {
-  action,
   getMission,
   type MissionStanding,
   moveTargetDate,
@@ -8,10 +7,12 @@ import {
   questionSettledEvent,
   type RecordedEvent
 } from '@kitman-sh/sdk/loop'
+import type { PmFact } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { type DeadlineRisk, deadlineRiskOf } from './mission-health'
+import { pmAction, refusedCause } from './pm-action'
 import { pmAsk } from './pm-ask'
 import { clipped } from './pm-reason'
 
@@ -67,7 +68,7 @@ export const askAboutDeadline = (missionId: string, standing: MissionStanding, a
     const { recommendation, reason } = adviceOf(risk, mayMove)
     const subject = { type: 'mission' as const, id: missionId }
 
-    const refused = yield* pmAsk(`${questionStep}${targetDate}`, {
+    const opened = yield* pmAsk(`${questionStep}${targetDate}`, {
       kind: 'deadline',
       prompt: [
         `The target date ${targetDate} of Mission ${mission.name} is at risk: ${risk.reason}. How should it go on?`,
@@ -95,23 +96,28 @@ export const askAboutDeadline = (missionId: string, standing: MissionStanding, a
       subject,
       deadline: { targetDate, mayMove }
     }).pipe(
-      Effect.as<string | undefined>(undefined),
+      Effect.map(({ questionId }) => ({ questionId })),
       Effect.catchTags({
-        StepFailed: failed => Effect.succeed(failed.reason),
-        PmQuestionRefused: failed => Effect.succeed(failed.message)
+        StepFailed: failed => Effect.succeed({ refused: failed.reason }),
+        PmQuestionRefused: failed => Effect.succeed({ refused: failed.message })
       })
     )
 
-    yield* action(`deadline_asked:${targetDate}`, {
-      v: 1,
+    yield* pmAction(`deadline_asked:${targetDate}`, {
       at: standing.at,
-      kind: refused === undefined ? 'asked' : 'not_asked',
+      kind: 'refused' in opened ? 'not_asked' : 'asked',
       subject,
-      reason: clipped(
-        refused === undefined
-          ? `Asked the lead about the target date ${targetDate}, recommending "${recommendation}": ${reason}`
-          : `Not asked: Kitman refused its Question about the target date ${targetDate}: ${refused}`
-      )
+      fact:
+        'refused' in opened
+          ? { kind: 'deadline_not_asked', missionId, targetDate, cause: refusedCause(opened.refused) }
+          : {
+              kind: 'deadline_asked',
+              missionId,
+              targetDate,
+              questionId: opened.questionId,
+              recommendation,
+              detail: clipped(reason)
+            }
     })
   })
 
@@ -122,28 +128,35 @@ export const askAboutDeadline = (missionId: string, standing: MissionStanding, a
 export const applyMove = (missionId: string, questionId: string, at: string) =>
   Effect.gen(function* () {
     const moved = yield* moveTargetDate(`move_target_date:${questionId}`, { missionId, questionId }).pipe(
-      Effect.map(move =>
+      Effect.map((move): { readonly kind: string; readonly fact: PmFact } =>
         move._tag === 'Moved'
           ? {
               kind: 'target_date_moved',
-              reason: `Moved the target date to ${move.targetDate} on the answer to Question ${questionId}`
+              fact: { kind: 'target_date_moved', missionId, targetDate: move.targetDate, questionId }
             }
-          : { kind: 'target_date_not_moved', reason: `Not applied: ${move.reason}` }
+          : {
+              kind: 'target_date_not_moved',
+              fact: { kind: 'target_date_not_moved', missionId, questionId, cause: refusedCause(move.reason) }
+            }
       ),
       Effect.catchTag('StepFailed', failed =>
         Effect.succeed({
           kind: 'target_date_move_failed',
-          reason: `This Run could not carry out the answer to Question ${questionId}: ${failed.reason}`
+          fact: {
+            kind: 'target_date_not_moved' as const,
+            missionId,
+            questionId,
+            cause: { kind: 'not-carried-out' as const, detail: clipped(failed.reason) }
+          }
         })
       )
     )
 
-    yield* action(`${moved.kind}:${questionId}`, {
-      v: 1,
+    yield* pmAction(`${moved.kind}:${questionId}`, {
       at,
       kind: moved.kind,
       subject: { type: 'mission', id: missionId },
-      reason: clipped(moved.reason)
+      fact: moved.fact
     })
   })
 
@@ -162,20 +175,17 @@ export const followDeadlineAnswer = (missionId: string, event: RecordedEvent, ha
 
     const targetDate = settled.name.slice(questionStep.length)
 
-    const noted = (kind: string, reason: string) =>
-      action(`${kind}:${questionId}`, {
-        v: 1,
+    const noted = (kind: string, chosen: 'cut-scope' | 'keep-going') =>
+      pmAction(`${kind}:${questionId}`, {
         at: event.occurredAt,
         kind,
         subject: { type: 'mission', id: missionId },
-        reason
+        fact: { kind: 'deadline_answered', missionId, targetDate, questionId, answer: chosen }
       })
 
-    if (answer === cutScope)
-      return yield* noted('scope_cut_chosen', `The lead cuts scope to keep the target date ${targetDate}`)
+    if (answer === cutScope) return yield* noted('scope_cut_chosen', 'cut-scope')
 
-    if (answer === keepGoing)
-      return yield* noted('kept_going', `The lead keeps going past the target date ${targetDate}`)
+    if (answer === keepGoing) return yield* noted('kept_going', 'keep-going')
 
     return yield* applyMove(missionId, questionId, event.occurredAt)
   })

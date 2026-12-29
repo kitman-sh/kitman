@@ -8,21 +8,3 @@ export const standingOf = (name: string, failure: Parameters<typeof failureStand
   )
 
 export const taskClosed = ({ why }: FailureStanding) => why === 'task_done' || why === 'task_canceled'
-
-export const settledWords = ({
-  why,
-  byRunId
-}: Pick<FailureStanding, 'why'> & { readonly byRunId?: string | undefined }) => {
-  switch (why) {
-    case 'task_done':
-      return 'its Task is Done'
-    case 'task_canceled':
-      return 'its Task is canceled'
-    case 'superseded':
-      return `a later Run${byRunId === undefined ? '' : ` ${byRunId}`} took its work on`
-    case 'before_version':
-      return 'it failed before this PM moved to its Loop version, and the version before had read it'
-    case undefined:
-      return 'it needs nothing'
-  }
-}

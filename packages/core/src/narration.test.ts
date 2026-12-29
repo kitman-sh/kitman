@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { idsNamedIn, kitmanActorIds, type EntityRef } from './entity-ref'
 import { narrateEvents, narratePmFacts, narrateRunEvent, narrateTaskChange, pmFactDetails } from './narration'
+import type { PmFact } from './pm-fact'
 
 const task = (id: string, key: string, name: string): EntityRef => ({ id, kind: 'task', key, name })
 
@@ -161,6 +162,310 @@ describe('narrating PM facts', () => {
     expect(
       narratePmFacts([{ ...read, fact: { ...read.fact, cause: { kind: 'event', eventType: 'gizmo.frobnicated' } } }])
     ).toBe('PM read an update on KIT-1 Fix login')
+  })
+
+  const checkout = task('t2', 'KIT-9', 'Kitman bug')
+  const launch: EntityRef = { id: 'm1', kind: 'mission', name: 'Launch' }
+  const release1: EntityRef = { id: 'r1', kind: 'run', name: 'Release' }
+  const atlas: EntityRef = { id: 'runner-1', kind: 'runner', name: 'atlas' }
+  const started: EntityRef = { id: 'run-2', kind: 'run', name: 'Conductor', taskKey: 'KIT-1' }
+  const refs = [fixLogin, checkout, launch, release1, atlas, started, build, ...states]
+  const refused = { kind: 'refused', detail: 'raw words' } as const
+  const stopped = { kind: 'host', hostCause: 'disk_full', runnerId: 'runner-1' } as const
+  const onDate = { missionId: 'm1', targetDate: '2026-12-20' } as const
+  const health = { missionId: 'm1', health: 'at_risk', lastHealth: 'on_track', detail: 'raw words' } as const
+  const lesson = { missionId: 'm1', about: 'vision' } as const
+  const toFix = { runs: 2, runIds: ['run-1'] } as const
+
+  const told: readonly (readonly [PmFact, string])[] = [
+    [
+      { kind: 'deadline_asked', ...onDate, questionId: 'q', recommendation: 'Cut scope', detail: 'raw words' },
+      'PM asked a person about the target date 2026-12-20 of the Mission Launch: it is at risk'
+    ],
+    [
+      { kind: 'deadline_not_asked', ...onDate, cause: refused },
+      'PM could not ask a person about the target date 2026-12-20 of the Mission Launch'
+    ],
+    [
+      { kind: 'deadline_answered', ...onDate, questionId: 'q', answer: 'cut-scope' },
+      'PM left it to a person to cut scope from the Mission Launch to keep its target date 2026-12-20'
+    ],
+    [
+      { kind: 'deadline_answered', ...onDate, questionId: 'q', answer: 'keep-going' },
+      'PM went on with the Mission Launch past its target date 2026-12-20, as a person chose'
+    ],
+    [
+      { kind: 'target_date_moved', ...onDate, questionId: 'q' },
+      'PM moved the target date of the Mission Launch to 2026-12-20, as a person chose'
+    ],
+    [
+      {
+        kind: 'target_date_not_moved',
+        missionId: 'm1',
+        questionId: 'q',
+        cause: { kind: 'not-carried-out', detail: 'raw words' }
+      },
+      'PM did not move the target date of the Mission Launch: the PM could not carry out the answer'
+    ],
+    [
+      { kind: 'update_drafted', ...health, updateId: 'u' },
+      'PM drafted an Update on the Mission Launch: it went from on track to at risk'
+    ],
+    [
+      {
+        kind: 'update_drafted',
+        ...health,
+        occasion: { kind: 'milestone-closed', milestone: 'Beta' },
+        updateId: 'u'
+      },
+      'PM drafted an Update on the Mission Launch: its Milestone Beta closed and it went from on track to at risk'
+    ],
+    [
+      {
+        kind: 'update_drafted',
+        missionId: 'm1',
+        health: 'on_track',
+        lastHealth: 'on_track',
+        occasion: { kind: 'mission-completed' },
+        detail: 'raw words',
+        updateId: 'u'
+      },
+      'PM drafted an Update on the Mission Launch: it completed'
+    ],
+    [{ kind: 'update_not_drafted', ...health, cause: refused }, 'PM could not draft an Update on the Mission Launch'],
+    [
+      {
+        kind: 'release_awaited',
+        runId: 'r1',
+        ended: { kind: 'failed', errorClass: 'StepFailed', summary: 'raw words' }
+      },
+      'PM waits for the result of the Release Run before it asks a person about it'
+    ],
+    [
+      { kind: 'release_not_needed', runId: 'r1', cause: { kind: 'superseded', byRunId: 'run-2' } },
+      'PM had nothing to do about the Release Run: the Conductor Run on KIT-1 took its work on'
+    ],
+    [
+      {
+        kind: 'release_asked',
+        runId: 'r1',
+        questionId: 'q',
+        recommendation: 'Retry the Release',
+        cause: { kind: 'deploy-failed', deployIds: ['d'] }
+      },
+      'PM asked a person how the Release Run goes on: its deploy failed'
+    ],
+    [{ kind: 'release_not_asked', runId: 'r1', cause: refused }, 'PM could not ask a person about the Release Run'],
+    [
+      { kind: 'release_left', runId: 'r1', questionId: 'q', cause: { kind: 'unanswered' } },
+      'PM left the Release Run to a person: nobody answered the question about it'
+    ],
+    [
+      { kind: 'release_retried', runId: 'r1', startedRunId: 'r2', questionId: 'q' },
+      'PM started the Release Run again, as a person chose'
+    ],
+    [
+      { kind: 'release_retried', runId: 'r1', startedRunId: 'r2', questionId: 'q', tag: '1.2.3' },
+      'PM started to deploy Release 1.2.3 again, as a person chose'
+    ],
+    [
+      {
+        kind: 'release_not_retried',
+        runId: 'r1',
+        questionId: 'q',
+        cause: { kind: 'not-retriable', detail: 'raw words' }
+      },
+      'PM did not retry the Release Run: there is no safe way to retry it'
+    ],
+    [
+      { kind: 'host_not_needed', runId: 'run-1', cause: { kind: 'task-done' } },
+      'PM had nothing to do about the Build Run on KIT-1: its Task is done'
+    ],
+    [
+      { kind: 'host_not_retried', runId: 'run-1', cause: stopped },
+      "PM did not retry the Build Run on KIT-1: atlas's disk is full"
+    ],
+    [
+      { kind: 'host_not_retried', missionId: 'm1', cause: { kind: 'host', hostCause: 'docker' } },
+      "PM did not retry a Run of the Mission Launch: its Runner's Docker daemon is unavailable"
+    ],
+    [
+      { kind: 'host_retried', runId: 'run-1', cause: { kind: 'host-fixed' } },
+      "PM retried the Build Run on KIT-1: a person fixed its Runner's host"
+    ],
+    [
+      { kind: 'host_conductor_started', runId: 'run-1', startedRunId: 'run-2', cause: { kind: 'host-fixed' } },
+      "PM started the Conductor Run on KIT-1 on what the Build Run on KIT-1 left: a person fixed its Runner's host"
+    ],
+    [
+      { kind: 'host_asked', questionId: 'q', ...toFix, cause: stopped },
+      "PM asked a person about 2 Runs their Runner's host stopped: atlas's disk is full"
+    ],
+    [
+      { kind: 'host_not_asked', ...toFix, cause: refused },
+      "PM could not ask a person about 2 Runs their Runner's host stopped"
+    ],
+    [
+      { kind: 'host_joined', runId: 'run-1', questionId: 'q', cause: stopped },
+      "PM added the Build Run on KIT-1 to its question about a Runner's host: atlas's disk is full"
+    ],
+    [
+      { kind: 'task_not_needed', taskId: 't1', cause: { kind: 'run-moving' } },
+      'PM had nothing to do about KIT-1 Fix login: its Run moves again'
+    ],
+    [
+      { kind: 'task_parked', ...moved, cause: { kind: 'not-converged' }, detail: 'raw words' },
+      'PM parked KIT-1 Fix login from Backlog to Ready: its work failed again after the PM acted on it'
+    ],
+    [
+      { kind: 'task_not_parked', taskId: 't1', cause: refused, detail: 'raw words' },
+      'PM could not park KIT-1 Fix login: Kitman refused its own attempt'
+    ],
+    [
+      { kind: 'task_narrowed', taskId: 't1', startedRunId: 'run-2', detail: 'raw words' },
+      'PM started a new Build of KIT-1 Fix login'
+    ],
+    [
+      {
+        kind: 'task_narrowed',
+        taskId: 't1',
+        startedRunId: 'run-2',
+        splitOffTaskId: 't2',
+        dropped: ['raw words']
+      },
+      'PM started a new Build of KIT-1 Fix login, moved the rest to KIT-9 Kitman bug and dropped 1 criterion'
+    ],
+    [
+      {
+        kind: 'task_taken_over',
+        taskId: 't1',
+        startedRunId: 'run-2',
+        cause: { kind: 'answer', questionId: 'q' },
+        detail: 'raw words'
+      },
+      'PM took over KIT-1 Fix login: a person asked for it'
+    ],
+    [
+      {
+        kind: 'task_asked',
+        taskId: 't1',
+        questionId: 'q',
+        decision: 'mission_scope',
+        recommendation: 'Park',
+        cause: { kind: 'not-converged' },
+        detail: 'raw words'
+      },
+      'PM asked a person how KIT-1 Fix login goes on: its work failed again after the PM acted on it'
+    ],
+    [{ kind: 'task_not_asked', taskId: 't1', cause: refused }, 'PM could not ask a person about KIT-1 Fix login'],
+    [
+      { kind: 'task_unparked', taskId: 't1', toStateId: 'ready', blockerTaskId: 't2', tag: '1.2.3' },
+      'PM unparked KIT-1 Fix login to Ready: Release 1.2.3 fixes KIT-9 Kitman bug'
+    ],
+    [
+      {
+        kind: 'task_not_unparked',
+        taskId: 't1',
+        blockerTaskId: 't2',
+        tag: '1.2.3',
+        cause: { kind: 'no-pickup-state' }
+      },
+      'PM left KIT-1 Fix login parked, though KIT-9 Kitman bug is fixed: its Team has no pickup state'
+    ],
+    [
+      { kind: 'task_not_unparked', blockerTaskId: 't2', tag: '1.2.3', cause: refused },
+      'PM could not unpark the Tasks KIT-9 Kitman bug blocks: Kitman refused its own attempt'
+    ],
+    [
+      { kind: 'lesson_proposed', ...lesson, memoryId: 'memory' },
+      'PM proposed a lesson about the Vision of the Mission Launch'
+    ],
+    [
+      { kind: 'lesson_already_proposed', ...lesson, about: 'mission' },
+      'PM proposed no lesson about the Mission Launch: the same one already waits for review'
+    ],
+    [
+      { kind: 'lesson_not_proposed', ...lesson, cause: refused },
+      'PM could not propose a lesson about the Vision of the Mission Launch'
+    ],
+    [
+      { kind: 'blocker_filed', taskId: 't1', blockerTaskId: 't2', created: true, errorClass: 'StepFailed' },
+      'PM filed KIT-9 Kitman bug, a bug in Kitman, as what blocks KIT-1 Fix login'
+    ],
+    [
+      { kind: 'blocker_filed', taskId: 't1', blockerTaskId: 't2', created: false, errorClass: 'StepFailed' },
+      'PM found KIT-9 Kitman bug, a bug in Kitman, as what blocks KIT-1 Fix login'
+    ],
+    [
+      { kind: 'blocker_not_filed', taskId: 't1', cause: refused },
+      'PM could not file the Kitman bug that blocks KIT-1 Fix login'
+    ],
+    [
+      {
+        kind: 'bug_asked',
+        blockerTaskId: 't2',
+        questionId: 'q',
+        runIds: ['run-1'],
+        errorClass: 'StepFailed',
+        recommendation: 'Send'
+      },
+      'PM asked a person to report KIT-9 Kitman bug to Kitman'
+    ],
+    [
+      { kind: 'bug_not_asked', blockerTaskId: 't2', cause: refused },
+      'PM could not ask a person to report KIT-9 Kitman bug to Kitman'
+    ],
+    [{ kind: 'bug_sent', blockerTaskId: 't2', feedbackId: 'f' }, 'PM reported KIT-9 Kitman bug to Kitman'],
+    [
+      { kind: 'bug_sent', blockerTaskId: 't2', feedbackId: 'f', questionId: 'q' },
+      'PM reported KIT-9 Kitman bug to Kitman, as a person chose'
+    ],
+    [
+      { kind: 'bug_not_sent', blockerTaskId: 't2', cause: { kind: 'declined' } },
+      'PM did not report KIT-9 Kitman bug to Kitman: a person chose not to'
+    ],
+    [
+      { kind: 'bug_not_linked', blockerTaskId: 't2', feedbackId: 'f', cause: refused },
+      'PM could not have KIT-9 Kitman bug wait on the fix of its report'
+    ],
+    [{ kind: 'run_recovered', runId: 'run-1' }, 'PM recovered the Build Run on KIT-1: nothing was moving it'],
+    [{ kind: 'run_not_recovered', runId: 'run-1', cause: refused }, 'PM could not recover the Build Run on KIT-1'],
+    [
+      { kind: 'land_started', missionId: 'm1', startedRunId: 'run-2', branch: 'launch', releases: true },
+      'PM started to land launch of the Mission Launch: every Task of the Mission is done'
+    ],
+    [
+      { kind: 'land_started', missionId: 'm1', startedRunId: 'run-2', branch: 'launch', releases: false },
+      'PM started to land launch of the Mission Launch: every Task of the Mission is done, and no Release follows, as its release trigger is manual'
+    ],
+    [
+      {
+        kind: 'land_not_started',
+        missionId: 'm1',
+        branch: 'launch',
+        cause: { kind: 'already-delivering', detail: 'raw words' }
+      },
+      'PM did not start to land launch of the Mission Launch: another Run already delivers it'
+    ],
+    [
+      { kind: 'plan_failed', missionId: 'm1', runId: 'run-2', detail: 'raw words' },
+      'PM could not have the Mission Launch planned'
+    ],
+    [
+      { kind: 'plan_not_asked', missionId: 'm1', cause: refused, detail: 'raw words' },
+      'PM could not ask a person how to plan the Mission Launch'
+    ],
+    [
+      { kind: 'mission_activated', missionId: 'm1', runId: 'run-2' },
+      'PM set the Mission Launch active: its Tasks are filed'
+    ]
+  ]
+
+  it.each(told)('tells %j, with its raw words left to the Details', (fact, line) => {
+    expect(narratePmFacts([{ fact, refs }])).toBe(line)
+    expect(pmFactDetails(fact).includes('raw words') || pmFactDetails(fact).includes('Dropped: raw words')).toBe(
+      JSON.stringify(fact).includes('raw words')
+    )
   })
 
   it('keeps the raw words of Kitman, a failure and a legacy action out of the sentence', () => {

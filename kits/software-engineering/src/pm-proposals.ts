@@ -1,5 +1,4 @@
 import {
-  action,
   type ActionSubjectType,
   proposeMission,
   reviseMissionProposal,
@@ -13,6 +12,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { pm } from './agents'
+import { pmAction } from './pm-action'
 
 const ProposedFields = {
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
@@ -124,8 +124,7 @@ export const proposeMissions = (visionId: string, key: string, reason: string, a
       fact: PmFact,
       { why, kind = fact.kind }: { readonly why?: string; readonly kind?: string } = {}
     ) =>
-      action(name, {
-        v: 1,
+      pmAction(name, {
         kind,
         subject,
         fact,

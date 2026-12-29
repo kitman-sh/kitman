@@ -1,6 +1,4 @@
 import {
-  action,
-  type FailureStanding,
   type ActionSubjectType,
   capabilitiesOf,
   defineLoop,
@@ -38,6 +36,7 @@ import { hostFailureOf, recordHostFailure } from './pm-host-outage'
 import { pm } from './agents'
 import build from './build'
 import land from './land'
+import { pmAction, refusedCause, settledCause } from './pm-action'
 import { pmAnswerOf, pmAsk, PmQuestionKind } from './pm-ask'
 import { followKitmanBugAnswer, rebuildAfterFix } from './pm-kitman-fault'
 import {
@@ -58,7 +57,7 @@ import {
   type ReleaseQuestion,
   releaseQuestionStep
 } from './pm-release-failure'
-import { settledWords, standingOf, taskClosed } from './pm-standing'
+import { standingOf, taskClosed } from './pm-standing'
 import { type ReportCause, reportHealth, startReporting } from './pm-update'
 import conductor from './conductor'
 import {
@@ -93,7 +92,7 @@ export const missionEventTypes = [
 ] as const
 
 /** The reason the PM recovers an idle Run with; a Run whose record holds it was already recovered once. */
-export const recoveryReason = 'The PM recovered this Run: nothing was moving it'
+const recoveryReason = 'The PM recovered this Run: nothing was moving it'
 
 /** Failures only a person resolves, and why: a refused approval, a declined human-only Question, a conflicted branch. */
 const personOnly: ReadonlyMap<string, string> = new Map([
@@ -248,7 +247,7 @@ const askAboutStalled = (stalled: Stalled, situation: string, cause: PmCause, as
         ? { kind: 'not_asked', ...aboutStalled(stalled), cause, detail: clipped(opened.refused) }
         : { kind: 'asked', ...aboutStalled(stalled), questionId: opened.questionId, cause }
 
-    yield* action(`asked_${ended}:${stalled.key}`, { v: 1, at, kind: fact.kind, subject, fact })
+    yield* pmAction(`asked_${ended}:${stalled.key}`, { at, kind: fact.kind, subject, fact })
   })
 
 /** Whether the Child Run is the take-over Build a PM of the Mission started, which the PM follows itself. */
@@ -311,8 +310,7 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
     const run = { type: 'run' as const, id: runId }
 
     if (parentRunId !== undefined && !(yield* ownTakeover(`pm_parent:${key}`, missionId, data)))
-      return yield* action(`left_to_parent:${key}`, {
-        v: 1,
+      return yield* pmAction(`left_to_parent:${key}`, {
         at,
         kind: 'left_to_parent',
         subject: run,
@@ -320,12 +318,11 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
       })
 
     if (releaseLoops.has(loop ?? ''))
-      return yield* action(`not_followed:${key}`, {
-        v: 1,
+      return yield* pmAction(`not_followed:${key}`, {
         at,
         kind: 'not_followed',
         subject: { type: 'release', id: runId },
-        reason: clipped(`Left to its release.finished, which asks the lead: ${why}`)
+        fact: { kind: 'release_awaited', runId, ended }
       })
 
     const standingAskedAs = (name: string, askedAs: string) =>
@@ -340,8 +337,7 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
         : failedStanding
 
     if (!standing.needed)
-      return yield* action(`not_needed:${key}`, {
-        v: 1,
+      return yield* pmAction(`not_needed:${key}`, {
         at,
         kind: 'not_needed',
         subject: run,
@@ -400,15 +396,14 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
     ).pipe(
       Effect.map(started => started.runId),
       Effect.catchTag('StepFailed', refused =>
-        ask(`Kitman refused a new Conductor for it: ${refused.reason}`, refusedCause(refused), again).pipe(
+        ask(`Kitman refused a new Conductor for it: ${refused.reason}`, refusedCause(refused.reason), again).pipe(
           Effect.as(undefined)
         )
       )
     )
 
     if (started !== undefined)
-      yield* action(`conductor_started:${key}`, {
-        v: 1,
+      yield* pmAction(`conductor_started:${key}`, {
         at,
         kind: 'conductor_started',
         subject: stalledSubject(stalled),
@@ -422,27 +417,6 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
         }
       })
   })
-
-/** Why stalled work needs nothing of the PM any more. */
-const settledCause = ({ why, byRunId }: FailureStanding): PmCause => {
-  if (why === undefined) return { kind: 'nothing-needed' }
-
-  switch (why) {
-    case 'task_done':
-      return { kind: 'task-done' }
-    case 'task_canceled':
-      return { kind: 'task-canceled' }
-    case 'superseded':
-      return { kind: 'superseded', ...(byRunId === undefined ? undefined : { byRunId }) }
-    case 'before_version':
-      return { kind: 'before-version' }
-  }
-}
-
-const refusedCause = ({ reason }: { readonly reason: string }): PmCause => ({
-  kind: 'refused',
-  detail: clipped(reason)
-})
 
 const stepFailedCause = (detail: string): PmCause => ({ kind: 'step-failed', detail: clipped(detail) })
 
@@ -472,15 +446,14 @@ const retryOnce = (data: RecordedEvent['data'], stalled: Stalled, cause: string,
       Effect.catchTag('StepFailed', refused =>
         ask(
           `Kitman refused its retry: ${refused.reason}`,
-          refusedCause(refused),
+          refusedCause(refused.reason),
           `Start it again: ${cause} is a failure of its infrastructure, which may well pass on another attempt`
         ).pipe(Effect.as(false))
       )
     )
 
     if (retried)
-      yield* action(`retried:${key}`, {
-        v: 1,
+      yield* pmAction(`retried:${key}`, {
         at,
         kind: 'retried',
         subject: { type: 'run', id: runId },
@@ -512,8 +485,7 @@ const followFailedBuild = (
 
       if (stuck === undefined) return yield* ask('It failed again after the PM retried it', { kind: 'again' })
 
-      yield* action(`handed_on:${key}`, {
-        v: 1,
+      yield* pmAction(`handed_on:${key}`, {
         at,
         kind: 'handed_on',
         subject: { type: 'task', id: stuck.needed.taskId },
@@ -526,8 +498,7 @@ const followFailedBuild = (
     const forPerson = personOnly.get(errorClass)
 
     if (forPerson !== undefined) {
-      yield* action(`not_retried:${key}`, {
-        v: 1,
+      yield* pmAction(`not_retried:${key}`, {
         at,
         kind: 'not_retried',
         subject: run,
@@ -546,22 +517,20 @@ const followFailedBuild = (
     const retried = yield* retryRun(`retry:${key}`, runId, retryRunReason(reason, data)).pipe(
       Effect.as(true),
       Effect.catchTag('StepFailed', refused =>
-        action(`not_retried:${key}`, {
-          v: 1,
+        pmAction(`not_retried:${key}`, {
           at,
           kind: 'not_retried',
           subject: run,
-          fact: { kind: 'not_retried', ...aboutStalled(stalled), cause: refusedCause(refused) }
+          fact: { kind: 'not_retried', ...aboutStalled(stalled), cause: refusedCause(refused.reason) }
         }).pipe(
-          Effect.andThen(ask(`Kitman refused its retry: ${refused.reason}`, refusedCause(refused))),
+          Effect.andThen(ask(`Kitman refused its retry: ${refused.reason}`, refusedCause(refused.reason))),
           Effect.as(false)
         )
       )
     )
 
     if (retried)
-      yield* action(`retried:${key}`, {
-        v: 1,
+      yield* pmAction(`retried:${key}`, {
         at,
         kind: 'retried',
         subject: run,
@@ -731,8 +700,7 @@ const handOnPlanReview = (at: string, questionId: string) =>
     )
 
     if (handed)
-      yield* action(`handed_on:${questionId}`, {
-        v: 1,
+      yield* pmAction(`handed_on:${questionId}`, {
         at,
         kind: 'handed_on',
         subject: { type: 'question', id: questionId },
@@ -789,8 +757,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const subject = { type: 'question' as const, id: questionId }
 
     const journal = (fact: PmFact, reason?: string) =>
-      action(`${fact.kind}:${questionId}`, {
-        v: 1,
+      pmAction(`${fact.kind}:${questionId}`, {
         at: asked.at,
         kind: fact.kind,
         subject,
@@ -798,7 +765,8 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
         ...(reason === undefined ? undefined : { reason })
       })
 
-    const skipped = (refused: StepFailed) => journal({ kind: 'skipped', questionId, cause: refusedCause(refused) })
+    const skipped = (refused: StepFailed) =>
+      journal({ kind: 'skipped', questionId, cause: refusedCause(refused.reason) })
 
     const pass = (why: string, cause: PmCause) =>
       passTurn(`pass:${questionId}`, questionId, clipped(`Passed: ${why}`)).pipe(
@@ -810,7 +778,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const refusedWith = (what: string) => (refused: StepFailed) =>
       refused.code !== undefined && settledCodes.has(refused.code)
         ? skipped(refused)
-        : pass(`Kitman refused ${what}: ${refused.reason}`, refusedCause(refused))
+        : pass(`Kitman refused ${what}: ${refused.reason}`, refusedCause(refused.reason))
 
     const grounds = yield* pmQuestionGrounds(`grounds:${questionId}`, questionId).pipe(
       Effect.asSome,
@@ -923,8 +891,7 @@ export const steeredTurn = (
       })
     )
 
-    yield* action(`steered_turn:${round}`, {
-      v: 1,
+    yield* pmAction(`steered_turn:${round}`, {
       kind: 'steered',
       subject,
       reason: read.reply,
@@ -962,31 +929,32 @@ const recoverIdle = (missionId: string, event: RecordedEvent, asked: Asked) =>
     const outcome = yield* recoverRun(`recover:${event.sequence}`, { missionId, runId, reason: recoveryReason }).pipe(
       Effect.map(recovery => recovery.outcome),
       Effect.catchTag('StepFailed', refused =>
-        action(`not_recovered:${event.sequence}`, {
-          v: 1,
+        pmAction(`not_recovered:${event.sequence}`, {
           at,
           kind: 'not_recovered',
           subject: run,
-          reason: `Not recovered: Kitman refused its recovery: ${refused.reason}`
+          fact: {
+            kind: 'run_not_recovered',
+            ...aboutRun({ runId, taskId }),
+            cause: refusedCause(refused.reason)
+          }
         }).pipe(Effect.as('refused' as const))
       )
     )
 
     if (outcome === 'recovered')
-      yield* action(`recovered:${event.sequence}`, {
-        v: 1,
+      yield* pmAction(`recovered:${event.sequence}`, {
         at,
         kind: 'recovered',
         subject: run,
-        reason: recoveryReason
+        fact: { kind: 'run_recovered', ...aboutRun({ runId, taskId }) }
       })
 
     if (outcome !== 'already_recovered') return
 
     const needed = taskId === undefined ? undefined : diagnosisNeededOf({ taskId, runId })
 
-    yield* action(`handed_on:${event.sequence}`, {
-      v: 1,
+    yield* pmAction(`handed_on:${event.sequence}`, {
       at,
       kind: 'handed_on',
       subject: needed === undefined ? run : { type: 'task', id: needed.taskId },
@@ -1032,8 +1000,7 @@ const catchUpFailure = (missionId: string, failed: CaughtUpFailure, source: stri
     const { occurredAt, ...data } = failed
 
     if (failed.restricted !== true)
-      yield* action(`caught_up:${failed.runId}:${failed.attempt}`, {
-        v: 1,
+      yield* pmAction(`caught_up:${failed.runId}:${failed.attempt}`, {
         at: occurredAt,
         kind: 'run.failed',
         subject: { type: 'run', id: failed.runId },
@@ -1051,8 +1018,7 @@ const catchUpFailure = (missionId: string, failed: CaughtUpFailure, source: stri
 
 /** An open Question from before the Child Run started, read as its `run.question_asked` would be. */
 const catchUpQuestion = (missionId: string, question: CaughtUpQuestion) =>
-  action(`caught_up:question:${question.questionId}`, {
-    v: 1,
+  pmAction(`caught_up:question:${question.questionId}`, {
     at: question.occurredAt,
     kind: 'run.question_asked',
     subject: { type: 'run', id: question.runId },
@@ -1078,8 +1044,7 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
     const at = event.occurredAt
 
     if (runId === undefined)
-      return yield* action(`not_followed:${event.sequence}`, {
-        v: 1,
+      return yield* pmAction(`not_followed:${event.sequence}`, {
         at,
         kind: 'not_followed',
         subject: { type: 'mission', id: missionId },
@@ -1119,8 +1084,7 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
     const ask = (situation: string, cause: PmCause) => askAboutStalled(stalled, situation, cause, asked)
 
     if (parentRunId !== undefined && !(yield* ownTakeover(`pm_parent_partial:${key}`, missionId, data)))
-      return yield* action(`left_to_parent:${key}`, {
-        v: 1,
+      return yield* pmAction(`left_to_parent:${key}`, {
         at,
         kind: 'left_to_parent',
         subject,
@@ -1136,8 +1100,7 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
       actedAs: [`asked_partial:${key}`]
     })
 
-    const notNeeded = action(`not_needed_partial:${key}`, {
-      v: 1,
+    const notNeeded = pmAction(`not_needed_partial:${key}`, {
       at,
       kind: 'not_needed',
       subject: { type: 'run', id: runId },
@@ -1176,13 +1139,12 @@ const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<
     ).pipe(
       Effect.map(run => run.runId),
       Effect.catchTag('StepFailed', refused =>
-        ask(`Kitman refused its Conductor: ${refused.reason}`, refusedCause(refused)).pipe(Effect.as(undefined))
+        ask(`Kitman refused its Conductor: ${refused.reason}`, refusedCause(refused.reason)).pipe(Effect.as(undefined))
       )
     )
 
     if (started !== undefined)
-      yield* action(`conductor_started:${key}`, {
-        v: 1,
+      yield* pmAction(`conductor_started:${key}`, {
         at,
         kind: 'conductor_started',
         subject,
@@ -1254,25 +1216,22 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
 
     const subject = { type: 'mission' as const, id: mission.id }
 
-    const record = (key: string, kind: 'land_started' | 'land_not_started', reason: string) =>
-      action(`${kind}:${key}`, { v: 1, ...(at === undefined ? undefined : { at }), kind, subject, reason })
+    const record = (key: string, fact: Extract<PmFact, { readonly kind: 'land_started' | 'land_not_started' }>) =>
+      pmAction(`${fact.kind}:${key}`, { ...(at === undefined ? undefined : { at }), kind: fact.kind, subject, fact })
+
+    const notStarted = (key: string, cause: PmCause) =>
+      record(key, { kind: 'land_not_started', missionId: mission.id, branch: source, cause })
 
     const repositories = mission.branchRepositories ?? []
 
-    if (repositories.length === 0)
-      yield* record(
-        name,
-        'land_not_started',
-        `Not started the Land of ${source}: every Task of the Mission is done, but Kitman knows no repository its Delivery Owner may see where their work merged into it and still has to be delivered`
-      )
+    if (repositories.length === 0) yield* notStarted(name, { kind: 'no-repository' })
 
     for (const { openDelivery, ...repository } of repositories) {
       const { repoBindingId, releaseTrigger = mission.releaseTrigger } = repository
       const key = `${name}:${repoBindingId}`
-      const releases = releaseTrigger === 'manual' ? '; it starts no Release, as the release trigger is manual' : ''
 
       if (openDelivery !== undefined) {
-        yield* record(key, 'land_not_started', `Not started a Land of ${source}: ${openDelivery} already delivers it`)
+        yield* notStarted(key, { kind: 'already-delivering', detail: openDelivery })
         continue
       }
 
@@ -1282,15 +1241,15 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
         scope: { missionId: mission.id }
       }).pipe(
         Effect.andThen(started =>
-          record(
-            key,
-            'land_started',
-            `Started Land ${started.runId} of ${source}, as every Task of the Mission is done${releases}`
-          )
+          record(key, {
+            kind: 'land_started',
+            missionId: mission.id,
+            startedRunId: started.runId,
+            branch: source,
+            releases: releaseTrigger !== 'manual'
+          })
         ),
-        Effect.catchTag('StepFailed', refused =>
-          record(key, 'land_not_started', `Not started the Land of ${source}: Kitman refused it: ${refused.reason}`)
-        )
+        Effect.catchTag('StepFailed', refused => notStarted(key, refusedCause(refused.reason)))
       )
     }
 
@@ -1358,8 +1317,7 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
     const cause: PmCause = { kind: 'answer', questionId }
 
     const journal = (kind: AnswerOutcome, fact: PmFact, reason?: string) =>
-      action(`${kind}:${questionId}`, {
-        v: 1,
+      pmAction(`${kind}:${questionId}`, {
         at,
         kind,
         subject,
@@ -1518,8 +1476,7 @@ export const startReadyGate = (name: string, missionId: string, at?: string) =>
   startGate(name, missionId).pipe(
     Effect.tap(started =>
       started._tag === 'Started'
-        ? action(`gate_started:${name}`, {
-            v: 1,
+        ? pmAction(`gate_started:${name}`, {
             ...(at === undefined ? undefined : { at }),
             kind: 'gate_started',
             subject: { type: 'task', id: started.taskId },
@@ -1529,12 +1486,11 @@ export const startReadyGate = (name: string, missionId: string, at?: string) =>
     ),
     Effect.as<GateState>('moved'),
     Effect.catchTag('StepFailed', refused =>
-      action(`gate_not_started:${name}`, {
-        v: 1,
+      pmAction(`gate_not_started:${name}`, {
         ...(at === undefined ? undefined : { at }),
         kind: 'gate_not_started',
         subject: { type: 'mission', id: missionId },
-        fact: { kind: 'gate_not_started', missionId, cause: refusedCause(refused) }
+        fact: { kind: 'gate_not_started', missionId, cause: refusedCause(refused.reason) }
       }).pipe(Effect.as<GateState>(refused.code === 'gate_not_ready' ? 'unchecked' : 'refused'))
     )
   )
@@ -1551,8 +1507,7 @@ const releaseUnblocked = (missionId: string, round: number, refusal: Refusal) =>
     Effect.tap(() => Effect.sync(() => delete refusal.reason)),
     Effect.flatMap(({ released }) =>
       Effect.forEach(released, task =>
-        action(`released:${round}:${task.taskId}`, {
-          v: 1,
+        pmAction(`released:${round}:${task.taskId}`, {
           kind: 'released',
           subject: { type: 'task', id: task.taskId },
           fact: movedFact(task, { kind: 'nothing-blocks' }, 'released')
@@ -1564,11 +1519,10 @@ const releaseUnblocked = (missionId: string, round: number, refusal: Refusal) =>
 
       refusal.reason = refused.reason
 
-      return action(`not_released:${round}`, {
-        v: 1,
+      return pmAction(`not_released:${round}`, {
         kind: 'not_released',
         subject: { type: 'mission', id: missionId },
-        fact: { kind: 'not_released', missionId, cause: refusedCause(refused) }
+        fact: { kind: 'not_released', missionId, cause: refusedCause(refused.reason) }
       })
     })
   )
@@ -1662,8 +1616,7 @@ const journalClassification = (name: string, at: string, classified: ReleaseClas
     case 'DeployPending':
       return Effect.void
     case 'ReleaseChecked':
-      return action(name, {
-        v: 1,
+      return pmAction(name, {
         at,
         kind: 'release_checked',
         subject,
@@ -1676,16 +1629,14 @@ const journalClassification = (name: string, at: string, classified: ReleaseClas
       })
     // Handed on to askAboutFailedRelease, which asks the lead.
     case 'ReleaseFailed':
-      return action(name, {
-        v: 1,
+      return pmAction(name, {
         at,
         kind: 'handed_on',
         subject,
         fact: { kind: 'handed_on', to: 'diagnosis', runId: classified.runId, cause: { kind: 'release-failed' } }
       })
     case 'DeployFailed':
-      return action(name, {
-        v: 1,
+      return pmAction(name, {
         at,
         kind: 'handed_on',
         subject,
@@ -1788,12 +1739,11 @@ export default defineLoop({
           })
 
           if (!standing.needed)
-            return yield* action(`not_needed:${key}`, {
-              v: 1,
+            return yield* pmAction(`not_needed:${key}`, {
               at: event.occurredAt,
               kind: 'not_needed',
               subject: { type: 'release', id: failedRelease.runId },
-              reason: `Nothing to do: ${settledWords(standing)}`
+              fact: { kind: 'release_not_needed', runId: failedRelease.runId, cause: settledCause(standing) }
             })
 
           const question = yield* askAboutFailedRelease(key, missionId, failedRelease, event.occurredAt)

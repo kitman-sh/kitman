@@ -59,6 +59,7 @@ const fieldKinds: ReadonlyMap<string, EntityKind> = new Map(
     taskId: 'task',
     taskIds: 'task',
     blockerTaskId: 'task',
+    splitOffTaskId: 'task',
     gateTaskId: 'task',
     parentId: 'task',
     previousParentId: 'task',

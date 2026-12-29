@@ -1,14 +1,9 @@
 import { describe, expect, it } from 'bun:test'
-import {
-  actionsOfJournal,
-  scriptedFailure,
-  testLoop,
-  type RecordedEvent,
-  type ProposalGrounds
-} from '@kitman-sh/sdk/loop'
+import { scriptedFailure, testLoop, type RecordedEvent, type ProposalGrounds } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import pm from './pm'
+import { pmActionsOf } from './pm-update.test-support'
 
 const visionId = 'vision-1'
 
@@ -239,7 +234,7 @@ describe('pm shaping its Vision', () => {
       'withdraw:start:p-stale'
     ])
     expect(
-      actionsOfJournal(ran.journal.activities)
+      pmActionsOf(ran.journal.activities)
         .filter(({ entry }) => entry.subject.type === 'proposal')
         .map(({ entry }) => [entry.fact, entry.reason])
     ).toEqual([
@@ -279,7 +274,7 @@ describe('pm shaping its Vision', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(actionsOfJournal(ran.journal.activities).map(({ entry }) => [entry.kind, entry.subject.type])).toEqual([
+    expect(pmActionsOf(ran.journal.activities).map(({ entry }) => [entry.kind, entry.subject.type])).toEqual([
       ['refused', 'vision'],
       ['shape_failed', 'vision']
     ])
@@ -346,15 +341,15 @@ describe('pm shaping its Vision', () => {
     })
 
     expect(Exit.isSuccess(ran.result)).toBe(true)
-    expect(actionsOfJournal(ran.journal.activities).map(({ entry }) => [entry.kind, entry.subject.id])).toEqual([
+    expect(pmActionsOf(ran.journal.activities).map(({ entry }) => [entry.kind, entry.subject.id])).toEqual([
       ['refused', 'p-person']
     ])
   })
 })
 
 describe('pm shaping a Vision it cannot or need not change', () => {
-  const visionActions = (ran: { readonly journal: { readonly activities: Parameters<typeof actionsOfJournal>[0] } }) =>
-    actionsOfJournal(ran.journal.activities)
+  const visionActions = (ran: { readonly journal: { readonly activities: Parameters<typeof pmActionsOf>[0] } }) =>
+    pmActionsOf(ran.journal.activities)
       .map(({ entry }) => entry)
       .filter(entry => entry.subject.type === 'vision' && entry.subject.id === visionId)
 

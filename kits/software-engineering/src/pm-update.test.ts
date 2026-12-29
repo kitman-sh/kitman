@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 import {
-  actionsOfJournal,
   type DraftUpdateRequest,
   type MissionHealth,
   type MissionStanding,
@@ -13,6 +12,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import pmMission from './pm-mission'
 import { doneReport, withReport } from './pm-update'
+import { pmActionsOf } from './pm-update.test-support'
 
 const missionId = 'mission-1'
 
@@ -102,10 +102,13 @@ type Script = Omit<Parameters<typeof testLoop>[1], 'input'>
 const run = (host: ReturnType<typeof missionHost>, script: Script) =>
   Effect.runPromise(testLoop(pmMission, { input: { missionId }, activities: host.activities, ...script }))
 
-const updates = (journal: Parameters<typeof actionsOfJournal>[0]) =>
-  actionsOfJournal(journal).flatMap(({ entry }) =>
-    entry.kind.startsWith('update_') ? [[entry.kind, entry.reason]] : []
+const updates = (journal: Parameters<typeof pmActionsOf>[0]) =>
+  pmActionsOf(journal).flatMap(({ entry }) =>
+    entry.kind.startsWith('update_') ? [[entry.kind, entry.fact] as const] : []
   )
+
+/** What a fact says of a Mission parked Tasks put at risk. */
+const atRisk = { missionId, health: 'at_risk', lastHealth: 'on_track', detail: 'the PM parked KIT-1' } as const
 
 const drafted = (host: ReturnType<typeof missionHost>): [string, MissionHealth][] =>
   [...host.drafts].map(([key, { health }]) => [key, health])
@@ -134,7 +137,7 @@ describe('a Mission Update on a change of health', () => {
     expect(host.drafts.get('101:mission.lead_changed')?.note).toBe(prose.note)
     expect(updates(ran.journal.activities)[0]).toEqual([
       'update_drafted',
-      'Health moved from on track to at risk: the PM parked KIT-1.'
+      { kind: 'update_drafted', ...atRisk, updateId: 'update-1' }
     ])
     expect(ran.agentLaunches.filter(launch => launch.agent === 'writer').map(launch => launch.steers)).toEqual([
       'leave',
@@ -174,7 +177,13 @@ describe('a Mission Update on a change of health', () => {
     expect(drafted(host)[0]).toEqual(['101:mission.lead_changed', 'on_track'])
     expect(host.drafts.get('101:mission.lead_changed')?.note).toBe('It is on track: no Task is parked.')
     expect(host.drafts.size).toBe(2)
-    expect(updates(ran.journal.activities)[0]?.[1]).toBe('First health reported, on track: no Task is parked.')
+    expect(updates(ran.journal.activities)[0]?.[1]).toEqual({
+      kind: 'update_drafted',
+      missionId,
+      health: 'on_track',
+      detail: 'no Task is parked',
+      updateId: 'update-1'
+    })
   })
 
   it('is tried again at the next Event when Kitman refused it, journaling the refusal once and writing it once', async () => {
@@ -193,6 +202,11 @@ describe('a Mission Update on a change of health', () => {
       'update_drafted',
       'update_drafted'
     ])
+    expect(updates(ran.journal.activities)[0]?.[1]).toEqual({
+      kind: 'update_not_drafted',
+      ...atRisk,
+      cause: { kind: 'refused', detail: 'Nobody can approve it' }
+    })
     expect(host.drafts.get('103:mission.lead_changed')?.note).toBe(prose.note)
   })
 })
@@ -217,9 +231,9 @@ describe('a Mission Update on an occasion', () => {
     ] as const
 
     expect(drafted(host)).toEqual(both.map(pair => [...pair]))
-    expect(updates(ran.journal.activities)).toEqual([
-      ['update_drafted', 'Milestone Beta closed.'],
-      ['update_drafted', 'Its Mission completed.']
+    expect(updates(ran.journal.activities)).toMatchObject([
+      ['update_drafted', { occasion: { kind: 'milestone-closed', milestone: 'Beta' }, updateId: 'update-1' }],
+      ['update_drafted', { occasion: { kind: 'mission-completed' }, updateId: 'update-2' }]
     ])
     expect(host.drafts.get('900:mission.completed')?.note).toBe(
       'All of it shipped.\n\nReleased:\n- KIT-1 Title of KIT-1: released in 1.2.0'
@@ -262,9 +276,9 @@ describe('a Mission Update on an occasion', () => {
       ['900:mission.completed', 'on_track'],
       ['time:2026-12-11T10:00:00.000Z', 'at_risk']
     ])
-    expect(updates(again.journal.activities)).toEqual([
-      ['update_drafted', 'Health moved from on track to at risk: the PM parked KIT-1.'],
-      ['update_drafted', 'Its Mission completed.']
+    expect(updates(again.journal.activities)).toMatchObject([
+      ['update_drafted', atRisk],
+      ['update_drafted', { occasion: { kind: 'mission-completed' } }]
     ])
   })
 
@@ -274,9 +288,10 @@ describe('a Mission Update on an occasion', () => {
 
     expect(drafted(host)[0]).toEqual(['101:milestone.closed', 'at_risk'])
     expect(host.drafts.size).toBe(2)
-    expect(updates(ran.journal.activities)[0]?.[1]).toBe(
-      'Milestone Beta closed; health moved from on track to at risk: the PM parked KIT-1.'
-    )
+    expect(updates(ran.journal.activities)[0]?.[1]).toMatchObject({
+      ...atRisk,
+      occasion: { kind: 'milestone-closed', milestone: 'Beta' }
+    })
   })
 })
 
@@ -315,10 +330,11 @@ describe('a Mission Update when time alone changes health', () => {
       [`time:${deadline}`, 'off_track'],
       ['900:mission.completed', 'off_track']
     ])
-    expect(updates(ran.journal.activities)[0]).toEqual([
-      'update_drafted',
-      'Health moved from on track to off track: its target date 2026-12-20 passed before it was completed.'
-    ])
+    expect(updates(ran.journal.activities)[0]?.[1]).toMatchObject({
+      health: 'off_track',
+      lastHealth: 'on_track',
+      detail: 'its target date 2026-12-20 passed before it was completed'
+    })
   })
 
   it('wakes first when the forecast passes the target date', async () => {

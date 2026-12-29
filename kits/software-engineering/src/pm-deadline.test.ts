@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 import {
-  actionsOfJournal,
   type DraftUpdateRequest,
   type MissionStanding,
   type OpenQuestionRequest,
@@ -15,6 +14,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import { cutScope, keepGoing } from './pm-deadline'
 import pmMission from './pm-mission'
+import { workActionsOf } from './pm-update.test-support'
 
 const missionId = 'mission-1'
 
@@ -99,9 +99,7 @@ const deadlineQuestions = (ran: Ran): readonly (OpenQuestionRequest & { readonly
   ran.openedQuestions.map(({ step, request }) => ({ step, ...request }))
 
 const actionsOf = (ran: Ran) =>
-  actionsOfJournal(ran.journal.activities).flatMap(({ entry }) =>
-    entry.kind.startsWith('update_') ? [] : [[entry.kind, entry.reason]]
-  )
+  workActionsOf(ran.journal.activities).map(({ entry }) => [entry.kind, entry.fact] as const)
 
 const late = (fields: Partial<MissionStanding> = {}) => standing({ at: '2026-12-18T00:00:00.000Z', ...fields })
 
@@ -167,7 +165,14 @@ describe("a Mission's target date at risk", () => {
     expect(actionsOf(ran)).toEqual([
       [
         'asked',
-        'Asked the lead about the target date 2026-12-20, recommending "Cut scope": 1 of its 2 open Tasks fit before 2026-12-20, so cutting 1 keeps the date'
+        {
+          kind: 'deadline_asked',
+          missionId,
+          targetDate: '2026-12-20',
+          questionId,
+          recommendation: cutScope,
+          detail: '1 of its 2 open Tasks fit before 2026-12-20, so cutting 1 keeps the date'
+        }
       ]
     ])
   })
@@ -245,7 +250,15 @@ describe("a Mission's target date at risk", () => {
     })
 
     expect(actionsOf(ran)).toEqual([
-      ['not_asked', 'Not asked: Kitman refused its Question about the target date 2026-12-20: No one can see it']
+      [
+        'not_asked',
+        {
+          kind: 'deadline_not_asked',
+          missionId,
+          targetDate: '2026-12-20',
+          cause: { kind: 'refused', detail: 'No one can see it' }
+        }
+      ]
     ])
   })
 })
@@ -268,7 +281,7 @@ describe("the lead's answer about the target date", () => {
       expect(ran.steps.filter(step => step.kind === 'move_target_date').map(step => step.name)).toEqual([moveStep])
       expect(actionsOf(ran).at(-1)).toEqual([
         'target_date_moved',
-        `Moved the target date to ${targetDate} on the answer to Question ${questionId}`
+        { kind: 'target_date_moved', missionId, targetDate, questionId }
       ])
     }
   })
@@ -292,9 +305,9 @@ describe("the lead's answer about the target date", () => {
   })
 
   it('changes nothing by itself when it is to cut scope or keep going', async () => {
-    for (const [answer, kind] of [
-      [cutScope, 'scope_cut_chosen'],
-      [keepGoing, 'kept_going']
+    for (const [answer, kind, chosen] of [
+      [cutScope, 'scope_cut_chosen', 'cut-scope'],
+      [keepGoing, 'kept_going', 'keep-going']
     ] as const) {
       const ran = await run({
         standings: () => late(),
@@ -302,6 +315,13 @@ describe("the lead's answer about the target date", () => {
       })
 
       expect(actionsOf(ran).map(([kind]) => kind)).toEqual(['asked', kind])
+      expect(actionsOf(ran).at(-1)?.[1]).toEqual({
+        kind: 'deadline_answered',
+        missionId,
+        targetDate: '2026-12-20',
+        questionId,
+        answer: chosen
+      })
       expect(ran.steps.filter(step => step.kind === 'move_target_date')).toEqual([])
     }
   })
@@ -315,7 +335,10 @@ describe("the lead's answer about the target date", () => {
       hostSteps: { [moveStep]: TargetDateNotMoved.make({ reason }) }
     })
 
-    expect(actionsOf(ran).at(-1)).toEqual(['target_date_not_moved', `Not applied: ${reason}`])
+    expect(actionsOf(ran).at(-1)).toEqual([
+      'target_date_not_moved',
+      { kind: 'target_date_not_moved', missionId, questionId, cause: { kind: 'refused', detail: reason } }
+    ])
     expect(ran.openedQuestions).toHaveLength(1)
   })
 
@@ -328,7 +351,12 @@ describe("the lead's answer about the target date", () => {
 
     expect(actionsOf(ran).at(-1)).toEqual([
       'target_date_move_failed',
-      `This Run could not carry out the answer to Question ${questionId}: Another Run is the PM of the Mission`
+      {
+        kind: 'target_date_not_moved',
+        missionId,
+        questionId,
+        cause: { kind: 'not-carried-out', detail: 'Another Run is the PM of the Mission' }
+      }
     ])
   })
 

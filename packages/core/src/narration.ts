@@ -2,6 +2,7 @@ import { actorEntity, actorOfRunEvent, type EntityKind, type EntityRef } from '.
 import type { ReadableEventTypeName } from './event-reads'
 import type { PmCause, PmFact, PmRunEnding, ReadPmFact } from './pm-fact'
 import type { RunEventType } from './run-event'
+import type { RunnerHostCause } from './runner-host-cause'
 import * as RuntimeType from './runtime-type'
 import type { JsonObject, JsonValue } from './runtime-type'
 
@@ -314,6 +315,14 @@ const agreeing =
 
 type CauseSentences = { readonly [Kind in PmCause['kind']]: CauseWords<Extract<PmCause, { kind: Kind }>> }
 
+/** What is wrong with a Runner's host, after "its". */
+const hostCauses: Record<RunnerHostCause, string> = {
+  disk_full: 'disk is full',
+  docker: 'Docker daemon is unavailable',
+  sandbox: 'sandbox is unavailable',
+  credentials: 'Harness login was refused'
+}
+
 /** Why the PM did it, or nothing where the sentence says it already. */
 const causeSentences: CauseSentences = {
   'nothing-blocks': agreeing('nothing blocks it', 'nothing blocks them'),
@@ -351,6 +360,36 @@ const causeSentences: CauseSentences = {
   'mission-left': agreeing('its Mission left the Vision', 'the Missions left the Vision'),
   'vision-canceled': agreeing('its Vision was canceled', 'their Vision was canceled'),
   'release-failed': agreeing('it published nothing', 'they published nothing'),
+  'not-converged': agreeing(
+    'its work failed again after the PM acted on it',
+    'their work failed again after the PM acted on it'
+  ),
+  'kitman-fault': agreeing('Kitman itself looks at fault', 'Kitman itself looks at fault'),
+  'task-closed': agreeing('it is closed', 'they are closed'),
+  'task-parked': agreeing('the PM had parked it already', 'the PM had parked them already'),
+  'run-moving': agreeing('its Run moves again', 'their Runs move again'),
+  unanswered: agreeing('nobody answered the question about it', 'nobody answered the questions about them'),
+  declined: agreeing('a person chose not to', 'a person chose not to'),
+  'host-fixed': agreeing("a person fixed its Runner's host", "a person fixed their Runners' hosts"),
+  'host-not-fixed': agreeing("nobody said its Runner's host is fixed", "nobody said their Runners' hosts are fixed"),
+  'change-request-taken': agreeing(
+    'another Run already works on its ChangeRequest',
+    'other Runs already work on their ChangeRequests'
+  ),
+  'no-evidence': agreeing('no failed Run shows it', 'no failed Runs show them'),
+  'feedback-off': agreeing('this Kitman sends no feedback', 'this Kitman sends no feedback'),
+  'no-pickup-state': agreeing('its Team has no pickup state', 'their Teams have no pickup state'),
+  'no-repository': agreeing(
+    'Kitman knows no repository with work left to land',
+    'Kitman knows no repositories with work left to land'
+  ),
+  host: ({ hostCause, runnerId }, { many, name }) => {
+    const runner = runnerId === undefined ? (many ? 'their Runner' : 'its Runner') : name('runner', runnerId)
+
+    return `${runner}'s ${hostCauses[hostCause]}`
+  },
+  'not-retriable': agreeing('there is no safe way to retry it', 'there is no safe way to retry them'),
+  'already-delivering': agreeing('another Run already delivers it', 'other Runs already deliver them'),
   event: ({ eventType }) => {
     const entry = entryOf(eventSentences, eventType)
 
@@ -415,6 +454,67 @@ const readSubject = (fact: ReadFact, name: Name) => {
 }
 
 const readWord = (fact: ReadFact) => entryOf(eventSentences, fact.cause.eventType)?.read ?? 'update'
+
+const onTask = (did: string): PmEntry<{ readonly taskId: string; readonly cause: PmCause }> => ({
+  one: ({ taskId }, name) => `${did} ${name('task', taskId)}`,
+  many: count => `${did} ${count} Tasks`,
+  why
+})
+
+/** A Release Run, or a Run it is about in the same place. */
+const onRun = (did: string): PmEntry<{ readonly runId: string; readonly cause: PmCause }> => ({
+  one: (fact, name) => `${did} ${run(fact, name)}`,
+  many: count => `${did} ${count} Runs`,
+  why
+})
+
+type HostRun = { readonly runId?: string; readonly missionId?: string }
+
+const hostRun = ({ runId, missionId }: HostRun, name: Name) => {
+  if (runId !== undefined) return name('run', runId)
+
+  return missionId === undefined ? unnamed.run : `a Run of ${name('mission', missionId)}`
+}
+
+const onHostRun = (did: string): PmEntry<HostRun & { readonly cause: PmCause }> => ({
+  one: (fact, name) => `${did} ${hostRun(fact, name)}`,
+  many: count => `${did} ${count} Runs`,
+  why
+})
+
+const hostRuns = (runs: number) =>
+  runs === 1 ? "a Run its Runner's host stopped" : `${runs} Runs their Runner's host stopped`
+
+const healthWords = { on_track: 'on track', at_risk: 'at risk', off_track: 'off track' }
+
+type UpdateFact = Extract<PmFact, { kind: 'update_drafted' | 'update_not_drafted' }>
+
+/** What an Update tells: a Milestone or the Mission done, and the health when it changed. */
+const updateNews = ({ occasion, health, lastHealth }: UpdateFact) => {
+  const milestone = occasion?.kind === 'milestone-closed' ? occasion.milestone : undefined
+
+  const news = present([
+    occasion === undefined
+      ? undefined
+      : occasion.kind === 'mission-completed'
+        ? 'it completed'
+        : milestone === undefined
+          ? 'a Milestone closed'
+          : `its Milestone ${milestone} closed`,
+    health === lastHealth
+      ? undefined
+      : lastHealth === undefined
+        ? `it is ${healthWords[health]}`
+        : `it went from ${healthWords[lastHealth]} to ${healthWords[health]}`
+  ])
+
+  return news.length === 0 ? undefined : listed(news)
+}
+
+type LessonFact = Extract<PmFact, { readonly about: 'mission' | 'vision' }>
+
+const lessonSubject = ({ about, missionId }: LessonFact, name: Name) =>
+  about === 'mission' ? name('mission', missionId) : `the Vision of ${name('mission', missionId)}`
 
 type PmSentences = { readonly [Kind in PmFact['kind']]: PmEntry<Extract<PmFact, { kind: Kind }>> }
 
@@ -562,6 +662,213 @@ const pmSentences: PmSentences = {
   refused: {
     one: ({ visionId }, name) => `could not file its proposals for ${name('vision', visionId)}`,
     many: count => `could not file its proposals ${count} times`
+  },
+  deadline_asked: {
+    one: ({ missionId, targetDate }, name) =>
+      `asked a person about the target date ${targetDate} of ${name('mission', missionId)}: it is at risk`,
+    many: count => `asked a person about ${count} target dates at risk`
+  },
+  deadline_not_asked: {
+    one: ({ missionId, targetDate }, name) =>
+      `could not ask a person about the target date ${targetDate} of ${name('mission', missionId)}`,
+    many: count => `could not ask a person about ${count} target dates`
+  },
+  deadline_answered: {
+    one: ({ missionId, targetDate, answer }, name) =>
+      answer === 'cut-scope'
+        ? `left it to a person to cut scope from ${name('mission', missionId)} to keep its target date ${targetDate}`
+        : `went on with ${name('mission', missionId)} past its target date ${targetDate}, as a person chose`,
+    many: count => `read ${count} answers about target dates`
+  },
+  target_date_moved: {
+    one: ({ missionId, targetDate }, name) =>
+      `moved the target date of ${name('mission', missionId)} to ${targetDate}, as a person chose`,
+    many: count => `moved ${count} target dates`
+  },
+  target_date_not_moved: {
+    one: ({ missionId }, name) => `did not move the target date of ${name('mission', missionId)}`,
+    many: count => `did not move ${count} target dates`,
+    why
+  },
+  update_drafted: {
+    one: ({ missionId }, name) => `drafted an Update on ${name('mission', missionId)}`,
+    many: count => `drafted ${count} Mission Updates`,
+    why: (fact, { many }) => (many ? undefined : updateNews(fact))
+  },
+  update_not_drafted: {
+    one: ({ missionId }, name) => `could not draft an Update on ${name('mission', missionId)}`,
+    many: count => `could not draft ${count} Mission Updates`
+  },
+  release_awaited: {
+    one: (fact, name) => `waits for the result of ${run(fact, name)} before it asks a person about it`,
+    many: count => `waits for the results of ${count} Release Runs before it asks a person about them`
+  },
+  release_not_needed: onRun('had nothing to do about'),
+  release_asked: {
+    one: (fact, name) => `asked a person how ${run(fact, name)} goes on`,
+    many: count => `asked a person about ${count} Release Runs`,
+    why
+  },
+  release_not_asked: {
+    one: (fact, name) => `could not ask a person about ${run(fact, name)}`,
+    many: count => `could not ask a person about ${count} Release Runs`
+  },
+  release_left: {
+    one: (fact, name) => `left ${run(fact, name)} to a person`,
+    many: count => `left ${count} Release Runs to a person`,
+    why
+  },
+  release_retried: {
+    one: (fact, name) =>
+      fact.tag === undefined
+        ? `started ${run(fact, name)} again, as a person chose`
+        : `started to deploy Release ${fact.tag} again, as a person chose`,
+    many: count => `started ${count} Releases again, as a person chose`
+  },
+  release_not_retried: onRun('did not retry'),
+  host_not_needed: onHostRun('had nothing to do about'),
+  host_not_retried: onHostRun('did not retry'),
+  host_retried: onHostRun('retried'),
+  host_conductor_started: {
+    one: (fact, name) =>
+      `started ${fact.startedRunId === undefined ? 'a Conductor' : name('run', fact.startedRunId)} on what ${hostRun(fact, name)} left`,
+    many: count => `started ${count} Conductors`,
+    why
+  },
+  host_asked: {
+    one: ({ runs }) => `asked a person about ${hostRuns(runs)}`,
+    many: count => `asked a person about ${count} Runner hosts`,
+    why
+  },
+  host_not_asked: {
+    one: ({ runs }) => `could not ask a person about ${hostRuns(runs)}`,
+    many: count => `could not ask a person about ${count} Runner hosts`
+  },
+  host_joined: {
+    one: (fact, name) => `added ${hostRun(fact, name)} to its question about a Runner's host`,
+    many: count => `added ${count} Runs to its question about a Runner's host`,
+    why
+  },
+  task_not_needed: onTask('had nothing to do about'),
+  task_parked: {
+    one: (fact, name) => `parked ${name('task', fact.taskId)}${moveWords(fact, name)}`,
+    many: count => `parked ${count} Tasks`,
+    together: moveWords,
+    why
+  },
+  task_not_parked: onTask('could not park'),
+  task_narrowed: {
+    one: ({ taskId, splitOffTaskId, dropped }, name) => {
+      const changes = present([
+        splitOffTaskId === undefined ? undefined : `moved the rest to ${name('task', splitOffTaskId)}`,
+        dropped === undefined
+          ? undefined
+          : `dropped ${dropped.length === 1 ? '1 criterion' : `${dropped.length} criteria`}`
+      ])
+
+      return `${listed(['started a new Build of ' + name('task', taskId), ...changes])}`
+    },
+    many: count => `started new Builds of ${count} Tasks`
+  },
+  task_taken_over: onTask('took over'),
+  task_asked: {
+    one: ({ taskId }, name) => `asked a person how ${name('task', taskId)} goes on`,
+    many: count => `asked a person about ${count} Tasks`,
+    why
+  },
+  task_not_asked: {
+    one: ({ taskId }, name) => `could not ask a person about ${name('task', taskId)}`,
+    many: count => `could not ask a person about ${count} Tasks`
+  },
+  task_unparked: {
+    one: (fact, name) => `unparked ${name('task', fact.taskId)}${moveWords(fact, name)}`,
+    many: count => `unparked ${count} Tasks`,
+    together: moveWords,
+    why: ({ blockerTaskId, tag }, { name }) => `Release ${tag} fixes ${name('task', blockerTaskId)}`
+  },
+  task_not_unparked: {
+    one: ({ taskId, blockerTaskId }, name) =>
+      taskId === undefined
+        ? `could not unpark the Tasks ${name('task', blockerTaskId)} blocks`
+        : `left ${name('task', taskId)} parked, though ${name('task', blockerTaskId)} is fixed`,
+    many: count => `could not unpark Tasks ${count} times`,
+    why
+  },
+  lesson_proposed: {
+    one: (fact, name) => `proposed a lesson about ${lessonSubject(fact, name)}`,
+    many: count => `proposed ${count} lessons`
+  },
+  lesson_already_proposed: {
+    one: (fact, name) => `proposed no lesson about ${lessonSubject(fact, name)}: the same one already waits for review`,
+    many: count => `proposed no lesson ${count} times: the same ones already wait for review`
+  },
+  lesson_not_proposed: {
+    one: (fact, name) => `could not propose a lesson about ${lessonSubject(fact, name)}`,
+    many: count => `could not propose ${count} lessons`
+  },
+  blocker_filed: {
+    one: ({ taskId, blockerTaskId, created }, name) =>
+      `${created ? 'filed' : 'found'} ${name('task', blockerTaskId)}, a bug in Kitman, as what blocks ${name('task', taskId)}`,
+    many: count => `blocked ${count} Tasks on bugs in Kitman`
+  },
+  blocker_not_filed: {
+    one: ({ taskId }, name) => `could not file the Kitman bug that blocks ${name('task', taskId)}`,
+    many: count => `could not file ${count} Kitman bugs`
+  },
+  bug_asked: {
+    one: ({ blockerTaskId }, name) => `asked a person to report ${name('task', blockerTaskId)} to Kitman`,
+    many: count => `asked a person to report ${count} bugs to Kitman`
+  },
+  bug_not_asked: {
+    one: ({ blockerTaskId }, name) => `could not ask a person to report ${name('task', blockerTaskId)} to Kitman`,
+    many: count => `could not ask a person to report ${count} bugs to Kitman`
+  },
+  bug_sent: {
+    one: ({ blockerTaskId, questionId }, name) =>
+      `reported ${name('task', blockerTaskId)} to Kitman${questionId === undefined ? '' : ', as a person chose'}`,
+    many: count => `reported ${count} bugs to Kitman`
+  },
+  bug_not_sent: {
+    one: ({ blockerTaskId }, name) => `did not report ${name('task', blockerTaskId)} to Kitman`,
+    many: count => `did not report ${count} bugs to Kitman`,
+    why
+  },
+  bug_not_linked: {
+    one: ({ blockerTaskId }, name) => `could not have ${name('task', blockerTaskId)} wait on the fix of its report`,
+    many: count => `could not have ${count} Tasks wait on the fixes of their reports`
+  },
+  run_recovered: {
+    one: (fact, name) => `recovered ${run(fact, name)}: nothing was moving it`,
+    many: count => `recovered ${count} Runs: nothing was moving them`
+  },
+  run_not_recovered: {
+    one: (fact, name) => `could not recover ${run(fact, name)}`,
+    many: count => `could not recover ${count} Runs`
+  },
+  land_started: {
+    one: ({ missionId, branch }, name) => `started to land ${branch} of ${name('mission', missionId)}`,
+    many: count => `started to land ${count} Mission branches`,
+    why: ({ releases }, { many }) =>
+      many
+        ? undefined
+        : `every Task of the Mission is done${releases ? '' : ', and no Release follows, as its release trigger is manual'}`
+  },
+  land_not_started: {
+    one: ({ missionId, branch }, name) => `did not start to land ${branch} of ${name('mission', missionId)}`,
+    many: count => `did not start to land ${count} Mission branches`,
+    why
+  },
+  plan_failed: {
+    one: ({ missionId }, name) => `could not have ${name('mission', missionId)} planned`,
+    many: count => `could not have ${count} Missions planned`
+  },
+  plan_not_asked: {
+    one: ({ missionId }, name) => `could not ask a person how to plan ${name('mission', missionId)}`,
+    many: count => `could not ask a person how to plan ${count} Missions`
+  },
+  mission_activated: {
+    one: ({ missionId }, name) => `set ${name('mission', missionId)} active: its Tasks are filed`,
+    many: count => `set ${count} Missions active: their Tasks are filed`
   }
 }
 
@@ -635,9 +942,10 @@ export const pmFactDetails = (fact: ReadPmFact, shown: readonly (string | undefi
     'detail' in fact ? fact.detail : undefined,
     ...(fact.kind === 'finding' ? [causeDetail(fact.settled)] : []),
     ...('ended' in fact ? endedDetails(fact.ended) : []),
-    ...(fact.kind === 'handed_on' && fact.to === 'person'
-      ? [`Kind of decision: ${word(fact.decision)}`, `Recommended: ${fact.recommendation}`]
-      : [])
+    ...('decision' in fact ? [`Kind of decision: ${word(fact.decision)}`] : []),
+    ...('recommendation' in fact ? [`Recommended: ${fact.recommendation}`] : []),
+    'errorClass' in fact ? `Failed with ${fact.errorClass}` : undefined,
+    ...(fact.kind === 'task_narrowed' ? (fact.dropped ?? []).map(criterion => `Dropped: ${criterion}`) : [])
   ]
 
   return [...new Set(present(details))].filter(detail => detail !== '' && !shown.includes(detail))

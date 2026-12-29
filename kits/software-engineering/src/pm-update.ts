@@ -1,5 +1,4 @@
 import {
-  action,
   DraftUpdateRequest,
   leavingSteers,
   MissionHealth,
@@ -12,11 +11,13 @@ import {
   type RecordedEvent,
   step
 } from '@kitman-sh/sdk/loop'
+import type { PmFact } from '@kitman/core'
 import * as Arr from 'effect/Array'
 import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { pmAction, refusedCause } from './pm-action'
 import { type ComputedHealth, healthOf, healthWords, nextHealthChange } from './mission-health'
 import { posted, written, writtenFromOf } from './mission-update'
 import { deadlineDue } from './pm-deadline'
@@ -168,6 +169,14 @@ export const withReport = (note: string, report: string) =>
 
 const text = flow(Schema.decodeUnknownOption(Schema.String), Option.getOrUndefined)
 
+type UpdateFact = Extract<PmFact, { readonly kind: 'update_drafted' }>
+
+type Occasion = {
+  readonly why: string
+  readonly report: string
+  readonly told: NonNullable<UpdateFact['occasion']>
+}
+
 /** What the PM reports whatever the health: a Milestone that closed, or its Mission done, with the done report. */
 const occasionOf = (key: string, missionId: string, cause: ReportCause, handledUntil: string | undefined) =>
   Effect.gen(function* () {
@@ -181,15 +190,27 @@ const occasionOf = (key: string, missionId: string, cause: ReportCause, handledU
 
     const work = yield* missionWork(`work:${key}`, missionId)
 
-    if (type === 'mission.completed') return { why: 'Its Mission completed', report: doneReport(work) }
+    if (type === 'mission.completed') {
+      const done: Occasion = {
+        why: 'Its Mission completed',
+        report: doneReport(work),
+        told: { kind: 'mission-completed' }
+      }
+
+      return done
+    }
 
     const milestoneId = text(data.milestoneId)
     const milestone = work.milestones.find(found => found.id === milestoneId)
 
-    return { why: `Milestone ${milestone?.name ?? milestoneId ?? ''} closed`.replace(/\s+/gu, ' '), report: '' }
-  })
+    const closed: Occasion = {
+      why: `Milestone ${milestone?.name ?? milestoneId ?? ''} closed`.replace(/\s+/gu, ' '),
+      report: '',
+      told: { kind: 'milestone-closed', ...(milestone === undefined ? undefined : { milestone: milestone.name }) }
+    }
 
-const sentence = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}.`
+    return closed
+  })
 
 const Written = Schema.Struct({ note: Schema.String, writtenFrom: DraftUpdateRequest.fields.writtenFrom })
 
@@ -280,16 +301,14 @@ export const reportHealth = (
 
     if (health === last && occasion === undefined) return
 
-    const moved =
-      health === last
-        ? []
-        : [
-            last === undefined
-              ? `first health reported, ${healthWords[health]}: ${reason}`
-              : `health moved from ${healthWords[last]} to ${healthWords[health]}: ${reason}`
-          ]
+    const told = {
+      missionId,
+      health,
+      ...(last === undefined ? undefined : { lastHealth: last }),
+      ...(occasion === undefined ? undefined : { occasion: occasion.told }),
+      detail: clipped(reason)
+    }
 
-    const why = clipped(sentence([...(occasion === undefined ? [] : [occasion.why]), ...moved].join('; ')))
     const refusedBefore = occasion === undefined ? reporting.refused : undefined
     const at = cause._tag === 'Event' ? cause.event.occurredAt : standing.at
 
@@ -309,12 +328,11 @@ export const reportHealth = (
 
       if (draft.reason === refusedBefore?.reason) return
 
-      return yield* action(`update_not_drafted:${key}`, {
-        v: 1,
+      return yield* pmAction(`update_not_drafted:${key}`, {
         at,
         kind: 'update_not_drafted',
         subject: { type: 'mission', id: missionId },
-        reason: clipped(`Not drafted: ${draft.reason}: ${why}`)
+        fact: { kind: 'update_not_drafted', ...told, cause: refusedCause(draft.reason) }
       })
     }
 
@@ -333,11 +351,10 @@ export const reportHealth = (
 
     reporting.drafted = { updateId: draft.draftId, health }
 
-    yield* action(`update_drafted:${key}`, {
-      v: 1,
+    yield* pmAction(`update_drafted:${key}`, {
       at,
       kind: 'update_drafted',
       subject: { type: 'update', id: draft.draftId },
-      reason: why
+      fact: { kind: 'update_drafted', ...told, updateId: draft.draftId }
     })
   })

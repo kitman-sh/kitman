@@ -164,6 +164,93 @@ describe('PmPanel', () => {
     expect(old?.find('details').text()).toContain('Released from Backlog to pickup state state-2')
   })
 
+  test('tells what the PM does on deadlines, health, failed Releases, Runner hosts and stuck Tasks', async () => {
+    const mission = { id: 'mission-1', kind: 'mission', name: 'Search' } as const
+    const release = { id: 'release-1', kind: 'run', name: 'Release' } as const
+    const runner = { id: 'runner-1', kind: 'runner', name: 'atlas' } as const
+    const stuck = { id: 'task-1', kind: 'task', key: 'KIT-1', name: 'Ship it' } as const
+
+    const { wrapper } = await mountWith(
+      {
+        tokens: { input: '0', output: '0', cached: '0' },
+        unreportedAttempts: 0,
+        releasedTasks: 0,
+        perTask: 'none yet'
+      },
+      [
+        {
+          ...action(5, 'target_date_moved'),
+          reason: '',
+          fact: {
+            kind: 'target_date_moved',
+            missionId: mission.id,
+            targetDate: '2027-01-10',
+            questionId: 'question-1'
+          },
+          refs: [mission]
+        },
+        {
+          ...action(4, 'update_drafted'),
+          reason: '',
+          fact: {
+            kind: 'update_drafted',
+            missionId: mission.id,
+            updateId: 'update-1',
+            health: 'at_risk',
+            lastHealth: 'on_track',
+            detail: 'the PM parked KIT-1'
+          },
+          refs: [mission]
+        },
+        {
+          ...action(3, 'not_retried'),
+          reason: '',
+          fact: {
+            kind: 'release_not_retried',
+            runId: release.id,
+            questionId: 'question-2',
+            cause: { kind: 'refused', detail: 'Admissions are held' }
+          },
+          refs: [release]
+        },
+        {
+          ...action(2, 'asked'),
+          reason: '',
+          fact: {
+            kind: 'host_asked',
+            questionId: 'question-3',
+            runs: 2,
+            runIds: ['run-1', 'run-2'],
+            cause: { kind: 'host', hostCause: 'disk_full', runnerId: runner.id }
+          },
+          refs: [runner]
+        },
+        {
+          ...action(1, 'parked'),
+          reason: 'It waits on a licence.',
+          fact: {
+            kind: 'task_parked',
+            taskId: stuck.id,
+            cause: { kind: 'not-converged' },
+            detail: 'It waits on a licence.'
+          },
+          refs: [stuck]
+        }
+      ]
+    )
+
+    const told = wrapper.findAll('ol li').map(item => item.text())
+
+    expect(told).toEqual([
+      expect.stringContaining('PM moved the target date of the Mission Search to 2027-01-10, as a person chose'),
+      expect.stringContaining('PM drafted an Update on the Mission Search: it went from on track to at risk'),
+      expect.stringContaining('PM did not retry the Release Run: Kitman refused its own attempt'),
+      expect.stringContaining("PM asked a person about 2 Runs their Runner's host stopped: atlas's disk is full"),
+      expect.stringContaining('PM parked KIT-1 Ship it: its work failed again after the PM acted on it')
+    ])
+    expect(told[4]).toContain('It waits on a licence.')
+  })
+
   test("keeps why Kitman refused in the action's details", async () => {
     const { wrapper } = await mountWith(
       {

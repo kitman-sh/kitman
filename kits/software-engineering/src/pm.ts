@@ -1,5 +1,4 @@
 import {
-  action,
   activateMission,
   capabilitiesOf,
   claimMissionPm,
@@ -30,10 +29,12 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import conductor from './conductor'
 import plan from './plan'
+import { pmAction, refusedCause } from './pm-action'
 import { pmAnswerOf, pmAsk } from './pm-ask'
 import { hostFailureOf, hostOutages } from './pm-host-outage'
 import pmMission, { startReadyGate, steeredTurn } from './pm-mission'
 import { proposeMissions } from './pm-proposals'
+import { clipped } from './pm-reason'
 import { standingOf } from './pm-standing'
 
 const Input = Schema.Struct({
@@ -88,6 +89,8 @@ const childChanges = {
 type ChildChange = keyof typeof childChanges
 
 type ChildFact = Extract<PmFact, { readonly childRunId: string }>
+
+type PlanningFact = Extract<PmFact, { readonly kind: 'plan_failed' | 'plan_not_asked' | 'mission_activated' }>
 
 const text = flow(Schema.decodeUnknownOption(Schema.String), Option.getOrUndefined)
 
@@ -191,17 +194,15 @@ export default defineLoop({
       )
 
       const journal = (name: string, fact: ChildFact, at?: string) =>
-        action(name, {
-          v: 1,
+        pmAction(name, {
           kind: fact.kind,
           subject: { type: 'mission', id: fact.missionId },
           fact,
           ...(at === undefined ? undefined : { at })
         })
 
-      /** An action no typed fact tells yet, in the words a reader sees in its Details. */
-      const told = (name: string, kind: string, id: string, reason: string) =>
-        action(name, { v: 1, kind, subject: { type: 'mission', id }, reason })
+      const journalPlanning = (name: string, kind: string, fact: PlanningFact) =>
+        pmAction(name, { kind, subject: { type: 'mission', id: fact.missionId }, fact })
 
       /**
        * Takes in the Mission's Runs that a Runner's host failed before the PM read its Events, such as before it was
@@ -321,11 +322,19 @@ export default defineLoop({
         })
 
       // The failure reaches the Mission's readers and the lead, who may not see the Plan's Team: name codes, never its summary.
-      const planFailed = (accepted: Accepted, attempt: string, failure: string, advice: Advice) =>
+      const planFailed = (accepted: Accepted, attempt: string, failure: string, advice: Advice, runId?: string) =>
         Effect.gen(function* () {
           if (ended !== undefined) return
 
-          yield* told(`plan_failed:${attempt}`, 'plan_failed', accepted.missionId, failure)
+          const { missionId } = accepted
+          const detail = clipped(failure)
+
+          yield* journalPlanning(`plan_failed:${attempt}`, 'plan_failed', {
+            kind: 'plan_failed',
+            missionId,
+            ...(runId === undefined ? undefined : { runId }),
+            detail
+          })
 
           const opened = yield* pmAsk(`plan_again:${attempt}`, {
             kind: 'mission_scope',
@@ -342,12 +351,12 @@ export default defineLoop({
           )
 
           if ('refused' in opened)
-            return yield* told(
-              `not_asked:${attempt}`,
-              'not_asked',
-              accepted.missionId,
-              `Not asked: Kitman refused its Question (${opened.refused}): ${failure}`
-            )
+            return yield* journalPlanning(`not_asked:${attempt}`, 'not_asked', {
+              kind: 'plan_not_asked',
+              missionId,
+              cause: refusedCause(opened.refused),
+              detail
+            })
 
           asked.set(opened.questionId, accepted)
         })
@@ -356,7 +365,7 @@ export default defineLoop({
         Effect.gen(function* () {
           const { runId } = result
           const attempt = `${accepted.missionId}:${runId}`
-          const failed = (failure: string, advice = retry) => planFailed(accepted, attempt, failure, advice)
+          const failed = (failure: string, advice = retry) => planFailed(accepted, attempt, failure, advice, runId)
 
           const mission = yield* stillPlanned(accepted.missionId, `planned:${runId}`)
 
@@ -389,12 +398,11 @@ export default defineLoop({
           }
 
           if (activated.activated)
-            yield* told(
-              `mission_activated:${accepted.missionId}`,
-              'mission_activated',
-              accepted.missionId,
-              `Its Plan Run ${runId} filed its Tasks and gate Task`
-            )
+            yield* journalPlanning(`mission_activated:${accepted.missionId}`, 'mission_activated', {
+              kind: 'mission_activated',
+              missionId: accepted.missionId,
+              runId
+            })
 
           if (!driving.has(accepted.missionId)) yield* start(accepted.missionId, 'mission-active', cursor)
         })
@@ -405,7 +413,7 @@ export default defineLoop({
           const result = yield* read.pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
 
           if (result === undefined && (yield* stillPlanned(accepted.missionId, `gone:${runId}`)) !== undefined)
-            yield* planFailed(accepted, `${accepted.missionId}:${runId}`, `its Plan Run ${runId} is gone`, retry)
+            yield* planFailed(accepted, `${accepted.missionId}:${runId}`, `its Plan Run ${runId} is gone`, retry, runId)
 
           return result
         })

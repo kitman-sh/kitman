@@ -7,9 +7,19 @@ const reportKinds: ReadonlySet<string> = new Set([
   'draft_update'
 ])
 
+/** The actions of a PM's test Run; throws for one with no typed fact, which Kitman could not tell in words. */
+export const pmActionsOf = (journal: Parameters<typeof actionsOfJournal>[0]) =>
+  actionsOfJournal(journal).map(({ step, entry }) => {
+    const { fact } = entry
+
+    if (fact === undefined) throw new Error(`The PM action ${step} (${entry.kind}) has no typed fact`)
+
+    return { step, entry: { ...entry, fact } }
+  })
+
 /** The actions of a pm-mission test Run but its Mission Updates, which pm-update.test.ts covers. */
 export const workActionsOf = (journal: Parameters<typeof actionsOfJournal>[0]) =>
-  actionsOfJournal(journal).filter(({ entry }) => entry.kind !== 'update_drafted')
+  pmActionsOf(journal).filter(({ entry }) => entry.kind !== 'update_drafted')
 
 /** The Steps of a pm-mission test Run but those that report its Mission's health. */
 export const workStepsOf = <Step extends { readonly name: string; readonly kind: string }>(steps: readonly Step[]) =>
