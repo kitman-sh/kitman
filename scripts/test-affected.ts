@@ -99,7 +99,8 @@ export const suites: readonly Suite[] = [
       'scripts/script.ts',
       'scripts/environment-suite-fixture.test.ts',
       'apps/cli/{real-vm-tests,vitest.config}.ts',
-      'apps/cli/src/*.{test,test-support,fixture}.ts',
+      'apps/cli/src/*.ts',
+      'packages/agent-runtime/src/{,egress/,environment/}*.ts',
       'packages/agent-runtime/src/environment/*'
     ],
     scriptTest: './scripts/test-environments.test.ts'

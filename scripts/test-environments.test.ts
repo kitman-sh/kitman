@@ -119,15 +119,17 @@ const root = import.meta.dir.slice(0, -'/scripts'.length)
 
 const filesOf = (pattern: string) => [...new Bun.Glob(pattern).scanSync(root)]
 
-/** The repository's files that `file` imports, or starts by a path beside it. */
+/** The repository's files that `file` imports, or starts by a path from it, by one from the root or by a name beside it. */
 const namedBy = Effect.fnUntraced(function* (file: string) {
   const fs = yield* FileSystem.FileSystem
   const text = yield* fs.readFileString(`${root}/${file}`)
   const beside = [...text.matchAll(/import\.meta\.dirname\}\/([\w./-]+\.\w+)/gu)].map(([, path]) => `./${path}`)
+  const fromRoot = [...text.matchAll(/root\}\/([\w./-]+\.\w+)/gu)].map(([, path]) => `${root}/${path}`)
+  const neighbours = [...text.matchAll(/'([\w-]+\.ts)'/gu)].map(([, path]) => `./${path}`)
   const imported = new Bun.Transpiler({ loader: 'ts' }).scanImports(text).map(({ path }) => path)
   const directory = `${root}/${file}`.replace(/\/[^/]*$/u, '')
 
-  return [...imported, ...beside].flatMap(path => {
+  return [...imported, ...beside, ...fromRoot, ...neighbours].flatMap(path => {
     try {
       const found = Bun.resolveSync(path, directory)
 
@@ -157,7 +159,7 @@ const reachedFrom = Effect.fnUntraced(function* (
 /** What the real-VM tests reach that almost every change does, or that decides nothing about a VM. */
 const notCovered = [
   /^(?:packages\/(?:core|live|oversight|sdk)|apps\/mcp)\//u,
-  /^packages\/agent-runtime\/src\/(?:env|jsonc|repository-conventions)\.ts$/u,
+  /^packages\/agent-runtime\/src\/(?:env|repository-conventions)\.ts$/u,
   /^apps\/cli\/src\/(?:auth|commands|errors|herdr-runner-credential|index|init|mcp-auth|running-kitman-version|test-support)\.ts$/u
 ]
 
@@ -174,7 +176,14 @@ describe('the real-VM tests', () => {
 
       expect(tests.length).toBeGreaterThan(5)
       expect(reached).toContain('packages/agent-runtime/src/certificate-trust.ts')
-      expect(reached).toContain('scripts/platform-images.sh')
+      expect(reached).toEqual(
+        expect.arrayContaining([
+          'scripts/platform-images.sh',
+          'scripts/compile-kitman.ts',
+          'packages/agent-runtime/src/tcp-forwarder.ts',
+          'packages/agent-runtime/src/unresolved-dependencies.ts'
+        ])
+      )
       expect(reached.filter(file => !isLeft(file) && coveredByRealVmTests([file]).length === 0)).toEqual([])
     }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 
