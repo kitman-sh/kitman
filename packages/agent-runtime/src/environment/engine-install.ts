@@ -5,12 +5,12 @@ import * as Predicate from 'effect/Predicate'
 import { runCommand } from '../command'
 import { type EngineFiles, engineProgram } from './engine-files'
 import { EngineRelease } from './engine-release'
-import { downloadPinnedArchive, type PinnedArchive } from './pinned-archive'
+import { downloadNeededArchive, type PinnedArchive } from './pinned-archive'
 
 export class EngineInstallError extends Data.TaggedError('EngineInstallError')<{ readonly message: string }> {}
 
 const verifiedArchive = (version: string, archive: PinnedArchive) =>
-  downloadPinnedArchive(archive).pipe(
+  downloadNeededArchive(archive).pipe(
     Effect.mapError(
       error =>
         new EngineInstallError({
