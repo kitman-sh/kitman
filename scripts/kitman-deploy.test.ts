@@ -1,4 +1,7 @@
-import { expect, test } from 'bun:test'
+import { expect, setDefaultTimeout, test } from 'bun:test'
+
+// Each test makes two git repositories and runs a deploy, over Bun's 5 s limit on a busy Runner.
+setDefaultTimeout(60_000)
 
 const script = `${import.meta.dir}/../.kitman/deploy`
 
