@@ -89,6 +89,8 @@ export const unusableDeploySshAgents = (
       compare: false,
       command: true,
       profile: false,
+      heldWork: false,
+      profileOnly: false,
       namesSecrets: false,
       resourceClass: 'compute',
       requestedByUserId,

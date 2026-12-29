@@ -1,12 +1,13 @@
 # The checks every change must pass: the platform's lint, types, build and tests, the desktop app's, and, for a change
-# that can affect them, the release images'.
+# that can affect them, the release images' and the tests that start real VMs.
 #
 # Pull requests from forks never run here. Only kitman-sh members can push branches to this repository, so a pull
 # request whose branch lives here is a member's; one from a fork is skipped. To check an outside contribution, a
 # member reads it first, then pushes its branch here.
 #
 # Nothing runs on master itself: the merge queue checks the very commit that becomes master's head, and a Release takes
-# that as its proof. A push past the queue has no checks here, and the Release runs the repository's own.
+# that as its proof, which says nothing of the tests with real VMs when the change did not need them. A push past the
+# queue has no checks here, and the Release runs the repository's own.
 name: CI
 
 on:
@@ -21,7 +22,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Decide whether the Rust desktop crate needs to be built and tested, and whether the release images need to be built.
+  # Decide whether the Rust desktop crate needs to be built and tested, whether the release images need to be built, and
+  # which jobs start real VMs. The merge queue starts them for a change to anything they cover, and a pull request only
+  # for one to their test files or this workflow: they take more job time than the rest of a run, and 20 jobs run at once.
   changes:
     if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
@@ -29,14 +32,19 @@ jobs:
     outputs:
       desktop: ${{ steps.filter.outputs.desktop }}
       images: ${{ steps.filter.outputs.images }}
+      vm-jobs: ${{ steps.filter.outputs.vm-jobs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      # The Bun version the project pins, for scripts/real-vm-jobs.ts alone.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
       - id: filter
-        name: Detect desktop and image changes
+        name: Detect desktop, image and Environment changes
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
@@ -46,6 +54,7 @@ jobs:
           set -euo pipefail
           desktop=true
           images=true
+          vm_jobs="$(bun scripts/real-vm-jobs.ts --all)"
           if [ "$EVENT_NAME" = "merge_group" ]; then
             base="$MERGE_BASE_SHA"
             head="$MERGE_HEAD_SHA"
@@ -64,14 +73,20 @@ jobs:
                 desktop=false
               fi
               images="$(scripts/affects-images.sh <<<"$changed")"
+              if [ "$EVENT_NAME" = "pull_request" ]; then
+                vm_jobs="$(bun scripts/real-vm-jobs.ts --pull-request <<<"$changed")"
+              else
+                vm_jobs="$(bun scripts/real-vm-jobs.ts <<<"$changed")"
+              fi
             else
-              echo "Diff against ${base}...${head} failed; defaulting desktop=true and images=true."
+              echo "Diff against ${base}...${head} failed; running everything."
             fi
           else
-            echo "Missing diff refs; defaulting desktop=true and images=true."
+            echo "Missing diff refs; running everything."
           fi
           echo "desktop=${desktop}" | tee -a "$GITHUB_OUTPUT"
           echo "images=${images}" | tee -a "$GITHUB_OUTPUT"
+          echo "vm-jobs=${vm_jobs}" | tee -a "$GITHUB_OUTPUT"
 
   # Static checks, builds, and non-Vitest suites run beside the Vitest shards.
   lint:
@@ -165,7 +180,7 @@ jobs:
       # A failing shard leaves the others running, so one round shows every failing test.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     env: *platform-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -177,6 +192,58 @@ jobs:
         with:
           save-cache: ${{ matrix.shard == 1 && 'true' || 'false' }}
       - run: bun run test:vitest --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # The tests that start real VMs, on Engines run as services. An ordinary test run leaves them out.
+  environments:
+    needs: changes
+    if: needs.changes.outputs.vm-jobs != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        files: ${{ fromJSON(needs.changes.outputs.vm-jobs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/platform
+        with:
+          postgres: 'false'
+      # /dev/kvm belongs to a group the runner's user is not in, Ubuntu denies srt its user namespaces, and a user's
+      # services run only while a session or lingering keeps their manager.
+      - name: Let this user start VMs, sandboxes and services
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends ripgrep bubblewrap socat btrfs-progs
+      # A case with a snapshot writes 9 GB, most of it copies of the image's disk, which the runner's own disk takes over a
+      # minute for. btrfs clones them. What is left stays in memory, as nothing here outlasts the job.
+      - name: Put the tests' files on a file system that clones
+        run: |
+          sudo truncate -s 60G /var/kitman-tmp.img
+          sudo mkfs.btrfs -q /var/kitman-tmp.img
+          sudo mount -o loop,nobarrier /var/kitman-tmp.img /tmp
+          sudo chmod 1777 /tmp
+          sudo sysctl -w vm.dirty_ratio=80 vm.dirty_background_ratio=60 vm.dirty_expire_centisecs=60000
+      - name: Build the Environment image and the disk its VMs start from
+        run: bun apps/cli/src/share-images.ts /tmp/kitman-shared-images
+      - run: bun run test:environments --job '${{ matrix.files[0] }}'
+        env:
+          KITMAN_TEST_SHARED_IMAGES: /tmp/kitman-shared-images
+      - if: '!cancelled()'
+        run: bun run test:environments --job '${{ matrix.files[1] }}'
+        env:
+          KITMAN_TEST_SHARED_IMAGES: /tmp/kitman-shared-images
+      - if: ${{ !cancelled() && matrix.files[2] }}
+        run: bun run test:environments --job '${{ matrix.files[2] }}'
+        env:
+          KITMAN_TEST_SHARED_IMAGES: /tmp/kitman-shared-images
 
   # The jobs a release tag runs, without its publish.
   images:
@@ -194,7 +261,7 @@ jobs:
   # GitHub skips a job whose `needs` failed.
   platform:
     if: always() && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)
-    needs: [lint, typecheck, web-build, site-build, test-rest, tests, changes, images]
+    needs: [lint, typecheck, web-build, site-build, test-rest, tests, changes, images, environments]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -213,6 +280,11 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           IMAGES_CHANGED: ${{ needs.changes.outputs.images }}
           IMAGES: ${{ needs.images.result }}
+      - name: The tests with real VMs passed or are unaffected
+        run: test "$ENVIRONMENTS" = 'success' || { test "$VM_JOBS" = '[]' && test "$ENVIRONMENTS" = 'skipped'; }
+        env:
+          VM_JOBS: ${{ needs.changes.outputs.vm-jobs }}
+          ENVIRONMENTS: ${{ needs.environments.result }}
 
   # The desktop app is a Rust crate, outside the Bun workspace that the jobs above check.
   desktop-build:

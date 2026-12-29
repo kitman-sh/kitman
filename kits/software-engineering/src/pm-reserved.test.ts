@@ -37,6 +37,15 @@ const gated: Settings = { ...automatic, delivery: 'gated' }
 
 const manual: Settings = { ...automatic, releaseTrigger: { trigger: 'manual', layer: 'team' } }
 
+type Grant = NonNullable<PmQuestionGrounds['deliveryGrant']>
+
+const grantUpTo = (ceiling: Grant['ceiling'], deployTargets: readonly string[] = []): Grant => ({
+  id: 'grant-1',
+  ceiling,
+  deployTargets,
+  grantedBy: 'user-1'
+})
+
 type Asked = {
   readonly loop: string
   readonly name: string
@@ -47,7 +56,8 @@ type Asked = {
 
 const groundsOf = (
   { loop, name, options, recommended, rollback }: Asked,
-  deliverySettings: readonly Settings[] | undefined
+  deliverySettings: readonly Settings[] | undefined,
+  deliveryGrant?: Grant
 ): PmQuestionGrounds => ({
   question: { id: 'question-1', prompt: 'Go on?', options, recommended },
   run: {
@@ -57,18 +67,20 @@ const groundsOf = (
     steps: [{ name, status: 'running' }]
   },
   mission: { id: missionId, name: 'Launch', releaseTrigger: 'merge' },
-  ...(deliverySettings === undefined ? undefined : { deliverySettings })
+  ...(deliverySettings === undefined ? undefined : { deliverySettings }),
+  ...(deliveryGrant === undefined ? undefined : { deliveryGrant })
 })
 
 /**
  * pm-mission given the first turn on a Question, its agent answering `answer`, under the settings it reads first and,
- * once its agent answered, `settled`.
+ * once its agent answered, `settled`, and under the delivery grants it reads then.
  */
 const pmAskedOn = (
   asked: Asked,
   answer: string,
   settings: readonly Settings[] | undefined,
-  settled: readonly Settings[] | undefined = settings
+  settled: readonly Settings[] | undefined = settings,
+  grants: { readonly first?: Grant; readonly settled?: Grant } = {}
 ) =>
   Effect.map(
     testLoop(pmMission, {
@@ -84,9 +96,9 @@ const pmAskedOn = (
         event(2, 'mission.completed', {})
       ],
       hostSteps: {
-        'grounds:question-1': groundsOf(asked, settings),
-        'grounds_again:question-1': groundsOf(asked, settings),
-        'settings:question-1': groundsOf(asked, settled)
+        'grounds:question-1': groundsOf(asked, settings, grants.first),
+        'grounds_again:question-1': groundsOf(asked, settings, grants.first),
+        'settings:question-1': groundsOf(asked, settled, grants.settled)
       },
       outputs: {
         'answer:question-1': { decision: { _tag: 'Answer', value: answer, reason: 'Its checks pass.' } }
@@ -483,6 +495,131 @@ describe('a Question that tags or deploys', () => {
     }
   })
 
+  describe("under the Mission's delivery grant", () => {
+    const pmUnder = (
+      asked: Asked,
+      answer: string,
+      first: Grant,
+      {
+        settings = [gated],
+        settled = first
+      }: {
+        readonly settings?: readonly Settings[] | undefined
+        readonly settled?: Grant | null
+      } = {}
+    ) =>
+      Effect.runPromise(
+        pmAskedOn(asked, answer, settings, settings, { first, ...(settled === null ? undefined : { settled }) })
+      )
+
+    const tagging = cases.filter(([, { loop }]) => loop !== 'deploy')
+
+    const [promotion] = releaseQuestions.filter(question => question.name === 'promote:production')
+
+    if (promotion === undefined) throw new Error('No promotion is listed')
+
+    const handedOn = (reason: string) => ({
+      prompts: [],
+      answers: [],
+      handedOn: ['hand_on:question-1'],
+      journaled: [{ kind: 'handed_on', reason: expect.stringContaining(reason) }]
+    })
+
+    describe.each([
+      ['tag', grantUpTo('tag'), "the Mission's delivery grant goes up to tag"],
+      [
+        'deploy',
+        grantUpTo('deploy', ['staging']),
+        "the Mission's delivery grant goes up to deploy, to the Deploy Targets staging"
+      ]
+    ] as const)('up to %s', (_, grant, words) => {
+      it.each(tagging)('is answered by the PM itself, naming the grant: %s', async (__, question) => {
+        for (const settings of [[gated], [manual]])
+          for (const answer of question.options) {
+            const pm = await pmUnder(question, answer, grant, { settings })
+
+            expect(pm.handedOn).toEqual([])
+            expect(pm.answers).toEqual([answer])
+            expect(pm.journaled).toEqual([{ kind: 'answered', reason: `Answered, as ${words}: Its checks pass.` }])
+            expect(pm.prompts).toHaveLength(1)
+            expect(pm.prompts[0]).toContain(words)
+            expect(pm.prompts[0]).toContain('it cannot be handed on')
+            expect(pm.prompts[0]).not.toContain('Never answer one of those yourself')
+            expect(pm.prompts[0]).not.toContain('automatic delivery')
+          }
+      })
+    })
+
+    it.each(tagging)('is handed on when it goes up to merge: %s', async (_, question) => {
+      expect(await pmUnder(question, question.recommended, grantUpTo('merge'))).toEqual(
+        handedOn("the Mission's delivery grant goes up to merge, not tag")
+      )
+    })
+
+    it('is answered for a promotion to a Deploy Target it covers', async () => {
+      const pm = await pmUnder(promotion, promotion.recommended, grantUpTo('deploy', ['staging', 'production']))
+      const words = "the Mission's delivery grant goes up to deploy, to the Deploy Targets staging, production"
+
+      expect(pm.answers).toEqual([promotion.recommended])
+      expect(pm.handedOn).toEqual([])
+      expect(pm.journaled).toEqual([{ kind: 'answered', reason: `Answered, as ${words}: Its checks pass.` }])
+      expect(pm.prompts[0]).toContain(words)
+    })
+
+    it.each([
+      ['staging alone', grantUpTo('deploy', ['staging'])],
+      ['a target whose name only starts alike', grantUpTo('deploy', ['production-eu', 'eu/production'])],
+      ['tags alone', grantUpTo('tag')],
+      ['merges alone', grantUpTo('merge')]
+    ] as const)('is handed on for a promotion to production when it covers %s', async (_, grant) => {
+      expect(await pmUnder(promotion, promotion.recommended, grant)).toEqual(
+        handedOn("the Mission's delivery grant does not cover production")
+      )
+    })
+
+    const everything = grantUpTo('deploy', ['stage', 'production'])
+
+    it.each(cases.filter(([, { name }]) => ['guard/take-away', 'recover/ask:1'].includes(name)))(
+      'is handed on whatever it covers: %s',
+      async (_, question) => {
+        for (const settings of [[gated], [manual], undefined])
+          for (const answer of question.options)
+            expect(await pmUnder(question, answer, everything, { settings })).toEqual(handedOn("a person's to decide"))
+      }
+    )
+
+    it.each(cases)('is handed on in a rollback, whatever it covers: %s', async (_, question) => {
+      expect(await pmUnder({ ...question, rollback: true }, question.recommended, everything)).toEqual(
+        handedOn("always a person's to decide")
+      )
+    })
+
+    it.each([
+      ['is gone', null],
+      ['no longer reaches it', grantUpTo('merge')]
+    ] as const)('is handed on when the grant %s once the agent decided', async (_, settled) => {
+      for (const question of [promotion, ...tagging.map(([, tagged]) => tagged)]) {
+        const pm = await pmUnder(question, question.recommended, everything, { settled })
+
+        expect(pm.prompts).toHaveLength(1)
+        expect(pm.answers).toEqual([])
+        expect(pm.handedOn).toEqual(['hand_on:question-1'])
+        expect(pm.journaled).toEqual([{ kind: 'handed_on', reason: expect.stringContaining('delivery is gated') }])
+      }
+    })
+
+    it.each(bySettings)('changes nothing where delivery is automatic: %s', async (_, question) => {
+      const pm = await pmUnder(question, question.recommended, grantUpTo('merge'), { settings: [automatic] })
+
+      expect(pm.journaled).toEqual([
+        {
+          kind: 'answered',
+          reason: "Answered, as delivery is auto and the Mission's release trigger is merge: Its checks pass."
+        }
+      ])
+    })
+  })
+
   it.each(cases)(
     'is asked by its Loop under that name, with its default and never humanOnly: %s',
     async (_, question) => {
@@ -539,6 +676,21 @@ describe('releaseDecisionOf', () => {
     ['deploy', 'promote[production]/recover/ask:1']
   ])('covers %s %s, asked again or for one target of a promotion', (loop, name) => {
     expect(decided(loop, name)).toBe('person')
+  })
+
+  it.each([
+    ['promote:eu/production', 'pm'],
+    ['promote[eu/production]/guard/take-away', 'person'],
+    ['promote[eu/production]/recover/ask:1', 'person'],
+    ['promote:production', 'person']
+  ] as const)('decides %s by the whole name of its Deploy Target under a grant', (name, by) => {
+    const grounds = groundsOf(
+      { loop: 'deploy', name, options: [], recommended: '' },
+      [gated],
+      grantUpTo('deploy', ['eu/production'])
+    )
+
+    expect(releaseDecisionOf(grounds, name)?.by).toBe(by)
   })
 
   it.each([

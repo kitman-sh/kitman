@@ -10,7 +10,7 @@ import {
 import { agentRoundName, agentRoundOf } from '@kitman/core/agent-round'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { questions, runJournalDeferreds, runs, stepAttempts, workUnits, type ProgramStepLaunch } from '@kitman/db'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
@@ -179,6 +179,19 @@ export type AgentStepResult =
       readonly code?: string
     }
 
+/** The Questions of every attempt at the Step's work the attempt belongs to. */
+export const ofStepOf = (
+  tx: Pick<Transaction, 'select'>,
+  { runId, deferredName }: Pick<typeof stepAttempts.$inferSelect, 'runId' | 'deferredName'>
+) =>
+  inArray(
+    questions.stepAttemptId,
+    tx
+      .select({ id: stepAttempts.id })
+      .from(stepAttempts)
+      .where(and(eq(stepAttempts.runId, runId), sql`${stepAttempts.deferredName} IS NOT DISTINCT FROM ${deferredName}`))
+  )
+
 /** The Run graph node a Step's journal name belongs to: each round of an agent Step's is its first's. */
 export const stepNode = (name: string) => {
   const round = agentRoundOf(name)
@@ -220,11 +233,11 @@ export const settleAgentStep = (
     yield* settleWorkUnit(tx, attempt.id, result.status, now)
     yield* occupationEnded(tx, attempt.runId, now)
     yield* failPendingSteers(tx, attempt.id)
-    // An attempt that ends leaves no Question open: its agent is gone, so an answer would reach no one.
+    // A Step that ends leaves no Question open, an earlier attempt's too: its agent is gone, so an answer would reach no one.
     yield* tx
       .update(questions)
       .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
-      .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open')))
+      .where(and(ofStepOf(tx, attempt), eq(questions.status, 'open')))
 
     if (isJudgement(attempt))
       return yield* judgementSettledIn(

@@ -239,7 +239,7 @@ const openRun = (
       kitVersionId: options.kitVersionId ?? space.kitVersionId,
       kitBundleDigest: digestSha256(space.id, 'hex'),
       repoBindingId: space.repoBindingId,
-      grantedCapabilities: ['verify', 'measure', 'ask', 'run_command', 'publish_release'],
+      grantedCapabilities: ['verify', 'measure', 'ask', 'run_command', 'publish_release', 'read_change_request'],
       ...(options.parent === undefined ? undefined : { parentRunId: options.parent, parentDeferredName: runId }),
       ...(options.taskId === undefined ? undefined : { taskId: options.taskId }),
       ...(options.input === undefined ? undefined : { inputJson: options.input }),
@@ -389,6 +389,7 @@ const agentStep = (
     readonly deferredName?: string
     readonly timeoutMillis?: number
     readonly applyChange?: { readonly revision: string }
+    readonly finishedWork?: true
     readonly repoBindingId?: string
     /** `write` in a repository when left out, and `none` in none. */
     readonly checkout?: 'none'
@@ -428,6 +429,7 @@ const agentStep = (
         outputSchema: { type: 'object' },
         ...(options.timeoutMillis === undefined ? undefined : { timeoutMillis: options.timeoutMillis }),
         ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
+        ...(options.finishedWork === undefined ? undefined : { finishedWork: options.finishedWork }),
         ...(options.choices === undefined ? undefined : { choices: options.choices }),
         ...(options.cannotServe === undefined ? undefined : { cannotServe: options.cannotServe })
       },
@@ -810,6 +812,8 @@ const verifying = (
   options: {
     readonly measure?: true
     readonly resolve?: true
+    /** The branch it only reads the Repository Profile of. */
+    readonly profileOf?: string
     readonly parent?: string
     /** `io` when left out, so it competes with the other work these tests queue. */
     readonly resourceClass?: ResourceClass
@@ -827,13 +831,15 @@ const verifying = (
         step: name,
         deferredName: `verify/${name}`,
         resourceClass: options.resourceClass ?? 'io',
-        ...(options.resolve === true
-          ? { resolve: { revisions: ['origin/main'] } }
-          : options.measure === undefined
-            ? options.check === undefined
-              ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
-              : { checks: [options.check] }
-            : { measure: { plan, samples: 3, calibrate: true } })
+        ...(options.profileOf !== undefined
+          ? { profile: { branch: options.profileOf } }
+          : options.resolve === true
+            ? { resolve: { revisions: ['origin/main'] } }
+            : options.measure === undefined
+              ? options.check === undefined
+                ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
+                : { checks: [options.check] }
+              : { measure: { plan, samples: 3, calibrate: true } })
       })
     )
 
@@ -1093,6 +1099,7 @@ const secondRunner = (
   capabilities: {
     readonly measure?: boolean
     readonly applyChange?: boolean
+    readonly finishedWork?: boolean
     readonly profile?: boolean
     readonly command?: boolean
     readonly deployBesideSlots?: boolean
@@ -4854,6 +4861,32 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  it.live('keeps a Step whose finished work waits to be pushed for a Runner that pushes it', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(runsKitman(space, '0.200.0'))
+      const runId = yield* run(openRun(space, hoursAgo(1)))
+      yield* run(agentStep(space, runId, { finishedWork: true }))
+      const outdated = { ...runner(space).claimant, harnesses: ['pi'], sandboxBackends: ['host'], measures: true }
+      const order = { ...outdated, idempotencyKey: createId() }
+
+      expect(yield* run(withStep(store => store.claimOrder(order)))).toMatchObject({ kinds: [] })
+      expect(yield* run(withStep(store => store.claimOrder({ ...order, pushesFinishedWork: true })))).toMatchObject({
+        kinds: ['agent_step']
+      })
+      expect(yield* run(queuedOf(runId))).toMatchObject([
+        {
+          unrunnable:
+            'Runner "One-slot runner" runs kitman 0.200.0, which does not run Steps whose finished work waits to be pushed'
+        }
+      ])
+
+      yield* run(secondRunner(space, { finishedWork: true }))
+
+      expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
+    })
+  )
+
   it.live('keeps an agent Step in a repository, and its final Judgement, for a Runner that reads its Profile', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
@@ -4941,6 +4974,28 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  it.live(
+    "offers a read of the default branch's Profile by the repository's platform, and another's by the Run's",
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(repositoryIs(space, 'macos'))
+
+        const mac = { projectPlatforms: ['macos'] } as const
+        const atDefault = yield* run(verifying(space, hoursAgo(2), { projectPlatform: 'linux', profileOf: 'main' }))
+
+        const atOther = yield* run(
+          verifying(space, hoursAgo(1), { projectPlatform: 'linux', profileOf: 'release/next' })
+        )
+
+        expect(yield* run(runner(space).claim())).toMatchObject({ runId: atOther, unit: { projectPlatform: 'linux' } })
+        expect(yield* run(runner(space, mac).claim())).toMatchObject({
+          runId: atDefault,
+          unit: { projectPlatform: 'macos' }
+        })
+      })
+  )
+
   it.live("offers a Linux project's Step, and one of a platform not known yet, to a Runner that reports none", () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
@@ -4990,6 +5045,13 @@ contract('Claiming the oldest Run first', () => {
 
         expect(yield* run(read('release/next', 'macos'))).toEqual({ run: 'macos', repository: null })
         expect(yield* run(read('main', 'macos'))).toEqual({ run: 'macos', repository: 'macos' })
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            recordProjectPlatform(db, { repoBindingId, branch: 'main', platform: 'linux' })
+          )
+        )
+        expect(yield* run(read('release/next', 'macos'))).toEqual({ run: 'macos', repository: 'linux' })
+        yield* run(repositoryIs(space, 'macos'))
 
         const started = yield* run(startedRun(space, yield* run(readingLoop(space))))
 

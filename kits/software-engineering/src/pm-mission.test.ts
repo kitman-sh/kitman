@@ -1518,7 +1518,8 @@ describe("pm-mission and a work Run's Question", () => {
 
   const mergeGrounds = (
     changeRequest: PmQuestionGrounds['changeRequest'],
-    releaseTrigger: 'merge' | 'manual'
+    releaseTrigger: 'merge' | 'manual',
+    deliveryGrant?: PmQuestionGrounds['deliveryGrant']
   ): PmQuestionGrounds => {
     const { task: _, ...withoutTask } = grounds('merge-1')
 
@@ -1532,17 +1533,21 @@ describe("pm-mission and a work Run's Question", () => {
       },
       run: { id: 'conductor-1', loop: 'conductor', steps: [{ name: 'looked/merge', status: 'running' }] },
       ...(changeRequest === undefined ? undefined : { changeRequest }),
-      mission: { id: missionId, name: 'Mobile web', releaseTrigger, targetBranch: 'integration/mobile-web' }
+      mission: { id: missionId, name: 'Mobile web', releaseTrigger, targetBranch: 'integration/mobile-web' },
+      ...(deliveryGrant === undefined ? undefined : { deliveryGrant })
     }
   }
 
-  const askedToMerge = (mergeGround: PmQuestionGrounds) =>
+  const askedToMerge = (
+    mergeGround: PmQuestionGrounds,
+    settled: PmQuestionGrounds | ReturnType<typeof scriptedFailure> = mergeGround
+  ) =>
     run({
       recordedEvents: [
         questionAsked({ questionId: 'merge-1', runId: 'conductor-1', loop: 'conductor', name: 'looked#2/merge' }),
         completed()
       ],
-      hostSteps: { 'grounds:merge-1': mergeGround },
+      hostSteps: { 'grounds:merge-1': mergeGround, 'settings:merge-1': settled },
       outputs: { 'answer:merge-1': answered('Merge', 'A person already chose to land these through Conductors.') }
     })
 
@@ -1587,8 +1592,105 @@ describe("pm-mission and a work Run's Question", () => {
     expect(kinds(ran, 'hand_on')).toEqual([])
   })
 
+  const mergeGrant = { id: 'grant-1', ceiling: 'merge', deployTargets: [], grantedBy: 'user-1' } as const
+
+  const deployGrant = { ...mergeGrant, ceiling: 'deploy', deployTargets: ['staging', 'production'] } as const
+
+  const unrun = (ground: PmQuestionGrounds): PmQuestionGrounds => ({
+    ...ground,
+    question: { ...ground.question, recommended: 'Wait' }
+  })
+
+  const outsideIntegration = { ...intoIntegration, targetBranch: 'release/1' }
+
+  it.each([
+    ['merge', mergeGrant],
+    ['tag', { ...mergeGrant, ceiling: 'tag' as const }],
+    ['deploy', deployGrant]
+  ])('answers a Merge Question under a live delivery grant up to %s, naming it', async (ceiling, grant) => {
+    for (const changeRequest of [intoMaster, outsideIntegration, intoIntegration]) {
+      const ran = await askedToMerge(mergeGrounds(changeRequest, 'manual', grant))
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(kinds(ran, 'pm_answer')).toEqual(['decide:merge-1'])
+      expect(kinds(ran, 'hand_on')).toEqual([])
+      expect(actions(ran.journal.activities)).toEqual([
+        {
+          kind: 'answered',
+          subject: { type: 'question', id: 'merge-1' },
+          reason: expect.stringContaining(`Answered, as the Mission's delivery grant goes up to ${ceiling}`)
+        }
+      ])
+    }
+  })
+
+  it.each([
+    ['under a delivery grant', mergeGrounds(intoMaster, 'manual', deployGrant)],
+    ["into the Mission's integration branch without one", mergeGrounds(intoIntegration, 'manual')]
+  ])('hands on, asking no agent, a Merge Question of a head with unrun tests %s', async (_, ground) => {
+    const ran = await askedToMerge(unrun(ground))
+
+    expect(workLaunchesOf(ran.agentLaunches)).toEqual([])
+    expect(kinds(ran, 'pm_answer')).toEqual([])
+    expect(kinds(ran, 'hand_on')).toEqual(['hand_on:merge-1'])
+    expect(actions(ran.journal.activities)[0]?.reason).toContain('verify never ran some of its tests')
+  })
+
+  it('hands on a Merge Question into a branch Kitman could not name, though it has a delivery grant', async () => {
+    const ran = await askedToMerge(mergeGrounds(undefined, 'manual', mergeGrant))
+
+    expect(kinds(ran, 'pm_answer')).toEqual([])
+    expect(kinds(ran, 'hand_on')).toEqual(['hand_on:merge-1'])
+  })
+
+  it('hands on a Merge Question whose delivery grant lapsed while its answer Step decided', async () => {
+    const ran = await askedToMerge(mergeGrounds(intoMaster, 'merge', mergeGrant), mergeGrounds(intoMaster, 'merge'))
+
+    expect(workLaunchesOf(ran.agentLaunches).map(launch => launch.step)).toEqual(['answer:merge-1'])
+    expect(kinds(ran, 'pm_answer')).toEqual([])
+    expect(kinds(ran, 'hand_on')).toEqual(['hand_on:merge-1'])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'handed_on',
+        subject: { type: 'question', id: 'merge-1' },
+        reason: expect.stringContaining("into master, the repository's default branch")
+      }
+    ])
+  })
+
+  it('answers a merge that needs no delivery grant though its grant lapsed meanwhile', async () => {
+    const ran = await askedToMerge(
+      mergeGrounds(intoIntegration, 'manual', mergeGrant),
+      mergeGrounds(intoIntegration, 'manual')
+    )
+
+    expect(kinds(ran, 'pm_answer')).toEqual(['decide:merge-1'])
+    expect(actions(ran.journal.activities)[0]?.reason).toBe('A person already chose to land these through Conductors.')
+  })
+
+  it('leaves as it was a merge an earlier version of the Loop answered', async () => {
+    const ran = await askedToMerge(
+      mergeGrounds(intoIntegration, 'manual'),
+      scriptedFailure('question_not_open: Question is already settled', 'question_not_open')
+    )
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.steps.filter(step => ['hand_on', 'pm_answer', 'pass_turn'].includes(step.kind))).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([])
+  })
+
+  it("tells the answer Step the delivery grant's ceiling and Deploy Targets for a merge, and for no other Question", () => {
+    const merge = mergeGrounds(intoMaster, 'manual', deployGrant)
+    const words = "the Mission's delivery grant goes up to deploy, to the Deploy Targets staging, production"
+
+    expect(answerPrompt(merge, 'looked/merge')).toContain(words)
+    expect(answerPrompt(merge, 'looked/merge')).not.toContain('Never answer one of those yourself')
+    expect(answerPrompt(merge, 'standing')).not.toContain('delivery grant')
+    expect(answerPrompt(merge, 'standing')).toContain('Never answer one of those yourself')
+  })
+
   it('tells the answer Step where a merge goes, and that an earlier answer approves only the same Question', () => {
-    const prompt = answerPrompt(mergeGrounds(intoIntegration, 'manual'))
+    const prompt = answerPrompt(mergeGrounds(intoIntegration, 'manual'), 'looked/merge')
 
     expect(prompt).toContain(
       "It works on ChangeRequest cr-12, from feature/GLO-79 into integration/mobile-web, the Mission's integration branch; the repository's default branch is master."
@@ -1647,7 +1749,7 @@ describe("pm-mission and a work Run's Question", () => {
   })
 
   it('carries the Question, its options and recommendation, its Task, its Run and the Mission Promise in the prompt', () => {
-    const prompt = answerPrompt(grounds('question-1'))
+    const prompt = answerPrompt(grounds('question-1'), 'scope')
 
     expect(prompt).toContain('Its Promise: Shoppers keep their carts')
     expect(prompt).toContain('Drop the saved-carts migration?')
@@ -1663,7 +1765,7 @@ describe("pm-mission and a work Run's Question", () => {
   it('asks for plain text for a Question with neither options nor an answer schema', () => {
     const { options: _, ...freeText } = grounds('question-1').question
 
-    expect(answerPrompt(grounds('question-1', { question: freeText }))).toContain(
+    expect(answerPrompt(grounds('question-1', { question: freeText }), 'scope')).toContain(
       'It takes a plain-text answer, not JSON.'
     )
   })

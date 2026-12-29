@@ -79,9 +79,10 @@ describe('verificationExecutor', () => {
       const script = `${dir}/srt`
 
       // Builtins only: a host's tool shims can wrap coreutils and write warnings into the check output.
+      // `set -C` claims each number once, as checks run at the same time.
       yield* fs.writeFileString(
         script,
-        `n=0; for f in ${dir}/settings-*; do [ -e "$f" ] && n=$((n + 1)); done; while IFS= read -r line || [ -n "$line" ]; do printf '%s\\n' "$line"; done < "$2" > ${dir}/settings-$n.json; shift 3; exec "$@"\n`
+        `n=0; until (set -C; : > ${dir}/settings-$n.json) 2>/dev/null; do n=$((n + 1)); done; while IFS= read -r line || [ -n "$line" ]; do printf '%s\\n' "$line"; done < "$2" > ${dir}/settings-$n.json; shift 3; exec "$@"\n`
       )
 
       const settings = Effect.gen(function* () {

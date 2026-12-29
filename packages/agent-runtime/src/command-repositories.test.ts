@@ -256,7 +256,7 @@ const pushed = (url: string) => git(`push ${url} HEAD:refs/heads/main`)
 
 const read = (url: string) => git(`ls-remote ${url}`)
 
-const outputOf = ({ evidence }: WorkUnitOutcome) =>
+const outputOf = ({ evidence }: Pick<WorkUnitOutcome, 'evidence'>) =>
   evidence?.commanded?.status === 'exited' ? evidence.commanded.outputTail : ''
 
 describe('the further repositories of a command', () => {
