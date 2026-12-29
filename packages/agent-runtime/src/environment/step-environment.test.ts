@@ -1,19 +1,29 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Context from 'effect/Context'
+import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import { AgentStepFailure, type AgentStepLaunch } from '../agent-step-attempt'
 import { kitmanTestImage } from '../check-engine.test-support'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- each test's own, as its Runner's would be
 import { makeCheckEnvironments } from '../check-environments'
 import { CheckEnvironmentLost } from '../environment-shell'
-import { Engine } from './engine'
+import { settleCheckout } from '../checkout-git'
+import { runCommand } from '../command'
+import { Engine, type EngineValue } from './engine'
 import { engineFiles } from './engine-files'
 import { HarnessUnavailable } from './harnesses'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
 import { makeInMemoryEngine } from './in-memory-engine.test-support'
-import { environmentLostIn, environmentLostOutcome, openStepEnvironment, stepEnvironmentSize } from './step-environment'
+import {
+  environmentLostIn,
+  environmentLostOutcome,
+  openStepEnvironment,
+  type StepEnvironments,
+  stepEnvironmentSize
+} from './step-environment'
 
 const gibibyte = 1024 ** 3
 
@@ -38,41 +48,54 @@ describe('the loss of an Environment', () => {
 })
 
 describe('an Environment for a Step', () => {
+  const opening = (
+    engine: EngineValue,
+    {
+      launch = {},
+      harnesses,
+      worktree = '/nowhere/worktree'
+    }: {
+      readonly launch?: Partial<AgentStepLaunch>
+      readonly harnesses: StepEnvironments['harnesses']
+      readonly worktree?: string
+    }
+  ) =>
+    openStepEnvironment(
+      {
+        engine,
+        files: engineFiles('/nowhere', 'runner-1'),
+        environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+        certificate: Effect.succeed('certificate of runner-1'),
+        harnesses,
+        budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
+        image: kitmanTestImage
+      },
+      {
+        runnerId: 'runner-1',
+        attemptId: 'attempt-1',
+        runId: 'run-1',
+        repoBindingId: undefined,
+        worktree,
+        configDir: '/nowhere/config',
+        network: { hosts: [] },
+        blockedHosts: [],
+        sharedPaths: [],
+        launch: {
+          brief: { stepAttemptId: 'attempt-1', harness: 'claude', prompt: 'Do the Task.', outputSchema: {} },
+          stepCredential: 'ksa1.credential',
+          apiUrl: 'https://kitman.test',
+          kitmanMcp: { command: 'kitman', args: ['mcp', 'run'] },
+          preflight: () => Effect.void,
+          ...launch
+        }
+      }
+    )
+
   /** Why a Step with `launch` gets none, and the Environments that were made for it. */
   const refused = (launch: Partial<AgentStepLaunch>, unavailable: Error) =>
     Effect.gen(function* () {
       const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
-
-      const error = yield* openStepEnvironment(
-        {
-          engine,
-          files: engineFiles('/nowhere', 'runner-1'),
-          environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
-          certificate: Effect.succeed('certificate of runner-1'),
-          harnesses: () => Effect.fail(unavailable),
-          budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
-          image: kitmanTestImage
-        },
-        {
-          runnerId: 'runner-1',
-          attemptId: 'attempt-1',
-          runId: 'run-1',
-          repoBindingId: undefined,
-          worktree: '/nowhere/worktree',
-          configDir: '/nowhere/config',
-          network: { hosts: [] },
-          blockedHosts: [],
-          sharedPaths: [],
-          launch: {
-            brief: { stepAttemptId: 'attempt-1', harness: 'claude', prompt: 'Do the Task.', outputSchema: {} },
-            stepCredential: 'ksa1.credential',
-            apiUrl: 'https://kitman.test',
-            kitmanMcp: { command: 'kitman', args: ['mcp', 'run'] },
-            preflight: () => Effect.void,
-            ...launch
-          }
-        }
-      ).pipe(Effect.flip)
+      const error = yield* opening(engine, { launch, harnesses: () => Effect.fail(unavailable) }).pipe(Effect.flip)
 
       expect(yield* engine.list({ runnerId: 'runner-1' })).toEqual([])
 
@@ -121,5 +144,58 @@ describe('an Environment for a Step', () => {
       expect(lost).toBeInstanceOf(CheckEnvironmentLost)
       expect(lost.message).toContain('no space left')
     })
+  )
+
+  const mountedHarnesses: StepEnvironments['harnesses'] = () =>
+    Effect.succeed({
+      mounts: [{ source: '/nowhere/harnesses', target: '/opt/kitman' }],
+      env: {},
+      harnesses: { claude: { version: '2.0.0', program: '/opt/kitman/claude' } },
+      kitman: '/opt/kitman/kitman'
+    })
+
+  const temporaryDirectory = Effect.flatMap(FileSystem.FileSystem, fs => fs.makeTempDirectoryScoped())
+
+  it.effect("that this machine cannot make ready is the attempt's failure, which giving it back would repeat", () =>
+    Effect.gen(function* () {
+      const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
+      const worktree = yield* temporaryDirectory
+      yield* runCommand('git', ['init', '--quiet', worktree])
+      yield* settleCheckout(worktree)
+      yield* runCommand('rm', ['-r', `${worktree}/.git`])
+
+      const error = yield* opening(engine, { harnesses: mountedHarnesses, worktree }).pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(AgentStepFailure)
+      expect(error).toMatchObject({ reason: 'sandbox_unavailable', summary: expect.stringContaining('git') })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect.each([
+    { name: 'its VM ended', lose: 'vm', reason: 'its VM ended: vm_exited' },
+    {
+      name: 'Egress stopped, though it is back',
+      lose: 'egress',
+      reason: 'its Egress stopped while it ran, and it failed'
+    }
+  ] as const)('is lost to a Step that failed once $name', ({ lose, reason }) =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+
+      const { requireRunning } = yield* opening(engine, {
+        harnesses: mountedHarnesses,
+        worktree: yield* temporaryDirectory
+      }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } })))
+
+      yield* requireRunning
+      const [environment] = yield* engine.list({ runnerId: 'runner-1' })
+      yield* lose === 'vm' ? memory.kill(environment?.id ?? '') : Effect.andThen(memory.stopEgress, memory.startEgress)
+
+      expect(yield* Effect.flip(requireRunning)).toEqual(new CheckEnvironmentLost({ reason }))
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

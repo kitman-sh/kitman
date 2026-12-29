@@ -120,6 +120,7 @@ export const agentStepsOn = Effect.gen(function* () {
       in: backend = 'vm',
       calls,
       before,
+      beforePreflight,
       using = {},
       answersMerged = false,
       idleGraceMs = 60_000
@@ -128,6 +129,8 @@ export const agentStepsOn = Effect.gen(function* () {
       readonly calls: readonly ClaudeCall[]
       /** Runs before the model makes the call of this number, with the Environment the Step is in. */
       readonly before?: (call: number, environment: string, stepCredential: string) => Effect.Effect<void>
+      /** Runs before the Step tries `kitman` out in its Environment, ahead of its Harness. */
+      readonly beforePreflight?: (environment: string) => Effect.Effect<void>
       readonly using?: Partial<StepEnvironments>
       /** Whether the Output says that the agent settled the merge. */
       readonly answersMerged?: boolean
@@ -233,7 +236,11 @@ export const agentStepsOn = Effect.gen(function* () {
               apiUrl,
               kitmanMcp: { command: onThisMachine(mounted.kitman), args: ['mcp', 'run'] },
               preflight: mcp =>
-                kitmanMcpPreflight(mcp, { cache: false }).pipe(
+                Effect.flatMap(
+                  Effect.orDie(running),
+                  environment => beforePreflight?.(environment) ?? Effect.void
+                ).pipe(
+                  Effect.andThen(kitmanMcpPreflight(mcp, { cache: false })),
                   Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
                 ),
               session: stepSession

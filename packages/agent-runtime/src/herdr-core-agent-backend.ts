@@ -865,6 +865,10 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         : failed(opened.failure.reason, opened.failure.summary)
 
     const environment = opened.success
+
+    /** `outcome`, unless the Environment was lost, which is the likelier cause of any failure in it. */
+    const unlessLost = (outcome: AgentBackendOutcome) => Effect.as(environment?.requireRunning ?? Effect.void, outcome)
+
     const workspace = environment?.workspace ?? request.workspace.path
     const core = environment?.core ?? options.core
 
@@ -893,7 +897,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       })
     )
 
-    if (Result.isFailure(prepared)) return failed(prepared.failure.reason, prepared.failure.summary)
+    if (Result.isFailure(prepared)) return yield* unlessLost(failed(prepared.failure.reason, prepared.failure.summary))
+
     const { adapter, mcp, configDir, kitSetup } = prepared.success
 
     const launch =
@@ -1253,16 +1258,14 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
                 })
           }),
           registry === undefined ? Effect.void : watchSecretRegistry(registry, request, options.secretRevocationMs)
-        )
+        ).pipe(Effect.andThen(environment?.bringConfig ?? Effect.void))
       )
     )
 
     if (Result.isFailure(command))
       return Predicate.isTagged(command.failure, 'AgentStepFailure')
-        ? failed(command.failure.reason, command.failure.summary)
+        ? yield* unlessLost(failed(command.failure.reason, command.failure.summary))
         : yield* command.failure
-
-    if (environment !== undefined) yield* environment.bringConfig
 
     if (adapter.id === 'claude' && request.sandbox.backend !== 'docker' && environment === undefined) {
       const home =
@@ -1333,8 +1336,11 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     const terminal = yield* Effect.result(launchTerminal)
 
     if (Result.isFailure(terminal))
-      return yield* launchFailed(terminal.failure, message =>
-        failed('harness_launch_failed', `herdr-core refused to start the Harness: ${message}`)
+      return yield* Effect.flatMap(
+        launchFailed(terminal.failure, message =>
+          failed('harness_launch_failed', `herdr-core refused to start the Harness: ${message}`)
+        ),
+        unlessLost
       )
 
     const unseen: Seen = { status: null, turn: 0, end: undefined }
@@ -1718,8 +1724,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     return yield* environment.finish.pipe(
       Effect.as(outcome),
-      Effect.catchTag('CheckEnvironmentLost', error => error),
-      Effect.catch(error =>
+      Effect.catchTag('ChangeNotBroughtBack', error =>
         outcome.status === 'settled'
           ? Effect.succeed(failed('change_not_brought_back', error.message))
           : Effect.succeed(outcome)

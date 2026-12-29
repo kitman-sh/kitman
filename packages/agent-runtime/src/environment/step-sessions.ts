@@ -14,11 +14,11 @@ const readEvery = '2 seconds'
 
 const chunkBytes = 4 * 1024 * 1024
 
-/** The agent may write any files there, so no more of them than these are copied to this machine. */
-const limits = { files: 1_000, bytes: 1024 ** 3 }
+/** The agent may write any files there, so no more of them than these are listed or copied to this machine. */
+const limits = { files: 1_000, bytes: 1024 ** 3, listedBytes: 1024 ** 2 }
 
 const list = `cd "$1" 2>/dev/null || exit 0
-find . -type f -name '*.jsonl' -printf '%s %P\\n'`
+find . -type f -name '*.jsonl' -printf '%s %P\\n' | head -c "$2"`
 
 const read = 'tail -c "+$2" -- "$1" | head -c "$3" | base64 -w0'
 
@@ -83,7 +83,7 @@ export const followSessions = (options: {
       })
 
     const update = Effect.gen(function* () {
-      for (const line of (yield* run(list, guest)).split('\n')) {
+      for (const line of (yield* run(list, guest, String(limits.listedBytes))).split('\n')) {
         const [, size, name] = sessionFile.exec(line) ?? []
 
         if (name === undefined || Number(size) === copied.get(name)) continue

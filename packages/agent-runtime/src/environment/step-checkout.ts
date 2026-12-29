@@ -25,8 +25,8 @@ const change = `${stepCheckout}.change` as const
 
 const state = 'checkout-state'
 
-/** The files in which git keeps a merge or pick that is still open. */
-const openChangeFiles = ['MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE', 'CHERRY_PICK_HEAD']
+/** The files in which git keeps a merge, pick or revert that is still open. */
+const openChangeFiles = ['MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']
 
 /** The branches of the origin an agent may compare its work with, the newest first. */
 const branchesMax = 100

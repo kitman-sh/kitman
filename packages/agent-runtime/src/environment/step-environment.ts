@@ -1,6 +1,7 @@
 import type { PinnedHarnessId } from '@kitman/core'
 import { NetworkHost } from '@kitman/core'
 import type { AgentSandboxNetwork } from '@kitman/core'
+import { redactCredentials } from '@kitman/core/redaction'
 import { secretPlaceholder, secretReference } from '@kitman/core/secret'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -121,8 +122,14 @@ rm -rf "$1/home"`
 
 const isCommand = 'p=$(command -v -- "$1") && [ -f "$p" ] && [ -x "$p" ]'
 
-/** The loss that `error` is or stands for. */
-const losing = (error: Error) => (error instanceof CheckEnvironmentLost ? error : endedBy(error))
+/** A failure of this machine's own, such as of git, loses no Environment, and would recur each time the Step is given back. */
+const attemptFailure = (error: Error) =>
+  error instanceof CheckEnvironmentLost || error instanceof AgentStepFailure
+    ? error
+    : new AgentStepFailure({
+        reason: 'sandbox_unavailable',
+        summary: redactCredentials(`The Step's Environment could not be made ready on its Runner: ${error.message}`)
+      })
 
 const underAny = (directories: readonly string[], value: string) =>
   directories.some(directory => value === directory || value.startsWith(`${directory}/`))
@@ -130,7 +137,7 @@ const underAny = (directories: readonly string[], value: string) =>
 /**
  * An Environment of its own for one agent Step, with its workspace, Claude Code, `kitman` and a herdr-core that runs the
  * Harness's terminal. It ends with the scope, and what the agent changed is in the workspace by then, however the
- * attempt ends. Whatever keeps it from starting, or ends it, is a `CheckEnvironmentLost`.
+ * attempt ends. When the Engine cannot start it, or it ends, that is a `CheckEnvironmentLost`.
  */
 export const openStepEnvironment = (
   { engine, files, environments, certificate, harnesses, budget, image, snapshots }: StepEnvironments,
@@ -156,7 +163,8 @@ export const openStepEnvironment = (
 
     const fs = yield* FileSystem.FileSystem
     const shell = environmentShell(engine)
-    const { own, bringDirectory, executed } = shell
+    const { own, bringDirectory, executed, egressStart, unlessEgressStoppedSince } = shell
+    const egressAtStart = yield* egressStart
     const hosts = step.network === 'open' ? [] : step.network.hosts
     const network = environmentNetwork(hosts, step.blockedHosts)
 
@@ -358,7 +366,7 @@ export const openStepEnvironment = (
           env: { PATH: ownVariables.PATH }
         }).pipe(
           Effect.map(({ exitCode }) => exitCode === 0),
-          Effect.mapError(losing)
+          Effect.mapError(attemptFailure)
         ),
       /** `launch` with its files where this machine writes them, to be brought in with `bringConfig`. */
       hosted: (launch: HarnessLaunch): HarnessLaunch => ({
@@ -370,25 +378,23 @@ export const openStepEnvironment = (
         yield* bringDirectory(environment, step.configDir, guestConfigDir.slice(environmentRoot.length + 1))
         yield* own(environment, settle, guestConfigDir, attemptTempDirectory(guestConfigDir))
         updateSessions = (yield* followSessions({ files, environment, guestHome, home: homeHere })).lastUpdate
-      }).pipe(Effect.mapError(losing)),
+      }).pipe(Effect.mapError(attemptFailure)),
       /** The variables of the Harness's terminal, from those of the Step. */
       variables: (variables: Readonly<Record<string, string>>) => ({
         ...Object.fromEntries(Object.entries(variables).filter(([, value]) => !underAny(step.sharedPaths, value))),
         ...ownVariables
       }),
-      /** Fails when the Environment's VM has ended. */
+      /** For a Step that failed: fails when the Environment's VM has ended, or Egress stopped since it was made. */
       requireRunning: lost(engine.lossOf(environment)).pipe(
         Effect.flatMap(loss =>
-          loss === undefined ? Effect.void : new CheckEnvironmentLost({ reason: `its VM ended: ${loss}` })
+          loss === undefined
+            ? Effect.asVoid(unlessEgressStoppedSince(egressAtStart, { exitCode: undefined }))
+            : new CheckEnvironmentLost({ reason: `its VM ended: ${loss}` })
         )
       ),
       /** Brings what the agent wrote and changed to this machine, once; nothing of the Step may run in it any more. */
       finish: Effect.uninterruptible(finished)
     }
-  }).pipe(
-    Effect.mapError((error): CheckEnvironmentLost | AgentStepFailure =>
-      error instanceof AgentStepFailure ? error : losing(error)
-    )
-  )
+  }).pipe(Effect.mapError(attemptFailure))
 
 export type StepEnvironment = Effect.Success<ReturnType<typeof openStepEnvironment>>

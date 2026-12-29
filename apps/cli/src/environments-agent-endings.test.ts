@@ -42,6 +42,45 @@ realEngineTests(it => {
   )
 
   it.effect(
+    'gives a Step back whose Environment is lost once its Output is in, before its change is out',
+    ({ skip }) =>
+      Effect.gen(function* () {
+        skip(dockerObstacle !== undefined, dockerObstacle)
+
+        const { run } = yield* agentStepsOn
+        const { kill } = yield* EngineUnderTest
+        const origin = yield* checkedOrigin({ main: {}, feature: {} })
+
+        const { outcome, outputs } = yield* run(agentWork(origin), {
+          calls: [runsInShell('echo work >work.txt'), submitsOutput, runsInShell('true')],
+          before: (call, environment) => (call === 2 ? kill(environment) : Effect.void)
+        })
+
+        expect(outputs).toHaveLength(1)
+        expect(outcome).toEqual(lost)
+        expect(yield* origin.branches).not.toContain('worked')
+      }).pipe(Effect.provide(BunServices.layer)),
+    { timeout: 900_000 }
+  )
+
+  it.effect(
+    'gives a Step back whose Environment is lost before its Harness starts',
+    ({ skip }) =>
+      Effect.gen(function* () {
+        skip(dockerObstacle !== undefined, dockerObstacle)
+
+        const { run } = yield* agentStepsOn
+        const { kill } = yield* EngineUnderTest
+        const origin = yield* checkedOrigin({ main: {}, feature: {} })
+
+        const { outcome } = yield* run(agentWork(origin), { calls: [submitsOutput], beforePreflight: kill })
+
+        expect(outcome).toEqual(lost)
+      }).pipe(Effect.provide(BunServices.layer)),
+    { timeout: 900_000 }
+  )
+
+  it.effect(
     'gives a Step back whose Environment cannot start',
     ({ skip }) =>
       Effect.gen(function* () {

@@ -52,6 +52,51 @@ realEngineTests(it => {
   )
 
   it.effect(
+    'has the agent settle a revert that conflicts, which is open in the Environment too',
+    ({ skip }) =>
+      Effect.gen(function* () {
+        skip(dockerObstacle !== undefined, dockerObstacle)
+
+        const { run } = yield* agentStepsOn
+
+        const origin = yield* checkedOrigin({ main: {}, feature: { 'greeting.txt': 'hey\n' } })
+
+        const greeted = (greeting: string) =>
+          Effect.gen(function* () {
+            yield* origin.write({ 'greeting.txt': greeting })
+            yield* origin.git('commit', '--quiet', '--all', '-m', 'another greeting')
+
+            return yield* origin.git('rev-parse', 'HEAD')
+          })
+
+        yield* origin.git('checkout', '--quiet', '-b', 'change')
+        const head = yield* greeted('hello\n')
+        yield* origin.git('checkout', '--quiet', 'feature')
+        yield* origin.git('merge', '--quiet', '--no-ff', '-m', 'Merge change', 'change')
+        const revision = yield* origin.git('rev-parse', 'HEAD')
+        const later = yield* greeted('hi\n')
+
+        const { outcome, toolOutputs } = yield* run(
+          agentWork(origin, {
+            baseRevision: later,
+            applyChange: { revision, head, revert: true }
+          }),
+          {
+            calls: [runsInShell('git status'), runsInShell('echo "hey and hi" >greeting.txt'), submitsOutput],
+            answersMerged: true
+          }
+        )
+
+        expect(toolOutputs[0]).toContain('You are currently reverting commit')
+        expect(toolOutputs[0]).toContain('both modified:   greeting.txt')
+        expect(outcome).toEqual(completed)
+        expect(yield* origin.git('show', 'worked:greeting.txt')).toBe('hey and hi')
+        expect(yield* origin.git('rev-parse', 'worked^')).toBe(later)
+      }).pipe(Effect.provide(BunServices.layer)),
+    { timeout: 900_000 }
+  )
+
+  it.effect(
     "starts a Step from the repository's snapshot, at its own commit and with what a setup installed there",
     ({ skip }) =>
       Effect.gen(function* () {
