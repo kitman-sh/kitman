@@ -490,7 +490,7 @@ describe('plan', () => {
       Effect.gen(function* () {
         const { merging, activities } = host()
 
-        yield* planLoop({
+        const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
           answers: { 'chosen/next': 'Implement now' },
@@ -499,6 +499,8 @@ describe('plan', () => {
         })
 
         expect(merging).toEqual([{ changeRequestId: 'cr-api', head: 'r-api', rebase: true }])
+        expect(builds(run).map(([step]) => step)).toEqual(['ticketBuilt[api]/buildTried/build'])
+        expect(run.questions.filter(question => question.step.endsWith('/conflict'))).toEqual([])
       })
     ))
 

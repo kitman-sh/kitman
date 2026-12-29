@@ -1104,22 +1104,24 @@ export class DeliveryForge {
   /**
    * The pin moved to the rebased head, once that head is the pinned head's commits, in order, by the same authors and
    * with the same messages, on top of the target, changing each file as the pinned head does, without line numbers or
-   * context; one with anything else on it is refused as rewritten.
+   * context; one with anything else on it is refused as rewritten. The pinned head's merges are left out, as a rebase
+   * drops them; what one settled still counts among the changes to each file.
    */
   private rebasedPin(pin: Pin, rebased: ChangeRequestSnapshot) {
     return Effect.gen({ self: this }, function* () {
       if (sameSha(rebased.sourceSha, pin.sourceSha)) return pin
       const replayed = yield* this.client.changesSince(rebased.targetSha, rebased.sourceSha)
       const pinned = yield* this.client.changesSince(rebased.targetSha, pin.sourceSha)
+      const replayable = pinned.commits.filter(commit => commit.parents.length <= 1)
 
       const sameCommits =
         replayed.commits.length > 0 &&
-        replayed.commits.length === pinned.commits.length &&
+        replayed.commits.length === replayable.length &&
         sameSha(replayed.commits.at(-1)?.sha ?? '', rebased.sourceSha) &&
         replayed.commits.every(
           (commit, index) =>
-            commit.message === pinned.commits[index]?.message &&
-            commit.author === pinned.commits[index]?.author &&
+            commit.message === replayable[index]?.message &&
+            commit.author === replayable[index]?.author &&
             commit.parents.some(parent => sameSha(parent, replayed.commits[index - 1]?.sha ?? rebased.targetSha))
         )
 
