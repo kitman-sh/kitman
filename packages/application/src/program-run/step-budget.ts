@@ -1,7 +1,7 @@
 import type { StepTime } from '@kitman/core/step-time'
 import { toDate } from '@kitman/core/time'
 import { questions, stepAttempts, workUnits, type ProgramStepLaunch } from '@kitman/db'
-import { and, eq, isNotNull } from 'drizzle-orm'
+import { and, desc, eq, gte, isNotNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
 
@@ -11,13 +11,20 @@ const leastAfterAnswerMillis = 5 * 60_000
 /** What a claim that starts the Step's clock gives it; none for a Step with no time budget. */
 export const budgetAtClaim = (launch: ProgramStepLaunch | null) => launch?.remainingMillis ?? launch?.timeoutMillis
 
-/** A launch whose next claim starts the whole budget. */
-export const withFullBudget = (launch: ProgramStepLaunch | null) => {
+/** A launch whose next claim starts the whole budget again, from `now`. */
+export const withFullBudget = (launch: ProgramStepLaunch | null, now: Date) => {
   if (launch === null) return null
-  const { remainingMillis: _left, ...full } = launch
+  const { remainingMillis: _left, grantedMillis: _granted, ...full } = launch
 
-  return full
+  return { ...full, budgetSince: now.toISOString() }
 }
+
+/** What a round sent back keeps of the budget the round before it ran on. */
+export const carriedBudget = (launch: ProgramStepLaunch | null) => ({
+  ...(launch?.remainingMillis === undefined ? undefined : { remainingMillis: launch.remainingMillis }),
+  ...(launch?.grantedMillis === undefined ? undefined : { grantedMillis: launch.grantedMillis }),
+  ...(launch?.budgetSince === undefined ? undefined : { budgetSince: launch.budgetSince })
+})
 
 /** Stops the clock of the locked `attempt`, keeping what is left of its budget; one stopped already stays so. */
 export const stopBudgetClock = (
@@ -40,6 +47,26 @@ export const stopBudgetClock = (
           .where(eq(stepAttempts.id, attempt.id))
       )
 }
+
+/**
+ * Stops the clock of the locked `attempt` as its Runner gives it back, when a human-only Question is what it last asked:
+ * an answer that came while the Runner was stopping the agent had started it again.
+ */
+export const stopBudgetClockOnPark = (
+  tx: Transaction,
+  attempt: Pick<typeof stepAttempts.$inferSelect, 'id' | 'deadlineAt' | 'launchJson'>,
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const [last] = yield* tx
+      .select({ humanOnly: questions.humanOnly })
+      .from(questions)
+      .where(eq(questions.stepAttemptId, attempt.id))
+      .orderBy(desc(questions.createdAt), desc(questions.id))
+      .limit(1)
+
+    if (last?.humanOnly === true) yield* stopBudgetClock(tx, attempt, now)
+  })
 
 /**
  * Starts a stopped clock again: at once while a Runner holds the Step, else when one next claims it, since waiting for a
@@ -67,50 +94,79 @@ export const startBudgetClock = (
 
     if (held === undefined || held.deadlineAt !== null || launch?.remainingMillis === undefined) return
 
-    const budget = launch.timeoutMillis ?? 0
-    const least = answered ? Math.min(leastAfterAnswerMillis, budget) : 0
+    const least = answered ? Math.min(leastAfterAnswerMillis, launch.timeoutMillis ?? 0) : 0
     const granted = Math.max(0, least - launch.remainingMillis)
     const remainingMillis = launch.remainingMillis + granted
 
     yield* tx
       .update(stepAttempts)
       .set({
-        launchJson: { ...launch, remainingMillis, timeoutMillis: budget + granted },
+        launchJson: { ...launch, remainingMillis, grantedMillis: (launch.grantedMillis ?? 0) + granted },
         deadlineAt: held.leaseId === null ? null : toDate(now.getTime() + remainingMillis),
         updatedAt: now
       })
       .where(eq(stepAttempts.id, stepAttemptId))
   })
 
-/** How a Step that spent its budget by `now` spent its time; undefined when it waited on nobody. */
+type Asked = Pick<
+  typeof questions.$inferSelect,
+  'humanOnly' | 'pmTurn' | 'pmTurnLapsedAt' | 'answerJson' | 'createdAt' | 'resolvedAt'
+>
+
+const waitedOnPerson = ({ pmTurn, answerJson }: Asked) =>
+  pmTurn !== 'open' &&
+  answerJson?.byDefault !== true &&
+  answerJson?.byAuto !== true &&
+  answerJson?.byAgent !== true &&
+  answerJson?.answeredByAgent === undefined
+
+/** How a Step that spent its budget by `now` spent its time; undefined when it waited on no person. */
 export const spentTime = (
   tx: Transaction,
   attempt: Pick<typeof stepAttempts.$inferSelect, 'runId' | 'stepKey' | 'launchJson'>,
   now: Date
 ): Effect.Effect<StepTime | undefined, Error> =>
   Effect.gen(function* () {
-    const asked = yield* tx
-      .select({ humanOnly: questions.humanOnly, createdAt: questions.createdAt, resolvedAt: questions.resolvedAt })
+    const launch = attempt.launchJson
+
+    const asked: readonly Asked[] = yield* tx
+      .select({
+        humanOnly: questions.humanOnly,
+        pmTurn: questions.pmTurn,
+        pmTurnLapsedAt: questions.pmTurnLapsedAt,
+        answerJson: questions.answerJson,
+        createdAt: questions.createdAt,
+        resolvedAt: questions.resolvedAt
+      })
       .from(questions)
       .where(
         and(
           eq(questions.runId, attempt.runId),
           eq(questions.stepKey, attempt.stepKey),
-          isNotNull(questions.stepAttemptId)
+          isNotNull(questions.stepAttemptId),
+          launch?.budgetSince === undefined ? undefined : gte(questions.createdAt, toDate(launch.budgetSince))
         )
       )
 
-    const waited = (of: typeof asked) =>
+    const waited = (of: readonly Asked[], from: (question: Asked) => Date) =>
       of.reduce(
-        (total, { createdAt, resolvedAt }) => total + Math.max(0, (resolvedAt ?? now).getTime() - createdAt.getTime()),
+        (total, question) => total + Math.max(0, (question.resolvedAt ?? now).getTime() - from(question).getTime()),
         0
       )
 
-    const waitedMillis = waited(asked)
+    const waitedMillis = waited(
+      asked.filter(waitedOnPerson),
+      ({ pmTurnLapsedAt, createdAt }) => pmTurnLapsedAt ?? createdAt
+    )
 
     if (waitedMillis === 0) return undefined
 
-    const onTheClock = waited(asked.filter(question => !question.humanOnly))
+    const budget = (launch?.timeoutMillis ?? 0) + (launch?.grantedMillis ?? 0)
 
-    return { workedMillis: Math.max(0, (attempt.launchJson?.timeoutMillis ?? 0) - onTheClock), waitedMillis }
+    const onTheClock = waited(
+      asked.filter(question => !question.humanOnly),
+      ({ createdAt }) => createdAt
+    )
+
+    return { workedMillis: Math.max(0, budget - onTheClock), waitedMillis }
   })

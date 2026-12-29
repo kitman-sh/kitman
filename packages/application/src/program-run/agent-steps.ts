@@ -83,7 +83,7 @@ import {
   type StepCheckpoint
 } from '../step-checkpoints'
 import { failedRunner, recordLoss } from './lost-runners'
-import { budgetAtClaim, spentTime } from './step-budget'
+import { budgetAtClaim, carriedBudget, spentTime, stopBudgetClockOnPark } from './step-budget'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
 import { claimableRun, launchesModel, unpausedRun } from '../runner-eligibility'
@@ -98,7 +98,7 @@ import {
   heldOrOffered,
   claimOf,
   lockWorkUnit,
-  releaseLease,
+  releaseLeaseIn,
   releaseUnstartedLease,
   requireLease,
   requireGranted,
@@ -709,12 +709,7 @@ export const agentStepsStore = ({
             outputSchema: launch.outputSchema,
             ...(launch.timeoutMillis === undefined
               ? undefined
-              : {
-                  timeoutMillis: launch.timeoutMillis,
-                  ...(earlier?.launchJson?.remainingMillis === undefined
-                    ? undefined
-                    : { remainingMillis: earlier.launchJson.remainingMillis })
-                }),
+              : { timeoutMillis: launch.timeoutMillis, ...carriedBudget(earlier?.launchJson ?? null) }),
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
             ...(applyChange === undefined ? undefined : { applyChange })
           },
@@ -1042,7 +1037,19 @@ export const agentStepsStore = ({
       tokens === undefined && ranModel === undefined
         ? Effect.void
         : db.transaction(tx => recordTokens(tx, lease, tokens, ranModel, redactorFor)),
-      Effect.asVoid(releaseLease(db, lease, 'agent_step'))
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          const [attempt] = yield* tx
+            .select()
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, lease.workUnitId))
+            .for('update')
+            .limit(1)
+
+          if (attempt?.status === 'waiting') yield* stopBudgetClockOnPark(tx, attempt, yield* currentDate)
+          yield* releaseLeaseIn(tx, lease, 'agent_step')
+        })
+      )
     ),
   recordCheckpoint: (lease, checkpoint) =>
     db.transaction(tx =>
@@ -1248,6 +1255,17 @@ export const agentStepsStore = ({
           if (outcome.status !== 'completed') {
             yield* recordHostCause
             const code = outcome.failureClass ?? plan?.exhausted.code
+
+            // Its Runner saw the budget spent before Kitman's own clock did.
+            if (
+              outcome.status === 'failed' &&
+              code === undefined &&
+              hostCause === undefined &&
+              harnessHold === undefined &&
+              attempt.deadlineAt !== null &&
+              attempt.deadlineAt <= now
+            )
+              return yield* settleOverrun(tx, attempt, now)
 
             return yield* settleAgentStep(
               tx,
@@ -1698,6 +1716,16 @@ export const releaseUnstartedStep = (tx: Transaction, lease: ProgramLease) =>
 export const overdueAgentStepWhere = (now: Date) =>
   and(sql`${stepAttempts.status} = 'waiting'`, isNotNull(stepAttempts.deadlineAt), lte(stepAttempts.deadlineAt, now))
 
+const settleOverrun = (tx: Transaction, attempt: StepAttempt, now: Date) =>
+  Effect.flatMap(spentTime(tx, attempt, now), time =>
+    settleAgentStep(
+      tx,
+      attempt,
+      { status: 'failed', reason: overranReason(time), ...(time === undefined ? undefined : { time }) },
+      now
+    )
+  )
+
 /** Fails each agent Step that ran past its time budget, ending its attempt so its Runner stops the agent. */
 export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
   Effect.gen(function* () {
@@ -1709,19 +1737,7 @@ export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
       .for('update', { skipLocked: true })
       .limit(100)
 
-    yield* Effect.forEach(
-      overdue,
-      attempt =>
-        Effect.flatMap(spentTime(tx, attempt, now), time =>
-          settleAgentStep(
-            tx,
-            attempt,
-            { status: 'failed', reason: overranReason(time), ...(time === undefined ? undefined : { time }) },
-            now
-          )
-        ),
-      { discard: true }
-    )
+    yield* Effect.forEach(overdue, attempt => settleOverrun(tx, attempt, now), { discard: true })
 
     return overdue.length
   })

@@ -1479,6 +1479,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
           ...(answer.answeredByUserId === undefined ? undefined : { answeredByUserId: answer.answeredByUserId }),
           ...(answer.byDefault === undefined ? undefined : { byDefault: true }),
           ...(answer.byAuto === undefined ? undefined : { byAuto: true }),
+          ...(answer.byAgent === undefined ? undefined : { byAgent: true }),
           ...(answer.answeredByAgent === undefined ? undefined : { answeredByAgent: answer.answeredByAgent }),
           ...(answer.evidence === undefined ? undefined : { evidence: answer.evidence }),
           ...(feedbackId === undefined ? undefined : { feedbackId }),
