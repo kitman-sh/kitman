@@ -6519,7 +6519,7 @@ describe('conductor', () => {
         reason:
           'Merged at merged-1. DCO failed at h1, which main does not require; c0c0f63d5, d6a3c4f08 have no sign-off',
         fixRounds: 0,
-        unrequired: { head: 'h1', checks: ['DCO'], unsigned }
+        unrequired: [{ head: 'h1', checks: ['DCO'], unsigned }]
       })
       expect(output(run.result)).not.toHaveProperty('handBack')
       expect(run.agentLaunches).toEqual([])
@@ -6555,7 +6555,7 @@ describe('conductor', () => {
       expect(output(run.result)).toMatchObject({
         status: 'merged',
         reason: 'Merged at merged-1. e2e failed at h1, which main does not require',
-        unrequired: { head: 'h1', checks: ['e2e'] }
+        unrequired: [{ head: 'h1', checks: ['e2e'] }]
       })
       expect(run.agentLaunches).toEqual([])
     })
@@ -6602,7 +6602,7 @@ describe('conductor', () => {
       expect(run.agentLaunches[0]?.prompt).not.toContain('e2e')
       expect(output(run.result)).toMatchObject({
         status: 'handed_back',
-        unrequired: { head: fixed, checks: ['e2e'] },
+        unrequired: [{ head: fixed, checks: ['e2e'] }],
         handBack: { words: expect.not.stringContaining('e2e') }
       })
     })

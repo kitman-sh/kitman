@@ -722,7 +722,11 @@ export const PipelineStatus = Schema.Struct({
 
 export type PipelineStatus = typeof PipelineStatus.Type
 
-export const BranchPipelineRequest = Schema.Struct({ branch: Schema.String })
+export const BranchPipelineRequest = Schema.Struct({
+  branch: Schema.String,
+  /** The branch whose required checks a failing pipeline is judged by, such as the target a train lands on. */
+  requiredBy: Schema.optionalKey(Schema.String)
+})
 
 /** The forge's checks at a branch's head; `none` while it has none there, or the repository has no such branch. */
 export const BranchPipeline = Schema.Struct({
@@ -731,6 +735,16 @@ export const BranchPipeline = Schema.Struct({
   status: Schema.Literals(['none', 'running', 'success', 'failed']),
   /** The checks, without their logs. */
   jobs: Schema.Array(PipelineJob),
+  /**
+   * While it fails, for a read with `requiredBy`: the failing checks that branch does not require, and the status
+   * without them. Left out when it requires every failing check, names no required checks, or Kitman cannot tell.
+   */
+  unrequired: Schema.optionalKey(
+    Schema.Struct({
+      checks: Schema.Array(Schema.String),
+      status: Schema.Literals(['running', 'success', 'failed'])
+    })
+  ),
   /** When Kitman read it, for a later `waitFor`'s `since`. */
   readAt: Schema.optionalKey(Schema.String)
 })

@@ -12,8 +12,11 @@ import {
 import { canonicalSha256 } from '@kitman/core'
 import { integrations } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
+import type { BranchRules } from 'forges'
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import * as Layer from 'effect/Layer'
 import * as Schedule from 'effect/Schedule'
 import { ForbiddenError } from '../http-error'
@@ -147,18 +150,33 @@ export const checksRequiredOn = (client: ForgeClient, branch: string) =>
 const isGlob = (client: ForgeClient, name: string) =>
   (client.forge === 'forgejo' || client.forge === 'gitea') && /[*?[{]/u.test(name)
 
+/** The rules of a GitHub ruleset that hold a merge for checks they do not name. */
+const namelessCheckRules: ReadonlySet<string> = new Set([
+  'workflows',
+  'code_scanning',
+  'code_quality',
+  'required_deployments'
+])
+
+const decodeGithubRules = Schema.decodeUnknownOption(
+  Schema.Struct({ rules: Schema.Array(Schema.Struct({ type: Schema.String })) })
+)
+
+/** Whether the branch's required checks are all named; false too where GitHub's rules cannot be read. */
+const namesEveryCheck = (client: ForgeClient, { requiredChecks, requiresAllChecks, raw }: BranchRules) =>
+  requiresAllChecks !== true &&
+  requiredChecks.length > 0 &&
+  !requiredChecks.some(check => isGlob(client, check.name)) &&
+  (client.forge !== 'github' ||
+    Option.exists(decodeGithubRules(raw), ({ rules }) => !rules.some(rule => namelessCheckRules.has(rule.type))))
+
 /**
- * The checks the forge holds a merge into `branch` for, by name; undefined where it names none, or asks for the whole
- * pipeline. Names hold even beside a warning: only the approvals are kept from a credential that may read the branch.
+ * The checks the forge holds a merge into `branch` for, by name; undefined where it names none, or not all. Names hold even beside a warning: only the approvals are kept from a credential that may read the branch.
  */
 export const requiredChecksOn = (client: ForgeClient, branch: string) =>
-  Effect.map(client.branchRules(branch), ({ requiredChecks, requiresAllChecks }) => {
-    const names = requiredChecks.map(check => check.name)
-
-    return requiresAllChecks === true || names.length === 0 || names.some(name => isGlob(client, name))
-      ? undefined
-      : names
-  })
+  Effect.map(client.branchRules(branch), rules =>
+    namesEveryCheck(client, rules) ? rules.requiredChecks.map(check => check.name) : undefined
+  )
 
 /** `forges` calls a canceled check a failure; GitHub and GitLab spell the word differently. */
 const wasCanceled = ({ state, stateRaw, conclusionRaw }: CheckRecord) =>

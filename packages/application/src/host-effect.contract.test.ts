@@ -4925,6 +4925,35 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  it.effect("judges a branch's failing pipeline by the checks another branch requires, only when asked", () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(conductor))
+      const branch = 'kitman/train/optional'
+
+      const read = (requiredBy?: string) =>
+        run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.branchPipeline(lease, { branch, ...(requiredBy === undefined ? undefined : { requiredBy }) })
+          )
+        )
+
+      host.requiredChecks.set('main', ['test'])
+      host.branches.set(branch, 'train-optional')
+      host.commitChecks.set('train-optional', [
+        { name: 'test', status: 'success' },
+        { name: 'e2e', status: 'failed' }
+      ])
+
+      expect(yield* read('main')).toMatchObject({
+        status: 'failed',
+        unrequired: { checks: ['e2e'], status: 'success' }
+      })
+      expect(yield* read('release')).not.toHaveProperty('unrequired')
+      expect(yield* read()).not.toHaveProperty('unrequired')
+      host.requiredChecks.clear()
+    })
+  )
+
   it.effect("finds the commit whose whole pipeline is green on a verification's forge now, and none without one", () =>
     Effect.gen(function* () {
       const { runId, lease } = yield* run(orchestrate(conductor))

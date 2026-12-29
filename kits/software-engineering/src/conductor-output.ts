@@ -56,9 +56,9 @@ export const ConductorOutput = Schema.Struct({
     description:
       'Each passed Review another Run recorded that Conductor used for a head instead of reviewing that head again.'
   }),
-  unrequired: Schema.optional(Unrequired).annotate({
+  unrequired: Schema.optional(Schema.Array(Unrequired)).annotate({
     description:
-      'The checks that failed at the last head it read though the target branch does not require them, so they held nothing up; with a sign-off check, the commits without a sign-off.'
+      'The checks that failed though the target branch does not require them, so they held nothing up: at the last head it read, and at the head of the train it landed with; with a sign-off check, the commits without a sign-off.'
   }),
   unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:

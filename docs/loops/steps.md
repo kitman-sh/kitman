@@ -422,14 +422,14 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `branch` | `string` | yes |  |
+| `target` | `string` | yes |  |
 | `revision` | `string` | yes |  |
 | `rerun` | `boolean` | no |  |
-| `unrequired` | `string[]` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `TrainGreen` | result | `ran` |
-| `TrainFailing` | result | `checks` |
+| `TrainGreen` | result | `ran`, `unrequired?` |
+| `TrainFailing` | result | `checks`, `unrequired?` |
 | `TrainOff` | result | `reason`, `single?` |
 
 ### `trainVerified`
@@ -445,8 +445,8 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `TrainGreen` | result | `ran` |
-| `TrainFailing` | result | `checks` |
+| `TrainGreen` | result | `ran`, `unrequired?` |
+| `TrainFailing` | result | `checks`, `unrequired?` |
 | `TrainOff` | result | `reason`, `single?` |
 
 ### `trainChecked`
@@ -456,14 +456,15 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `branch` | `string` | yes |  |
+| `target` | `string` | yes |  |
 | `revision` | `string` | yes |  |
-| `gate` | `{ forge, checks, tier?, unrequired? }` | yes |  |
+| `gate` | `{ forge, checks, tier? }` | yes |  |
 | `rerun` | `boolean` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `TrainGreen` | result | `ran` |
-| `TrainFailing` | result | `checks` |
+| `TrainGreen` | result | `ran`, `unrequired?` |
+| `TrainFailing` | result | `checks`, `unrequired?` |
 | `TrainOff` | result | `reason`, `single?` |
 
 ### `trainRechecked`
@@ -473,14 +474,15 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `branch` | `string` | yes |  |
+| `target` | `string` | yes |  |
 | `revision` | `string` | yes |  |
-| `gate` | `{ forge, checks, tier?, unrequired? }` | yes |  |
+| `gate` | `{ forge, checks, tier? }` | yes |  |
 | `failing` | `TrainFailing` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `TrainGreen` | result | `ran` |
-| `TrainFailing` | result | `checks` |
+| `TrainGreen` | result | `ran`, `unrequired?` |
+| `TrainFailing` | result | `checks`, `unrequired?` |
 | `TrainOff` | result | `reason`, `single?` |
 
 ### `trainTargetChecked`
@@ -491,7 +493,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- | --- |
 | `target` | `string` | yes |  |
 | `targetHead` | `string` | yes |  |
-| `gate` | `{ forge, checks, tier?, unrequired? }` | yes |  |
+| `gate` | `{ forge, checks, tier? }` | yes |  |
 | `failing` | `string[]` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -510,13 +512,13 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | `targetHead` | `string` | yes |  |
 | `heads` | `string[]` | yes |  |
 | `revision` | `string` | yes |  |
-| `gate` | `{ forge, checks, tier?, unrequired? }` | yes |  |
+| `gate` | `{ forge, checks, tier? }` | yes |  |
 | `failing` | `string[]` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `TrainGreen` | result | `ran` |
-| `TrainFailing` | result | `checks` |
+| `TrainGreen` | result | `ran`, `unrequired?` |
+| `TrainFailing` | result | `checks`, `unrequired?` |
 | `TrainOff` | result | `reason`, `single?` |
 
 ### `trainTested`
@@ -527,11 +529,11 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- | --- |
 | `target` | `string` | yes |  |
 | `cars` | `({ changeRequestId, head })[]` | yes |  |
-| `gate` | `{ forge, checks, tier?, unrequired? }` | yes |  |
+| `gate` | `{ forge, checks, tier? }` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `TrainTested` | result | `targetHead`, `riders`, `evicted?` |
+| `TrainTested` | result | `targetHead`, `riders`, `evicted?`, `unrequired?` |
 | `TrainTargetRed` | result | `targetHead`, `checks`, `readAt?` |
 | `TrainOff` | result | `reason`, `single?` |
 
@@ -973,7 +975,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unrequired?: { head, checks, unsigned? } \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
+| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unrequired?: ({ head, checks, unsigned? })[] \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
 
 ### `backportStarted`
 
@@ -1203,7 +1205,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unrequired?: { head, checks, unsigned? } \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
+| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unrequired?: ({ head, checks, unsigned? })[] \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
 
 ### `opened`
 

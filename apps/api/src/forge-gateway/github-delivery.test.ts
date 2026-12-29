@@ -898,11 +898,11 @@ describe('DeliveryForge on GitHub', () => {
 
   it.effect('names the checks a branch requires, though its classic protection hides its approvals', () =>
     Effect.gen(function* () {
-      const required = (contexts: readonly string[]) =>
+      const required = (contexts: readonly string[], rules: readonly JsonValue[] = []) =>
         requiredChecksOn(
           github(request =>
             ends(request, '/rules/branches/main')
-              ? []
+              ? rules
               : ends(request, '/branches/main')
                 ? {
                     name: 'main',
@@ -922,6 +922,10 @@ describe('DeliveryForge on GitHub', () => {
 
       expect(yield* required(['platform', 'desktop'])).toEqual(['platform', 'desktop'])
       expect(yield* required([])).toBeUndefined()
+      expect(yield* required(['platform'], [{ type: 'deletion' }, { type: 'pull_request' }])).toEqual(['platform'])
+
+      for (const type of ['workflows', 'code_scanning', 'code_quality', 'required_deployments'])
+        expect(yield* required(['platform'], [{ type }])).toBeUndefined()
     })
   )
 
@@ -958,6 +962,43 @@ describe('DeliveryForge on GitHub', () => {
       )
 
       expect(yield* client.unsignedCommits('main', B)).toEqual([unsigned, bySomeoneElse])
+    })
+  )
+
+  it.effect('reads past the first page for a sign-off, and tells none missing only from every commit', () =>
+    Effect.gen(function* () {
+      const ada = { name: 'Ada', email: 'ada@example.test' }
+      const sha = (index: number) => `${index}`.padStart(40, '0')
+
+      /** `total` commits, oldest first, signed off but for the one at `unsigned`. */
+      const unsignedOf = (total: number, unsigned: number) =>
+        github(request => {
+          if (!request.url.pathname.includes('/compare/')) return undefined
+          const perPage = Number(request.url.searchParams.get('per_page') ?? 250)
+          const start = (Number(request.url.searchParams.get('page') ?? 1) - 1) * perPage
+
+          return {
+            behind_by: 0,
+            ahead_by: total,
+            total_commits: total,
+            merge_base_commit: { sha: A },
+            files: [],
+            commits: Array.from({ length: Math.max(0, Math.min(perPage, total - start)) }, (_, index) => ({
+              sha: sha(start + index),
+              commit: {
+                message: start + index === unsigned ? 'Fix it' : 'Fix it\n\nSigned-off-by: Ada <ada@example.test>',
+                author: ada,
+                committer: ada
+              },
+              parents: [{ sha: D }]
+            }))
+          }
+        }).client.unsignedCommits('main', B)
+
+      expect(yield* unsignedOf(300, 299)).toEqual([sha(299)])
+      expect(yield* unsignedOf(300, -1)).toEqual([])
+      expect(yield* unsignedOf(1200, 1199)).toEqual([sha(1199)])
+      expect(yield* unsignedOf(1200, 0)).toBeUndefined()
     })
   )
 

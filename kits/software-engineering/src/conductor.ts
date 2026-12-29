@@ -85,7 +85,15 @@ import {
   trainTested,
   withoutTrain
 } from './train'
-import { asRequired, signOffWanted, Unrequired, unrequiredAt, unrequiredWords, withoutSignOff } from './unrequired'
+import {
+  asRequired,
+  signOffWanted,
+  Unrequired,
+  unrequiredAt,
+  unrequiredWords,
+  withoutSignOff,
+  withTrain
+} from './unrequired'
 
 /** Land epic, by its schemas: it calls this Loop, so its definition may not be ready yet. */
 const landEpicLoop = () => ({ id: 'land-epic', input: LandEpicInput, output: LandEpicOutput })
@@ -492,8 +500,8 @@ export const Conducting = Schema.Struct({
   approvalOf: Schema.Array(Schema.Struct({ head: Schema.String, approval: Schema.String })),
   /** Why an approval of the head is still needed after a catch-up merge, for a person who is left to give it. */
   notCarried: Schema.optional(Schema.String),
-  /** What fails at the last head read that its target does not require. */
-  unrequired: Schema.optional(Unrequired),
+  /** What failed that its target does not require: at the last head read, and on the train it landed with. */
+  unrequired: Schema.optional(Schema.Array(Unrequired)),
   /** The last merge did not go in as the ChangeRequest is: its target moved on, or it conflicts. */
   behind: Schema.Boolean,
   /** It was told to merge its target in first, and has not yet. */
@@ -696,12 +704,12 @@ const done = (
   revision?: string
 ): Output => ({
   status,
-  reason: at.unrequired === undefined ? reason : `${reason}. ${unrequiredWords(at.unrequired, charge.target)}`,
+  reason: at.unrequired?.length ? `${reason}. ${unrequiredWords(at.unrequired, charge.target)}` : reason,
   fixRounds,
   replies: at.replies,
   ...(revision === undefined ? undefined : { revision }),
   ...(at.reused.length === 0 ? undefined : { reused: at.reused }),
-  ...(at.unrequired === undefined ? undefined : { unrequired: at.unrequired }),
+  ...(at.unrequired?.length ? { unrequired: at.unrequired } : undefined),
   releaseWhen: charge.releaseWhen,
   ...(charge.deliversTo === undefined ? undefined : { deliversTo: charge.deliversTo }),
   ...(status === 'needs_you' || status === 'handed_back' ? { unsettled: [reason] } : undefined)
@@ -747,9 +755,7 @@ const takeTurn = (charge: Charge, at: Conducting, head: string) =>
         changeRequestId: charge.changeRequestId,
         keep: 'run',
         // Level, it merges nothing but its own catch-up, so it rides no train.
-        ...(charge.level === true
-          ? undefined
-          : { offer: { head, ...(at.unrequired === undefined ? undefined : { unrequired: at.unrequired.checks }) } })
+        ...(charge.level === true ? undefined : { offer: { head } })
       }).pipe(
         Effect.map(({ handed, ...turn }) => ({
           at: { ...at, turn, baton: Option.getOrUndefined(Schema.decodeUnknownOption(Baton)(handed)) }
@@ -2883,6 +2889,7 @@ export const carLanded = step('carLanded', {
 
       const passed = yield* passTurn({
         ...at,
+        unrequired: withTrain(at.unrequired ?? [], baton.unrequired),
         baton: { ...baton, riders: baton.riders.slice(1), targetHead: merged.revision }
       })
 
@@ -2935,19 +2942,13 @@ export const landedInLine = step('landedInLine', {
 
       const line = yield* claimOffers('line', { resource: at.turn.resource })
 
-      const unrequired = new Set(at.unrequired?.checks)
-
       const ready = line.waiting.flatMap(({ changeRequestId: id, offer }) => {
         const offered = Option.getOrUndefined(Schema.decodeUnknownOption(Offer)(offer))
 
         if (id === undefined || id === changeRequestId || offered === undefined) return []
         const car = { changeRequestId: id, head: offered.head }
 
-        if (!canRide(car) || baton.evicted.some(evicted => sameCar(evicted, car))) return []
-
-        for (const name of offered.unrequired ?? []) unrequired.add(name)
-
-        return [car]
+        return canRide(car) && !baton.evicted.some(evicted => sameCar(evicted, car)) ? [car] : []
       })
 
       if (ready.length === 0) return new Onward({ at: cleared })
@@ -2959,11 +2960,7 @@ export const landedInLine = step('landedInLine', {
       const tested = yield* trainTested({
         target,
         cars: [own, ...ready].slice(0, trainCap),
-        gate: {
-          ...gate,
-          ...(tier === undefined ? undefined : { tier }),
-          ...(unrequired.size === 0 ? undefined : { unrequired: [...unrequired] })
-        }
+        gate: { ...gate, ...(tier === undefined ? undefined : { tier }) }
       })
 
       if (tested._tag === 'TrainOff')
@@ -2999,7 +2996,8 @@ export const landedInLine = step('landedInLine', {
           baton: {
             riders: tested.riders,
             targetHead: tested.targetHead,
-            evicted: [...baton.evicted, ...(evicted === undefined ? [] : [evicted])]
+            evicted: [...baton.evicted, ...(evicted === undefined ? [] : [evicted])],
+            ...(tested.unrequired === undefined ? undefined : { unrequired: tested.unrequired })
           }
         },
         pipeline,
@@ -3539,7 +3537,7 @@ export const looked = step('looked', {
       // The merge takes the turn again.
       const asking = mergesUnasked ? at : yield* passTurnToAsk(at, notRun.length === 0)
 
-      const unrequired = asking.unrequired === undefined ? '' : ` ${unrequiredWords(asking.unrequired, target)}.`
+      const unrequired = asking.unrequired?.length ? ` ${unrequiredWords(asking.unrequired, target)}.` : ''
 
       // A head with tests verify never ran merges only on a person's say.
       const merge = mergesUnasked
