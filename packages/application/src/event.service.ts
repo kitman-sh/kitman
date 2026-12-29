@@ -36,6 +36,7 @@ import {
 } from './mission-event-names'
 import { ApplicationError, ApplicationNotFoundError, toApplicationError } from './errors'
 import { lockEventWaits } from './event-waits'
+import { settleEnqueuedGrantActOfEventIn } from './mission-delivery-grant'
 import { intakeIn, ProgramEvents, type ProgramStart } from './program-events'
 import type { Transaction } from './program-journal'
 import { Notifications } from '@kitman/tasks/application'
@@ -448,7 +449,10 @@ export const EventServiceLive = Layer.effect(
 
     const noticed = Effect.provideService(Notifications, yield* Notifications)
 
-    const store = (occurrence: Event) => db.transaction(tx => storeEventIn(tx, occurrence))
+    const store = (occurrence: Event) =>
+      db.transaction(tx =>
+        Effect.tap(storeEventIn(tx, occurrence), stored => settleEnqueuedGrantActOfEventIn(tx, stored))
+      )
 
     const recordDeploy = (event: Event) =>
       db
