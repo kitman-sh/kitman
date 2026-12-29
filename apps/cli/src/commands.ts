@@ -397,6 +397,12 @@ type CommandFlags = {
   gate?: string
   /** `mission update --status`: planned, active, paused, completed or canceled. */
   missionStatus?: string
+  /** `mission delivery-grant set --ceiling`: merge, tag or deploy. */
+  ceiling?: string
+  /** `mission delivery-grant set --target`: every Deploy Target given, in order. */
+  grantTargets?: string[]
+  /** `mission delivery-grant set --expires`: a date or a time. */
+  expires?: string
   clear?: boolean
   /** `loop input --when <name> --off|--on`: turns that When Clause off or back on for the layer. */
   whenOff?: boolean
@@ -846,6 +852,18 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       if (arg === '--promise') flags.promise = value
       else if (arg === '--gate') flags.gate = value
       else flags.missionStatus = value
+    } else if (
+      group === missionNoun.command &&
+      action === 'delivery-grant' &&
+      (arg === '--ceiling' || arg === '--target' || arg === '--expires')
+    ) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--ceiling') flags.ceiling = value
+      else if (arg === '--target') flags.grantTargets = [...(flags.grantTargets ?? []), value]
+      else flags.expires = value
     } else if (group === 'loop' && action === 'input' && (arg === missionNoun.flag || arg === '--when')) {
       const value = args[++index]
 
@@ -3570,6 +3588,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const {
       AgentBackend,
       afterMergeRunner,
+      agentContainerProcesses,
       agentStepExecutor,
       agentStepSandboxPolicy,
       agentStepExecutionLimit,
@@ -5095,6 +5114,8 @@ function startCanonicalHerdrRunnerCommand(input: {
           const runKitProgram = programProcessExecutor({
             bundles,
             apiUrl: input.apiUrl,
+            isSettled: work =>
+              Effect.map(heartbeat({ workUnitId: work.id, lease: leaseOf(work) }), ({ settled }) => settled),
             ...(sharedSandbox === undefined ? undefined : { sandbox: sharedSandbox })
           })
 
@@ -5144,6 +5165,13 @@ function startCanonicalHerdrRunnerCommand(input: {
               return projectPlatformsNow()
             },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
+            watchCommands: (work, harnessDaemons) =>
+              stepProcessesBase.watchCommands(input.runnerId, work.id, {
+                harnessDaemons,
+                ...(docker !== undefined && sandboxOf(work) === 'docker'
+                  ? { inContainer: agentContainerProcesses(docker.containers, work.id) }
+                  : undefined)
+              }),
             runAfterMerge: (work, repositoryNetwork, worktree, command, args, setup) =>
               afterMergeRunner(
                 checkSandboxOrVm(work.projectPlatform),
@@ -7154,7 +7182,7 @@ const runShowLines = (shown: RunShow) => [
     waiting.kind === 'queue'
       ? waiting.quotaUntil !== undefined
         ? `${waiting.name}: ${queueWords(waiting)}`
-        : `${waiting.unrunnable !== undefined ? 'Waiting for a Runner that can run' : waiting.updating !== undefined ? 'Waiting for a Runner to update for' : 'Waiting for a Runner slot for'} ${waiting.name}: ${queueWords(waiting)}`
+        : `${waiting.unrunnable !== undefined ? 'Waiting for a Runner that can run' : waiting.updating !== undefined ? 'Waiting for a Runner to update for' : waiting.givenBack !== undefined ? 'Waiting for a Runner that finishes' : 'Waiting for a Runner slot for'} ${waiting.name}: ${queueWords(waiting)}`
       : `Waiting on ${waiting.kind} ${waiting.name}`
   )
 ]

@@ -1,6 +1,7 @@
 import { Atom } from '@effect/atom-vue'
 import type { Release, ReleaseChangeRequest, ReleaseListItem, UnreleasedBranch } from '@kitman/core'
 import { changeRequestReference, releaseDeployState, releaseTasks } from '@kitman/core/browser'
+import * as Effect from 'effect/Effect'
 import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { readPages } from './task-atoms'
 
@@ -48,6 +49,15 @@ export const unreleasedAtom = Atom.family((key: `${string}/${string}`) => {
 
   return kitmanRuntime
     .atom(withApi(api => api.listUnreleased(workspaceId, repoBindingId)))
+    .pipe(taggedWith([releasesKey(workspaceId)]))
+})
+
+/** A ChangeRequest, keyed `<workspace>/<ChangeRequest>`; none for an empty id. */
+export const changeRequestAtom = Atom.family((key: `${string}/${string}`) => {
+  const [workspaceId = '', changeRequestId = ''] = key.split('/')
+
+  return kitmanRuntime
+    .atom(changeRequestId === '' ? Effect.undefined : withApi(api => api.getChangeRequest(changeRequestId)))
     .pipe(taggedWith([releasesKey(workspaceId)]))
 })
 

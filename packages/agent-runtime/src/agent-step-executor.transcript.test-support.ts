@@ -1,5 +1,6 @@
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
+import * as Cause from 'effect/Cause'
 import * as Deferred from 'effect/Deferred'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
@@ -23,6 +24,9 @@ export const attemptThatSaid = (input: {
   readonly settled?: true
   readonly spending?: Map<string, HarnessSpend>
   readonly written?: Deferred.Deferred<void>
+  readonly watchCommands?: Parameters<typeof agentStepExecutor>[0]['watchCommands']
+  /** Fails every heartbeat, as while Kitman is away. */
+  readonly unreachable?: true
 }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -38,12 +42,18 @@ export const attemptThatSaid = (input: {
       ...(input.sandbox === undefined ? undefined : { sandbox: input.sandbox }),
       ...(input.stallAfter === undefined ? undefined : { stallAfter: input.stallAfter }),
       ...(input.spending === undefined ? undefined : { spending: input.spending }),
+      ...(input.watchCommands === undefined ? undefined : { watchCommands: input.watchCommands }),
       // The stall check waits on the heartbeat, so a busy host cannot stall the attempt before its session is written.
       heartbeat: () =>
-        Effect.as(Effect.andThen(Deferred.succeed(stallChecked, undefined), Deferred.await(sessionWritten)), {
-          settled: input.settled === true,
-          outputSubmitted: input.outputSubmitted === true
-        }),
+        Effect.andThen(
+          Effect.andThen(Deferred.succeed(stallChecked, undefined), Deferred.await(sessionWritten)),
+          input.unreachable === true
+            ? Effect.fail(new Cause.TimeoutError('Kitman cannot be reached'))
+            : Effect.succeed({
+                settled: input.settled === true,
+                outputSubmitted: input.outputSubmitted === true
+              })
+        ),
       transcripts: () => Effect.void,
       runAgent: (_work, worktree, session) =>
         Effect.gen(function* () {

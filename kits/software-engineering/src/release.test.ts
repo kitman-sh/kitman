@@ -522,6 +522,139 @@ describe('release', () => {
     })
   })
 
+  describe('when the runs name their failed tests', () => {
+    const engine = 'packages/oversight/src/runner-engine.test.ts > settles a Step'
+    const vision = 'apps/web/app/VisionPage.nuxt.test.ts > shows the Vision'
+    const outline = 'packages/core/src/run-outline.test.ts > reads an outline'
+
+    const failingTests = (from: VerifyResult, failedTests: readonly string[]): VerifyResult => ({
+      ...from,
+      checks: from.checks.map(check => ({ ...check, failedTests }))
+    })
+
+    const gatedOn = async (first: VerifyResult, retry: VerifyResult) => {
+      const { released, stored, activities } = host()
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: { revision: 'abc123' },
+          verifications: { 'gate/verify': first, 'gate/retry': retry },
+          activities
+        })
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'gate_failed', revision: 'abc123' })
+      expect(released).toEqual([])
+
+      return { stored, reason: String(Object(value(run.result)).reason) }
+    }
+
+    it('does not charge the code when the retry failed other tests than the first run, naming both and the load', async () => {
+      const { stored, reason } = await gatedOn(
+        { ...failingTests(failingBusy, [engine]), environment: environment(false, 0, 40.123) },
+        { ...failingTests(failingAlone, [vision, outline]), environment: environment(true, 0, 95) }
+      )
+
+      const said = `These checks failed at abc123, and again in a fresh checkout of it, but no test they name failed both times, so their named tests do not show that the code fails them: test (first run: \`${engine}\`, retry: \`${vision}\`; \`${outline}\`). A failure that names no test, such as a coverage threshold, would show only in their output. The first run's host had a load of 40.1 when it started and 40.1 when it finished, on 8 cores. The retry's host had a load of 95 when it started and 95 when it finished, on 8 cores.`
+
+      expect(reason).toBe(said)
+      expect(stored).toEqual([
+        {
+          kind: 'gate_unrepeated_failure',
+          title: 'test failed twice at abc123, each time on other tests',
+          text: said,
+          data: {
+            revision: 'abc123',
+            checks: [
+              {
+                name: 'test',
+                failedEvidenceId: 'e1',
+                retryEvidenceId: 'e2',
+                outputTail: 'expected 3 Runs, got 2',
+                failedTests: [engine],
+                retryFailedTests: [vision, outline]
+              }
+            ],
+            environment: { gate: environment(false, 0, 40.123), retry: environment(true, 0, 95) }
+          }
+        }
+      ])
+    })
+
+    it('charges the code with a test that failed in both runs, naming only that test', async () => {
+      const { stored, reason } = await gatedOn(
+        failingTests(failingBusy, [engine, vision]),
+        failingTests(failingAlone, [outline, engine])
+      )
+
+      expect(stored).toEqual([
+        expect.objectContaining({
+          kind: 'gate_code_failure',
+          text: expect.stringContaining(`the code fails them: test (failed both times: \`${engine}\`).`),
+          data: expect.objectContaining({ checks: [expect.objectContaining({ failedInBoth: [engine] })] })
+        })
+      ])
+      expect(reason).toBe(
+        `The checks fail at abc123, and again alone on its Runner process in a fresh checkout: test (failed both times: \`${engine}\`)`
+      )
+    })
+
+    it('charges the code only with the check whose test failed twice, when another failed on other tests', async () => {
+      const two = (from: VerifyResult, unit: string): VerifyResult => ({
+        ...from,
+        checks: from.checks.flatMap(check => [
+          { ...check, name: 'unit', failedTests: [unit] },
+          { ...check, name: 'web', failedTests: [vision] }
+        ])
+      })
+
+      const { stored, reason } = await gatedOn(two(failingBusy, engine), two(failingAlone, outline))
+
+      expect(stored.map(artifact => [artifact.kind, artifact.title])).toEqual([
+        ['gate_unrepeated_failure', 'unit failed twice at abc123, each time on other tests'],
+        ['gate_code_failure', 'web failed at abc123, and again alone on its Runner process']
+      ])
+      expect(reason).toContain(`web (failed both times: \`${vision}\`)`)
+      expect(reason).toContain(
+        `no test they name failed both times, so their named tests do not show that the code fails them: unit (first run: \`${engine}\`, retry: \`${outline}\`)`
+      )
+    })
+
+    it('does not blame other work either when a retry beside it failed other tests', async () => {
+      const { stored } = await gatedOn(failingTests(failingBusy, [engine]), {
+        ...failingTests(failingAlone, [vision]),
+        environment: environment(true, 2, 9)
+      })
+
+      expect(stored.map(artifact => artifact.kind)).toEqual(['gate_unrepeated_failure'])
+    })
+
+    it('says so when a Runner did not report how busy it was', async () => {
+      const { stored, reason } = await gatedOn(failingTests(failing, [engine]), failingTests(failing, [vision]))
+
+      expect(stored.map(artifact => artifact.kind)).toEqual(['gate_unrepeated_failure'])
+      expect(reason).toContain(
+        "The first run's Runner did not report its load. The retry's Runner did not report its load."
+      )
+    })
+
+    it('charges the code, naming the retry’s tests, when the names cannot tell whether one failed twice', async () => {
+      const { stored, reason } = await gatedOn(
+        failingTests(failingBusy, ['a.test.ts > reads /tmp/x-1a/in.json']),
+        failingTests(failingAlone, ['a.test.ts > reads /tmp/x-2b/in.json'])
+      )
+
+      expect(stored.map(artifact => artifact.kind)).toEqual(['gate_code_failure'])
+      expect(reason).toContain('test (failed in the retry: `a.test.ts > reads /tmp/x-2b/in.json`)')
+    })
+
+    it('charges the check as before when one run names no failed test', async () => {
+      const { stored } = await gatedOn(failingTests(failingBusy, [engine]), failingAlone)
+
+      expect(stored.map(artifact => artifact.kind)).toEqual(['gate_code_failure'])
+    })
+  })
+
   it('does not charge the code with a retry that failed beside other work', () =>
     Effect.runPromise(
       Effect.gen(function* () {

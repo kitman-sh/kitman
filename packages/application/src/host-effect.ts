@@ -9,6 +9,7 @@ import {
   runActorId,
   tagVersion
 } from '@kitman/core'
+import { effectUnconfirmed } from '@kitman/core/run-journal'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
 import * as Cause from 'effect/Cause'
@@ -695,14 +696,16 @@ type Performed =
 
 /**
  * Forge answers that say nothing of whether a write landed: the forge was unreachable or overloaded (a 5xx or 429,
- * as GitLab's proxy answers while it is down), or its answer was lost.
+ * as GitLab's proxy answers while it is down), or its answer was lost. `forge_unavailable` is the same of its sign-in.
  */
 const uncertainForgeCodes: ReadonlySet<string> = new Set(['EXTERNAL_EFFECT_UNKNOWN', 'PROVIDER_UNAVAILABLE'])
 
 const transientForgeStatus = /_HTTP_(?:5\d\d|429)$/u
 
-const uncertainForgeAnswer = (error: Error): error is ForgeProviderError =>
-  error instanceof ForgeProviderError && (uncertainForgeCodes.has(error.code) || transientForgeStatus.test(error.code))
+const uncertainForgeAnswer = (error: Error) =>
+  error instanceof ForgeProviderError
+    ? uncertainForgeCodes.has(error.code) || transientForgeStatus.test(error.code)
+    : 'code' in error && error.code === 'forge_unavailable'
 
 /** An HTTP refusal such as the API's ForbiddenError, which a forge that does not support an operation answers. */
 const clientStatus = (error: Error) =>
@@ -996,7 +999,7 @@ export class EffectUnconfirmedError extends ApplicationError {
   readonly recordedUnknown: boolean
 
   constructor(message: string, { recordedUnknown }: { readonly recordedUnknown: boolean }) {
-    super('effect_unconfirmed', message)
+    super(effectUnconfirmed, message)
     this.recordedUnknown = recordedUnknown
   }
 }
@@ -1013,14 +1016,14 @@ const notPerformed = (kind: LedgerKind, where: string, performed: Exclude<Perfor
 const vanished = (kind: LedgerKind, where: string) =>
   new ApplicationError('step_refused', `Kitman made the ${kind} on ${where}, but the forge no longer shows it`)
 
-/** An unreachable forge before or after the write leaves it to the program's retry, as a lost answer does. */
+/** An unreachable forge, for a read or before or after a write, leaves it to the program's retry, as a lost answer does. */
 const waitingOnForge =
-  (kind: LedgerKind) =>
+  (asked: string) =>
   <A, E extends Error, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.catchIf(effect, uncertainForgeAnswer, error =>
       Effect.fail(
         new EffectUnconfirmedError(
-          `Kitman could not reach the forge for the ${kind} (${error.message}); it is looked up before any retry`,
+          `Kitman could not reach the forge for the ${asked} (${error.message}); it looks there again before any retry`,
           { recordedUnknown: false }
         )
       )
@@ -1679,12 +1682,12 @@ export const HostEffectsLive = Layer.effect(
             revision: kept.revision,
             created: kept.created
           }
-        }),
+        }).pipe(waitingOnForge('integration branch')),
       blockersInBase: (lease, { ticket }) =>
         Effect.gen(function* () {
           const found = yield* programs.blockerDeliveries(lease, ticket)
 
-          if (found === undefined) return { status: 'none' }
+          if (found === undefined) return { status: 'none' } as const
 
           const readAt = (yield* currentDate).toISOString()
           const writer = yield* forges.changeRequests(found.repository)
@@ -1746,8 +1749,8 @@ export const HostEffectsLive = Layer.effect(
             ...(found.start === undefined ? undefined : { start: found.start }),
             blockers,
             readAt
-          }
-        }),
+          } as const
+        }).pipe(waitingOnForge("blockers' changes")),
       branch: (lease, request) =>
         Effect.gen(function* () {
           const target = yield* programs.branchTarget(lease, request.repoBindingId)
@@ -1764,7 +1767,7 @@ export const HostEffectsLive = Layer.effect(
             revision: head.revision,
             created: head.created
           }
-        }),
+        }).pipe(waitingOnForge('branch')),
       branchChangeRequest,
       merge: (lease, { step, changeRequestId, head, rebase }) => merge(lease, step, changeRequestId, head, rebase),
       branchPipeline: (lease, { branch, requiredBy }) =>
@@ -1774,7 +1777,7 @@ export const HostEffectsLive = Layer.effect(
           const reader = yield* forges.changeRequests(target.repository)
           const read = yield* reader.pipelineAt({ branch })
 
-          if (read === null) return { status: 'none', jobs: [], readAt }
+          if (read === null) return { status: 'none', jobs: [], readAt } as const
 
           const status = read.jobs.length === 0 ? 'none' : pipelineOf(read.jobs)
 
@@ -1785,8 +1788,8 @@ export const HostEffectsLive = Layer.effect(
             ...(status === 'failed' && requiredBy !== undefined
               ? yield* branchFailureRead(reader, { requiredBy, jobs: read.jobs })
               : undefined)
-          }
-        }),
+          } as const
+        }).pipe(waitingOnForge("branch's pipeline")),
       greenRevision: (lease, revisions) =>
         Effect.gen(function* () {
           const repository = yield* programs.verifiedRepository(lease)
@@ -1812,7 +1815,7 @@ export const HostEffectsLive = Layer.effect(
           })
 
           return { ...queue, readAt }
-        }),
+        }).pipe(waitingOnForge('merge queue')),
       // The forge pins the head and holds one entry a ChangeRequest, so a repeat needs no ledger entry.
       enqueue: (lease, { changeRequestId, head }) =>
         Effect.gen(function* () {
@@ -1825,7 +1828,7 @@ export const HostEffectsLive = Layer.effect(
             number: target.changeRequestNumber,
             head
           })
-        }),
+        }).pipe(waitingOnForge('place in the merge queue')),
       landingGrounds: (lease, request) =>
         Effect.gen(function* () {
           const { branches, ...told } = yield* programs.landingTarget(lease, request)
@@ -1972,7 +1975,7 @@ export const HostEffectsLive = Layer.effect(
             ...onRunner,
             ...(yield* onTarget('none'))
           } as const
-        }),
+        }).pipe(waitingOnForge('pipeline')),
       reportPipeline: (lease, { changeRequestId, verification }) =>
         Effect.gen(function* () {
           const target = yield* programs.hostEffectTarget(lease, { capability: 'verify', changeRequestId })
@@ -2011,7 +2014,7 @@ export const HostEffectsLive = Layer.effect(
           const reader = yield* forges.changeRequests(target.repository)
 
           return { threads: yield* reader.reviewThreads({ number: target.changeRequestNumber }) }
-        }),
+        }).pipe(waitingOnForge('review threads')),
       openChangeRequests: (lease, { authors }) =>
         Effect.gen(function* () {
           const target = yield* programs.repositoryTarget(lease, 'read_change_request')
@@ -2021,7 +2024,7 @@ export const HostEffectsLive = Layer.effect(
           return {
             changeRequests: listed.flat().map(request => ({ ...request, body: request.body.slice(0, 4000) }))
           }
-        }),
+        }).pipe(waitingOnForge('open ChangeRequests')),
       ownChangeRequests: lease =>
         Effect.gen(function* () {
           const own = yield* programs.ownChangeRequests(lease)
@@ -2035,7 +2038,7 @@ export const HostEffectsLive = Layer.effect(
           )
 
           return { changeRequests }
-        }),
+        }).pipe(waitingOnForge('open ChangeRequests')),
       approveChangeRequest: (lease, request) =>
         Effect.gen(function* () {
           // recordApproval refuses a head that is not a full revision, and a ChangeRequest outside the Run's Team.
@@ -2085,7 +2088,7 @@ export const HostEffectsLive = Layer.effect(
           })
 
           return { approved: true, reviewId: recorded.reviewId } as const
-        }),
+        }).pipe(waitingOnForge('approval')),
       closeChangeRequest: (lease, { step, number, head, note }) =>
         Effect.gen(function* () {
           const target = yield* programs.repositoryTarget(lease, 'merge_change_request')
@@ -2105,7 +2108,7 @@ export const HostEffectsLive = Layer.effect(
           }
 
           return { closed: closing.status === 'closed' }
-        }),
+        }).pipe(waitingOnForge('close')),
       // ponytail: a lost answer reruns the failed jobs again on retry; a ledger entry if that ever matters.
       rerunPipeline: (lease, { changeRequestId, ref, all }) =>
         Effect.gen(function* () {
@@ -2129,7 +2132,7 @@ export const HostEffectsLive = Layer.effect(
           return yield* (yield* forges.changeRequests(target.repository))
             .rerunFailed({ number: target.changeRequestNumber })
             .pipe(rerunSettled(`the failed jobs of ChangeRequest ${target.changeRequestNumber} of ${owner}/${name}`))
-        }),
+        }).pipe(waitingOnForge('pipeline rerun')),
       perform: (lease, { step, effect }) => {
         switch (effect.kind) {
           case 'post_comment':

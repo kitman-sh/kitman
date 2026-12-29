@@ -1105,6 +1105,14 @@ starts again stops what any attempt of its own left, as a crash leaves them. A p
 such as one waiting on a hung mount, shows as the `processes_unreaped` Runner Problem, with its pid and command, until
 it is gone.
 
+The Runner stops an agent whose session gains nothing for 20 minutes, as a hung model request leaves it. It does not
+while a command the agent started still runs, and gives the agent the 20 minutes again once the command ends. It takes a
+process of the attempt for such a command if it started after the agent's first tool call, unless the Harness runs it for
+itself: one with the same command line as a process that ran before that call, such as an MCP server that exited and was
+started again, or OpenCode's `opencode-pty`. In the docker sandbox it also asks the attempt's container for its
+processes, with `docker exec`, as Docker may run it in a virtual machine the Runner cannot see into. A command that never
+ends holds the Step until its `timeout`, or, where its Loop sets none, until someone stops the Run.
+
 Without a scope, a process that starts a session of its own and clears its environment is out of the Runner's reach:
 it is neither stopped nor listed. srt on Linux runs the agent in a PID namespace that ends with the Step, and docker in
 a container, so both still hold it. Where neither holds it, on `host` without a systemd user manager or on srt
@@ -1144,6 +1152,12 @@ Mode gives each sandbox sidecar a temp directory of its own, `kitman-code-mode-s
 sidecar. One a killed process left is removed by the next Code Mode process on the machine once it is 6 hours old.
 The check Postgres and docker sandbox containers are removed with their anonymous volumes.
 
+A Claude Code Step loads no plugin from a Claude Code marketplace, so Claude Code cannot stop it to recommend one.
+`CLAUDE_CODE_PLUGIN_CACHE_DIR` names a plugins root in the attempt's config directory where no marketplace can be
+registered. Plugins the operator installed, and marketplace plugins that repository, local or managed settings enable,
+do not load in the Step, nor do their hooks, language servers and MCP servers. The Kit's plugins still load. The
+operator's own Claude Code settings and plugins are unchanged, and a `kitman run attach` session keeps their plugins root.
+
 A check Postgres names the process that started it in its `kitman.check-postgres-process` label: the machine's boot, the
 PID namespace, the pid and when it started. When that process was killed, as a `kitman verify run` can be, the container
 is removed by the next check Postgres started on the machine, or by a Runner there at its start and every 2 minutes. One
@@ -1177,6 +1191,15 @@ Kitman grants (`runner_claim_granted`), counts full (`runner_claim_replica_full`
 (`runner_claim_slow`) or leaves unanswered for a minute (`runner_claim_unanswered`); Kitman logs a claim
 still open after 10 seconds (`runner_claim_open`), and how and after how long every claim ended, interrupted ones
 included (`runner_claim_ended`).
+
+A slot that lets claimed work go without reporting an outcome logs `runner_work_let_go`, with the Work Unit, its lease,
+the slot and the `reason`: `lease_lost` when Kitman refused the lease, `lease_revoked` when Kitman pushed that it ended,
+`claimed_again` when another slot of the replica claimed the work since, `settled` when Kitman already had its outcome,
+`checks_gone`, `deploy_cut_off`, `deferred` such as for a Step parked on a Question, `runner_stopping`, `failed` or
+`claim_answered_late`. A `detail` gives the error, if any. A pushed stop names the lease it is about, so one for a lost
+lease never stops the same work claimed again. An attempt starts only once every earlier attempt at its Work Unit in the
+replica has ended. A check Runners gave back three times in a row says so on its Run instead of its
+place in the queue.
 
 ### SandboxBackend
 
