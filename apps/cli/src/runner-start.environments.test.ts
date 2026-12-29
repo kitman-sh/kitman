@@ -12,10 +12,14 @@ import { type EngineValue, EnvironmentImage, GiB } from '@kitman/agent-runtime/e
 import { engineFiles } from '@kitman/agent-runtime/environment/engine-files'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
 import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
+import { KitmanProgram } from '@kitman/agent-runtime/environment/harnesses'
 import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
+import { programEngine } from '@kitman/agent-runtime/program-environments.test-support'
+import type { KitWorkUnit } from '@kitman/agent-runtime/program-process'
 import { verificationExecutor } from '@kitman/agent-runtime/verification-executor'
 import { type ReportedEnvironmentEnd, type RunnerProblemReport, type WorkUnit } from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { type RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as DateTime from 'effect/DateTime'
@@ -647,6 +651,127 @@ describe('a Runner whose Engine waits for an update', () => {
         })
       })
     )
+  )
+})
+
+describe('a shared Runner set to vm, on a machine without srt and docker', () => {
+  const orchestration = (id: string, digest: string): KitWorkUnit => ({
+    kind: 'orchestration',
+    id,
+    runId: `run-${id}`,
+    teamId: 'team-1',
+    loopDigest: digest,
+    storageOrigin: 'https://storage.kitman.test',
+    network: { hosts: [] },
+    input: {},
+    granted: [],
+    lease: { ...verification(id, 'io-1').lease, leaseId: `lease-${id}` },
+    journal: { activities: {}, deferreds: {} },
+    program: { loopId: 'loop', credential: 'credential' }
+  })
+
+  it.effect(
+    'runs each Loop program in an Environment of its own, keeps a spare for the next, and none while Egress is down',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const bundle = 'console.log("a Loop ran")'
+          const digest = digestSha256(bundle, 'hex')
+          const { engine, made, memory } = yield* programEngine({ directory: `${home}/engine` })
+          let problem: RunnerProblemReport | undefined
+          const withPrograms: boolean[] = []
+          const queued: WorkUnit[] = []
+          const settled: string[] = []
+          yield* writeText(`${home}/kitman-program`, 'kitman')
+          yield* storeRunnerCredential
+          const rpc = yield* fakeRunnerRpc(undefined)
+
+          const open: (typeof OpenRunnerRpc)['Service'] = () =>
+            Effect.map(rpc.open(), client => ({
+              ...client,
+              bundle: () => Effect.succeed({ bundle }),
+              claim: ({ pool, withoutPrograms }) =>
+                Effect.gen(function* () {
+                  if (pool !== 'io') return yield* Effect.never
+                  withPrograms.push(withoutPrograms !== true)
+                  yield* Effect.sleep('50 millis')
+                  const workUnit = withoutPrograms === true ? undefined : queued.shift()
+
+                  return workUnit === undefined ? {} : { workUnit }
+                }),
+              reportEnvironments: ({ ends }) =>
+                Effect.sync(() => void settled.push(...ends.map(({ workUnitId, end }) => `${workUnitId} ${end}`)))
+            }))
+
+          const runner = yield* Effect.forkChild(
+            start(
+              fakeKitman(withSettings(() => ({ sandbox: 'vm' }), { ownership: { kind: 'team', teamId: 'team-1' } }))
+                .fetch,
+              open,
+              () => Effect.succeed(false)
+            ).pipe(
+              onCore(makeFakeHerdrCore()),
+              Effect.provideService(RunnerHostPressureReader, idleHost),
+              Effect.provideService(OpenRunnerEngine, () => Effect.succeed(engine)),
+              Effect.provideService(RunnerEgressProblem, () => Effect.sync(() => problem)),
+              Effect.provideService(EnvironmentImageRelease, environmentImage),
+              Effect.provideService(KitmanProgram, `${home}/kitman-program`),
+              Effect.provideService(
+                RunnerKvmDevice,
+                Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) })
+              )
+            )
+          )
+
+          const until = <E>(check: Effect.Effect<boolean, E>) =>
+            Effect.gen(function* () {
+              for (let seconds = 0; seconds < 300; seconds += 1) {
+                if (yield* check) return
+                yield* settle
+                yield* TestClock.adjust('1 second')
+              }
+
+              return yield* Effect.die('it did not come to that')
+            })
+
+          const lists = (...kinds: readonly string[]) =>
+            until(
+              Effect.map(
+                engine.list({}),
+                found =>
+                  found.every(({ state }) => state === 'running') &&
+                  found.map(({ work: { kind } }) => kind).join() === kinds.join()
+              )
+            )
+
+          yield* lists('spare')
+          const [spare] = yield* engine.list({})
+          queued.push(orchestration('first', digest))
+          yield* until(Effect.sync(() => memory.ran.length === 1))
+          queued.push(orchestration('second', digest))
+          yield* until(Effect.sync(() => memory.ran.length === 2))
+
+          expect(memory.ran[0]?.environment).toBe(spare?.id)
+          expect(memory.ran[1]?.environment).not.toBe(spare?.id)
+          yield* lists('spare')
+          expect(
+            made.filter(({ work }) => work.kind !== 'other').every(({ cpus, memory: gib }) => cpus === 1 && gib === 1)
+          ).toBe(true)
+
+          problem = { code: 'egress_down', message: 'Egress does not run.', fix: 'Restart it.' }
+          yield* lists()
+          withPrograms.length = 0
+          yield* until(Effect.sync(() => withPrograms.length > 2))
+          expect(withPrograms).not.toContain(true)
+          expect(settled).toEqual(['first ended', 'second ended'])
+
+          problem = undefined
+          yield* lists('spare')
+          yield* Fiber.interrupt(runner)
+          expect(yield* engine.list({})).toEqual([])
+        })
+      ),
+    60_000
   )
 })
 

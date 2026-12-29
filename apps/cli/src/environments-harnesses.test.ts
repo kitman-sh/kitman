@@ -11,7 +11,7 @@ import { egressDeciderTo } from './egress-decider.test-support'
 import { downloads } from './engine-downloads.test-support'
 import { fakeModelServer } from './fake-model-server.test-support'
 import { fakeLoginFile, fakeSignIn } from './fake-sign-in.test-support'
-import { type HarnessUnderTest, harnessesUnderTest, keptDownloads } from './harnesses.test-support'
+import { compiledKitman, type HarnessUnderTest, harnessesUnderTest, keptDownloads } from './harnesses.test-support'
 import { harnessVersionFromFlag, previousHarnessesAfter } from './runner-settings'
 import {
   EngineFilesUnderTest,
@@ -27,19 +27,9 @@ import {
 const runnerHarnesses = Effect.fnUntraced(function* (
   previous: Effect.Effect<readonly PinnedHarnessId[]> = Effect.succeed([])
 ) {
-  const fs = yield* FileSystem.FileSystem
-  const directory = (yield* EngineFilesUnderTest).harnesses
-  const kitman = `${directory}/kitman-build`
-  const root = `${import.meta.dirname}/../../..`
-
-  if (!(yield* fs.exists(kitman)))
-    yield* runCommand(
-      'bun',
-      [`${root}/scripts/compile-kitman.ts`, `${root}/apps/cli/src/index.ts`, `bun-linux-${process.arch}`, kitman],
-      { timeout: '10 minutes' }
-    )
-
-  const { forEnvironment } = yield* makeHarnesses({ directory, previous })
+  const files = yield* EngineFilesUnderTest
+  yield* compiledKitman(files)
+  const { forEnvironment } = yield* makeHarnesses({ directory: files.harnesses, previous })
   const fetch = yield* keptDownloads(`${yield* downloads}/harnesses`)
 
   return (harnesses: readonly PinnedHarnessId[]) =>

@@ -96,7 +96,7 @@ On a machine:
 
 The Engine is smolvm, the program that runs a Runner's Environments
 ([ADR-0125](../adr/0125-run-every-run-in-a-microvm-of-its-own.md)). Checks set
-to `vm` run in them. `kitman runner engine install` downloads
+to `vm` run in them, and a shared Runner's [Loop programs](#loop-programs-in-vm). `kitman runner engine install` downloads
 the one version Kitman pins, for x86_64 or arm64, from smolvm's own release,
 checks its sha256 and unpacks it beside earlier versions. Run again, it changes
 nothing while that version runs and answers; otherwise it repairs what is wrong.
@@ -115,6 +115,8 @@ data directory, which only the Runner's user can open:
 - `state`: its machines, images and database, apart from any smolvm you run.
 - `images`: the only directory whose image archives it boots. A released Runner
   leaves it empty.
+- `programs`: the bundle of each Loop program that runs, in a directory that its
+  Environment alone has mounted.
 - `update-waits-since`: since when the Runner waits to update its services, so a
   restart does not start the wait again.
 - `before-switch.service`: the unit from before a switch, while one is made.
@@ -191,18 +193,20 @@ and takes a new one into use only while no Environment runs on it:
 1. It downloads the new version and checks it, beside the one that runs. A download
    that fails is tried again every 10 minutes.
 2. It looks every second for a moment without Environments, and claims work as usual
-   meanwhile. An Environment paused between two Steps of a Run counts as running. When
+   meanwhile. An Environment paused between two Steps of a Run counts as running. The
+   [spare](#loop-programs-in-vm) does not: with nothing else left, the Runner deletes it. When
    the Engine does not list its Environments, the Runner looks for VMs in the cgroups of
    the Engine's unit instead. While one is there it waits on and reports `update_failed`,
    with how to end them.
 3. After 24 hours it claims no more work that needs an Environment: its claims carry
-   `withoutChecks: true`, as while [Egress](#egress) is down. Checks that an earlier
+   `withoutChecks: true`, and `withoutPrograms: true` where its Loop programs run in `vm`,
+   as while [Egress](#egress) is down, and it keeps no spare. Checks that an earlier
    process of the Runner left running are named in `carriesOn`, and Kitman offers those
    all the same, so they end rather than start over. The 24 hours go on
    through a restart of the Runner. Where it cannot use the Egress that runs, it stops at once.
 4. Once none runs, it holds back new Environments, switches the service and has it
    answer at the new version within 60 seconds. It then deletes the older versions,
-   starts a test VM and claims that work again.
+   starts a test VM, claims that work again and makes a new spare.
 
 If the new version does not answer in time, the Runner puts the old one back and
 reports `update_failed`, which names the service, the version and the step. It tries
@@ -224,7 +228,8 @@ OpenCode and Antigravity, with the sha256 of each maker's x86_64 and arm64 archi
 ([`harness-releases.ts`](../../packages/agent-runtime/src/environment/harness-releases.ts)).
 The Runner downloads a version when an Environment first needs it, checks it and
 unpacks it unchanged into `engines/<runner-id>/harnesses` of its data directory.
-Nothing starts a Step's Environment yet, so today only the test suite uses them.
+Nothing starts a Step's Environment yet, so today only the test suite uses them. A Loop
+program's Environment gets the `kitman` program and no Harness.
 
 - **Read-only.** The Harnesses and the `kitman` program that serves a Step's MCP
   are one mount at `/opt/kitman`, which even root in the Environment cannot change.
@@ -278,7 +283,7 @@ runs it from that checkout.
   Environment and reports `egress_down`, with the command that restarts it. Checks,
   measures and commands set to `vm` wait rather than run in another sandbox: its claims
   carry `withoutChecks: true`, and Kitman offers those no verify Step, measure or command
-  but `deploy`. What a Step needs is known only once a Runner has read the Repository
+  but `deploy`. Loop programs set to `vm` wait too, by `withoutPrograms: true`. What a Step needs is known only once a Runner has read the Repository
   Profile, so one that would run outside an Environment, such as a check that names
   Secrets, waits too. Deploys and agent Steps go on; a base sync that has to run
   `after-merge` is given back until Egress answers. A check or measure that fails after
@@ -517,7 +522,8 @@ than these settings is not sent them.
 ### VMs for agents and checks
 
 `sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs checks in a VM, with
-measures, `command` Steps and `after-merge`, and agents not yet. Work set to `vm` that cannot run there runs in `srt` or `docker` instead, as with any sandbox that is
+measures, `command` Steps and `after-merge`, and agents not yet. On a shared Runner `sandbox: vm` also runs its
+[Loop programs](#loop-programs-in-vm) there. Work set to `vm` that cannot run there runs in `srt` or `docker` instead, as with any sandbox that is
 missing, and the Runner reports `sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm),
 an [Engine](#the-engine), an image to boot, or a kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
 `appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
@@ -589,6 +595,29 @@ the default image:
 A Verification with a check that names Secrets still runs in the Runner's other sandbox, as do `command` Steps that name
 Secrets or have further repositories, and `kitman verify`. A shared Runner with no other sandbox refuses them. A deploy
 never runs in a VM.
+
+### Loop programs in `vm`
+
+A shared Runner whose `sandbox` is `vm` runs each Loop program in an Environment of its own, so it needs neither `srt` nor
+`docker` for them. While its VMs do not start, as `sandbox_missing` then says, it uses `docker` or `srt` where it has one. A personal Runner's programs stay
+a process of its owner.
+
+- The Environment has 1 GiB of memory and one processor, starts from the default image, and is deleted when the program ends. It
+  has the `kitman` program and the Loop's bundle, both read-only, and no checkout, Snapshot, Docker or Harness. A Runner from a
+  checkout needs the [`kitman` built for it](#harnesses-in-environments).
+- It reaches Kitman's API and storage and the hosts the Loop declares, through [Egress](#egress). A Loop that opens the network
+  is refused by name.
+- The program holds its own credential, which is good for its one Work Unit. An API or storage that is on a private network is
+  reached by the name or address the Runner itself uses.
+- The Runner keeps one such Environment started and unused, the spare, so a program does not wait for a boot. A program that
+  finds none has one made for it. The spare is used once, and until then it is no Environment that runs: an update does not wait
+  for it, and one Environment may always start beside it.
+- Before work is held back for memory, the Runner deletes the spare and asks Kitman again with the memory that frees. It makes
+  another once nothing is held back and there is room for it beside the memory it keeps free. It keeps none while Egress is down, the disk is nearly
+  full, an update has stopped its claims, or another worker of the Runner runs.
+- One that ends under its program is reported as a crash of the program, with the end of what it wrote. Kitman offers the Work
+  Unit again and the Run goes on from its journal.
+- A Runner that starts deletes the Environments its programs left.
 
 ### Resource classes
 

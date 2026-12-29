@@ -5067,6 +5067,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(deployOnly ? { deployOnly } : undefined),
               ...(unnamedDeployOnly ? { unnamedDeployOnly } : undefined),
               ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
+              ...(input.withoutPrograms === true ? { withoutPrograms: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
               inEnvironments,
               ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),

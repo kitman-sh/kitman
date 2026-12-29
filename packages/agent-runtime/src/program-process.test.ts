@@ -1,10 +1,10 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { beforeAll, describe, expect, it } from '@effect/vitest'
-import { journalSuccess, mintProgramCredential, type OrchestrationWorkUnit, type ProgramCrash } from '@kitman/core'
+import { journalSuccess, type ProgramCrash } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { LeaseRevoked } from '@kitman/live/rpc/runner'
-import { buildKit } from '@kitman-sh/sdk/build'
 import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
@@ -12,139 +12,24 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import * as Queue from 'effect/Queue'
 import * as Schema from 'effect/Schema'
-import type * as Scope from 'effect/Scope'
-import * as Stream from 'effect/Stream'
-import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import * as Scope from 'effect/Scope'
+import { type ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { EgressProxyImage, type ContainerRun, type ContainerRunner } from './docker-sandbox'
+import { EngineRefused } from './environment/engine'
 import { kitmanBundles } from './loop-bundles'
+import { buildRelayKit, RecordedActivity, relayToken, rpcServer, workFor } from './kit-program.test-support'
+import type { ProgramEnvironments } from './program-environments'
+import { programEngine } from './program-environments.test-support'
 import { programProcessExecutor, type KitWorkUnit } from './program-process'
 import { makeReplicaSignals, runReplica, type RunnerReplicaControl } from './runner-replica'
 import { onRunnerHost } from './runner-host-cause'
 import { commandHostProbe, probeSandboxHost } from './sandbox-host'
 
-const secret = 'program-process-test-secret'
-
-const relayToken = 'relay-token-value'
-
-const Call = Schema.Struct({
-  rpc: Schema.String,
-  payload: Schema.Unknown,
-  credential: Schema.String,
-  accepted: Schema.Boolean
-})
-
-type Call = typeof Call.Type
-
-const Activity = Schema.Struct({ name: Schema.String, attempt: Schema.Int, exit: Schema.Json })
-
-const ServerLine = Schema.fromJsonString(Schema.Union([Schema.Struct({ port: Schema.Finite }), Call]))
-
-const fixtures = Effect.map(Path.Path, path => path.resolve(import.meta.dirname, '../fixtures'))
-
-/** The relay fixture built as ticket 05's build builds a Kit, with this checkout's SDK and Effect installed. */
-const buildRelay = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
-  const path = yield* Path.Path
-  const sdk = path.resolve(import.meta.dirname, '../../sdk')
-  const base = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-relay-' })
-
-  yield* fs.makeDirectory(path.join(base, 'node_modules/@kitman-sh'), { recursive: true })
-  yield* fs.symlink(sdk, path.join(base, 'node_modules/@kitman-sh/sdk'))
-  yield* fs.symlink(yield* fs.realPath(path.join(sdk, 'node_modules/effect')), path.join(base, 'node_modules/effect'))
-  yield* fs.copy(path.join(yield* fixtures, 'packages/relay'), path.join(base, 'relay'))
-
-  return yield* buildKit(path.join(base, 'relay'))
-}).pipe(Effect.scoped)
-
-/** The in-memory Runner RPC server, the calls it took or refused, and a way to revoke a lease there. */
-const rpcServer = Effect.gen(function* () {
-  const path = yield* Path.Path
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const commands = yield* Queue.unbounded<string>()
-
-  const server = yield* spawner.spawn(
-    ChildProcess.make('bun', [path.join(yield* fixtures, 'program-rpc-server.ts'), secret, relayToken], {
-      stdin: Stream.encodeText(Stream.fromQueue(commands)),
-      stderr: 'inherit'
-    })
-  )
-
-  const lines = yield* Queue.unbounded<typeof ServerLine.Type>()
-
-  yield* server.stdout.pipe(
-    Stream.decodeText,
-    Stream.splitLines,
-    Stream.mapEffect(line => Schema.decodeEffect(ServerLine)(line)),
-    Stream.runForEach(line => Queue.offer(lines, line)),
-    Effect.forkScoped
-  )
-
-  const listening = yield* Queue.take(lines)
-
-  if (!('port' in listening)) return yield* Effect.die('the server did not say its port first')
-  const calls: Call[] = []
-
-  return {
-    apiUrl: `http://127.0.0.1:${listening.port}`,
-    revoke: (leaseId: string) => Queue.offer(commands, `revoke ${leaseId}\n`),
-    /** Every call up to and including the first to `rpc`. */
-    callsUntil: (rpc: string) =>
-      Effect.gen(function* () {
-        while (!calls.some(call => call.rpc === rpc)) {
-          const line = yield* Queue.take(lines)
-
-          if ('rpc' in line) calls.push(line)
-        }
-
-        return [...calls]
-      })
-  }
-})
-
-const workFor = (input: {
-  readonly digest: string
-  readonly mode: 'write' | 'hold' | 'exit'
-  /** The relay Loop by default. */
-  readonly loop?: 'relay' | 'reader' | 'prober' | 'missing'
-  readonly attempt?: number
-  readonly journal?: OrchestrationWorkUnit['journal']
-  /** The lease the credential was minted for, when not this one. */
-  readonly credentialFor?: string
-}): KitWorkUnit => {
-  const attempt = input.attempt ?? 1
-  const lease = { workUnitId: 'work-1', leaseId: `lease-${attempt}`, fencingToken: `${attempt}` }
-
-  return {
-    kind: 'orchestration',
-    id: lease.workUnitId,
-    teamId: 'team-1',
-    runId: 'run-1',
-    loopDigest: input.digest,
-    input: input.loop === 'reader' ? {} : { mode: input.mode },
-    granted: ['agent_work'],
-    lease: {
-      leaseOwnerId: 'runner-1',
-      runnerReplicaId: 'replica-1',
-      leaseId: lease.leaseId,
-      attempt,
-      fencingToken: lease.fencingToken,
-      capacitySlot: 'slot-1',
-      leaseExpiresAt: '2999-01-01T00:00:00.000Z',
-      lastHeartbeatAt: '2026-01-01T00:00:00.000Z'
-    },
-    journal: input.journal ?? { activities: {}, deferreds: {} },
-    program: {
-      loopId: input.loop ?? 'relay',
-      credential: mintProgramCredential(secret, { ...lease, leaseId: input.credentialFor ?? lease.leaseId })
-    }
-  }
-}
-
 describe('a Kit Run as its own process', () => {
   let built: { readonly bundle: Uint8Array; readonly digest: string }
 
   beforeAll(
-    () => Effect.runPromise(Effect.provide(buildRelay, BunServices.layer)).then(result => void (built = result)),
+    () => Effect.runPromise(Effect.provide(buildRelayKit, BunServices.layer)).then(result => void (built = result)),
     120_000
   )
 
@@ -518,7 +403,235 @@ describe('a Kit Run as its own process', () => {
       )
     )
 
-    it.live('without srt or docker, runs no program and fails the Run, saying why', () =>
+    it.live(
+      'in vm, runs a Loop to its Output in an Environment of its own, which is deleted after it',
+      () =>
+        run(
+          Effect.gen(function* () {
+            const server = yield* rpcServer
+            const { runner, bundles } = yield* runnerState
+            const { engine, memory, made, files, process } = yield* programEngine()
+            const { environments, programs } = yield* process
+
+            const work = {
+              ...workFor({ digest: built.digest, mode: 'write', loop: 'prober' }),
+              input: { read: [], write: [] },
+              network: { hosts: ['api.example.com', 'blocked.example.com'] },
+              blockedHosts: [{ host: 'blocked.example.com', level: 'workspace' as const }]
+            }
+
+            const outcome = yield* programProcessExecutor({
+              bundles,
+              apiUrl: server.apiUrl,
+              sandbox: { backend: 'vm', environments: programs, runner }
+            })(work)
+
+            expect(outcome).toEqual({ status: 'settled' })
+            expect((yield* server.callsUntil('FinishProgram')).at(-1)?.payload).toMatchObject({
+              outcome: { status: 'completed', output: { tmpdir: true } }
+            })
+            expect(made).toMatchObject([
+              {
+                runnerId: 'runner-1',
+                work: { kind: 'program', runId: 'run-1', workUnitId: 'work-1' },
+                cpus: 1,
+                memory: 1,
+                mounts: [{ target: '/opt/kitman' }, { target: '/opt/kitman-program' }],
+                network: { allowed: ['127.0.0.1', 'api.example.com'], blocked: work.blockedHosts }
+              }
+            ])
+
+            const [command] = memory.ran
+            expect(command?.command.join(' ')).not.toContain(work.program.credential)
+            expect(command?.env).toMatchObject({
+              BUN_BE_BUN: '1',
+              KITMAN_LOOP_ID: 'prober',
+              KITMAN_PROGRAM_CREDENTIAL: work.program.credential,
+              KITMAN_PROGRAM_HOSTS: '127.0.0.1,api.example.com',
+              KITMAN_UNDECLARED_HOSTS: 'fail',
+              TMPDIR: '/tmp'
+            })
+            expect(yield* engine.list({})).toEqual([])
+            expect(yield* (yield* FileSystem.FileSystem).readDirectory(files.programs)).toEqual([])
+
+            const told: unknown[] = []
+            yield* environments.report(ends => Effect.sync(() => void told.push(...ends)))
+            expect(told).toMatchObject([{ workUnitId: 'work-1', backend: 'vm', end: 'ended' }])
+          })
+        ),
+      60_000
+    )
+
+    it.live(
+      'in vm, gives a program that exits before any Step back with its exit code and the end of what it wrote',
+      () =>
+        run(
+          Effect.gen(function* () {
+            const { runner, bundles } = yield* runnerState
+            const { programs } = yield* (yield* programEngine()).process
+
+            const outcome = yield* programProcessExecutor({
+              bundles,
+              apiUrl: 'http://127.0.0.1:9',
+              sandbox: { backend: 'vm', environments: programs, runner }
+            })(workFor({ digest: built.digest, mode: 'write', loop: 'missing' }))
+
+            expect(outcome).toEqual({
+              status: 'deferred',
+              crashed: {
+                reason: 'it exited with code 2',
+                output: expect.stringMatching(/The Kit carries no Loop "missing"/),
+                outputCut: false
+              }
+            })
+          })
+        ),
+      60_000
+    )
+
+    it.live('in vm, reports a program whose Environment ends under it stopped, and its Environment lost', () =>
+      run(
+        Effect.gen(function* () {
+          const { runner, bundles } = yield* runnerState
+          const begun = yield* Deferred.make<string>()
+
+          const { engine, memory, process } = yield* programEngine({
+            before: ({ environment, print }) =>
+              print('about to work\n').pipe(
+                Effect.andThen(Deferred.succeed(begun, environment)),
+                Effect.andThen(Effect.never)
+              )
+          })
+
+          const { environments, programs } = yield* process
+
+          const running = yield* Effect.forkChild(
+            programProcessExecutor({
+              bundles,
+              apiUrl: 'http://127.0.0.1:9',
+              sandbox: { backend: 'vm', environments: programs, runner }
+            })(workFor({ digest: built.digest, mode: 'hold' }))
+          )
+
+          const environment = yield* Deferred.await(begun)
+          yield* Effect.sleep('50 millis')
+          yield* memory.kill(environment, 'out_of_memory')
+
+          expect(yield* Fiber.join(running)).toEqual({
+            status: 'deferred',
+            crashed: {
+              reason: expect.stringMatching(/^it stopped before it exited: its Environment was lost: /u),
+              output: 'about to work',
+              outputCut: false
+            }
+          })
+          expect(yield* engine.list({})).toEqual([])
+
+          const told: unknown[] = []
+          yield* environments.report(ends => Effect.sync(() => void told.push(...ends)))
+          expect(told).toMatchObject([{ workUnitId: 'work-1', end: 'lost', loss: 'out_of_memory' }])
+        })
+      )
+    )
+
+    it.live(
+      'in vm, refuses a Loop that opens the network by name, and gives one back whose Environment does not start',
+      () =>
+        run(
+          Effect.gen(function* () {
+            const { runner, bundles } = yield* runnerState
+
+            const { made, process } = yield* programEngine({
+              on: engine => ({
+                ...engine,
+                start: () => Effect.fail(new EngineRefused({ operation: 'start an Environment', reason: 'no KVM' }))
+              })
+            })
+
+            const { programs } = yield* process
+
+            const execute = programProcessExecutor({
+              bundles,
+              apiUrl: 'https://kitman.test',
+              sandbox: { backend: 'vm', environments: programs, runner }
+            })
+
+            const work = workFor({ digest: built.digest, mode: 'write' })
+
+            expect(yield* execute({ ...work, network: 'open' })).toEqual({
+              status: 'failed',
+              failureSummary: 'The Loop opens the network, which `vm` cannot do; it needs a Runner that uses `docker`.'
+            })
+            expect(made).toEqual([])
+            expect(yield* execute(work)).toEqual({
+              status: 'deferred',
+              crashed: { reason: expect.stringMatching(/^it did not start: .*no KVM/u), hostCause: 'sandbox' }
+            })
+          })
+        )
+    )
+
+    it.live(
+      'in vm, deletes at its start the Environments an earlier process left, and finishes the Run from its journal',
+      () =>
+        run(
+          Effect.gen(function* () {
+            const { runner, bundles } = yield* runnerState
+            const { engine, files, process } = yield* programEngine()
+            const bundle = yield* bundles.file(built.digest)
+
+            const attempt = (programs: ProgramEnvironments, apiUrl: string, work: KitWorkUnit) =>
+              programProcessExecutor({ bundles, apiUrl, sandbox: { backend: 'vm', environments: programs, runner } })(
+                work
+              )
+
+            const before = yield* rpcServer
+            const { programs: killed } = yield* process
+            yield* attempt(killed, before.apiUrl, workFor({ digest: built.digest, mode: 'write' }))
+
+            const recorded = yield* Effect.forEach(
+              (yield* before.callsUntil('Suspend')).filter(call => call.rpc === 'RecordActivity'),
+              call => Schema.decodeUnknownEffect(RecordedActivity)(call.payload)
+            )
+
+            // Nothing closes the scope of a process that is killed.
+            yield* killed
+              .forProgram({ runId: 'run-1', workUnitId: 'work-1' }, { allowed: [], blocked: [] }, bundle)
+              .pipe(Scope.provide(yield* Scope.make()))
+
+            yield* Effect.forkDetach(killed.keepSpare({ isWanted: () => true, fits: Effect.succeed(true) }))
+            yield* Effect.repeat(engine.list({ kind: 'spare' }), { until: found => found[0]?.state === 'running' })
+            expect(yield* engine.list({})).toHaveLength(2)
+
+            const { environments, programs } = yield* process
+            yield* environments.sweep(() => Effect.succeed([]))
+            yield* programs.removeLeftBundles
+
+            expect(yield* engine.list({})).toEqual([])
+            expect(yield* (yield* FileSystem.FileSystem).readDirectory(files.programs)).toEqual([])
+
+            const after = yield* rpcServer
+
+            const again = workFor({
+              digest: built.digest,
+              mode: 'write',
+              attempt: 2,
+              journal: {
+                activities: Object.fromEntries(recorded.map(entry => [`${entry.name}/${entry.attempt}`, entry.exit])),
+                deferreds: { 'agent_work/write': journalSuccess({ text: 'written' }) }
+              }
+            })
+
+            expect(yield* attempt(programs, after.apiUrl, again)).toEqual({ status: 'settled' })
+            const calls = yield* after.callsUntil('FinishProgram')
+            expect(calls.map(call => call.rpc)).toEqual(['FinishProgram'])
+            expect(calls[0]?.payload).toMatchObject({ outcome: { status: 'completed', output: { text: 'written' } } })
+          })
+        ),
+      60_000
+    )
+
+    it.live('without vm, srt or docker, runs no program and fails the Run, saying why', () =>
       run(
         Effect.gen(function* () {
           const { runner, bundles } = yield* runnerState
@@ -531,7 +644,7 @@ describe('a Kit Run as its own process', () => {
 
           expect(outcome).toEqual({
             status: 'failed',
-            failureSummary: 'A shared Runner runs programs only in `srt` or `docker`.',
+            failureSummary: 'A shared Runner runs programs only in `vm`, `srt` or `docker`.',
             hostCause: 'sandbox'
           })
         })
@@ -614,7 +727,7 @@ describe('a Kit Run as its own process', () => {
 
           const recorded = yield* Effect.forEach(
             (yield* first.callsUntil('Suspend')).filter(call => call.rpc === 'RecordActivity'),
-            call => Schema.decodeUnknownEffect(Activity)(call.payload)
+            call => Schema.decodeUnknownEffect(RecordedActivity)(call.payload)
           )
 
           const restarted = yield* rpcServer

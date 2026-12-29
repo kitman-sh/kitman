@@ -124,6 +124,8 @@ export * from './loop-bundles'
 
 export * from './program-process'
 
+export * from './program-environments'
+
 export * from './agent-step-executor'
 
 export * from './changed-checks'

@@ -5,11 +5,14 @@ import {
   engineProgram
 } from '@kitman/agent-runtime/environment/engine-files'
 import { askEngine, engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
-import { Engine as EngineService, type EngineValue } from '@kitman/agent-runtime/environment/engine'
+import { Engine as EngineService, type EngineValue, type Environment } from '@kitman/agent-runtime/environment/engine'
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
 import { environmentRuns } from '@kitman/agent-runtime/environment/engine-pause'
+import { makeHarnesses } from '@kitman/agent-runtime/environment/harnesses'
+import { makeProgramEnvironments } from '@kitman/agent-runtime/program-environments'
+import type { CheckEnvironments } from '@kitman/agent-runtime/check-environments'
 import { SizeReportFailed, SizeReports } from '@kitman/agent-runtime/environment/environment-sizes'
 import { defaultEnvironmentImage } from '@kitman/agent-runtime/environment/environment-image'
 import { measuredEngine } from '@kitman/agent-runtime/environment/measured-engine'
@@ -174,6 +177,37 @@ export const runnerEnvironments = (runnerId: string) =>
     return { files, imageMissing }
   })
 
+/** The Environments of the Loop programs of Runner `runnerId`, a shared one, with this `kitman` in them. */
+export const runnerProgramEnvironments = (input: {
+  readonly runnerId: string
+  readonly engine: EngineValue
+  readonly environments: CheckEnvironments
+  readonly files: EngineFiles
+}) => {
+  const { engine, environments, files, runnerId } = input
+
+  const makeKitmans = makeHarnesses({ directory: files.harnesses, previous: Effect.succeed([]) }).pipe(
+    Effect.provideService(EngineService, engine)
+  )
+
+  let kitmans: Effect.Success<typeof makeKitmans> | undefined
+
+  const kitman = Effect.gen(function* () {
+    kitmans ??= yield* makeKitmans
+
+    return yield* kitmans.forEnvironment([])
+  })
+
+  return makeProgramEnvironments({
+    engine,
+    runnerId,
+    environments,
+    files,
+    image: defaultEnvironmentImage(files),
+    kitman
+  })
+}
+
 /**
  * The version of Runner `runnerId`'s Engine that its service runs, for as long as that is all it may run: undefined
  * without a service, and after a switch that was cut off, which goes back to another version.
@@ -336,24 +370,26 @@ export const EngineListTimeout = Context.Reference<Duration.Input>('kitman/cli/E
   defaultValue: () => '20 seconds'
 })
 
-/** How many Environments run on an installed Engine, which is started to ask it. */
+/**
+ * How many Environments run on an installed Engine, which is started to ask it. The spare is none of them, and is
+ * deleted when there are no others.
+ */
 const runningEnvironments = (engine: Engine) =>
   Effect.gen(function* () {
     if (!(yield* loadedUnit(engine.unit)).active) yield* Effect.ignore(systemctl('start', engine.unit))
 
-    const { list } = yield* Effect.provide(
+    const { list, remove: removeEnvironment } = yield* Effect.provide(
       Effect.service(EngineService),
       engineLayer(engine.files.socket, yield* egressControlOf(engine.runnerId))
     )
 
     const listTimeout = yield* EngineListTimeout
 
-    return yield* list({}).pipe(
+    const found = yield* list({}).pipe(
       Effect.timeout(listTimeout),
-      Effect.map(found => found.filter(environmentRuns).length),
       Effect.catch(({ message }) =>
         Effect.gen(function* () {
-          if (!(yield* engineVmsRun(engine.runnerId))) return 0
+          if (!(yield* engineVmsRun(engine.runnerId))) return []
 
           return yield* new CliError({
             message: `The Engine of Runner ${engine.runnerId} does not say which Environments run on it, and VMs of some do, so it was not updated: ${message}. \`systemctl --user kill --signal=SIGKILL ${engine.unit}\` ends them; then run this again.`
@@ -361,6 +397,14 @@ const runningEnvironments = (engine: Engine) =>
         })
       )
     )
+
+    const isSpare = ({ work }: Environment) => work.kind === 'spare'
+    const running = found.filter(environment => environmentRuns(environment) && !isSpare(environment)).length
+
+    if (running === 0)
+      yield* Effect.forEach(found.filter(isSpare), ({ id }) => removeEnvironment(id), { discard: true })
+
+    return running
   })
 
 const install = (engine: Engine) =>

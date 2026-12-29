@@ -99,7 +99,16 @@ const machine = Effect.gen(function* () {
 
         return sized(host.expectedMib)
       }),
-    claimAgain: Effect.sync(() => void (host.woken += 1))
+    claimAgain: Effect.sync(() => void (host.woken += 1)),
+    withdrawSpare: Effect.sync(() => {
+      const spare = environments.get('spare')
+
+      if (spare === undefined) return false
+      environments.delete('spare')
+      host.availableBytes += spare.usedMib * 1024 ** 2
+
+      return true
+    })
   })
 
   let claims = 0
@@ -349,6 +358,142 @@ describe('Work held back for memory', () => {
         yield* TestClock.adjust('30 seconds')
 
         expect(yield* room.problems).toEqual([])
+      })
+    )
+  )
+})
+
+describe('The spare Environment', () => {
+  const spare = { kind: 'spare' } as const
+
+  /** Kitman's answer to a claim when the first work in line is expected to need `neededMemoryMib`. */
+  const kitmanWith = (neededMemoryMib: number) => {
+    const limits: (number | undefined)[] = []
+
+    const claim = ({ freeMemoryMib }: { readonly freeMemoryMib?: number }) =>
+      Effect.sync(() => {
+        limits.push(freeMemoryMib)
+
+        return {
+          answer:
+            freeMemoryMib === undefined || neededMemoryMib <= freeMemoryMib
+              ? { workUnit: unit('next'), expected: sized(neededMemoryMib) }
+              : { heldBack: { ...large, neededMemoryMib, freeMemoryMib } },
+          sought: true
+        }
+      })
+
+    return { limits, claim }
+  }
+
+  const asker = { pool: 'compute', idempotencyKey: 'next', heldOnly: undefined } as const
+
+  it.effect('is no Environment that runs, so one starts on a machine too small for its expected size', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, host, run, environments } = yield* machine
+        host.totalBytes = 4 * gib
+        host.availableBytes = 3 * gib
+        run('spare', spare, 200)
+        const { claim, limits } = kitmanWith(8192)
+
+        expect(yield* room.claiming(asker, claim)).toMatchObject({ workUnit: { id: 'next' } })
+        expect(limits).toEqual([undefined])
+        expect(environments.has('spare')).toBe(true)
+      })
+    )
+  )
+
+  it.effect('is deleted for a check that fits only without it, which then starts and is not held back', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, host, run, environments, claimed } = yield* machine
+        yield* claimed({ workUnit: unit('first'), expected: sized(6144) })
+        // 9.8 GiB is left beside the first check, of which the spare may take what it has not used of its 1 GiB.
+        host.availableBytes = 19 * gib - 200 * 1024 ** 2
+        run('spare', spare, 200)
+        const needed = Math.floor((19 - 3.2 - 6) * 1024)
+        const { claim, limits } = kitmanWith(needed)
+
+        expect(yield* room.claiming(asker, claim)).toMatchObject({ workUnit: { id: 'next' } })
+        expect(limits).toEqual([needed - 1024, needed])
+        expect(environments.has('spare')).toBe(false)
+        expect(yield* room.problems).toEqual([])
+      })
+    )
+  )
+
+  it.effect('is deleted before work is held back all the same, which is asked for once more', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, run, environments, claimed } = yield* machine
+        yield* claimed({ workUnit: unit('first'), expected: sized(6144) })
+        run('spare', spare, 200)
+        const { claim, limits } = kitmanWith(40 * 1024)
+
+        expect(yield* room.claiming(asker, claim)).toMatchObject({ heldBack: { neededMemoryMib: 40 * 1024 } })
+        expect(limits).toHaveLength(2)
+        expect(environments.has('spare')).toBe(false)
+        expect(yield* room.problems).toHaveLength(1)
+        expect(yield* room.fitsSpare).toBe(false)
+      })
+    )
+  )
+
+  it.effect('has another slot ask when the claim that held work back brought other work', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { run, host, claimed, environments } = yield* machine
+        run('left', checks('left'), 6144)
+        run('spare', spare, 200)
+        yield* claimed({ workUnit: unit('other'), heldBack: large })
+
+        expect(environments.has('spare')).toBe(false)
+        expect(host.woken).toBe(1)
+      })
+    )
+  )
+
+  it.effect('is deleted for an Environment without a claim that fits only without it', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, host, run, environments, claimed } = yield* machine
+        yield* claimed({ workUnit: unit('first'), expected: sized(6144) })
+        host.availableBytes = 16 * gib
+        run('spare', spare, 200)
+        host.expectedMib = 6 * 1024 + 700
+        yield* Effect.timeout(room.reserve(preparation), '1 second')
+
+        expect(environments.has('spare')).toBe(false)
+      })
+    )
+  )
+
+  it.effect('fits only beside what is kept free and what runs, with nothing held back and no memory pressure', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, host, claimed } = yield* machine
+        expect(yield* room.fitsSpare).toBe(true)
+
+        host.availableBytes = 4.2 * gib
+        expect(yield* room.fitsSpare).toBe(true)
+        host.availableBytes = 4.1 * gib
+        expect(yield* room.fitsSpare).toBe(false)
+
+        host.availableBytes = 10 * gib
+        yield* claimed({ workUnit: unit('first'), expected: sized(6144) })
+        expect(yield* room.fitsSpare).toBe(false)
+        yield* room.finished('lease-first')
+        expect(yield* room.fitsSpare).toBe(true)
+
+        host.pressure.memoryThrottled = true
+        expect(yield* room.fitsSpare).toBe(false)
+        host.pressure.memoryThrottled = false
+
+        yield* claimed({ heldBack: large })
+        expect(yield* room.fitsSpare).toBe(false)
+        yield* claimed()
+        expect(yield* room.fitsSpare).toBe(true)
       })
     )
   )

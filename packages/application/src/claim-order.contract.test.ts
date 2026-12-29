@@ -516,6 +516,7 @@ const runner = (
       readonly unnamedDeployOnly?: boolean
       readonly deploysBesideSlots?: boolean
       readonly withoutChecks?: boolean
+      readonly withoutPrograms?: boolean
       readonly carriesOn?: readonly string[]
       /** The Runner runs its checks in Environments, and has this much memory for one more; no limit when undefined. */
       readonly inEnvironments?: { readonly freeMemoryMib: number | undefined; readonly work?: readonly RunnerVmWork[] }
@@ -532,6 +533,7 @@ const runner = (
         ...(takes.unnamedDeployOnly === undefined ? undefined : { unnamedDeployOnly: takes.unnamedDeployOnly }),
         ...(takes.deploysBesideSlots === undefined ? undefined : { deploysBesideSlots: takes.deploysBesideSlots }),
         ...(takes.withoutChecks === undefined ? undefined : { withoutChecks: takes.withoutChecks }),
+        ...(takes.withoutPrograms === undefined ? undefined : { withoutPrograms: takes.withoutPrograms }),
         ...(takes.carriesOn === undefined ? undefined : { carriesOn: takes.carriesOn })
       }
 
@@ -1804,6 +1806,28 @@ contract('Claiming the oldest Run first', () => {
 
       for (const waited of [checks, measured, commanded])
         expect((yield* run(claim(createId(), false, takes)))?.runId).toBe(waited)
+    })
+  )
+
+  it.live('offers a claim without programs other work, and a lease on a program it already holds', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const first = yield* run(openRun(space, hoursAgo(6)))
+      yield* run(orchestrate(space, first))
+      const { claim } = runner(space)
+      const retried = createId()
+
+      expect((yield* run(claim(retried)))?.runId).toBe(first)
+      expect((yield* run(claim(retried, false, { withoutPrograms: true })))?.runId).toBe(first)
+
+      const checks = yield* run(verifying(space, hoursAgo(4)))
+      const second = yield* run(openRun(space, hoursAgo(5)))
+      yield* run(orchestrate(space, second))
+      const withoutPrograms = () => run(claim(createId(), false, { withoutPrograms: true }))
+
+      expect((yield* withoutPrograms())?.runId).toBe(checks)
+      expect(yield* withoutPrograms()).toBeUndefined()
+      expect((yield* run(claim()))?.runId).toBe(second)
     })
   )
 
