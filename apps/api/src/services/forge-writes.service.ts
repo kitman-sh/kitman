@@ -25,6 +25,7 @@ import { ForgeClient, type ChangeRequestRecord, type CheckRecord } from '../forg
 import { forgeLabel, fullySupported } from '../forge-gateway/errors'
 import { DeliveryForge, type ChangeRequestSnapshot } from '../forge-gateway/forge'
 import { forgeProvider } from '../forge-gateway/provider'
+import type { QueueTarget } from '../forge-gateway/raw'
 import { mergeBlockers } from '../forge-gateway/refresh'
 import { deployFilesAt } from './deploy-files'
 import { forgeConnectionSettings, ForgeConnectionService } from './forge-connection.service'
@@ -333,17 +334,41 @@ const openRequest = (forge: DeliveryForge, number: string) =>
       : request
   })
 
-/** Whether the ChangeRequest's target lands through the forge's merge queue, and whether it is in it. */
+/**
+ * Why the forge's merge queue last let the ChangeRequest go, and the checks that failed there. It only explains what
+ * the queue's own read says, so what cannot be read is left out.
+ */
+const queueRemovalOn = (client: ForgeClient, target: QueueTarget) =>
+  Effect.gen(function* () {
+    const removal = yield* client.queueRemoval(target)
+
+    if (removal === undefined) return undefined
+    const { revision, ...removed } = removal
+
+    if (revision === undefined) return removed
+
+    const failedChecks = yield* checksOn(client, revision).pipe(
+      Effect.map(checks => [...new Set(checks.flatMap(({ name, status }) => (status === 'failed' ? [name] : [])))]),
+      Effect.catch(error => Effect.as(Effect.logWarning('merge_queue_checks_unread', error.message), []))
+    )
+
+    return { ...removed, ...(failedChecks.length === 0 ? undefined : { failedChecks }) }
+  }).pipe(Effect.catch(error => Effect.as(Effect.logWarning('merge_queue_removal_unread', error.message), undefined)))
+
+/** Whether the ChangeRequest's target lands through the forge's merge queue, whether it is in it, and why it last left. */
 export const mergeQueueOn = (forge: DeliveryForge, number: string) =>
   Effect.gen(function* () {
     const request = yield* openRequest(forge, number)
 
     if (!(yield* forge.client.hasMergeQueue(request.targetBranch))) return { available: false, queued: false }
 
-    return {
-      available: true,
-      queued: request.state === 'opened' && (yield* forge.client.isQueued(queueTargetOf(request)))
-    }
+    if (request.state !== 'opened') return { available: true, queued: false }
+    const target = queueTargetOf(request)
+
+    if (yield* forge.client.isQueued(target)) return { available: true, queued: true }
+    const removed = yield* queueRemovalOn(forge.client, target)
+
+    return { available: true, queued: false, ...(removed === undefined ? undefined : { removed }) }
   })
 
 /**
