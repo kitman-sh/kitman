@@ -58,6 +58,7 @@ import {
 import { authorizeDeliveryActIn, settleEnqueuedGrantActOfEventIn } from './mission-delivery-grant'
 import { intakeIn, ProgramEventsLive } from './program-events'
 import { ProgramRunStore, ProgramRunStoreLive, type ProgramLease } from './program-run.store'
+import { ReleaseHistories } from './release-records'
 import { runSettledEventIn } from './run-events'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -318,7 +319,10 @@ contract("a merge in a Mission, held to the Mission's delivery grant", () => {
         Layer.provideMerge(ProgramRunStoreLive, database),
         ExternalEffectLedgerLive.pipe(Layer.provide(database)),
         host.layer,
-        events
+        events,
+        Layer.succeed(ReleaseHistories)({
+          of: () => Effect.fail(new TestFailure({ message: 'A merge reads no history' }))
+        })
       )
     )
   )

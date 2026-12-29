@@ -3110,6 +3110,160 @@ contract('Runner RPC group against Postgres', () => {
     )
 
     it.live(
+      'asks a person about a push refused for a workflow file, and asks for that permission once they grant it',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('forge-workflows', 'write')
+
+          const workflowsAsked = Effect.gen(function* () {
+            const before = tokensAsked.length
+
+            for (const purpose of ['fetch', 'push'] as const)
+              yield* mine.as(mine.rpc.ForgeAccess({ lease: mine.lease, purpose }))
+
+            return tokensAsked.slice(before).map(asked => asked?.workflows)
+          })
+
+          yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(stepAttempts)
+                .set({ branch: 'feature/images' })
+                .where(eq(stepAttempts.id, mine.lease.workUnitId))
+            )
+          )
+          yield* mine.as(
+            mine.rpc.AskAboutRefusedPush({
+              lease: mine.lease,
+              file: '.github/workflows/images.yml',
+              missing: 'workflows permission'
+            })
+          )
+
+          const [question] = yield* inRuntime(
+            Effect.flatMap(Db, db => db.select().from(questions).where(eq(questions.runId, mine.run.id)))
+          )
+
+          expect(question?.prompt).toContain('.github/workflows/images.yml')
+          expect(yield* workflowsAsked).toEqual([undefined, undefined])
+
+          yield* inRuntime(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.answerQuestion({
+                questionId: question?.id ?? '',
+                value: 'Permission granted',
+                answeredByUserId: 'user-1',
+                idempotencyKey: createId()
+              })
+            )
+          )
+
+          expect(yield* workflowsAsked).toEqual([undefined, true])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'holds the finished command a push was refused of, and hands it out once answered, without its Secrets',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* claimedRun(`${id}-forge-held`, true)
+          const { workspaceId, runnerId, replicaId } = mine.runner
+
+          yield* inRuntime(
+            Effect.gen(function* () {
+              const db = yield* Db
+              const store = yield* ProgramRunStore
+
+              yield* db
+                .update(runners)
+                .set({ capabilitiesJson: { ...capabilities, command: true, finishedWork: true } })
+                .where(eq(runners.id, runnerId))
+              yield* store.startVerification(mine.lease, {
+                step: 'regenerate',
+                deferredName: 'command/regenerate',
+                revision: 'head-1'
+              })
+              yield* db
+                .update(runVerifications)
+                .set({ commandJson: { run: 'regenerate', branch: 'kitman/run-1', secrets: ['CHECK_TOKEN'] } })
+                .where(eq(runVerifications.runId, mine.run.id))
+              yield* store.suspend(mine.lease)
+            })
+          )
+
+          const claimed = (key: string) =>
+            Effect.map(
+              mine.as(
+                mine.rpc.Claim({
+                  runnerReplicaId: replicaId,
+                  capacitySlot: 'slot-2',
+                  pool: 'compute',
+                  idempotencyKey: `${workspaceId}-${key}`
+                })
+              ),
+              ({ workUnit }) => workUnit
+            )
+
+          const running = yield* claimed('first')
+
+          if (running?.kind !== 'verification') return yield* new TestFailure({ message: 'expected a verification' })
+          expect(running.command?.secretValues).toEqual({ CHECK_TOKEN: 'check-token-value' })
+          expect(running.heldWork).toBeUndefined()
+
+          const heldWork = {
+            ref: `refs/kitman/checkpoints/${mine.run.id}/${running.id}`,
+            revision: 'e'.repeat(40),
+            evidence: {
+              head: { revision: 'c'.repeat(40), tree: 'f'.repeat(40), checks: [] },
+              commanded: {
+                status: 'exited' as const,
+                exitCode: 0,
+                lastLine: 'regenerated',
+                outputTail: 'regenerated',
+                durationMs: 40
+              }
+            }
+          }
+
+          const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = running.lease
+
+          yield* mine.as(
+            mine.rpc.HoldRefusedPush({
+              lease: { ...lease, workUnitId: running.id },
+              file: '.github/workflows/images.yml',
+              missing: 'workflows permission',
+              commit: 'd'.repeat(40),
+              ...heldWork
+            })
+          )
+          yield* mine.as(mine.rpc.Release({ workUnitId: running.id, lease: running.lease }))
+          expect(yield* claimed('waiting')).toBeUndefined()
+
+          const [question] = yield* inRuntime(
+            Effect.flatMap(Db, db => db.select().from(questions).where(eq(questions.runId, mine.run.id)))
+          )
+
+          yield* inRuntime(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.answerQuestion({
+                questionId: question?.id ?? '',
+                value: 'Commit pushed',
+                answeredByUserId: 'user-1',
+                idempotencyKey: createId()
+              })
+            )
+          )
+
+          const pushing = yield* claimed('answered')
+
+          expect(pushing).toMatchObject({ id: running.id, heldWork })
+          expect(pushing).not.toHaveProperty('command.secretValues')
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
       'refuses `push` for a Work Unit with a read checkout, and audits it',
       () =>
         Effect.gen(function* () {
