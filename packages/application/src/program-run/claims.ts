@@ -9,6 +9,7 @@ import {
   type ResourceHold,
   resourceNameOf
 } from '@kitman/core'
+import { isMergeTurn } from '@kitman/core/resource-claim'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import {
@@ -438,7 +439,7 @@ export const dropClaimWaitsIn = (
 /**
  * At a Run's settling: its queued claims are dropped, and a Run that ended, however it ended, lets its claims go to the
  * next waiting Run. One whose program `died` without ending keeps them, with why, each waiting Run a person's hold lets through told who keeps them, or
- * granted one when it asked to take it over.
+ * granted one when it asked to take it over; but not a merge turn, as its next holder reads the branch as it stands.
  */
 export const claimsSettledIn = (
   tx: Transaction,
@@ -461,12 +462,22 @@ export const claimsSettledIn = (
 
     const held = yield* tx.select().from(resourceClaims).where(eq(resourceClaims.runId, run.id))
 
-    if (!died) yield* tx.delete(resourceClaims).where(eq(resourceClaims.runId, run.id))
-    else
-      yield* tx
-        .update(resourceClaims)
-        .set({ keptAt: now, keptReason: run.failureSummary })
-        .where(eq(resourceClaims.runId, run.id))
+    const kept = died ? held.filter(claim => !isMergeTurn(claim.resource)) : []
+    const freed = held.filter(claim => !kept.includes(claim))
+
+    const own = (claims: typeof held) =>
+      and(
+        eq(resourceClaims.runId, run.id),
+        inArray(
+          resourceClaims.resource,
+          claims.map(claim => claim.resource)
+        )
+      )
+
+    if (freed.length > 0) yield* tx.delete(resourceClaims).where(own(freed))
+
+    if (kept.length > 0)
+      yield* tx.update(resourceClaims).set({ keptAt: now, keptReason: run.failureSummary }).where(own(kept))
 
     yield* Effect.forEach(held, claim => handOn(tx, claim.workspaceId, claim.resource, now), { discard: true })
   })
