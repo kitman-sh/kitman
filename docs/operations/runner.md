@@ -1144,6 +1144,12 @@ Mode gives each sandbox sidecar a temp directory of its own, `kitman-code-mode-s
 sidecar. One a killed process left is removed by the next Code Mode process on the machine once it is 6 hours old.
 The check Postgres and docker sandbox containers are removed with their anonymous volumes.
 
+A Claude Code Step loads no plugin from a Claude Code marketplace, so Claude Code cannot stop it to recommend one.
+`CLAUDE_CODE_PLUGIN_CACHE_DIR` names a plugins root in the attempt's config directory where no marketplace can be
+registered. Plugins the operator installed, and marketplace plugins that repository, local or managed settings enable,
+do not load in the Step, nor do their hooks, language servers and MCP servers. The Kit's plugins still load. The
+operator's own Claude Code settings and plugins are unchanged, and a `kitman run attach` session keeps their plugins root.
+
 A check Postgres names the process that started it in its `kitman.check-postgres-process` label: the machine's boot, the
 PID namespace, the pid and when it started. When that process was killed, as a `kitman verify run` can be, the container
 is removed by the next check Postgres started on the machine, or by a Runner there at its start and every 2 minutes. One
