@@ -883,11 +883,17 @@ export const handedBack = step('handedBack', {
     )
 })
 
-/** How long a Step that ran past its budget had an agent on it, telling the wait on a person apart. */
-const agentTime = (time: StepTime | undefined) =>
-  time === undefined
-    ? stepBudget
-    : `${timeWords(time.workedMillis)} and waiting on a person for ${timeWords(time.waitedMillis)}`
+/** How long a Step that ran past its budget had an agent on it, telling its waits on answers apart. */
+const agentTime = (time: StepTime | undefined) => {
+  if (time === undefined) return stepBudget
+  const { workedMillis, waitedMillis, otherWaitMillis = 0 } = time
+
+  return [
+    timeWords(workedMillis),
+    ...(waitedMillis === 0 ? [] : [`waiting on a person for ${timeWords(waitedMillis)}`]),
+    ...(otherWaitMillis === 0 ? [] : [`waiting on other answers for ${timeWords(otherWaitMillis)}`])
+  ].join(' and ')
+}
 
 /** An agent Step ran past its budget; an unanswered Question's reason may mention a time budget in the agent's words. */
 const ranPastBudget = (error: unknown): error is StepFailed =>

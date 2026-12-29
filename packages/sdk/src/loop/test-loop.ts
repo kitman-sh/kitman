@@ -160,7 +160,7 @@ const askedOrScripted = (scripted: ScriptedRound | undefined, launch: Pick<Agent
 /** The id a test Run gives the Child Run a `call` Step started, which names its Loop and the Step. */
 export const testCalledRunId = (loop: string, step: string) => `test-call:${loop}:${encodeURIComponent(step)}`
 
-/** Scripts an agent Step that ran past its time budget; `time` when it waited on a person meanwhile. */
+/** Scripts an agent Step that ran past its time budget; `time` when it waited on an answer meanwhile. */
 export const scriptedOverrun = (time?: StepTime) =>
   new ScriptedFailure({ reason: overranReason(time), ...(time === undefined ? undefined : { time }) })
 

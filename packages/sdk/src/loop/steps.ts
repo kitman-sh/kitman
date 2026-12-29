@@ -39,7 +39,7 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()('StepFailed', {
   reason: Schema.String,
   /** Kitman's code for a refused request, to tell one refusal from another without reading its text. */
   code: Schema.optional(Schema.String),
-  /** How an agent Step that ran past its time budget spent its time, when it waited on a person. */
+  /** How an agent Step that ran past its time budget spent its time, when it waited on an answer. */
   time: Schema.optional(StepTime)
 }) {
   override get message() {

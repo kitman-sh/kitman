@@ -2993,6 +2993,22 @@ describe('conductor', () => {
     )
   })
 
+  it("tells a fix's waits on other answers on their own, and names no person it never waited on", async () => {
+    const run = await Effect.runPromise(
+      conductorOn([red('h1')], {
+        outputs: {
+          'ciFixed/ci-fix': scriptedOverrun({ workedMillis: 5 * 60_000, waitedMillis: 0, otherWaitMillis: 40 * 60_000 })
+        }
+      })
+    )
+
+    expect(output(run.result)).toMatchObject({
+      status: 'needs_you',
+      reason:
+        'Step "ciFixed/ci-fix" ran past its 45 minutes budget after an agent fixing it for 5 minutes and waiting on other answers for 40 minutes, which pushed nothing; still failing at h1: test (a.test.ts)'
+    })
+  })
+
   it('stops as needs you when two fixes push no new commit', async () => {
     const failed: PipelineStatus = {
       head: 'h1',

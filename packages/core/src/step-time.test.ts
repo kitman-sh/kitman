@@ -15,9 +15,15 @@ describe('timeWords', () => {
 })
 
 describe('overranReason', () => {
-  it('tells the wait on a person from the work, and names neither for a Step that never waited', () => {
+  it('tells the waits on a person and on other answers from the work, and names neither for a Step that never waited', () => {
     expect(overranReason({ workedMillis: 3 * 60_000, waitedMillis: 42 * 60_000 })).toBe(
       'The Step ran past its time budget after 3 minutes of work and 42 minutes waiting on a person'
+    )
+    expect(overranReason({ workedMillis: 9 * 60_000, waitedMillis: 60_000, otherWaitMillis: 50 * 60_000 })).toBe(
+      'The Step ran past its time budget after 9 minutes of work, 1 minute waiting on a person and 50 minutes waiting on other answers'
+    )
+    expect(overranReason({ workedMillis: 15 * 60_000, waitedMillis: 0, otherWaitMillis: 45 * 60_000 })).toBe(
+      'The Step ran past its time budget after 15 minutes of work and 45 minutes waiting on other answers'
     )
     expect(overranReason(undefined)).toBe('The Step ran past its time budget')
   })

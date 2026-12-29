@@ -3571,6 +3571,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       agentStepExecutor,
       agentStepSandboxPolicy,
       agentStepExecutionLimit,
+      agentStepOutOfTime,
       assertHerdrRunnerCapability,
       dockerContainerRunnerIn,
       HerdrCore,
@@ -5180,10 +5181,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                         Effect.map(state => state.settled || state.outputSubmitted === true)
                       ),
                       ...agentStepExecutionLimit(work, now),
-                      // A control plane that does not say leaves it to the deadline the Step was claimed with.
-                      outOfTime: heartbeatOf(work).pipe(
-                        Effect.map(state => state.settled || state.budgetSpent !== false)
-                      ),
+                      outOfTime: heartbeatOf(work).pipe(Effect.map(agentStepOutOfTime)),
                       steering: {
                         ...signals.steers(work.id),
                         report: (note, delivered) =>
