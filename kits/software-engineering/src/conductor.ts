@@ -757,6 +757,25 @@ const evidenceAt = (review: string | undefined, head: string) => ({
 
 const syncedKey = (head: string, targetHead: string) => `${head}@${targetHead}`
 
+/** Whether a person keeps the ChangeRequest as a draft now, which any wait or check since the last read may have changed. */
+const isDraft = (changeRequestId: string) =>
+  Effect.map(mergeQueue('draft', { changeRequestId }), ({ draft }) => draft === true)
+
+/** `isDraft` where nothing merges next, so an unreadable forge counts as no draft: the next turn reads it again. */
+const isKnownDraft = (changeRequestId: string) =>
+  isDraft(changeRequestId).pipe(Effect.catchTag('StepFailed', () => Effect.succeed(false)))
+
+/** Ends on a ChangeRequest a person keeps as a draft: whoever made it one says when it may land. */
+const leftDraft = (at: Conducting) =>
+  Effect.map(
+    passTurn(at),
+    passed =>
+      new NeedsYou({
+        at: passed,
+        reason: 'The ChangeRequest is a draft, so it was not merged. A person marks it ready'
+      })
+  )
+
 /**
  * Takes the target's turn, waiting for any Run ahead, held until passed or the Run ends; why not, when refused. While it
  * waits, the Run holding the turn sees `head`, which is ready to land, and may take it into its train.
@@ -2273,6 +2292,8 @@ export const targetLooked = step('targetLooked', {
 
       if (read.head !== pipeline.head) return new Again({ at })
 
+      if (read.draft === true) return yield* leftDraft(at)
+
       // A push straight to the target makes no Event: only a read that names its head shows it.
       const targetHead = read.target?.head
 
@@ -2300,6 +2321,8 @@ export const targetWatched = step('targetWatched', {
   success: Schema.Union([Again, ...Ended]),
   run: ({ charge, at: before, pipeline, ready }) =>
     Effect.gen(function* () {
+      if (yield* isKnownDraft(charge.changeRequestId)) return yield* leftDraft(before)
+
       if ((pipeline.targetChecks ?? []).length === 0) return new Ready({ at: before, reason: ready })
 
       const at = yield* passTurn(before)
@@ -2911,22 +2934,26 @@ export const heldReady = step('heldReady', {
       if (again.head !== head || again.conflicts === true || again.needsRebase === true || again.behind === true)
         return new Again({ at, read: again })
 
+      const draftSaid = again.draft === true ? '. The ChangeRequest is a draft; a person marks it ready' : ''
       const levelSaid = again.behind === undefined ? `Not known to be level with ${target}` : `Level with ${target}`
       const unapproved = unranOf(at, head)
 
       if (unapproved !== undefined)
         return new NeedsYou({
           at,
-          reason: `${levelSaid} and green at ${head}, reviewed with nothing blocking, but not approved: verify never ran ${unapproved.notRun.join('; ')}`
+          reason: `${levelSaid} and green at ${head}, reviewed with nothing blocking, but not approved: verify never ran ${unapproved.notRun.join('; ')}${draftSaid}`
         })
 
       if (again.behind === undefined)
         return new NeedsYou({
           at,
-          reason: `Green and approved at ${head}, but the forge could not say whether it is level with ${target}`
+          reason: `Green and approved at ${head}, but the forge could not say whether it is level with ${target}${draftSaid}`
         })
 
-      return new Ready({ at, reason: `Level with ${target}, green and approved at ${head}; held, not merged` })
+      return new Ready({
+        at,
+        reason: `Level with ${target}, green and approved at ${head}; held, not merged${draftSaid}`
+      })
     })
 })
 
@@ -3059,6 +3086,9 @@ const queueConflicted = (
 
     return new Again({ at: { ...at, behind: waiting.moved } })
   })
+
+/** What a look finds once the ChangeRequest left the forge's merge queue still open. */
+const takenOut: readonly QueueLooked['status'][] = ['evicted', 'conflicted', 'removed']
 
 /** GitHub's reasons for an entry that left its merge queue because it merged, as its webhook and its API spell them. */
 const mergedReasons = ['MERGE', 'MERGED', 'ALREADY_MERGED']
@@ -3209,6 +3239,8 @@ export const queueLanded = step('queueLanded', {
 
       if (entered.status === 'moved') return new Again({ at: passed })
 
+      if (entered.status === 'refused' && (yield* isKnownDraft(changeRequestId))) return yield* leftDraft(passed)
+
       if (entered.status === 'refused')
         return needsTarget === true
           ? new Again({ at: { ...passed, behind: true } })
@@ -3221,6 +3253,8 @@ export const queueLanded = step('queueLanded', {
       for (let look = 1; look <= queueLooks; look++) {
         const found = yield* queueLooked({ changeRequestId, since, enteredAt: readAt })
         unread = found.status === 'unread' ? unread + 1 : 0
+
+        if (takenOut.includes(found.status) && (yield* isKnownDraft(changeRequestId))) return yield* leftDraft(at)
 
         switch (found.status) {
           case 'queued':
@@ -3287,6 +3321,8 @@ export const carLanded = step('carLanded', {
       // It may have waited in line, and through the train's checks, since its own look read it.
       const read = yield* pipelineStatus('read', { changeRequestId })
 
+      if (read.draft === true) return yield* leftDraft(broken)
+
       if (read.head !== head || (pipeline.approved === head && read.approved !== head))
         return new Again({ at: yield* passTurn(broken) })
 
@@ -3332,8 +3368,11 @@ export const landedInLine = step('landedInLine', {
           )
 
           const others = from.evicted.filter(evicted => evicted.changeRequestId !== changeRequestId)
+          const left = { ...at, baton: { ...from, evicted: others } }
 
-          return evictedOut(charge, yield* passTurn({ ...at, baton: { ...from, evicted: others } }), head, why)
+          if (yield* isKnownDraft(changeRequestId)) return yield* leftDraft(left)
+
+          return evictedOut(charge, yield* passTurn(left), head, why)
         })
 
       if (said !== undefined) return yield* thrownOut(baton, said.why)
@@ -3494,6 +3533,8 @@ export const mergedOnTurn = step('mergedOnTurn', {
       // On the turn, so a person who holds it keeps the forge's merge queue from taking anything either.
       const queue = yield* mergeQueue('queue', { changeRequestId })
 
+      if (queue.draft === true) return yield* leftDraft(turn.at)
+
       if (queue.available)
         return yield* queueLanded({
           charge,
@@ -3553,6 +3594,8 @@ export const mergedOnTurn = step('mergedOnTurn', {
 
       if (against._tag !== 'TargetPassed') return against
       const { at } = against
+
+      if (yield* isDraft(changeRequestId)) return yield* leftDraft(at)
 
       const merged = yield* landed({
         changeRequestId,
@@ -3955,6 +3998,13 @@ export const looked = step('looked', {
       const notRun = unapproved?.notRun ?? charge.notRun ?? []
       const unaccepted = charge.notRunAccepted === true ? notRunBeyond(notRun, charge.notRun ?? []) : notRun
       const mergesUnasked = at.mergeAgreed === head || (charge.merge && unaccepted.length === 0)
+
+      // Read again, as a person may have changed it since this look began; an unasked merge reads it on its turn.
+      const draft = mergesUnasked
+        ? pipeline.draft === true && (yield* isDraft(changeRequestId))
+        : yield* isKnownDraft(changeRequestId)
+
+      if (draft) return yield* leftDraft(at)
 
       const rerunFailedOnly = notRun.length > 0 && notRun.every(item => item.includes('and the rerun failed'))
 

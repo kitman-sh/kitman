@@ -142,6 +142,7 @@ describe('the real-VM tests', () => {
       'scripts/platform-images.sh',
       'scripts/compile-kitman.ts',
       'packages/agent-runtime/src/certificate-trust.ts',
+      'packages/agent-runtime/src/step-secrets.ts',
       'packages/agent-runtime/src/tcp-forwarder.ts',
       'packages/agent-runtime/src/unresolved-dependencies.ts',
       'packages/agent-runtime/fixtures/program-rpc-server.ts',

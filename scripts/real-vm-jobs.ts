@@ -19,7 +19,7 @@ export const measuringFiles = ['measurements', 'snapshot-starts']
  * same lines. An entry is for a file that must run with, before or apart from another, or that is short enough to share.
  */
 const arranged: readonly (readonly string[])[] = [
-  ['snapshots', 'snapshot-starts'],
+  ['snapshots', 'snapshot-starts', 'secrets'],
   ['certificate-snapshot', 'certificate-snapshot-starts check-pipeline-container'],
   ['check-restarts check-engine-restart', 'check-endings check-containers'],
   ['measurements', 'checks', 'project-image-builds'],
@@ -78,7 +78,10 @@ const alsoCovered = [
   'apps/cli/{real-vm-tests,vitest.config}.ts',
   'apps/cli/src/{keep-engine-archive,share-images,shared-images.test-global-setup}.ts',
   'packages/agent-runtime/src/{egress,environment}/*',
+  // Only the files that bring the whole Runner together name these, and `reachedFrom` does not follow those. Add one here
+  // when a real-VM test is about it.
   'packages/agent-runtime/src/package-cache.ts',
+  'packages/agent-runtime/src/step-secrets.ts',
   'docker/environment/*',
   'docs/research/environments/project-types/*.json',
   'scripts/{real-vm-jobs,real-vm-reach,test-environments}.ts',

@@ -883,6 +883,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       repository: Schema.optionalKey(Schema.String),
       sourceBranch: Schema.optionalKey(Schema.String),
       targetBranch: Schema.optionalKey(Schema.String),
+      draft: Schema.optionalKey(Schema.Boolean),
       conflicts: Schema.optionalKey(Schema.Boolean),
       needsRebase: Schema.optionalKey(Schema.Boolean),
       behind: Schema.optionalKey(Schema.Boolean),
