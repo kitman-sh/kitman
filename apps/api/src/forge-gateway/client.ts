@@ -8,6 +8,7 @@ import * as Stream from 'effect/Stream'
 import type {
   Check,
   CheckState,
+  Comparison,
   ForgeProvider,
   Release,
   ReleaseInput,
@@ -41,6 +42,7 @@ import {
   type QueueRemoval,
   type QueueTarget
 } from './raw'
+import { isSignedOff } from './sign-off'
 
 /** A ChangeRequest as the forge reports it, in Kitman's terms. */
 export interface ChangeRequestRecord {
@@ -214,6 +216,13 @@ const fileLimit = 300
 /** The most items GitHub and GitLab send on one page of a listing; their defaults are 30 and 20. */
 const listingPage = 100
 
+/** The most commits of a ChangeRequest read for their sign-off. */
+const unsignedLimit = 1000
+
+/** Whether a comparison read with `limit` left no commit out. */
+const hasEveryCommit = ({ aheadBy, commits }: Pick<Comparison, 'aheadBy' | 'commits'>, limit: number) =>
+  aheadBy === undefined ? commits.length < limit : aheadBy <= commits.length
+
 /** One repository on one forge, through `forges`, in Kitman's terms. */
 
 const CheckCommit = Schema.Union([
@@ -335,6 +344,27 @@ export class ForgeClient {
             }))
             .toSorted((left, right) => left.path.localeCompare(right.path))
         }))
+      )
+    )
+  }
+
+  /**
+   * The commits `head` has from where it forked off `base`, oldest first, that neither author nor committer signed off;
+   * undefined where it has more than `unsignedLimit` and those read are signed off, as an older one may not be.
+   */
+  unsignedCommits(base: string, head: string) {
+    return Effect.andThen(requireVerb(this.provider, 'contents.compare', 'comparing commits'), () =>
+      forgeCall(this.provider, 'compare', false, () =>
+        this.provider.contents.compare(this.repo, base, head, { commitLimit: unsignedLimit, files: false })
+      ).pipe(
+        Effect.map(comparison => {
+          const unsigned = comparison.commits
+            .filter(commit => !isSignedOff(commit))
+            .map(commit => commit.sha)
+            .toReversed()
+
+          return unsigned.length > 0 || hasEveryCommit(comparison, unsignedLimit) ? unsigned : undefined
+        })
       )
     )
   }
@@ -830,10 +860,7 @@ export class ForgeClient {
       ).pipe(
         Effect.map(comparison => ({
           commits: comparison.commits.map(commit => commit.sha),
-          complete:
-            comparison.aheadBy === undefined
-              ? comparison.commits.length < limit
-              : comparison.aheadBy <= comparison.commits.length
+          complete: hasEveryCommit(comparison, limit)
         }))
       )
     )

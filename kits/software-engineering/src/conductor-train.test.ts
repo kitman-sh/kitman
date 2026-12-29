@@ -138,6 +138,79 @@ describe('a train', () => {
     expect(names(run)).toContain('trainTested/trainRechecked/rerun')
   })
 
+  describe('with a check the target does not require failing on the train alone', () => {
+    const two = eight.slice(0, 2)
+    const at = 'trainTested/trainChecked/trainWatched'
+    const unrequired = { head: upTo(2), checks: ['e2e'] }
+
+    const read = (status: 'running' | 'success' | 'failed', count = 2) => ({
+      head: upTo(count),
+      status: 'failed' as const,
+      jobs: [...jobs(status), ...jobs('failed', 'e2e')],
+      unrequired: { checks: ['e2e'], status }
+    })
+
+    it('lands the train and names the check, once the required ones pass', async () => {
+      const run = await testing(two, onForge, {
+        hostSteps: { [`${at}/read:1`]: read('running'), [`${at}/read:2`]: read('success') },
+        events: { [`${at}/ended:1`]: branchEnded(upTo(2)) }
+      })
+
+      expect(run.tested).toMatchObject({ _tag: 'TrainTested', riders: two, unrequired })
+      expect(run.tested).not.toHaveProperty('evicted')
+      expect(names(run)).not.toContain('trainTested/trainRechecked/rerun')
+    })
+
+    it('names it after the Runner passes what it runs beside the forge, a flake among it', async () => {
+      const run = await testing(
+        two,
+        { forge: true, checks: ['history'] },
+        {
+          hostSteps: { [`${at}/read:1`]: read('success'), [`${at}/read:2`]: read('success') },
+          events: { [`${at}/ended:1`]: branchEnded(upTo(2)) },
+          verifications: {
+            'trainTested/trainChecked/trainVerified/verify': verified(upTo(2), ['history'], ['history']),
+            'trainTested/trainRechecked/trainVerified/verify': verified(upTo(2), [], ['history'])
+          }
+        }
+      )
+
+      expect(run.tested).toMatchObject({ riders: two, unrequired })
+    })
+
+    it('blames only the required check for a train that fails both, and halves past the other', async () => {
+      const half = 'trainTested/prefixChecked/trainChecked/trainWatched'
+      const again = 'trainTested/trainRechecked/trainChecked/trainWatched'
+
+      const run = await testing(two, onForge, {
+        trains: { 'trainTested/prefixChecked/build': built(two.slice(0, 1)) },
+        hostSteps: {
+          [`${at}/read:1`]: read('failed'),
+          [`${again}/read:1`]: read('failed'),
+          [`${again}/read:2`]: read('failed'),
+          'trainTested/trainTargetChecked/target': {
+            head: targetHead,
+            status: 'failed',
+            jobs: [...jobs('success'), ...jobs('failed', 'e2e')]
+          },
+          [`${half}/read:1`]: read('running', 1),
+          [`${half}/read:2`]: read('success', 1)
+        },
+        events: {
+          [`${again}/ended:1`]: branchEnded(upTo(2)),
+          [`${half}/ended:1`]: branchEnded(upTo(1))
+        }
+      })
+
+      expect(run.tested).toMatchObject({
+        _tag: 'TrainTested',
+        riders: [two[0]],
+        unrequired: { head: upTo(1), checks: ['e2e'] },
+        evicted: { ...two[1], why: expect.not.stringContaining('e2e') }
+      })
+    })
+  })
+
   it('runs only the checks that read the target on a Runner beside forge CI, less one the forge ran', async () => {
     const run = await testing(
       eight.slice(0, 2),
@@ -493,6 +566,54 @@ describe('Conductor in line for its target', () => {
     expect(run.output).toMatchObject({ status: 'merged', revision: sha('a') })
     expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: one.head, rebase: true }])
     expect(run.hands).toEqual([{ riders: [two, three], targetHead: sha('a'), evicted: [] }])
+  })
+
+  it('lands past a check that fails only on the train and that its target does not require, naming it', async () => {
+    const watched = `${inLine}/trainTested/trainChecked/trainWatched`
+
+    const onForgeAt = (head: string): PipelineStatus => ({
+      head,
+      status: 'success',
+      source: 'forge',
+      jobs: jobs('success'),
+      approved: head,
+      repository: 'repo-1',
+      conflicts: false,
+      needsRebase: false
+    })
+
+    const read = {
+      head: upTo(2),
+      status: 'failed',
+      jobs: [...jobs('success'), ...jobs('failed', 'e2e')],
+      unrequired: { checks: ['e2e'], status: 'success' }
+    }
+
+    const unrequired = { head: upTo(2), checks: ['e2e'] }
+
+    const run = await conducting(one, {
+      line: [two],
+      reads: [onForgeAt(one.head)],
+      trains: { [`${inLine}/trainTested/build`]: built([one, two]) },
+      hostSteps: { [`${watched}/read:1`]: read, [`${watched}/read:2`]: read },
+      events: { [`${watched}/ended:1`]: branchEnded(upTo(2)) }
+    })
+
+    expect(run.output).toMatchObject({
+      status: 'merged',
+      reason: expect.stringContaining(`. e2e failed at ${upTo(2)}, which main does not require`),
+      unrequired: [unrequired]
+    })
+    expect(run.output).not.toHaveProperty('handBack')
+    expect(run.comments).toEqual([])
+    expect(run.hands).toEqual([{ riders: [two], targetHead: sha('a'), evicted: [], unrequired }])
+
+    const next = await conducting(two, {
+      handed: { riders: [two], targetHead, evicted: [], unrequired },
+      reads: [onForgeAt(two.head)]
+    })
+
+    expect(next.output).toMatchObject({ status: 'merged', unrequired: [unrequired] })
   })
 
   it('takes at most eight, in line order', async () => {
