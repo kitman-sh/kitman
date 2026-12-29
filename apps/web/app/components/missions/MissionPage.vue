@@ -30,6 +30,7 @@ import PmToggle from '../pm/PmToggle.vue'
 import PmPanel from '../pm/PmPanel.vue'
 import TalkToPm from '../pm/TalkToPm.vue'
 import MissionAutoPostToggle from './MissionAutoPostToggle.vue'
+import MissionDeliveryGrant from './MissionDeliveryGrant.vue'
 import MissionLatestUpdate from './MissionLatestUpdate.vue'
 import MissionProgressBar from './MissionProgressBar.vue'
 import MissionReleases from './MissionReleases.vue'
@@ -630,6 +631,13 @@ const groups = computed(() =>
         :project-id="projectId"
         label="Where delivery lands"
         :can-change="true"
+      />
+      <MissionDeliveryGrant
+        :key="projectId"
+        :workspace-id="workspaceId"
+        :project-id="projectId"
+        :lead-id="view.value.leadId"
+        :repositories="view.value.repositories"
       />
     </section>
 
