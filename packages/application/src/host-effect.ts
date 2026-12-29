@@ -2039,7 +2039,8 @@ export const HostEffectsLive = Layer.effect(
           const forge = yield* forges.changeRequests(target.repository)
           const number = target.changeRequestNumber
           const now = yield* currentDate
-          const isOut = Effect.map(forge.mergeQueue({ number }), queue => !queue.queued)
+          const queueRead = forge.mergeQueue({ number })
+          const left = { id: 'left' }
 
           const prepared = yield* prepareIn(ledger, {
             workUnitId: lease.workUnitId,
@@ -2055,26 +2056,27 @@ export const HostEffectsLive = Layer.effect(
           })
 
           // Nothing was asked of the forge yet, so someone else took it out.
-          if (prepared.state === 'prepared' && (yield* isOut)) return { status: 'left' } as const
-
-          let outcome: DequeueOutcome | undefined
+          if (prepared.state === 'prepared' && !(yield* queueRead).queued) return { status: 'left' } as const
 
           const performed = yield* throughLedger(ledger, {
             prepared,
             ownerId: lease.leaseOwnerId,
             now: now.toISOString(),
-            execute: Effect.map(forge.dequeue({ number }), answered => {
-              outcome = answered
+            execute: Effect.map(forge.dequeue({ number }), ({ status }) => ({ id: status })),
+            // The forge gives a removal by Kitman the reason `manual`, as a person's.
+            lookup: Effect.map(queueRead, ({ queued, removed }) => {
+              if (queued) return null
 
-              return { id: answered.status }
-            }),
-            lookup: Effect.map(isOut, out => (out ? { id: 'dequeued' } : null))
+              return removed === undefined || removed.reason.toLowerCase() === 'manual' ? { id: 'dequeued' } : left
+            })
           })
 
           if (performed !== 'applied')
             return yield* notPerformed('dequeue_change_request', `ChangeRequest "${changeRequestId}"`, performed)
 
-          return outcome ?? ({ status: 'dequeued' } as const)
+          const { outcome } = yield* ledger.getEffect(prepared.id)
+
+          return { status: outcome?.responseDigest === canonicalSha256(left) ? 'left' : 'dequeued' } as const
         }).pipe(waitingOnForge('removal from the merge queue')),
       landingGrounds: (lease, request) =>
         Effect.gen(function* () {

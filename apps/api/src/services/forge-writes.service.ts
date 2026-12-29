@@ -338,8 +338,8 @@ const openRequest = (forge: DeliveryForge, number: string) =>
   })
 
 /**
- * Whether the forge says the queued ChangeRequest conflicts. One whose checks failed in the queue is left for the queue
- * to take out, which says why; so is one whose checks cannot be read, until a later read.
+ * Whether the forge says the queued ChangeRequest conflicts. One whose checks failed or were canceled in the queue is
+ * left for the queue to take out, which says why; so is one whose checks cannot be read, until a later read.
  */
 const conflictsInQueue = (client: ForgeClient, { unmergeable, revision }: QueueEntry) => {
   if (!unmergeable) return Effect.succeed(false)
@@ -347,7 +347,7 @@ const conflictsInQueue = (client: ForgeClient, { unmergeable, revision }: QueueE
   if (revision === undefined) return Effect.succeed(true)
 
   return client.allChecks(revision).pipe(
-    Effect.map(checks => checks.every(check => statusOf(check) !== 'failed')),
+    Effect.map(checks => !checks.some(check => ['failed', 'canceled'].includes(statusOf(check)))),
     Effect.catch(error => Effect.as(Effect.logWarning('merge_queue_checks_unread', error.message), false))
   )
 }
@@ -415,12 +415,23 @@ export const mergeQueueOn = (forge: DeliveryForge, number: string) =>
     return { available: true, queued: false, draft, ...(removed === undefined ? undefined : { removed }), ...order }
   })
 
-/** Takes the ChangeRequest out of its target's merge queue; `left` for one that is not in it. */
+/**
+ * Takes the ChangeRequest out of its target's merge queue; `left` for one that is not in it. A failure to read it first
+ * is a refusal, as nothing was asked of the queue: an uncertain one would take someone else's removal for this one.
+ */
 export const dequeueOn = (forge: DeliveryForge, number: string) =>
   Effect.gen(function* () {
-    const target = queueTargetOf(yield* openRequest(forge, number))
+    const { target, queued } = yield* Effect.gen(function* () {
+      const target = queueTargetOf(yield* openRequest(forge, number))
 
-    if (!(yield* forge.client.isQueued(target))) return { status: 'left' } as const
+      return { target, queued: yield* forge.client.isQueued(target) }
+    }).pipe(
+      Effect.mapError(
+        error => new ApplicationError('step_refused', `ChangeRequest ${number} could not be read: ${error.message}`)
+      )
+    )
+
+    if (!queued) return { status: 'left' } as const
     yield* forge.client.dequeueMerge(target)
 
     return { status: 'dequeued' } as const

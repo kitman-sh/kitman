@@ -834,8 +834,19 @@ describe('DeliveryForge on GitHub', () => {
     Effect.gen(function* () {
       const unread = new Response('{"message":"Server Error"}', { status: 500 })
 
-      expect(yield* mergeQueueOn(heldAs('UNMERGEABLE', checked('failure')).forge, '7')).toEqual(inQueue)
+      for (const conclusion of ['failure', 'timed_out', 'cancelled'])
+        expect(yield* mergeQueueOn(heldAs('UNMERGEABLE', checked(conclusion)).forge, '7')).toEqual(inQueue)
+
       expect(yield* mergeQueueOn(heldAs('UNMERGEABLE', unread).forge, '7')).toEqual(inQueue)
+    })
+  )
+
+  it.effect('says for certain that it took nothing out when it cannot read the pull request first', () =>
+    Effect.gen(function* () {
+      const { forge, sent } = github(() => new Response('{"message":"Server Error"}', { status: 500 }))
+
+      expect(yield* Effect.flip(dequeueOn(forge, '7'))).toMatchObject({ code: 'step_refused' })
+      expect(sent.filter(request => text(request.body.query).includes('dequeuePullRequest'))).toEqual([])
     })
   )
 

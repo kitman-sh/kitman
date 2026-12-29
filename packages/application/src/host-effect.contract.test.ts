@@ -135,6 +135,8 @@ const human = { actorType: 'human' as const, actorId: 'user-1' }
 
 interface ForgeBehaviour {
   loseResponse: boolean
+  /** Someone else takes an entry out of the merge queue just before Kitman does. */
+  outsideDequeue: boolean
   refuse: boolean
   unavailable: boolean
   lookupStatus: number | undefined
@@ -182,6 +184,7 @@ const forge = () => {
 
   const behaviour: ForgeBehaviour = {
     loseResponse: false,
+    outsideDequeue: false,
     refuse: false,
     /** GitLab cannot be reached, for writes and lookups alike. */
     unavailable: false,
@@ -316,6 +319,8 @@ const forge = () => {
 
   /** The heads in the forge's merge queue, by number. */
   const enqueued = new Map<string, string>()
+  /** Why the merge queue last let each go. */
+  const removals = new Map<string, string>()
 
   /** Each ChangeRequest's head and the forge's jobs on it, and its open review threads, by number. */
   const pipelines = new Map<
@@ -385,7 +390,17 @@ const forge = () => {
 
         return Effect.succeed(found === undefined ? null : asOpened(found))
       }),
-    mergeQueue: ({ number }) => Effect.sync(() => ({ available: true, queued: enqueued.has(number), draft: false })),
+    mergeQueue: ({ number }) =>
+      Effect.sync(() => {
+        const reason = removals.get(number)
+
+        return {
+          available: true,
+          queued: enqueued.has(number),
+          draft: false,
+          ...(reason === undefined ? undefined : { removed: { reason, at: '2026-12-24T10:00:00Z' } })
+        }
+      }),
     enqueue: ({ number, head }) =>
       Effect.sync(() => {
         enqueued.set(number, head)
@@ -394,7 +409,7 @@ const forge = () => {
       }),
     dequeue: ({ number }) =>
       Effect.suspend(() => {
-        const wasQueued = enqueued.delete(number)
+        const wasQueued = enqueued.delete(number) && !behaviour.outsideDequeue
 
         return behaviour.loseResponse
           ? Effect.fail(new ForgeProviderError('EXTERNAL_EFFECT_UNKNOWN', 'The answer was lost'))
@@ -648,6 +663,7 @@ const forge = () => {
     heads,
     reran,
     enqueued,
+    removals,
     pipelines,
     requiresChecks,
     requiredChecks,
@@ -5759,6 +5775,22 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         host.enqueued.delete('123')
         expect(yield* run(dequeue('dequeue#2'))).toEqual({ status: 'left' })
         expect(yield* run(dequeue('dequeue#2'))).toEqual({ status: 'left' })
+
+        // Someone else takes it out between the read of the queue and the removal.
+        host.enqueued.set('123', 'def')
+        host.behaviour.outsideDequeue = true
+        expect(yield* run(dequeue('dequeue#3'))).toEqual({ status: 'left' })
+        host.behaviour.outsideDequeue = false
+        expect(yield* run(dequeue('dequeue#3'))).toEqual({ status: 'left' })
+
+        // The queue let it go for its own reason while the answer was lost.
+        host.enqueued.set('123', 'def')
+        host.behaviour.loseResponse = true
+        expect(yield* run(Effect.flip(dequeue('dequeue#4')))).toMatchObject({ code: 'effect_unconfirmed' })
+        host.behaviour.loseResponse = false
+        host.removals.set('123', 'failed_checks')
+        expect(yield* run(dequeue('dequeue#4'))).toEqual({ status: 'left' })
+        host.removals.delete('123')
 
         const refused = yield* run(Effect.flip(dequeue('dequeue', (yield* run(orchestrate(reviewer))).lease)))
 

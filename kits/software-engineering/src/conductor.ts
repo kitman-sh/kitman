@@ -3279,6 +3279,13 @@ export const queueLooked = step('queueLooked', {
     })
 })
 
+/** Takes the ChangeRequest out of the forge's merge queue; `refused` when the forge does not. */
+const takenFromQueue = (changeRequestId: string) =>
+  dequeueChangeRequest('dequeue', { changeRequestId }).pipe(
+    Effect.map(({ status }) => status),
+    Effect.catchTag('StepFailed', () => Effect.succeed('refused' as const))
+  )
+
 /**
  * Lands the ChangeRequest through the forge's own merge queue: puts `pipeline`'s head in it unless it is `queued`, gives
  * the turn on, and watches until the queue merges it or throws it out. One the forge says conflicts there it takes out
@@ -3338,14 +3345,12 @@ export const queueLanded = step('queueLanded', {
 
           case 'unmergeable': {
             // The forge would take it out only on its turn, and refuses pushes to its branch until then.
-            const { status } = yield* dequeueChangeRequest('dequeue', { changeRequestId }).pipe(
-              Effect.catchTag('StepFailed', () => Effect.succeed({ status: 'left' as const }))
-            )
+            const status = yield* takenFromQueue(changeRequestId)
 
             since = found.readAt
 
             // Someone else took it out, or it could not be: the queue's next read says which.
-            if (status === 'left') continue
+            if (status !== 'dequeued') continue
 
             return yield* queueConflicted(charge, at, {
               head,
@@ -3397,6 +3402,46 @@ export const queueLanded = step('queueLanded', {
       }
 
       return new NeedsYou({ at, reason: `Still in the merge queue of ${target} after ${queueLooks} looks` })
+    })
+})
+
+/**
+ * Takes a queued ChangeRequest the forge says cannot merge out of its merge queue before a look pushes to it or waits
+ * on it, as GitHub refuses pushes to its branch until then. `Onward` when the look may go on: it is not queued, it can
+ * merge, or its conflict is with the target, as `conflicts` says, which a catch-up settles.
+ */
+export const outOfQueue = step('outOfQueue', {
+  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, conflicts: Schema.Boolean },
+  success: Schema.Union([Onward, Again, Landed, ...Ended]),
+  run: ({ charge, at, pipeline, conflicts }) =>
+    Effect.gen(function* () {
+      const { changeRequestId } = charge
+      const queue = yield* queueWithout(changeRequestId)
+      const unmergeable = queue?.unmergeable === true
+
+      if (queue?.queued !== true || !(unmergeable || conflicts)) return new Onward({ at })
+      const status = yield* takenFromQueue(changeRequestId)
+
+      if (conflicts && (status === 'dequeued' || (status === 'refused' && !unmergeable))) return new Onward({ at })
+      const passed = yield* passTurn(at)
+      const { readAt } = queue
+
+      // Someone else took it out, or it could not be: the queue's next reads say which.
+      if (status !== 'dequeued')
+        return yield* queueLanded({
+          charge,
+          at: passed,
+          pipeline,
+          queued: true,
+          ...(readAt === undefined ? undefined : { readAt })
+        })
+
+      return yield* queueConflicted(charge, passed, {
+        head: pipeline.head,
+        readAt,
+        withTarget: false,
+        ahead: queue.ahead
+      })
     })
 })
 
@@ -3808,6 +3853,15 @@ export const looked = step('looked', {
         fixedFrom: known.fixedFrom?.head === head ? known.fixedFrom : undefined
       }
 
+      const unqueued = yield* outOfQueue({
+        charge,
+        at: current,
+        pipeline,
+        conflicts: pipeline.conflicts === true
+      }).pipe(endedOn(charge, current))
+
+      if (unqueued._tag !== 'Onward') return unqueued
+
       const seen =
         current.fixedFrom === undefined
           ? new Onward({ at: current })
@@ -3993,6 +4047,15 @@ export const looked = step('looked', {
               ? replied.at.syncedFor
               : withAdded(replied.at.syncedFor, syncedKey(head, targetHead))
         }
+
+        const conflicts = pipeline.conflicts === true || mergeable?.payload.mergeable === false
+
+        // It may have been queued since this look's first read.
+        const pushable = yield* outOfQueue({ charge, at: catching, pipeline, conflicts }).pipe(
+          endedOn(charge, catching)
+        )
+
+        if (pushable._tag !== 'Onward') return pushable
 
         return yield* caughtUp({ charge, at: catching, head, targetHead }).pipe(endedOn(charge, catching))
       }

@@ -1854,6 +1854,110 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     expect(names(run).filter(name => name.endsWith('/sync'))).toEqual([])
   })
 
+  const conflictingRead = { ...readyAt(own.head), conflicts: true }
+  const caughtUpNow = { 'looked/caughtUp/level/sync': { status: 'up_to_date' as const, settled: [] } }
+
+  it('takes one queued before the Run out before it catches up with the target its first read conflicts with', async () => {
+    const run = await conducting(own, {
+      reads: [conflictingRead],
+      hostSteps: { 'looked/outOfQueue/queue': inQueue },
+      outputs: caughtUpNow
+    })
+
+    const order = names(run)
+
+    expect(order).toContain('looked/outOfQueue/dequeue')
+    expect(order.indexOf('looked/outOfQueue/dequeue')).toBeLessThan(order.indexOf('looked/caughtUp/level/sync'))
+  })
+
+  it('takes one queued during its look out before it catches up on a conflict the forge worked out since', async () => {
+    const { conflicts: _, ...undecided } = readyAt(own.head)
+
+    const run = await conducting(own, {
+      reads: [undecided],
+      hostSteps: { 'looked/outOfQueue/queue': available, 'looked/outOfQueue#2/queue': inQueue },
+      events: {
+        'looked/mergeable': { type: 'change_request.mergeable', payload: { changeRequestId: 'cr-1', mergeable: false } }
+      },
+      outputs: caughtUpNow
+    })
+
+    const order = names(run)
+
+    expect(order).toContain('looked/outOfQueue#2/dequeue')
+    expect(order.indexOf('looked/outOfQueue#2/dequeue')).toBeLessThan(order.indexOf('looked/caughtUp/level/sync'))
+  })
+
+  it.each(['running', 'failed', 'success'] as const)(
+    'takes one queued before the Run out, its own pipeline %s, and waits only for what was ahead',
+    async status => {
+      const run = await conducting(own, {
+        reads: [{ ...readyAt(own.head), status, jobs: status === 'success' ? [] : jobs(status) }, readyAt(own.head)],
+        hostSteps: {
+          'looked/outOfQueue/queue': conflicting,
+          'looked/outOfQueue/conflictLooked/queue': { ...available, ahead: [] },
+          'looked#2/mergedOnTurn/queue': available
+        },
+        events: { 'looked#2/mergedOnTurn/queueLanded/queueLooked/moved': closed }
+      })
+
+      const order = names(run)
+
+      expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+      expect(order.indexOf('looked/outOfQueue/dequeue')).toBeLessThan(
+        order.indexOf('looked/outOfQueue/conflictLooked/target-moved')
+      )
+      expect(order.filter(name => name.startsWith('looked/') && /green|failureRechecked|sync/.test(name))).toEqual([])
+    }
+  )
+
+  it('leaves one queued before the Run to a person who took it out first', async () => {
+    const run = await conducting(own, {
+      reads: [conflictingRead],
+      hostSteps: {
+        'looked/outOfQueue/queue': conflicting,
+        'looked/outOfQueue/dequeue': { status: 'left' },
+        'looked/outOfQueue/queueLanded/queueLooked/queue': {
+          ...available,
+          removed: { reason: 'manual', at: '2026-12-24T10:02:01Z' }
+        }
+      }
+    })
+
+    expect(run.output).toMatchObject({
+      status: 'needs_you',
+      reason: 'Someone took it out of the merge queue of main'
+    })
+    expect(names(run).filter(name => name.endsWith('/sync'))).toEqual([])
+  })
+
+  it('watches one queued before the Run that the forge will not take out, pushing nothing', async () => {
+    const run = await conducting(own, {
+      reads: [conflictingRead],
+      hostSteps: {
+        'looked/outOfQueue/queue': conflicting,
+        'looked/outOfQueue/dequeue': scriptedFailure('GitHub answered 403')
+      },
+      events: { 'looked/outOfQueue/queueLanded/queueLooked/moved': closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged' })
+    expect(names(run).filter(name => name.endsWith('/sync'))).toEqual([])
+  })
+
+  it('catches up as before on a conflict where the forge cannot take an entry out, as GitLab', async () => {
+    const run = await conducting(own, {
+      reads: [conflictingRead],
+      hostSteps: {
+        'looked/outOfQueue/queue': inQueue,
+        'looked/outOfQueue/dequeue': scriptedFailure('GitLab cannot do this')
+      },
+      outputs: caughtUpNow
+    })
+
+    expect(names(run)).toContain('looked/caughtUp/level/sync')
+  })
+
   it('waits for its turn when the forge will not take it out of the queue', async () => {
     const run = await conducting(own, {
       hostSteps: {

@@ -1174,6 +1174,27 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `MergedElsewhere` | result | `at`, `reason`, `unread?` |
 | `HandedBack` | result | `at`, `reason`, `handBack`, `byPerson?` |
 
+### `outOfQueue`
+
+Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../../kits/software-engineering/src/conductor.ts) calls it. Called by Conductor.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, unrequired?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised?, mergeAgreed? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, profileUnread?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, draft?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, unrequired?, missingSignOff?, target? }` | yes |  |
+| `conflicts` | `boolean` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Onward` | result | `at` |
+| `Again` | result | `at`, `read?` |
+| `Landed` | result | `at`, `revision`, `review?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?`, `byPerson?`, `unread?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason`, `unread?` |
+| `HandedBack` | result | `at`, `reason`, `handBack`, `byPerson?` |
+
 ### `carLanded`
 
 `steps.carLanded` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/conductor.ts`](../../kits/software-engineering/src/conductor.ts). Called by Conductor.
