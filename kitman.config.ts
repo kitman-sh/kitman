@@ -5,6 +5,13 @@ export default defineRepository({
     lint: 'bun run lint',
     typecheck: 'bun run typecheck',
     test: { command: 'bun run test', affected: 'bun run test:affected' },
+    // `readsTarget`, because a Release takes CI's pass for every other check, and CI starts no VMs.
+    environments: {
+      command: 'bun run test:environments --check',
+      affected: 'bun run test:environments --affected',
+      tier: 'gate',
+      readsTarget: true
+    },
     'migration-history': { command: 'bun run test:vitest packages/db/src/migration-history.test.ts', readsTarget: true }
   },
   commands: {
