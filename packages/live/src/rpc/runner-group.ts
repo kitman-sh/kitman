@@ -1198,6 +1198,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       target: Schema.String,
       running: Schema.optionalKey(DeployTargetRunning),
       order: Schema.optionalKey(Schema.Array(Schema.String)),
+      promotes: Schema.optionalKey(Schema.Literal(true)),
       unusableSshAgents: Schema.optionalKey(Schema.Array(UnusableSshAgent))
     }),
     error: RunnerRpcError

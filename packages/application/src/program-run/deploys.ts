@@ -6,6 +6,7 @@ import * as Effect from 'effect/Effect'
 import { recordDeployIn, runningOn } from '../deploy-records'
 import { unusableDeploySshAgents } from '../deploy-ssh-agents'
 import { ApplicationError } from '../errors'
+import { childInputDefaults } from '../input-defaults'
 import { scriptTagOf } from '../released-deploys'
 import { intakeIn } from '../program-events'
 import type { Transaction } from '../program-journal'
@@ -29,7 +30,8 @@ export interface DeploysStore {
   ) => Effect.Effect<Deploy, Error>
   /**
    * Checks the lease, and reads what `target` runs on the Run's repository, nothing before its first Deploy, the
-   * repository's ordered list of Deploy Targets, and the Runners whose SSH agent a deploy to `target` needs and cannot use.
+   * repository's ordered list of Deploy Targets, whether a Deploy the Run calls promotes by its Input Default, and the
+   * Runners whose SSH agent a deploy to `target` needs and cannot use.
    */
   readonly deployTarget: (
     lease: ProgramLease,
@@ -39,6 +41,7 @@ export interface DeploysStore {
       readonly target: string
       readonly running?: DeployTargetRunning
       readonly order: readonly string[]
+      readonly promotes?: true
       readonly unusableSshAgents?: readonly UnusableSshAgent[]
     },
     Error
@@ -102,12 +105,14 @@ export const deploysStore = ({ db, noticed, redactorFor }: StoreContext): Deploy
         const binding = yield* runRepository(tx, run)
         const running = yield* runningOn(tx, binding.id, target)
 
+        const deployDefaults = yield* childInputDefaults(tx, run, 'deploy')
         const unusableSshAgents = yield* unusableDeploySshAgents(tx, run, binding, target)
 
         return {
           target,
           ...(running === undefined ? undefined : { running }),
           order: binding.deployTargetsJson,
+          ...(deployDefaults.promote === true ? { promotes: true as const } : undefined),
           ...(unusableSshAgents.length === 0 ? undefined : { unusableSshAgents })
         }
       })

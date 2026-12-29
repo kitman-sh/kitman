@@ -988,6 +988,8 @@ export const DeployTargetResult = Schema.Struct({
   running: Schema.optionalKey(DeployTargetRunning),
   /** The repository's ordered list of Deploy Targets; absent or empty when it lists none. */
   order: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Whether an Input Default has a Deploy this Run calls `promote` where the call does not say; absent when none does. */
+  promotes: Schema.optionalKey(Schema.Literal(true)),
   /**
    * The online Runners a deploy to it may run on whose SSH agent is unusable; absent when there are none, or when the
    * repository's `deploy` command does not say it needs one.

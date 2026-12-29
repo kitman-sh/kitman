@@ -1051,7 +1051,7 @@ export const landStep = step('land', {
 })
 
 const agentWords = {
-  empty: 'holds no keys: load one into it with `ssh-add`',
+  empty: 'holds no keys: load one into it with `ssh-add`, or unlock it with `ssh-add -X` if it is locked',
   unreachable:
     'does not answer: start one that holds a key at its SSH_AUTH_SOCK, or restart the Runner with SSH_AUTH_SOCK naming one that runs'
 } as const
@@ -1065,8 +1065,9 @@ const notReadyWords = (states: readonly DeployTargetResult[]) => {
 }
 
 /**
- * Whether the deploy can start once the tag is out: it fails when a Runner that may take the deploy to `target`, or with
- * `promote` to a target on the way, has an unusable SSH agent and the repository's `deploy` command needs one.
+ * Whether the deploy can start once the tag is out: it fails when a Runner that may take the deploy to `target`, or to a
+ * target a promotion passes on the way, has an unusable SSH agent and the repository's `deploy` command needs one.
+ * Without `promote`, the Deploy Loop's Input Default says whether it promotes.
  */
 export const deployReady = step('ready', {
   payload: { target: Schema.String, promote: Schema.optional(Schema.Boolean) },
@@ -1075,7 +1076,8 @@ export const deployReady = step('ready', {
   run: ({ target, promote }) =>
     Effect.gen(function* () {
       const last = yield* deployTarget('target', { target })
-      const order = promote === true ? (last.order ?? []) : []
+      const promotes = promote ?? last.promotes === true
+      const order = promotes ? (last.order ?? []) : []
       const before = order.slice(0, Math.max(order.indexOf(target), 0))
       const states = yield* Effect.forEach(before, passed => deployTarget(`target:${passed}`, { target: passed }))
       const unusable = notReadyWords([...states, last])
@@ -1215,7 +1217,7 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
 /**
  * Releases a revision as Steps a fork can replace with a Layer. It holds the repository's release claim from before
  * `cut` until `publish` tagged, so no other Release of it cuts or tags meanwhile, whichever `cut` a fork provides.
- * `ready` stops it before anyone is asked, and again right before it tags, while the deploy could not start.
+ * `ready` stops it once it has a version to tag, before anyone is asked, and again right before it tags, while the deploy could not start.
  * With `deployPromote`, `deploy` promotes the tag along the repository's Deploy Targets up to `deployTarget`.
  * With `continues`, naming a tag an earlier Release published and failed after, it only deploys that tag.
  *
@@ -1578,10 +1580,6 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           } satisfies Output
 
         const gated = proved.revision
-        const hindered = yield* deployHindrance
-
-        if (hindered !== undefined)
-          return { status: 'deploy_not_ready', reason: hindered.reason, revision: gated } satisfies Output
 
         yield* claim('repository', { resource: releaseResource(input, context), takeOverOwnLoop: true, keep: 'run' })
 
@@ -1697,6 +1695,11 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
             }
           } satisfies Output
         }
+
+        const hindered = yield* deployHindrance
+
+        if (hindered !== undefined)
+          return { status: 'deploy_not_ready', reason: hindered.reason, revision: gated } satisfies Output
 
         const approvedByCaller =
           resumed !== undefined && input.approvedByCaller === true && context.startedBy.kind === 'run'

@@ -54,7 +54,7 @@ export const sshAgentProblem = (state: SshAgentState | undefined): RunnerProblem
         code: 'ssh_agent_unusable',
         message:
           'The SSH agent SSH_AUTH_SOCK names on this machine holds no keys, so whatever this Runner does over SSH, such as a clone in a deploy, is refused.',
-        fix: 'Load a key into that agent with `ssh-add`. The Runner notices within a minute, without a restart.'
+        fix: 'Load a key into that agent with `ssh-add`, or unlock it with `ssh-add -X` if it is locked. The Runner notices within a minute, without a restart.'
       }
     case 'unreachable':
       return {

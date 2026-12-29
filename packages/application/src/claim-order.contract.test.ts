@@ -4965,6 +4965,21 @@ contract('Claiming the oldest Run first', () => {
         })
     )
 
+    it.live("leaves out a Runner that cannot run the project's platform, so takes no deploy of it", () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(reports(space, { ...deployCapabilities, projectPlatforms: ['linux'], sshAgent: 'empty' }))
+        yield* run(namesRunners(space, { production: [`${space.id}-runner`] }))
+        yield* run(readAs(space, 'main', true))
+
+        yield* run(repositoryIs(space, 'linux'))
+        expect(yield* run(unusableFor(space, 'production'))).toHaveLength(1)
+
+        yield* run(repositoryIs(space, 'macos'))
+        expect(yield* run(unusableFor(space, 'production'))).toEqual([])
+      })
+    )
+
     it.live('leaves out a shared Runner, which runs no deploy script unless the target names it', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)

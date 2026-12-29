@@ -2684,6 +2684,10 @@
               "type": "string"
             }
           },
+          "promotes": {
+            "type": "boolean",
+            "enum": [true]
+          },
           "unusableSshAgents": {
             "type": "array",
             "items": {

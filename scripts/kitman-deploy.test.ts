@@ -88,6 +88,9 @@ test("names neither the repository's URL nor its credentials when git's reason h
     repo: 'https://bot:hunter2@127.0.0.1:1/acme/deployer.git'
   })
 
-  expect(last).toStartWith('kitman-deploy: failed could not clone kitman.deployRepo: fatal: unable to access')
+  expect(last).toStartWith(
+    "kitman-deploy: failed could not clone kitman.deployRepo: fatal: unable to access 'kitman.deployRepo/'"
+  )
+  expect(last).not.toContain('acme/deployer')
   expect(last).not.toContain('hunter2')
 })
