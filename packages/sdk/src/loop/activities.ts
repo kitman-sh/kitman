@@ -14,6 +14,8 @@ import { LoopOutcome } from './define'
 import { PlanTicket } from './plan'
 import type * as Duration from 'effect/Duration'
 import { deployTargetOrder } from './deploy-target-order'
+import { fitActivity, newestFirst } from './fit-activity'
+import { fitCatchUp } from './fit-catch-up'
 import { defineStep } from './host-step'
 import { stepName, waitFor } from './steps'
 import { testPages } from './test-pages'
@@ -28,7 +30,7 @@ import {
 } from './child-runs'
 import { RunArtifactStep, RunResultStep, StartRunStep } from './started-runs'
 import { OpenConversationStep } from './converse'
-import { OpenQuestionStep, settleScriptedQuestions } from './open-question'
+import { OpenQuestionStep, settleScriptedQuestions, WithdrawQuestionStep } from './open-question'
 
 import { ProposalStep } from './mission-proposal'
 import {
@@ -58,7 +60,7 @@ import {
 
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
 
-export { openQuestion } from './open-question'
+export { openQuestion, withdrawQuestion } from './open-question'
 
 export { runArtifact, runResult, startRun } from './started-runs'
 
@@ -868,7 +870,8 @@ export const ProjectActivityRequest = Schema.Struct({ missionId: Schema.String }
 
 /**
  * A Mission's Runs and Task changes since its latest Update, as the person the Run acts for may read them: a Run's
- * Transcript entries only where that person may read its repositories.
+ * Transcript entries only where that person may read its repositories. Runs, their entries and Task changes are newest
+ * first, and only as many of the newest as a Mission Update is written from.
  */
 export const ProjectActivityResult = Schema.Struct({
   mission: Schema.Struct({ id: Schema.String, name: Schema.String }),
@@ -891,7 +894,11 @@ export const ProjectActivityResult = Schema.Struct({
   ),
   taskChanges: Schema.Array(
     Schema.Struct({ taskKey: Schema.String, title: Schema.String, change: Schema.String, at: Schema.String })
-  )
+  ),
+  /** Runs, entries and Task changes are newest first; left out by a Control Plane that gives them oldest first. */
+  newestFirst: Schema.optionalKey(Schema.Literal(true)),
+  /** How much older activity it leaves out, `entries` being those of the Runs it has; left out when it has it all. */
+  omitted: Schema.optionalKey(Schema.Struct({ runs: Schema.Int, taskChanges: Schema.Int, entries: Schema.Int }))
 })
 
 export type ProjectActivityResult = typeof ProjectActivityResult.Type
@@ -1409,6 +1416,7 @@ export const ProjectActivityStep = defineStep({
   capability: 'read_mission',
   request: ProjectActivityRequest,
   result: ProjectActivityResult,
+  fit: read => fitActivity(newestFirst(read)),
   double: request =>
     Effect.succeed({ mission: { id: request.missionId, name: request.missionId }, runs: [], taskChanges: [] })
 })
@@ -2115,7 +2123,9 @@ export type CaughtUpQuestion = typeof CaughtUpQuestion.Type
 
 export const MissionCatchUp = Schema.Struct({
   failedRuns: Schema.Array(CaughtUpFailure),
-  openQuestions: Schema.Array(CaughtUpQuestion)
+  openQuestions: Schema.Array(CaughtUpQuestion),
+  /** How many older ones it leaves out; left out when it has them all. */
+  omitted: Schema.optionalKey(Schema.Struct({ failedRuns: Schema.Int, openQuestions: Schema.Int }))
 })
 
 export type MissionCatchUp = typeof MissionCatchUp.Type
@@ -2126,6 +2136,7 @@ export const MissionCatchUpStep = defineStep({
   capability: undefined,
   request: MissionCatchUpRequest,
   result: MissionCatchUp,
+  fit: fitCatchUp,
   double: () => Effect.succeed({ failedRuns: [], openQuestions: [] })
 })
 
@@ -2268,6 +2279,7 @@ export const hostSteps = [
   UnparkTasksStep,
   ReleaseBacklogStep,
   OpenQuestionStep,
+  WithdrawQuestionStep,
   StartChildStep,
   StopChildStep,
   PauseChildStep,

@@ -2373,7 +2373,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           Effect.gen(function* () {
             const model = ownModel()
             const { runId, stepAttemptId } = yield* launchAs({ harness: 'claude', model })
-            const outage = 'The Runner could not fetch the repository from its forge: RPC failed; HTTP 502'
+            const outage = 'The Runner could not fetch the repository: RPC failed; HTTP 502'
 
             const waits: number[] = []
 
@@ -2421,7 +2421,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
             expect(failed).toMatchObject({ id: stepAttemptId, status: 'failed' })
             expect(failed?.failureSummary).toBe(
-              `The Runner could not reach the forge, so Kitman started the Step again: ${outage}`
+              `The Runner could not fetch the repository, so Kitman started the Step again: ${outage}`
             )
             expect(retried).toMatchObject({ attempt: 2, status: 'waiting', retryOfAttemptId: stepAttemptId })
             expect(retried?.launchJson).toMatchObject({ harness: 'claude', forgeRestarts: 1 })
@@ -2433,7 +2433,7 @@ contract('ProgramRunStore journal against Postgres', () => {
             expect(waits).toEqual([1, 2, 4, 8, 16])
             expect(attempts.map(attempt => attempt.status)).toEqual(Array.from({ length: 6 }, () => 'failed'))
             expect(attempts[5]?.failureSummary).toBe(
-              `The Runner could not reach the forge again after 5 fresh starts: ${outage}`
+              `The Runner could not fetch the repository again after 5 fresh starts: ${outage}`
             )
             expect(yield* holdsOf(model)).toEqual([])
 
@@ -2443,7 +2443,7 @@ contract('ProgramRunStore journal against Postgres', () => {
               journalFailure(
                 JournalStepFailed.make({
                   step: 'build',
-                  reason: `The Runner could not reach the forge again after 5 fresh starts: ${outage}`,
+                  reason: `The Runner could not fetch the repository again after 5 fresh starts: ${outage}`,
                   code: 'ForgeUnreachable'
                 })
               )

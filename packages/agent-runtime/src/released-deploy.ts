@@ -9,6 +9,7 @@ import {
 } from '@kitman/core'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
+import * as Predicate from 'effect/Predicate'
 import type { RunCheckouts } from './agent-step-executor'
 import { approvedCommand, CommandRepositoryRefused, type ApprovedCommand } from './command-repositories'
 import {
@@ -31,7 +32,7 @@ export const refusedToStart = (refusal: DeployRefused) =>
   Effect.succeed<NotStarted>({ failed: redactCredentials(refusal.message), failureClass: refusal._tag })
 
 /** Why a command that could not be set up did not start; a `released` deploy refused its further repositories is refused. */
-export const setupFailed = (
+const setupFailed = (
   failed: string,
   error: { readonly message: string },
   released: ReleasedDeploy | undefined
@@ -41,6 +42,17 @@ export const setupFailed = (
     ? { failureClass: 'DeployRefused' }
     : undefined)
 })
+
+/**
+ * Fails a command that could not be set up, saying `failed` and why. One whose repository could not be fetched keeps
+ * its `ForgeUnreachable`, for Kitman to offer it again.
+ */
+export const failedSetup =
+  (failed: string, released: ReleasedDeploy | undefined) =>
+  <E extends { readonly message: string }>(error: E) =>
+    Predicate.isTagged(error, 'ForgeUnreachable')
+      ? Effect.fail(error)
+      : Effect.succeed(setupFailed(failed, error, released))
 
 const requireUnmoved = (work: VerificationWorkUnit, { tag, revision }: ReleasedTag, checkouts: RunCheckouts) =>
   Effect.gen(function* () {

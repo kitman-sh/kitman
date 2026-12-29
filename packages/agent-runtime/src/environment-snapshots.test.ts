@@ -26,6 +26,7 @@ import {
   SnapshotNotMade,
   snapshotRetryTime
 } from './environment-snapshots'
+import type { EnvironmentSandbox } from './verification-executor'
 
 const declaring = (profile: RepositoryProfile) => ({
   'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
@@ -160,6 +161,38 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       expect(second.evidence?.baseline?.checks).toMatchObject([{ outputTail: 'lock of main\n' }])
       expect(here.saved).toHaveLength(1)
       expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('build one only once the Runner has room for its preparation', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, snapshots, built } = yield* runner
+      const asked = yield* Deferred.make<unknown>()
+      const fits = yield* Deferred.make<void>()
+
+      const room: EnvironmentSandbox['room'] = {
+        reserve: work => Effect.andThen(Deferred.succeed(asked, work), Deferred.await(fits)),
+        startsNone: () => Effect.void
+      }
+
+      yield* verifying(
+        {
+          sandbox: inVm(here.engine, undefined, { snapshots, room }),
+          resolveChecks: ({ checks }) => Effect.succeed({ checks })
+        },
+        checkedWork(repository, [installed])
+      )
+
+      expect(yield* Deferred.await(asked)).toEqual({
+        kind: 'preparation',
+        repoBindingId: checkedWork(repository, []).repoBinding.id
+      })
+      expect(yield* here.engine.list({ kind: 'preparation' })).toEqual([])
+      expect(here.saved).toEqual([])
+
+      yield* Deferred.succeed(fits, undefined)
+      yield* built(1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -462,6 +495,34 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
         failureSummary: expect.stringMatching(/^The prepare command failed: broken/u)
       })
       expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("hold no certificate of the Runner's, which each Environment that starts from one is given", () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, snapshots, verify, built } = yield* runner
+      const work = checkedWork(repository, [{ name: 'trusts', command: 'printf %s "$GIT_SSL_CAINFO"' }])
+      yield* verify(work)
+      yield* built(1)
+      const { trusted, ran } = here.memory
+      const [first] = trusted.keys()
+
+      const preparing = ran.filter(({ environment }) => environment !== first)
+      expect(preparing).not.toEqual([])
+      expect(preparing.filter(({ env }) => env?.['GIT_SSL_CAINFO'] !== undefined)).toEqual([])
+      expect([...trusted]).toEqual([[first, 'certificate of runner-1']])
+
+      const outcome = yield* verifying(
+        {
+          sandbox: inVm(here.engine, undefined, { snapshots, certificate: Effect.succeed('renewed') }),
+          resolveChecks: ({ checks }) => Effect.succeed({ checks })
+        },
+        work
+      )
+
+      expect(outcome.evidence?.head.checks).toMatchObject([{ outputTail: '/etc/kitman/trust.pem' }])
+      expect([...trusted].slice(1)).toEqual([[here.restored.at(-1), 'renewed']])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

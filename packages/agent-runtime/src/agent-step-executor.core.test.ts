@@ -18,6 +18,7 @@ import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Predicate from 'effect/Predicate'
 import * as Queue from 'effect/Queue'
 import * as Schedule from 'effect/Schedule'
+import * as Scope from 'effect/Scope'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import {
   type AfterMergeRun,
@@ -32,6 +33,7 @@ import {
 } from './agent-step-executor'
 import { gitAlone } from './checkout-git'
 import { runCommand } from './command'
+import { contendedReference } from './contended-reference.test-support'
 import { AfterMergeUnrun } from './verification-executor'
 import { repositoryUrl } from './repo-materializer'
 import { makeReplicaSignals } from './runner-replica'
@@ -741,6 +743,202 @@ describe('agentStepExecutor', () => {
       expect(result).toEqual({ status: 'settled' })
       expect(seen).toEqual(['hello\n'])
     }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('goes on with a Step whose fetch lost a race for a branch reference to another git process', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const scripts = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-race-' })
+
+      const execute = agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: () => Effect.succeed({ status: 'finished' as const })
+      })
+
+      yield* committed(origin, 'feature/other', { 'OTHER.md': 'one\n' })
+      expect(yield* execute(work(origin))).toMatchObject({ status: 'completed' })
+
+      const clone = repositoryClone(rootDir, 'repo-1')
+      const tracking = 'refs/remotes/origin/feature/other'
+      const before = yield* runCommand('git', ['-C', clone, 'rev-parse', tracking])
+
+      yield* committed(origin, 'feature/other-next', { 'OTHER.md': 'two\n' })
+      yield* runCommand('git', ['-C', origin, 'branch', '--force', 'feature/other', 'feature/other-next'])
+
+      // Origin packs objects only once the fetch has read the clone's references, and before it writes them.
+      yield* fs.writeFileString(
+        `${scripts}/pack-objects`,
+        `#!/bin/sh
+if mkdir '${scripts}/raced' 2>/dev/null; then
+  env -u GIT_DIR git -C '${clone}' fetch --quiet '${origin}' '+refs/heads/feature/other:${tracking}' >&2 || exit 1
+fi
+exec "$@"
+`
+      )
+      yield* fs.writeFileString(
+        `${scripts}/upload-pack`,
+        `#!/bin/sh
+echo fetch >> '${scripts}/fetches'
+exec git -c uploadpack.packObjectsHook='${scripts}/pack-objects' upload-pack "$@"
+`
+      )
+      yield* fs.chmod(`${scripts}/pack-objects`, 0o755)
+      yield* fs.chmod(`${scripts}/upload-pack`, 0o755)
+      yield* runCommand('git', ['-C', clone, 'config', 'remote.origin.uploadpack', `${scripts}/upload-pack`])
+
+      const outcome = yield* execute(work(origin, { id: 'attempt-2', stepKey: 'review', checkout: 'read' }))
+
+      expect(yield* fs.exists(`${scripts}/raced`)).toBe(true)
+      expect(yield* runCommand('git', ['-C', clone, 'rev-parse', tracking])).not.toBe(before)
+      expect(outcome).toMatchObject({ status: 'completed' })
+      expect((yield* fs.readFileString(`${scripts}/fetches`)).trim().split('\n').length).toBeGreaterThan(1)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  /** A replica that has cloned `origin`, whose `feature/other` has moved since. */
+  const behindOther = (origin: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      let agents = 0
+
+      const execute = agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: () =>
+          Effect.sync(() => {
+            agents += 1
+
+            return { status: 'finished' as const }
+          })
+      })
+
+      yield* committed(origin, 'feature/other', { 'OTHER.md': 'one\n' })
+      expect(yield* execute(work(origin))).toMatchObject({ status: 'completed' })
+
+      yield* committed(origin, 'feature/other-next', { 'OTHER.md': 'two\n' })
+      yield* runCommand('git', ['-C', origin, 'branch', '--force', 'feature/other', 'feature/other-next'])
+
+      return { execute, clone: repositoryClone(rootDir, 'repo-1'), agents: () => agents }
+    })
+
+  const readsMain = { id: 'attempt-2', stepKey: 'review', checkout: 'read', baseRevision: 'origin/main' } as const
+
+  it.live('tries a fetch again that lost a race among more branches than the end of its output names', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      const { execute, clone } = yield* behindOther(origin)
+
+      for (let branch = 10; branch < 40; branch += 1)
+        yield* runCommand('git', ['-C', origin, 'branch', `feature/with-a-long-name-${branch}`, 'main'])
+
+      const contended = yield* contendedReference(clone, 'refs/remotes/origin/feature/other', 1)
+
+      expect(yield* execute(work(origin, readsMain))).toMatchObject({ status: 'completed' })
+      expect(yield* contended.reads).toBe(2)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live(
+    "starts the Step again, saying what git said, when a fetch can't lock a branch reference after its tries",
+    () =>
+      Effect.gen(function* () {
+        const origin = yield* forge
+        const { execute, clone, agents } = yield* behindOther(origin)
+        const contended = yield* contendedReference(clone, 'refs/remotes/origin/feature/other', Infinity)
+        const outcome = yield* execute(work(origin, readsMain))
+
+        expect(outcome).toMatchObject({
+          status: 'failed',
+          failureSummary: expect.stringContaining("feature/other.lock': File exists"),
+          restart: { reason: 'forge_unreachable' },
+          harnessStarted: false
+        })
+        expect(yield* contended.reads).toBe(5)
+        expect(agents()).toBe(1)
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    90_000
+  )
+
+  it.live('fails at once when a fetch fails on a broken reference, which no other git process changes', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { execute, clone } = yield* behindOther(origin)
+      const contended = yield* contendedReference(clone, 'refs/remotes/origin/feature/other', 0)
+
+      yield* fs.writeFileString(`${clone}/.git/refs/remotes/origin/feature/other`, 'broken\n')
+
+      const failed = yield* Effect.flip(execute(work(origin, readsMain)))
+
+      expect(failed).toMatchObject({ name: 'CommandFailed', message: expect.stringContaining('bad object') })
+      expect(yield* contended.reads).toBe(1)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('reads a tag again whose fetch found it locked by another git process', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const checkouts = runCheckouts(rootDir)
+      const { repoBinding } = work(origin)
+
+      if (repoBinding === undefined) return yield* new TestFailure({ message: 'The Step has no repository' })
+
+      yield* checkouts.clone(repoBinding)
+      yield* runCommand('git', ['-C', origin, 'tag', 'v1.0.0', 'main'])
+
+      const main = (yield* runCommand('git', ['-C', origin, 'rev-parse', 'main'])).trim()
+      const contended = yield* contendedReference(repositoryClone(rootDir, 'repo-1'), 'refs/tags/v1.0.0', 2)
+
+      expect(yield* checkouts.tagCommit(repoBinding, 'v1.0.0')).toBe(main)
+      // One listing and two fetches.
+      expect(yield* contended.reads).toBe(3)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live.each([
+    ['delivers', 1, { status: 'completed' }],
+    ['starts again', Infinity, { status: 'failed', restart: { reason: 'forge_unreachable' } }]
+  ] as const)(
+    '%s a finished Step whose fetch of commits pushed meanwhile found the branch reference locked %d times',
+    ([, held, expected]) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+        const scope = yield* Effect.scope
+
+        yield* committed(origin, 'fix/theirs', { 'FIX.md': 'one\n' })
+        yield* committed(origin, 'fix/next', { 'FIX.md': 'one\n', 'THEIRS.md': 'theirs\n' })
+
+        const outcome = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          runAgent: (_work, worktree) =>
+            Effect.gen(function* () {
+              yield* fs.writeFileString(`${worktree}/MORE.md`, 'more\n')
+              yield* runCommand('git', ['-C', origin, 'branch', '--force', 'fix/theirs', 'fix/next'])
+              yield* contendedReference(repositoryClone(rootDir, 'repo-1'), 'refs/remotes/origin/fix/theirs', held)
+
+              return { status: 'finished' as const }
+            }).pipe(Effect.provideService(Scope.Scope, scope), Effect.provide(services))
+        })(
+          work(origin, {
+            branch: 'fix/theirs',
+            baseRevision: 'origin/fix/theirs',
+            runBaseRevision: 'origin/fix/theirs'
+          })
+        )
+
+        expect(outcome).toMatchObject(expected)
+        expect(outcome).not.toHaveProperty('harnessStarted')
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    90_000
   )
 
   describe('a merge Step', () => {

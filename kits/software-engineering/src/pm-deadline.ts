@@ -147,8 +147,8 @@ export const applyMove = (missionId: string, questionId: string, at: string) =>
     })
   })
 
-/** Carries out the answer to a deadline Question about the Mission, whichever of its PM Runs asked it, but not `handled`'s. */
-export const followDeadlineAnswer = (missionId: string, event: RecordedEvent, handled: string | undefined) =>
+/** Carries out the answer to a deadline Question about the Mission, whichever of its PM Runs asked it, unless it is in `handled`, which it is added to. */
+export const followDeadlineAnswer = (missionId: string, event: RecordedEvent, handled: Set<string>) =>
   Effect.gen(function* () {
     if (event.type !== questionSettledEvent) return
 
@@ -158,7 +158,9 @@ export const followDeadlineAnswer = (missionId: string, event: RecordedEvent, ha
 
     const { questionId, answer } = settled
 
-    if (questionId === handled) return
+    if (handled.has(questionId)) return
+
+    handled.add(questionId)
 
     const targetDate = settled.name.slice(questionStep.length)
 

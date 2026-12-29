@@ -147,13 +147,16 @@ const refusalReason = (exit: JsonValue) =>
 const wakeWhere = (now: Date) =>
   and(sql`${workUnits.status} = 'active'`, isNotNull(workUnits.wakeAt), lte(workUnits.wakeAt, now))
 
-/** Wakes the Runners of each Workspace where a quota reset gave an agent Step a choice back, and sets its next wake. */
+/**
+ * Wakes the Runners of each Workspace where a quota reset gave an agent Step a choice back, or a fresh start's wait
+ * ended, and sets an agent Step's next wake.
+ */
 const wakeAtResets = (tx: Transaction, now: Date) =>
   Effect.gen(function* () {
     const due = yield* tx
       .select({ id: workUnits.id, workspaceId: workUnits.workspaceId, launch: stepAttempts.launchJson })
       .from(workUnits)
-      .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
+      .leftJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
       .where(wakeWhere(now))
       .orderBy(asc(workUnits.id))
       .for('update', { of: workUnits, skipLocked: true })
