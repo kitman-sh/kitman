@@ -3128,6 +3128,44 @@ describe('conductor', () => {
     })
   })
 
+  it('asks a person, naming the reason, when it stops for good on the ChangeRequest of a Task no PM drives', async () => {
+    const stopped = {
+      input: { branch: 'main', taskId: 'task-1' },
+      attended: true
+    }
+
+    const handedBack = await Effect.runPromise(
+      conductorOn([{ ...green('h1'), conflicts: true }], {
+        ...stopped,
+        outputs: {
+          'looked/caughtUp/level/sync': {
+            status: 'conflict',
+            files: ['a.ts', 'b.ts'],
+            reason: 'Both sides rewrote parse'
+          }
+        }
+      })
+    )
+
+    const needsYou = await Effect.runPromise(
+      conductorOn([onRunner('h1')], {
+        ...stopped,
+        verifications: { 'looked/green/runner:1': scriptedFailure('The checks could not reach the Postgres') }
+      })
+    )
+
+    const asked = [handedBack, needsYou].map(run =>
+      [...run.questions, ...run.openedQuestions.map(question => question.request)]
+        .map(question => question.prompt)
+        .join('\n')
+    )
+
+    expect(asked).toEqual([
+      expect.stringContaining('conflicts on a.ts, b.ts'),
+      expect.stringContaining('The checks could not reach the Postgres')
+    ])
+  })
+
   it("merges in the ChangeRequest's own target, not the branch an offer passed on, which is its own", async () => {
     const run = await Effect.runPromise(
       conductorOn([green('h1')], {
