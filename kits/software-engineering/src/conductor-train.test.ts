@@ -12,7 +12,7 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
-import conductor from './conductor'
+import conductor, { stopLeftToPerson } from './conductor'
 import { timedOutAt } from './overload.test-support'
 import { type Baton, Car, TrainGate, trainTested, TrainTested, TrainOff, TrainTargetRed } from './train'
 
@@ -92,6 +92,9 @@ const testing = async (
 
   return { ...run, tested: run.result.value.tested }
 }
+
+/** A PM drives the Task, so it takes on a stop and no person is asked. */
+const pmDrives = { stopLeftToPerson: stopLeftToPerson.succeeded(false) }
 
 const names = (run: { readonly steps: readonly { readonly name: string }[] }) => run.steps.map(step => step.name)
 
@@ -561,6 +564,7 @@ const conducting = async (
 
   const run = await Effect.runPromise(
     testLoop(conductor, {
+      steps: pmDrives,
       ...script,
       input: { changeRequestId: own.changeRequestId, branch: 'main', merge: true, offersBackports: false, ...input },
       context: { continuing: undefined, team: undefined, releaseTrigger: { trigger: 'manual', layer: 'workspace' } },
@@ -1304,6 +1308,7 @@ describe("Conductor where the target lands through the forge's merge queue", () 
   ) => {
     const run = await Effect.runPromise(
       testLoop(conductor, {
+        steps: pmDrives,
         input: { changeRequestId: own.changeRequestId, branch: 'main', merge: true, offersBackports: false },
         context: { continuing: undefined, team: undefined, releaseTrigger: { trigger: 'manual', layer: 'workspace' } },
         hostSteps: scriptedBy(step => {

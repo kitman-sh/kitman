@@ -92,7 +92,7 @@ import type {
   RunClosure,
   RunState,
   RunStatus,
-  RunnerAppliedSettings,
+  StoredRunnerAppliedSettings,
   RunnerServicesUpdateReport,
   RunnerUpdateDrainReport,
   RunnerCapabilities,
@@ -1614,7 +1614,7 @@ export const runners = pgTable(
     automaticUpdates: boolean('automatic_updates').default(true).notNull(),
     /** Only the settings someone set or the Runner adopted from its environment variables; the rest are defaults. */
     settingsJson: jsonb('settings_json').$type<RunnerSettingsUpdate>(),
-    appliedSettingsJson: jsonb('applied_settings_json').$type<RunnerAppliedSettings>(),
+    appliedSettingsJson: jsonb('applied_settings_json').$type<StoredRunnerAppliedSettings>(),
     /** Its drain for an update, as its last heartbeat reported it; null while it takes work. */
     updateDrainJson: jsonb('update_drain_json').$type<RunnerUpdateDrainReport>(),
     /** The update of its Engine or Egress that waits for its Environments, as its last heartbeat reported it. */

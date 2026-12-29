@@ -5826,6 +5826,74 @@ contract('Runner RPC group against Postgres', () => {
     })
   )
 
+  it.live('hands a claim without programs none, which the next claim takes', () =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-without-programs`)
+      yield* mine.as(mine.rpc.Release({ workUnitId: mine.work.id, lease: mine.lease, unstarted: true }))
+
+      const claim = (options: { readonly withoutPrograms?: true }) =>
+        Effect.map(
+          mine.as(
+            mine.rpc.Claim({
+              runnerReplicaId: mine.runner.replicaId,
+              capacitySlot: 'slot-2',
+              pool: 'io',
+              idempotencyKey: createId(),
+              ...options
+            })
+          ),
+          ({ workUnit }) => workUnit?.kind
+        )
+
+      expect(yield* claim({ withoutPrograms: true })).toBeUndefined()
+      expect(yield* claim({})).toBe('orchestration')
+    })
+  )
+
+  it.live('holds back a program for a Runner that says it runs them in VMs, and hands it out with its size', () =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-program-memory`)
+      yield* mine.as(mine.rpc.Release({ workUnitId: mine.work.id, lease: mine.lease, unstarted: true }))
+      yield* inRuntime(
+        Effect.flatMap(Db, db =>
+          db
+            .update(runners)
+            .set({
+              appliedSettingsJson: {
+                sandbox: 'docker',
+                dockerImage: null,
+                checkHosts: [],
+                checkDockerImage: null,
+                checkRegistryImage: null,
+                fullAccessAllowed: false,
+                programsInVm: true
+              }
+            })
+            .where(eq(runners.id, mine.runner.runnerId))
+        )
+      )
+
+      const claim = (freeMemoryMib: number) =>
+        mine.as(
+          mine.rpc.Claim({
+            runnerReplicaId: mine.runner.replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'io',
+            idempotencyKey: createId(),
+            freeMemoryMib
+          })
+        )
+
+      expect(yield* claim(1000)).toEqual({
+        heldBack: { workUnitId: mine.work.id, runId: mine.run.id, neededMemoryMib: 1024, freeMemoryMib: 1000 }
+      })
+      expect(yield* claim(1024)).toMatchObject({
+        workUnit: { kind: 'orchestration', runId: mine.run.id },
+        expected: { memoryMib: 1024 }
+      })
+    })
+  )
+
   it.live(
     'holds back a check too large for the memory a claim gives, and hands it out with its size once it fits',
     () =>

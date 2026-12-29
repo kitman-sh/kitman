@@ -13,7 +13,8 @@ import {
   runTicketsPayload,
   type PushEvent,
   type PushMessage,
-  type RunDisplayState
+  type RunDisplayState,
+  type RunnerVmWork
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
@@ -643,7 +644,7 @@ contract('ProgramRunStore journal against Postgres', () => {
   )
 
   it.live(
-    "offers an open Loop's program only to a shared Runner with docker, or a personal Runner, and carries the network",
+    "offers an open Loop's program only to a shared Runner that runs programs in docker, or a personal Runner, and carries the network",
     () =>
       Effect.gen(function* () {
         const shared = yield* run(admit(browserSlug))
@@ -651,6 +652,11 @@ contract('ProgramRunStore journal against Postgres', () => {
         expect(yield* run(Effect.flip(claimOnly(shared.id, browserDigest, undefined, ['host', 'srt'])))).toBeInstanceOf(
           TestFailure
         )
+        expect(
+          yield* run(
+            Effect.flip(claimOnly(shared.id, browserDigest, undefined, ['host', 'srt', 'docker'], ['programs']))
+          )
+        ).toBeInstanceOf(TestFailure)
         expect(yield* run(claimOnly(shared.id, browserDigest, undefined, ['host', 'srt', 'docker']))).toMatchObject({
           runId: shared.id,
           network: 'open'
@@ -1139,7 +1145,13 @@ contract('ProgramRunStore journal against Postgres', () => {
   )
 
   /** Claims this Run's orchestration, or fails when this Runner is not offered it. */
-  const claimOnly = (runId: string, loopDigest: string, owner?: string, sandboxBackends?: readonly string[]) =>
+  const claimOnly = (
+    runId: string,
+    loopDigest: string,
+    owner?: string,
+    sandboxBackends?: readonly string[],
+    inEnvironments?: readonly RunnerVmWork[]
+  ) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
 
@@ -1153,7 +1165,8 @@ contract('ProgramRunStore journal against Postgres', () => {
           idempotencyKey: createId(),
           leaseDurationSeconds: 60,
           ...(owner === undefined ? undefined : { personalOwnerUserId: owner }),
-          ...(sandboxBackends === undefined ? undefined : { sandboxBackends })
+          ...(sandboxBackends === undefined ? undefined : { sandboxBackends }),
+          ...(inEnvironments === undefined ? undefined : { inEnvironments })
         })
 
         if (claimed === undefined) break
