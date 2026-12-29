@@ -134,6 +134,7 @@ export const EnvironmentDefaultHosts: readonly EnvironmentDefaultHostGroup[] = [
       { host: 'registry-1.docker.io', takesUploads: 'Docker pulls the services of a Compose project from it' },
       { host: 'auth.docker.io' },
       { host: 'production.cloudfront.docker.com' },
+      { host: 'docker-images-prod.s3.dualstack.us-east-1.amazonaws.com' },
       { host: 'mcr.microsoft.com' },
       { host: '*.data.mcr.microsoft.com' }
     ]

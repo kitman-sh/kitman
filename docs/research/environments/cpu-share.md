@@ -2,7 +2,7 @@
 
 Yes, through each VM's own cgroup, without root and with the Engine as its service. On 4 processors, a VM of weight 300 got
 61 to 68% beside one of weight 100. That is a clear preference, not the 75% the weights suggest. The weight has to be
-written again after every resume, and after an Engine restart where systemd is version 261 or later.
+written again after every resume, and after every Engine restart.
 
 **`room-weight` (KIT-1424) builds the first way**: a processor weight on each VM's cgroup.
 
@@ -60,7 +60,7 @@ Ways 2 and 3 have no weights, so nice 0 and an unlimited VM stood in for weight 
 - **Restart**: the VMs keep running in the same cgroups, but systemd 262 switches a delegated unit's controllers off before
   it starts the unit again, which resets what was set below it. A test unit without smolvm showed the same. By its source,
   systemd does this from version 261 on ([`service.c`][service]); [version 260][service-260] has no such call. No version
-  but 262 was run.
+  but 262 was run. On an older one the Engine's own service does it as it stops, or it could not start again beside its VMs.
 - **Resume**: it starts a new process in a new cgroup, which has weight 100.
 - **Way 3 after a restart**: the Engine's API still reported the limit, while the kernel had none.
 
@@ -112,7 +112,7 @@ Two problems found on the way belong to other work:
 
 `bun run test:environments` has the case "shares the processor between two busy Environments by the weights 300 and 100 of
 their VMs' cgroups, set again after a restart of the Engine and a resume", in
-[`environments-engine.test.ts`](../../../apps/cli/src/environments-engine.test.ts). It prints the shares of each window of 5 seconds. In the
+[`environments-cpu-shares.test.ts`](../../../apps/cli/src/environments-cpu-shares.test.ts). It prints the shares of each window of 5 seconds. In the
 full run of 2026-12-26, on the same versions, they were:
 
 | Window                              | Weight 300 | Weight 100 |
@@ -123,7 +123,7 @@ full run of 2026-12-26, on the same versions, they were:
 | After a pause and resume, set again | 64.8%      | 35.2%      |
 
 The case expects more than 55% for the heavier VM in the last three. It also expects the weight to be back at 100 after the
-resume and, with systemd 261 or later, after the restart. Its Engine and VMs are held to 4 threads with `CPUAffinity=`, so that
+resume and after the restart. Its Engine and VMs are held to 4 threads with `CPUAffinity=`, so that
 they leave the rest to whatever else the machine runs. It takes about 40 seconds and needs KVM.
 
 Ways 2 and 3, three VMs, one idle VM, the time for a piece of work and the container have no case.
