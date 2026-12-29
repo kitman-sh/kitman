@@ -22,6 +22,7 @@ import {
   gitRemote,
   pushWork,
   replaceBranch,
+  type TransferAccess,
   runCheckouts,
   type StepCheckpoints,
   type SessionFiles,
@@ -36,6 +37,7 @@ import {
   askCall,
   forge,
   kitman,
+  KitmanAnswer,
   LeaseFault,
   services,
   submitted,
@@ -48,14 +50,19 @@ const forgeCredential = { username: 'oauth2', password: 'secret-token' }
 const forgeRefusing = (origin: string, refusals: number, refuses: (args: readonly string[]) => boolean) =>
   Effect.gen(function* () {
     const real = yield* ChildProcessSpawner.ChildProcessSpawner
+    const passwords: (string | undefined)[] = []
     let asked = 0
 
     const spawner = ChildProcessSpawner.make(command => {
-      if (!Predicate.isTagged(command, 'StandardCommand') || command.options.env?.['GIT_CONFIG_VALUE_0'] === undefined)
-        return real.spawn(command)
+      const header = Predicate.isTagged(command, 'StandardCommand')
+        ? command.options.env?.['GIT_CONFIG_VALUE_0']
+        : undefined
+
+      if (!Predicate.isTagged(command, 'StandardCommand') || !Predicate.isString(header)) return real.spawn(command)
 
       if (refuses(command.args.filter(Predicate.isString))) {
         asked += 1
+        passwords.push(atob(header.replace('Authorization: Basic ', '')).split(':')[1])
 
         if (asked <= refusals)
           return real.spawn(
@@ -79,7 +86,7 @@ const forgeRefusing = (origin: string, refusals: number, refuses: (args: readonl
       )
     })
 
-    return { asked: () => asked, layer: Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner) }
+    return { asked: () => asked, passwords, layer: Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner) }
   })
 
 describe('agentStepExecutor', () => {
@@ -1449,7 +1456,9 @@ describe('agentStepExecutor', () => {
       yield* fs.writeFileString(`${ours}/OURS.md`, 'ours\n')
 
       const transfers = yield* transfersOf(() =>
-        pushWork(ours, 'fix/theirs', 'build', true, false, purpose => Effect.succeed({ TEST_PURPOSE: purpose }))
+        pushWork(ours, 'fix/theirs', 'build', true, false, purpose =>
+          Effect.succeed({ env: { TEST_PURPOSE: purpose } })
+        )
       )
 
       expect(transfers).toEqual(['push: push', 'fetch: fetch', 'push: push'])
@@ -1480,6 +1489,106 @@ describe('agentStepExecutor', () => {
       expect(asked()).toBe(2)
       expect(forgotten).toEqual([['attempt-1']])
       expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  /** Kitman's access, with another password each time it is asked for. */
+  const freshAccess = () => {
+    let given = 0
+
+    return () => Effect.sync(() => ({ username: 'oauth2', password: `token-${++given}` }))
+  }
+
+  const transfersToClone = [
+    { transfer: 'clone', refuses: (args: readonly string[]) => args.includes('clone') },
+    { transfer: 'fetch', refuses: (args: readonly string[]) => args.includes('fetch') }
+  ]
+
+  it.live.each(transfersToClone)(
+    'goes on with fresh access when the forge refuses the $transfer of its checkout once',
+    ({ refuses }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const { layer, passwords } = yield* forgeRefusing(origin, 1, refuses)
+
+        const outcome = yield* agentStepExecutor({
+          rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+          heartbeat: () => Effect.succeed(submitted),
+          forgeAccess: freshAccess(),
+          runAgent: () => Effect.succeed({ status: 'finished' as const })
+        })({ ...work(origin), checkout: 'read' }).pipe(Effect.provide(layer))
+
+        expect(outcome.status).toBe('completed')
+        expect(passwords.slice(0, 2)).toEqual(['token-1', 'token-2'])
+      }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.effect.each(transfersToClone)(
+    "names the forge's refusal after five tries while it keeps refusing the $transfer of its checkout",
+    ({ refuses }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const { asked, layer, passwords } = yield* forgeRefusing(origin, Number.POSITIVE_INFINITY, refuses)
+        let started = false
+
+        const running = yield* agentStepExecutor({
+          rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+          heartbeat: () => Effect.succeed(submitted),
+          forgeAccess: freshAccess(),
+          runAgent: () =>
+            Effect.sync(() => {
+              started = true
+
+              return { status: 'finished' as const }
+            })
+        })({ ...work(origin), checkout: 'read' }).pipe(Effect.flip, Effect.provide(layer), Effect.forkChild)
+
+        yield* TestClock.adjust('1 second').pipe(
+          Effect.andThen(TestClock.withLive(Effect.sleep('20 millis'))),
+          Effect.repeat({ until: () => running.pollUnsafe() !== undefined })
+        )
+
+        const { message } = yield* Fiber.join(running)
+
+        expect(message).toContain("github.com refused Kitman's access to kitman/demo")
+        expect(message).not.toContain('Username')
+        expect(asked()).toBe(5)
+        expect(new Set(passwords).size).toBe(5)
+        expect(started).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live.each([
+    {
+      when: "tries the credential it has again when Kitman can't be reached for another",
+      failure: new KitmanAnswer({ message: 'GitLab is down', code: 'forge_unavailable', status: 503 }),
+      expected: { succeeded: true, passwords: ['token-1', 'token-1'] }
+    },
+    {
+      when: 'stops trying when Kitman refuses it another credential',
+      failure: new LeaseFault({ message: 'Not held', code: 'stale_lease' }),
+      expected: { succeeded: false, passwords: ['token-1'] }
+    }
+  ])('$when', ({ failure, expected }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { layer, passwords } = yield* forgeRefusing(origin, 1, args => args.includes('clone'))
+      let given = 0
+
+      const outcome = yield* agentStepExecutor({
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+        heartbeat: () => Effect.succeed(submitted),
+        forgeAccess: () =>
+          Effect.suspend(() =>
+            ++given === 1 ? Effect.succeed({ username: 'oauth2', password: 'token-1' }) : Effect.fail(failure)
+          ),
+        runAgent: () => Effect.succeed({ status: 'finished' as const })
+      })({ ...work(origin), checkout: 'read' }).pipe(Effect.exit, Effect.provide(layer))
+
+      expect({ succeeded: Exit.isSuccess(outcome), passwords }).toEqual(expected)
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
@@ -1532,7 +1641,12 @@ describe('agentStepExecutor', () => {
             })
         },
         heartbeat: () => Effect.succeed({ settled: false }),
-        forgeAccess: () => Effect.succeed(forgeCredential),
+        forgeAccess: () =>
+          Effect.suspend(() =>
+            saves === 0
+              ? Effect.succeed(forgeCredential)
+              : Effect.fail(new LeaseFault({ message: 'Not held', code: 'stale_lease' }))
+          ),
         runAgent: (_work, worktree) =>
           Effect.gen(function* () {
             yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
@@ -1587,17 +1701,22 @@ describe('agentStepExecutor', () => {
             Effect.repeat({ until: () => pushing.pollUnsafe() !== undefined })
           )
 
-          expect((yield* Fiber.join(pushing)).message).toContain('could not read Username')
+          expect((yield* Fiber.join(pushing)).message).toContain("github.com refused Kitman's access to kitman/demo")
 
           return transfers.asked()
         })
 
-      const transferEnv = () => Effect.succeed(env)
+      const access: TransferAccess = {
+        env,
+        issued: { host: 'github.com', repository: 'kitman/demo', renewed: Effect.succeed(env) }
+      }
+
+      const transferAccess = () => Effect.succeed(access)
 
       expect({
-        own: yield* triesOf(pushWork(worktree, 'kitman/run/run-1', 'build', false, false, transferEnv)),
-        shared: yield* triesOf(pushWork(worktree, 'fix/theirs', 'build', true, false, transferEnv)),
-        replaced: yield* triesOf(replaceBranch(worktree, 'kitman/train', env))
+        own: yield* triesOf(pushWork(worktree, 'kitman/run/run-1', 'build', false, false, transferAccess)),
+        shared: yield* triesOf(pushWork(worktree, 'fix/theirs', 'build', true, false, transferAccess)),
+        replaced: yield* triesOf(replaceBranch(worktree, 'kitman/train', access))
       }).toEqual({ own: 5, shared: 5, replaced: 5 })
     }).pipe(Effect.scoped, Effect.provide(services))
   )
