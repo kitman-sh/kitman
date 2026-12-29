@@ -3,7 +3,9 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Predicate from 'effect/Predicate'
+import * as Schedule from 'effect/Schedule'
 import * as Scope from 'effect/Scope'
+import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as net from 'node:net'
 import {
@@ -276,6 +278,9 @@ describe("A check's Postgres container", () => {
 
         if (args[0] === 'port') return real.spawn(ChildProcess.make('printf', ['127.0.0.1:49153\n']))
 
+        if (args[0] === 'run')
+          return real.spawn(ChildProcess.make('sh', ['-c', 'echo started; exec cat'], command.options))
+
         return real.spawn(ChildProcess.make('true', []))
       }
 
@@ -285,7 +290,7 @@ describe("A check's Postgres container", () => {
     return { ran, spawner }
   })
 
-  it.effect("runs in the Runner's slice when given it", () =>
+  it.live("runs in the Runner's slice when given it", () =>
     Effect.gen(function* () {
       const real = yield* ChildProcessSpawner.ChildProcessSpawner
       const ran: (readonly string[])[] = []
@@ -301,13 +306,8 @@ describe("A check's Postgres container", () => {
         'check-1'
       ).pipe(Effect.scoped, Effect.flip, Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
 
-      expect(ran.find(([verb]) => verb === 'run')?.slice(0, 5)).toEqual([
-        'run',
-        '--detach',
-        '--rm',
-        '--cgroup-parent',
-        'kitman-runner.slice'
-      ])
+      const runArgs = ran.find(([verb]) => verb === 'run') ?? []
+      expect(runArgs[runArgs.indexOf('--cgroup-parent') + 1]).toBe('kitman-runner.slice')
     }).pipe(Effect.provide(BunServices.layer))
   )
 
@@ -410,9 +410,201 @@ describe('the check Postgres containers left behind', () => {
       ])
     }).pipe(Effect.provide(BunServices.layer))
   )
+
+  /**
+   * A docker that keeps the containers it is told to run, an attached one until its stdin closes, removes none while
+   * `refusesRemoval`, and reports each run as failed while `failsStart`, though it keeps its container.
+   */
+  const dockerKeepingContainers = Effect.gen(function* () {
+    const real = yield* ChildProcessSpawner.ChildProcessSpawner
+    const state = { refusesRemoval: false, failsStart: false }
+    let kept: { readonly id: string; readonly name: string; readonly labels: ReadonlyMap<string, string> }[] = []
+
+    const valuesOf = (args: readonly string[], flag: string) =>
+      args.flatMap((arg, index) => (args[index - 1] === flag ? [arg] : []))
+
+    const labelOf = (label: string) => {
+      const [key = '', ...value] = label.split('=')
+
+      return [key, value.join('=')] as const
+    }
+
+    const listed = (args: readonly string[]) =>
+      kept
+        .filter(({ labels }) =>
+          valuesOf(args, '--filter').every(filter => {
+            const [key, value] = labelOf(filter.replace(/^label=/, ''))
+
+            return labels.has(key) && (value === '' || labels.get(key) === value)
+          })
+        )
+        .map(({ id, name, labels }) =>
+          (valuesOf(args, '--format')[0] ?? '{{.ID}}')
+            .replaceAll('{{.ID}}', id)
+            .replaceAll('{{.Names}}', name)
+            .replaceAll(/\{\{\.Label "([^"]+)"\}\}/g, (_, key: string) => labels.get(key) ?? '')
+        )
+        .join('\n')
+
+    const answer = (args: readonly string[]) => {
+      if (args[0] === 'run') {
+        const id = `container-${kept.length + 1}`
+
+        kept.push({
+          id,
+          name: valuesOf(args, '--name')[0] ?? '',
+          labels: new Map(valuesOf(args, '--label').map(labelOf))
+        })
+
+        return id
+      }
+
+      if (args[0] === 'rm') kept = kept.filter(({ id, name }) => !args.includes(id) && !args.includes(name))
+
+      if (args[0] === 'port') return '127.0.0.1:49153'
+
+      return args[0] === 'ps' ? listed(args) : ''
+    }
+
+    const spawner = ChildProcessSpawner.make(command => {
+      if (!Predicate.isTagged(command, 'StandardCommand') || command.command !== 'docker') return real.spawn(command)
+      const args = command.args.map(String)
+
+      if (args[0] === 'rm' && state.refusesRemoval) return real.spawn(ChildProcess.make('false', []))
+      const answered = answer(args)
+
+      if (args[0] === 'run' && state.failsStart) return real.spawn(ChildProcess.make('false', []))
+
+      if (args[0] === 'run' && args.includes('--interactive'))
+        return Effect.tap(
+          real.spawn(ChildProcess.make('sh', ['-c', 'echo started; exec cat'], command.options)),
+          attached =>
+            Effect.exit(attached.exitCode).pipe(
+              Effect.andThen(Effect.sync(() => (kept = kept.filter(({ id }) => id !== answered)))),
+              Effect.forkDetach({ startImmediately: true })
+            )
+        )
+
+      return real.spawn(ChildProcess.make('printf', ['%s', answered]))
+    })
+
+    return { state, spawner, names: () => kept.map(({ name }) => name) }
+  })
+
+  it.live('go once their check has ended, though docker refused to remove them then and their process still runs', () =>
+    Effect.gen(function* () {
+      const docker = yield* dockerKeepingContainers
+
+      yield* Effect.gen(function* () {
+        const start = dockerCheckPostgres('runner-1', 'replica-1', { sweepAbandonedOnStart: false })
+        const going = yield* start('going')
+        const endedCheck = yield* Scope.make()
+        const ended = yield* start('ended').pipe(Scope.provide(endedCheck))
+
+        docker.state.refusesRemoval = true
+        yield* Scope.close(endedCheck, Exit.void)
+        yield* Effect.sync(() => docker.names().includes(ended.container)).pipe(
+          Effect.repeat({ schedule: Schedule.spaced('100 millis'), times: 50, until: left => !left })
+        )
+
+        expect(docker.names()).toEqual([going.container])
+      }).pipe(Effect.scoped, Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, docker.spawner))
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('go when docker made them but reported their start as failed', () =>
+    Effect.gen(function* () {
+      const docker = yield* dockerKeepingContainers
+
+      yield* Effect.gen(function* () {
+        const start = dockerCheckPostgres('runner-1', 'replica-1', { sweepAbandonedOnStart: false })
+        const going = yield* start('going')
+
+        docker.state.failsStart = true
+        yield* start('failed').pipe(Effect.scoped, Effect.flip)
+        expect(docker.names()).toEqual([going.container])
+      }).pipe(Effect.scoped, Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, docker.spawner))
+    }).pipe(Effect.provide(BunServices.layer))
+  )
 })
 
+/**
+ * Starts a check Postgres as a process of its own, prints its container's name, and goes on until killed. The container
+ * does not name that process, so no sweep of a Runner on this machine removes it.
+ */
+const holdingProcess = `
+  import * as BunServices from '@effect/platform-bun/BunServices'
+  import * as Effect from 'effect/Effect'
+  import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+  import { dockerCheckPostgres } from './check-postgres'
+
+  const unnamed = Effect.updateService(ChildProcessSpawner.ChildProcessSpawner, spawner =>
+    ChildProcessSpawner.make(command =>
+      spawner.spawn(
+        ChildProcess.make(
+          command.command,
+          command.args.map(arg => (arg.startsWith('kitman.check-postgres-process=') ? 'unnamed' : arg)),
+          command.options
+        )
+      )
+    )
+  )
+
+  setInterval(() => {}, 1000)
+  await Effect.runPromise(
+    dockerCheckPostgres('runner-test', 'replica-killed', { sweepAbandonedOnStart: false })('check-postgres-killed').pipe(
+      Effect.tap(({ container }) => Effect.sync(() => console.log(container))),
+      Effect.andThen(Effect.never),
+      Effect.scoped,
+      unnamed,
+      Effect.provide(BunServices.layer)
+    )
+  )
+`
+
 describe.skipIf(!dockerReachable)('dockerCheckPostgres', () => {
+  it.live(
+    'ends with its killed process, though no sweep removes it, while that of a running one stays',
+    () =>
+      Effect.gen(function* () {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+
+        const running = yield* dockerCheckPostgres('runner-test', 'replica-test', { sweepAbandonedOnStart: false })(
+          'check-postgres-running'
+        )
+
+        const holder = yield* spawner.spawn(
+          ChildProcess.make('bun', ['-e', holdingProcess], { cwd: import.meta.dirname, stdin: 'ignore' })
+        )
+
+        const [killed = ''] = yield* holder.stdout.pipe(
+          Stream.decodeText,
+          Stream.splitLines,
+          Stream.take(1),
+          Stream.runCollect
+        )
+
+        const isThere = (container: string) =>
+          Effect.map(
+            runCommand('docker', ['ps', '--all', '--quiet', '--filter', `name=${container}`]),
+            listed => listed.trim() !== ''
+          )
+
+        expect(killed).toContain('check-postgres-killed')
+        expect(yield* isThere(killed)).toBe(true)
+
+        yield* holder.kill({ killSignal: 'SIGKILL' })
+        yield* isThere(killed).pipe(
+          Effect.repeat({ schedule: Schedule.spaced('250 millis'), times: 80, until: there => !there })
+        )
+
+        expect(yield* isThere(killed)).toBe(false)
+        expect(yield* isThere(running.container)).toBe(true)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    // The first start pulls the image.
+    600_000
+  )
+
   // Live: its readiness poll sleeps, which the test clock would hold forever.
   it.live(
     'starts a Postgres that answers its published port as a role that is not a superuser, and removes it with its scope when docker takes past 10 seconds to remove it',

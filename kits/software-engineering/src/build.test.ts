@@ -1258,7 +1258,7 @@ describe('build', () => {
             settled: true,
             stopped: 'settled'
           })
-          expect(opened[0]?.body).toContain('| lint | `bun run lint` | failed (also fails on the base branch) |')
+          expect(opened[0]?.body).toContain('| lint | `bun run lint` | failed (also fails where the branch began) |')
         })
       ))
 
@@ -1291,7 +1291,7 @@ describe('build', () => {
           expect(Exit.isSuccess(run.result) && run.result.value && changed(run.result.value).unsettled).not.toContain(
             'lint fails on the head tree tree-main'
           )
-          expect(opened[0]?.body).toContain('| lint | `bun run lint` | failed (also fails on the base branch) |')
+          expect(opened[0]?.body).toContain('| lint | `bun run lint` | failed (also fails where the branch began) |')
         })
       ))
 

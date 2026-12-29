@@ -57,6 +57,7 @@ import { AgentBindings } from '../auth/agent-actor'
 import { HeldWorkProtocols } from '../auth/client-protocol'
 import { BetterAuthService } from '../auth/auth'
 import { toApiError } from '../http-error'
+import { CurrentWork } from '../main-thread-watch'
 import { AgentSessionCacheTtlMs } from '../plugins/actor'
 import { RunnerService, type RunnerServiceValue } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
@@ -327,6 +328,23 @@ const missionDiff = {
 }
 
 describe('Runner RPC group', () => {
+  it.effect('names the procedure a call is of as the work it does', () =>
+    Effect.gen(function* () {
+      const works: string[] = []
+
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+        claimWorkUnit: () => Effect.map(CurrentWork, current => (works.push(current), {}))
+      })
+
+      const client = yield* harness.client
+      yield* authorized(
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+      )
+
+      expect(works).toEqual(['Runner RPC Claim'])
+    }).pipe(Effect.scoped)
+  )
+
   it.effect('refuses a call without the Runner credential', () =>
     Effect.gen(function* () {
       const harness = runnerHarness({ leaseState: 'held', canceled: false })
@@ -849,7 +867,7 @@ describe('Runner RPC group', () => {
           },
           enqueueChangeRequest: {
             request: { changeRequestId: 'cr-1', head: 'abc' },
-            reaches: ['enqueue', { changeRequestId: 'cr-1', head: 'abc' }],
+            reaches: ['enqueue', { step: 's', changeRequestId: 'cr-1', head: 'abc' }],
             answer: { status: 'queued' },
             result: { status: 'queued' }
           },
