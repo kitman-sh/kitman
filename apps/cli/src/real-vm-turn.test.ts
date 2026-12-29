@@ -89,4 +89,25 @@ describe('a test run with real VMs', () => {
       expect(said).toEqual([expect.stringContaining('without a turn')])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.live('starts without a turn on a machine without flock, and says so', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-turn-' })
+
+      const run = yield* spawner.spawn(
+        ChildProcess.make(process.execPath, [`${import.meta.dirname}/real-vm-turn.fixture.ts`, `${directory}/lock`], {
+          extendEnv: true,
+          env: { PATH: directory }
+        })
+      )
+
+      yield* run.stdout.pipe(Stream.take(1), Stream.runDrain)
+
+      const said = yield* run.stderr.pipe(Stream.decodeText(), Stream.take(1), Stream.mkString)
+
+      expect(said).toContain('without a turn')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })

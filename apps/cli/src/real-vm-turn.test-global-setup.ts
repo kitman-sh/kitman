@@ -66,7 +66,9 @@ export const takeTurn = Effect.fnUntraced(
       orElse: () => Effect.raceFirst(turn, Effect.repeat(waiting, Schedule.spaced('1 minute')))
     })
   },
-  Effect.catchTag('PlatformError', error => Console.error(`Running the real-VM tests without a turn: ${error.message}`))
+  (turn, { say }) =>
+    // A Mac, for one, has no `flock`.
+    Effect.catchTag(turn, 'PlatformError', error => say(`Running the real-VM tests without a turn: ${error.message}`))
 )
 
 /** Has this test run wait for its turn before its first test starts, so no test's own time limit counts the wait. */
@@ -79,11 +81,11 @@ export const setup = () =>
     if (Option.isNone(runtime) || runtime.value === '') return undefined
     const scope = yield* Scope.make()
     const runPromise = Effect.runPromiseWith(yield* Effect.context())
-    const asked = process.argv.slice(2).filter(argument => argument !== 'run')
+    const command = ['vitest', ...process.argv.slice(2).filter(argument => argument !== 'run')].join(' ')
 
     yield* takeTurn({
       lock: `${runtime.value}/kitman-real-vm-tests.lock`,
-      run: `\`vitest ${asked.join(' ')}\` in ${process.cwd()} (process ${process.pid})`,
+      run: `\`${command}\` in ${process.cwd()} (process ${process.pid})`,
       say: Console.error
     }).pipe(Scope.provide(scope))
 
