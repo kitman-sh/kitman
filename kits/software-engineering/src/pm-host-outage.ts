@@ -547,10 +547,16 @@ const landPartial = (run: Stopped, changeRequestId: string, runner: string, at: 
     ).pipe(
       Effect.map(conductor => conductor.runId),
       Effect.catchTag('StepFailed', refused =>
-        Effect.as(
-          notRetried('not_retried_after_fix', run, at, refusedWords(run, 'its Conductor', refused.reason)),
-          undefined
-        )
+        (refused.code === 'task_run_unsettled'
+          ? action(`not_needed_host:${key}`, {
+              v: 1,
+              at,
+              kind: 'not_needed',
+              subject: subjectOf(run),
+              reason: `Conductor not started: ${refusedWords(run, 'it', refused.reason)}`
+            })
+          : notRetried('not_retried_after_fix', run, at, refusedWords(run, 'its Conductor', refused.reason))
+        ).pipe(Effect.as(undefined))
       )
     )
 

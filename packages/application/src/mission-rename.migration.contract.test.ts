@@ -127,6 +127,8 @@ const projectPlatformMigration = '20261225185848_repo_bindings_active_unique'
 
 const deployTargetRunnersMigration = '20261226104920_deploy_target_runners'
 
+const unrecordedLeasesMigration = await Effect.runPromise(migrationNamed('unrecorded_leases'))
+
 const deployNeedsSshAgentMigration = await Effect.runPromise(migrationNamed('deploy_needs_ssh_agent'))
 
 /** Adds the repository columns an admission reads. */
@@ -360,7 +362,8 @@ contract('the Mission rename runbook', () => {
     projectPlatformMigration,
     repoTokensMigration,
     deployTargetRunnersMigration,
-    deployNeedsSshAgentMigration
+    deployNeedsSshAgentMigration,
+    unrecordedLeasesMigration
   ]
 
   const check = run(missionCutoverCheck([]))
