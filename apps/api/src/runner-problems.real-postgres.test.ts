@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { deployedLoop } from '@kitman/application/deployed-loop'
 import { createId, LiveEventTypes, type RunnerProblemReport } from '@kitman/core'
@@ -335,6 +335,8 @@ const waitingDeploy = (workspaceId: string, requestedByUserId: string, tag: stri
   )
 
 contract('Runner Problems on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.effect(
     'a heartbeat carrying a Problem needs attention and tells the owner once, until a heartbeat clears it',
     () =>

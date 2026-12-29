@@ -57,7 +57,8 @@ import {
   WaitTimedOut,
   type LoopServices,
   type ReviewThreads,
-  type StepError
+  type StepError,
+  type VerifyResult
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -74,7 +75,15 @@ import release, { approvalRef } from './release'
 import review from './review'
 import { ReviewedScope } from './reviewed-scope'
 import { BackportOffer, BackportStarted, HandBack, ConductorOutput } from './conductor-output'
-import { failuresJudged, infrastructureReason, RunnerStopped, stoppedAmong } from './runner-stopped'
+import {
+  failuresJudged,
+  infrastructureReason,
+  newFailures,
+  RunnerStopped,
+  settledPastOverload,
+  stoppedAmong,
+  verifyPastOverload
+} from './runner-stopped'
 import { OneSentence } from './text-limits'
 import {
   Baton,
@@ -1407,7 +1416,7 @@ export const targetChecked = step('targetChecked', {
       const ran = atTarget?.checks.filter(check => onRunner.includes(check.name)) ?? []
 
       const { own, stopped, summary } = yield* failuresJudged(
-        atTarget?.revision ?? charge.target,
+        atTarget ?? { revision: charge.target },
         ran.filter(check => check.status === 'failed')
       )
 
@@ -1482,7 +1491,7 @@ export const belowChecked = step('belowChecked', {
       const ran = checked?.checks.filter(check => checks.includes(check.name)) ?? []
 
       const { stopped, summary } = yield* failuresJudged(
-        revision,
+        checked ?? { revision },
         ran.filter(check => check.status === 'failed')
       )
 
@@ -1792,6 +1801,8 @@ const recorded = (name: string, changeRequestId: string, text: string) =>
     )
   )
 
+const failingAgain = 'failing-again'
+
 /**
  * Runs a ci-fix's failing Runner checks again at the head before any round is spent on it: `Onward` when they pass
  * there now, so the failure was stale, `NeedsYou` when the Runner stopped every one that failed, or `FailedAgain` with
@@ -1806,38 +1817,49 @@ export const failureRechecked = step('failureRechecked', {
     recordStale: Schema.optional(Schema.Boolean)
   },
   success: Schema.Union([
-    Schema.TaggedStruct('Onward', { at: Conducting, stale: Schema.optionalKey(Schema.Boolean) }),
+    Schema.TaggedStruct('Onward', {
+      at: Conducting,
+      stale: Schema.optionalKey(Schema.Boolean),
+      /** The verify Step they passed in, when that is not `failing-again`. */
+      passedIn: Schema.optionalKey(Schema.String)
+    }),
     FailedAgain,
     NeedsYou
   ]),
   run: ({ charge, at, pipeline, recordStale = true }) =>
     Effect.gen(function* () {
       const failing = failingJobs(pipeline)
+      const isFailing = ({ name }: { readonly name: string }) => failing.includes(name)
 
-      const again = yield* verify('failing-again', {
-        revision: pipeline.head,
-        checks: pipeline.runnerChecks ?? [],
-        rerunFailed: true
-      }).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
+      // Once the pipeline's own failures pass, any other new failure is what keeps the head from passing.
+      const judged = (failed: VerifyResult['checks']) =>
+        failed.some(isFailing) ? failed.filter(isFailing) : newFailures(failed)
 
-      const failedAgain = (again?.checks ?? []).filter(
-        check => failing.includes(check.name) && check.status === 'failed'
-      )
+      const settled = yield* settledPastOverload(
+        failingAgain,
+        { revision: pipeline.head, checks: pipeline.runnerChecks ?? [], rerunFailed: true },
+        judged
+      ).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
 
-      const { own, stopped, summary } = yield* failuresJudged(pipeline.head, failedAgain)
+      const again = settled?.result
+      const passedIn = settled?.step ?? failingAgain
+
+      const failedAgain = judged((again?.checks ?? []).filter(check => check.status === 'failed'))
+
+      const { own, stopped, summary } = yield* failuresJudged(again ?? { revision: pipeline.head }, failedAgain)
 
       if (stopped.length > 0 && own.length === 0) return new NeedsYou({ at, reason: infrastructureReason(summary) })
 
       if (again?.passed !== true || failedAgain.length > 0)
         return new FailedAgain({
-          checks: own.map(check => ({ name: check.name, failedTests: check.failedTests ?? [] })),
+          checks: own.filter(isFailing).map(check => ({ name: check.name, failedTests: check.failedTests ?? [] })),
           ...(stopped.length === 0 ? undefined : { stopped: { stopped, summary } })
         })
 
       if (recordStale) {
         yield* reportPipeline('failing-again-report', {
           changeRequestId: charge.changeRequestId,
-          verification: 'failing-again'
+          verification: passedIn
         })
         yield* recorded(
           'ci-fix-stale',
@@ -1846,7 +1868,11 @@ export const failureRechecked = step('failureRechecked', {
         )
       }
 
-      return { _tag: 'Onward' as const, at, ...(recordStale ? undefined : { stale: true }) }
+      return {
+        _tag: 'Onward' as const,
+        at,
+        ...(recordStale ? undefined : { stale: true, ...(passedIn === failingAgain ? undefined : { passedIn }) })
+      }
     })
 })
 
@@ -2232,7 +2258,7 @@ export const targetVerified = step('targetVerified', {
 
       const tier = yield* landingTier('target-forge-checks', charge.changeRequestId)
 
-      const checked = yield* verify('target-verify', {
+      const checked = yield* verifyPastOverload('target-verify', {
         revision: pipeline.head,
         checks,
         ...(tier === undefined ? undefined : { tier })
@@ -2249,7 +2275,7 @@ export const targetVerified = step('targetVerified', {
       if (checked.passed) return new TargetPassed({ at })
 
       const { own, stopped, summary } = yield* failuresJudged(
-        checked.revision,
+        checked,
         checked.checks.filter(check => check.status === 'failed' && !check.preExisting)
       )
 
@@ -2730,7 +2756,7 @@ const failureWeighed = (charge: Charge, at: Conducting, pipeline: PipelineStatus
       if (rechecked.stale === true) {
         yield* reportPipeline('failing-again-report', {
           changeRequestId: charge.changeRequestId,
-          verification: 'looked/failureRechecked/failing-again'
+          verification: `looked/failureRechecked/${rechecked.passedIn ?? failingAgain}`
         })
         yield* recorded(
           'ci-fix-stale',

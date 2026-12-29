@@ -2235,7 +2235,7 @@ const outputOf = (
  */
 export default defineLoop({
   id: 'review',
-  version: '4.6.0',
+  version: '4.6.1',
   intent: {
     goal: 'Review the ChangeRequest or revision range it was given and return the findings.',
     doneWhen: [
