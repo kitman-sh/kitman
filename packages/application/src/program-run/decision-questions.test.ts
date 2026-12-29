@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { decisionFromRow } from './decision-questions'
+import { acceptsDrafts, decisionFromRow } from './decision-questions'
 
 it('masks secret fields in a stored structured recommendation without hiding the other values', () => {
   const decision = decisionFromRow({
@@ -18,4 +18,12 @@ it('masks secret fields in a stored structured recommendation without hiding the
   })
 
   expect(decision?.recommendation).toEqual({ value: { password: '[REDACTED:secret]', count: 2 }, why: 'Use two.' })
+})
+
+it("lets an agent's Question take a drafted option, and not the one Kitman asks about a Step's refused push", () => {
+  const asked = { stepAttemptId: 'attempt-1', refusedPush: null, draftsJson: null }
+
+  expect(acceptsDrafts(asked)).toBe(true)
+  expect(acceptsDrafts({ ...asked, refusedPush: 'working' })).toBe(false)
+  expect(acceptsDrafts({ ...asked, refusedPush: 'finished' })).toBe(false)
 })

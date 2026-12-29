@@ -208,26 +208,29 @@ describe('StepAttempt MCP tools', () => {
     })
   )
 
-  it.effect('ask takes an answer in words beside its options when the agent asks for one, and returns the words', () =>
-    Effect.gen(function* () {
-      const words = 'Neither: fix the failing deploys first.'
-      const { call, requests, options } = tools(() => Response.json(question('answered', words)))
+  it.effect(
+    'ask in the old shape takes an answer in words beside its options, returns the words, and is not what the tool advertises',
+    () =>
+      Effect.gen(function* () {
+        const words = 'Neither: fix the failing deploys first.'
+        const { call, requests, options } = tools(() => Response.json(question('answered', words)))
 
-      const result = yield* call('ask', {
-        prompt: 'Which identity provider?',
-        options: ['Okta', 'Entra'],
-        recommended: 'Okta',
-        recommendationReason: 'The team already uses it.',
-        freeText: true
-      })
+        const result = yield* call('ask', {
+          prompt: 'Which identity provider?',
+          options: ['Okta', 'Entra'],
+          recommended: 'Okta',
+          recommendationReason: 'The team already uses it.',
+          freeText: true
+        })
 
-      expect(result.structuredContent).toEqual({ answer: words, questionId: 'question-1' })
-      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toMatchObject({
-        options: ['Okta', 'Entra'],
-        freeText: true
+        expect(result.structuredContent).toEqual({ answer: words, questionId: 'question-1' })
+        expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toMatchObject({
+          options: ['Okta', 'Entra'],
+          freeText: true
+        })
+        expect(options.get('ask')).toHaveProperty('inputSchema.properties.question')
+        expect(options.get('ask')).not.toHaveProperty('inputSchema.properties.freeText')
       })
-      expect(options.get('ask')).toHaveProperty('inputSchema.properties.freeText')
-    })
   )
 
   it.effect('ask puts no split that also takes an answer in words', () =>
