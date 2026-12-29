@@ -1,3 +1,4 @@
+import { maxFailedTests, printedNotReported } from '@kitman/core/test-report'
 import { GateProof, VerificationEnvironment } from '@kitman/core/work-unit'
 import * as Schema from 'effect/Schema'
 import type { LoopOutcome } from './define'
@@ -133,12 +134,36 @@ const codeSpan = (name: string) => {
   return longestRun === 0 ? `${fence}${line}${fence}` : `${fence} ${line} ${fence}`
 }
 
+/** Failed tests as a reason names them: the first 10 as code, and how many more. */
+export const listedTests = (tests: readonly string[]) => testList(tests.map(codeSpan))
+
+const sameTest = (one: string, other: string) =>
+  printedNotReported([one], [other]).length === 0 || printedNotReported([other], [one]).length === 0
+
+/**
+ * The failed tests both runs of one check name. Undefined when they cannot tell: a run names none, or they share none
+ * and a list is long enough to have left some out.
+ */
+export const failedInBoth = (
+  first: Pick<EvidenceCheck, 'failedTests'>,
+  again: Pick<EvidenceCheck, 'failedTests'>
+): readonly string[] | undefined => {
+  const before = first.failedTests ?? []
+  const after = again.failedTests ?? []
+
+  if (before.length === 0 || after.length === 0) return undefined
+  const both = after.filter(test => before.some(other => sameTest(other, test)))
+  const mayLackSome = [before, after].some(tests => tests.length >= maxFailedTests)
+
+  return both.length === 0 && mayLackSome ? undefined : both
+}
+
 export const failsOn = (
   side: 'base' | 'head',
   check: Pick<EvidenceCheck, 'name' | 'failedTests'>,
   tree: string | undefined
 ) =>
-  `${check.name} fails on the ${side} tree ${tree}${check.failedTests === undefined || check.failedTests.length === 0 ? '' : `: ${testList(check.failedTests.map(codeSpan))}`}`
+  `${check.name} fails on the ${side} tree ${tree}${check.failedTests === undefined || check.failedTests.length === 0 ? '' : `: ${listedTests(check.failedTests)}`}`
 
 const joinClauses = (clauses: readonly string[]) =>
   clauses.length <= 1 ? (clauses[0] ?? '') : `${clauses.slice(0, -1).join(', ')} and ${clauses[clauses.length - 1]}`

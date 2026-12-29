@@ -6,6 +6,7 @@ import {
   defineLoop,
   ScopeJudgement,
   evidenceGate,
+  failedInBoth,
   judgeMeasurement,
   notRunBeyond,
   scriptedFailure,
@@ -448,5 +449,42 @@ describe('notRunBeyond', () => {
       )
     ).toEqual([skipped('t2', 'b'), 'e2e: not configured'])
     expect(notRunBeyond(['e2e: not configured'], ['e2e: not configured'])).toEqual([])
+  })
+})
+
+describe('failedInBoth', () => {
+  const of = (...failedTests: readonly string[]) => ({ failedTests })
+
+  it('names the tests both runs failed, and none when they failed others', () => {
+    expect(failedInBoth(of('a.test.ts > adds', 'b.test.ts > reads'), of('b.test.ts > reads'))).toEqual([
+      'b.test.ts > reads'
+    ])
+    expect(failedInBoth(of('a.test.ts > adds'), of('b.test.ts > reads'))).toEqual([])
+  })
+
+  it('knows a test by its file from the workspace or the root, whichever run names it so', () => {
+    const fromRoot = of('packages/core/src/a.test.ts > adds')
+    const fromWorkspace = of('src/a.test.ts > adds')
+
+    expect(failedInBoth(fromRoot, fromWorkspace)).toHaveLength(1)
+    expect(failedInBoth(fromWorkspace, fromRoot)).toHaveLength(1)
+  })
+
+  it('knows a test one run names without its file, whichever run does', () => {
+    expect(failedInBoth(of('a.test.ts > suite > adds'), of('suite > adds'))).toHaveLength(1)
+    expect(failedInBoth(of('suite > adds'), of('a.test.ts > suite > adds'))).toHaveLength(1)
+  })
+
+  it('cannot tell when a run names no failed test', () => {
+    expect(failedInBoth({}, of('a.test.ts > adds'))).toBeUndefined()
+    expect(failedInBoth(of('a.test.ts > adds'), of())).toBeUndefined()
+  })
+
+  it('cannot tell that none failed twice from a list that may leave some out', () => {
+    const full = of(...Array.from({ length: 50 }, (_, index) => `a.test.ts > case ${index}`))
+
+    expect(failedInBoth(full, of('b.test.ts > reads'))).toBeUndefined()
+    expect(failedInBoth(of('b.test.ts > reads'), full)).toBeUndefined()
+    expect(failedInBoth(full, of('a.test.ts > case 7'))).toEqual(['a.test.ts > case 7'])
   })
 })

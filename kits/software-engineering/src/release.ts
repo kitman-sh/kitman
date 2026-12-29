@@ -19,7 +19,9 @@ import {
   type Comparison,
   defineLoop,
   DeployTargetName,
+  failedInBoth,
   letGo,
+  listedTests,
   recordRelease,
   release,
   type ReleaseChange,
@@ -593,12 +595,16 @@ const gateFailureData = (first: VerifyResult, retry: VerifyResult, failed: reado
   checks: failed.map(check => {
     const again = retry.checks.find(other => other.name === check.name)
     const outputTail = again?.status === 'failed' ? again.outputTail : check.outputTail
+    const both = again === undefined ? undefined : failedInBoth(check, again)
 
     return {
       name: check.name,
       failedEvidenceId: check.evidenceId,
       ...(again === undefined ? undefined : { retryEvidenceId: again.evidenceId }),
-      ...(outputTail === undefined ? undefined : { outputTail })
+      ...(outputTail === undefined ? undefined : { outputTail }),
+      ...(check.failedTests === undefined ? undefined : { failedTests: check.failedTests }),
+      ...(again?.failedTests === undefined ? undefined : { retryFailedTests: again.failedTests }),
+      ...(both === undefined || both.length === 0 ? undefined : { failedInBoth: both })
     }
   }),
   ...(first.environment === undefined && retry.environment === undefined
@@ -620,6 +626,49 @@ const ranAlone = (result: VerifyResult) => {
   return [environment.started, environment.finished].every(
     ({ otherWork }) => (otherWork.compute ?? otherWork.verifications + otherWork.agentSteps) === 0
   )
+}
+
+/** A check that failed on both runs, with the tests that failed both times where the runs tell. */
+type FailedTwice = {
+  readonly name: string
+  readonly first: EvidenceCheck | undefined
+  readonly again: EvidenceCheck | undefined
+  readonly both: readonly string[] | undefined
+}
+
+const failedTwice = (first: VerifyResult, retry: VerifyResult, name: string): FailedTwice => {
+  const before = first.checks.find(check => check.name === name && check.status === 'failed')
+  const again = retry.checks.find(check => check.name === name)
+
+  return {
+    name,
+    first: before,
+    again,
+    both: before === undefined || again === undefined ? undefined : failedInBoth(before, again)
+  }
+}
+
+const failedOnOtherTests = ({ both }: FailedTwice) => both?.length === 0
+
+const namesOf = (checks: readonly FailedTwice[]) => checks.map(check => check.name).join(', ')
+
+const rounded = (load: number) => Math.round(load * 10) / 10
+
+const hostLoad = (run: string, { environment }: VerifyResult) => {
+  const [started, finished] = [environment?.started.loadAverage[0], environment?.finished.loadAverage[0]]
+
+  return environment === undefined || started === undefined || finished === undefined
+    ? `The ${run}'s Runner did not report its load.`
+    : `The ${run}'s host had a load of ${rounded(started)} when it started and ${rounded(finished)} when it finished, on ${environment.cores} cores.`
+}
+
+const unrepeatedReason = (first: VerifyResult, retry: VerifyResult, checks: readonly FailedTwice[]) => {
+  const listed = checks.map(
+    check =>
+      `${check.name} (first run: ${listedTests(check.first?.failedTests ?? [])}, retry: ${listedTests(check.again?.failedTests ?? [])})`
+  )
+
+  return `These checks failed at ${retry.revision}, and again in a fresh checkout of it, but no single test failed both times, so the code is not shown to fail them: ${listed.join(', ')}. ${hostLoad('first run', first)} ${hostLoad('retry', retry)}`
 }
 
 const serviceTries = 3
@@ -661,8 +710,9 @@ const verifyOnceServicesStart = (name: string, request: Parameters<typeof verify
  * Proves the revision to release before anyone is asked: the repository's checks pass on it, or its pipeline passed on the
  * same tree in the last day, as it did when the work landed. A failed check runs once more
  * in a fresh checkout, alone on its Runner process; one that passes there is recorded as an environment failure, and
- * one that fails there too as the code's, each with how busy the Runner was on both runs. Either run is tried again while
- * its services do not start, which says nothing about the code.
+ * one that fails there too as the code's, each with how busy the Runner was on both runs. One whose runs failed different
+ * tests is not charged to the code, but fails the gate, as no run passed. Either run is tried again while its services do
+ * not start, which says nothing about the code.
  */
 export const gate = step('gate', {
   payload: {
@@ -720,25 +770,53 @@ export const gate = step('gate', {
       const failing = retry.checks.filter(check => check.status !== 'passed').map(check => check.name)
 
       if (!retry.passed || retry.checks.length === 0 || failing.length > 0) {
-        const charged = failing.length > 0 ? failing : failed.map(check => check.name)
-        const listed = charged.join(', ')
-
-        const data = gateFailureData(
-          first,
-          retry,
-          failed.filter(check => charged.includes(check.name))
+        const again = (failing.length > 0 ? failing : failed.map(check => check.name)).map(name =>
+          failedTwice(first, retry, name)
         )
+
+        const unrepeated = again.filter(failedOnOtherTests)
+        const charged = again.filter(check => !failedOnOtherTests(check))
+
+        const dataOf = (checks: readonly FailedTwice[]) =>
+          gateFailureData(
+            first,
+            retry,
+            checks.flatMap(check => (check.first === undefined ? [] : [check.first]))
+          )
+
+        const notCharged = unrepeated.length === 0 ? undefined : unrepeatedReason(first, retry, unrepeated)
+
+        if (notCharged !== undefined)
+          yield* artifact('unrepeated-failure', {
+            kind: 'gate_unrepeated_failure',
+            title: `${namesOf(unrepeated)} failed twice at ${retry.revision}, each time on other tests`,
+            text: notCharged,
+            data: dataOf(unrepeated)
+          })
+
+        if (notCharged !== undefined && charged.length === 0)
+          return yield* new GateFailed({ reason: notCharged, revision: retry.revision })
+
+        const names = namesOf(charged)
+
+        const listed = charged
+          .map(({ name, both }) => (both === undefined ? name : `${name} (failed both times: ${listedTests(both)})`))
+          .join(', ')
+
+        const reasonWith = (reason: string) => (notCharged === undefined ? reason : `${reason}. ${notCharged}`)
 
         if (ranAlone(retry)) {
           yield* artifact('code-failure', {
             kind: 'gate_code_failure',
-            title: `${listed} failed at ${retry.revision}, and again alone on its Runner process`,
+            title: `${names} failed at ${retry.revision}, and again alone on its Runner process`,
             text: `These checks failed at ${retry.revision}, and again in a fresh checkout of it with no other Verification or agent Step on its Runner process, so the code fails them: ${listed}.`,
-            data
+            data: dataOf(charged)
           })
 
           return yield* new GateFailed({
-            reason: `The checks fail at ${retry.revision}, and again alone on its Runner process in a fresh checkout: ${listed}`,
+            reason: reasonWith(
+              `The checks fail at ${retry.revision}, and again alone on its Runner process in a fresh checkout: ${listed}`
+            ),
             revision: retry.revision
           })
         }
@@ -746,13 +824,15 @@ export const gate = step('gate', {
         // A retry that did not run alone, as on a Runner that does not report how, cannot tell the code from its load.
         yield* artifact('unisolated-failure', {
           kind: 'gate_unisolated_failure',
-          title: `${listed} failed at ${retry.revision}, and again beside other work`,
+          title: `${names} failed at ${retry.revision}, and again beside other work`,
           text: `These checks failed at ${retry.revision}, and again in a fresh checkout of it that did not run alone on its Runner process, so the code or that work may fail them: ${listed}.`,
-          data
+          data: dataOf(charged)
         })
 
         return yield* new GateFailed({
-          reason: `The checks fail at ${retry.revision}, and again in a fresh checkout that did not run alone: ${listed}`,
+          reason: reasonWith(
+            `The checks fail at ${retry.revision}, and again in a fresh checkout that did not run alone: ${listed}`
+          ),
           revision: retry.revision
         })
       }
@@ -1182,7 +1262,7 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
 export const releaseWith = (versioning: ReleaseVersioning = {}) =>
   defineLoop({
     id: 'release',
-    version: '5.9.0',
+    version: '5.10.0',
     intent: {
       goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
       doneWhen: [
