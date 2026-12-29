@@ -40,8 +40,13 @@ const question = (deployFiles: DeployFilesQuestion): Question => ({
   stepKey: 'deploy',
   waitId: 'wait-1',
   prompt: 'The prompt in words',
-  options: ['Approve', 'Refuse'],
-  optionDescriptions: { Approve: 'Runs this deploy', Refuse: 'Runs nothing' },
+  decision: {
+    options: [
+      { id: 'approve', label: 'Approve', consequence: 'Runs this deploy' },
+      { id: 'refuse', label: 'Refuse', consequence: 'Runs nothing' }
+    ],
+    recommendation: { option: 'refuse', why: 'Read the files first.' }
+  },
   deployFiles,
   humanOnly: true,
   acceptsDrafts: false,
@@ -73,14 +78,28 @@ describe('the Question that approves a deploy', () => {
 
     const answers = wrapper.findAll('[data-question-option]')
 
-    expect(answers.map(option => option.attributes('data-question-option'))).toEqual(['Approve', 'Refuse'])
+    expect(answers.map(option => option.attributes('data-question-option'))).toEqual(['approve', 'refuse'])
+    expect(answers.map(option => option.text())).toEqual([
+      expect.stringContaining('Runs this deploy'),
+      expect.stringContaining('Read the files first.')
+    ])
     expect(answers.map(option => option.attributes('aria-checked'))).toEqual(['false', 'false'])
 
     await wrapper.get('.kitman-question').trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('answer')).toBeUndefined()
 
     await answers[1]?.trigger('click')
-    expect(wrapper.emitted('answer')).toEqual([['Refuse']])
+    expect(wrapper.emitted('answer')).toEqual([['refuse']])
+  })
+
+  test('still offers the answers of a Question that was open before the decision schema', async () => {
+    const { decision: _decision, ...asked } = question(changed)
+
+    const view = questionView({ ...asked, options: ['Approve', 'Refuse'] })
+    const wrapper = await mountSuspended(QuestionForm, { props: { view } })
+
+    await wrapper.findAll('[data-question-option]')[0]?.trigger('click')
+    expect(wrapper.emitted('answer')).toEqual([['Approve']])
   })
 
   test('says that a first deploy has nothing approved before, and which newer tag supplies the script', async () => {
