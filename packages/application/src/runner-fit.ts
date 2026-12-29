@@ -392,6 +392,7 @@ export const verificationNeedColumns = {
   compare: sql<boolean>`${runVerifications.compareJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
+  heldWork: sql<boolean>`${runVerifications.heldWorkJson} IS NOT NULL`,
   namesSecrets,
   resourceClass: workUnits.resourceClass,
   requestedByUserId: runRequester,
@@ -409,6 +410,7 @@ type VerificationNeeds = {
   readonly compare: boolean
   readonly command: boolean
   readonly profile: boolean
+  readonly heldWork: boolean
   readonly namesSecrets: boolean
   readonly resourceClass: ResourceClass
   readonly requestedByUserId: string | null
@@ -428,6 +430,7 @@ const verificationCapabilities = (verification: VerificationNeeds): readonly Run
     ['compare', compare],
     ['command', command],
     ['profile', profile || command || deploy || measure],
+    ['finishedWork', verification.heldWork],
     ['isolate', verification.resourceClass === 'exclusive' && verification.namedDeploy === null],
     ['deployBesideSlots', verification.namedDeploy !== null],
     ['deployFromRelease', verification.namedDeploy !== null],
@@ -444,6 +447,7 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   capabilities: verificationCapabilities(verification),
   projectPlatform: verification.verificationPlatform,
   ...(!verification.namesSecrets &&
+  !verification.heldWork &&
   (verification.profile || verification.measure || (verification.command && !verification.deployCommand))
     ? { environment: 'checks' }
     : undefined),

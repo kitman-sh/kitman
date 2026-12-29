@@ -4,6 +4,7 @@ import { resourcePool, type ResourceClass } from '@kitman/core/resource-class'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import { effectiveCores } from './thread-budget'
+import type { HeldBack } from './verification-executor'
 
 type Verified = Pick<VerificationWorkUnit, 'id' | 'resourceClass'>
 
@@ -73,7 +74,7 @@ export const withVerificationEnvironment =
       readonly running: Effect.Effect<ReadonlyMap<string, RunningWork>>
     }
   ) =>
-  <E, R>(execution: Effect.Effect<WorkUnitOutcome, E, R>): Effect.Effect<WorkUnitOutcome, E, R> =>
+  <E, R>(execution: Effect.Effect<WorkUnitOutcome | HeldBack, E, R>): Effect.Effect<WorkUnitOutcome | HeldBack, E, R> =>
     Effect.gen(function* () {
       const started = yield* loadNow(work, input.machine, input.running)
       const outcome = yield* execution

@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import type { AgentStepWorkUnit } from '@kitman/core'
+import * as ByteSize from 'effect/ByteSize'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import type { AgentStepRun, AskAboutRefusedPush } from './agent-step-executor'
@@ -12,42 +13,19 @@ import {
   submitted,
   work
 } from './agent-step-executor.test-support'
+import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
-
-const workflow = '.github/workflows/images.yml'
+import { fetchedByAPerson, refusesWorkflows, workflow } from './guarded-forge.test-support'
+import { bundled } from './refused-push'
+import { TestFailure } from '@kitman/core/test-failure'
 
 const checkpointRef = 'refs/kitman/checkpoints/run-1/attempt-1'
 
-/** Refuses, as GitHub does, a push of commits new to it that change a workflow file, until `granted`. */
 const guardedForge = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
   const origin = yield* forge
-  const hook = `${origin}/hooks/update`
+  const github = yield* refusesWorkflows(origin)
 
-  yield* fs.writeFileString(
-    hook,
-    `#!/bin/sh
-[ -e "${origin}/granted" ] && exit 0
-for commit in $(git rev-list "$3" --not --all 2>/dev/null); do
-  file=$(git diff-tree -r -m --root --no-commit-id --name-only "$commit" -- .github/workflows | head -n 1)
-  if [ -n "$file" ]; then
-    printf 'refusing to allow a GitHub App to create or update workflow \\140%s\\140 without \\140workflows\\140 permission\\n' "$file" >&2
-    exit 1
-  fi
-done
-`
-  )
-  yield* fs.chmod(hook, 0o755)
-
-  const git = (...args: string[]) => Effect.map(runCommand('git', ['-C', origin, ...args]), out => out.trim())
-  yield* git('config', 'core.hooksPath', `${origin}/hooks`)
-
-  return {
-    origin,
-    git,
-    granted: fs.writeFileString(`${origin}/granted`, ''),
-    branchHolds: (branch: string, path: string) => git('show', `${branch}:${path}`)
-  }
+  return { ...github, origin, branchHolds: (branch: string, path: string) => github.git('show', `${branch}:${path}`) }
 })
 
 /** A person's side: what was asked of them, and Kitman's record of the Step's checkpoints under any attempt. */
@@ -127,6 +105,96 @@ describe('a push the forge refuses for a workflow file', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live('asks about the last checkpoint of a failed attempt, and says why it failed and where its work is', () =>
+    Effect.gen(function* () {
+      const { origin } = yield* guardedForge
+      const person = yield* asked
+
+      const outcome = yield* agentStepExecutor({
+        rootDir: yield* newRoot,
+        heartbeat: () => Effect.succeed({ settled: false }),
+        ...person.input,
+        runAgent: (_work, worktree) =>
+          Effect.as(writesWorkflow(worktree), { status: 'failed' as const, summary: 'The agent gave up' })
+      })(work(origin))
+
+      expect(person.questions).toEqual([{ file: workflow, missing: 'workflows permission' }])
+      expect(outcome).toMatchObject({ status: 'failed' })
+
+      for (const said of ['The agent gave up', workflow, 'workflows permission', checkpointRef])
+        expect(outcome).toHaveProperty('failureSummary', expect.stringContaining(said))
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live(
+    'says where the finished work is when Kitman could not record it',
+    () =>
+      Effect.gen(function* () {
+        const { origin, git } = yield* guardedForge
+        const person = yield* asked
+
+        const outcome = yield* agentStepExecutor({
+          rootDir: yield* newRoot,
+          heartbeat: () => Effect.succeed(submitted),
+          ...person.input,
+          checkpoints: {
+            ...person.input.checkpoints,
+            save: () => Effect.fail(new TestFailure({ message: 'Kitman is away' }))
+          },
+          runAgent: finishes
+        })(work(origin))
+
+        expect(person.questions).toEqual([])
+        expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining(checkpointRef) })
+        expect(yield* git('rev-parse', '--verify', checkpointRef)).toMatch(/^[0-9a-f]{40}$/)
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    60_000
+  )
+
+  it.live('leaves the history the work began from out of a bundle too large with it', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      yield* committed(origin, 'release', { 'release.md': 'release\n' })
+      const fs = yield* FileSystem.FileSystem
+      const worktree = `${yield* newRoot}/worktree`
+
+      const git = (...args: string[]) =>
+        Effect.map(
+          runCommand('git', ['-C', worktree, '-c', 'user.name=Kitman', '-c', 'user.email=k@example.test', ...args]),
+          out => out.trim()
+        )
+
+      yield* runCommand('git', ['clone', '--quiet', '--branch', 'release', origin, worktree])
+      yield* settleCheckout(worktree)
+      yield* fs.writeFileString(`${worktree}/work.md`, 'work\n')
+      yield* git('add', '--all')
+      yield* git('commit', '--quiet', '-m', 'work')
+
+      const work = {
+        ref: checkpointRef,
+        revision: yield* git('rev-parse', 'HEAD'),
+        since: 'origin/main',
+        base: 'origin/release'
+      }
+
+      /** The commits a clone must have to read the bundle. */
+      const buildsOn = (checkpoint: string) =>
+        Effect.map(
+          runCommand('sh', [
+            '-c',
+            `cd "$0" && git show ${checkpoint}:kitman-work.bundle > ../read.bundle && sed -n 's/^-\\([0-9a-f]*\\).*/\\1/p;/^$/q' ../read.bundle`,
+            worktree
+          ]),
+          out => out.trim()
+        )
+
+      expect(yield* buildsOn(yield* bundled(worktree, work))).toBe(yield* git('rev-parse', 'origin/main'))
+      expect(yield* buildsOn(yield* bundled(worktree, work, ByteSize.zero))).toBe(
+        yield* git('rev-parse', 'origin/release')
+      )
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   const held = Effect.gen(function* () {
     const github = yield* guardedForge
     const person = yield* asked
@@ -158,18 +226,8 @@ describe('a push the forge refuses for a workflow file', () => {
         { file: workflow, missing: 'workflows permission', commit: expect.stringMatching(/^[0-9a-f]{40}$/) }
       ])
 
-      // What the Question tells a person to run.
-      const elsewhere = yield* newRoot
-      const git = (...args: string[]) => runCommand('git', ['-C', elsewhere, ...args])
-      yield* runCommand('git', ['clone', '--quiet', github.origin, elsewhere])
-      yield* git('fetch', '--quiet', 'origin', checkpointRef)
-      yield* runCommand('sh', [
-        '-c',
-        'cd "$0" && git show FETCH_HEAD:kitman-work.bundle > kitman-work.bundle',
-        elsewhere
-      ])
-      yield* git('fetch', '--quiet', 'kitman-work.bundle', checkpointRef)
-      expect(yield* git('show', `${person.questions[0]?.commit}:${workflow}`)).toBe('on: push\n')
+      const { git } = yield* fetchedByAPerson(github.origin, checkpointRef)
+      expect(yield* git('show', `${person.questions[0]?.commit}:${workflow}`)).toBe('on: push')
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
@@ -193,23 +251,13 @@ describe('a push the forge refuses for a workflow file', () => {
     Effect.gen(function* () {
       const { github, person, resumed } = yield* held
       const fs = yield* FileSystem.FileSystem
-      const elsewhere = yield* newRoot
-
-      const git = (...args: string[]) =>
-        runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
-
-      yield* runCommand('git', ['clone', '--quiet', github.origin, elsewhere])
-      yield* git('fetch', '--quiet', 'origin', checkpointRef)
-      yield* runCommand('sh', ['-c', 'cd "$0" && git show FETCH_HEAD:kitman-work.bundle > ../person.bundle', elsewhere])
-      yield* git('fetch', '--quiet', '../person.bundle', checkpointRef)
+      const { clone, git } = yield* fetchedByAPerson(github.origin, checkpointRef)
       yield* git('checkout', '--quiet', '--detach', String(person.questions[0]?.commit))
-      yield* fs.writeFileString(`${elsewhere}/added.md`, 'added\n')
+      yield* fs.writeFileString(`${clone}/added.md`, 'added\n')
       yield* git('add', 'added.md')
       yield* git('commit', '--quiet', '-m', 'Added by a person')
-      const theirs = (yield* git('rev-parse', 'HEAD')).trim()
-      yield* fs.writeFileString(`${github.origin}/granted`, '')
-      yield* git('push', '--quiet', 'origin', 'HEAD:refs/heads/kitman/run/run-1')
-      yield* fs.remove(`${github.origin}/granted`)
+      const theirs = yield* git('rev-parse', 'HEAD')
+      yield* github.asAPerson(git('push', '--quiet', 'origin', 'HEAD:refs/heads/kitman/run/run-1'))
 
       expect(yield* resumed()).toMatchObject({ status: 'completed', revision: theirs })
       expect(person.questions).toHaveLength(1)
@@ -252,12 +300,10 @@ describe('a push the forge refuses for a workflow file', () => {
       const github = yield* guardedForge
       const person = yield* asked
       const fs = yield* FileSystem.FileSystem
-      yield* github.granted
       yield* committed(github.origin, 'fix/theirs', { 'theirs.md': 'theirs\n' })
       const from = yield* github.git('rev-parse', 'fix/theirs')
       yield* committed(github.origin, 'main', { 'main.md': 'main\n' })
       const target = yield* github.git('rev-parse', 'main')
-      yield* fs.remove(`${github.origin}/granted`)
       // GitHub also refuses a merge that brings a workflow file to the branch.
       yield* fs.writeFileString(
         `${github.origin}/hooks/update`,

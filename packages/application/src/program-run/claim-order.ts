@@ -99,7 +99,7 @@ export interface WorkWaitingOnRunner {
 
 type VerificationCapability = Exclude<
   RunnerCapability,
-  'applyChange' | 'finishedWork' | 'deployBesideSlots' | 'deployFromRelease' | 'deploySecrets'
+  'applyChange' | 'deployBesideSlots' | 'deployFromRelease' | 'deploySecrets'
 >
 
 const VerificationCapabilities: readonly VerificationCapability[] = [
@@ -110,7 +110,8 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
   'versions',
   'command',
   'profile',
-  'isolate'
+  'isolate',
+  'finishedWork'
 ]
 
 const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolean> => ({
@@ -121,7 +122,8 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
   versions: claimant.readsVersions === true,
   command: claimant.runsCommands === true,
   profile: claimant.readsProfiles === true,
-  isolate: claimant.isolates === true
+  isolate: claimant.isolates === true,
+  finishedWork: claimant.pushesFinishedWork === true
 })
 
 const needsCapability: Record<VerificationCapability, SQL | undefined> = {
@@ -132,7 +134,8 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
   profile: readsBaseProfile,
-  isolate: eq(workUnits.resourceClass, 'exclusive')
+  isolate: eq(workUnits.resourceClass, 'exclusive'),
+  finishedWork: isNotNull(runVerifications.heldWorkJson)
 }
 
 /** The kinds to claim, first to last, and the replica's turn that order was read on, when the order depends on it. */
@@ -361,7 +364,8 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       compares: true,
                       runsCommands: true,
                       readsProfiles: true,
-                      isolates: true
+                      isolates: true,
+                      pushesFinishedWork: true
                     },
                     now
                   ),

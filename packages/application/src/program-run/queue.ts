@@ -62,6 +62,7 @@ import {
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 import { awaitsDeployApproval } from '../named-deploys'
+import { awaitsRefusedPush } from './refused-push'
 import { attachedWork, unpausedRun } from '../runner-eligibility'
 import {
   ableRunners,
@@ -158,6 +159,7 @@ const workNeed = (
     readonly compare: boolean
     readonly command: boolean
     readonly profile: boolean
+    readonly heldWork: boolean
     readonly namesSecrets: boolean
     readonly resourceClass: ResourceClass
     readonly requestedByUserId: string | null
@@ -291,7 +293,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
                 notExists(parkedOnQuestion(db))
               )
             ),
-            not(awaitsDeployApproval(workUnits.id))
+            not(awaitsDeployApproval(workUnits.id)),
+            not(awaitsRefusedPush(workUnits.id))
           )
         )
 

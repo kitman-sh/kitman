@@ -1,0 +1,159 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "d3367f01-098a-4812-8b15-83b56e9b81ee",
+  "prevIds": [
+    "09061c44-d9cb-49d2-9f87-2e6c0972fbde"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "refused_push"
+      ],
+      "writes": [
+        "s|col|public.questions.refused_push",
+        "n|col|public.questions.refused_push",
+        "e|col|public.questions.refused_push"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "held_verification_id"
+      ],
+      "writes": [
+        "s|col|public.questions.held_verification_id",
+        "n|col|public.questions.held_verification_id",
+        "e|col|public.questions.held_verification_id"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "held_work_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.held_work_json",
+        "n|col|public.run_verifications.held_work_json",
+        "e|col|public.run_verifications.held_work_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "questions",
+        "questions_open_held_verification_uidx"
+      ],
+      "writes": [
+        "s|idx|public.questions_open_held_verification_uidx",
+        "n|idx|public.questions_open_held_verification_uidx",
+        "e|idx|public.questions_open_held_verification_uidx",
+        "n|rel|public.questions_open_held_verification_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public",
+        "n|col|public.questions.held_verification_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "refused_push",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "held_verification_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "held_work_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "questions_open_held_verification_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "held_verification_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"status\" = 'open' AND \"held_verification_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

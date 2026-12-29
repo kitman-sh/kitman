@@ -1798,10 +1798,11 @@ const startNextAttempt = (
       .where(eq(stepAttempts.id, attempt.id))
     yield* settleWorkUnit(tx, unit.id, 'failed', now)
     yield* failPendingSteers(tx, attempt.id)
+    // The next attempt goes on from the work Kitman asks about, so that Question stays.
     yield* tx
       .update(questions)
       .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
-      .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open')))
+      .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open'), stepWaitsOnQuestion))
 
     const [retry] = yield* tx
       .insert(stepAttempts)

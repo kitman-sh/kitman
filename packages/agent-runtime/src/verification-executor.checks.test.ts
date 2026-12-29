@@ -42,7 +42,8 @@ import {
   runLocalChecks,
   sampleMetrics,
   verificationExecutor,
-  type CheckRunFiles
+  type CheckRunFiles,
+  type HeldBack
 } from './verification-executor'
 import { noRepositoryNetwork } from './repository-profile'
 import {
@@ -707,14 +708,14 @@ describe('deploying from the released tag', () => {
     rootDir: string,
     step: keyof typeof deploySteps,
     released: Released
-  ): Effect.Effect<WorkUnitOutcome, Error, BunServices.BunServices> =>
+  ): Effect.Effect<WorkUnitOutcome | HeldBack, Error, BunServices.BunServices> =>
     verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up'), runsDeployScripts: true })({
       ...work(origin, 'origin/main'),
       checks: [],
       ...deploySteps[step](released)
     })
 
-  const said = ({ evidence }: WorkUnitOutcome) =>
+  const said = ({ evidence }: Pick<WorkUnitOutcome, 'evidence'>) =>
     evidence?.deployed?.detail ??
     (evidence?.commanded?.status === 'exited'
       ? evidence.commanded.lastLine.replace('kitman-deploy: deployed ', '')

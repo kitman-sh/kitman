@@ -3,7 +3,7 @@ import { createId, journalSuccess, mintStepCredential, type RefusedPush } from '
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { questions, stepAttempts, workUnits } from '@kitman/db'
-import { asc, eq } from 'drizzle-orm'
+import { and, asc, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { ClaimedAgentStep } from './program-run.store'
 import { contract, createProgramRunHarness, withDb, withOperations, withStore } from './program-run.store.test-support'
@@ -283,6 +283,68 @@ contract('A push the forge refused for a workflow file, against Postgres', () =>
       yield* run(answer(question?.id ?? '', 'Permission granted'))
       expect(yield* granted(claimed)).toBe(true)
       expect(yield* granted(other)).toBe(false)
+    })
+  )
+
+  it.live("takes no grant from a Loop's own Question, whatever it is named and offers", () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+      for (const step of ['x:push-refused', 'x:finished-push-refused:y']) {
+        yield* run(
+          withStore(store =>
+            store.putQuestion(lease, {
+              step,
+              prompt: 'Ship?',
+              options: ['Permission granted', 'No'],
+              deferredName: `ask/${step}`
+            })
+          )
+        )
+
+        const [question] = yield* run(
+          withDb(db =>
+            db
+              .select()
+              .from(questions)
+              .where(and(eq(questions.runId, admitted.id), eq(questions.status, 'open')))
+          )
+        )
+
+        yield* run(answer(question?.id ?? '', 'Permission granted'))
+      }
+
+      expect(yield* run(withStore(store => store.workflowsGranted(lease.workUnitId)))).toBe(false)
+    })
+  )
+
+  it.live('keeps the Question asked while the agent worked open for the next attempt, until the Step ends', () =>
+    Effect.gen(function* () {
+      const claimed = yield* run(claimedStep)
+      yield* run(ask(claimed))
+
+      const next = yield* run(
+        Effect.gen(function* () {
+          yield* withDb(db =>
+            db
+              .update(workUnits)
+              .set({ leaseExpiresAt: toDate(wallClockMillis() - 60_000) })
+              .where(eq(workUnits.id, claimed.attempt.id))
+          )
+
+          return yield* claimStepOf(claimed.run.id, { replica: replicaB })
+        })
+      )
+
+      expect(next.attempt.id).not.toBe(claimed.attempt.id)
+      yield* run(ask(next))
+      expect((yield* run(asked(claimed))).map(({ status }) => status)).toEqual(['open'])
+
+      yield* run(
+        withStore(store => store.completeAgentStep(stepLease(next), { status: 'failed', failureSummary: 'It broke' }))
+      )
+      expect((yield* run(asked(claimed))).map(({ status }) => status)).toEqual(['cancelled'])
     })
   )
 })

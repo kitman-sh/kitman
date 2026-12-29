@@ -2745,6 +2745,10 @@ export const questions = pgTable(
     approvesDeployFilesJson: jsonb('approves_deploy_files_json').$type<DeployFiles>(),
     /** What it shows of them, with the versions last approved, which its answer replaces; null for one asked before it was kept. */
     deployFilesQuestionJson: jsonb('deploy_files_question_json').$type<DeployFilesQuestion>(),
+    /** Kitman's own Question about a push the forge refused for a workflow file, while the agent works or once the work is finished: only its answer grants the Run that permission. */
+    refusedPush: text('refused_push').$type<'working' | 'finished'>(),
+    /** The verification whose finished work waits for the answer to its `refused_push`. */
+    heldVerificationId: text('held_verification_id'),
     pmMissionId: text('pm_mission_id'),
     /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
     pmTargetDate: date('pm_target_date', { mode: 'string' }),
@@ -2778,6 +2782,9 @@ export const questions = pgTable(
     uniqueIndex('questions_open_deploy_approval_uidx')
       .on(table.approvesDeployId)
       .where(sql`${table.status} = 'open' AND ${table.approvesDeployId} IS NOT NULL`),
+    uniqueIndex('questions_open_held_verification_uidx')
+      .on(table.heldVerificationId)
+      .where(sql`${table.status} = 'open' AND ${table.heldVerificationId} IS NOT NULL`),
     uniqueIndex('questions_run_deferred_uidx')
       .on(table.runId, table.deferredName)
       .where(sql`${table.deferredName} IS NOT NULL`),

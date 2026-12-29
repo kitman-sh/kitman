@@ -38,6 +38,7 @@ import {
   ResolvedChecks,
   TranscriptAppendEntry,
   WorkDomain,
+  HeldVerification,
   RefusedPush,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
@@ -321,6 +322,20 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
       lease: ProgramLease,
       ...RefusedPush.fields,
       commit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)))
+    },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * Keeps the commit of a finished `command` or train whose push the forge refused for a workflow file, and asks a person
+   * about it: once released, the verification is offered again when the Question closes, to push that commit.
+   */
+  Rpc.make('HoldRefusedPush', {
+    payload: {
+      lease: ProgramLease,
+      ...RefusedPush.fields,
+      ...HeldVerification.fields,
+      commit: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/))
     },
     success: Schema.Void,
     error: RunnerRpcError

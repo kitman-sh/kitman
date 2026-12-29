@@ -1,25 +1,27 @@
 import { createId, heldWorkBundle, type RefusedPush } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { questions, repoBindings, runs, stepAttempts, type ProgramStepLaunch } from '@kitman/db'
-import { and, eq, like, notLike, or, sql } from 'drizzle-orm'
+import { questions, repoBindings, runs, type runVerifications, stepAttempts, type ProgramStepLaunch } from '@kitman/db'
+import { and, eq, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
-import type { Transaction } from '../program-journal'
+import { ofStepOf, type Transaction } from '../program-journal'
 import { questionRow } from '../run.service'
 import { resumePoint } from '../step-checkpoints'
 import { announceQuestionWithPmTurnIn } from './questions'
 
 type StepAttempt = typeof stepAttempts.$inferSelect
 
-const workingSuffix = ':push-refused'
-
-const finishedInfix = ':finished-push-refused:'
-
 /** The Questions a Step waits on: not the one Kitman asks about a refused checkpoint while the agent works on. */
-export const stepWaitsOnQuestion = notLike(questions.waitId, `%${workingSuffix}`)
+export const stepWaitsOnQuestion = sql`${questions.refusedPush} IS DISTINCT FROM 'working'`
 
 /** The Questions an agent asked, not Kitman's own about a refused push. */
-export const agentAsked = and(stepWaitsOnQuestion, notLike(questions.waitId, `%${finishedInfix}%`))
+export const agentAsked = isNull(questions.refusedPush)
+
+/** The verification `workUnitId` holds finished work whose push waits for a person. */
+export const awaitsRefusedPush = (workUnitId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
+  SELECT 1 FROM ${questions} WHERE ${questions.heldVerificationId} = ${workUnitId} AND ${questions.status} = 'open'
+)`
 
 const permissionGranted = 'Permission granted'
 
@@ -35,7 +37,7 @@ export const workflowsGrantedIn = (q: Pick<Transaction, 'select'>, runId: string
     .where(
       and(
         eq(questions.runId, runId),
-        or(like(questions.waitId, `%${workingSuffix}`), like(questions.waitId, `%${finishedInfix}%`)),
+        isNotNull(questions.refusedPush),
         sql`${questions.answerJson}->>'value' = ${permissionGranted}`
       )
     )
@@ -58,7 +60,13 @@ type RefusedWork = RefusedPush & {
   readonly step: string
   readonly repository: string
   readonly branch: string
-  readonly ref: string | undefined
+}
+
+type HeldCommit = {
+  readonly ref: string
+  readonly commit: string
+  /** The branch is Kitman's alone and holds nothing but its last build. */
+  readonly replaces?: boolean
 }
 
 const askedWhileWorking = (refused: RefusedWork) => ({
@@ -76,7 +84,7 @@ const askedWhileWorking = (refused: RefusedWork) => ({
   recommendationReason: `It changes no permission. ${risk}`
 })
 
-const askedOnceFinished = (refused: RefusedWork, ref: string, commit: string) => ({
+const askedOnceFinished = (refused: RefusedWork, { ref, commit, replaces = false }: HeldCommit) => ({
   prompt: [
     `Step "${refused.step}" is finished, but GitHub refused to push it to ${refused.branch} in ${refused.repository}: it changes the workflow file ${refused.file}, and ${lacks(refused)}.`,
     '',
@@ -87,10 +95,10 @@ const askedOnceFinished = (refused: RefusedWork, ref: string, commit: string) =>
     `git fetch origin ${ref}`,
     `git show FETCH_HEAD:${heldWorkBundle} > ${heldWorkBundle}`,
     `git fetch ./${heldWorkBundle} ${ref}`,
-    `git push origin ${commit}:refs/heads/${refused.branch}`,
+    `git push ${replaces ? '--force ' : ''}origin ${commit}:refs/heads/${refused.branch}`,
     '```',
     '',
-    'After your answer the Run goes on from this commit; no agent does the work again.'
+    'After your answer the Run goes on from this commit; the work is not done again.'
   ].join('\n'),
   options: [permissionGranted, pushedByMe],
   optionDescriptions: {
@@ -101,11 +109,56 @@ const askedOnceFinished = (refused: RefusedWork, ref: string, commit: string) =>
   recommendationReason: `It changes no permission, and you see the workflow change before it lands. ${risk}`
 })
 
+const repositoryName = ({ owner, name }: typeof repoBindings.$inferSelect) => `${owner}/${name}`
+
+const lockedRun = (tx: Transaction, runId: string) =>
+  Effect.gen(function* () {
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
+
+    return run ?? (yield* new ApplicationNotFoundError('Run not found'))
+  })
+
+const askIn = (
+  tx: Transaction,
+  run: typeof runs.$inferSelect,
+  { prompt, options, ...advice }: ReturnType<typeof askedWhileWorking | typeof askedOnceFinished>,
+  about: Pick<typeof questions.$inferInsert, 'stepKey' | 'waitId'> &
+    Partial<Pick<typeof questions.$inferInsert, 'id' | 'stepAttemptId' | 'heldVerificationId' | 'deferredName'>> & {
+      readonly refusedPush: 'working' | 'finished'
+    },
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const requestedBy = run.triggerJson.metadata.requestedByUserId
+
+    const [stored] = yield* tx
+      .insert(questions)
+      .values({
+        id: createId(),
+        workspaceId: run.workspaceId,
+        teamId: run.teamId,
+        runId: run.id,
+        prompt,
+        options,
+        ...questionRow(advice),
+        humanOnly: true,
+        responderPolicyJson: {
+          eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],
+          allowWorkspaceAdmins: true
+        },
+        ...about
+      })
+      .returning()
+
+    if (stored === undefined) return yield* new ApplicationNotFoundError('Question not found')
+    yield* announceQuestionWithPmTurnIn(tx, run, stored, now)
+  })
+
 /**
  * Asks a person about a push of the attempt the forge refused for a workflow file, on its locked Run. With `commit`
  * its work is finished and its checkpoint holds it, and the attempt is marked to be pushed rather than run once the
- * Question closes. Without, the Question is asked once for the attempt, and not of a person who already said, in this
- * Run, that they push it themselves.
+ * Question closes. Without, the Question is asked once for the Step, its retries too, and not of a person who already
+ * said, in this Run, that they push it themselves.
  */
 export const askAboutRefusedPushIn = (
   tx: Transaction,
@@ -114,9 +167,7 @@ export const askAboutRefusedPushIn = (
   now: Date
 ) =>
   Effect.gen(function* () {
-    const [run] = yield* tx.select().from(runs).where(eq(runs.id, attempt.runId)).for('no key update').limit(1)
-
-    if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
+    const run = yield* lockedRun(tx, attempt.runId)
 
     const [repository] =
       attempt.repoBindingId === null
@@ -126,17 +177,9 @@ export const askAboutRefusedPushIn = (
     if (repository === undefined || attempt.checkout !== 'write' || attempt.branch === null)
       return yield* new ApplicationError('capability_denied', 'This Step pushes to no repository')
 
-    const { commit } = refused
-    const ref = (yield* resumePoint(tx, attempt))?.ref
-
-    const work = {
-      file: refused.file,
-      missing: refused.missing,
-      step: attempt.stepKey,
-      repository: `${repository.owner}/${repository.name}`,
-      branch: attempt.branch,
-      ref
-    }
+    const { commit, ...refusal } = refused
+    const work = { ...refusal, step: attempt.stepKey, repository: repositoryName(repository), branch: attempt.branch }
+    const about = { stepKey: attempt.stepKey, stepAttemptId: attempt.id }
 
     if (commit === undefined) {
       const [settled] = yield* tx
@@ -145,71 +188,109 @@ export const askAboutRefusedPushIn = (
         .where(
           and(
             eq(questions.runId, run.id),
+            eq(questions.refusedPush, 'working'),
             or(
-              eq(questions.waitId, `${attempt.id}${workingSuffix}`),
-              and(like(questions.waitId, `%${workingSuffix}`), sql`${questions.answerJson}->>'value' = ${willPush}`)
+              sql`${questions.answerJson}->>'value' = ${willPush}`,
+              and(ne(questions.status, 'cancelled'), ofStepOf(tx, attempt))
             )
           )
         )
         .limit(1)
 
       if (settled !== undefined) return
-    } else {
-      if (ref === undefined)
-        return yield* new ApplicationError('invalid_state', 'The Step has no checkpoint that holds its finished work')
 
-      const [open] = yield* tx
-        .select({ id: questions.id })
-        .from(questions)
-        .where(
-          and(
-            eq(questions.stepAttemptId, attempt.id),
-            eq(questions.status, 'open'),
-            like(questions.waitId, `%${finishedInfix}%`)
-          )
-        )
-        .limit(1)
-
-      // Asked again after a lost reply.
-      if (open !== undefined) return
-
-      // A person may take longer than the Step's time budget, which is for running.
-      yield* tx
-        .update(stepAttempts)
-        .set({
-          launchJson: sql`${stepAttempts.launchJson} || '{"finishedWork": true}'::jsonb`,
-          deadlineAt: null,
-          updatedAt: now
-        })
-        .where(eq(stepAttempts.id, attempt.id))
+      return yield* askIn(
+        tx,
+        run,
+        askedWhileWorking(work),
+        { ...about, waitId: `${attempt.id}:push-refused`, refusedPush: 'working' },
+        now
+      )
     }
 
-    const { prompt, options, ...advice } =
-      commit === undefined || ref === undefined ? askedWhileWorking(work) : askedOnceFinished(work, ref, commit)
+    const ref = (yield* resumePoint(tx, attempt))?.ref
 
-    const requestedBy = run.triggerJson.metadata.requestedByUserId
+    if (ref === undefined)
+      return yield* new ApplicationError('invalid_state', 'The Step has no checkpoint that holds its finished work')
 
-    const [stored] = yield* tx
-      .insert(questions)
-      .values({
-        id: createId(),
-        waitId: commit === undefined ? `${attempt.id}${workingSuffix}` : `${attempt.id}${finishedInfix}${createId()}`,
-        workspaceId: run.workspaceId,
-        teamId: run.teamId,
-        runId: run.id,
-        stepKey: attempt.stepKey,
-        stepAttemptId: attempt.id,
-        prompt,
-        options,
-        ...questionRow(advice),
-        humanOnly: true,
-        responderPolicyJson: {
-          eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],
-          allowWorkspaceAdmins: true
-        }
+    const [open] = yield* tx
+      .select({ id: questions.id })
+      .from(questions)
+      .where(
+        and(
+          eq(questions.stepAttemptId, attempt.id),
+          eq(questions.status, 'open'),
+          eq(questions.refusedPush, 'finished')
+        )
+      )
+      .limit(1)
+
+    // Asked again after a lost reply.
+    if (open !== undefined) return
+
+    // A person may take longer than the Step's time budget, which is for running.
+    yield* tx
+      .update(stepAttempts)
+      .set({
+        launchJson: sql`${stepAttempts.launchJson} || '{"finishedWork": true}'::jsonb`,
+        deadlineAt: null,
+        updatedAt: now
       })
-      .returning()
+      .where(eq(stepAttempts.id, attempt.id))
 
-    if (stored === undefined) return yield* new ApplicationNotFoundError('Question not found')
-    yield* announceQuestionWithPmTurnIn(tx, run, stored, now)
+    yield* askIn(
+      tx,
+      run,
+      askedOnceFinished(work, { ref, commit }),
+      { ...about, waitId: `${attempt.id}:finished-push-refused:${createId()}`, refusedPush: 'finished' },
+      now
+    )
+  })
+
+/** Asks a person, once while the Question is open, about the finished work of a verification its Runner holds. */
+export const askAboutHeldVerificationIn = (
+  tx: Transaction,
+  verification: Pick<typeof runVerifications.$inferSelect, 'id' | 'runId' | 'step' | 'repoBindingId' | 'trainJson'>,
+  held: RefusedPush & Omit<HeldCommit, 'replaces'> & { readonly branch: string },
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const run = yield* lockedRun(tx, verification.runId)
+
+    const [open] = yield* tx
+      .select({ id: questions.id })
+      .from(questions)
+      .where(and(eq(questions.heldVerificationId, verification.id), eq(questions.status, 'open')))
+      .limit(1)
+
+    if (open !== undefined) return
+
+    const [repository] = yield* tx
+      .select()
+      .from(repoBindings)
+      .where(eq(repoBindings.id, verification.repoBindingId))
+      .limit(1)
+
+    if (repository === undefined) return yield* new ApplicationNotFoundError('RepoBinding not found')
+    const { file, missing, branch, ref, commit } = held
+    const id = createId()
+    const deferredName = `refused-push/${id}`
+
+    yield* askIn(
+      tx,
+      run,
+      askedOnceFinished(
+        { file, missing, branch, step: verification.step, repository: repositoryName(repository) },
+        { ref, commit, replaces: verification.trainJson !== null }
+      ),
+      {
+        id,
+        stepKey: verification.step,
+        waitId: `${run.id}:${deferredName}`,
+        deferredName,
+        heldVerificationId: verification.id,
+        refusedPush: 'finished'
+      },
+      now
+    )
   })

@@ -1,5 +1,6 @@
 import { heldWorkBundle, type RefusedPush, RunnerAppliedChange } from '@kitman/core'
 import * as Data from 'effect/Data'
+import * as ByteSize from 'effect/ByteSize'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Schema from 'effect/Schema'
@@ -48,13 +49,25 @@ const HeldDeliveryJson = Schema.fromJsonString(HeldDelivery)
 
 const deliveryFile = 'kitman-delivery.json'
 
+/** GitHub refuses a file over 100 MB. */
+const largestWholeBundle = ByteSize.mebibytes(50)
+
+/** The history a bundle leaves out, as the forge has it. */
+export type BundledSince = {
+  /** The default branch, which stays. */
+  readonly since: string
+  /** Where the work began: also left out of a bundle too large without it, as its branch may be deleted meanwhile. */
+  readonly base?: string | undefined
+}
+
 /**
- * Commits `revision` as a git bundle, a file the forge does not read for workflow files, with the history `since` lacks.
+ * Commits `revision` as a git bundle, a file the forge does not read for workflow files, without the history of `since`.
  * The commit has no parent, which tells it from a plain checkpoint.
  */
 export const bundled = (
   worktree: string,
-  held: { readonly ref: string; readonly revision: string; readonly since: string; readonly delivery?: HeldDelivery }
+  held: BundledSince & { readonly ref: string; readonly revision: string; readonly delivery?: HeldDelivery },
+  largest: ByteSize.ByteSize = largestWholeBundle
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -65,7 +78,14 @@ export const bundled = (
     yield* Effect.acquireRelease(git('update-ref', held.ref, held.revision), () =>
       Effect.ignore(git('update-ref', '-d', held.ref))
     )
-    yield* git('bundle', 'create', '--quiet', `${directory}/${heldWorkBundle}`, held.ref, `^${held.since}`)
+    const bundle = `${directory}/${heldWorkBundle}`
+
+    const create = (...left: readonly string[]) =>
+      git('bundle', 'create', '--quiet', bundle, held.ref, ...left.map(revision => `^${revision}`))
+
+    yield* create(held.since)
+
+    if (held.base !== undefined && (yield* fs.stat(bundle)).size > largest) yield* create(held.since, held.base)
 
     if (held.delivery !== undefined)
       yield* fs.writeFileString(

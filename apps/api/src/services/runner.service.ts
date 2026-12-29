@@ -15,6 +15,7 @@ import {
   RunnerCapabilitiesUpdate as RunnerCapabilitiesUpdateSchema,
   DefaultRunnerHeartbeatStaleAfterSeconds,
   mergeContainersOutsideSlice,
+  type HeldVerification,
   type RefusedPush,
   type RunnerAppliedSettings,
   DetectedHarnessIds,
@@ -666,6 +667,12 @@ export interface RunnerServiceValue {
     actor: ActorContext,
     runnerId: string,
     input: { readonly lease: ProgramLease } & RefusedPush & { readonly commit?: string }
+  ) => Effect.Effect<void, Error>
+  /** Keeps a finished command's or train's commit the forge refused, and asks a person about it, under its lease. */
+  readonly holdRefusedPush?: (
+    actor: ActorContext,
+    runnerId: string,
+    input: { readonly lease: ProgramLease; readonly commit: string } & RefusedPush & HeldVerification
   ) => Effect.Effect<void, Error>
   /** The last checkpoint the Step's earlier attempts left, for this attempt to continue from. */
   readonly resumeCheckpoint?: (
@@ -2745,6 +2752,7 @@ export const RunnerServiceLive = Layer.effect(
         ...(verification.versionsJson === null ? undefined : { versions: verification.versionsJson }),
         ...(verification.compareJson === null ? undefined : { compare: verification.compareJson }),
         ...(verification.trainJson === null ? undefined : { train: verification.trainJson }),
+        ...(verification.heldWorkJson === null ? undefined : { heldWork: verification.heldWorkJson }),
         resourceClass: unit.resourceClass
       } satisfies VerificationWorkUnit
 
@@ -2844,6 +2852,9 @@ export const RunnerServiceLive = Layer.effect(
         const spec = verification.commandJson
 
         if (spec === null) return yield* new InternalError({ message: 'Claimed command has no request' })
+
+        // It ran already and only its push is left, so it is given none of its Secrets.
+        if (verification.heldWorkJson !== null) return spec
 
         // Only looks for the file, so it is given none of the command's Secrets.
         if (spec.run === deployCommandName && !claimed.runsDeployScript) return { ...spec, findsOnly: true as const }
@@ -5162,6 +5173,7 @@ export const RunnerServiceLive = Layer.effect(
                 ...claimant,
                 ...pass,
                 isolates: capabilities.isolates,
+                pushesFinishedWork: capabilities.pushesFinishedWork,
                 projectPlatforms: capabilities.projectPlatforms,
                 measures,
                 resolves,
@@ -5614,6 +5626,12 @@ export const RunnerServiceLive = Layer.effect(
           yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
 
           yield* programs.askAboutRefusedPush({ ...lease, leaseOwnerId: runner.id }, refused)
+        }),
+      holdRefusedPush: (actor, runnerId, { lease, ...held }) =>
+        Effect.gen(function* () {
+          const { programs, runner } = yield* authorizedVerificationLease(actor, runnerId, lease)
+
+          yield* programs.holdRefusedPush({ ...lease, leaseOwnerId: runner.id }, held)
         }),
       resumeCheckpoint: (actor, runnerId, lease) =>
         Effect.gen(function* () {

@@ -805,6 +805,8 @@ export const VerificationWorkUnit = Schema.Struct({
   compare: Schema.optionalKey(CompareSpec),
   train: Schema.optionalKey(TrainSpec),
   command: Schema.optionalKey(CommandWork),
+  /** Its command or train is finished and held, as the forge refused the push: the Runner pushes it and runs nothing. */
+  heldWork: Schema.optionalKey(Schema.suspend((): typeof HeldVerification => HeldVerification)),
   resourceClass: ResourceClass,
   /**
    * How many files its checks leave may be kept beyond their logs: the room the Run has under its file limit, less a
@@ -1075,6 +1077,16 @@ export const VerificationEvidence = Schema.Struct({
   history: Schema.optionalKey(CommitHistory),
   train: Schema.optionalKey(Train)
 })
+
+/** A finished command's change, or a train, whose push the forge refused: a bundle on a hidden ref, and what it reports. */
+export const HeldVerification = Schema.Struct({
+  ref: Schema.String.check(Schema.isPattern(/^refs\/kitman\/checkpoints\/[A-Za-z0-9._/-]+$/)),
+  /** The commit that holds the bundle. */
+  revision: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)),
+  evidence: VerificationEvidence
+})
+
+export type HeldVerification = (typeof HeldVerification)['Type']
 
 export type BoundaryChange = (typeof BoundaryChange)['Type']
 
