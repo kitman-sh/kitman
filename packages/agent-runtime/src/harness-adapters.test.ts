@@ -118,9 +118,10 @@ describe('harness adapters', () => {
           CLAUDE_CODE_SANDBOXED: '1',
           MCP_TOOL_TIMEOUT: '86400000',
           CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '86400000',
-          CLAUDE_CODE_TMPDIR: '/run/kitman/tmp'
+          CLAUDE_CODE_TMPDIR: '/run/kitman/tmp',
+          CLAUDE_CODE_PLUGIN_CACHE_DIR: '/run/kitman/claude-plugins'
         },
-        files: [],
+        files: [{ path: '/run/kitman/claude-plugins/known_marketplaces.json/blocked', content: '' }],
         sandboxed: {
           env: {},
           globalConfig: {
@@ -521,6 +522,35 @@ describe('harness adapters', () => {
 
     for (const other of ['pi', 'codex'])
       expect(launch(other).env).not.toHaveProperty('CLAUDE_CODE_DISABLE_FEATURE_FLAGS')
+  })
+
+  test('give every claude Step a plugins root of its own that can register no marketplace, so it is recommended no plugin', () => {
+    const adapter = harnessAdapter('claude')
+
+    if (adapter === undefined) throw new Error('missing claude')
+
+    const launch = resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', home: '/home/r' })
+
+    const launches = [
+      launch,
+      resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', toolless: true }),
+      resolveHarnessLaunch({
+        adapter,
+        mcp,
+        configDir: '/run/kitman',
+        session: { id: 'a1b2', transcript: '/home/r/.claude/projects/-w/a1b2.jsonl' }
+      }),
+      sandboxedLaunch(launch, 'srt'),
+      sandboxedLaunch(launch, 'docker')
+    ]
+
+    for (const { env, files } of launches) {
+      expect(env.CLAUDE_CODE_PLUGIN_CACHE_DIR).toBe('/run/kitman/claude-plugins')
+      expect(files).toContainEqual({
+        path: '/run/kitman/claude-plugins/known_marketplaces.json/blocked',
+        content: ''
+      })
+    }
   })
 
   test('resume a codex session as a subcommand in the current directory, and start one as usual', () => {

@@ -8,10 +8,13 @@ const tls = { handshake: 0x16, headerBytes: 5, maxRecordBytes: 16_384 }
 
 const maxHeadBytes = 16_384
 
+/** The longest name DNS has. */
+const maxNameLength = 253
+
 const named = (name: string): NameReading => {
   const host = canonicalHost(name)
 
-  return host === undefined || host === '' ? 'none' : { host }
+  return host === undefined || host === '' || host.length > maxNameLength ? 'none' : { host }
 }
 
 const serverName = (bytes: Buffer): NameReading => {
@@ -60,9 +63,12 @@ const httpHost = (bytes: Buffer): NameReading => {
   return bytes.length <= maxHeadBytes && /^[a-z-]{1,32}(?: |$)/iu.test(text) ? 'more' : 'none'
 }
 
+/** Whether a connection that starts with `bytes` speaks TLS. */
+export const isTls = (bytes: Buffer) => bytes[0] === tls.handshake
+
 /** The host a connection is for, by the server name of its ClientHello or the Host of its first HTTP request. */
 export const nameIn = (bytes: Buffer): NameReading => {
   if (bytes.length === 0) return 'more'
 
-  return bytes[0] === tls.handshake ? serverName(bytes) : httpHost(bytes)
+  return isTls(bytes) ? serverName(bytes) : httpHost(bytes)
 }

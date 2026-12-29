@@ -4618,6 +4618,47 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  it.live('counts anew how often Runners give a check back once its Run resumes', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      yield* run(
+        withDb(db =>
+          db
+            .update(runs)
+            .set({ grantedCapabilities: ['verify'] })
+            .where(eq(runs.id, admitted.id))
+        )
+      )
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+      yield* run(
+        withStore(store =>
+          store.startVerification(lease, { step: 'verify', deferredName: 'verify/verify', checks: ['lint'] })
+        )
+      )
+      yield* run(withStore(store => store.suspend(lease)))
+      yield* run(
+        withDb(db =>
+          db
+            .update(workUnits)
+            .set({ leaseAttempt: 4 })
+            .where(and(eq(workUnits.runId, admitted.id), eq(workUnits.kind, 'verification')))
+        )
+      )
+
+      const waiting = Effect.map(run(withOperations(operations => operations.show(admitted.id))), shown =>
+        shown.waiting.find(place => place.kind === 'queue' && place.name === 'verify')
+      )
+
+      expect(yield* waiting).toHaveProperty('givenBack')
+
+      yield* run(withStore(store => store.stop(admitted.id)))
+      yield* run(withOperations(operations => operations.resume(admitted.id)))
+
+      expect(yield* waiting).toMatchObject({ kind: 'queue' })
+      expect(yield* waiting).not.toHaveProperty('givenBack')
+    })
+  )
+
   it.live('offers the Loop’s follow-ups on a settled Run and starts one with its Input, on its branch and head', () =>
     Effect.gen(function* () {
       const previewed = yield* run(
