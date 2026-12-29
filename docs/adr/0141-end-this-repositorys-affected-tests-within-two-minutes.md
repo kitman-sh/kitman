@@ -13,8 +13,8 @@
 - `bun run test:affected` runs the changed Vitest files, whatever they take. After them it runs the nearest others by imports, as many as its workers finish in time: 60 recorded seconds for each. A file that takes longer than that alone runs only when it changed.
 - Direct importers come first but have no guarantee: in 87 of 206 merges the changed tests and direct importers together were more than six workers finish in time.
 - The choice depends on the change, the tree and the number of workers alone. The output says how many files were left out, and names the nearest.
-- `bun.lock`, the root `package.json`, `tsconfig.base.json` and `vitest.config.ts` no longer run everything. They choose among all tests, some of each package. A workspace's manifest reaches that workspace and what imports it.
-- After 110 seconds the run is stopped with its results kept. It passes when nothing failed and each changed test and each other suite finished.
+- `bun.lock`, the root `package.json`, `tsconfig.base.json` and `vitest.config.ts` no longer run all of Vitest's files. They choose among all of them, some of each package. A workspace's manifest reaches that workspace and what imports it. With any of these the other suites, which are quick, run whole.
+- After 110 seconds the run is stopped with its results kept. It passes when a test file finished, none failed, and each changed test and each other suite finished.
 
 This is a choice for this repository, made in its own script. Kitman sets no limit on a repository's checks and doesn't choose their tests.
 
