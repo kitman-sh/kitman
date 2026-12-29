@@ -456,10 +456,15 @@ export const MergeResult = Schema.Union([
 
 export type MergeResult = typeof MergeResult.Type
 
-/** Whether the ChangeRequest's target lands through the forge's own merge queue, and whether it is in it now. */
+/**
+ * Whether the ChangeRequest's target lands through the forge's own merge queue, whether it is in it now, and whether
+ * it could be: a forge neither queues nor merges a draft.
+ */
 export const MergeQueue = Schema.Struct({
   available: Schema.Boolean,
   queued: Schema.Boolean,
+  /** The ChangeRequest is an open draft; left out by a Kitman from before it said. */
+  draft: Schema.optionalKey(Schema.Boolean),
   /** The last time the queue let it go, for one not in it, where the forge says: GitHub does, GitLab does not. */
   removed: Schema.optionalKey(
     Schema.Struct({
@@ -705,6 +710,8 @@ export const PipelineStatus = Schema.Struct({
   sourceBranch: Schema.optionalKey(Schema.String),
   /** The branch the ChangeRequest merges into; left out by a Kitman from before it said. */
   targetBranch: Schema.optionalKey(Schema.String),
+  /** The ChangeRequest is a draft; left out by a Kitman from before it said. */
+  draft: Schema.optionalKey(Schema.Boolean),
   /** The forge says the ChangeRequest conflicts with its target; left out while it has not worked that out. */
   conflicts: Schema.optionalKey(Schema.Boolean),
   /** The forge says the branch must take its target in before it can merge, as a semi-linear project does. */
@@ -2753,8 +2760,8 @@ export const branchPipeline = BranchPipelineStep.step
 
 /**
  * Whether the ChangeRequest's target branch lands through its forge's own merge queue, GitHub's or a GitLab project's
- * merge trains, and whether the ChangeRequest is in it, read when the Step runs. For one GitHub's queue took out,
- * `removed` says why, when and which checks failed there.
+ * merge trains, whether the ChangeRequest is in it, and whether it is a draft, read when the Step runs. For one GitHub's
+ * queue took out, `removed` says why, when and which checks failed there.
  */
 export const mergeQueue = MergeQueueStep.step
 

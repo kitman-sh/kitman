@@ -12,11 +12,13 @@ import {
   enqueueOn,
   mergeOn,
   mergeQueueOn,
+  pipelineOn,
   requiredChecksOn
 } from '../services/forge-writes.service'
 import { ForgeClient } from './client'
 import { DeliveryForge } from './forge'
 import { forgeProvider } from './provider'
+import { recordedRefusal } from './replay.test-support'
 
 const A = 'a'.repeat(40)
 
@@ -703,11 +705,11 @@ describe('DeliveryForge on GitHub', () => {
     Effect.gen(function* () {
       const { forge, sent } = queueing({ queue: { id: 'MQ_1' }, entry: null })
 
-      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: true, queued: false })
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: true, queued: false, draft: false })
       expect(yield* enqueueOn(forge, '7', B)).toEqual({ status: 'queued' })
       expect(yield* enqueueOn(forge, '7', B)).toEqual({ status: 'queued' })
       expect(enqueues(sent)).toBe(1)
-      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: true, queued: true })
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: true, queued: true, draft: false })
     })
   )
 
@@ -764,6 +766,7 @@ describe('DeliveryForge on GitHub', () => {
       expect(yield* mergeQueueOn(forge, '7')).toEqual({
         available: true,
         queued: false,
+        draft: false,
         removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
       })
     })
@@ -776,6 +779,7 @@ describe('DeliveryForge on GitHub', () => {
       expect(yield* mergeQueueOn(forge, '7')).toEqual({
         available: true,
         queued: false,
+        draft: false,
         removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z' }
       })
     })
@@ -785,21 +789,63 @@ describe('DeliveryForge on GitHub', () => {
     Effect.gen(function* () {
       const { forge, sent } = queueing({ queue: null, entry: null })
 
-      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: false, queued: false })
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: false, queued: false, draft: false })
       expect(yield* enqueueOn(forge, '7', 'f'.repeat(40))).toEqual({ status: 'moved', head: B })
       expect(enqueues(sent)).toBe(0)
     })
   )
 
-  it.effect('says the merge queue refused a pull request GitHub would not take', () =>
+  it.effect('says a pull request is a draft, with its merge queue and its pipeline, until it is closed', () =>
+    Effect.gen(function* () {
+      const draftIn = (state: string) =>
+        github(request => {
+          if (ends(request, '/pulls/7')) return pullRequest({ node_id: 'PR_node_7', draft: true, state })
+
+          return ends(request, '/graphql') ? { data: { repository: { mergeQueue: null } } } : undefined
+        })
+
+      expect(yield* mergeQueueOn(draftIn('open').forge, '7')).toMatchObject({ draft: true })
+      expect(yield* pipelineOn(draftIn('open').forge.client, { number: '7' })).toMatchObject({ draft: true })
+      expect(yield* mergeQueueOn(draftIn('closed').forge, '7')).toMatchObject({ draft: false })
+    })
+  )
+
+  it.effect("gives GitHub's own words for a pull request its merge queue would not take", () =>
     Effect.gen(function* () {
       const { forge } = queueing({
         queue: { id: 'MQ_1' },
         entry: null,
-        enqueue: () => ({ data: null, errors: [{ type: 'UNPROCESSABLE', message: 'Required checks are pending' }] })
+        enqueue: () => recordedRefusal('enqueue-refused').response.body
       })
 
-      expect(yield* enqueueOn(forge, '7', B)).toMatchObject({ status: 'refused' })
+      expect(yield* enqueueOn(forge, '7', B)).toEqual({
+        status: 'refused',
+        reason:
+          "GITHUB_HTTP_200: GitHub rejected the delivery operation (200): Could not resolve to a node with the global id of 'PR_doesnotexist'"
+      })
+    })
+  )
+
+  it.effect('gives every reason GitHub lists, without a credential in it, cut to a bounded length', () =>
+    Effect.gen(function* () {
+      const refusedFor = (...messages: readonly string[]) =>
+        enqueueOn(
+          queueing({
+            queue: { id: 'MQ_1' },
+            entry: null,
+            enqueue: () => ({ data: null, errors: messages.map(message => ({ type: 'UNPROCESSABLE', message })) })
+          }).forge,
+          '7',
+          B
+        ).pipe(Effect.map(outcome => (outcome.status === 'refused' ? outcome.reason : outcome.status)))
+
+      const token = 'ghs_16C7e42F292c6912E7710c838347Ae178B4a'
+      const listed = yield* refusedFor('Required checks are pending', `Not accessible by ${token} at present`)
+
+      expect(listed).toContain('Required checks are pending; Not accessible by')
+      expect(listed).toContain('[REDACTED:credential] at present')
+      expect(listed).not.toContain(token)
+      expect((yield* refusedFor('long '.repeat(1000))).length).toBeLessThan(600)
     })
   )
 

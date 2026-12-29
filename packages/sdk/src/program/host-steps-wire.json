@@ -2078,6 +2078,9 @@
           "targetBranch": {
             "type": "string"
           },
+          "draft": {
+            "type": "boolean"
+          },
           "conflicts": {
             "type": "boolean"
           },
@@ -6746,6 +6749,9 @@
             "type": "boolean"
           },
           "queued": {
+            "type": "boolean"
+          },
+          "draft": {
             "type": "boolean"
           },
           "removed": {
