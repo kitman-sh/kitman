@@ -160,6 +160,12 @@ export interface KitmanSdkNamespaces {
       readonly autopost: ClientMethod<'setMissionAutoPost'>
       readonly autopostStatus: ClientMethod<'getMissionAutoPost'>
     }
+    readonly deliveryGrant: {
+      readonly get: ClientMethod<'getMissionDeliveryGrant'>
+      readonly set: ClientMethod<'setMissionDeliveryGrant'>
+      readonly revoke: ClientMethod<'revokeMissionDeliveryGrant'>
+      readonly acts: ClientMethod<'listMissionDeliveryGrantActs'>
+    }
     readonly drafts: ClientMethod<'listMissionDrafts'>
     readonly postDraft: ClientMethod<'postMissionDraft'>
     readonly discardDraft: ClientMethod<'discardMissionDraft'>

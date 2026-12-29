@@ -8,7 +8,9 @@ import {
   changeRequests,
   events,
   members,
+  missionMembers,
   organizations,
+  missions,
   missions as projects,
   repoBindings,
   runs,
@@ -125,6 +127,7 @@ const workspace = (name: string) =>
             { when: [{ event: 'epic.ready', input: { taskId: 'taskId' } }] }
           )
         ],
+        ['plan', delivering('plan', { missionId: { type: 'string' }, branch: { type: 'string' } })],
         ['release', delivering('release', { missionId: { type: 'string' } }, { checkout: 'read' })],
         ['land', delivering('land', { source: { type: 'string' } }, { checkout: 'read' })]
       ] as const)
@@ -1460,6 +1463,75 @@ contract('where delivery lands, on Postgres', () => {
 
       expect(fromTask.baseBranch).toBe('release/0.16-m1')
       expect(fromTask.inputJson).toMatchObject({ land: true, deliversInto: 'release/0.16' })
+    })
+  )
+
+  it.effect("starts a plan for a Mission from the Mission's target branch, or tells it what took its place", () =>
+    Effect.gen(function* () {
+      const { workspaceId, actor, repoBindingId, newTask, start } = yield* workspace('Plan for a Mission')
+      const missionBranch = 'integration/decision-inbox'
+
+      const { missionId, unnamed, own } = yield* run(
+        Effect.gen(function* () {
+          const triggers = yield* ReleaseTriggers
+          const mission = yield* (yield* ProjectCommands).create({ workspaceId, actor, name: 'Decision inbox' })
+
+          yield* triggers.setTargetBranch(workspaceId, mission.id, missionBranch)
+
+          const own = yield* newTask('Names its own')
+
+          yield* Effect.flatMap(KitmanDb, db =>
+            db.update(tasks).set({ targetBranch: 'release/1.x' }).where(eq(tasks.id, own.id))
+          )
+
+          return { missionId: mission.id, unnamed: yield* newTask('Names none'), own }
+        })
+      )
+
+      const planned = (input: Record<string, JsonValue>, task?: Task) =>
+        run(start('plan', task, { missionId, ...input }))
+
+      const forMission = yield* planned({ missionBranchUnused: { branch: 'x', layer: 'input' } })
+
+      expect(forMission).toMatchObject({ baseBranch: missionBranch, baseBranchLayer: 'mission' })
+      expect(forMission.inputJson).toMatchObject({ targetBranch: missionBranch })
+      expect(forMission.inputJson).not.toHaveProperty('missionBranchUnused')
+
+      expect(yield* planned({}, unnamed)).toMatchObject({ baseBranch: missionBranch, baseBranchLayer: 'mission' })
+
+      const given = yield* planned({ branch: 'develop' })
+
+      expect(given.baseBranch).toBe('develop')
+      expect(given.inputJson).toMatchObject({ missionBranchUnused: { branch: missionBranch, layer: 'input' } })
+      expect(given.inputJson).not.toHaveProperty('targetBranch')
+
+      const ofTask = yield* planned({}, own)
+
+      expect(ofTask.baseBranch).toBe('release/1.x')
+      expect(ofTask.inputJson).toMatchObject({ missionBranchUnused: { branch: missionBranch, layer: 'task' } })
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.update(repoBindings).set({ provider: 'generic_git' }).where(eq(repoBindings.id, repoBindingId))
+        )
+      )
+
+      const plain = yield* planned({})
+
+      expect(plain.baseBranch).toBeNull()
+      expect(plain.inputJson).toMatchObject({ missionBranchUnused: { branch: missionBranch, layer: 'default' } })
+
+      // One the requester cannot read stays unnamed.
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.update(missions).set({ visibility: 'private' }).where(eq(missions.id, missionId))
+        )
+      )
+      yield* run(
+        Effect.flatMap(KitmanDb, db => db.delete(missionMembers).where(eq(missionMembers.missionId, missionId)))
+      )
+
+      expect((yield* planned({})).inputJson).not.toHaveProperty('missionBranchUnused')
     })
   )
 
