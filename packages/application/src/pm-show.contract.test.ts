@@ -1026,7 +1026,7 @@ contract("a PM's state, actions and spend, against Postgres", () => {
         const actions = (yield* show(subject, owner)).actions.items
 
         expect(actions.map(item => [item.fact, item.reason, item.runId])).toEqual([
-          [{ kind: 'legacy', text: 'Its Mission completed.' }, '', child],
+          [expect.objectContaining({ kind: 'update_drafted', missionId, detail: 'Its Mission completed.' }), '', child],
           [expect.objectContaining({ kind: 'retried', runId: 'build-1', cause: { kind: 'failed' } }), '', child],
           [
             expect.objectContaining({ kind: 'child_stopped', missionId, cause: { kind: 'mission-canceled' } }),

@@ -1,7 +1,12 @@
 import { Atom } from '@effect/atom-vue'
 import type { PmAction, PmShow, PmTokens } from '@kitman-sh/sdk/effect'
-import { narratePmFacts, pmFactDetails } from '@kitman/core/narration'
+import type { EntityRef } from '@kitman/core'
+import { narratedPmFactParts, pmFactDetails } from '@kitman/core/narration'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import { missionPath } from '~~/shared/types/mission-copy'
+import { taskPath } from '~~/shared/types/canonical-routes'
 import { kitmanRuntime, withApi } from './kitman-atoms'
+import { visionPath } from './visions'
 
 export type PmSubjectRef = { readonly workspaceId: string; readonly kind: 'vision' | 'mission'; readonly id: string }
 
@@ -51,12 +56,34 @@ export const pmActionsPageAtom = kitmanRuntime.fn((page: PmSubjectRef & { readon
   showPm(page, page.cursor)
 )
 
-/** An action as the panel tells it: a sentence, the PM agent's own words, and the raw words behind it as details. */
+/** The page of what a PM action names; undefined when it has none or its reader may not open it. */
+const entityPath = (ref: EntityRef) => {
+  if (ref.name === null) return undefined
+
+  switch (ref.kind) {
+    case 'task':
+      return taskPath(ref.key)
+    case 'mission':
+      return missionPath(ref.id)
+    case 'vision':
+      return visionPath(ref.id)
+    case 'run':
+      return `/runs/${encodeURIComponent(ref.id)}`
+    case 'runner':
+      return `/runners?runner=${encodeURIComponent(ref.id)}`
+    default:
+      return undefined
+  }
+}
+
+/** An action as the panel tells it: a sentence, whose names link to their pages, the PM agent's own words, and the raw words behind it as details. */
 export const pmActionWords = ({ fact, refs, reason, failure }: PmAction) => {
   const told = fact ?? { kind: 'legacy', text: reason }
 
   return {
-    line: narratePmFacts([{ fact: told, refs: refs ?? [] }]),
+    line: narratedPmFactParts({ fact: told, refs: refs ?? [] }).map(part =>
+      RuntimeType.isString(part) ? { text: part, to: undefined } : { text: part.name, to: entityPath(part.ref) }
+    ),
     said: told.kind === 'legacy' ? '' : reason,
     details: pmFactDetails(told, [reason, failure?.summary]).filter(detail => detail !== '')
   }

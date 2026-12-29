@@ -104,7 +104,9 @@ const run = (host: ReturnType<typeof missionHost>, script: Script) =>
 
 const updates = (journal: Parameters<typeof actionsOfJournal>[0]) =>
   actionsOfJournal(journal).flatMap(({ entry }) =>
-    entry.kind.startsWith('update_') ? [[entry.kind, entry.reason]] : []
+    entry.kind.startsWith('update_')
+      ? [[entry.kind, entry.fact !== undefined && 'detail' in entry.fact ? entry.fact.detail : undefined]]
+      : []
   )
 
 const drafted = (host: ReturnType<typeof missionHost>): [string, MissionHealth][] =>
@@ -132,6 +134,13 @@ describe('a Mission Update on a change of health', () => {
       ['900:mission.completed', 'at_risk']
     ])
     expect(host.drafts.get('101:mission.lead_changed')?.note).toBe(prose.note)
+    expect(
+      actionsOfJournal(ran.journal.activities).find(({ entry }) => entry.kind === 'update_drafted')?.entry.fact
+    ).toMatchObject({
+      kind: 'update_drafted',
+      missionId,
+      health: 'at_risk'
+    })
     expect(updates(ran.journal.activities)[0]).toEqual([
       'update_drafted',
       'Health moved from on track to at risk: the PM parked KIT-1.'

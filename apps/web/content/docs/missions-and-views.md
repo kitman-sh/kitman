@@ -148,6 +148,7 @@ PM interruptions: 4 asked, 3 rated, 2 of 3 yours
 Per released Task: 617,283 input, 1,000 output, 0 cached (incomplete)
 Actions:
   2026-12-10T10:05:00.000Z  not_released  mission mission-1: PM could not release the Backlog of the Mission Search
+    Open: kitman mission show mission-1
     Details: Its Team has no Ready state
 More: repeat this command with --cursor next-page
 ```
@@ -157,7 +158,7 @@ More: repeat this command with --cursor next-page
 - **Spend** is the tokens of its PM Runs and of the Child Runs driving the Missions you can see. It is incomplete when an agent Step attempt of those Runs ended without reporting its tokens, and says how many.
 - **PM interruptions** counts the Questions its PM Runs and their Child Runs asked a person or handed on to one, how many of those their addressee rated, and how many they rated theirs to decide. Once such a Question is answered, its addressee sees **Was this yours to decide?** with **Yes** and **No** in the Inbox item and on the Run page, and can change their answer; `questions.rate` does the same in Code Mode. A Question in a Run you cannot read, or about a Mission you cannot see, is left out.
 - **Per released Task** divides that spend by the Tasks released into those Missions while a PM was on, or says `none yet`.
-- **Actions** are what it did, newest first, from every PM Run it has had and their Child Runs: when, what kind, such as `child_started`, `retried`, `handed_on`, `update_drafted` or `gate_started`, what it acted on, and what happened in a sentence that names the work, with the PM's own words after it when it gave any. A `Details:` line under an action gives each raw text the sentence leaves out, such as why Kitman refused a release, how a Run ended or the recommendation handed to a person. An action recorded before Kitman kept typed facts shows its text as it was written. An action about a Mission you cannot see is left out. `--limit` sets how many, 50 by default, and `--cursor` reads the next page.
+- **Actions** are what it did, newest first, from every PM Run it has had and their Child Runs: when, what kind, such as `child_started`, `retried`, `handed_on`, `update_drafted` or `gate_started`, what it acted on, and what happened in a sentence that names the work, with the PM's own words after it when it gave any. An `Open:` line gives the command that shows each Task, Run, Mission, Vision and Runner the sentence names, which the PM panel links to its page instead; one you cannot see gets neither. A `Details:` line under an action gives each raw text the sentence leaves out, such as why Kitman refused a release, how a Run ended or the recommendation handed to a person. An action recorded before Kitman kept typed facts shows its text as it was written. An action about a Mission you cannot see is left out. `--limit` sets how many, 50 by default, and `--cursor` reads the next page.
 
 ### When a Mission releases
 

@@ -164,6 +164,66 @@ describe('PmPanel', () => {
     expect(old?.find('details').text()).toContain('Released from Backlog to pickup state state-2')
   })
 
+  test('links what a sentence names to its page, but not what the reader may not open', async () => {
+    const spend = {
+      tokens: { input: '0', output: '0', cached: '0' },
+      unreportedAttempts: 0,
+      releasedTasks: 0,
+      perTask: 'none yet'
+    } as const
+
+    const cause = { kind: 'host-failed', hostCause: 'disk_full', runnerId: 'runner-1' }
+
+    const { wrapper } = await mountWith(spend, [
+      {
+        ...action(5, 'not_retried'),
+        reason: '',
+        fact: { kind: 'not_retried', runId: 'build-1', cause },
+        refs: [
+          { id: 'build-1', kind: 'run', name: 'Build', taskKey: 'KIT-1' },
+          { id: 'runner-1', kind: 'runner', name: 'build-box' }
+        ]
+      },
+      {
+        ...action(4, 'narrowed'),
+        reason: '',
+        fact: { kind: 'took_over', taskId: 'task-1', startedRunId: 'build-2', detail: 'It failed twice' },
+        refs: [
+          { id: 'task-1', kind: 'task', key: 'KIT-1', name: 'Ship it' },
+          { id: 'build-2', kind: 'run', name: null, hidden: true }
+        ]
+      },
+      {
+        ...action(3, 'mission_activated'),
+        reason: '',
+        fact: { kind: 'mission_activated', missionId: 'mission-1', runId: 'plan-1' },
+        refs: [
+          { id: 'mission-1', kind: 'mission', name: 'Search' },
+          { id: 'plan-1', kind: 'run', name: 'Plan' }
+        ]
+      }
+    ])
+
+    const links = wrapper
+      .findAll('ol li')
+      .map(item => item.findAll('a').map(link => [link.text(), link.attributes('href')]))
+
+    expect(wrapper.find('ol li').text().replaceAll(/\s+/gu, ' ')).toContain(
+      "2026-12-10T10:05:00.000Z PM did not retry the Build Run on KIT-1: build-box's disk is full"
+    )
+    expect(links).toEqual([
+      [
+        ['the Build Run on KIT-1', '/runs/build-1'],
+        ['build-box', '/runners?runner=runner-1']
+      ],
+      [['KIT-1 Ship it', '/work/tasks/KIT-1']],
+      [
+        ['the Mission Search', '/missions/mission-1'],
+        ['the Plan Run', '/runs/plan-1']
+      ]
+    ])
+  })
+
   test("keeps why Kitman refused in the action's details", async () => {
     const { wrapper } = await mountWith(
       {

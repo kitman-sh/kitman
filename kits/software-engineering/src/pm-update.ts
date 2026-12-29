@@ -1,5 +1,4 @@
 import {
-  action,
   DraftUpdateRequest,
   leavingSteers,
   MissionHealth,
@@ -19,6 +18,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { type ComputedHealth, healthOf, healthWords, nextHealthChange } from './mission-health'
 import { posted, written, writtenFromOf } from './mission-update'
+import { action, refusedCause } from './pm-action'
 import { deadlineDue } from './pm-deadline'
 import { clipped } from './pm-reason'
 
@@ -314,7 +314,7 @@ export const reportHealth = (
         at,
         kind: 'update_not_drafted',
         subject: { type: 'mission', id: missionId },
-        reason: clipped(`Not drafted: ${draft.reason}: ${why}`)
+        fact: { kind: 'update_not_drafted', missionId, health, cause: refusedCause(draft), detail: why }
       })
     }
 
@@ -338,6 +338,6 @@ export const reportHealth = (
       at,
       kind: 'update_drafted',
       subject: { type: 'update', id: draft.draftId },
-      reason: why
+      fact: { kind: 'update_drafted', missionId, updateId: draft.draftId, health, detail: why }
     })
   })

@@ -62,6 +62,9 @@ const childOf = (missionId: string, name = `mission:${missionId}`) => `test-chil
 const actionKinds = (journal: Parameters<typeof workActionsOf>[0]) =>
   workActionsOf(journal).map(({ entry }) => `${entry.kind} ${entry.subject.id}`)
 
+const factsOf = (journal: Parameters<typeof workActionsOf>[0], kind: string) =>
+  workActionsOf(journal).flatMap(({ entry }) => (entry.kind === kind ? [entry.fact] : []))
+
 const startedSteps = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
   ran.steps.filter(step => step.kind === 'start_child').map(step => step.name)
 
@@ -813,16 +816,20 @@ describe('pm and Runs that fail on a Runner host', () => {
 
     const notNeeded = (ran: Awaited<ReturnType<typeof run>>) =>
       actionsOfJournal(ran.journal.activities).flatMap(({ entry }) =>
-        entry.kind === 'not_needed' ? [[entry.subject.id, entry.reason]] : []
+        entry.kind === 'not_needed' ? [[entry.subject.id, entry.fact]] : []
       )
 
-    const becauseDone =
-      'Nothing to do: its Task is Done: it ended partial on Runner build-box, whose Harness login was refused'
+    const becauseOf = (runId: string, cause: 'task-done' | 'task-canceled' = 'task-done') => ({
+      kind: 'not_needed' as const,
+      runId,
+      taskId: `task-${runId}`,
+      cause: { kind: cause }
+    })
 
     it.each([
-      ['Done', 'task_done'],
-      ['canceled', 'task_canceled']
-    ])('asks nothing about a lone partial Review once its window passed, its Task %s', async (state, why) => {
+      ['Done', 'task_done', 'task-done' as const],
+      ['canceled', 'task_canceled', 'task-canceled' as const]
+    ])('asks nothing about a lone partial Review once its window passed, its Task %s', async (_, why, cause) => {
       const end = visionStatus('active', 'canceled')
 
       const ran = await run({
@@ -838,7 +845,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       expect(Exit.isSuccess(ran.result)).toBe(true)
       expect(ran.openedQuestions).toEqual([])
       expect(ran.steps.filter(step => step.kind === 'park_task')).toEqual([])
-      expect(notNeeded(ran)).toEqual([['review-1', becauseDone.replace('Done', state)]])
+      expect(notNeeded(ran)).toEqual([['review-1', becauseOf('review-1', cause)]])
     })
 
     it('still asks about a partial Review a later Run took on while its Task is open', async () => {
@@ -867,7 +874,17 @@ describe('pm and Runs that fail on a Runner host', () => {
       expect(prompts(ran)).toHaveLength(1)
       expect(prompts(ran)[0]).toContain('failed 2 Runs on its host')
       expect(prompts(ran)[0]).not.toContain('review-1')
-      expect(notNeeded(ran)).toEqual([['review-1', becauseDone]])
+      expect(notNeeded(ran)).toEqual([['review-1', becauseOf('review-1')]])
+      expect(factsOf(ran.journal.activities, 'asked')).toEqual([
+        {
+          kind: 'host_asked',
+          runnerId: 'runner-1',
+          hostCause: 'credentials',
+          runIds: ['review-2', 'review-3'],
+          unnamedRuns: [],
+          questionId: expect.any(String)
+        }
+      ])
     })
 
     it('has the one left wait out its window, and reads its Task again before it asks', async () => {
@@ -911,7 +928,7 @@ describe('pm and Runs that fail on a Runner host', () => {
       })
 
       expect(prompts(ran)).toHaveLength(1)
-      expect(notNeeded(ran)).toEqual([['review-3', becauseDone]])
+      expect(notNeeded(ran)).toEqual([['review-3', becauseOf('review-3')]])
       expect(actionsOfJournal(ran.journal.activities).map(({ step }) => step)).not.toContain('host_joined:review-3:1')
     })
 
@@ -1271,7 +1288,9 @@ describe('pm planning an accepted Mission', () => {
       }
     ])
     expect(activations(ran)).toEqual([`activate:m-1:${planRunId}`])
-    expect(actionKinds(ran.journal.activities)).toContain('mission_activated m-1')
+    expect(factsOf(ran.journal.activities, 'mission_activated')).toEqual([
+      { kind: 'mission_activated', missionId: 'm-1', runId: planRunId }
+    ])
     expect(startedSteps(ran)).toEqual(['mission:m-1'])
 
     const replayed = await run({ ...script, journal: ran.journal })
@@ -1335,12 +1354,19 @@ describe('pm planning an accepted Mission', () => {
 
     const published = [
       ...ran.openedQuestions.map(question => question.request.prompt),
-      ...failedActions.map(({ entry }) => entry.reason)
+      ...failedActions.map(({ entry }) => JSON.stringify(entry))
     ]
 
     expect(published).toEqual([
       expect.stringContaining(`its Plan Run ${planRunId} failed (clone)`),
-      `its Plan Run ${planRunId} failed (clone)`
+      expect.stringContaining('"code":"clone"')
+    ])
+    expect(failedActions.map(({ entry }) => entry.fact)).toEqual([
+      {
+        kind: 'plan_failed',
+        missionId: 'm-1',
+        failure: { kind: 'run-ended', runId: planRunId, status: 'failed', code: 'clone' }
+      }
     ])
     expect(published.join('\n')).not.toContain('The repository could not be read')
   })
@@ -1492,6 +1518,9 @@ describe('pm planning an accepted Mission', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(asks(ran)).toEqual([])
     expect(actionKinds(ran.journal.activities)).toEqual(expect.arrayContaining(['plan_failed m-1', 'not_asked m-1']))
+    expect(factsOf(ran.journal.activities, 'not_asked')).toEqual([
+      expect.objectContaining({ kind: 'plan_not_asked', missionId: 'm-1', detail: expect.any(String) })
+    ])
   })
 
   it('starts one more Plan Run with a new key when the lead answers Plan again, and activates the Mission once it filed', async () => {
