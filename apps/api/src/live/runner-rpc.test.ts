@@ -825,8 +825,8 @@ describe('Runner RPC group', () => {
           mergeQueue: {
             request: { changeRequestId: 'cr-1' },
             reaches: ['mergeQueue', { changeRequestId: 'cr-1' }],
-            answer: { available: true, queued: false },
-            result: { available: true, queued: false }
+            answer: { available: true, queued: false, draft: true },
+            result: { available: true, queued: false, draft: true }
           },
           enqueueChangeRequest: {
             request: { changeRequestId: 'cr-1', head: 'abc' },
@@ -1815,7 +1815,15 @@ describe('Runner RPC group', () => {
   it.effect('reads a pipeline with `behind` and `forgeChecksRequired` only when the program asks for each', () =>
     Effect.gen(function* () {
       const requests: unknown[] = []
-      const read = { head: 'h1', status: 'success' as const, source: 'forge' as const, jobs: [], behind: true }
+
+      const read = {
+        head: 'h1',
+        status: 'success' as const,
+        source: 'forge' as const,
+        jobs: [],
+        behind: true,
+        draft: true
+      }
 
       const effects: Pick<ProgramHostEffects, 'pipelineStatus'> = {
         pipelineStatus: (_lease, request) =>
@@ -1849,7 +1857,7 @@ describe('Runner RPC group', () => {
         )
       )
 
-      expect(answers).toMatchObject([{ behind: true }, { behind: true }, { behind: true }])
+      expect(answers).toEqual([read, read, read])
       expect(requests).toEqual([
         { changeRequestId: 'cr-1', behind: true },
         { changeRequestId: 'cr-1', forgeChecksRequired: true },

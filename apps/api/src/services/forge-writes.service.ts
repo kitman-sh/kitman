@@ -129,6 +129,7 @@ export const pipelineOn = (
     return {
       head: record.sourceSha,
       jobs: checks.map(({ state, ...check }) => ({ ...check, status: jobStatus(state) })),
+      draft: record.draft,
       ...mergeBlockers(client.forge, record),
       ...(behind === undefined ? undefined : { behind })
     }
@@ -298,17 +299,16 @@ const openRequest = (forge: DeliveryForge, number: string) =>
       : request
   })
 
-/** Whether the ChangeRequest's target lands through the forge's merge queue, and whether it is in it. */
+/** Whether the ChangeRequest's target lands through the forge's merge queue, whether it is in it, and if it is a draft. */
 export const mergeQueueOn = (forge: DeliveryForge, number: string) =>
   Effect.gen(function* () {
     const request = yield* openRequest(forge, number)
+    const open = request.state === 'opened'
+    const draft = open && request.draft
 
-    if (!(yield* forge.client.hasMergeQueue(request.targetBranch))) return { available: false, queued: false }
+    if (!(yield* forge.client.hasMergeQueue(request.targetBranch))) return { available: false, queued: false, draft }
 
-    return {
-      available: true,
-      queued: request.state === 'opened' && (yield* forge.client.isQueued(queueTargetOf(request)))
-    }
+    return { available: true, queued: open && (yield* forge.client.isQueued(queueTargetOf(request))), draft }
   })
 
 /**

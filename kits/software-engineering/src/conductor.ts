@@ -731,6 +731,17 @@ const evidenceAt = (review: string | undefined, head: string) => ({
 
 const syncedKey = (head: string, targetHead: string) => `${head}@${targetHead}`
 
+/** Ends on a ChangeRequest a person keeps as a draft: whoever made it one says when it may land. */
+const leftDraft = (at: Conducting) =>
+  Effect.map(
+    passTurn(at),
+    passed =>
+      new NeedsYou({
+        at: passed,
+        reason: 'The ChangeRequest is a draft, so it was not merged. A person marks it ready'
+      })
+  )
+
 /**
  * Takes the target's turn, waiting for any Run ahead, held until passed or the Run ends; why not, when refused. While it
  * waits, the Run holding the turn sees `head`, which is ready to land, and may take it into its train.
@@ -3068,6 +3079,8 @@ export const mergedOnTurn = step('mergedOnTurn', {
       // On the turn, so a person who holds it keeps the forge's merge queue from taking anything either.
       const queue = yield* mergeQueue('queue', { changeRequestId })
 
+      if (queue.draft === true) return yield* leftDraft(turn.at)
+
       if (queue.available)
         return yield* queueLanded({
           charge,
@@ -3490,6 +3503,10 @@ export const looked = step('looked', {
         return new Again({ at })
 
       if (hold) return yield* heldReady({ charge, at, head }).pipe(endedOn(charge, at))
+
+      // A person may have marked it ready since this look read it.
+      if (pipeline.draft === true && (yield* mergeQueue('draft', { changeRequestId })).draft === true)
+        return yield* leftDraft(at)
 
       const unapproved = unranOf(at, head)
       const notRun = unapproved?.notRun ?? charge.notRun ?? []

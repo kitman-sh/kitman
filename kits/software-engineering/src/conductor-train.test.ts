@@ -701,6 +701,60 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     expect(order).toContain('write-back')
   })
 
+  const refused =
+    "GITHUB_HTTP_200: GitHub rejected the delivery operation (200): Could not resolve to a node with the global id of 'PR_doesnotexist'"
+
+  it("ends with GitHub's own words once its merge queue refused the same head twice", async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/enqueue`]: { status: 'refused', reason: refused },
+        'looked#3/mergedOnTurn/queue': available,
+        'looked#3/mergedOnTurn/queueLanded/enqueue': { status: 'refused', reason: refused }
+      },
+      outputs: { 'looked#2/caughtUp/level/sync': { status: 'up_to_date', settled: [] } }
+    })
+
+    expect(run.output).toMatchObject({ status: 'needs_you', reason: expect.stringContaining(refused) })
+  })
+
+  const draftLeft = 'The ChangeRequest is a draft, so it was not merged. A person marks it ready'
+
+  it.each([
+    ['has a merge queue', available],
+    ['has none', { ...available, available: false }]
+  ])('leaves one made a draft while it waited for the turn alone where the target %s', async (_, read) => {
+    const run = await conducting(own, { line: [car('2')], hostSteps: { [queue]: { ...read, draft: true } } })
+    const order = names(run)
+
+    expect(run.output).toMatchObject({ status: 'needs_you', reason: draftLeft })
+    expect(run.merges).toEqual([])
+    expect(run.trainLaunches).toEqual([])
+    expect(order).not.toContain(`${landing}/enqueue`)
+    expect(order).toContain('looked/mergedOnTurn/pass-turn')
+  })
+
+  it('takes no turn for a draft', async () => {
+    const run = await conducting(own, {
+      reads: [{ ...readyAt(own.head), draft: true }],
+      hostSteps: { 'looked/draft': { ...available, draft: true } }
+    })
+
+    expect(run.output).toMatchObject({ status: 'needs_you', reason: draftLeft })
+    expect(run.offers).toEqual([])
+    expect(run.merges).toEqual([])
+  })
+
+  it('lands a draft a person marked ready since the look began', async () => {
+    const run = await conducting(own, {
+      reads: [{ ...readyAt(own.head), draft: true }],
+      hostSteps: { 'looked/draft': available, [queue]: available },
+      events: { [`${landing}/queueLooked/moved`]: closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+  })
+
   it('watches one already queued, and keeps watching while it stays there', async () => {
     const run = await conducting(own, {
       hostSteps: {
