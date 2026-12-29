@@ -1067,7 +1067,7 @@ const deliveryDepth = 4
  * For a merge into `target`: undefined when its work has not reached `branch`, else the merge revisions on `branch` of
  * the ChangeRequests that delivered it there. A fork's ChangeRequest delivers nothing.
  */
-const deliveriesOnto = (
+export const deliveriesOnto = (
   tx: Reader,
   repository: { readonly workspaceId: string; readonly repoBindingId: string; readonly branch: string },
   targets: readonly string[]

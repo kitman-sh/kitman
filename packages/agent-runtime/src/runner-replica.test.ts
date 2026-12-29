@@ -2094,6 +2094,326 @@ describe('superviseReplica', () => {
     })
   )
 
+  describe('gives each freed compute permit to whoever has waited longest', () => {
+    /**
+     * One permit, which `first` holds. `order` says who got it since: a check an agent runs by its name, the replica's
+     * slot by the Work Unit it claimed, or `nothing` for a claim that found none.
+     */
+    const onePermit = Effect.gen(function* () {
+      const permits = computePermits(Effect.succeed(1))
+      const signals = yield* makeReplicaSignals
+      const order: string[] = []
+      const queued: string[] = []
+      const ends = new Map<string, Deferred.Deferred<void>>()
+
+      const running = (name: string) =>
+        Effect.gen(function* () {
+          const end = yield* Deferred.make<void>()
+          ends.set(name, end)
+          order.push(name)
+          yield* Deferred.await(end)
+        })
+
+      const settled = TestClock.adjust(0)
+
+      const end = (name: string) =>
+        Effect.andThen(
+          Effect.suspend(() => Deferred.succeed(ends.get(name) ?? Deferred.makeUnsafe<void>(), undefined)),
+          settled
+        )
+
+      const check = (name: string) => Effect.tap(Effect.forkScoped(permits.withPermit(running(name))), () => settled)
+
+      const slot = Effect.tap(
+        Effect.forkScoped(
+          superviseReplica({
+            slots: ['compute-1'],
+            pool: 'compute',
+            permits,
+            signals,
+            control: capacitySlot => ({
+              ...idleControl([])(capacitySlot),
+              claim: () =>
+                Effect.sync(() => {
+                  const id = queued.shift()
+
+                  if (id === undefined) order.push('nothing')
+
+                  // SAFETY: a partial WorkUnit fixture, as above.
+                  return id === undefined ? {} : { workUnit: { ...work, id } as WorkUnit }
+                })
+            }),
+            executor: { execute: ({ id }) => Effect.as(running(id), { status: 'completed' as const }) }
+          })
+        ),
+        () => settled
+      )
+
+      yield* check('first')
+      order.length = 0
+
+      return { permits, order, queued, check, slot, end, settled }
+    })
+
+    it.effect('a slot in its turn, however many checks of agents arrive after it and however long it waits', () =>
+      Effect.gen(function* () {
+        const { order, queued, check, slot, end } = yield* onePermit
+        queued.push('build')
+        yield* check('before')
+        yield* slot
+        yield* check('after')
+        yield* TestClock.adjust('10 minutes')
+        yield* check('later')
+
+        yield* end('first')
+        expect(order).toEqual(['before'])
+
+        yield* end('before')
+        expect(order).toEqual(['before', 'build'])
+
+        yield* end('build')
+        expect(order).toEqual(['before', 'build', 'after'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('a check of an agent in its turn, however much work a slot could go on with', () =>
+      Effect.gen(function* () {
+        const { order, queued, check, slot, end } = yield* onePermit
+        queued.push('build-1', 'build-2', 'build-3')
+        yield* slot
+        yield* check('agent-1')
+        yield* check('agent-2')
+
+        for (const name of ['first', 'build-1', 'agent-1', 'agent-2', 'build-2']) yield* end(name)
+
+        expect(order).toEqual(['build-1', 'agent-1', 'agent-2', 'build-2', 'build-3'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('at once to the next when a slot finds nothing to claim in its turn', () =>
+      Effect.gen(function* () {
+        const { order, check, slot, end } = yield* onePermit
+        yield* slot
+        yield* check('agent')
+        yield* end('first')
+
+        expect(order).toEqual(['nothing', 'agent'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('or to the next when a check is interrupted just as its turn comes', () =>
+      Effect.gen(function* () {
+        const { permits, order, check, end } = yield* onePermit
+        yield* end('first')
+        const own = yield* takePermit(permits)
+        const interrupted = yield* check('interrupted')
+        yield* check('next')
+
+        yield* own.give
+        yield* Fiber.interrupt(interrupted)
+        yield* TestClock.adjust(0)
+        expect(order.at(-1)).toBe('next')
+
+        yield* end('next')
+        expect(yield* permits.held).toBe(0)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('or to the next when a slot is stopped just as its turn comes', () =>
+      Effect.gen(function* () {
+        const { permits, order, queued, check, slot, end } = yield* onePermit
+        yield* end('first')
+        const own = yield* takePermit(permits)
+        queued.push('build')
+        const stopped = yield* slot
+        yield* check('next')
+
+        yield* own.give
+        yield* Fiber.interrupt(stopped)
+        yield* TestClock.adjust(0)
+        expect(order.at(-1)).toBe('next')
+
+        yield* end('next')
+        expect(yield* permits.held).toBe(0)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('and none to who stopped waiting, or to who asks beside those who wait', () =>
+      Effect.gen(function* () {
+        const { permits, order, check, end } = yield* onePermit
+        const gone = yield* check('gone')
+        yield* check('next')
+        yield* Fiber.interrupt(gone)
+        yield* Effect.andThen(end('first'), end('next'))
+
+        expect(order).toEqual(['next'])
+        expect(yield* permits.held).toBe(0)
+
+        const own = yield* takePermit(permits)
+        yield* check('waiting')
+        yield* own.give
+        expect(yield* permits.take).toBeUndefined()
+        yield* TestClock.adjust(0)
+        expect(order).toEqual(['next', 'waiting'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('or to the next when a slot past the concurrency gets its turn', () =>
+      Effect.gen(function* () {
+        const { permits, order, check, end } = yield* onePermit
+        let compute = 1
+        yield* Effect.forkScoped(
+          superviseReplica({
+            concurrency: Effect.sync(() => computeSlots(compute)),
+            permits,
+            signals: yield* makeReplicaSignals,
+            control: idleControl(order),
+            executor: { execute: () => Effect.never }
+          })
+        )
+        yield* TestClock.adjust(0)
+        yield* check('next')
+
+        compute = 0
+        yield* end('first')
+        expect(order).toEqual(['next'])
+
+        yield* end('next')
+        expect(yield* permits.held).toBe(0)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('and counts a slot out once that is to stop just as its turn comes', () =>
+      Effect.gen(function* () {
+        let [cap, compute] = [0, 2]
+        const permits = computePermits(Effect.sync(() => cap))
+        const claims: string[] = []
+        yield* Effect.forkScoped(
+          superviseReplica({
+            concurrency: Effect.sync(() => computeSlots(compute)),
+            permits,
+            signals: yield* makeReplicaSignals,
+            control: idleControl(claims),
+            executor: { execute: () => Effect.never }
+          })
+        )
+        yield* TestClock.adjust(0)
+
+        // Nobody tells of the room, so the slot finds it as it looks whether it should stop.
+        ;[cap, compute] = [1, 0]
+        yield* TestClock.adjust('1 minute')
+        expect(claims).toEqual([])
+
+        // One idle slot looks for work, as before.
+        compute = 2
+        yield* TestClock.adjust('10 seconds')
+        expect(claims).toEqual(['compute-1'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('and none to a slot of a process that borrows its permits from now on', () =>
+      Effect.gen(function* () {
+        const { permits, order, queued, check, slot, end } = yield* onePermit
+        queued.push('build')
+        yield* slot
+        yield* check('agent')
+
+        yield* permits.borrowFrom(lent => lent)
+        yield* TestClock.adjust(0)
+        expect(order).toEqual(['agent'])
+
+        yield* Effect.andThen(end('first'), end('agent'))
+        yield* TestClock.adjust('10 minutes')
+        expect(order).toEqual(['agent'])
+        expect(yield* permits.held).toBe(0)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('to a slot again, without a new signal, when exclusive work held it back in its turn', () =>
+      Effect.gen(function* () {
+        const permits = computePermits(Effect.succeed(1))
+        const claims: string[] = []
+        let isolating = false
+        const local = yield* takePermit(permits)
+        yield* Effect.forkScoped(
+          superviseReplica({
+            slots: ['compute-1'],
+            pool: 'compute',
+            // As if exclusive work came and went between the slot's turn and its claim.
+            permits: {
+              ...permits,
+              isolating: Effect.sync(() => {
+                const now = isolating
+                isolating = false
+
+                return now
+              })
+            },
+            signals: yield* makeReplicaSignals,
+            control: idleControl(claims),
+            executor: { execute: () => Effect.never }
+          })
+        )
+        yield* TestClock.adjust(0)
+
+        isolating = true
+        yield* Effect.andThen(local.give, TestClock.adjust(0))
+        expect(claims).toEqual(['compute-1'])
+        expect(yield* permits.held).toBe(0)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('even when there is room that nobody told of, before who asks for it', () =>
+      Effect.gen(function* () {
+        let cap = 0
+        const permits = computePermits(Effect.sync(() => cap))
+        let ran = false
+        yield* Effect.forkScoped(
+          permits.withPermit(
+            Effect.andThen(
+              Effect.sync(() => (ran = true)),
+              Effect.never
+            )
+          )
+        )
+        yield* TestClock.adjust(0)
+
+        cap = 1
+        expect(yield* permits.take).toBeUndefined()
+        expect(ran).toBe(true)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('as many as there is room for once host pressure eases or an older process ends its work', () =>
+      Effect.gen(function* () {
+        let paused = true
+        let older = { compute: 2, exclusive: 0 }
+        const permits = computePermits(Effect.succeed(3), { paused: Effect.sync(() => paused), older: () => older })
+        const started: string[] = []
+
+        for (const name of ['a', 'b', 'c', 'd'])
+          yield* Effect.forkScoped(
+            permits.withPermit(
+              Effect.andThen(
+                Effect.sync(() => started.push(name)),
+                Effect.never
+              )
+            )
+          ).pipe(Effect.andThen(TestClock.adjust(0)))
+
+        expect(started).toEqual([])
+
+        paused = false
+        yield* Effect.andThen(permits.notify, TestClock.adjust(0))
+        expect(started).toEqual(['a'])
+
+        older = { compute: 0, exclusive: 0 }
+        yield* Effect.andThen(permits.notify, TestClock.adjust(0))
+        expect(started).toEqual(['a', 'b', 'c'])
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+  })
+
   it.effect(
     'runs exclusive work alone in the compute pool: it waits for what is running, and none starts or is claimed beside it',
     () =>
