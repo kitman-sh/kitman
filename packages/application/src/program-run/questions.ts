@@ -83,7 +83,7 @@ export interface QuestionsStore {
       readonly auto?: string
       /** Taken at once, with nobody asked, when the Run's Team delivers in full auto and nobody attends the Run. */
       readonly unattendedAuto?: string
-      /** What a full-auto answer relies on, recorded with it when full auto takes it. */
+      /** What its answer relies on, kept on the Question and recorded with the answer when full auto takes it. */
       readonly evidence?: QuestionEvidence
       readonly timeoutMillis?: number
       readonly deferredName: string
@@ -526,6 +526,9 @@ export const minimumDefaultWaitMillis = 60_000
 /** The agent a PM's answer is recorded as given by. */
 const pmAgent = 'pm'
 
+/** The agent an answer is recorded as given by when a person's own agent gave it for them. */
+const delegatedAgent = 'delegated'
+
 type Answer = {
   readonly value: string
   readonly answeredByAgent?: string
@@ -743,6 +746,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                 question.pm?.deadline?.mayMove === true,
               ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema }),
               ...questionRow(question),
+              ...(question.evidence === undefined ? undefined : { evidenceJson: question.evidence }),
               humanOnly: classed.humanOnly,
               ...(fallback === undefined ? undefined : { defaultValue: fallback }),
               ...(defaultAt === undefined ? undefined : { defaultAt }),
@@ -1446,6 +1450,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
         : yield* confirmThroughQuestionIn(tx, { ...question, confirmsFeedbackDraftId: confirms }, answer, feedbackFiler)
 
     const now = yield* currentDate
+    const answeringAgent = answer.answeredByAgent ?? (answer.byAgent === true ? delegatedAgent : undefined)
 
     if (question.deferredName !== null && resumes)
       yield* resolveDeferred(
@@ -1466,7 +1471,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
           ...(answer.answeredByUserId === undefined ? undefined : { answeredByUserId: answer.answeredByUserId }),
           ...(answer.byDefault === undefined ? undefined : { byDefault: true }),
           ...(answer.byAuto === undefined ? undefined : { byAuto: true }),
-          ...(answer.answeredByAgent === undefined ? undefined : { answeredByAgent: answer.answeredByAgent }),
+          ...(answeringAgent === undefined ? undefined : { answeredByAgent: answeringAgent }),
           ...(answer.evidence === undefined ? undefined : { evidence: answer.evidence }),
           ...(feedbackId === undefined ? undefined : { feedbackId }),
           answeredAt: now.toISOString(),

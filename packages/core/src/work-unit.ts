@@ -195,6 +195,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   policies: Schema.optionalKey(BlockedPolicies),
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
+  /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
@@ -366,7 +368,10 @@ export const ProfileChecks = Schema.Struct({
   revision: Schema.optionalKey(FullCommitSha)
 })
 
-/** What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing constraints and platform. */
+/**
+ * What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing
+ * constraints, its platform and whether its deploy needs an SSH agent.
+ */
 export const ProfileConstraints = Schema.Struct({
   file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   constraints: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))).check(
@@ -374,7 +379,9 @@ export const ProfileConstraints = Schema.Struct({
   ),
   /** The platform its project needs, and the branch whose head it was read at; left out by a Runner from before it said so. */
   platform: Schema.optionalKey(ProjectPlatform),
-  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)))
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+  /** Its `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true))
 })
 
 /** The constraints the Run was held to only once its Runner read them. */
@@ -767,8 +774,8 @@ export const CommandResult = Schema.Union([
 ])
 
 /**
- * Runs the repository's checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
- * with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
+ * Runs the repository's checks at a revision with no agent, and where it left `baseline`, the default branch when left
+ * out; or, with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
  * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `command`, runs one
  * of the repository's commands at the revision.
@@ -785,6 +792,8 @@ export const VerificationWorkUnit = Schema.Struct({
   repoBinding: WorkUnitRepoBinding,
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
+  /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   checks: Schema.Array(SelectedCheck).check(Schema.isMaxLength(50)),
@@ -918,8 +927,9 @@ export const programCrashOutputChars = 4000
 /**
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
  * the Step's pane, a check that stalled with no progress, services a check needs that a Runner could not start — these
- * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, a deploy that started nothing, as its released tags do not
- * allow it, or a person refused its deploy files, or work that ran out of the most memory it can have.
+ * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
+ * allow it, or a person refused its deploy files, a merge, tag or deploy its Mission's delivery grant does not cover, or
+ * work that ran out of the most memory it can have.
  */
 export const WorkUnitFailureClass = Schema.Literals([
   'BranchConflict',
@@ -929,7 +939,8 @@ export const WorkUnitFailureClass = Schema.Literals([
   'NoChecks',
   'DeployRefused',
   'DeployNotApproved',
-  'out_of_memory'
+  'out_of_memory',
+  'DeliveryGrantRequired'
 ])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']

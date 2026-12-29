@@ -142,6 +142,23 @@ describe('a Plan Run’s tickets', () => {
     })
   })
 
+  test('show one that waits for its blockers as reached, with that wait among its Steps', () => {
+    const graph = runGraph(
+      running,
+      [activity('blockers_in_base/ticketBased[api]/blockersAwaited/baseLooked/read', 6)],
+      [],
+      implementing(ticket('api'), ticket('cli'))
+    )
+
+    expect(states(graph)).toEqual([
+      [
+        ['api', 'running', 'open'],
+        ['cli', 'queued', 'open']
+      ]
+    ])
+    expect(graph.waves?.[0]?.[0]?.steps).toEqual(['blockers_in_base/ticketBased[api]/blockersAwaited/baseLooked/read'])
+  })
+
   test('keep one entry through a rebuild and a retry, in the wave’s one column', () => {
     const steps = [
       activity('integration_branch/integrated[default]/head', 5),

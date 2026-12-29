@@ -696,7 +696,7 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
         store.claimAgentStep({
           workspaceId: acme,
           teamIds: [],
-          attached: true,
+          attachedWorkspaceIds: [globex],
           personalOwnerUserId: ada,
           runnerId: laptop,
           runnerReplicaId: replica,

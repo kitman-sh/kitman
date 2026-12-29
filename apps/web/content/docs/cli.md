@@ -72,7 +72,7 @@ kitman validate
 kitman validate packages/api --json
 ```
 
-Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A check whose test reports name only skipped tests, such as contract tests skipped for want of a database, shows as `skipped` and does not fail the run; each check lists the tests it skipped. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--json` prints each check's result, with `status` `passed`, `failed` or `skipped`:
+Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A check whose test reports name only skipped tests, such as contract tests skipped for want of a database, shows as `skipped` and does not fail the run; each check lists the tests it skipped. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--changed` runs only what your changes concern: each check's `changedCommand`, else its `affected`, and none whose `paths` match no changed file. It leaves out `gate` checks, which run once before a change lands, unless you name one, and says what it left out. `--json` prints each check's result, with `status` `passed`, `failed` or `skipped`:
 
 ```sh
 kitman verify list
@@ -95,7 +95,7 @@ export default defineRepository({
 })
 ```
 
-If the repository requires a `Signed-off-by` line on every commit, such as one with a DCO check, set `signOff: true`. Kitman then signs off its own commits there as `Kitman <runner@kitman.invalid>`, from the first Step after the change is on the base branch. Without it, Kitman's commits have no such line.
+If the repository requires a `Signed-off-by` line on every commit, such as one with a DCO check, set `signOff: true`. Kitman then signs off its own commits there as `Kitman <runner@kitman.invalid>`, from the first Step after the change is on the base branch. Without it, Kitman's commits have no such line. Conductor spends no fix on a sign-off check that fails: it names the commits without one, and lands past the check where the target branch does not require it.
 
 A command that works in another repository, such as one that exports this one to a public copy, needs that repository named for it in `repositories`, with `read` or `push`:
 

@@ -254,6 +254,8 @@ export interface QueuePlace {
   readonly diskLow?: string
   /** Why every Runner that could run it holds it back under host pressure, which its place would hide. */
   readonly hostPressure?: string
+  /** That Runners keep claiming the check and giving it back, which its place would hide. */
+  readonly givenBack?: string
 }
 
 /** A Run a Runner draining for an update waits for, as its Task key and Loop name it. */
@@ -693,6 +695,16 @@ export const hostPressureWords = (
     )
     .join('; ')
 
+/** How many times in a row Runners give a check back before its Run says so: a restarted Runner gives it back once. */
+const givenBackOften = 3
+
+/** Whether a check still queued after `claims` claims, each of which ended without it finishing, keeps being given back. */
+export const keepsBeingGivenBack = (claims: number) => claims >= givenBackOften
+
+/** Why a check waits though Runners claim it. */
+export const givenBackWords = (claims: number) =>
+  `Runners claimed it ${claims} times in a row and gave it back unfinished each time`
+
 /** How many `compute` Work Units a Runner runs at once while other processes contend for its host CPU. */
 export const computeSlotsUnderCpuContention = (configured: number) => Math.min(1, configured)
 
@@ -793,14 +805,18 @@ export const reasonWithSlotsHeld = (reason: string, full: readonly FullRunner[])
   full.length === 0 ? reason : `${reason}; ${slotsHeldWords(full)}`
 
 export const queueWords = (
-  place: Pick<QueuePlace, 'position' | 'reason' | 'unrunnable' | 'quotaUntil' | 'updating' | 'diskLow' | 'hostPressure'>
+  place: Pick<
+    QueuePlace,
+    'position' | 'reason' | 'unrunnable' | 'quotaUntil' | 'updating' | 'diskLow' | 'hostPressure' | 'givenBack'
+  >
 ) => {
   const held = [
     ...(place.quotaUntil === undefined ? [] : [`waiting on quota until ${utcTime(place.quotaUntil)}`]),
     ...(place.unrunnable === undefined ? [] : [`no online Runner can run it: ${place.unrunnable}`]),
     ...(place.updating === undefined ? [] : [place.updating]),
     ...(place.diskLow === undefined ? [] : [place.diskLow]),
-    ...(place.hostPressure === undefined ? [] : [place.hostPressure])
+    ...(place.hostPressure === undefined ? [] : [place.hostPressure]),
+    ...(place.givenBack === undefined ? [] : [place.givenBack])
   ]
 
   return held.length === 0 ? `#${place.position} in the queue, ${place.reason}` : held.join('; ')
