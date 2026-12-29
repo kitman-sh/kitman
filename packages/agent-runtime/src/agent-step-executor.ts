@@ -34,6 +34,7 @@ import { boundChange, EvidenceLimits, looksSecret } from '@kitman/oversight/doma
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
 import * as Duration from 'effect/Duration'
 import * as Predicate from 'effect/Predicate'
@@ -96,6 +97,7 @@ import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import type { NetworkHostWatch } from './network-host-watch'
 import { withProcessLock } from './process-lock'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
+import type { AgentCommandWatch } from './step-processes'
 import { tempDirectoryScoped } from './temp-directory'
 import {
   approvedNetwork,
@@ -153,17 +155,24 @@ export const pastNewCredential = <A, E extends Error, R>(env: TransferEnv, trans
 export const gitTransfer = (git: RepositoryGit, env: TransferEnv, ...args: Parameters<Git>) =>
   preparing(pastNewCredential(env, git.with({ ...transfer, env })(...args)))
 
+/** How long a transfer that failed for a moment waits before its first retry; each later one waits twice as long. */
+export const TransferRetryWait = Context.Reference<Duration.Input>('kitman/agent-runtime/TransferRetryWait', {
+  defaultValue: () => '2 seconds'
+})
+
 /**
  * A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does.
  * `gitTransfer` has already retried a refused credential of Kitman's.
  */
 const pushTransfer = (git: RepositoryGit, env: TransferEnv, ...args: readonly string[]) =>
-  gitTransfer(git, env, 'push', ...args).pipe(
-    Effect.retry({
-      schedule: Schedule.exponential('2 seconds'),
-      times: 3,
-      while: error => !error.message.includes('[rejected]') && !kitmanCredentialRefused(env, error)
-    })
+  Effect.flatMap(Effect.service(TransferRetryWait), retryWait =>
+    gitTransfer(git, env, 'push', ...args).pipe(
+      Effect.retry({
+        schedule: Schedule.exponential(retryWait),
+        times: 3,
+        while: error => !error.message.includes('[rejected]') && !kitmanCredentialRefused(env, error)
+      })
+    )
   )
 
 /** What git says when the forge, or the way to it, failed for a moment: a 5xx, a dropped connection, a stall. */
@@ -187,13 +196,15 @@ export class ForgeUnreachable extends Data.TaggedError('ForgeUnreachable')<{ rea
 
 /** Retries a transfer through a failure that passes, and fails with ForgeUnreachable once retrying is spent. */
 const throughPassingFailures = <A, E extends Error, R>(transfer: Effect.Effect<A, E, R>) =>
-  transfer.pipe(
-    Effect.retry({
-      schedule: Schedule.exponential('2 seconds').pipe(Schedule.jittered),
-      times: 4,
-      while: passes
-    }),
-    Effect.mapError(error => (passes(error) ? new ForgeUnreachable({ message: error.message }) : error))
+  Effect.flatMap(Effect.service(TransferRetryWait), retryWait =>
+    transfer.pipe(
+      Effect.retry({
+        schedule: Schedule.exponential(retryWait).pipe(Schedule.jittered),
+        times: 4,
+        while: passes
+      }),
+      Effect.mapError(error => (passes(error) ? new ForgeUnreachable({ message: error.message }) : error))
+    )
   )
 
 /**
@@ -1637,10 +1648,12 @@ const policiesOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit) =>
 
 /**
  * Holds the Run to the constraints a Runner read in its Repository Profile, naming those it was not held to yet, which
- * the agent's brief predates, and tells Kitman a platform it did not know; a Run Kitman could not hold to them, or of a
- * platform the Runner does not run, fails the Work Unit.
+ * the agent's brief predates, and tells Kitman a platform or a deploy's need of an SSH agent it did not know; a Run
+ * Kitman could not hold to them, or of a platform the Runner does not run, fails the Work Unit.
  */
-export const holdProfileConstraints = <W extends { readonly projectPlatform?: ProjectPlatform }>(
+export const holdProfileConstraints = <
+  W extends { readonly projectPlatform?: ProjectPlatform; readonly deployNeedsSshAgent?: true }
+>(
   runner: {
     readonly holdConstraints?: (work: W, profile: ProfileConstraints) => Effect.Effect<HeldConstraints, Error>
     readonly projectPlatforms?: readonly ProjectPlatform[]
@@ -1654,15 +1667,16 @@ export const holdProfileConstraints = <W extends { readonly projectPlatform?: Pr
     const { platform } = profile
     const { holdConstraints: hold, projectPlatforms: runs = ['linux', 'macos'] } = runner
     const constrains = profile.constraints.length > 0
+    const known = platform === work.projectPlatform && profile.deployNeedsSshAgent === work.deployNeedsSshAgent
 
     const { added } =
-      hold === undefined || (!constrains && platform === work.projectPlatform)
+      hold === undefined || (!constrains && known)
         ? { added: [] }
         : yield* hold(work, profile).pipe(
             Effect.catch(error =>
               constrains
                 ? Effect.fail(error)
-                : Effect.as(Effect.logWarning('runner_platform_not_recorded', error.message), { added: [] })
+                : Effect.as(Effect.logWarning('runner_profile_not_recorded', error.message), { added: [] })
             )
           )
 
@@ -2103,7 +2117,10 @@ type AgentStepExecutorInput = {
   /** What runs a Step that requires no SandboxBackend of its own, read as each Step starts. */
   readonly sandbox?: RunnerExecutionBackend | ((work: AgentStepWorkUnit) => RunnerExecutionBackend)
   readonly checkpointEvery?: Duration.Input
-  /** How long a session may gain nothing, with no `ask` waiting on a person, before the agent is stopped. */
+  /**
+   * How long a session may gain nothing, with no `ask` waiting on a person and no command of the agent's running, before
+   * the agent is stopped.
+   */
   readonly stallAfter?: Duration.Input
   /** How often the Runner looks for an agent in `ask`; one seen at two checks in a row has its Step parked. */
   readonly parkCheckEvery?: Duration.Input
@@ -2131,6 +2148,11 @@ type AgentStepExecutorInput = {
    * that the Harness exited, so it keeps no conversation the Harness was still writing.
    */
   readonly harnessRunning?: (work: AgentStepWorkUnit) => Effect.Effect<boolean>
+  /**
+   * Watches for commands the attempt's agent started, given its Harness's own daemons; without it, an agent that waits
+   * for one looks hung.
+   */
+  readonly watchCommands?: (work: AgentStepWorkUnit, harnessDaemons: readonly string[]) => AgentCommandWatch
 }
 
 export type SessionFiles = {
@@ -2601,8 +2623,20 @@ const stepAttempt =
                 ...(sessionId === undefined ? undefined : { id: sessionId })
               })
 
-              yield* source === undefined ? relay.flush : relay.read(source)
+              yield* relay.read(source)
             })
+
+      const commandRunning = input.watchCommands?.(work, adapter?.daemons ?? [])
+      let harnessRemembered = false
+
+      // Looked at while what the Harness started before the agent's first tool call still runs: it may exit and start again.
+      const rememberHarness = Effect.gen(function* () {
+        const startedAfter = relay === undefined || harnessRemembered ? undefined : yield* relay.beforeFirstCall
+
+        if (commandRunning === undefined || startedAfter === undefined) return
+        harnessRemembered = true
+        yield* Effect.forkIn(commandRunning(startedAfter), attemptScope)
+      })
 
       const webSearchBlock = agentWork.policies?.webSearch
       const { privateHosts } = network
@@ -2621,7 +2655,9 @@ const stepAttempt =
       const relaying =
         relay === undefined
           ? undefined
-          : yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep('2 seconds'), relayed)))
+          : yield* Effect.forkScoped(
+              Effect.forever(Effect.andThen(Effect.sleep('2 seconds'), Effect.andThen(relayed, rememberHarness)))
+            )
 
       /** Whether a check saw a Question open since the stall limit last looked, which one answered in between needs. */
       let questionSeen = false
@@ -2650,17 +2686,34 @@ const stepAttempt =
 
       const stallAfter = Duration.fromInputUnsafe(input.stallAfter ?? '20 minutes')
 
+      const stallCheckEvery = Duration.min(stallAfter, Duration.minutes(1))
+
+      // Looked for whenever the session is quiet, not only at the limit, so the clock restarts from when a command ended.
+      const waitsOnCommand =
+        relay === undefined || commandRunning === undefined
+          ? Effect.succeed(false)
+          : Effect.gen(function* () {
+              if (!(yield* relay.stalledFor(Duration.toMillis(stallCheckEvery)))) return false
+              const startedAfter = yield* relay.beforeFirstCall
+
+              return startedAfter !== undefined && (yield* commandRunning(startedAfter))
+            })
+
       // A hung model request leaves the agent "working" with nothing new in its session, holding the Runner's slot.
       // A subagent's `ask` is not in that session: gone quiet on one, the Step parks, and its answer restarts the clock.
+      // Neither is a command the agent waits for: it holds the clock until it ends, or the Step's `timeout` ends both.
       const stalled =
         relay === undefined
           ? Effect.never
           : Effect.gen(function* () {
               const limit = Duration.toMillis(stallAfter)
-              let answeredAt: number | undefined
+              let waitedAt: number | undefined
 
               for (;;) {
-                yield* Effect.sleep(Duration.min(stallAfter, Duration.minutes(1)))
+                yield* Effect.sleep(stallCheckEvery)
+
+                // Before the heartbeat, so a command that runs while Kitman is unreachable still counts.
+                if (yield* waitsOnCommand) waitedAt = yield* Clock.currentTimeMillis
                 const state = yield* input.heartbeat(work).pipe(Effect.option)
 
                 if (Option.isNone(state)) continue
@@ -2675,10 +2728,10 @@ const stepAttempt =
 
                 const now = yield* Clock.currentTimeMillis
 
-                if (questionSeen) answeredAt = now
+                if (questionSeen) waitedAt = now
                 questionSeen = false
 
-                if (quiet && (answeredAt === undefined || now - answeredAt >= limit))
+                if (quiet && (waitedAt === undefined || now - waitedAt >= limit))
                   return {
                     status: 'failed',
                     summary: `The agent showed no progress for ${Duration.format(stallAfter)}, so Kitman stopped it.`

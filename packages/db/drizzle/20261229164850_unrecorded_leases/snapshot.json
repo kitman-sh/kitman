@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3a88d012-620d-4f57-a4a0-a8c0eef6bb07",
+  "prevIds": [
+    "f9958b94-2e92-4a39-8da4-f9673873d0a2"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "work_units",
+        "unrecorded_leases"
+      ],
+      "writes": [
+        "s|col|public.work_units.unrecorded_leases",
+        "n|col|public.work_units.unrecorded_leases",
+        "e|col|public.work_units.unrecorded_leases"
+      ],
+      "reads": [
+        "n|tbl|public.work_units",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "work_units",
+        "name": "unrecorded_leases",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

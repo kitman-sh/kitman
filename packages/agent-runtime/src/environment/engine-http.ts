@@ -10,6 +10,7 @@ import * as SecureRandom from 'effect/crypto/SecureRandom'
 import type * as Duration from 'effect/Duration'
 import type { EgressControl } from '../egress/control'
 import { type EnvironmentPolicy, VmId } from '../egress/policy'
+import { certificateId } from '../runner-authority'
 import {
   type Command,
   CommandEvent,
@@ -697,6 +698,11 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
 
         if (refused !== '')
           yield* Effect.logWarning('environment_java_without_certificate', { environment, reason: refused })
+
+        yield* holdingPolicyOf(
+          environment,
+          changePolicy(environment, operation, policy => ({ ...policy, trusts: certificateId(certificate) }))
+        )
       }),
     pause: environment =>
       Effect.gen(function* () {
@@ -808,8 +814,19 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
     setNetwork: (environment, network) =>
       holdingPolicyOf(
         environment,
-        changePolicy(environment, "change an Environment's network", ({ work }) => ({ ...network, work }))
+        changePolicy(environment, "change an Environment's network", ({ work, trusts }) => ({
+          ...network,
+          ...(trusts === undefined ? undefined : { trusts }),
+          work
+        }))
       ),
+    refusedHosts: environment =>
+      Effect.gen(function* () {
+        const { labels } = yield* machineOf(environment)
+        const vm = Schema.decodeUnknownOption(VmId)(labels[label.policy])
+
+        return Option.isNone(vm) ? [] : yield* egress.refusedHosts(vm.value)
+      }),
     version: Effect.gen(function* () {
       const operation = 'say its version'
       const answer = yield* send({ method: 'GET', path: '/health' })

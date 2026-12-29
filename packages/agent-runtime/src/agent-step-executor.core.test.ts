@@ -33,7 +33,7 @@ import {
 } from './agent-step-executor'
 import { gitAlone } from './checkout-git'
 import { runCommand } from './command'
-import { contendedReference } from './contended-reference.test-support'
+import { contendedReference, withoutRetryWaits } from './contended-reference.test-support'
 import { AfterMergeUnrun } from './verification-executor'
 import { repositoryUrl } from './repo-materializer'
 import { makeReplicaSignals } from './runner-replica'
@@ -859,7 +859,7 @@ exec git -c uploadpack.packObjectsHook='${scripts}/pack-objects' upload-pack "$@
         })
         expect(yield* contended.reads).toBe(5)
         expect(agents()).toBe(1)
-      }).pipe(Effect.scoped, Effect.provide(services)),
+      }).pipe(withoutRetryWaits, Effect.scoped, Effect.provide(services)),
     90_000
   )
 
@@ -937,7 +937,7 @@ exec git -c uploadpack.packObjectsHook='${scripts}/pack-objects' upload-pack "$@
 
         expect(outcome).toMatchObject(expected)
         expect(outcome).not.toHaveProperty('harnessStarted')
-      }).pipe(Effect.scoped, Effect.provide(services)),
+      }).pipe(withoutRetryWaits, Effect.scoped, Effect.provide(services)),
     90_000
   )
 

@@ -3,33 +3,27 @@ import { decodeJsonString, encodeJsonStringSync, encodeUnknownJsonStringSync } f
 import {
   checkTests,
   ranNoTests,
-  RunFileRefused,
   testDigest,
   testOutcomes,
   testsNotRun,
   type AgentStepWorkUnit,
   type ProfileChecks,
   type ResolvedChecks,
-  type RunFileRecord,
   type VerificationWorkUnit,
   type WorkUnitOutcome
 } from '@kitman/core'
 import { describe, expect, it, vi } from '@effect/vitest'
-import { makeCompression, sniffCompression } from '@kitman/core/compression'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
-import * as Predicate from 'effect/Predicate'
-import * as HttpClient from 'effect/http/HttpClient'
-import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
 import { repositoryClone, runCheckouts, type ForgeAccess } from './agent-step-executor'
 import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
-import { contendedReference } from './contended-reference.test-support'
+import { contendedReference, withoutRetryWaits } from './contended-reference.test-support'
 import { type StartCheckDocker } from './check-docker'
 import type { StartCheckPostgres } from './check-postgres'
 import { processAlive, startsDetachedSleep, stopProcess } from './detached-process.test-support'
@@ -41,16 +35,17 @@ import {
   redactingSecrets,
   runLocalChecks,
   sampleMetrics,
-  verificationExecutor,
-  type CheckRunFiles
+  verificationExecutor
 } from './verification-executor'
 import { noRepositoryNetwork } from './repository-profile'
+import { runFileCapability } from './run-file-capability.test-support'
 import {
   asRunnerWithTmpdir,
   forge,
   junitOf,
   repositoryConfig,
   vitestJunitOf,
+  withManifest,
   withRunnerEnv,
   work
 } from './verification-executor.test-support'
@@ -317,7 +312,7 @@ describe('a fetch another git process keeps a reference from', () => {
           message: expect.stringContaining("feature.lock': File exists")
         })
         expect(yield* contended.reads).toBe(5)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(withoutRetryWaits, Effect.scoped, Effect.provide(BunServices.layer)),
     90_000
   )
 })
@@ -928,67 +923,6 @@ describe('measuring', () => {
   )
 })
 
-/** Kitman's side of a check's uploads, and the storage they go to: every file is kept but those named in `refuse`. */
-const runFileCapability = (refuse: readonly string[] = []) => {
-  const created: Parameters<CheckRunFiles['createRunFile']>[0][] = []
-  const stored = new Map<string, string>()
-
-  const record = (id: string): RunFileRecord => {
-    const file = created.find((_, index) => `file-${index + 1}` === id)
-
-    return {
-      id,
-      runId: 'run-1',
-      step: file?.step ?? '',
-      name: file?.name ?? '',
-      contentType: file?.contentType ?? '',
-      kind: 'other',
-      byteSize: file?.byteSize ?? 0,
-      sha256: file?.sha256 ?? '',
-      status: 'uploading'
-    }
-  }
-
-  const runFiles: CheckRunFiles = {
-    createRunFile: input =>
-      refuse.includes(input.name)
-        ? Effect.fail(new RunFileRefused({ reason: 'quota', limit: 10, actual: 11 }))
-        : Effect.sync(() => {
-            created.push(input)
-            const id = `file-${created.length}`
-
-            return {
-              file: record(id),
-              upload: { kind: 'single', url: `https://storage.test/${id}`, expiresAt: '2999-01-01T00:00:00.000Z' }
-            }
-          }),
-    runFileParts: () => Effect.die('a check file is uploaded in one part'),
-    completeRunFile: ({ fileId }) => Effect.succeed({ ...record(fileId), status: 'available' })
-  }
-
-  const storage = HttpClient.make(request =>
-    Effect.gen(function* () {
-      const uploaded = Predicate.isTagged(request.body, 'Uint8Array') ? request.body.body : new Uint8Array()
-
-      const content =
-        sniffCompression(uploaded) === 'zstd'
-          ? yield* Stream.mkUint8Array(makeCompression().zstd.decompressStream(Stream.make(uploaded))).pipe(
-              Effect.orDie
-            )
-          : uploaded
-
-      stored.set(request.url.split('/').at(-1) ?? '', new TextDecoder().decode(content))
-
-      return HttpClientResponse.fromWeb(request, new Response(null, { headers: { etag: '"etag"' } }))
-    })
-  )
-
-  /** What storage holds for the file Kitman slotted under `name`, decompressed. */
-  const body = (name: string) => stored.get(`file-${created.findIndex(file => file.name === name) + 1}`)
-
-  return { runFiles, created, body, storage }
-}
-
 /** The PATH this process started with, which stand-in tools go before. */
 const inheritedPath = await Effect.runPromise(
   Effect.map(Config.option(Config.String('PATH')), path => Option.getOrElse(path, () => ''))
@@ -1269,10 +1203,14 @@ describe("the base branch's Repository Profile", () => {
 
       yield* tools({ cargo: 'printf cargo > installed', uv: 'printf uv > installed' })
 
-      const host = yield* configured({
-        main: { 'Cargo.lock': '' },
-        feature: { 'uv.lock': '' }
-      })
+      const host = yield* withManifest({ 'Cargo.lock': '' })
+      const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-clone-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', clone, ...args])
+
+      yield* runCommand('git', ['clone', '--branch', 'feature', host.origin, clone])
+      yield* git('mv', 'Cargo.lock', 'uv.lock')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', 'move to uv')
+      yield* git('push', 'origin', 'feature')
 
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
 
@@ -1280,7 +1218,7 @@ describe("the base branch's Repository Profile", () => {
         rootDir,
         known: () => Effect.succeed([]),
         resolveChecks: selectingAll().resolveChecks
-      })({ ...work(host.origin, host.revision), checks: [{ name: 'installed', command: 'cat installed' }] })
+      })({ ...work(host.origin, 'origin/feature'), checks: [{ name: 'installed', command: 'cat installed' }] })
 
       expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'installed', outputTail: 'uv' }])
       expect(outcome.evidence?.baseline?.checks).toMatchObject([{ name: 'installed', outputTail: 'cargo' }])
@@ -2599,7 +2537,7 @@ describe('running a command', () => {
         expect(yield* inOrigin('merge-base', '--is-ancestor', pushedMeanwhile, branch)).toBe('')
         expect(yield* fs.readFileString(`${rootDir}/ran`)).toBe('ran\n')
         expect(yield* contended.reads).toBe(readsBeforeItRuns + triesOfOneFetch + 1)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(withoutRetryWaits, Effect.scoped, Effect.provide(BunServices.layer)),
     90_000
   )
 

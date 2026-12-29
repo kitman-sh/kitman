@@ -178,6 +178,7 @@ function repoBindingRow(overrides: Partial<typeof repoBindings.$inferSelect> = {
     runnerPushTokenRefusedAt: null,
     deployTargetsJson: [],
     deployTargetRunnersJson: {},
+    deployNeedsSshAgent: false,
     projectPlatform: null,
     createdAt: now,
     updatedAt: now,

@@ -1,5 +1,6 @@
 import {
   approveChangeRequest,
+  artifact,
   ask,
   branchPipeline,
   call,
@@ -24,6 +25,7 @@ import {
   mergeChangeRequest,
   MergedFinding,
   mergeQueue,
+  type MergeQueue,
   mergeTurnResource,
   note,
   notRunBeyond,
@@ -87,6 +89,15 @@ import {
   trainTested,
   withoutTrain
 } from './train'
+import {
+  asRequired,
+  signOffWanted,
+  Unrequired,
+  unrequiredAt,
+  unrequiredWords,
+  withoutSignOff,
+  withTrain
+} from './unrequired'
 
 /** Land epic, by its schemas: it calls this Loop, so its definition may not be ready yet. */
 const landEpicLoop = () => ({ id: 'land-epic', input: LandEpicInput, output: LandEpicOutput })
@@ -124,11 +135,23 @@ const watchLook = '6 hours' as const
 /** The looks it takes, about a week of them, before it leaves the merge to a person for good. */
 const watchLooks = 28
 
-/** How long one look at the forge's merge queue waits for an Event, as GitLab sends none when it drops an entry. */
+/**
+ * How long a look at the forge's merge queue waits for an Event before it reads the queue, as GitLab sends none when it
+ * drops an entry and a webhook may be lost.
+ */
 const queueLook = '30 minutes' as const
 
+/** The same while the entry is younger than `freshEntryMillis`. */
+const freshQueueLook = '2 minutes' as const
+
+/** The longest GitHub lets a merge queue wait for an entry's checks: 6 hours. */
+const freshEntryMillis = 6 * 60 * 60 * 1000
+
 /** The looks at the forge's merge queue, a week of silent ones, before a person looks why it does not move. */
-const queueLooks = 336
+const queueLooks = 504
+
+/** Looks in a row that could not read the forge's merge queue, before a person looks why. */
+const unreadQueueLooks = 5
 
 /** Times a train or the forge's merge queue may throw a ChangeRequest out, at whatever heads, before a person looks. */
 const evictionLimit = 3
@@ -514,6 +537,8 @@ export const Conducting = Schema.Struct({
   approvalOf: Schema.Array(Schema.Struct({ head: Schema.String, approval: Schema.String })),
   /** Why an approval of the head is still needed after a catch-up merge, for a person who is left to give it. */
   notCarried: Schema.optional(Schema.String),
+  /** What failed that its target does not require: at the last head read, and on the train it landed with. */
+  unrequired: Schema.optional(Schema.Array(Unrequired)),
   /** The last merge did not go in as the ChangeRequest is: its target moved on, or it conflicts. */
   behind: Schema.Boolean,
   /** It was told to merge its target in first, and has not yet. */
@@ -734,11 +759,12 @@ const done = (
   revision?: string
 ): Output => ({
   status,
-  reason,
+  reason: at.unrequired?.length ? `${reason}. ${unrequiredWords(at.unrequired, charge.target)}` : reason,
   fixRounds,
   replies: at.replies,
   ...(revision === undefined ? undefined : { revision }),
   ...(at.reused.length === 0 ? undefined : { reused: at.reused }),
+  ...(at.unrequired?.length ? { unrequired: at.unrequired } : undefined),
   releaseWhen: charge.releaseWhen,
   ...(charge.deliversTo === undefined ? undefined : { deliversTo: charge.deliversTo }),
   ...(status === 'needs_you' || status === 'handed_back' ? { unsettled: [reason] } : undefined)
@@ -764,7 +790,7 @@ const readsBehind = (charge: Charge) => (charge.hold || charge.level === true ? 
 const approvedToMerge = (charge: Charge, at: Conducting, head: string) =>
   charge.head === undefined || charge.head === head || (at.caughtUpFrom ?? []).includes(head)
 
-/** What full auto relies on to take its answer: the approval of the ChangeRequest head, and `head`. */
+/** What an answer to merge or release relies on, whoever gives it: the approval of the ChangeRequest head, and `head`. */
 const evidenceAt = (review: string | undefined, head: string) => ({
   ...(review === undefined ? undefined : { review }),
   head
@@ -2992,8 +3018,12 @@ const queueConflicted = (
     return new Again({ at: { ...at, behind: waiting.moved } })
   })
 
-/** GitHub's reasons for an entry that left its merge queue because it merged. */
-const mergedReasons = ['MERGE', 'ALREADY_MERGED']
+/** GitHub's reasons for an entry that left its merge queue because it merged, as its webhook and its API spell them. */
+const mergedReasons = ['MERGE', 'MERGED', 'ALREADY_MERGED']
+
+const saysMerged = (reason: string) => mergedReasons.includes(reason.toUpperCase())
+
+const saysManual = (reason: string) => reason.toUpperCase() === 'MANUAL'
 
 /** GitHub's reason for an entry that conflicts, which it spells in either case. */
 const isConflictReason = (reason: string | undefined) => reason?.toUpperCase() === 'MERGE_CONFLICT'
@@ -3003,13 +3033,34 @@ const dequeuedFor = ({ payload }: LoopEvent) =>
 
 /** What a look at the forge's merge queue found. */
 export class QueueLooked extends Schema.TaggedClass<QueueLooked>()('QueueLooked', {
-  status: Schema.Literals(['queued', 'merged', 'closed', 'evicted', 'conflicted', 'removed']),
+  status: Schema.Literals(['queued', 'merged', 'closed', 'evicted', 'conflicted', 'removed', 'unread']),
   /** Conflicted, whether the forge shows the conflict with the target itself. */
   withTarget: Schema.optionalKey(Schema.Boolean),
   revision: Schema.optional(Schema.String),
   why: Schema.optional(Schema.String),
+  /** The checks that failed in the queue, where the forge says. */
+  failedChecks: Schema.optional(Schema.Array(Schema.String)),
   readAt: Schema.optional(Schema.String)
 }) {}
+
+/** The removal `queue` tells of, unless it is of an earlier entry: GitHub dates one in whole seconds. */
+const removalOf = ({ removed }: MergeQueue, enteredAt: string | undefined) =>
+  removed === undefined || (enteredAt !== undefined && Date.parse(removed.at) + 1000 <= Date.parse(enteredAt))
+    ? undefined
+    : removed
+
+const isFreshEntry = (enteredAt: string | undefined, now: string | undefined) =>
+  enteredAt === undefined || now === undefined || Date.parse(now) - Date.parse(enteredAt) < freshEntryMillis
+
+const evictedFor = (reason: string | undefined, failedChecks: readonly string[] = []) =>
+  new QueueLooked({
+    status: 'evicted',
+    why: [
+      `The forge's merge queue took it out${reason === undefined ? ', and did not say why' : `: ${reason}`}`,
+      ...(failedChecks.length === 0 ? [] : [`failed there: ${failedChecks.join(', ')}`])
+    ].join('; '),
+    ...(failedChecks.length === 0 ? undefined : { failedChecks })
+  })
 
 const closedFrom = (event: LoopEvent) =>
   event.payload.merged === true
@@ -3019,18 +3070,25 @@ const closedFrom = (event: LoopEvent) =>
       })
     : new QueueLooked({ status: 'closed' })
 
-/** Waits one look for the forge's merge queue to land the ChangeRequest or throw it out, since `since`. */
+/**
+ * Waits one look for the forge's merge queue to land the ChangeRequest or throw it out, since `since`. An Event may
+ * arrive late and tell of an entry before the one of `enteredAt`, so what the queue says itself goes before it.
+ */
 export const queueLooked = step('queueLooked', {
-  payload: { changeRequestId: Schema.String, since: Schema.optional(Schema.String) },
+  payload: {
+    changeRequestId: Schema.String,
+    since: Schema.optional(Schema.String),
+    enteredAt: Schema.optional(Schema.String)
+  },
   success: QueueLooked,
-  run: ({ changeRequestId, since }) =>
+  run: ({ changeRequestId, since, enteredAt = since }) =>
     Effect.gen(function* () {
       const closing = { event: 'change_request.closed', filter: { changeRequestId } }
       const news = { filter: { changeRequestId }, ...(since === undefined ? undefined : { since }) }
 
       const woke = yield* waitFor('moved', {
         ...closing,
-        timeout: queueLook,
+        timeout: isFreshEntry(enteredAt, since) ? freshQueueLook : queueLook,
         or: [
           { event: 'change_request.dequeued', ...news },
           { event: 'change_request.pipeline', ...news },
@@ -3039,15 +3097,18 @@ export const queueLooked = step('queueLooked', {
       }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
 
       if (woke?.type === closing.event) return closedFrom(woke)
-      const reason = woke?.type === 'change_request.dequeued' ? dequeuedFor(woke) : undefined
+      const told = woke?.type === 'change_request.dequeued' ? dequeuedFor(woke) : undefined
 
-      if (reason === 'MANUAL') return new QueueLooked({ status: 'removed' })
+      const queue = yield* mergeQueue('queue', { changeRequestId }).pipe(
+        Effect.catchTag('StepFailed', ({ reason }) => Effect.succeed({ unread: reason }))
+      )
 
-      if (reason === undefined || mergedReasons.includes(reason)) {
-        const queue = yield* mergeQueue('queue', { changeRequestId })
+      if ('queued' in queue && queue.queued) return new QueueLooked({ status: 'queued', readAt: queue.readAt })
 
-        if (queue.queued) return new QueueLooked({ status: 'queued', readAt: queue.readAt })
+      const removed = 'queued' in queue ? removalOf(queue, enteredAt) : undefined
+      const reason = removed?.reason ?? told
 
+      if (removed === undefined || saysMerged(removed.reason)) {
         // It leaves the queue as it merges too, which its closing says a moment later.
         const closed = yield* waitFor('closed', { ...closing, timeout: '2 minutes' }).pipe(
           Effect.catchTag('WaitTimedOut', () => Effect.undefined)
@@ -3056,6 +3117,11 @@ export const queueLooked = step('queueLooked', {
         if (closed !== undefined) return closedFrom(closed)
       }
 
+      if ('unread' in queue && (reason === undefined || saysMerged(reason)))
+        return new QueueLooked({ status: 'unread', why: queue.unread })
+
+      if (reason !== undefined && saysManual(reason)) return new QueueLooked({ status: 'removed' })
+
       if (reason === undefined || isConflictReason(reason)) {
         const { conflicts } = yield* pipelineStatus('taken-out', { changeRequestId })
 
@@ -3063,10 +3129,7 @@ export const queueLooked = step('queueLooked', {
           return new QueueLooked({ status: 'conflicted', withTarget: conflicts === true })
       }
 
-      return new QueueLooked({
-        status: 'evicted',
-        why: `The forge's merge queue took it out${reason === undefined ? ', and did not say why' : `: ${reason}`}`
-      })
+      return evictedFor(reason, removed?.failedChecks)
     })
 })
 
@@ -3106,14 +3169,24 @@ export const queueLanded = step('queueLanded', {
 
       const { queueRefused: _, ...at } = passed
       let since = readAt
+      let unread = 0
 
       for (let look = 1; look <= queueLooks; look++) {
-        const found = yield* queueLooked({ changeRequestId, since })
+        const found = yield* queueLooked({ changeRequestId, since, enteredAt: readAt })
+        unread = found.status === 'unread' ? unread + 1 : 0
 
         switch (found.status) {
           case 'queued':
             since = found.readAt
             continue
+
+          case 'unread':
+            if (unread < unreadQueueLooks) continue
+
+            return new NeedsYou({
+              at,
+              reason: `The merge queue of ${target} could not be read ${unread} times in a row: ${found.why}`
+            })
 
           case 'merged':
             return found.revision === undefined
@@ -3130,10 +3203,20 @@ export const queueLanded = step('queueLanded', {
             return yield* queueConflicted(charge, at, { head, readAt, withTarget: found.withTarget === true })
 
           case 'evicted': {
+            const why = found.why ?? "The forge's merge queue took it out"
+
+            // A Run shows its artifacts' titles, and not what its Steps gave.
+            yield* artifact('evicted', {
+              kind: 'merge_queue_removal',
+              title: why,
+              text: `At ${head}. ${why}.`,
+              data: { head, failedChecks: found.failedChecks ?? [] }
+            }).pipe(Effect.catchTag('StepFailed', () => Effect.void))
+
             // The queue got past any conflict to throw it out for something else.
             const { queueConflicts: _, ...evicted } = at
 
-            return evictedOut(charge, evicted, head, found.why ?? "The forge's merge queue took it out")
+            return evictedOut(charge, evicted, head, why)
           }
         }
       }
@@ -3167,6 +3250,7 @@ export const carLanded = step('carLanded', {
 
       const passed = yield* passTurn({
         ...at,
+        unrequired: withTrain(at.unrequired ?? [], baton.unrequired),
         baton: { ...baton, riders: baton.riders.slice(1), targetHead: merged.revision }
       })
 
@@ -3273,7 +3357,8 @@ export const landedInLine = step('landedInLine', {
           baton: {
             riders: tested.riders,
             targetHead: tested.targetHead,
-            evicted: [...baton.evicted, ...(evicted === undefined ? [] : [evicted])]
+            evicted: [...baton.evicted, ...(evicted === undefined ? [] : [evicted])],
+            ...(tested.unrequired === undefined ? undefined : { unrequired: tested.unrequired })
           }
         },
         pipeline,
@@ -3490,10 +3575,16 @@ export const looked = step('looked', {
 
       // The answer can come an hour later, so the look reads again.
       const carried = goOn === undefined ? read : undefined
-      const pipeline = carried ?? (yield* pipelineStatus('pipeline', { changeRequestId, ...readsBehind(charge) }))
+      const reported = carried ?? (yield* pipelineStatus('pipeline', { changeRequestId, ...readsBehind(charge) }))
+      const pipeline = asRequired(reported)
 
       const { head } = pipeline
-      const known = { ...begun, repository: pipeline.repository ?? begun.repository }
+
+      const known = {
+        ...begun,
+        repository: pipeline.repository ?? begun.repository,
+        unrequired: unrequiredAt(reported)
+      }
 
       if (known.pushed !== undefined && head !== known.pushed.head)
         return yield* pushShown({ charge, at: known, pipeline, pushed: known.pushed }).pipe(endedOn(charge, known))
@@ -3639,7 +3730,13 @@ export const looked = step('looked', {
       if (pipeline.status === 'none' || pipeline.status === 'running')
         return yield* lookedOnce(charge, shown.at, pipeline).pipe(endedOn(charge, shown.at))
 
-      if (pipelineFailed) return yield* failureWeighed(charge, shown.at, latestPipeline).pipe(endedOn(charge, shown.at))
+      if (pipelineFailed) {
+        const unsigned = signOffWanted(latestPipeline)
+
+        if (unsigned !== undefined) return new NeedsYou({ at: shown.at, reason: unsigned })
+
+        return yield* failureWeighed(charge, shown.at, withoutSignOff(latestPipeline)).pipe(endedOn(charge, shown.at))
+      }
 
       const answering = { ...shown.at, redTarget: undefined }
       const replied = yield* answered({ charge, at: answering }).pipe(endedOn(charge, answering))
@@ -3807,14 +3904,16 @@ export const looked = step('looked', {
       // The merge takes the turn again.
       const asking = mergesUnasked ? at : yield* passTurnToAsk(at, notRun.length === 0)
 
+      const unrequired = asking.unrequired?.length ? ` ${unrequiredWords(asking.unrequired, target)}.` : ''
+
       // A head with tests verify never ran merges only on a person's say.
       const merge = mergesUnasked
         ? 'Merge'
         : yield* ask('merge', {
             prompt:
               notRun.length === 0
-                ? 'The ChangeRequest is approved, green and mergeable. Merge now?'
-                : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but ${unrun}:\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge now?`,
+                ? `The ChangeRequest is approved, green and mergeable.${unrequired} Merge now?`
+                : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but ${unrun}:\n${notRun.map(item => `- ${item}`).join('\n')}\n\n${unrequired.trimStart()}${unrequired === '' ? '' : ' '}Merge now?`,
             options: [
               { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
               { value: 'Wait', description: 'Leaves the merge to a person.' }
@@ -3828,9 +3927,8 @@ export const looked = step('looked', {
                   : 'Nobody has seen those tests pass, so run them by hand before it lands.',
             default: 'Wait',
             // A full-auto Team merges what its Review approved and its checks passed.
-            ...(notRun.length === 0
-              ? { auto: 'Merge', evidence: evidenceAt(approvalAt(asking, head) ?? approvalRef(approvedBy), head) }
-              : undefined),
+            ...(notRun.length === 0 ? { auto: 'Merge' } : undefined),
+            evidence: evidenceAt(approvalAt(asking, head) ?? approvalRef(approvedBy), head),
             timeout: '1 hour'
           })
 

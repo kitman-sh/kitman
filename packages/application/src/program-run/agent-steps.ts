@@ -84,7 +84,7 @@ import {
 import { failedRunner, recordLoss } from './lost-runners'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
-import { claimableRun, launchesModel, unpausedRun } from '../runner-eligibility'
+import { claimableRun, existsPerRow, launchesModel, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import {
   recordHostCauseIn,
@@ -105,6 +105,7 @@ import {
   claimOverdueSince,
   reachedWorkUnit,
   heldByClaim,
+  inScope,
   inPool,
   lapsedLease,
   type TeamReach
@@ -208,8 +209,8 @@ export interface AgentStepsStore {
       readonly teamIds: readonly string[]
       /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
       readonly everyTeam?: boolean
-      /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
-      readonly attached?: boolean
+      /** The Workspaces its owner attached the personal Runner to, where it also serves their work. */
+      readonly attachedWorkspaceIds?: readonly string[]
       readonly wholeWorkspace?: boolean
       readonly runnerId: string
       readonly runnerReplicaId: string
@@ -458,7 +459,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
   const platforms = projectPlatformsOf(input)
 
   const inProject = (where: SQL | undefined) =>
-    exists(
+    existsPerRow(
       q
         .select({ id: runs.id })
         .from(runs)
@@ -474,6 +475,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     isNotNull(stepAttempts.deferredName),
     inPool(input.pool),
     reachedWorkUnit(q, input, true),
+    inScope(sql`${stepAttempts.workspaceId}`, input),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
     notExists(parkedOnQuestion(q)),
     // A released attempt resumes on what it launched; one whose Runner was lost is retried, and chooses again.
