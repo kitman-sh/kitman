@@ -128,11 +128,7 @@ const restOfBody = (framing: BodyFraming, isRead: boolean) => {
   })
 }
 
-/**
- * What to send on of the plain HTTP request whose whole head is in `bytes`, that head with what came of its body and
- * what the `rest` passes through, or why it is refused: it goes in the clear, so no reference in it is swapped. Each connection has one request, for the
- * next is not looked at.
- */
+/** What to send on of the plain HTTP request whose whole head is in `bytes`, one per connection, or why it is refused. */
 export const plainRequest = (bytes: Buffer, { host, port, registry, refused }: SecretRequests) => {
   const end = bytes.indexOf(headEnd)
   const [requestLine = '', ...fields] = bytes.toString('latin1', 0, end).split('\r\n')

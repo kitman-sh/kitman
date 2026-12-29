@@ -62,7 +62,7 @@ export type EgressOptions = {
   /** The address guard's options and this machine's interfaces; test seams. */
   readonly addressGuard?: Parameters<typeof environmentAddressGuard>[0]
   readonly interfaces?: Parameters<typeof environmentAddressGuard>[1]
-  /** What it trusts at a Secret's host besides this machine's authorities; a test seam. */
+  /** What it trusts at a Secret's host instead of this machine's authorities; a test seam. */
   readonly upstreamCA?: string | Buffer
   /** How long a connection may take to name its host. */
   readonly nameWithin?: Duration.Input
