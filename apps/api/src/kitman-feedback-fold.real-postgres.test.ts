@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { JournalStepFailed, journalFailure } from '@kitman/core/run-journal'
@@ -188,6 +188,8 @@ const seeded = Effect.runSync(
 )
 
 contract('Kitman Feedback bugs folding by fingerprint on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(seeded)))
+
   it.effect("folds two Workspaces' bugs with one fingerprint into one Bug Task, counting the Workspaces hit", () =>
     Effect.gen(function* () {
       yield* seeded

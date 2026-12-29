@@ -24,6 +24,8 @@ import {
   runEvents,
   runJournalClocks,
   runConversations,
+  runJournalActivities,
+  runJournalDeferreds,
   runEventWaits,
   runs,
   runVerifications,
@@ -34,7 +36,7 @@ import {
   type WorkUnitKind
 } from '@kitman/db'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { buildEndedIn } from '../catalog-measures'
@@ -59,7 +61,10 @@ import {
   type StoreContext,
   heartbeatLease,
   leaseWorkUnit,
+  lastLeaseRanOut,
+  maxUnrecordedLeases,
   maxProgramCrashes,
+  onLastLease,
   heldOrOffered,
   noLease,
   releaseLease,
@@ -72,12 +77,13 @@ import {
   reachedWorkUnit,
   heldByClaim,
   lapsedLease,
+  unrecordedLeasesTakenBack,
   claimOrderBy,
   claimOverdueSince,
   type TeamReach,
   unsettledStatuses
 } from './shared'
-import { readJournal } from './journal'
+import { endRunIn, readJournal } from './journal'
 import { cancelOpenQuestionsIn } from './questions'
 import { queuedWork } from './queue'
 import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
@@ -95,8 +101,8 @@ export interface LifecycleStore {
     readonly teamIds: readonly string[]
     /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
     readonly everyTeam?: boolean
-    /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
-    readonly attached?: boolean
+    /** The Workspaces its owner attached the personal Runner to, where it also serves their work. */
+    readonly attachedWorkspaceIds?: readonly string[]
     /** The Runner serves the whole Workspace, so it also takes Runs without a Team. */
     readonly wholeWorkspace?: boolean
     readonly runnerId: string
@@ -158,7 +164,8 @@ export interface LifecycleStore {
   ) => Effect.Effect<void, Error>
   /**
    * Offers again the work whose Runner stopped renewing its lease: an agent Step is retried as a new attempt, a
-   * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas.
+   * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas. A Run whose
+   * orchestration leases ran out `maxUnrecordedLeases` times in a row with nothing recorded is failed instead, as died.
    */
   readonly reofferExpiredLeases: (now?: Date) => Effect.Effect<number, Error>
   /** Cancels the Run, its open Steps and Work Units, and its Child Runs. Idempotent. */
@@ -217,7 +224,8 @@ export const offeredOrchestration = (
     reachedWorkUnit(q, input, true),
     claimableRun(q, workUnits.runId, input),
     unpausedRun(workUnits.runId),
-    or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
+    // One stuck on its last lease is left for the sweep, which fails its Run.
+    or(isNull(workUnits.leaseExpiresAt), and(lte(workUnits.leaseExpiresAt, now), not(onLastLease))),
     input.personalOwnerUserId !== undefined || (input.sandboxBackends ?? []).includes('docker')
       ? undefined
       : sql`NOT EXISTS (SELECT 1 FROM ${runs} JOIN ${kitVersions} ON ${kitVersions.id} = ${runs.kitVersionId} WHERE ${runs.id} = ${workUnits.runId} AND jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)))`
@@ -265,6 +273,55 @@ export const lifecycleStore = ({
       )
     )
   }
+
+  /** The entry last added to the Run's journal, of whichever kind. */
+  const lastJournaled = (runId: string) =>
+    Effect.gen(function* () {
+      const newest = yield* Effect.forEach([runJournalActivities, runJournalDeferreds, runJournalClocks], entries =>
+        db
+          .select({ name: entries.name, at: entries.createdAt })
+          .from(entries)
+          .where(eq(entries.runId, runId))
+          .orderBy(desc(entries.createdAt))
+          .limit(1)
+      )
+
+      return newest.flat().toSorted((one, other) => other.at.getTime() - one.at.getTime())[0]?.name
+    })
+
+  /** Fails the Run of a Work Unit whose last lease ran out too, unless its program came back meanwhile. */
+  const failStuck = (stuck: { readonly id: string; readonly runId: string }, now: Date) =>
+    Effect.gen(function* () {
+      const last = yield* lastJournaled(stuck.runId)
+
+      const failureSummary = yield* storedFailureSummary(
+        stuck.runId,
+        `It was stuck: its lease ran out ${maxUnrecordedLeases} times in a row with nothing recorded. ${last === undefined ? 'Its journal is empty.' : `The last entry in its journal is "${last}".`}`
+      )
+
+      const failed = yield* db.transaction(tx =>
+        Effect.gen(function* () {
+          const [child] = yield* tx.select({ parentRunId: runs.parentRunId }).from(runs).where(eq(runs.id, stuck.runId))
+          yield* lockParent(tx, child?.parentRunId ?? null)
+          const [run] = yield* tx.select().from(runs).where(eq(runs.id, stuck.runId)).for('no key update')
+
+          const settled = yield* tx
+            .update(workUnits)
+            .set({ status: 'failed', settledAt: now, updatedAt: now })
+            .where(and(eq(workUnits.id, stuck.id), sql`${workUnits.status} = 'active'`, lastLeaseRanOut(now)))
+            .returning({ id: workUnits.id })
+
+          if (settled.length === 0 || run === undefined) return false
+
+          if (unsettledStatuses.includes(run.status))
+            yield* endRunIn(tx, run.id, { status: 'failed', failureSummary, died: true }, now)
+
+          return true
+        })
+      )
+
+      if (failed) yield* Effect.logWarning('run_stuck', { runId: stuck.runId, workUnitId: stuck.id })
+    }).pipe(Effect.catch(error => Effect.logWarning('run_stuck_not_failed', { runId: stuck.runId }, error.message)))
 
   const waitingOf = (runIds: readonly string[]) =>
     Effect.gen(function* () {
@@ -622,35 +679,49 @@ export const lifecycleStore = ({
               })
 
               const lapsed = yield* tx
-                .select({ id: workUnits.id, runId: workUnits.runId, until: workUnits.leaseExpiresAt })
+                .select({
+                  id: workUnits.id,
+                  runId: workUnits.runId,
+                  until: workUnits.leaseExpiresAt,
+                  stuck: sql<boolean>`${lastLeaseRanOut(now)}`
+                })
                 .from(workUnits)
                 .where(expiredOrchestration)
                 .for('update', { skipLocked: true })
 
+              const offered = lapsed.filter(unit => !unit.stuck)
+
               const units =
-                lapsed.length === 0
+                offered.length === 0
                   ? []
                   : yield* tx
                       .update(workUnits)
-                      .set({ ...noLease, updatedAt: now })
+                      .set({ ...noLease, unrecordedLeases: unrecordedLeasesTakenBack(now), updatedAt: now })
                       .where(
                         inArray(
                           workUnits.id,
-                          lapsed.map(unit => unit.id)
+                          offered.map(unit => unit.id)
                         )
                       )
                       .returning({ id: workUnits.id })
 
-              return { count: attempts.length + verifications.length + units.length, lapsed }
+              return {
+                count: attempts.length + verifications.length + units.length,
+                offered,
+                stuck: lapsed.filter(unit => unit.stuck)
+              }
             })
           )
           .pipe(
             // Each in its own transaction, as the Run's lock comes before its orchestration Work Unit's.
-            Effect.tap(({ lapsed }) =>
-              Effect.forEach(lapsed, unit => db.transaction(tx => occupationEnded(tx, unit.runId, unit.until ?? now)), {
-                discard: true
-              })
+            Effect.tap(({ offered }) =>
+              Effect.forEach(
+                offered,
+                unit => db.transaction(tx => occupationEnded(tx, unit.runId, unit.until ?? now)),
+                { discard: true }
+              )
             ),
+            Effect.tap(({ stuck }) => Effect.forEach(stuck, unit => failStuck(unit, now), { discard: true })),
             Effect.map(({ count }) => count),
             noticed
           )

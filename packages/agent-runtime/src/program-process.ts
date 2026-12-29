@@ -72,6 +72,8 @@ export const programProcessExecutor =
   (input: {
     readonly bundles: Pick<KitmanBundles, 'file'>
     readonly apiUrl: string
+    /** Whether the Work Unit has settled, asked of Kitman under its lease; an exit code does not tell. */
+    readonly isSettled: (work: KitWorkUnit) => Effect.Effect<boolean, Error>
     readonly bun?: string
     readonly sandbox?: ProgramSandbox
   }) =>
@@ -233,12 +235,24 @@ export const programProcessExecutor =
               }
             })
 
-      if ('code' in ended && ended.code === 0) return { status: 'settled' as const }
+      // Without an answer it counts as unsettled: giving back a settled or lost lease changes nothing.
+      const settled = yield* input
+        .isSettled(work)
+        .pipe(
+          Effect.catch(error =>
+            Effect.as(
+              Effect.logWarning('runner_program_settlement_unread', { workUnitId: work.id }, error.message),
+              false
+            )
+          )
+        )
+
+      if (settled) return { status: 'settled' as const }
       yield* Effect.logWarning('runner_program_exited_unsettled', { workUnitId: work.id, ...ended })
 
       const reason =
         'code' in ended
-          ? `it exited with code ${ended.code}`
+          ? `it exited with code ${ended.code}${ended.code === 0 ? ' without settling its Work Unit' : ''}`
           : `it stopped before it exited: ${ended.stopped}`.slice(0, 500)
 
       return { status: 'deferred' as const, crashed: crash(reason, output) }

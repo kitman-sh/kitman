@@ -2,7 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as PlatformError from 'effect/PlatformError'
-import { runShell, shellOutputTailChars } from './command'
+import { holdCommand, runShell, shellOutputTailChars } from './command'
 
 /** More than a Unix socket's send and receive buffers hold, so a writer blocks once its reader stops. */
 const pastSocketBuffer = 4 * 1024 * 1024
@@ -158,4 +158,22 @@ describe('runShell', () => {
       }).pipe(Effect.provide(BunServices.layer))
     )
   })
+})
+
+describe('holdCommand', () => {
+  const hold = (script: string) => holdCommand('sh', ['-c', script], { timeout: '1 second' })
+
+  it.live('fails with what a command that ends before its first output says', () =>
+    Effect.gen(function* () {
+      expect(yield* Effect.flip(hold('echo no such image >&2; exit 125'))).toMatchObject({
+        message: 'sh failed: exit code 125: no such image'
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails when a command says nothing in time', () =>
+    Effect.gen(function* () {
+      expect(yield* Effect.flip(hold('exec cat'))).toMatchObject({ message: 'sh failed: timed out' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })

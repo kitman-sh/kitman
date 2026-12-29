@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId, decodeJournalExit, journalFailure, journalSuccess } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { mergeTurnResource } from '@kitman/core/resource-claim'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
@@ -1569,10 +1570,10 @@ contract('Claims against Postgres', () => {
   )
 
   it.live(
-    'a turn kept by a Run whose program died under a hold goes, once let through or let go, to the waiting Run taking it over',
+    'a deploy target kept by a Run whose program died under a hold goes, once let through or let go, to the waiting Run taking it over',
     () =>
       Effect.gen(function* () {
-        const resource = `merge:repo:kept-${createId().slice(-8)}`.toLowerCase()
+        const resource = `deploy:repo:kept-${createId().slice(-8)}`.toLowerCase()
         const failed = yield* run(orchestrate())
 
         yield* claimAs(failed.lease, 'turn:1', resource)
@@ -1614,9 +1615,30 @@ contract('Claims against Postgres', () => {
       })
   )
 
+  it.live('a Run whose program died lets go its merge turn, to the next waiting Run, and keeps its other claims', () =>
+    Effect.gen(function* () {
+      const turn = mergeTurnResource('repo', `dead-${createId().slice(-8)}`)
+      const target = `deploy:repo:dead-${createId().slice(-8)}`.toLowerCase()
+      const died = yield* run(orchestrate())
+      const next = yield* run(orchestrate())
+
+      yield* claimAs(died.lease, 'turn:1', turn)
+      yield* claimAs(died.lease, 'target', target)
+      yield* claimAs(next.lease, 'turn:1', turn)
+      yield* store(programs => programs.suspend(next.lease))
+      yield* store(programs =>
+        programs.finish(died.lease, { status: 'failed', failureSummary: 'It was stuck', died: true })
+      )
+
+      expect(yield* settled(next.runId, 'claim/turn:1')).toEqual(Exit.succeed({ status: 'granted', resource: turn }))
+      expect(yield* claimsOf(turn)).toMatchObject({ runId: next.runId, runStatus: 'running' })
+      expect(yield* claimsOf(target)).toMatchObject({ runId: died.runId, keptReason: 'It was stuck' })
+    })
+  )
+
   it.live("a dead holder's waiters the hold does not let through keep waiting for the hold", () =>
     Effect.gen(function* () {
-      const resource = `merge:repo:fail-${createId().slice(-8)}`.toLowerCase()
+      const resource = `deploy:repo:fail-${createId().slice(-8)}`.toLowerCase()
       const merging = yield* run(orchestrate())
 
       yield* claimAs(merging.lease, 'turn:1', resource)

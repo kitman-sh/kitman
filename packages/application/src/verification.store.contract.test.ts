@@ -3108,6 +3108,81 @@ contract('Evidence against Postgres', () => {
       })
   )
 
+  it.live('takes a failure of a check that reads the target as pre-existing only where its target fails it', () =>
+    Effect.gen(function* () {
+      const history = { name: 'target-history', command: 'bun run test:target-history', readsTarget: true }
+      const unit = { name: 'target-unit', command: 'bun run test:target-unit' }
+
+      const verifyFrom = (name: string, baselineRevision: string, targetHead: string | undefined) =>
+        Effect.gen(function* () {
+          const { run: admitted, lease } = yield* run(orchestrate())
+
+          const store = <A>(use: (store: ProgramRunStore['Service']) => Effect.Effect<A, Error>) =>
+            run(Effect.flatMap(ProgramRunStore, use))
+
+          yield* store(programs =>
+            programs.startVerification(lease, { step: 'verify', deferredName: 'verify/verify', revision: name })
+          )
+          yield* store(programs => programs.suspend(lease))
+
+          let claimed = yield* run(claimVerification)
+
+          while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+            const leftover = verificationLease(claimed)
+            yield* store(programs => programs.releaseVerification(leftover))
+            claimed = yield* run(claimVerification)
+          }
+
+          if (claimed === undefined) return yield* Effect.die('no verification claimed')
+          const verifying = verificationLease(claimed)
+          const [headTree, baselineTree] = [tree(`${name}-head`), tree(`${name}-base`)]
+          const failures = [failed(history.name, history.command), failed(unit.name, unit.command)]
+
+          yield* store(programs =>
+            programs.resolveChecks(verifying, { file: 'kitman.config.ts', checks: [history, unit] })
+          )
+          yield* store(programs =>
+            programs.knownEvidence(
+              verifying,
+              [headTree, baselineTree],
+              targetHead === undefined ? undefined : { targetHead }
+            )
+          )
+          yield* store(programs =>
+            programs.completeVerification(verifying, {
+              status: 'completed',
+              evidence: {
+                head: evidence(name, headTree, failures),
+                baseline: evidence(baselineRevision, baselineTree, failures)
+              }
+            })
+          )
+
+          const [settled] = yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db.select().from(runVerifications).where(eq(runVerifications.runId, admitted.id))
+            )
+          )
+
+          return settled?.resultJson
+        })
+
+      expect(yield* verifyFrom('target-behind', 'branch-point', 'target-head')).toMatchObject({
+        passed: false,
+        checks: [
+          { name: history.name, preExisting: false, baseline: 'failed' },
+          { name: unit.name, preExisting: true }
+        ]
+      })
+      expect(yield* verifyFrom('target-current', 'target-head', 'target-head')).toMatchObject({
+        passed: true,
+        checks: [{ preExisting: true }, { preExisting: true }]
+      })
+      // The base branch has gone, so the default branch's head is the baseline.
+      expect(yield* verifyFrom('target-gone', 'default-head', undefined)).toMatchObject({ passed: true })
+    })
+  )
+
   it.live('keeps what a check reads and where it runs for evidence of the files of its skipped tests', () =>
     Effect.gen(function* () {
       const affected = {
@@ -3598,7 +3673,10 @@ contract('Evidence against Postgres', () => {
               evidence: {
                 head: evidence('head-1', tree('head-1'), [
                   { ...passed('test'), tests: headTests },
-                  { ...failed('lint'), tests: { ...checkTests([]), failedTests: ['a.test.ts > adds'] } },
+                  {
+                    ...failed('lint'),
+                    tests: { ...checkTests([]), failedTests: ['a.test.ts > adds'], timedOut: true }
+                  },
                   failed('typecheck')
                 ]),
                 baseline: evidence('main-1', tree('main-1'), [
@@ -3656,7 +3734,8 @@ contract('Evidence against Postgres', () => {
               preExisting: false,
               durationMs: 12,
               outputTail: 'FAIL',
-              failedTests: ['a.test.ts > adds']
+              failedTests: ['a.test.ts > adds'],
+              timedOut: true
             },
             {
               name: 'test',

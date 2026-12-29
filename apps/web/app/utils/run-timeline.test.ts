@@ -312,6 +312,14 @@ describe('runWaitingReasons', () => {
     )
   })
 
+  test('says a Step waits for a forge that did not answer, and when it asks again', () => {
+    const waiting = { kind: 'clock', name: 'looked#7/unconfirmed/1', firesAt: at(30) } as const
+    const words = `The forge did not answer looked#7, asking again at ${at(30)}`
+
+    expect(runWaitingReasons({ ...shown, waiting: [waiting] })).toEqual([words])
+    expect(runWaitingLine(waiting)).toBe(words)
+  })
+
   test('says queued work waits for disk space on its Runner when paused on disk_low', () => {
     const waiting = {
       kind: 'queue',
