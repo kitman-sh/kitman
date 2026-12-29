@@ -815,7 +815,9 @@ const resumeRunIn = (
           ...attempt,
           id: createId(),
           attempt: attempt.attempt + 1,
-          launchJson: freshBudget ? withFullBudget(retryLaunch(attempt.launchJson)) : retryLaunch(attempt.launchJson),
+          launchJson: freshBudget
+            ? withFullBudget(retryLaunch(attempt.launchJson), now)
+            : retryLaunch(attempt.launchJson),
           ...nothingSpent,
           retryOfAttemptId: attempt.id,
           status: 'waiting',

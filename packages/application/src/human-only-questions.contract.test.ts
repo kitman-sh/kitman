@@ -35,6 +35,7 @@ import {
   type ClaimedAgentStep,
   type ClaimedOrchestration
 } from './program-run.store'
+import { carriedBudget, spentTime, withFullBudget } from './program-run/step-budget'
 import { RunService, RunServiceLive, type StepQuestion } from './run.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -688,6 +689,183 @@ contract('Human-only Questions, against Postgres', () => {
             })
           )
         )
+      })
+    )
+
+    it.live('counts no answer an agent, a PM, a default or full auto gave as waiting on a person', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const byAgent = yield* run(step.ask(approval))
+        yield* run(
+          ProgramRunStore.use(store =>
+            store.answerQuestion({
+              questionId: byAgent.id,
+              value: 'Approve',
+              answeredByUserId: ownerId,
+              byAgent: true,
+              idempotencyKey: createId()
+            })
+          )
+        )
+        yield* askedAt(byAgent.id, sql`${questions.resolvedAt} - interval '30 minutes'`)
+
+        for (const by of [{ byDefault: true }, { byAuto: true }, { answeredByAgent: 'pm' }]) {
+          const asked = yield* run(step.ask(approval))
+          yield* answer(asked.id)
+          yield* run(
+            KitmanDb.use(db =>
+              db
+                .update(questions)
+                .set({
+                  createdAt: sql`${questions.resolvedAt} - interval '5 minutes'`,
+                  answerJson: {
+                    value: 'Approve',
+                    ...by,
+                    answeredAt: toIso(wallClockMillis()),
+                    idempotencyKey: createId()
+                  }
+                })
+                .where(eq(questions.id, asked.id))
+            )
+          )
+        }
+
+        const withPerson = yield* agentStep({ timeoutMillis: hour })
+        const agentAnswered = yield* run(withPerson.ask(approval))
+        yield* answer(agentAnswered.id)
+        yield* run(
+          KitmanDb.use(db =>
+            db
+              .update(questions)
+              .set({
+                createdAt: sql`${questions.resolvedAt} - interval '30 minutes'`,
+                answerJson: sql`${questions.answerJson} || '{"byAgent": true}'::jsonb`
+              })
+              .where(eq(questions.id, agentAnswered.id))
+          )
+        )
+        const personAnswered = yield* run(withPerson.ask(approval))
+        yield* answer(personAnswered.id)
+        yield* askedAt(personAnswered.id, sql`${questions.resolvedAt} - interval '10 minutes'`)
+
+        yield* expireAt(fromNow(2 * hour))
+
+        expect(yield* failureOf(step.runId)).toEqual(
+          journalFailure(JournalStepFailed.make({ step: 'ask', reason: 'The Step ran past its time budget' }))
+        )
+        expect(yield* failureOf(withPerson.runId)).toEqual(
+          journalFailure(
+            JournalStepFailed.make({
+              step: 'ask',
+              reason: 'The Step ran past its time budget after 20 minutes of work and 10 minutes waiting on a person',
+              time: { workedMillis: minutes(20), waitedMillis: minutes(10) }
+            })
+          )
+        )
+      })
+    )
+
+    it.live('says nothing of a person in an unattended Run, whose default is taken at once', () =>
+      fullAuto(
+        Effect.gen(function* () {
+          const step = yield* agentStep({ unattended: true, timeoutMillis: hour })
+          expect((yield* run(step.ask(approval))).answer).toMatchObject({ byDefault: true })
+
+          yield* expireAt(fromNow(2 * hour))
+          expect(yield* failureOf(step.runId)).toEqual(
+            journalFailure(JournalStepFailed.make({ step: 'ask', reason: 'The Step ran past its time budget' }))
+          )
+        })
+      )
+    )
+
+    it.live('stands still in the queue when the answer came while the Runner was giving the slot up', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const asked = yield* run(step.ask({ ...approval, humanOnly: true }))
+        yield* answer(asked.id)
+        yield* park(step)
+
+        yield* expireAt(fromNow(2 * hour))
+
+        const resumed = yield* run(claimStep)
+
+        expect(resumed?.attempt).toMatchObject({ id: step.stepAttemptId, status: 'waiting' })
+        expect((resumed?.attempt.deadlineAt?.getTime() ?? 0) - wallClockMillis()).toBeGreaterThan(hour - minutes(1))
+      })
+    )
+
+    it.live('runs on in the queue after any other Question', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const asked = yield* run(step.ask(approval))
+        yield* answer(asked.id)
+        yield* park(step)
+
+        yield* expireAt(fromNow(2 * hour))
+        expect(yield* failureOf(step.runId)).toBeDefined()
+      })
+    )
+
+    it.live('tells the wait apart when the Runner reports the spent budget first', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const asked = yield* run(step.ask(approval))
+        yield* answer(asked.id)
+        yield* askedAt(asked.id, sql`${questions.resolvedAt} - interval '20 minutes'`)
+        yield* set(step.stepAttemptId, { deadlineAt: fromNow(-1_000) })
+
+        yield* run(
+          ProgramRunStore.use(store =>
+            store.completeAgentStep(step.stepLease, {
+              status: 'failed',
+              failureSummary: 'The agent did not submit its Output before the Step timed out.'
+            })
+          )
+        )
+
+        expect(yield* failureOf(step.runId)).toEqual(
+          journalFailure(
+            JournalStepFailed.make({
+              step: 'ask',
+              reason: 'The Step ran past its time budget after 40 minutes of work and 20 minutes waiting on a person',
+              time: { workedMillis: minutes(40), waitedMillis: minutes(20) }
+            })
+          )
+        )
+      })
+    )
+
+    it.live('counts the minutes an answer added as work, and nothing from before a new budget began', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        yield* set(step.stepAttemptId, { deadlineAt: fromNow(0) })
+        const before = yield* run(step.ask({ ...approval, humanOnly: true }))
+        yield* answer(before.id)
+        yield* askedAt(before.id, sql`${questions.resolvedAt} - interval '8 hours'`)
+
+        const after = yield* run(step.ask(approval))
+        yield* answer(after.id)
+        yield* askedAt(after.id, sql`${questions.resolvedAt} - interval '20 minutes'`)
+
+        const [attempt] = yield* run(
+          KitmanDb.use(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, step.stepAttemptId)))
+        )
+
+        if (attempt === undefined) return yield* Effect.die('the attempt is gone')
+
+        const spent = (launchJson: typeof attempt.launchJson) =>
+          run(KitmanDb.use(db => spentTime(db, { ...attempt, launchJson }, toDate(wallClockMillis()))))
+
+        expect(yield* spent(attempt.launchJson)).toEqual({
+          workedMillis: minutes(45),
+          waitedMillis: 8 * hour + minutes(20)
+        })
+        expect(yield* spent(withFullBudget(attempt.launchJson, fromNow(-minutes(30))))).toEqual({
+          workedMillis: minutes(40),
+          waitedMillis: minutes(20)
+        })
+        expect(carriedBudget(attempt.launchJson)).toMatchObject({ grantedMillis: minutes(5) })
       })
     )
 

@@ -617,7 +617,7 @@ export const RunServiceLive = Layer.effect(
             ...(split === undefined ? undefined : { splitJson: split }),
             ...(defaultValue === undefined ? undefined : { defaultValue }),
             ...(defaultAt === undefined ? undefined : { defaultAt }),
-            ...(endsStep ? { status: 'cancelled' as const, resolvedAt: now } : undefined),
+            ...(endsStep ? { status: 'cancelled' as const, createdAt: now, resolvedAt: now } : undefined),
             ...(interruptsForPm ? { askedByRunId: run.id } : undefined),
             responderPolicyJson: {
               eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],

@@ -220,6 +220,10 @@ export type ProgramStepLaunch = {
   readonly timeoutMillis?: number
   /** What was left of the budget when its clock last stopped; the claim after that starts it with this. */
   readonly remainingMillis?: number
+  /** What answers added to the budget, beyond `timeoutMillis`. */
+  readonly grantedMillis?: number
+  /** When a resume gave the Step a whole new budget; what it waited on before then came out of an earlier one. */
+  readonly budgetSince?: string
   /** The branch whose head the Runner merges into the checkout before the agent starts. */
   readonly mergeTarget?: string
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */

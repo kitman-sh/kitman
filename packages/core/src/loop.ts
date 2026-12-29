@@ -1318,6 +1318,8 @@ export const QuestionAnswer = Schema.Struct({
   byDefault: Schema.optionalKey(Schema.Boolean),
   /** Full auto took the Loop's `auto` answer at once, asking nobody. */
   byAuto: Schema.optionalKey(Schema.Boolean),
+  /** An agent acting for the person in `answeredByUserId` gave it. */
+  byAgent: Schema.optionalKey(Schema.Boolean),
   /** The agent that gave it, such as `pm` for the Mission's PM. */
   answeredByAgent: Schema.optionalKey(Schema.String),
   /** What full auto relied on when it took the answer. */
