@@ -1,6 +1,5 @@
 import {
   applyChange,
-  call,
   type CalledLoop,
   changeRequest,
   defineLoop,
@@ -13,6 +12,8 @@ import * as Effect from 'effect/Effect'
 import { BackportInput, BackportOutput } from './backport-schemas'
 import { evidenceTable } from './change-request-body'
 import conductor from './conductor'
+import { unlandedOutput } from './conductor-output'
+import { conducted } from './landed'
 
 type Output = BackportOutput
 
@@ -25,7 +26,7 @@ type Output = BackportOutput
  */
 const backport = defineLoop({
   id: 'backport',
-  version: '1.1.0',
+  version: '1.2.0',
   intent: {
     goal: "Apply the merged ChangeRequest's change to the branch it was asked for and land it there, or say why it did not.",
     doneWhen: [
@@ -39,7 +40,7 @@ const backport = defineLoop({
   output: BackportOutput,
   agents: { implementer: 'implementer' },
   checkout: 'write',
-  capabilities: ['agent_work', 'read_change_request', 'verify', 'change_request', 'call'],
+  capabilities: ['agent_work', 'read_change_request', 'verify', 'change_request', 'ask', 'call'],
   calls: (): readonly CalledLoop[] => [conductor],
   run: input =>
     Effect.gen(function* () {
@@ -95,7 +96,7 @@ const backport = defineLoop({
 
       const notRun = testsNotRunReasons(head)
 
-      const landed = yield* call('conductor', conductor, {
+      const landed = yield* conducted('conductor', {
         changeRequestId: opened.id,
         branch: input.branch,
         offersBackports: false,
@@ -109,7 +110,8 @@ const backport = defineLoop({
         reason: `${opened.url} backports ${original.url} to ${input.branch}; Conductor ended ${landed.status}: ${landed.reason}`,
         original: named,
         changeRequest: opened,
-        landed
+        landed,
+        ...unlandedOutput(landed)
       } satisfies Output
     })
 })

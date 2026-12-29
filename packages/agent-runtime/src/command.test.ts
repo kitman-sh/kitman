@@ -13,7 +13,7 @@ const pastSocketBuffer = 4 * 1024 * 1024
  */
 const floodsStderr = `head -c ${pastSocketBuffer} /dev/zero | tr '\\0' e >&2; echo stderr drained >&2; sleep 1; echo stdout drained`
 
-describe('runShell', () => {
+describe.concurrent('runShell', () => {
   it.effect('keeps only the end of a long output', () =>
     Effect.gen(function* () {
       const ran = yield* runShell(`head -c ${4 * shellOutputTailChars} /dev/zero | tr '\\0' x; echo; echo the end`, {
@@ -160,7 +160,7 @@ describe('runShell', () => {
   })
 })
 
-describe('holdCommand', () => {
+describe.concurrent('holdCommand', () => {
   const hold = (script: string) => holdCommand('sh', ['-c', script], { timeout: '1 second' })
 
   it.live('fails with what a command that ends before its first output says', () =>

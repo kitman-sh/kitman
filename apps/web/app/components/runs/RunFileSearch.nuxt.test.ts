@@ -51,7 +51,7 @@ describe('RunFileSearch', () => {
       matches: [
         {
           ...firstHit,
-          file: { ...firstHit.file, id: 'file-2', runId: 'run-2', name: 'test.log' },
+          file: { ...firstHit.file, id: 'file-2', runId: 'run-2', name: 'test.log', verificationAttempt: 2 },
           run: { ...firstHit.run, id: 'run-2' },
           lineNumber: 9,
           byteOffset: 120,
@@ -104,6 +104,8 @@ describe('RunFileSearch', () => {
 
     await loadMore?.trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('test.log:9'))
+    expect(wrapper.text()).toContain('try 2')
+    expect(wrapper.text()).not.toContain('try 1')
     expect(calls[1]).toContain('cursor=cursor-1')
   })
 })

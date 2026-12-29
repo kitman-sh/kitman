@@ -166,7 +166,8 @@ export const launchableAt = (
     readonly runId: string
     readonly repoBindingId: string | null
     readonly checkout: LoopCheckout | null
-    readonly launch: StepChoices & Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange'>
+    readonly launch: StepChoices &
+      Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange' | 'finishedWork'>
   },
   reportedBy: string,
   now: Date
@@ -217,6 +218,7 @@ export const launchableAt = (
         projectPlatform,
         capabilities: agentStepCapabilities({
           appliesChange: step.launch.applyChange !== undefined,
+          finishedWork: step.launch.finishedWork === true,
           inRepository: step.repoBindingId !== null
         })
       })

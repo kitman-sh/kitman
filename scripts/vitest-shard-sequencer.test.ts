@@ -48,16 +48,16 @@ describe('vitest-shard-sequencer', () => {
     expect(Object.keys(FILE_DURATION_SECONDS).filter(file => !existsSync(file))).toEqual([])
   })
 
-  it('partitions all known files and unknowns into 14 disjoint, balanced shards deterministically', () => {
+  it.each([1, 2, 5, 14])('partitions all files into %i disjoint, balanced shards deterministically', count => {
     const known = Object.keys(FILE_DURATION_SECONDS)
     const unknown = Array.from({ length: 60 }, (_, index) => `packages/core/src/unknown-${index}.test.ts`)
     const all = [...known, ...unknown]
 
-    const first = assignShards(all, 14, path => path)
-    const reversed = assignShards([...all].toReversed(), 14, path => path)
+    const first = assignShards(all, count, path => path)
+    const reversed = assignShards([...all].toReversed(), count, path => path)
 
     expect(first).toEqual(reversed)
-    expect(first).toHaveLength(14)
+    expect(first).toHaveLength(count)
 
     const seen = new Set<string>()
 

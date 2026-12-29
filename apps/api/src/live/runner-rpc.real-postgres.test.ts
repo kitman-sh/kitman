@@ -38,6 +38,7 @@ import {
   mintStepCredential,
   type DeployFile,
   type HarnessProviders,
+  type ProgramCrash,
   type ReportedSize,
   type RunnerCapabilities,
   type RunnerHeartbeatInput
@@ -47,7 +48,13 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { isUnansweredQuestion, StepOutputSubmissionResult } from '@kitman/core/loop'
 import { standardResponse } from '@kitman/core/schema'
 import { TestFailure } from '@kitman/core/test-failure'
-import { rpcCommandRepositories, runCommand, verificationExecutor } from '@kitman/agent-runtime'
+import {
+  type CheckStalled,
+  makeCheckHistory,
+  rpcCommandRepositories,
+  runCommand,
+  verificationExecutor
+} from '@kitman/agent-runtime'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
@@ -3110,6 +3117,160 @@ contract('Runner RPC group against Postgres', () => {
     )
 
     it.live(
+      'asks a person about a push refused for a workflow file, and asks for that permission once they grant it',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('forge-workflows', 'write')
+
+          const workflowsAsked = Effect.gen(function* () {
+            const before = tokensAsked.length
+
+            for (const purpose of ['fetch', 'push'] as const)
+              yield* mine.as(mine.rpc.ForgeAccess({ lease: mine.lease, purpose }))
+
+            return tokensAsked.slice(before).map(asked => asked?.workflows)
+          })
+
+          yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(stepAttempts)
+                .set({ branch: 'feature/images' })
+                .where(eq(stepAttempts.id, mine.lease.workUnitId))
+            )
+          )
+          yield* mine.as(
+            mine.rpc.AskAboutRefusedPush({
+              lease: mine.lease,
+              file: '.github/workflows/images.yml',
+              missing: 'workflows permission'
+            })
+          )
+
+          const [question] = yield* inRuntime(
+            Effect.flatMap(Db, db => db.select().from(questions).where(eq(questions.runId, mine.run.id)))
+          )
+
+          expect(question?.prompt).toContain('.github/workflows/images.yml')
+          expect(yield* workflowsAsked).toEqual([undefined, undefined])
+
+          yield* inRuntime(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.answerQuestion({
+                questionId: question?.id ?? '',
+                value: 'Permission granted',
+                answeredByUserId: 'user-1',
+                idempotencyKey: createId()
+              })
+            )
+          )
+
+          expect(yield* workflowsAsked).toEqual([undefined, true])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'holds the finished command a push was refused of, and hands it out once answered, without its Secrets',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* claimedRun(`${id}-forge-held`, true)
+          const { workspaceId, runnerId, replicaId } = mine.runner
+
+          yield* inRuntime(
+            Effect.gen(function* () {
+              const db = yield* Db
+              const store = yield* ProgramRunStore
+
+              yield* db
+                .update(runners)
+                .set({ capabilitiesJson: { ...capabilities, command: true, finishedWork: true } })
+                .where(eq(runners.id, runnerId))
+              yield* store.startVerification(mine.lease, {
+                step: 'regenerate',
+                deferredName: 'command/regenerate',
+                revision: 'head-1'
+              })
+              yield* db
+                .update(runVerifications)
+                .set({ commandJson: { run: 'regenerate', branch: 'kitman/run-1', secrets: ['CHECK_TOKEN'] } })
+                .where(eq(runVerifications.runId, mine.run.id))
+              yield* store.suspend(mine.lease)
+            })
+          )
+
+          const claimed = (key: string) =>
+            Effect.map(
+              mine.as(
+                mine.rpc.Claim({
+                  runnerReplicaId: replicaId,
+                  capacitySlot: 'slot-2',
+                  pool: 'compute',
+                  idempotencyKey: `${workspaceId}-${key}`
+                })
+              ),
+              ({ workUnit }) => workUnit
+            )
+
+          const running = yield* claimed('first')
+
+          if (running?.kind !== 'verification') return yield* new TestFailure({ message: 'expected a verification' })
+          expect(running.command?.secretValues).toEqual({ CHECK_TOKEN: 'check-token-value' })
+          expect(running.heldWork).toBeUndefined()
+
+          const heldWork = {
+            ref: `refs/kitman/checkpoints/${mine.run.id}/${running.id}`,
+            revision: 'e'.repeat(40),
+            evidence: {
+              head: { revision: 'c'.repeat(40), tree: 'f'.repeat(40), checks: [] },
+              commanded: {
+                status: 'exited' as const,
+                exitCode: 0,
+                lastLine: 'regenerated',
+                outputTail: 'regenerated',
+                durationMs: 40
+              }
+            }
+          }
+
+          const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = running.lease
+
+          yield* mine.as(
+            mine.rpc.HoldRefusedPush({
+              lease: { ...lease, workUnitId: running.id },
+              file: '.github/workflows/images.yml',
+              missing: 'workflows permission',
+              commit: 'd'.repeat(40),
+              ...heldWork
+            })
+          )
+          yield* mine.as(mine.rpc.Release({ workUnitId: running.id, lease: running.lease }))
+          expect(yield* claimed('waiting')).toBeUndefined()
+
+          const [question] = yield* inRuntime(
+            Effect.flatMap(Db, db => db.select().from(questions).where(eq(questions.runId, mine.run.id)))
+          )
+
+          yield* inRuntime(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.answerQuestion({
+                questionId: question?.id ?? '',
+                value: 'Commit pushed',
+                answeredByUserId: 'user-1',
+                idempotencyKey: createId()
+              })
+            )
+          )
+
+          const pushing = yield* claimed('answered')
+
+          expect(pushing).toMatchObject({ id: running.id, heldWork })
+          expect(pushing).not.toHaveProperty('command.secretValues')
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
       'refuses `push` for a Work Unit with a read checkout, and audits it',
       () =>
         Effect.gen(function* () {
@@ -5299,6 +5460,109 @@ contract('Runner RPC group against Postgres', () => {
   )
 
   it.live(
+    'runs the checks that finished once when the last of three stalls and its verification is tried again (KIT-1244)',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-stalled-check`, true)
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            yield* store.startVerification(mine.lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'origin/main'
+            })
+            yield* store.suspend(mine.lease)
+          })
+        )
+
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-stalled-check-' })
+        const origin = `${dir}/origin`
+        const git = (...args: string[]) => runCommand('git', ['-C', origin, ...args])
+        const ran = (name: string) => `echo ${name} >> ${dir}/ran`
+
+        const checks = {
+          lint: ran('lint'),
+          typecheck: ran('typecheck'),
+          test: `${ran('test')}; [ -e ${dir}/stalled ] || { touch ${dir}/stalled; sleep 60; }`
+        }
+
+        yield* fs.makeDirectory(origin)
+        yield* fs.writeFileString(
+          `${origin}/kitman.config.ts`,
+          `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${encodeUnknownJsonStringSync({ checks })})\n`
+        )
+        yield* git('init', '--quiet', '--initial-branch', 'main')
+        yield* git('add', '--all')
+        yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', 'main')
+
+        const verify = verificationExecutor({
+          rootDir: `${dir}/runner`,
+          known: ({ id: workUnitId, lease }, trees, at) =>
+            mine.as(mine.rpc.KnownEvidence({ lease: { ...lease, workUnitId }, trees: [...trees], ...at })),
+          resolveChecks: ({ id: workUnitId, lease }, profile) =>
+            mine.as(
+              mine.rpc.ResolveChecks({
+                lease: { ...lease, workUnitId },
+                ...(profile === undefined ? undefined : { profile })
+              })
+            ),
+          checkHistory: makeCheckHistory({ floor: '5 seconds' })
+        })
+
+        // The path stays opaque: this package's typecheck cannot compile the CLI's JSX.
+        const cliCommands = `${import.meta.dirname}/../../../cli/src/commands.ts`
+
+        const {
+          deferredStalledVerification
+        }: {
+          deferredStalledVerification: (stalled: CheckStalled) => { status: 'deferred'; crashed: ProgramCrash }
+        } = yield* Effect.promise(() => import(cliCommands))
+
+        /** Claims the verification and runs it as `kitman runner start` does, giving it back when a check stalls. */
+        const attempt = Effect.gen(function* () {
+          const { workUnit } = yield* mine.as(
+            mine.rpc.Claim({
+              runnerReplicaId: mine.runner.replicaId,
+              capacitySlot: 'slot-2',
+              pool: 'compute',
+              idempotencyKey: createId()
+            })
+          )
+
+          if (workUnit?.kind !== 'verification') return yield* Effect.die('the verification was not claimed')
+          const { id: workUnitId, lease } = workUnit
+
+          const outcome = yield* verify({
+            ...workUnit,
+            repoBinding: { ...workUnit.repoBinding, repositoryUrl: origin }
+          }).pipe(Effect.catchTag('CheckStalled', stalled => Effect.succeed(deferredStalledVerification(stalled))))
+
+          if (outcome.status === 'deferred') {
+            const { status: _status, ...given } = outcome
+            yield* mine.as(mine.rpc.Release({ workUnitId, lease, ...given }))
+          } else
+            yield* mine.as(
+              mine.rpc.Complete({ workUnitId, lease, idempotencyKey: `${workUnitId}:${lease.fencingToken}`, outcome })
+            )
+
+          return outcome.status
+        })
+
+        expect(yield* attempt).toBe('deferred')
+        expect(yield* attempt).toBe('completed')
+
+        const runs = (yield* fs.readFileString(`${dir}/ran`)).trim().split('\n')
+
+        expect(runs.toSorted()).toEqual(['lint', 'test', 'test', 'typecheck'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    180_000
+  )
+
+  it.live(
     "holds a verification's Run to the constraints of the Profile its Runner read, once, among its standing ones",
     () =>
       Effect.gen(function* () {
@@ -5513,6 +5777,74 @@ contract('Runner RPC group against Postgres', () => {
 
       expect(yield* claim({ withoutChecks: true })).toBeUndefined()
       expect(yield* claim({ withoutChecks: true, carriesOn: [verification?.id ?? ''] })).toBe('verification')
+    })
+  )
+
+  it.live('hands a claim without programs none, which the next claim takes', () =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-without-programs`)
+      yield* mine.as(mine.rpc.Release({ workUnitId: mine.work.id, lease: mine.lease, unstarted: true }))
+
+      const claim = (options: { readonly withoutPrograms?: true }) =>
+        Effect.map(
+          mine.as(
+            mine.rpc.Claim({
+              runnerReplicaId: mine.runner.replicaId,
+              capacitySlot: 'slot-2',
+              pool: 'io',
+              idempotencyKey: createId(),
+              ...options
+            })
+          ),
+          ({ workUnit }) => workUnit?.kind
+        )
+
+      expect(yield* claim({ withoutPrograms: true })).toBeUndefined()
+      expect(yield* claim({})).toBe('orchestration')
+    })
+  )
+
+  it.live('holds back a program for a Runner that says it runs them in VMs, and hands it out with its size', () =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-program-memory`)
+      yield* mine.as(mine.rpc.Release({ workUnitId: mine.work.id, lease: mine.lease, unstarted: true }))
+      yield* inRuntime(
+        Effect.flatMap(Db, db =>
+          db
+            .update(runners)
+            .set({
+              appliedSettingsJson: {
+                sandbox: 'docker',
+                dockerImage: null,
+                checkHosts: [],
+                checkDockerImage: null,
+                checkRegistryImage: null,
+                fullAccessAllowed: false,
+                programsInVm: true
+              }
+            })
+            .where(eq(runners.id, mine.runner.runnerId))
+        )
+      )
+
+      const claim = (freeMemoryMib: number) =>
+        mine.as(
+          mine.rpc.Claim({
+            runnerReplicaId: mine.runner.replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'io',
+            idempotencyKey: createId(),
+            freeMemoryMib
+          })
+        )
+
+      expect(yield* claim(1000)).toEqual({
+        heldBack: { workUnitId: mine.work.id, runId: mine.run.id, neededMemoryMib: 1024, freeMemoryMib: 1000 }
+      })
+      expect(yield* claim(1024)).toMatchObject({
+        workUnit: { kind: 'orchestration', runId: mine.run.id },
+        expected: { memoryMib: 1024 }
+      })
     })
   )
 

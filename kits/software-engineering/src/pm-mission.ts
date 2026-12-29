@@ -50,6 +50,7 @@ import {
 } from './pm-nonconvergence'
 import { clipped, Reason, reasonChars } from './pm-reason'
 import { grantWords, type Leave, releaseDecisionOf } from './pm-reserved'
+import { releaseLanded } from './pm-landed-release'
 import {
   answerReleaseQuestion,
   askAboutFailedRelease,
@@ -60,6 +61,7 @@ import {
 import { settledWords, standingOf, taskClosed } from './pm-standing'
 import { earliest, type ReportCause, reportHealth, type Reporting, standingToReport, startReporting } from './pm-update'
 import conductor from './conductor'
+import release from './release'
 import { stuckLandings } from './pm-stuck-landing'
 import {
   conductorLoop,
@@ -81,6 +83,7 @@ export const missionEventTypes = [
   'mission.completed',
   'mission.gate_ready',
   'mission.deploy_finished',
+  'mission.land_merged',
   'milestone.closed',
   'release.finished',
   'task.state_changed',
@@ -1377,6 +1380,12 @@ const branchRound = (mission: MissionWithPermissions): BranchRound =>
       ? { _tag: 'Done', round: `${mission.progress?.completed}/${mission.progress?.total}` }
       : { _tag: 'Open' }
 
+/** Who releases the branch a Land delivers under a `manual` release trigger, as the Land's journal entry says it. */
+const manualReleaseWords = ({ deliveryGrant }: MissionWithPermissions) =>
+  deliveryGrant === undefined || deliveryGrant.ceiling === 'merge'
+    ? '; it starts no Release, as the release trigger is manual'
+    : `; it starts no Release itself, as the release trigger is manual; the PM starts one after a merge into the default branch, as ${grantWords(deliveryGrant)}`
+
 /** Lands the Mission's own branch once for each done round, and succeeds with the round it is in. */
 const landMissionBranch = (name: string, mission: MissionWithPermissions, landed: string | undefined, at?: string) =>
   Effect.gen(function* () {
@@ -1402,7 +1411,7 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
     for (const { openDelivery, ...repository } of repositories) {
       const { repoBindingId, releaseTrigger = mission.releaseTrigger } = repository
       const key = `${name}:${repoBindingId}`
-      const releases = releaseTrigger === 'manual' ? '; it starts no Release, as the release trigger is manual' : ''
+      const releases = releaseTrigger === 'manual' ? manualReleaseWords(mission) : ''
 
       if (openDelivery !== undefined) {
         yield* record(key, 'land_not_started', `Not started a Land of ${source}: ${openDelivery} already delivers it`)
@@ -1418,7 +1427,7 @@ const landMissionBranch = (name: string, mission: MissionWithPermissions, landed
           record(
             key,
             'land_started',
-            `Started Land ${started.runId} of ${source}, as every Task of the Mission is done${releases}`
+            clipped(`Started Land ${started.runId} of ${source}, as every Task of the Mission is done${releases}`)
           )
         ),
         Effect.catchTag('StepFailed', refused =>
@@ -1817,7 +1826,8 @@ const decodeDeployFinished = Schema.decodeUnknownOption(DeployFinished)
  * about them, and ends once it has handled `mission.completed`. A Run of the Mission Kitman reports idle it recovers
  * once, and hands on to diagnosis when it goes idle again. It drafts a Mission Update once the Mission's health, after an
  * Event or by time alone, is no longer the one it last reported, a Milestone closes, or the Mission completes. It asks
- * the lead once about each target date its forecast passes. Pausing the Mission pauses it, with the Events it has not
+ * the lead once about each target date its forecast passes. Under a `manual` release trigger it starts a Release at each
+ * merge into the default branch that the Mission's delivery grant covers tagging. Pausing the Mission pauses it, with the Events it has not
  * read yet left for when it resumes.
  */
 export default defineLoop({
@@ -1835,7 +1845,14 @@ export default defineLoop({
   agents: { pm: 'pm', writer: 'writer' },
   checkout: 'none',
   capabilities: ['agent_work', 'ask', 'call', 'read_mission', 'draft_update'],
-  lends: [...new Set([...capabilitiesOf(conductor), ...capabilitiesOf(land), ...capabilitiesOf(build)])],
+  lends: [
+    ...new Set([
+      ...capabilitiesOf(conductor),
+      ...capabilitiesOf(land),
+      ...capabilitiesOf(build),
+      ...capabilitiesOf(release)
+    ])
+  ],
   run: input =>
     Effect.gen(function* () {
       const missionId = input.missionId
@@ -1843,6 +1860,7 @@ export default defineLoop({
       const waiting = new Map<string, ReleaseState>()
       const askedReleases = new Map<string, ReleaseQuestion>()
       const releasesInHand = new Set<string>()
+      const releasedRevisions = new Set<string>()
       let gate: GateState = 'unchecked'
       const actedOnPartial = new Set<string>()
       const read = yield* getMission('mission', missionId)
@@ -2067,6 +2085,8 @@ export default defineLoop({
           }
 
           if (event.type === 'feedback.fixed') yield* rebuildAfterFix(missionId, event)
+
+          if (event.type === 'mission.land_merged') yield* releaseLanded(missionId, event, releasedRevisions)
 
           if (event.type === 'run.question_asked') yield* decideWorkQuestion(event, decided)
 

@@ -8,9 +8,9 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { writeText } from './test-support'
 
-/** Stands in for smolvm: answers `/health` on the socket `--listen` names, lists the machines `writeMachines` wrote, and holds its loopback port as smolvm does, over a socket file a killed one left. */
+/** Stands in for smolvm: answers `/health` on the socket `--listen` names, lists and deletes the machines `writeMachines` wrote, and holds its loopback port as smolvm does, over a socket file a killed one left. */
 const engineProgram = (version: string) => `
-import { readFileSync, rmSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 const option = name => process.argv[process.argv.indexOf(name) + 1]
 createServer(() => {}).listen(Number(option('--guest-rollout-port')), '127.0.0.1')
@@ -26,6 +26,14 @@ const machines = () => {
 createServer((request, response) => {
   response.setHeader('content-type', 'application/json')
   if (request.url.endsWith('/machines')) return response.end(JSON.stringify({ machines: machines() }))
+  const name = /\\/machines\\/([^/?]+)/.exec(request.url)?.[1]
+  if (name !== undefined) {
+    const found = machines().find(machine => machine.name === name)
+    if (found === undefined) response.statusCode = 404
+    if (request.method === 'DELETE')
+      writeFileSync(option('--state-dir') + '/machines.json', JSON.stringify(machines().filter(machine => machine.name !== name)))
+    return response.end(JSON.stringify(found ?? {}))
+  }
   response.end(JSON.stringify({ status: 'ok', version: '${version}', pid: process.pid }))
 }).listen(socket)
 process.on('SIGTERM', () => process.exit(0))
@@ -91,8 +99,21 @@ export const machine = (runId: string, state: 'running' | 'paused' = 'running') 
   }
 })
 
+type Machine = {
+  readonly name: string
+  readonly state: 'running' | 'paused'
+  readonly labels: Readonly<Record<string, string>>
+}
+
+/** A Runner's spare Environment, as smolvm lists it. */
+export const spareMachine: Machine = {
+  name: 'env-spare',
+  state: 'running',
+  labels: { 'kitman.runner': 'runner-1', 'kitman.kind': 'spare' }
+}
+
 /** Has the Engine in `engineDirectory` list `machines`, which outlive it as VMs outlive smolvm. */
-export const writeMachines = (engineDirectory: string, machines: readonly ReturnType<typeof machine>[]) =>
+export const writeMachines = (engineDirectory: string, machines: readonly Machine[]) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const file = `${engineDirectory}/state/machines.json`

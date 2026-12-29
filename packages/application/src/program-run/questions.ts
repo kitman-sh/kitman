@@ -50,6 +50,7 @@ import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
 import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
+import { drivingPmIn, runningRun } from './driving-pm'
 import { humanOnlyClass } from './human-only'
 import { readerOf, visibleMissions } from './missions'
 import { requireMissionPm } from './park-task'
@@ -57,14 +58,7 @@ import { lockVerification, refuseWaitingDeploy } from './verifications'
 import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
 import { pmReadsQuestionIn } from './pm-turn-reopen'
-import {
-  type ProgramLease,
-  type StoreContext,
-  requireGranted,
-  requireRunLease,
-  rootRunOf,
-  unsettledStatuses
-} from './shared'
+import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, rootRunOf } from './shared'
 
 export interface QuestionsStore {
   /** Idempotent per Run and deferred, since a replay may put the same Question again. */
@@ -339,9 +333,6 @@ export const lockMissionEventWaitsIn = (tx: Transaction, lease: ProgramLease, se
       yield* lockEventWaits(tx, leased.run.workspaceId)
   })
 
-const runningRun = (row: typeof runs.$inferSelect | undefined): row is typeof runs.$inferSelect =>
-  row !== undefined && unsettledStatuses.includes(row.status) && row.pausedAt === null
-
 /**
  * The running PM Run that may get the first turn on a Question just opened in a work Run, locked FOR SHARE before the
  * Question's `run.question_asked` can wake its pm-mission Child Run, so the parent is locked before its Child. Undefined
@@ -355,25 +346,9 @@ const pmOfQuestionIn = (tx: Transaction, run: typeof runs.$inferSelect, question
 
     if (subjects.missionId === undefined) return undefined
 
-    const [mission] = yield* tx
-      .select({ pmChildRunId: missions.pmChildRunId })
-      .from(missions)
-      .where(eq(missions.id, subjects.missionId))
-      .limit(1)
+    const driving = yield* drivingPmIn(tx, subjects.missionId, { lock: true })
 
-    if (mission?.pmChildRunId == null) return undefined
-
-    const [named] = yield* tx
-      .select({ parentRunId: runs.parentRunId })
-      .from(runs)
-      .where(eq(runs.id, mission.pmChildRunId))
-      .limit(1)
-
-    if (named?.parentRunId == null) return undefined
-
-    const [pm] = yield* tx.select().from(runs).where(eq(runs.id, named.parentRunId)).for('share').limit(1)
-
-    return runningRun(pm) ? { pm, childRunId: mission.pmChildRunId, subjects } : undefined
+    return driving === undefined ? undefined : { ...driving, subjects }
   })
 
 /**
@@ -1456,8 +1431,14 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     const approves = question.approvesChangeRequestId
     const deploys = question.approvesDeployId
 
-    // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy.
-    const resumes = question.deferredName !== null && !question.settlesAsEvent && approves === null && deploys === null
+    // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy. So does one
+    // about held work: its Run waits on the verification that pushes it.
+    const resumes =
+      question.deferredName !== null &&
+      !question.settlesAsEvent &&
+      approves === null &&
+      deploys === null &&
+      question.heldVerificationId === null
 
     if (approves !== null)
       yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)

@@ -44,6 +44,7 @@ In a terminal, each is `--input <name>=<value>`. `kitman loop input land-epic` s
 | `reason` | Why it ended as it did, in a line. |
 | `changeRequest` | The epic's ChangeRequest into the default branch, once it is open. |
 | `landed` | What Conductor did with the epic's ChangeRequest. |
+| `unsettled` | That the ChangeRequest is open with no Conductor to land it, so the Run reads partial. |
 | `deliversTo` | Where the Run's delivery landed and the layer it came from. |
 
 ## Every input

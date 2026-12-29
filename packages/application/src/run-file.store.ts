@@ -132,6 +132,8 @@ export type RunFileSlotInput = {
   readonly step: string
   readonly stepAttemptId?: string
   readonly verificationId?: string
+  /** The verification's try that makes it, from 1. */
+  readonly verificationAttempt?: number
   readonly madeBy: RunFileMaker
   readonly name: string
   readonly caption?: string
@@ -342,6 +344,7 @@ const toView = (row: RunFileRow, removedByName: string | null): RunFileView => (
   step: row.step,
   ...(row.stepAttemptId === null ? undefined : { stepAttemptId: row.stepAttemptId }),
   ...(row.verificationId === null ? undefined : { verificationId: row.verificationId }),
+  ...(row.verificationAttempt === null ? undefined : { verificationAttempt: row.verificationAttempt }),
   madeBy: row.madeBy,
   name: row.name,
   ...(row.caption === null ? undefined : { caption: row.caption }),
@@ -516,7 +519,9 @@ const requireStepAttemptLease = (
   })
 
 /** The maker a lease names, whatever the request says. */
-type LeasedMaker = Partial<Pick<RunFileSlotInput, 'stepAttemptId' | 'verificationId' | 'name'>> &
+type LeasedMaker = Partial<
+  Pick<RunFileSlotInput, 'stepAttemptId' | 'verificationId' | 'verificationAttempt' | 'name'>
+> &
   Pick<RunFileSlotInput, 'step' | 'madeBy'> & { readonly purpose?: RunFilePurpose }
 
 const requireLeasedRun = (tx: Transaction, scope: RunFileScope) =>
@@ -529,7 +534,12 @@ const requireLeasedRun = (tx: Transaction, scope: RunFileScope) =>
       if (verification.runId !== scope.runId || verification.workspaceId !== scope.workspaceId)
         return yield* runNotFound()
 
-      return { step: verification.step, verificationId: verification.id, madeBy: 'check' } satisfies LeasedMaker
+      return {
+        step: verification.step,
+        verificationId: verification.id,
+        verificationAttempt: verification.attempt,
+        madeBy: 'check'
+      } satisfies LeasedMaker
     }
 
     if ('checkpoint' in scope) {
@@ -722,6 +732,7 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
                   step: input.step,
                   stepAttemptId: input.stepAttemptId ?? null,
                   verificationId: input.verificationId ?? null,
+                  verificationAttempt: input.verificationAttempt ?? null,
                   madeBy: input.madeBy,
                   purpose,
                   name: input.name,
@@ -764,6 +775,7 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
                 eq(runFiles.runId, scope.runId),
                 eq(runFiles.step, input.step),
                 sql`coalesce(${runFiles.stepAttemptId}, ${runFiles.verificationId}, '') = ${input.stepAttemptId ?? input.verificationId ?? ''}`,
+                sql`coalesce(${runFiles.verificationAttempt}, 1) = ${input.verificationAttempt ?? 1}`,
                 eq(runFiles.name, input.name),
                 notInArray(runFiles.status, ['refused', 'rejected'])
               )

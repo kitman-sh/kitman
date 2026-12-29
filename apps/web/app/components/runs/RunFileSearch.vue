@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import type { RunStatus } from '@kitman/core'
-import type { RunFileSearchMatch, RunFileSearchMode, RunFileSearchResult } from '@kitman/core/browser'
+import {
+  runFileTryWords,
+  type RunFileSearchMatch,
+  type RunFileSearchMode,
+  type RunFileSearchResult
+} from '@kitman/core/browser'
 import { browserFetchJson } from '~/utils/browser-request'
 
 const props = defineProps<{ readonly workspaceId: string }>()
@@ -249,6 +254,7 @@ const hasFilters = computed(
             <NuxtLink :to="hit.link" class="font-medium text-link hover:underline">
               {{ hit.file.name }}:{{ hit.lineNumber }}
             </NuxtLink>
+            <span v-for="words in runFileTryWords(hit.file)" :key="words" class="text-muted">{{ words }}</span>
             <UBadge v-if="hit.run.taskKey" color="neutral" variant="subtle" size="sm">{{ hit.run.taskKey }}</UBadge>
             <UBadge
               v-if="hit.check"

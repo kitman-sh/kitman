@@ -92,7 +92,7 @@ import type {
   RunClosure,
   RunState,
   RunStatus,
-  RunnerAppliedSettings,
+  StoredRunnerAppliedSettings,
   RunnerServicesUpdateReport,
   RunnerUpdateDrainReport,
   RunnerCapabilities,
@@ -223,6 +223,8 @@ export type ProgramStepLaunch = {
   readonly mergeTarget?: string
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
+  /** The agent's work is finished and held at the attempt's checkpoint, as the forge refused its push: no agent runs again. */
+  readonly finishedWork?: true
   /** The Step is handed no steers: they wait for the Run's next agent Step that takes them. */
   readonly steers?: 'leave'
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
@@ -1611,7 +1613,7 @@ export const runners = pgTable(
     automaticUpdates: boolean('automatic_updates').default(true).notNull(),
     /** Only the settings someone set or the Runner adopted from its environment variables; the rest are defaults. */
     settingsJson: jsonb('settings_json').$type<RunnerSettingsUpdate>(),
-    appliedSettingsJson: jsonb('applied_settings_json').$type<RunnerAppliedSettings>(),
+    appliedSettingsJson: jsonb('applied_settings_json').$type<StoredRunnerAppliedSettings>(),
     /** Its drain for an update, as its last heartbeat reported it; null while it takes work. */
     updateDrainJson: jsonb('update_drain_json').$type<RunnerUpdateDrainReport>(),
     /** The update of its Engine or Egress that waits for its Environments, as its last heartbeat reported it. */
@@ -2847,6 +2849,10 @@ export const questions = pgTable(
     approvesDeployFilesJson: jsonb('approves_deploy_files_json').$type<DeployFiles>(),
     /** What it shows of them, with the versions last approved, which its answer replaces; null for one asked before it was kept. */
     deployFilesQuestionJson: jsonb('deploy_files_question_json').$type<DeployFilesQuestion>(),
+    /** Kitman's own Question about a push the forge refused for a workflow file, while the agent works or once the work is finished: only its answer grants the Run that permission. */
+    refusedPush: text('refused_push').$type<'working' | 'finished'>(),
+    /** The verification whose finished work waits for the answer to its `refused_push`. */
+    heldVerificationId: text('held_verification_id'),
     pmMissionId: text('pm_mission_id'),
     /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
     pmTargetDate: date('pm_target_date', { mode: 'string' }),
@@ -2880,6 +2886,9 @@ export const questions = pgTable(
     uniqueIndex('questions_open_deploy_approval_uidx')
       .on(table.approvesDeployId)
       .where(sql`${table.status} = 'open' AND ${table.approvesDeployId} IS NOT NULL`),
+    uniqueIndex('questions_open_held_verification_uidx')
+      .on(table.heldVerificationId)
+      .where(sql`${table.status} = 'open' AND ${table.heldVerificationId} IS NOT NULL`),
     uniqueIndex('questions_run_deferred_uidx')
       .on(table.runId, table.deferredName)
       .where(sql`${table.deferredName} IS NOT NULL`),

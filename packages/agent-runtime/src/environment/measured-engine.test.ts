@@ -25,7 +25,7 @@ import { type EnvironmentSize, SizeReportFailed, SizeReports } from './environme
 import { makeInMemoryEngine } from './in-memory-engine.test-support'
 import { measuredEngine } from './measured-engine'
 
-const work = (workUnitId: string, kind: Exclude<EnvironmentKind, 'other'> = 'agent'): EnvironmentWork => ({
+const work = (workUnitId: string, kind: Exclude<EnvironmentKind, 'other' | 'spare'> = 'agent'): EnvironmentWork => ({
   kind,
   runId: 'run-1',
   workUnitId,
