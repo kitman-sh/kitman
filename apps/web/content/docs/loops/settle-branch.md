@@ -42,7 +42,7 @@ In a terminal, each is `--input <name>=<value>`. `kitman loop input settle-branc
 
 | Output | What it is |
 | --- | --- |
-| `status` | landed: the settled merge is in the branch; approved: its ChangeRequest is approved and green, but the forge would not merge it, as where it only squashes; nothing: the branch had everything; conflict: the agent could not settle some files, and nothing was opened; needs_you: the ChangeRequest with the settled merge was not approved. |
+| `status` | landed: the settled merge is in the branch; approved: its ChangeRequest is approved and green, but the forge would not merge it, as where it only squashes; nothing: the branch had everything; conflict: the agent could not settle some files, and nothing was opened; needs_you: the ChangeRequest with the settled merge was not approved, or did not land. |
 | `reason` | Why it ended as it did, in a line. |
 | `base` | The commit of `base` it merged. |
 | `files` | The files the agent could not settle, on conflict. |

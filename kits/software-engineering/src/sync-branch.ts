@@ -1,4 +1,13 @@
-import { ask, call, type CalledLoop, defineLoop, runContext, syncBaseCleanly } from '@kitman-sh/sdk/loop'
+import {
+  ask,
+  call,
+  type CalledLoop,
+  type ChildFailed,
+  defineLoop,
+  runContext,
+  type StepFailed,
+  syncBaseCleanly
+} from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import settleBranch from './settle-branch'
@@ -83,6 +92,9 @@ const tookIt = <Taken extends Effect.Success<ReturnType<typeof taken>>>(
 ): outcome is Extract<Taken, { readonly status: 'merged' | 'up_to_date' }> =>
   outcome.status === 'merged' || outcome.status === 'up_to_date'
 
+const unsettledFor = ({ reason }: StepFailed | ChildFailed) =>
+  Effect.succeed({ status: 'failed' as const, reason, base: undefined, settledOn: undefined })
+
 /**
  * Takes the branch a Mission's, Milestone's or epic's branch is made from into it. Kitman starts it within the hour of the
  * branch falling behind, whether or not anything works there. A clean merge is pushed to the branch with no agent and no
@@ -130,11 +142,7 @@ const syncBranch = defineLoop({
           branch,
           base,
           repoBindingId: repository.repoBinding.id
-        }).pipe(
-          Effect.catchTag('StepFailed', ({ reason }) =>
-            Effect.succeed({ status: 'failed' as const, reason, base: undefined, settledOn: undefined })
-          )
-        )
+        }).pipe(Effect.catchTags({ StepFailed: unsettledFor, ChildFailed: unsettledFor }))
 
         const joined = settled.settledOn === undefined ? undefined : yield* taken(`join:${attempt}`, settled.settledOn)
 

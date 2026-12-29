@@ -3,8 +3,9 @@ import { createId, type BaseBranchLayer, type RunStatus } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { branchSyncs, milestones, missions, repoBindings, runJournalClocks, runs, tasks } from '@kitman/db'
-import { seedTask } from '@kitman/db/test-tasks'
+import { branchSyncs, milestones, missions, repoBindings, runJournalClocks, runs, tasks, teams } from '@kitman/db'
+import { TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
+import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { behindBranchOf, syncDueBranches, type BranchReader } from './branch-sync'
@@ -222,12 +223,12 @@ const waitingRun = (branch: string, baseBranchLayer: BaseBranchLayer, name: stri
     })
   )
 
-const waitsFor = (runId: string) =>
+const waitsFor = (runId: string, reader?: TeamReaderValue) =>
   run(
     Effect.map(
       Effect.flatMap(ProgramRunStore, store => store.waiting(runId)),
       waiting => waiting.filter(entry => entry.kind === 'clock')
-    )
+    ).pipe(Effect.provideService(TeamReader, reader))
   )
 
 const deploySync = (when: readonly JsonObject[]) =>
@@ -445,7 +446,7 @@ contract('keeping integration branches up to date, against Postgres', () => {
       const [sync, ...others] = yield* syncRuns(branch)
 
       expect(others).toEqual([])
-      expect(first).toBe(`${branch} is behind master, so work waits until Kitman has taken it in, in Run ${sync?.id}`)
+      expect(first).toBe(`${branch} is behind master, so work waits until Kitman has taken it in`)
       expect(second).toBe(first)
 
       const onMission = yield* waitingRun(branch, 'milestone', 'kitman:target-branch/unconfirmed/2')
@@ -465,6 +466,43 @@ contract('keeping integration branches up to date, against Postgres', () => {
     })
   )
 
+  it.live("tells who may not read the sync's Run that the branch is behind, and nothing of that Run", () =>
+    Effect.gen(function* () {
+      const branch = 'integration/private'
+      yield* missionOn(branch)
+      leftBehind(branch)
+
+      yield* behind(branch)
+      yield* settle(branch, 'completed', { status: 'left', reason: 'secret.ts conflicts' })
+
+      const waiting = yield* waitingRun(branch, 'milestone', 'kitman:target-branch/unconfirmed/1')
+      const [sync] = yield* syncRuns(branch)
+
+      expect(yield* behind(branch)).not.toMatch(/secret\.ts|in Run/)
+      expect(yield* waitsFor(waiting)).toMatchObject([{ behind: { runId: sync?.id, reason: 'secret.ts conflicts' } }])
+
+      yield* run(
+        KitmanDb.use(db =>
+          Effect.gen(function* () {
+            const privateTeam = `${id}-private`
+            yield* seedTeam(db, { workspaceId, teamId: privateTeam, key: 'PRV', name: 'Private' })
+            yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeam))
+            yield* db
+              .update(runs)
+              .set({ teamId: privateTeam })
+              .where(eq(runs.id, sync?.id ?? ''))
+          })
+        )
+      )
+
+      const [shown] = yield* waitsFor(waiting, { person: 'outsider' })
+
+      expect(shown).toMatchObject({ behind: { branch, base: 'master' } })
+      expect(shown).not.toHaveProperty('behind.runId')
+      expect(shown).not.toHaveProperty('behind.reason')
+    })
+  )
+
   it.live('asks nobody again about a conflict left to a person, until they merged it or the Mission starts anew', () =>
     Effect.gen(function* () {
       const branch = 'integration/conflicted'
@@ -475,7 +513,8 @@ contract('keeping integration branches up to date, against Postgres', () => {
       yield* settle(branch, 'completed', { status: 'left', reason: 'a.ts conflicts' })
       yield* hoursPass(branch)
 
-      expect(yield* behind(branch)).toContain('a.ts conflicts')
+      yield* behind(branch)
+      expect(yield* syncOf(branch)).toMatchObject({ refusal: 'a.ts conflicts' })
       yield* hoursPass(branch)
       yield* sweep
       expect(yield* syncRuns(branch)).toHaveLength(1)
@@ -516,7 +555,8 @@ contract('keeping integration branches up to date, against Postgres', () => {
 
       yield* behind(branch)
       yield* settle(branch, 'failed')
-      expect(yield* behind(branch)).toContain('Its Run ended failed')
+      yield* behind(branch)
+      expect(yield* syncOf(branch)).toMatchObject({ refusal: 'Its Run ended failed' })
       expect(yield* syncRuns(branch)).toHaveLength(1)
 
       yield* hoursPass(branch)
@@ -677,7 +717,8 @@ contract('keeping integration branches up to date, against Postgres', () => {
       yield* behind(stopped)
       yield* settle(stopped, 'canceled')
       yield* hoursPass(stopped)
-      expect(yield* behind(stopped)).toContain('Its Run was stopped')
+      yield* behind(stopped)
+      expect(yield* syncOf(stopped)).toMatchObject({ refusal: 'Its Run was stopped' })
       expect(yield* syncRuns(stopped)).toHaveLength(1)
 
       for (const _ of [1, 2, 3, 4]) {

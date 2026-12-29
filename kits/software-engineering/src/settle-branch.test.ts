@@ -1,4 +1,11 @@
-import { type MergeResult, StepFailed, testLoop, type VerifyResult } from '@kitman-sh/sdk/loop'
+import {
+  type MergeResult,
+  scriptedFailure,
+  StepFailed,
+  testLoop,
+  type TestLoopScript,
+  type VerifyResult
+} from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import { describe, expect, it } from 'bun:test'
@@ -61,7 +68,7 @@ describe('settle-branch', () => {
         context,
         outputs: { sync: settled },
         verifications: { verify: passing },
-        children: { conductor: conducted('ready', 'Approved at r1') },
+        children: { 'conductor:1': conducted('ready', 'Approved at r1') },
         activities
       })
     )
@@ -122,23 +129,67 @@ describe('settle-branch', () => {
     expect(run.result).toMatchObject(Exit.succeed({ status: 'nothing', base: 'main-2' }))
   })
 
-  it.each([
-    ['refuses merge commits', Effect.fail(new StepFailed({ step: 'merge', reason: 'Merge commits are not allowed' }))],
-    ['holds it back', Effect.succeed({ status: 'conflict', reason: 'not_ready' } satisfies MergeResult)]
-  ])('ends approved, naming the branch that holds the merge, when the forge %s', async (_, merge) => {
+  const landing = (script: {
+    readonly merges: readonly Effect.Effect<MergeResult, StepFailed>[]
+    readonly children?: TestLoopScript['children']
+    readonly pipeline?: { readonly head: string; readonly approved?: string }
+    readonly queued?: boolean
+  }) => {
     const { activities } = host()
+    const heads: (string | undefined)[] = []
 
-    const run = await Effect.runPromise(
+    return Effect.runPromise(
       testLoop(settleBranch, {
         input,
         context,
         outputs: { sync: settled },
         verifications: { verify: passing },
-        children: { conductor: conducted('ready', 'Approved at r1') },
-        activities: { ...activities, mergeChangeRequest: { run: () => merge } }
-      })
-    )
+        children: script.children ?? {
+          'conductor:1': conducted('ready', 'Approved at r1'),
+          'conductor:2': conducted('ready', 'Approved at r1'),
+          'conductor:3': conducted('ready', 'Approved at r1')
+        },
+        hostSteps: { queue: { available: script.queued === true, queued: false } },
+        activities: {
+          ...activities,
+          changeRequestRead: {
+            pipeline: () =>
+              Effect.succeed({
+                head: 'r1',
+                approved: 'r1',
+                status: 'success' as const,
+                source: 'forge' as const,
+                jobs: [],
+                ...script.pipeline
+              })
+          },
+          mergeChangeRequest: {
+            run: ({ head }: { readonly head?: string }) =>
+              Effect.suspend(() => {
+                heads.push(head)
 
+                return script.merges[heads.length - 1] ?? Effect.die(new Error('Merged once more than scripted'))
+              })
+          }
+        }
+      })
+    ).then(run => ({ run, heads }))
+  }
+
+  const refusedAs = (reason: 'behind' | 'conflicts' | 'not_ready') =>
+    Effect.succeed({ status: 'conflict', reason } satisfies MergeResult)
+
+  const noMergeCommits = Effect.fail(new StepFailed({ step: 'merge', reason: 'Merge commits are not allowed' }))
+
+  const merged = Effect.succeed({ status: 'merged', revision: 'm1' } satisfies MergeResult)
+
+  it.each([
+    ['refuses merge commits', noMergeCommits],
+    ['holds it back', refusedAs('not_ready')]
+  ])('ends approved, naming the branch that holds the merge, when the forge %s twice at one head', async (_, merge) => {
+    const { run, heads } = await landing({ merges: [merge, merge] })
+
+    expect(heads).toEqual(['r1', 'r1'])
     expect(run.result).toMatchObject(
       Exit.succeed({
         status: 'approved',
@@ -149,32 +200,65 @@ describe('settle-branch', () => {
     )
   })
 
-  it('needs a person when the branch moved after its approval, so nothing unreviewed is taken', async () => {
-    const { activities } = host()
+  it.each([
+    ['is behind', refusedAs('behind')],
+    ['conflicts', refusedAs('conflicts')],
+    ['is held back for now', refusedAs('not_ready')],
+    ['moved', Effect.succeed({ status: 'moved', head: 'r2' } satisfies MergeResult)]
+  ])('has Conductor bring it level and approved again, then merges it, when it %s', async (_, refused) => {
+    const { run } = await landing({ merges: [refused, merged] })
 
-    const run = await Effect.runPromise(
-      testLoop(settleBranch, {
-        input,
-        context,
-        outputs: { sync: settled },
-        verifications: { verify: passing },
-        children: { conductor: conducted('ready', 'Approved at r1') },
-        activities: {
-          ...activities,
-          mergeChangeRequest: { run: () => Effect.succeed({ status: 'moved', head: 'r2' }) }
-        }
-      })
-    )
+    expect(run.result).toMatchObject(Exit.succeed({ status: 'landed' }))
+    expect(run.childLaunches.map(({ step }) => step)).toEqual(['conductor:1', 'conductor:2'])
+  })
 
-    expect(run.result).toMatchObject(Exit.succeed({ status: 'needs_you' }))
-    expect(run.result).not.toMatchObject(Exit.succeed({ settledOn: expect.anything() }))
+  it('has a head pushed after the approval conducted before it merges it', async () => {
+    const { run, heads } = await landing({ pipeline: { head: 'r2', approved: 'r1' }, merges: [merged] })
+
+    expect(run.result).toMatchObject(Exit.succeed({ status: 'landed' }))
+    expect(run.childLaunches).toHaveLength(2)
+    expect(heads).toEqual(['r2'])
   })
 
   it.each([
-    ['stopped', { children: { conductor: conducted('needs_you', 'A check fails') } }, 'A check fails'],
+    ['behind', refusedAs('behind'), 'approved'],
+    ['moved', Effect.succeed({ status: 'moved', head: 'r2' } satisfies MergeResult), 'needs_you']
+  ])('stops once it was %s each of five times', async (_, refused, status) => {
+    const { run, heads } = await landing({
+      children: Object.fromEntries(
+        [1, 2, 3, 4, 5].map(round => [`conductor:${round}`, conducted('ready', 'Approved at r1')])
+      ),
+      merges: Array.from({ length: 5 }, () => refused)
+    })
+
+    expect(heads).toHaveLength(5)
+    expect(run.result).toMatchObject(Exit.succeed({ status }))
+  })
+
+  it.each([
+    ['merged', 'landed'],
+    ['needs_you', 'needs_you']
+  ] as const)('leaves a branch with a merge queue to Conductor, which ended %s', async (ended, status) => {
+    const { run, heads } = await landing({
+      queued: true,
+      children: { 'conductor:queue': conducted(ended, 'The queue ended it') },
+      merges: []
+    })
+
+    expect(run.result).toMatchObject(Exit.succeed({ status }))
+    expect(run.childLaunches).toMatchObject([{ step: 'conductor:queue', input: { merge: true, unattended: true } }])
+    expect(run.childLaunches[0]?.input).not.toHaveProperty('hold')
+    expect(heads).toEqual([])
+  })
+
+  it.each([
+    ['stopped', { children: { 'conductor:1': conducted('needs_you', 'A check fails') } }, 'A check fails'],
+    ['failed', { children: { 'conductor:1': scriptedFailure('its Runner was lost') } }, 'its Runner was lost'],
     [
       'could not start',
-      { refusedChildren: { conductor: { code: 'loop_not_published', reason: 'Loop "conductor" is not published' } } },
+      {
+        refusedChildren: { 'conductor:1': { code: 'loop_not_published', reason: 'Loop "conductor" is not published' } }
+      },
       'is not published'
     ]
   ] as const)('needs a person, naming the ChangeRequest, when Conductor %s', async (_, script, why) => {

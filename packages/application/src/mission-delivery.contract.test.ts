@@ -1153,6 +1153,20 @@ contract('A Project page says where its work is, what waits and what it released
       )
       expect((yield* shown)?.[0]).toMatchObject({ branch: 'flows', state: 'asks' })
 
+      const inTeam = (teamId: string) =>
+        run(
+          KitmanDb.use(db =>
+            db
+              .update(runs)
+              .set({ teamId })
+              .where(eq(runs.id, `${id}-sync-1`))
+          )
+        )
+
+      yield* inTeam(secret)
+      expect((yield* shown)?.[0]).toEqual({ branch: 'flows', baseBranch: 'release/0.15', state: 'asks' })
+      yield* inTeam(team)
+
       yield* run(
         KitmanDb.use(db =>
           db
@@ -1163,6 +1177,9 @@ contract('A Project page says where its work is, what waits and what it released
       )
       yield* set('flows', { leftAt: hours(0), refusal: 'src/a.ts conflicts' })
       expect((yield* shown)?.[0]).toMatchObject({ branch: 'flows', state: 'left', reason: 'src/a.ts conflicts' })
+      yield* inTeam(secret)
+      expect((yield* shown)?.[0]).toEqual({ branch: 'flows', baseBranch: 'release/0.15', state: 'left' })
+      yield* inTeam(team)
 
       yield* set('flows', { leftAt: null, refusal: 'Its Run ended failed' })
       expect((yield* shown)?.[0]).toMatchObject({ state: 'failed', reason: 'Its Run ended failed' })

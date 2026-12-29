@@ -56,7 +56,7 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { Notifications } from '@kitman/tasks/application'
-import { isUnsynced, type BranchSyncRow } from './branch-sync-records'
+import { isUnsynced, shownOf, type BranchSyncRow } from './branch-sync-records'
 import { linked } from './change-request-tasks'
 import { doneCategories } from './kept-branches'
 import { KitmanDb } from './db'
@@ -478,7 +478,7 @@ const branchSyncsOf = (db: Transaction, reader: ReleaseReader, projectId: string
     const rows = yield* db
       .select({
         sync: getTableColumns(branchSyncs),
-        runId: runs.id,
+        readsRun: sql<boolean>`coalesce(${and(isNotNull(runs.id), readableBy(reader, runs.teamId))}, false)`,
         running: sql<boolean>`coalesce(${inArray(runs.status, [...unsettledStatuses])}, false)`,
         asks: exists(
           db
@@ -490,7 +490,7 @@ const branchSyncsOf = (db: Transaction, reader: ReleaseReader, projectId: string
       .from(branchSyncs)
       .innerJoin(missions, eq(missions.id, projectId))
       .leftJoin(tasks, eq(tasks.id, branchSyncs.epicTaskId))
-      .leftJoin(runs, and(eq(runs.id, branchSyncs.runId), readableBy(reader, runs.teamId)))
+      .leftJoin(runs, eq(runs.id, branchSyncs.runId))
       .where(
         and(
           eq(branchSyncs.workspaceId, reader.workspaceId),
@@ -513,8 +513,9 @@ const branchSyncsOf = (db: Transaction, reader: ReleaseReader, projectId: string
       )
       .orderBy(branchSyncs.branch)
 
-    return rows.map(({ sync, runId, running, asks }): MissionBranchSync => {
+    return rows.map(({ sync, readsRun, running, asks }): MissionBranchSync => {
       const state = branchSyncState(sync, running, asks)
+      const { runId, refusal } = shownOf(sync, readsRun)
 
       return {
         branch: sync.branch,
@@ -522,7 +523,7 @@ const branchSyncsOf = (db: Transaction, reader: ReleaseReader, projectId: string
         state,
         ...(sync.syncedAt === null ? undefined : { syncedAt: sync.syncedAt.toISOString() }),
         ...(runId === null ? undefined : { runId }),
-        ...(sync.refusal === null || state === 'level' || state === 'due' ? undefined : { reason: sync.refusal })
+        ...(refusal === null || state === 'level' || state === 'due' ? undefined : { reason: refusal })
       }
     })
   })

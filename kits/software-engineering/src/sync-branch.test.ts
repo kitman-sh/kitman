@@ -131,6 +131,21 @@ describe('sync-branch', () => {
     )
   })
 
+  it('asks the lead once when the Run that settles it fails', async () => {
+    const run = await started({
+      outputs: { sync: conflicted },
+      children: { 'settle:1': scriptedFailure('its checks could not run') },
+      answers: { 'unsettled:1': 'Leave it to me' }
+    })
+
+    expect(run.result).toMatchObject(
+      Exit.succeed({ status: 'left', reason: expect.stringContaining('its checks could not run') })
+    )
+    expect(run.questions).toMatchObject([
+      { step: 'unsettled:1', prompt: expect.stringContaining('its checks could not run') }
+    ])
+  })
+
   it('asks whom it acts for about an epic in no Mission, when settling it failed', async () => {
     const run = await started({
       input: { branch: 'epic/kit-1', base: 'main' },

@@ -220,9 +220,10 @@ const isFresh = (
   within(row.syncedAt, syncEveryMillis, now) &&
   (base?.syncedAt == null || (row.baseReadAt !== null && row.baseReadAt >= base.syncedAt))
 
+/** Kept as the waiting Step's error for all its readers, so it says nothing of the sync's Run, which some may not read. */
 const waitingWords = (kept: KeptBranch, row: BranchSyncRow) =>
   `${kept.branch} is behind ${kept.from}, so work waits until Kitman has taken it in${
-    row.refusal !== null ? `: ${row.refusal}` : row.runId === null ? '' : `, in Run ${row.runId}`
+    row.refusal === null || row.runId !== null ? '' : `: ${row.refusal}`
   }`
 
 /**

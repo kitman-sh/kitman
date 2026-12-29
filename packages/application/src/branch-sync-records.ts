@@ -56,6 +56,10 @@ export const branchToSync = (tx: Transaction, repoBindingId: string, input: Json
 export const isUnsynced = (row: BranchSyncRow) =>
   row.requestedAt !== null && (row.syncedAt === null || row.syncedAt < row.requestedAt)
 
+/** The sync's Run and why it is not synced, which only a reader of that Run is told. A refusal without a Run is Kitman's. */
+export const shownOf = ({ runId, refusal }: BranchSyncRow, readsRun: boolean) =>
+  runId === null || readsRun ? { runId, refusal } : { runId: null, refusal: null }
+
 /** For each of these Runs that did no work yet, the branch whose sync it waits for: its base or, before it, one beneath. */
 export const branchesWaitedFor = (db: Transaction, reader: TeamReaderValue | undefined, runIds: readonly string[]) =>
   Effect.gen(function* () {
@@ -84,26 +88,32 @@ export const branchesWaitedFor = (db: Transaction, reader: TeamReaderValue | und
     if (repoBindingIds.length === 0) return waited
 
     const rows = yield* db
-      .select({ ...getTableColumns(branchSyncs), shownRunId: runs.id })
+      .select({ sync: getTableColumns(branchSyncs), shownRunId: runs.id })
       .from(branchSyncs)
       .leftJoin(runs, and(eq(runs.id, branchSyncs.runId), readableRun(reader)))
       .where(inArray(branchSyncs.repoBindingId, repoBindingIds))
 
     for (const run of onKept) {
-      const beneath = new Map(rows.flatMap(row => (row.repoBindingId === run.repoBindingId ? [[row.branch, row]] : [])))
+      const beneath = new Map(
+        rows.flatMap(row => (row.sync.repoBindingId === run.repoBindingId ? [[row.sync.branch, row]] : []))
+      )
+
       let branch = run.baseBranch ?? ''
 
       for (let row = beneath.get(branch); row !== undefined; row = beneath.get(branch)) {
         beneath.delete(branch)
-        branch = row.baseBranch
+        branch = row.sync.baseBranch
 
-        if (isUnsynced(row))
+        if (isUnsynced(row.sync)) {
+          const { runId, refusal } = shownOf(row.sync, row.shownRunId !== null)
+
           waited.set(run.id, {
-            branch: row.branch,
-            base: row.baseBranch,
-            ...(row.shownRunId === null ? undefined : { runId: row.shownRunId }),
-            ...(row.refusal === null ? undefined : { reason: row.refusal })
+            branch: row.sync.branch,
+            base: row.sync.baseBranch,
+            ...(runId === null ? undefined : { runId }),
+            ...(refusal === null ? undefined : { reason: refusal })
           })
+        }
       }
     }
 

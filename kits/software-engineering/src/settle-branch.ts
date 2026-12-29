@@ -6,6 +6,8 @@ import {
   ChangeRequestResult,
   defineLoop,
   mergeChangeRequest,
+  mergeQueue,
+  pipelineStatus,
   runContext,
   syncBase,
   testsNotRunReasons,
@@ -33,7 +35,7 @@ export const SettleBranchInput = Schema.Struct({
 export const SettleBranchOutput = Schema.Struct({
   status: Schema.Literals(['landed', 'approved', 'nothing', 'conflict', 'needs_you']).annotate({
     description:
-      'landed: the settled merge is in the branch; approved: its ChangeRequest is approved and green, but the forge would not merge it, as where it only squashes; nothing: the branch had everything; conflict: the agent could not settle some files, and nothing was opened; needs_you: the ChangeRequest with the settled merge was not approved.'
+      'landed: the settled merge is in the branch; approved: its ChangeRequest is approved and green, but the forge would not merge it, as where it only squashes; nothing: the branch had everything; conflict: the agent could not settle some files, and nothing was opened; needs_you: the ChangeRequest with the settled merge was not approved, or did not land.'
   }),
   reason: Schema.String.annotate({ description: 'Why it ended as it did, in a line.' }),
   base: Schema.optional(Schema.String).annotate({ description: 'The commit of `base` it merged.' }),
@@ -48,32 +50,73 @@ export const SettleBranchOutput = Schema.Struct({
 
 type Output = typeof SettleBranchOutput.Type
 
-/** Has Conductor bring the ChangeRequest to approved and green, asking nobody, then merges it. */
+/** Times it has Conductor bring the ChangeRequest to approved and green for a merge the forge then refuses. */
+const landingRounds = 5
+
+/**
+ * Has Conductor bring the ChangeRequest to approved and green, asking nobody, then merges the head it approved. A merge
+ * the forge refuses for now goes back to Conductor, which catches the head up or answers what holds it back. One held
+ * back again at the same head is held back for good, as where the forge takes no merge commits. Only Conductor lands
+ * through the forge's own merge queue.
+ */
 const landedBy = (landing: typeof conductor.input.Type) =>
   Effect.gen(function* () {
-    const { status, reason } = yield* call('conductor', conductor, { ...landing, hold: true })
+    const { changeRequestId } = landing
+    const queue = yield* mergeQueue('queue', { changeRequestId })
 
-    if (status === 'merged') return { status: 'landed' as const, reason }
+    if (queue.available) {
+      const { status, reason } = yield* call('conductor:queue', conductor, landing)
 
-    if (status !== 'ready') return { status: 'needs_you' as const, reason: `Conductor ended ${status}: ${reason}` }
+      return status === 'merged'
+        ? { status: 'landed' as const, reason }
+        : { status: 'needs_you' as const, reason: `Conductor ended ${status}: ${reason}` }
+    }
 
-    const merge = yield* mergeChangeRequest('merge', { changeRequestId: landing.changeRequestId }).pipe(
-      Effect.catchTag('StepFailed', refused => Effect.succeed({ status: 'refused' as const, reason: refused.reason }))
-    )
+    let before: { readonly head: string; readonly heldBack: boolean } | undefined
 
-    if (merge.status === 'merged') return { status: 'landed' as const, reason }
+    for (let round = 1; ; round++) {
+      const { status, reason } = yield* call(`conductor:${round}`, conductor, { ...landing, hold: true })
 
-    if (merge.status === 'moved')
-      return { status: 'needs_you' as const, reason: 'its branch moved after it was approved' }
+      if (status === 'merged') return { status: 'landed' as const, reason }
 
-    return {
-      status: 'approved' as const,
-      reason: `the forge refused the merge${'reason' in merge && merge.reason !== undefined ? `: ${merge.reason}` : ''}`
+      if (status !== 'ready') return { status: 'needs_you' as const, reason: `Conductor ended ${status}: ${reason}` }
+
+      const { head, approved } = yield* pipelineStatus(`ready:${round}`, { changeRequestId })
+
+      const pushedSince = approved !== undefined && approved !== head && before?.head !== head
+
+      const merge = pushedSince
+        ? { status: 'moved' as const }
+        : yield* mergeChangeRequest(`merge:${round}`, { changeRequestId, head }).pipe(
+            Effect.catchTag('StepFailed', refused =>
+              Effect.succeed({ status: 'refused' as const, reason: refused.reason })
+            )
+          )
+
+      if (merge.status === 'merged') return { status: 'landed' as const, reason }
+
+      const heldBack =
+        merge.status === 'refused' || (merge.status === 'conflict' && (merge.reason ?? 'not_ready') === 'not_ready')
+
+      const spent = round === landingRounds
+
+      if (merge.status === 'moved' && spent)
+        return { status: 'needs_you' as const, reason: 'its branch moved each time it was approved' }
+
+      if (merge.status !== 'moved' && (spent || (heldBack && before?.heldBack === true && before.head === head)))
+        return {
+          status: 'approved' as const,
+          reason: `the forge refused the merge${merge.reason === undefined ? '' : `: ${merge.reason}`}`
+        }
+
+      before = { head, heldBack }
     }
   }).pipe(
-    Effect.catchTag('StepFailed', ({ reason }) =>
-      Effect.succeed({ status: 'needs_you' as const, reason: `Conductor failed: ${reason}` })
-    )
+    Effect.catchTags({
+      StepFailed: ({ reason }) => Effect.succeed({ status: 'needs_you' as const, reason }),
+      ChildFailed: ({ reason }) =>
+        Effect.succeed({ status: 'needs_you' as const, reason: `Conductor failed: ${reason}` })
+    })
   )
 
 /**
@@ -96,7 +139,7 @@ const settleBranch = defineLoop({
   output: SettleBranchOutput,
   agents: { implementer: 'implementer' },
   checkout: 'write',
-  capabilities: ['agent_work', 'verify', 'change_request', 'merge_change_request', 'call'],
+  capabilities: ['agent_work', 'verify', 'change_request', 'read_change_request', 'merge_change_request', 'call'],
   calls: (): readonly CalledLoop[] => [conductor],
   run: ({ branch, base }) =>
     Effect.gen(function* () {
