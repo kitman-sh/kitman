@@ -137,7 +137,7 @@ const endedAtOf = (nodes: readonly RunGraphNode[], last: RunVisit) =>
 /** A ticket's outcome so far, and whether nothing more can change it. */
 const reachedOf = (key: string, nodes: readonly RunGraphNode[], visits: readonly RunVisit[]) => {
   const built = visits.findLast(visit => isVisitOf(`ticketBuilt[${key}]`, visit.name))
-  const retried = visits.findLast(visit => isVisitOf(`retried[${key}]`, visit.name))
+  const retried = visits.findLast(visit => isVisitOf(`retried[${key}]`, visit.name) && visit.outcome !== 'RetryBehind')
   const retrying = nodes.some(node => isInVisitOf(`retried[${key}]`, node))
   const last = retried ?? (retrying ? undefined : built)
 

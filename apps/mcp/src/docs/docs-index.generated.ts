@@ -938,7 +938,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/plan#how-it-runs",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/plan#how-it-runs",
-    "text": "## How it runs\n\n1. It reads your code and your goal. When something changes what gets built, it asks, one Question at a time.\n2. It writes the Tasks: one promise each, small enough for one agent, with what blocks what.\n3. A second agent reviews them. Then you do: select a line to comment, or press **Approve plan**.\n4. You choose. **Implement now** builds them in waves and brings back one pull request per repository. **File as Tasks** leaves them for later."
+    "text": "## How it runs\n\n1. It reads your code and your goal. When something changes what gets built, it asks, one Question at a time.\n2. It writes the Tasks: one promise each, small enough for one agent, with what blocks what.\n3. A second agent reviews them. Then you do: select a line to comment, or press **Approve plan**.\n4. You choose. **Implement now** builds each Task as soon as what blocks it is merged, and brings back one pull request per repository. **File as Tasks** leaves them for later."
   },
   {
     "title": "Plan › Start it",

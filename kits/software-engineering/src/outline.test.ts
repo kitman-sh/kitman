@@ -411,7 +411,7 @@ describe('the shipped Loops read for their outlines', () => {
     ])
   })
 
-  it("shows Plan's four menu choices, its ticket Steps under one node marked as many, and every end", async () => {
+  it("shows Plan's four menu choices, each of its ticket Steps as a node marked as many, and every end", async () => {
     const outline = (await outlines).get('plan') ?? []
     const nodes = nodesIn(outline, { intoSteps: false })
 
@@ -453,7 +453,7 @@ describe('the shipped Loops read for their outlines', () => {
         ...new Set(nodesIn(each, { intoSteps: false }).flatMap(node => (node.kind === 'step' ? [node.step] : [])))
       ])
 
-    expect(many).toEqual([['ticketBuilt', 'ticketBased', 'integrationCaughtUp'], ['branchVerified']])
+    expect(many).toEqual([['ticketBuilt'], ['ticketBased'], ['integrationCaughtUp'], ['branchVerified']])
   })
 
   it('suffixes no Step of Plan by hand', async () => {

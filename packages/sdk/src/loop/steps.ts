@@ -490,6 +490,14 @@ const recordStep = (name: string, kind: StepKind, exit: Exit.Exit<unknown, unkno
   return { name, kind, status: 'failed', error: Cause.squash(exit.cause) }
 }
 
+/** Adds a record, or puts it in place of the one a `first` that kept its Step running took of it before. */
+export const recordByName = <Entry extends { readonly name: string }>(records: Entry[], record: Entry) => {
+  const at = records.findIndex(({ name }) => name === record.name)
+
+  if (at < 0) records.push(record)
+  else records[at] = record
+}
+
 /** The visit of the defined Step a Step is asked for in, which names it; empty at the top of a Loop. */
 export const StepScope = Context.Reference<string>('@kitman-sh/sdk/loop/StepScope', { defaultValue: () => '' })
 
@@ -552,7 +560,10 @@ export const takeStep = <A, E, R>(
         Effect.sync(() => {
           const record = recordStep(step, kind, exit)
 
-          if (record !== undefined) run.steps.push(record)
+          if (record === undefined) return
+
+          if (taken) run.steps.push(record)
+          else recordByName(run.steps, record)
         })
       ),
       Effect.withSpan(step, { attributes: { 'kitman.loop': run.loop, 'kitman.step': step, 'kitman.kind': kind } })
