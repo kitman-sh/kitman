@@ -518,7 +518,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return work === undefined || runners.storageOrigin === undefined
           ? result
-          : { workUnit: { ...work, storageOrigin: runners.storageOrigin } }
+          : { ...result, workUnit: { ...work, storageOrigin: runners.storageOrigin } }
       }),
     Heartbeat: (input, { client }) =>
       Effect.gen(function* () {
@@ -573,6 +573,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const reportSizes = yield* required(runners.reportSizes)
 
         return yield* call(reportSizes(runner.actor, runner.runnerId, sizes))
+      }),
+    ExpectedSize: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const expectedSize = yield* required(runners.expectedSize)
+
+        return yield* call(expectedSize(runner.actor, runner.runnerId, input))
       }),
     ReportEnvironments: ({ ends }, { client }) =>
       Effect.gen(function* () {

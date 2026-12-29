@@ -494,7 +494,8 @@ Environments use stops no work.
 ### Memory and processor
 
 `memoryGib` and `cpuCores` say how much of its machine a Runner may use ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
-They change nothing about what it starts yet: `ioConcurrency` and `computeConcurrency` still decide that.
+They change nothing about what it starts yet: `ioConcurrency` and `computeConcurrency` still decide that, with
+[the memory that is free](#memory-for-one-more-environment) for work in `vm`.
 
 - A number applies as it is, up to what the machine has, or its container or cgroup lets the Runner have.
 - `auto` leaves room for the machine's other users. Memory is all of it, less 2 GiB or a tenth, whichever is more, less
@@ -873,6 +874,31 @@ The Runner finds its slice from its own cgroup when its service runs in it, and 
 manager it runs under. Without one, as on macOS or a machine without a systemd user manager, it cannot tell its own
 CPU time from other processes', and applies no CPU limit. Docker containers its Steps and checks start outside both
 slices, and builds BuildKit runs inside the daemon, count as other processes.
+
+### Memory for one more Environment
+
+A Runner whose checks run in `vm` starts another Environment only when its free memory holds what that work is expected
+to need: by its repository and kind of work, or by check, as learned from what the Runner reported it used, and a default
+until then. Work that names Secrets runs outside Environments, so it does not wait for memory once Kitman knows that it
+does.
+
+- What is free is the host's available memory, less what the running Environments are still expected to take, less 2 GiB
+  or a tenth of memory, whichever is more. The Runner sends it with each claim.
+- When the first work in line that needs an Environment does not fit, the Runner gets none that needs one, so no smaller
+  work goes past it. It still gets the rest, such as a `resolveRevisions` Step. It asks again when an Environment ends,
+  and every 10 seconds. A check that runs on in an Environment an earlier process left starts none, so it is not held
+  back.
+- One Environment may always start while none runs, whatever it is expected to need.
+- While the host is under memory pressure, no other Environment starts.
+- An `after-merge` waits for memory in the same way. So does the preparation of a snapshot, which also waits while a
+  claim is held back. The Runner logs `environment_waits_for_memory` with the reason when one starts to wait.
+
+`ioConcurrency` and `computeConcurrency` apply beside this. While work is held back the Runner reports `memory_short`
+with the Step and Run, what it is expected to need and what is free, and the reading `9 GiB needed, 4 GiB free`. It
+clears by itself, so nobody is notified. A waiting Run says so too: `Runner "build-box" is online but holds back work
+that needs an Environment because the first in line needs more memory than it has free (9 GiB needed, 4 GiB free)`. A Kitman from before this holds nothing back, and a Runner from before it is handed work as before.
+
+### Reported pressure
 
 While either pressure lasts the Runner reports it as a Runner Problem, `memory_pressure` or `host_overloaded`, with
 what it measured, such as `9% RAM free` or `other processes use 62% of the host CPU, CPU PSI some=31.0%`. A Run

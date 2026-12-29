@@ -5028,6 +5028,93 @@ contract('Evidence against Postgres', () => {
       })
     )
 
+    it.live(
+      'is offered again, waiting longer each time, when its repository could not be fetched, five times at most',
+      () =>
+        Effect.gen(function* () {
+          const { run: admitted, lease } = yield* commander()
+          const { verificationId } = yield* startCommand(lease, 'unfetched', { run: 'unfetched' })
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+          const reason = "git failed: error: cannot lock ref 'refs/remotes/origin/main'"
+          const waits: number[] = []
+
+          const giveBack = Effect.gen(function* () {
+            const claimed = yield* claimCommand(admitted.id)
+
+            if (claimed === undefined) return yield* Effect.die('the command was not offered')
+            const before = wallClockMillis()
+
+            yield* run(
+              Effect.flatMap(ProgramRunStore, store =>
+                store.releaseUnstarted(verificationLease(claimed), 'verification', { reason })
+              )
+            )
+
+            return before
+          })
+
+          for (let restart = 0; restart < 5; restart += 1) {
+            const before = yield* giveBack
+            const unit = yield* run(workUnitOf(verificationId))
+
+            expect(unit).toMatchObject({ status: 'active', leaseId: null })
+            waits.push(Math.round(((unit?.wakeAt?.getTime() ?? 0) - before) / 60_000))
+            expect(yield* claimCommand(admitted.id)).toBeUndefined()
+
+            // As once the wait has ended.
+            yield* run(
+              Effect.flatMap(KitmanDb, db =>
+                db
+                  .update(workUnits)
+                  .set({ wakeAt: toDate(wallClockMillis() - 1_000) })
+                  .where(eq(workUnits.id, verificationId))
+              )
+            )
+          }
+
+          expect(waits).toEqual([1, 2, 4, 8, 16])
+          expect(yield* settledAs(admitted.id, 'command/unfetched')).toBeUndefined()
+
+          yield* giveBack
+
+          const settled = yield* settledAs(admitted.id, 'command/unfetched')
+
+          expect(settled !== undefined && Exit.isFailure(settled) && Cause.squash(settled.cause)).toEqual(
+            JournalStepFailed.make({
+              step: 'unfetched',
+              reason: `The Runner could not fetch the repository again after 5 fresh starts: ${reason}`,
+              code: 'ForgeUnreachable'
+            })
+          )
+          expect(yield* run(lossesOf(verificationId))).toEqual([])
+        })
+    )
+
+    it.live('wakes the Runners for a verification once its wait after a fetch that failed has ended', () =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* commander()
+        const { verificationId } = yield* startCommand(lease, 'waited', { run: 'waited' })
+
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+        const claimed = yield* claimCommand(admitted.id)
+
+        if (claimed === undefined) return yield* Effect.die('the command was not offered')
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.releaseUnstarted(verificationLease(claimed), 'verification', { reason: 'cannot lock ref' })
+          )
+        )
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store => store.fireDueClocks(toDate(wallClockMillis() + 2 * 60_000)))
+        )
+
+        expect((yield* run(workUnitOf(verificationId)))?.wakeAt).toBeNull()
+        expect((yield* claimCommand(admitted.id))?.verification.id).toBe(verificationId)
+      })
+    )
+
     it.live('ends interrupted, and is not offered again, when its Runner stops while it runs', () =>
       Effect.gen(function* () {
         const { run: admitted, lease } = yield* commander()
