@@ -162,7 +162,9 @@ describe.skipIf(!unixSocketsAllowed)("Egress's answer to a refused program", () 
       expect((yield* get('workspace.blocked.example', certificate)).text).toBe(
         "Kitman refused the connection to workspace.blocked.example: the Workspace blocks it. A person can lift the block in the Workspace's settings.\n"
       )
-      expect((yield* get('private.example', certificate)).text).toContain('it has a private address.')
+      expect((yield* get('private.example', certificate)).text).toBe(
+        'Kitman refused the connection to private.example: its address is private or one no Environment may reach. A person can allow a host on a private network, and no other, by listing it as private in the kitman.config.ts of the repository.\n'
+      )
       expect(connected).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

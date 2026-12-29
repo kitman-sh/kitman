@@ -298,7 +298,7 @@ What it decides:
   allowed name up on this machine and connects to what it finds, at the port the
   program dialled. The address the program dialled is ignored where there is a name.
 - **A refused program is told why.** Where it named a host over TLS or HTTP that is not
-  listed, is blocked or has a private address, Egress answers its request with a 403 and
+  listed, is blocked or has an address it may not reach, Egress answers its request with a 403 and
   sends nothing on. The text names the host, says whether it is not listed or which level
   blocks it, and where a person can allow it; the header `Kitman-Blocked-Host` has the
   host. Over TLS, Egress presents a certificate for that host from the Runner's
@@ -360,10 +360,12 @@ only the Runner's user can open:
   port, because another program took its own, it makes a new token too.
 - `versions/<version>/kitman`: the program it runs.
 
-A check's output ends with a `network_host_refused:` line for each host its Environment was
-refused while it ran. A measure or command gets them only when it fails, since what it
-prints is its result. A Transcript has the same as a `network_host_refused` entry, beside
-`secret_refused`.
+A check's whole output ends with a `network_host_refused:` line for each host its Environment
+was refused while it ran. The tail kept in its evidence has one line for each reason, which
+names the first hosts and counts the rest, so it still shows why the check failed. A measure,
+a command, or a `docker` command that starts the checks' Postgres gets that summary only when
+it fails, since what it prints is its result. A Transcript has a `network_host_refused` entry
+for this, beside `secret_refused`, which nothing writes until agent Steps run in Environments.
 
 Each refusal is one line of JSON, with no content of the connection:
 
@@ -375,7 +377,7 @@ Each refusal is one line of JSON, with no content of the connection:
 | ----------------------------------------- | ------------------------------------------------------------------------- |
 | `not_allowed`                             | the host is not listed, or not at that port                               |
 | `blocked_by_workspace`, `blocked_by_team` | that level blocks the host, or the address it has                         |
-| `no_name`                                 | the connection named no host, or named it in a way servers may read apart |
+| `no_name`                                 | the connection named no host, one too long, or one servers may read apart |
 | `private_address`                         | every address of the host is one of those above, and not listed           |
 | `not_found`, `unreachable`                | the host has no address, or none that answers                             |
 | `unknown_vm`                              | the VM has no policy                                                      |

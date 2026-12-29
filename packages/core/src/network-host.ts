@@ -74,7 +74,7 @@ const refusalSaid = {
   blocked_by_workspace: "the Workspace blocks it. A person can lift the block in the Workspace's settings.",
   blocked_by_team: "the Team blocks it. A person can lift the block in the Team's settings.",
   private_address:
-    'it has a private address. A person can list a private host in the kitman.config.ts of the repository.'
+    'its address is private or one no Environment may reach. A person can allow a host on a private network, and no other, by listing it as private in the kitman.config.ts of the repository.'
 } as const satisfies Record<NetworkHostRefusal, string>
 
 /** What Kitman says of a refused host, to people and agents alike. */

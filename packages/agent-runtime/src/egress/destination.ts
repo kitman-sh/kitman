@@ -8,10 +8,13 @@ const tls = { handshake: 0x16, headerBytes: 5, maxRecordBytes: 16_384 }
 
 const maxHeadBytes = 16_384
 
+/** The longest name DNS has. */
+const maxNameLength = 253
+
 const named = (name: string): NameReading => {
   const host = canonicalHost(name)
 
-  return host === undefined || host === '' ? 'none' : { host }
+  return host === undefined || host === '' || host.length > maxNameLength ? 'none' : { host }
 }
 
 const serverName = (bytes: Buffer): NameReading => {
