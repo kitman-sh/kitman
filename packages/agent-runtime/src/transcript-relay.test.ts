@@ -17,6 +17,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
 import { vi } from 'vitest'
+import { egressControl } from './egress/control'
+import { startEgress } from './egress/egress'
+import { egressFilesIn } from './egress/egress-files'
+import { engineConnection } from './egress/fake-engine.test-support'
+import { VmId } from './egress/policy'
+import { freePort } from './half-close.test-support'
 import { readOpencode } from './opencode-store'
 import {
   claudeLoginLost,
@@ -31,6 +37,7 @@ import {
   sessionLines,
   transcriptRelay
 } from './transcript-relay'
+import { unixSocketsAllowed } from './unix-sockets.test-support'
 
 class SocketClosed extends Data.TaggedError('SocketClosed')<{ readonly message: string }> {}
 
@@ -3972,4 +3979,49 @@ describe("a refusal in a Harness's own log", () => {
       loggedProviderRefusal(['error getting token source: dial tcp: lookup oauth2.googleapis.com: no such host'], 0)
     ).toBeUndefined()
   })
+})
+
+describe.skipIf(!unixSocketsAllowed)('the hosts Egress refuses a session', () => {
+  it.live('are one entry each, however often they are refused, without path or query', () =>
+    Effect.gen(function* () {
+      const { fs, relay, sent } = yield* relayedSession
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kegr-' })
+      const files = egressFilesIn(`${directory}/egress`)
+      const vm = VmId.make('ab'.repeat(16))
+
+      const { port, token } = yield* startEgress({
+        files,
+        authorities: `${directory}/authorities`,
+        port: yield* freePort,
+        report: () => Effect.void
+      })
+
+      const control = egressControl(files.socket)
+      yield* control.setPolicy(vm, {
+        allowed: [],
+        blocked: [{ host: 'blocked.example', level: 'team' }],
+        work: { kind: 'other' }
+      })
+
+      const refuse = (host: string) =>
+        Effect.gen(function* () {
+          yield* engineConnection(port, {
+            token,
+            vm,
+            to: { address: '203.0.113.7', port: 80 },
+            firstBytes: `GET /private/path?token=hidden HTTP/1.1\r\nHost: ${host}\r\n\r\n`
+          })
+          yield* relay.recordRefusedHosts(yield* control.refusedHosts(vm))
+          yield* relay.flush
+        })
+
+      for (let nth = 0; nth < 10; nth += 1) yield* refuse('unlisted.example')
+      yield* refuse('blocked.example')
+
+      expect(sent).toEqual([
+        { sequence: 1, event: { kind: 'network_host_refused', host: 'unlisted.example', reason: 'not_allowed' } },
+        { sequence: 2, event: { kind: 'network_host_refused', host: 'blocked.example', reason: 'blocked_by_team' } }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })

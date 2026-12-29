@@ -564,7 +564,7 @@ export const vitestFilesOf = (files: readonly string[]) =>
   files.filter(
     file =>
       isTest(file) &&
-      (/^(?:apps|packages)\//u.test(file) || file.startsWith('scripts/vitest-')) &&
+      /^(?:(?:apps|packages)\/|scripts\/(?:vitest-|test-proven\.))/u.test(file) &&
       !/^packages\/(?:npm-release|loop-docs)\//u.test(file) &&
       !realVmTestFiles.match(file)
   )

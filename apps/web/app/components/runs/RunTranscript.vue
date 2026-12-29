@@ -241,7 +241,11 @@ const fileVerb = { read: 'Read', changed: 'Changed' } as const
               <span><strong>Refused {{ row.reference ?? 'a tunnel' }}</strong> for {{ row.host }}: {{ row.reason }}</span>
             </p>
             <p
-              v-else-if="row.kind === 'no_web_search' || row.kind === 'private_hosts_ignored'"
+              v-else-if="
+                row.kind === 'network_host_refused' ||
+                row.kind === 'no_web_search' ||
+                row.kind === 'private_hosts_ignored'
+              "
               class="kitman-transcript-steer"
             >
               <UIcon name="i-lucide-globe-lock" class="size-3.5" aria-hidden="true" />

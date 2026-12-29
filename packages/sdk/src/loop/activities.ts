@@ -1,5 +1,12 @@
 import { DeliveryMode, WorkDomain } from '@kitman/core'
-import { DeployRef, DeployStatus, DeployTargetName, DeployTargetRunning, runsDeployedTag } from '@kitman/core/deploy'
+import {
+  DeployRef,
+  DeployStatus,
+  DeployTargetName,
+  DeployTargetRunning,
+  runsDeployedTag,
+  UnusableSshAgent
+} from '@kitman/core/deploy'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { ReleaseTrigger, ResolvedReleaseTrigger } from '@kitman/core/release-trigger'
 import { ClaimOffer, ResourceName } from '@kitman/core/resource-claim'
@@ -1022,7 +1029,14 @@ export const DeployTargetResult = Schema.Struct({
   /** Absent until a Deploy left it running a tag Kitman knows. */
   running: Schema.optionalKey(DeployTargetRunning),
   /** The repository's ordered list of Deploy Targets; absent or empty when it lists none. */
-  order: Schema.optionalKey(Schema.Array(Schema.String))
+  order: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Whether an Input Default has a Deploy this Run calls `promote` where the call does not say; absent when none does. */
+  promotes: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * The online Runners a deploy to it may run on whose SSH agent is unusable; absent when there are none, or when the
+   * repository's `deploy` command does not say it needs one.
+   */
+  unusableSshAgents: Schema.optionalKey(Schema.Array(UnusableSshAgent))
 })
 
 export type DeployTargetResult = typeof DeployTargetResult.Type

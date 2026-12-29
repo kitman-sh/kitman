@@ -6,6 +6,7 @@ import {
   capabilitiesOf,
   type ComparedChange,
   defineLoop,
+  type DeployTargetResult,
   type LoopServices,
   type Comparison,
   type ReleaseChange,
@@ -305,10 +306,12 @@ describe('release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'ready/target',
           'notes/draft',
           'approve/ask',
           'release-notes',
           'deploy-target',
+          'ready#2/target',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -318,8 +321,10 @@ describe('release', () => {
         expect(run.visits.map(visit => [visit.name, visit.outcome])).toEqual([
           ['gate', 'Gated'],
           ['cut', 'Cut'],
+          ['ready', 'DeployReady'],
           ['notes', 'Drafted'],
           ['approve', 'Approved'],
+          ['ready#2', 'DeployReady'],
           ['publish', 'Published'],
           ['deploy', 'Deployed']
         ])
@@ -896,10 +901,12 @@ describe('release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'ready/target',
           'notes/draft',
           'approve/ask',
           'release-notes',
           'deploy-target',
+          'ready#2/target',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -1045,6 +1052,155 @@ describe('release', () => {
         expect(run.childLaunches[0]?.input).toEqual({ tag: 'v1.4.0', target: 'production', previous: 'v1.3.2' })
       })
     ))
+
+  describe("while a Runner's SSH agent the deploy needs is unusable", () => {
+    /** Reads each Deploy Target as `reads` gives it, in turn, the last of them from then on. */
+    const targets = (reads: readonly Partial<DeployTargetResult>[]) => {
+      const asked: string[] = []
+
+      return {
+        asked,
+        deploy: {
+          target: ({ target }: { readonly target: string }) =>
+            Effect.sync((): DeployTargetResult => {
+              asked.push(target)
+
+              return { target, ...reads[Math.min(asked.length, reads.length) - 1] }
+            })
+        }
+      }
+    }
+
+    const empty = { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
+
+    const emptyReason =
+      "The deploy to production needs its Runner's SSH agent, so nothing was tagged: the SSH agent of Runner ops holds no keys: load one into it with `ssh-add`, or unlock it with `ssh-add -X` if it is locked. Then start the Release again."
+
+    it('stops once it has cut a version, asking nobody and tagging nothing', async () => {
+      const { released, activities } = host()
+
+      const run = await Effect.runPromise(
+        releaseRun({ input: {}, activities: { ...activities, deploy: targets([empty]).deploy } })
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'deploy_not_ready', reason: emptyReason })
+      expect(run.steps.map(step => step.name)).toEqual([
+        'gate/verify',
+        'repository',
+        'cut/version',
+        'cut/contents',
+        'ready/target'
+      ])
+      expect(released).toEqual([])
+    })
+
+    it('stops right before it tags when the agent failed since the gate', async () => {
+      const { released, activities } = host()
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: {},
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          activities: { ...activities, deploy: targets([{}, empty]).deploy }
+        })
+      )
+
+      expect(value(run.result)).toMatchObject({
+        status: 'deploy_not_ready',
+        reason: emptyReason,
+        notesArtifactId: 'artifact-1'
+      })
+      expect(value(run.result)).not.toHaveProperty('tag')
+      expect(run.steps.map(step => step.name).slice(-2)).toEqual(['deploy-target', 'ready#2/target'])
+      expect(released).toEqual([])
+      expect(run.childLaunches).toEqual([])
+    })
+
+    it('reads each target a promotion passes on its way, and none after', async () => {
+      const { released, activities } = host()
+      const order = ['dev', 'staging', 'production', 'later']
+      const read = targets([{ order }, {}, { unusableSshAgents: [{ runner: 'stage', state: 'unreachable' }] }])
+
+      const run = await Effect.runPromise(
+        releaseRun({ input: { deployPromote: true }, activities: { ...activities, deploy: read.deploy } })
+      )
+
+      expect(read.asked).toEqual(['production', 'dev', 'staging'])
+      expect(value(run.result)).toMatchObject({
+        status: 'deploy_not_ready',
+        reason: expect.stringContaining('the SSH agent of Runner stage does not answer')
+      })
+      expect(released).toEqual([])
+    })
+
+    it("reads the targets the Deploy Loop's own Input Default has it promote through", async () => {
+      const { released, activities } = host()
+      const order = ['staging', 'production']
+      const read = targets([{ order, promotes: true }, { unusableSshAgents: [{ runner: 'stage', state: 'empty' }] }])
+
+      const run = await Effect.runPromise(releaseRun({ input: {}, activities: { ...activities, deploy: read.deploy } }))
+
+      expect(read.asked).toEqual(['production', 'staging'])
+      expect(value(run.result)).toMatchObject({
+        status: 'deploy_not_ready',
+        reason: expect.stringContaining('the SSH agent of Runner stage holds no keys')
+      })
+      expect(released).toEqual([])
+    })
+
+    it('reads only its target when `deployPromote: false` wins over that Input Default', async () => {
+      const { released, activities } = host()
+      const read = targets([{ order: ['staging', 'production'], promotes: true }])
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: { deployPromote: false },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          activities: { ...activities, deploy: read.deploy }
+        })
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'deployed' })
+      expect(read.asked).toEqual(['production', 'production'])
+      expect(released).toHaveLength(1)
+    })
+
+    it('drafts the notes all the same with `stopAfter: notes`, which tags nothing', async () => {
+      const { activities } = host()
+      const read = targets([empty])
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: { stopAfter: 'notes' },
+          outputs: { 'notes/draft': drafted },
+          activities: { ...activities, deploy: read.deploy }
+        })
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'drafted' })
+      expect(read.asked).toEqual([])
+    })
+
+    it('releases all the same with `deploy: false`, which needs no agent', async () => {
+      const { released, activities } = host()
+      const read = targets([empty])
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: { deploy: false },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          activities: { ...activities, deploy: read.deploy }
+        })
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'published' })
+      expect(read.asked).toEqual([])
+      expect(released).toHaveLength(1)
+    })
+  })
 
   it('grants its Deploy Child Run running the deploy command, as it does through every Loop that calls it', () => {
     const callers = Object.values(loops).filter(loop => loop.calls?.().includes(release))
@@ -3717,9 +3873,11 @@ describe('a fork of Release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'ready/target',
           'approve/ask',
           'release-notes',
           'deploy-target',
+          'ready#2/target',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -4114,8 +4272,10 @@ describe('release in two halves', () => {
         expect(run.steps.map(step => step.name)).toEqual([
           'gate/verify',
           'repository',
+          'ready/target',
           'release-notes',
           'deploy-target',
+          'ready#2/target',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -4141,9 +4301,10 @@ describe('release in two halves', () => {
         })
 
         expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
-        expect(run.steps.map(step => step.name).slice(0, 4)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
           'gate/verify',
           'repository',
+          'ready/target',
           'approve/ask',
           'release-notes'
         ])

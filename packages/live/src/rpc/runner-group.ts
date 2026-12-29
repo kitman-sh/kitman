@@ -9,6 +9,7 @@ import {
   DeployStatus,
   DeployTargetName,
   DeployTargetRunning,
+  UnusableSshAgent,
   ForgeAccessPurpose,
   FurtherRepositories,
   FurtherRepositoryName,
@@ -1205,7 +1206,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
     success: Schema.Struct({
       target: Schema.String,
       running: Schema.optionalKey(DeployTargetRunning),
-      order: Schema.optionalKey(Schema.Array(Schema.String))
+      order: Schema.optionalKey(Schema.Array(Schema.String)),
+      promotes: Schema.optionalKey(Schema.Literal(true)),
+      unusableSshAgents: Schema.optionalKey(Schema.Array(UnusableSshAgent))
     }),
     error: RunnerRpcError
   }),
