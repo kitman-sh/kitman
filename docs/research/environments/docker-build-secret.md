@@ -4,6 +4,9 @@ Yes, if its Dockerfile asks for the certificate. A `docker-buildx` plugin gave e
 secret, and one mount in the Dockerfile let the step use it. All five build commands and all six clients reached a host
 behind a test certificate, and the images scanned held neither the certificate nor the reference.
 
+Kitman's own plugin came after this, in [`environment-builds.ts`](../../../packages/agent-runtime/src/environment/environment-builds.ts).
+It names the secret `kitman_ca`, where the prototype tested here said `kitman-ca`, and is in both plugin directories below.
+
 A test CA and a local server stood in for Egress. That these clients accept the certificate Egress makes was not tested.
 
 | Build command                 | Through the plugin? | Reaches the host, if the Dockerfile asks? |
@@ -79,7 +82,7 @@ hosts too; npm and Go carried on.
 
 A `docker-buildx` in `~/.docker/cli-plugins` starts the image's own buildx. It adds `--secret id=kitman-ca,src=<file>` to
 `build`, and `--set *.secrets+=id=kitman-ca,src=<file>` to `bake`, which reaches every target and keeps the project's own
-secrets. The one tested is in [`docker-build.test-support.ts`](../../../apps/cli/src/docker-build.test-support.ts).
+secrets.
 
 The CLI's [source][cli] hands these builds to the first buildx in its plugin directories, and [Compose][compose] looks up the
 same plugin and runs its `bake`. `docker bake`, `docker image build`, `docker builder build`, and `docker buildx build` with
@@ -156,24 +159,23 @@ version was recorded for the separate builder alone: 0.35.2.
 
 ## The repeatable test
 
-`bun run test:environments` has two cases in [`environments-docker-builds.test.ts`](../../../apps/cli/src/environments-docker-builds.test.ts). Each boots
-Kitman's image, installs the plugin in the home directory, and reaches an HTTPS server on the machine by name, behind a
-certificate of a test CA. The base image is made of the Environment's own files, so the builds need no registry.
+`bun run test:environments` covers what Kitman built of this, in [`environments-docker-builds.test.ts`](../../../apps/cli/src/environments-docker-builds.test.ts),
+with curl, the plugin the Runner installs, and an Egress that swaps the reference. The base image is made of the
+Environment's own files, so the builds need no registry.
 
-- "reaches a host behind a test certificate from a step of each Docker build command, once the Dockerfile asks for it": with
-  the mount the host gets the reference from each build and each `bake` target. Without the mount, and without the plugin,
-  curl ends with error 60 and the host gets nothing.
-- "leaves neither certificate nor reference in the layers or history of an image from each Docker build command": it
-  searches the layers, the rest of the archive with `docker image inspect`, and `docker history`, for the reference and for
-  the certificate's PEM lines and subject. It has to find the host's answer in a layer, and both in an image that leaks them.
+- With the mount, each of the five commands reaches the host, which gets the Secret's value. The layers, the rest of the
+  archive with `docker image inspect`, and `docker history` of each image hold neither the certificate nor the reference. The
+  search has to find the host's answer in a layer, and both in an image that leaks them.
+- Without the mount, curl ends with error 60, the host gets nothing, and the output names the mount.
+- A build argument with a reference is refused by name from the command line, a variable, a bake file and a Compose file.
+- The plugin comes before a buildx of the user's own, and is found with another `DOCKER_CONFIG` or `HOME`.
 
 They need KVM and Docker, and are skipped without them. A Task's checks skip them, and CI runs them
-before a merge. The clients other than curl, public hosts, the plugin's other directory
-and what goes past it have no case.
+before a merge. The clients other than curl, public hosts and what goes past the plugin have no case.
 
 ## Not tested
 
-- Egress itself and the certificate it makes.
+- The certificate Egress makes, with the clients other than curl.
 - Images based on Fedora, RHEL or openSUSE, which keep their trust bundle elsewhere, so the line for them is not known.
 - git, Java, Ruby, PHP, .NET and other clients.
 - `ADD` and `COPY` from a URL, and pulls of base images. They do not run in a step.

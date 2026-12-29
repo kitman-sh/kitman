@@ -54,6 +54,7 @@ import type { EnvironmentSecrets } from './egress/policy'
 import { type EnvironmentSecretRefusal, secretsNotInHeader, secretsPerhapsNotInHeader } from './egress/secret-refusals'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
+import { certificateSecret } from './environment/environment-builds'
 import { environmentBundle } from './environment/environment-trust'
 import { RunningPostgres, type Snapshot, type SnapshotContent } from './environment-snapshots'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
@@ -359,6 +360,8 @@ const makingOf = (
         size.memory,
         // The commands' variables name it, so none may carry on in an Environment without it.
         environmentBundle,
+        // Its Docker builds are offered it from the start, or not at all.
+        certificateSecret,
         allowed.toSorted(),
         privateHosts.toSorted(),
         blocked.map(({ host, level }) => `${host} ${level}`).toSorted()

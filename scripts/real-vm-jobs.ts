@@ -23,7 +23,7 @@ export const realVmJobs: readonly (readonly string[])[] = [
   ['project-types', 'engine-machine engine-service-apart', 'programs'],
   ['engine certificate', 'image project-image-lacks'],
   ['lint-in-srt project-image-refusals', 'cpu-shares terminals engine-service check-pushes'],
-  ['mediated-machines docker-builds project-images harnesses', 'egress refused-host']
+  ['mediated-machines project-images harnesses', 'docker-builds', 'egress refused-host']
 ]
 
 export const realVmTestFile = (name: string) => `apps/cli/src/environments-${name}.test.ts`
@@ -35,7 +35,7 @@ export const realVmTestFile = (name: string) => `apps/cli/src/environments-${nam
 export const realVmTestInputs = [
   `apps/cli/${realVmTests}`,
   'apps/cli/{real-vm-tests,vitest.config}.ts',
-  'apps/cli/src/{checkout,checks-in-vm,counting-check,docker-build,egress-decider,engine-downloads,engine-service,environment-checks,environments,fake-model-server,fake-sign-in,harnesses,kept-snapshot,linted-repository,lookup-recorder,mediated-machines,own-herdr-core,own-network,real-vm-test-process,runner-authority,runner-harnesses,runner-service,runner-start,secret-proxy-decider,shared-images,snapshot-runs,trusted-host}.test-support.ts',
+  'apps/cli/src/{checkout,checks-in-vm,counting-check,docker-build,egress-decider,engine-downloads,engine-service,environment-checks,environments,fake-model-server,fake-sign-in,harnesses,kept-snapshot,linted-repository,lookup-recorder,mediated-machines,own-herdr-core,own-network,real-vm-test-process,runner-authority,runner-harnesses,runner-service,runner-start,secret-hosts,secret-proxy-decider,shared-images,snapshot-runs,trusted-host}.test-support.ts',
   'apps/cli/src/{egress-for-tests,engine-service.fixture,runner-process.fixture,share-images,shared-images.test-global-setup}.ts',
   'apps/cli/src/{runner-egress,runner-engine,runner-settings,runner-startup,service-switch,user-unit}.ts',
   'packages/agent-runtime/src/{egress,environment}/*',

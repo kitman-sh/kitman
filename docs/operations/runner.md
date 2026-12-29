@@ -441,6 +441,13 @@ command runs, the Runner gives Egress its references, values and hosts with the 
   the check or command keeps its own outcome, and says so with the Secret's name when it fails.
 - Only HTTP/1.1 reaches a Secret's host. A client that insists on HTTP/2, such as gRPC, and a
   WebSocket do not work there.
+- **A step of a Docker build gets the certificate as the build secret `kitman_ca`.** As an Environment comes
+  to trust the certificate, the Runner puts a `docker-buildx` of its own into `cli-plugins` of the user's Docker
+  settings and into `/usr/local/lib/docker/cli-plugins`, for a script that sets `DOCKER_CONFIG` or `HOME`.
+  It starts the image's own buildx, to which `/etc/kitman/buildx` leads, and refuses a build argument with a
+  reference. An image without Docker or buildx gets none, and neither does the Environment a snapshot or a
+  project's image is made in. [The guide](../../apps/web/content/docs/runner-operations.md#docker-builds-that-need-a-secret)
+  says what a Dockerfile adds and what goes past it.
 - An Egress from before it could swap Secrets takes none. Work that names one is given back until
   the Runner has [switched it](#updates-of-the-engine-and-egress).
 

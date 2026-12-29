@@ -239,7 +239,8 @@ export type EngineValue = {
   readonly start: (environment: string) => Effect.Effect<void, EngineError>
   /**
    * Has the programs of a running Environment, and its Docker's registry client, accept what the authority with
-   * `certificate`, in PEM, signed. A program needs `certificateVariables` too when it does not read the system store.
+   * `certificate`, in PEM, signed. A program needs `certificateVariables` too when it does not read the system store, and
+   * a step of a Docker build the secret `kitman_ca`, which its image's buildx offers from then on.
    * For before any work starts: Docker starts again in one made by `restore`, and its containers run on.
    */
   readonly trust: (environment: string, certificate: string) => Effect.Effect<void, EngineError>
