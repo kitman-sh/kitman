@@ -83,8 +83,9 @@ import {
   nothingStaged,
   unmergedPaths,
   pushWork,
-  pastNewCredential,
   replaceBranch,
+  transferred,
+  withForgeAccess,
   workUnitCredentials,
   unfetchable,
   repositoryClone,
@@ -2769,9 +2770,9 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
       { seed: false, removeOnClose: true }
     )
 
-    const env = yield* checkouts.transferEnv(work.repoBinding, 'fetch')
+    const access = yield* checkouts.transferAccess(work.repoBinding, 'fetch')
 
-    yield* gitFetch(gitAt(checkout), env, ['--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'], {
+    yield* gitFetch(gitAt(checkout), access, ['--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'], {
       timeout: '5 minutes'
     })
 
@@ -2862,9 +2863,9 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
     for (const head of spec.heads) {
       const present =
         (yield* succeeds(git('cat-file', '-e', `${head}^{commit}`))) ||
-        (yield* succeeds(
-          Effect.flatMap(checkouts.transferEnv(work.repoBinding, 'fetch'), env =>
-            pastNewCredential(env, git.with({ env, timeout: '5 minutes' })('fetch', '--quiet', 'origin', head))
+        (yield* transferred(
+          Effect.flatMap(checkouts.transferAccess(work.repoBinding, 'fetch'), access =>
+            withForgeAccess(access, env => git.with({ env, timeout: '5 minutes' })('fetch', '--quiet', 'origin', head))
           )
         ))
 
@@ -2892,7 +2893,7 @@ const buildTrain = (work: VerificationWorkUnit, spec: TrainSpec, checkouts: Retu
     const revision = yield* at
 
     if (cars.length > 0)
-      yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferEnv(work.repoBinding, 'push'))
+      yield* replaceBranch(checkout, spec.branch, yield* checkouts.transferAccess(work.repoBinding, 'push'))
 
     const built: WorkUnitOutcome = {
       status: 'completed',
@@ -3430,7 +3431,7 @@ const pushCommandChange = (
 
     return yield* preparing(
       pushWork(worktree, branch, work.stepKey, true, signOff, purpose =>
-        checkouts.transferEnv(work.repoBinding, purpose)
+        checkouts.transferAccess(work.repoBinding, purpose)
       ).pipe(
         Effect.retry({
           schedule: Schedule.exponential(retryWait),
@@ -3448,6 +3449,13 @@ const commitOf = (worktree: string) => Effect.map(gitAt(worktree)('rev-parse', '
 /** The commit `revision` names in `worktree`; undefined when it names none. */
 const commitAt = (worktree: string, revision: string) =>
   gitAt(worktree)('rev-parse', '--quiet', '--verify', `${revision}^{commit}`).pipe(
+    Effect.map(commit => commit.trim()),
+    Effect.orElseSucceed(() => undefined)
+  )
+
+/** Where the head in `worktree` left `branch`: their merge base; undefined when they share none or the branch has gone. */
+const branchPointIn = (worktree: string, branch: string) =>
+  gitAt(worktree)('merge-base', 'HEAD', branch).pipe(
     Effect.map(commit => commit.trim()),
     Effect.orElseSucceed(() => undefined)
   )
@@ -3476,10 +3484,9 @@ const commitsOfTree = (
     // Newest first, so a few find a train whose branch another has replaced; the rest are not worth the wait.
     return yield* Effect.filter(lacked.slice(0, 5), commit =>
       Effect.gen(function* () {
-        const env = yield* checkouts.transferEnv(work.repoBinding, 'fetch')
+        const access = yield* checkouts.transferAccess(work.repoBinding, 'fetch')
 
-        yield* pastNewCredential(
-          env,
+        yield* withForgeAccess(access, env =>
           gitAt(worktree).with({ env, timeout: '1 minute' })('fetch', '--quiet', 'origin', commit)
         ).pipe(Effect.ignore)
 
@@ -3667,9 +3674,9 @@ const unresolvedChecks = (work: VerificationWorkUnit, profile: ProfileChecks | u
   )
 
 /**
- * Runs a verification: the checks Kitman selects from the base branch's Repository Profile at
- * the revision, and at the baseline's head, which marks failures pre-existing. Evidence holds per tree, so checks a
- * tree already has evidence for are skipped. Without `sandbox`, as on a personal Runner, checks run on the host. With
+ * Runs a verification: the checks Kitman selects from the base branch's Repository Profile at the revision, and at the
+ * baseline, where it left its base branch, which marks failures pre-existing. Evidence holds per tree, so checks a tree
+ * already has evidence for are skipped. Without `sandbox`, as on a personal Runner, checks run on the host. With
  * `runFiles`, each check's log and what it records are kept as Run Files.
  */
 export const verificationExecutor =
@@ -4259,22 +4266,26 @@ export const verificationExecutor =
             // A pipeline reports its head alone; the agent that fixes a failure compares it with the target itself.
             const pipelineOnly = given.length > 0 && given.every(check => check.pipeline === true)
 
+            const baseBranch = work.baseline ?? `origin/${work.repoBinding.defaultTargetBranch}`
+
             // Read before any check reads it: should it move meanwhile, their evidence counts for the older head alone.
             const targetHeadIn = (worktree: string) =>
-              given.some(check => check.readsTarget === true)
-                ? commitAt(worktree, work.baseline ?? `origin/${work.repoBinding.defaultTargetBranch}`)
-                : Effect.undefined
+              given.some(check => check.readsTarget === true) ? commitAt(worktree, baseBranch) : Effect.undefined
 
             const checkedOut = Effect.gen(function* () {
               const worktree = yield* headAt(work.revision)
+              const targetHead = yield* targetHeadIn(worktree)
+
+              if (pipelineOnly) return { head: worktree, targetHead, baseline: worktree }
+
+              const branchPoint = yield* branchPointIn(worktree, baseBranch)
 
               return {
                 head: worktree,
-                targetHead: yield* targetHeadIn(worktree),
-                // A branch merged and deleted since the Run began leaves the default branch to compare with.
-                baseline: pipelineOnly
-                  ? worktree
-                  : yield* baselineAt(work.baseline).pipe(Effect.catch(() => baselineAt()))
+                targetHead,
+                // A base branch merged and deleted leaves the default branch's head: once squashed, the merge base with
+                // that branch would lack the base branch's own changes.
+                baseline: yield* baselineAt(branchPoint ?? work.baseline).pipe(Effect.catch(() => baselineAt()))
               }
             })
 

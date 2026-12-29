@@ -21,6 +21,7 @@ import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
 import { repositoryClone, runCheckouts, type ForgeAccess } from './agent-step-executor'
+import { afterRetries, forgeRefusing } from './agent-step-executor.test-support'
 import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
 import { contendedReference, withoutRetryWaits } from './contended-reference.test-support'
@@ -45,6 +46,7 @@ import {
   junitOf,
   repositoryConfig,
   vitestJunitOf,
+  withManifest,
   withRunnerEnv,
   work
 } from './verification-executor.test-support'
@@ -103,8 +105,12 @@ describe('building a train', () => {
         return (yield* git('rev-parse', 'HEAD')).trim()
       })
 
-    const build = (heads: readonly string[]) =>
-      verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up') })({
+    const build = (heads: readonly string[], forgeAccess: ForgeAccess = () => Effect.undefined) =>
+      verificationExecutor({
+        rootDir,
+        forgeAccess,
+        known: () => Effect.die('no checks to look up')
+      })({
         ...work(host.origin, 'origin/main'),
         checks: [],
         resourceClass: 'io',
@@ -114,7 +120,7 @@ describe('building a train', () => {
     const atOrigin = (...args: readonly string[]) =>
       Effect.map(runCommand('git', ['-C', host.origin, ...args]), text => text.trim())
 
-    return { pushed, build, atOrigin, main: yield* atOrigin('rev-parse', 'main') }
+    return { origin: host.origin, pushed, build, atOrigin, main: yield* atOrigin('rev-parse', 'main') }
   })
 
   it.effect('merges the heads in order onto the target, leaves the one that conflicts, and pushes the rest', () =>
@@ -163,6 +169,23 @@ describe('building a train', () => {
 
       expect(nothing.evidence?.train).toMatchObject({ target: main, revision: main, cars: [] })
       expect(yield* atOrigin('rev-parse', 'kitman/train/main')).toBe(tip)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect("fails with the forge's refusal of Kitman's access, rather than leave the head it refused as missing", () =>
+    Effect.gen(function* () {
+      const { origin, pushed, build, atOrigin } = yield* trained
+      const one = yield* pushed('one', 'one.txt', 'one')
+      const refused = 'd'.repeat(40)
+      const { asked, layer } = yield* forgeRefusing(origin, Number.POSITIVE_INFINITY, args => args.includes(refused))
+
+      const building = yield* build([one, refused], () =>
+        Effect.succeed({ username: 'oauth2', password: 'secret-token' })
+      ).pipe(Effect.flip, Effect.provide(layer), Effect.forkChild)
+
+      expect((yield* afterRetries(building)).message).toContain("github.com refused Kitman's access to kitman/demo")
+      expect(asked()).toBe(5)
+      expect(yield* atOrigin('for-each-ref', 'refs/heads/kitman')).toBe('')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
@@ -1202,10 +1225,14 @@ describe("the base branch's Repository Profile", () => {
 
       yield* tools({ cargo: 'printf cargo > installed', uv: 'printf uv > installed' })
 
-      const host = yield* configured({
-        main: { 'Cargo.lock': '' },
-        feature: { 'uv.lock': '' }
-      })
+      const host = yield* withManifest({ 'Cargo.lock': '' })
+      const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-clone-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', clone, ...args])
+
+      yield* runCommand('git', ['clone', '--branch', 'feature', host.origin, clone])
+      yield* git('mv', 'Cargo.lock', 'uv.lock')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', 'move to uv')
+      yield* git('push', 'origin', 'feature')
 
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
 
@@ -1213,7 +1240,7 @@ describe("the base branch's Repository Profile", () => {
         rootDir,
         known: () => Effect.succeed([]),
         resolveChecks: selectingAll().resolveChecks
-      })({ ...work(host.origin, host.revision), checks: [{ name: 'installed', command: 'cat installed' }] })
+      })({ ...work(host.origin, 'origin/feature'), checks: [{ name: 'installed', command: 'cat installed' }] })
 
       expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'installed', outputTail: 'uv' }])
       expect(outcome.evidence?.baseline?.checks).toMatchObject([{ name: 'installed', outputTail: 'cargo' }])
