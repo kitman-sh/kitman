@@ -497,7 +497,8 @@ export const hostPressureProblems = (
       code: 'memory_pressure',
       message: `The host is under memory pressure (${reading}); until memory recovers, the Runner claims only deploys to targets that name it and starts no queued verification.`,
       fix: 'Wait for in-flight work to finish, lower the io or compute concurrency of this Runner, or free memory on the host.',
-      reading
+      reading,
+      ...openingMeasurement(snapshot, 'memory_pressure')
     })
   } else if (snapshot.memoryThrottled === true) {
     const reading = memoryReading(snapshot.sample)
