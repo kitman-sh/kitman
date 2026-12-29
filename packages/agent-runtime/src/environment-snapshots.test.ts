@@ -30,6 +30,8 @@ import {
   SnapshotNotMade,
   snapshotRetryTime
 } from './environment-snapshots'
+import { budget } from './check-environment.test-support'
+import { budgetWithMemory } from './resource-budget'
 import type { EnvironmentSandbox } from './verification-executor'
 
 const declaring = (profile: RepositoryProfile) => ({
@@ -38,6 +40,9 @@ const declaring = (profile: RepositoryProfile) => ({
 export default defineRepository(${encodeUnknownJsonStringSync(profile)})
 `
 })
+
+/** The key of a snapshot of `madeOf` in an Environment of `size`. */
+const keyNamed = (madeOf: string, size = 'small') => ({ madeOf, size })
 
 /** A setup that notes each lockfile it installed from in what it leaves. */
 const setup = 'mkdir -p node_modules && cat bun.lock >>node_modules/installed'
@@ -131,14 +136,18 @@ const runner = Effect.gen(function* () {
         Effect.repeat({ until: ready => ready, schedule: Schedule.spaced('20 millis') }),
         Effect.timeout('20 seconds')
       ),
-    verify: (work: VerificationWorkUnit) =>
+    /** With Environments of `memoryGib`, or of the default size. */
+    verify: (work: VerificationWorkUnit, memoryGib?: number) =>
       Effect.suspend(() => {
         verified += 1
 
         return verifying(
           {
             sandbox: inVm(here.engine, undefined, { snapshots }),
-            resolveChecks: ({ checks }) => Effect.succeed({ checks })
+            resolveChecks: ({ checks }) => Effect.succeed({ checks }),
+            ...(memoryGib === undefined
+              ? undefined
+              : { budget, environmentBudget: budgetWithMemory(budget, memoryGib * 1024 ** 3) })
           },
           { ...work, id: `verification-${verified}` }
         )
@@ -314,6 +323,36 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
         { status: 'passed', outputTail: 'lock of main\nlock of main\n' }
       ])
       expect(here.saved).toHaveLength(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keep one for each size of Environment until the base branch changes what they are made of', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, kept, verify, built } = yield* runner
+      const work = checkedWork(repository, [installed])
+      yield* verify(work, 8)
+      yield* built(1)
+      yield* verify(work, 14)
+      yield* built(2)
+      const triedOut = here.restored.length
+
+      for (const memoryGib of [8, 14, 8])
+        expect((yield* verify(work, memoryGib)).evidence?.head.checks).toMatchObject([
+          { outputTail: 'lock of main\nlock of main\n' }
+        ])
+
+      expect(here.restored).toHaveLength(triedOut + 3)
+      expect(here.saved).toHaveLength(2)
+      expect(yield* kept).toHaveLength(2)
+
+      yield* repository.git('checkout', '--quiet', 'main')
+      yield* repository.write({ 'bun.lock': 'newer lock of main\n' })
+      yield* repository.git('commit', '--quiet', '--all', '-m', 'with another lockfile')
+      yield* verify(work, 8)
+      yield* built(3)
+
+      expect(yield* kept).toHaveLength(1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -763,8 +802,8 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
           base: { revision: 'r', setup: 's', lockfiles: 'l', versions: 'v', services: 'p', secrets: 'n' }
         })
 
-      expect(yield* keyOf('a')).toBe(yield* keyOf('a'))
-      expect(yield* keyOf('a')).not.toBe(yield* keyOf('b'))
+      expect(yield* keyOf('a')).toEqual(yield* keyOf('a'))
+      expect((yield* keyOf('a')).madeOf).not.toBe((yield* keyOf('b')).madeOf)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -859,11 +898,11 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
         lasting: Effect.fail(new SnapshotNotMade({ reason: 'its setup names a Secret' }))
       }
 
-      const build = (repoBindingId: keyof typeof tries) =>
+      const build = (repoBindingId: keyof typeof tries, size?: string) =>
         Effect.gen(function* () {
           const tried = yield* Deferred.make<void>()
 
-          yield* snapshots.build({ workspaceId: 'workspace-1', repoBindingId }, 'key', 'revision', () =>
+          yield* snapshots.build({ workspaceId: 'workspace-1', repoBindingId }, keyNamed('key', size), 'revision', () =>
             Effect.gen(function* () {
               tries[repoBindingId] += 1
               yield* Deferred.succeed(tried, undefined)
@@ -892,6 +931,11 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       for (const kind of ['failing', 'dying'] as const) yield* Effect.flatMap(build(kind), Deferred.await)
       yield* build('lasting')
       expect(tries).toEqual({ failing: 2, dying: 2, lasting: 1 })
+
+      yield* Effect.flatMap(build('lasting', 'large'), Deferred.await)
+      yield* Effect.yieldNow
+      yield* build('lasting')
+      expect(tries.lasting).toBe(2)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -989,7 +1033,7 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       const newer = yield* makeEnvironmentSnapshots({ directory, isAlone: () => isAlone })
 
       const building = (snapshots: typeof older, key: string, before: Effect.Effect<void>) =>
-        snapshots.build(owner, key, 'revision', file =>
+        snapshots.build(owner, keyNamed(key), 'revision', file =>
           before.pipe(
             Effect.andThen(fs.writeFileString(file, key)),
             Effect.as({ revision: 'revision', lfsObjects: [] })
@@ -998,7 +1042,7 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
 
       const found = (key: string) =>
         newer
-          .find(owner, key)
+          .find(owner, keyNamed(key))
           .pipe(
             Effect.repeat({ until: snapshot => snapshot !== undefined, schedule: Schedule.spaced('20 millis') }),
             Effect.timeout('20 seconds')
@@ -1011,12 +1055,12 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       yield* Deferred.succeed(mayEnd, undefined)
 
       expect(yield* found('older')).toBeDefined()
-      expect(yield* newer.find(owner, 'newer')).toBeUndefined()
+      expect(yield* newer.find(owner, keyNamed('newer'))).toBeUndefined()
 
       isAlone = true
       yield* building(newer, 'newer', Effect.void)
       expect(yield* found('newer')).toBeDefined()
-      expect(yield* newer.find(owner, 'older')).toBeUndefined()
+      expect(yield* newer.find(owner, keyNamed('older'))).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -1029,7 +1073,7 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       let builds = 0
       const snapshots = yield* makeEnvironmentSnapshots({ directory, hasRoom: () => hasRoom })
 
-      const build = snapshots.build(owner, 'key', 'revision', file =>
+      const build = snapshots.build(owner, keyNamed('key'), 'revision', file =>
         Effect.gen(function* () {
           builds += 1
           yield* fs.writeFileString(file, 'saved')
@@ -1046,7 +1090,7 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
 
       const { directory: built = '' } =
         (yield* snapshots
-          .find(owner, 'key')
+          .find(owner, keyNamed('key'))
           .pipe(
             Effect.repeat({ until: snapshot => snapshot !== undefined, schedule: Schedule.spaced('20 millis') }),
             Effect.timeout('20 seconds')
@@ -1054,12 +1098,12 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
 
       expect(builds).toBe(1)
       yield* fs.utimes(built, 1000, 1000)
-      yield* snapshots.find(owner, 'another key')
+      yield* snapshots.find(owner, keyNamed('another key'))
       const usedAt = Effect.map(fs.stat(built), ({ mtime }) => Option.getOrUndefined(mtime)?.getTime() ?? 0)
       expect(yield* usedAt).toBe(1_000_000)
 
       const before = yield* Clock.currentTimeMillis
-      yield* snapshots.find(owner, 'key')
+      yield* snapshots.find(owner, keyNamed('key'))
       expect(yield* usedAt).toBeGreaterThanOrEqual(before - 1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

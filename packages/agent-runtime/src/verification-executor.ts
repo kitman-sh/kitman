@@ -188,6 +188,7 @@ import {
   type EnvironmentSnapshots,
   secretNamedIn,
   snapshotBase,
+  type SnapshotKey,
   snapshotKey,
   SnapshotNotMade
 } from './environment-snapshots'
@@ -763,7 +764,7 @@ const offeredSnapshots = (
         yield* wanted?.started(environment) ?? Effect.void
       }).pipe(Effect.scoped)
 
-    const built = (key: string, image: EnvironmentImage) =>
+    const built = (key: SnapshotKey, image: EnvironmentImage) =>
       builds
         ? snapshots.build(owner, key, revision, file =>
             Effect.gen(function* () {

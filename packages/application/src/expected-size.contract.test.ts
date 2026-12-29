@@ -358,6 +358,7 @@ contract('Expected sizes against Postgres', () => {
         yield* report(runnerId, [size({ ...setup, partial: true, outOfMemoryMib: 6000 })])
 
         expect(yield* expected(runnerId, { kind })).toMatchObject({ memoryMib: 12_000, durationMillis: minute })
+        expect((yield* listed(runnerId)).items.find(({ work }) => work.kind === kind)?.expected.memoryMib).toBe(12_000)
       })
   )
 
