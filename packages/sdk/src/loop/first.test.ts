@@ -274,6 +274,30 @@ describe('first', () => {
     })
   )
 
+  it.effect('records a kept defined Step that had ended once, though it is asked for again', () =>
+    Effect.gen(function* () {
+      const drafted = step('drafted', {
+        payload: {},
+        success: Schema.String,
+        run: () => implementer('draft', { prompt: 'Draft', output: Schema.String })
+      })
+
+      const gate = loopOf(Schema.Json, () =>
+        Effect.gen(function* () {
+          yield* first('gate', { ready: Effect.succeed('ready'), drafted: drafted({}) }, { keep: ['drafted'] })
+
+          return yield* drafted({})
+        })
+      )
+
+      const result = yield* testLoop(gate, { input: {}, outputs: { 'drafted/draft': 'a plan' } })
+
+      expect(exitValue(result.result)).toBe('a plan')
+      expect(result.visits.map(visit => visit.name)).toEqual(['drafted'])
+      expect(result.steps.map(taken => taken.name)).toEqual(['drafted/draft', 'gate'])
+    })
+  )
+
   it.effect('takes host Steps in losing, kept and winning entries, and runs none of them again on replay', () =>
     Effect.gen(function* () {
       const noted = (name: string) => note(name, { text: 'Waiting.' })
