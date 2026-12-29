@@ -88,7 +88,7 @@ export const startBudgetClock = (
       .from(stepAttempts)
       .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
       .where(eq(stepAttempts.id, stepAttemptId))
-      .for('update')
+      .for('update', { of: stepAttempts })
 
     const launch = held?.launchJson
 
@@ -110,17 +110,33 @@ export const startBudgetClock = (
 
 type Asked = Pick<
   typeof questions.$inferSelect,
-  'humanOnly' | 'pmTurn' | 'pmTurnLapsedAt' | 'answerJson' | 'createdAt' | 'resolvedAt'
+  'status' | 'humanOnly' | 'pmTurn' | 'pmTurnEndedAt' | 'answerJson' | 'createdAt' | 'resolvedAt'
 >
 
-const waitedOnPerson = ({ pmTurn, answerJson }: Asked) =>
+/** Whether a person gave the answer or still owes it, rather than the PM, an agent, a default or nobody. */
+const isPersons = ({ status, pmTurn, answerJson }: Asked) =>
+  status !== 'cancelled' &&
   pmTurn !== 'open' &&
   answerJson?.byDefault !== true &&
   answerJson?.byAuto !== true &&
   answerJson?.byAgent !== true &&
   answerJson?.answeredByAgent === undefined
 
-/** How a Step that spent its budget by `now` spent its time; undefined when it waited on no person. */
+const waitOf = (question: Asked, now: Date) => {
+  const until = (question.resolvedAt ?? now).getTime()
+  const since = (from: Date) => Math.max(0, until - from.getTime())
+  const onPerson = isPersons(question) ? since(question.pmTurnEndedAt ?? question.createdAt) : 0
+
+  // A human-only Question stopped the clock, so its wait took nothing from the budget.
+  const onTheClock = question.humanOnly ? 0 : since(question.createdAt)
+
+  return { onPerson, onTheClock, onOthers: Math.max(0, onTheClock - onPerson) }
+}
+
+/** Waits this short in all, such as on a default taken at once, are not worth telling. */
+const leastToldMillis = 30_000
+
+/** How a Step that spent its budget by `now` spent its time; undefined when it waited on no answer. */
 export const spentTime = (
   tx: Transaction,
   attempt: Pick<typeof stepAttempts.$inferSelect, 'runId' | 'stepKey' | 'launchJson'>,
@@ -131,9 +147,10 @@ export const spentTime = (
 
     const asked: readonly Asked[] = yield* tx
       .select({
+        status: questions.status,
         humanOnly: questions.humanOnly,
         pmTurn: questions.pmTurn,
-        pmTurnLapsedAt: questions.pmTurnLapsedAt,
+        pmTurnEndedAt: questions.pmTurnEndedAt,
         answerJson: questions.answerJson,
         createdAt: questions.createdAt,
         resolvedAt: questions.resolvedAt
@@ -148,25 +165,21 @@ export const spentTime = (
         )
       )
 
-    const waited = (of: readonly Asked[], from: (question: Asked) => Date) =>
-      of.reduce(
-        (total, question) => total + Math.max(0, (question.resolvedAt ?? now).getTime() - from(question).getTime()),
-        0
-      )
+    const waits = asked.map(question => waitOf(question, now))
 
-    const waitedMillis = waited(
-      asked.filter(waitedOnPerson),
-      ({ pmTurnLapsedAt, createdAt }) => pmTurnLapsedAt ?? createdAt
-    )
+    const total = (millisOf: (wait: (typeof waits)[number]) => number) =>
+      waits.reduce((sum, wait) => sum + millisOf(wait), 0)
 
-    if (waitedMillis === 0) return undefined
+    const waitedMillis = total(({ onPerson }) => onPerson)
+    const otherWaitMillis = total(({ onOthers }) => onOthers)
+
+    if (waitedMillis + otherWaitMillis < leastToldMillis) return undefined
 
     const budget = (launch?.timeoutMillis ?? 0) + (launch?.grantedMillis ?? 0)
 
-    const onTheClock = waited(
-      asked.filter(question => !question.humanOnly),
-      ({ createdAt }) => createdAt
-    )
-
-    return { workedMillis: Math.max(0, budget - onTheClock), waitedMillis }
+    return {
+      workedMillis: Math.max(0, budget - total(({ onTheClock }) => onTheClock)),
+      waitedMillis,
+      ...(otherWaitMillis === 0 ? undefined : { otherWaitMillis })
+    }
   })

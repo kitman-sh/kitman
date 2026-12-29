@@ -4,7 +4,8 @@ import {
   runnerAgentSandboxPolicy,
   type AgentSandboxPolicy,
   type AgentStepWorkUnit,
-  type RunnerStepAttempt
+  type RunnerStepAttempt,
+  type WorkUnitHeartbeatResult
 } from '@kitman/core'
 import { repositoryClone } from './agent-step-executor'
 import { harnessAdapter, harnessNetworkHosts } from './harness-adapters'
@@ -101,6 +102,15 @@ export const agentStepSandboxPolicy = (
 /** How long the Step's own `timeout` leaves its agent; a Step that declares none takes the backend's limit. */
 export const agentStepExecutionLimit = (work: AgentStepWorkUnit, now: number) =>
   work.deadlineAt === undefined ? undefined : { executionTimeoutMs: Date.parse(work.deadlineAt) - now }
+
+/**
+ * Whether a heartbeat says the Step is out of time. A control plane that does not say leaves it to the deadline the Step
+ * was claimed with.
+ */
+export const agentStepOutOfTime = ({
+  settled,
+  budgetSpent
+}: Pick<WorkUnitHeartbeatResult, 'settled' | 'budgetSpent'>) => settled || budgetSpent !== false
 
 /** A program's agent Step as herdr's StepAttempt; the Run names the herdr workspace, as a Task would. */
 export function runnerStepAttemptFromAgentStep(work: AgentStepWorkUnit): RunnerStepAttempt {

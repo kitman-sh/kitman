@@ -76,9 +76,9 @@ What changes for a Kit that forks or imports these Loops.
 
 ### Fixed
 
-- **Conductor tells time waited on a person from time its agent worked**, as Conductor 3.2.1. When a fix runs past its budget after its agent asked a Question, the reason and the Task's note give both, such as `an agent fixing it for 3 minutes and waiting on a person for 42 minutes`. A human-only Question stops the budget's clock, so it stays open until a person answers it. A `testLoop` script gives such a failure with `scriptedOverrun`.
+- **Conductor tells time waited on a person from time its agent worked**, as Conductor 3.2.1. When a fix runs past its budget after its agent asked a Question, the reason and the Task's note give both, such as `an agent fixing it for 3 minutes and waiting on a person for 42 minutes`, and time it waited on answers from no person, such as the PM's, on its own. A human-only Question stops the budget's clock, so it stays open until a person answers it. A `testLoop` script gives such a failure with `scriptedOverrun`.
 
-- **Errand no longer calls work a feature because it waited on a person**, as Errand 2.1.1. An errand that runs past its hour with its agent at work for less than half of it ends `blocked`, saying how long it worked and how long it waited; any other still ends `too_big`, and gives both times when it waited.
+- **Errand no longer calls work a feature because it waited on an answer**, as Errand 2.1.1. An errand that runs past its hour with its agent at work for less than half of it ends `blocked`, saying how long it worked and how long it waited; any other still ends `too_big`, and gives these times when it waited.
 
 - **`pm` reads the data it ranks Missions by.** Its shape prompt told the agent to read Runs and Builds, Bug Tasks, Firewatch Runs, Releases, Tasks in no Mission and the Inbox, which no tool of its Step served. The prompt now names the reads of the Kitman MCP tool `vision_record`, and carries the Vision's description, when it became active, why a measure has no value and what its record holds, within 60,000 characters. A shape Kitman refuses its grounds, such as when the PM's Delivery Owner can no longer see the Vision, is journaled as `shape_failed` and leaves the PM driving its Missions. A Kit with its own shape prompt can name the same reads, listed in the SDK's `VisionRecordKinds`.
 

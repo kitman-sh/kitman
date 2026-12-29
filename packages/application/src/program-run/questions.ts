@@ -55,7 +55,14 @@ import { requireMissionPm } from './park-task'
 import { lockVerification, refuseWaitingDeploy } from './verifications'
 import { startBudgetClock } from './step-budget'
 import { planTasksStore } from './plan-tasks'
-import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
+import {
+  endedPmTurn,
+  endedPmTurnIfOpen,
+  endLapsedPmTurnsIn,
+  lapsingPmTurnWhere,
+  noticeAfterPmTurnIn,
+  pmTurnLimitMillis
+} from './pm-turn'
 import { pmReadsQuestionIn } from './pm-turn-reopen'
 import {
   type ProgramLease,
@@ -912,7 +919,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           const [handedOn] = yield* tx
             .update(questions)
             .set({
-              pmTurn: 'ended',
+              ...endedPmTurn(now),
               pmKind: kind,
               pmRecommendation: recommendation,
               pmReason: reason,
@@ -956,7 +963,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
           const [passed] = yield* tx
             .update(questions)
-            .set({ pmTurn: 'ended', pmReason: reason, updatedAt: now })
+            .set({ ...endedPmTurn(now), pmReason: reason, updatedAt: now })
             .where(and(eq(questions.id, questionId), eq(questions.status, 'open'), eq(questions.pmTurn, 'open')))
             .returning()
 
@@ -1242,7 +1249,7 @@ const cancelQuestionsIn = (tx: Transaction, run: typeof runs.$inferSelect, now: 
       .update(questions)
       .set({
         status: 'cancelled',
-        pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+        ...endedPmTurnIfOpen(now),
         resolvedAt: now,
         updatedAt: now
       })
@@ -1486,7 +1493,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
           answeredAt: now.toISOString(),
           idempotencyKey: answer.idempotencyKey
         },
-        ...(question.pmTurn === 'open' ? { pmTurn: 'ended' as const } : undefined),
+        ...(question.pmTurn === 'open' ? endedPmTurn(now) : undefined),
         resolvedAt: now,
         updatedAt: now
       })

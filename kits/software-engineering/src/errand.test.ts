@@ -242,6 +242,21 @@ describe('errand', () => {
       }
     ],
     [
+      { workedMillis: 9 * 60_000, waitedMillis: 60_000, otherWaitMillis: 50 * 60_000 },
+      {
+        status: 'blocked',
+        summary:
+          "It ran out of an errand's 1 hour after 9 minutes of work, 1 minute waiting on a person and 50 minutes waiting on other answers."
+      }
+    ],
+    [
+      { workedMillis: 10 * 60_000, waitedMillis: 0, otherWaitMillis: 50 * 60_000 },
+      {
+        status: 'blocked',
+        summary: "It ran out of an errand's 1 hour after 10 minutes of work and 50 minutes waiting on other answers."
+      }
+    ],
+    [
       { workedMillis: 60 * 60_000, waitedMillis: 8 * 3_600_000 },
       {
         status: 'too_big',

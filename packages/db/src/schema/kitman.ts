@@ -2734,6 +2734,8 @@ export const questions = pgTable(
     pmTurnReadAt: timestamp('pm_turn_read_at'),
     /** When the PM's turn passed its limit unanswered, ending it. */
     pmTurnLapsedAt: timestamp('pm_turn_lapsed_at'),
+    /** When the PM's turn ended, for whatever reason. */
+    pmTurnEndedAt: timestamp('pm_turn_ended_at'),
     /** The PM Run that answered it. */
     answeredByRunId: text('answered_by_run_id'),
     /** The PM Run that handed it on to a person. */

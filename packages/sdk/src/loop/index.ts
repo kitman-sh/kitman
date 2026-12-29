@@ -553,7 +553,7 @@ export {
 
 export { isUnansweredQuestion, unansweredQuestionReason } from '@kitman/core/loop'
 
-export { StepTime, timeWords } from '@kitman/core/step-time'
+export { spentWords, StepTime, timeWords } from '@kitman/core/step-time'
 
 export {
   ReleaseFallback,

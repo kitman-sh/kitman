@@ -692,7 +692,7 @@ contract('Human-only Questions, against Postgres', () => {
       })
     )
 
-    it.live('counts no answer an agent, a PM, a default or full auto gave as waiting on a person', () =>
+    it.live('tells waits on an agent, a PM, a default or full auto apart from waiting on a person', () =>
       Effect.gen(function* () {
         const step = yield* agentStep({ timeoutMillis: hour })
         const byAgent = yield* run(step.ask(approval))
@@ -751,14 +751,57 @@ contract('Human-only Questions, against Postgres', () => {
         yield* expireAt(fromNow(2 * hour))
 
         expect(yield* failureOf(step.runId)).toEqual(
-          journalFailure(JournalStepFailed.make({ step: 'ask', reason: 'The Step ran past its time budget' }))
+          journalFailure(
+            JournalStepFailed.make({
+              step: 'ask',
+              reason:
+                'The Step ran past its time budget after 15 minutes of work and 45 minutes waiting on other answers',
+              time: { workedMillis: minutes(15), waitedMillis: 0, otherWaitMillis: minutes(45) }
+            })
+          )
         )
         expect(yield* failureOf(withPerson.runId)).toEqual(
           journalFailure(
             JournalStepFailed.make({
               step: 'ask',
-              reason: 'The Step ran past its time budget after 20 minutes of work and 10 minutes waiting on a person',
-              time: { workedMillis: minutes(20), waitedMillis: minutes(10) }
+              reason:
+                'The Step ran past its time budget after 20 minutes of work, 10 minutes waiting on a person and 30 minutes waiting on other answers',
+              time: { workedMillis: minutes(20), waitedMillis: minutes(10), otherWaitMillis: minutes(30) }
+            })
+          )
+        )
+      })
+    )
+
+    it.live('counts a wait on a person only from when the PM gave the Question up, and none nobody answered', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const replaced = yield* run(step.ask(approval))
+        const handedOn = yield* run(step.ask(approval))
+        yield* answer(handedOn.id)
+        yield* askedAt(replaced.id, sql`${questions.resolvedAt} - interval '5 minutes'`)
+        yield* run(
+          KitmanDb.use(db =>
+            db
+              .update(questions)
+              .set({
+                pmTurn: 'ended',
+                createdAt: sql`${questions.resolvedAt} - interval '35 minutes'`,
+                pmTurnEndedAt: sql`${questions.resolvedAt} - interval '10 minutes'`
+              })
+              .where(eq(questions.id, handedOn.id))
+          )
+        )
+
+        yield* expireAt(fromNow(2 * hour))
+
+        expect(yield* failureOf(step.runId)).toEqual(
+          journalFailure(
+            JournalStepFailed.make({
+              step: 'ask',
+              reason:
+                'The Step ran past its time budget after 20 minutes of work, 10 minutes waiting on a person and 30 minutes waiting on other answers',
+              time: { workedMillis: minutes(20), waitedMillis: minutes(10), otherWaitMillis: minutes(30) }
             })
           )
         )

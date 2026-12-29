@@ -16,6 +16,15 @@ export const pmStoppedReason = (status: string) => `${stoppedReason} (${status})
 /** Why the turns of a Mission's Child Run ended as its PM released the Mission. */
 export const pmReleasedReason = 'The PM released the Mission'
 
+/** Ends the PM's turn on a Question that is open to it. */
+export const endedPmTurn = (now: Date) => ({ pmTurn: 'ended' as const, pmTurnEndedAt: now })
+
+/** Ends the PM's turn on each Question an update settles, where one is open. */
+export const endedPmTurnIfOpen = (now: Date) => ({
+  pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+  pmTurnEndedAt: sql`case when ${questions.pmTurn} = 'open' then ${sql.param(now, questions.pmTurnEndedAt)}::timestamp else ${questions.pmTurnEndedAt} end`
+})
+
 /** An open Question no PM decided or let lapse: it had no turn, or its turn ended only because the PM went away. */
 export const leftWithoutPmWhere = and(
   sql`${questions.status} = 'open'`,
@@ -85,7 +94,7 @@ export const endPmTurnsHeldByIn = (tx: Transaction, runId: string, reason: strin
 
     const ended = yield* tx
       .update(questions)
-      .set({ pmTurn: 'ended', pmReason: reason, updatedAt: now })
+      .set({ ...endedPmTurn(now), pmReason: reason, updatedAt: now })
       .where(
         and(
           inArray(
@@ -195,7 +204,7 @@ export const endLapsedPmTurnsIn = (tx: Transaction, now: Date) =>
 
     const ended = yield* tx
       .update(questions)
-      .set({ pmTurn: 'ended', pmTurnLapsedAt: now, pmReason: reason, updatedAt: now })
+      .set({ ...endedPmTurn(now), pmTurnLapsedAt: now, pmReason: reason, updatedAt: now })
       .where(
         and(
           lapsing,

@@ -3,10 +3,10 @@ import {
   call,
   ChangeRequestResult,
   defineLoop,
+  spentWords,
   step,
   type StepFailed,
   testsNotRunReasons,
-  timeWords,
   verify,
   type VerifyResult
 } from '@kitman-sh/sdk/loop'
@@ -112,14 +112,10 @@ export const done = step('done', {
           Effect.succeed(
             time !== undefined && time.workedMillis < budgetMillis / 2
               ? new Blocked({
-                  summary: `It ran out of an errand's ${budget} after ${timeWords(time.workedMillis)} of work and ${timeWords(time.waitedMillis)} waiting on a person.`
+                  summary: `It ran out of an errand's ${budget} after ${spentWords(time)}.`
                 })
               : new TooBig({
-                  summary: `It took longer than an errand's ${budget}${
-                    time === undefined
-                      ? ''
-                      : `, with ${timeWords(time.workedMillis)} of work and ${timeWords(time.waitedMillis)} waiting on a person`
-                  }, so it is a feature: Build can do it with a full review.`
+                  summary: `It took longer than an errand's ${budget}${time === undefined ? '' : `, with ${spentWords(time)}`}, so it is a feature: Build can do it with a full review.`
                 })
           )
       )

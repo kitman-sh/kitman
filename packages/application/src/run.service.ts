@@ -69,7 +69,7 @@ import type { RunFileScope } from './run-file.store'
 import { settleAgentStep, type Transaction } from './program-journal'
 import { humanOnlyClass } from './program-run/human-only'
 import { startBudgetClock, stopBudgetClock } from './program-run/step-budget'
-import { pmTurnLapseReason } from './program-run/pm-turn'
+import { endedPmTurnIfOpen, pmTurnLapseReason } from './program-run/pm-turn'
 import { isPmRunIn } from './pm-questions'
 import { announceQuestionWithPmTurnIn, attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
 import { uncheckedFailureSummary } from './program-run/shared'
@@ -593,7 +593,7 @@ export const RunServiceLive = Layer.effect(
               status: 'cancelled',
               // A replacement that counts is the one interruption; otherwise the person asked stays counted.
               ...(interruptsForPm ? { askedByRunId: null } : undefined),
-              pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+              ...endedPmTurnIfOpen(now),
               resolvedAt: now,
               updatedAt: now
             })
@@ -708,7 +708,7 @@ export const RunServiceLive = Layer.effect(
                 .update(questions)
                 .set({
                   status: 'cancelled',
-                  pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+                  ...endedPmTurnIfOpen(now),
                   resolvedAt: now,
                   updatedAt: now
                 })
