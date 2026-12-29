@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import {
   defineLoop,
   mergeTurnResource,
+  type MergeQueue,
   type MergeResult,
   type PipelineStatus,
   scriptedFailure,
@@ -12,6 +13,10 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
+import { ForgeClient } from '../../../apps/api/src/forge-gateway/client'
+import { DeliveryForge } from '../../../apps/api/src/forge-gateway/forge'
+import { forgeProvider } from '../../../apps/api/src/forge-gateway/provider'
+import { mergeQueueOn } from '../../../apps/api/src/services/forge-writes.service'
 import conductor, { stopLeftToPerson } from './conductor'
 import { timedOutAt } from './overload.test-support'
 import { type Baton, Car, TrainGate, trainTested, TrainTested, TrainOff, TrainTargetRed } from './train'
@@ -1590,9 +1595,11 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     forge: Forge,
     {
       enqueued,
+      queueRead = () => ({ ...available, queued: forge.queued }),
       synced,
       woken
     }: {
+      readonly queueRead?: () => MergeQueue
       readonly enqueued: () => NonNullable<Script['hostSteps']>[string]
       readonly synced: () => NonNullable<Script['outputs']>[string]
       readonly woken: (step: string) => typeof mergedAnother | ReturnType<typeof dequeued> | undefined
@@ -1606,7 +1613,7 @@ describe("Conductor where the target lands through the forge's merge queue", () 
         hostSteps: scriptedBy(step => {
           if (/\/enqueue[^/]*$/.test(step)) return enqueued()
 
-          return /\/queue[^/]*$/.test(step) ? { ...available, queued: forge.queued } : undefined
+          return /\/queue[^/]*$/.test(step) ? queueRead() : undefined
         }),
         outputs: scriptedBy(step => (step.endsWith('/sync') ? synced() : undefined)),
         events: scriptedBy(woken),
@@ -1688,6 +1695,82 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
     expect(run.enqueued.at(-1)).toEqual(queuedAt(level))
     expect(run.enqueued.length).toBeLessThanOrEqual(4)
+    expect(run.questions).toEqual([])
+  })
+
+  /** What Kitman reads of the merge queue while GitHub holds an entry in `state` behind another one. */
+  const readFromGitHub = async (state: 'QUEUED' | 'UNMERGEABLE'): Promise<MergeQueue> => {
+    const pullRequest = {
+      number: 1,
+      node_id: 'PR_1',
+      state: 'open',
+      title: 'Task',
+      head: { ref: 'task-1', sha: own.head, repo: { id: 42, full_name: 'group/kitman' } },
+      base: { ref: 'main', sha: targetHead, repo: { id: 42, full_name: 'group/kitman' } }
+    }
+
+    const graph = {
+      data: {
+        repository: { mergeQueue: { id: 'MQ_1' } },
+        node: { id: 'PR_1', mergeQueueEntry: { id: 'MQE_2', state, position: 2 }, timelineItems: { nodes: [] } }
+      }
+    }
+
+    const provider = forgeProvider(
+      { forge: 'github', host: 'github.example.test', token: 'secret', installation: true },
+      url => {
+        const { pathname } = new URL(url)
+
+        if (pathname.endsWith('/graphql')) return Promise.resolve(Response.json(graph))
+
+        if (pathname.endsWith('/pulls/1')) return Promise.resolve(Response.json(pullRequest))
+
+        if (pathname.endsWith('/check-runs')) return Promise.resolve(Response.json({ total_count: 0, check_runs: [] }))
+
+        return Promise.resolve(Response.json({ state: 'pending', statuses: [] }))
+      }
+    )
+
+    const client = new ForgeClient(provider, { owner: 'group', name: 'kitman', id: '42' })
+
+    return {
+      ...(await Effect.runPromise(mergeQueueOn(new DeliveryForge(client, '9'), '1'))),
+      readAt: available.readAt
+    }
+  }
+
+  it('settles the conflict of an entry GitHub marks UNMERGEABLE without waiting for its turn in the queue', async () => {
+    const [mergeable, unmergeable] = await Promise.all([readFromGitHub('QUEUED'), readFromGitHub('UNMERGEABLE')])
+    const forge: Forge = { head: own.head, conflicts: false, queued: false }
+
+    const run = await landingOn(forge, {
+      enqueued: () => {
+        forge.queued = true
+
+        return { status: 'queued' }
+      },
+      queueRead: () => {
+        if (!forge.queued) return available
+
+        return forge.head === level ? mergeable : unmergeable
+      },
+      synced: () => {
+        Object.assign(forge, { head: level, conflicts: false, queued: false })
+
+        return caughtUpFrom(own.head)
+      },
+      woken: step => {
+        // GitHub still tests the entry ahead, so no Event comes while Conductor only watches the queue.
+        if (step.includes('/queueLooked')) return forge.head === level ? closed : undefined
+
+        if (forge.head === own.head && forge.queued) forge.conflicts = true
+
+        return step.endsWith('/target-moved') ? mergedAnother : undefined
+      }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+    expect(run.enqueued).toEqual([own.head, level].map(queuedAt))
     expect(run.questions).toEqual([])
   })
 
