@@ -35,6 +35,7 @@ import { boundChange, EvidenceLimits, looksSecret } from '@kitman/oversight/doma
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
 import * as Duration from 'effect/Duration'
 import * as Predicate from 'effect/Predicate'
@@ -163,21 +164,28 @@ export const pastNewCredential = <A, E extends Error, R>(env: TransferEnv, trans
 export const gitTransfer = (git: RepositoryGit, env: TransferEnv, ...args: Parameters<Git>) =>
   preparing(pastNewCredential(env, git.with({ ...transfer, env })(...args)))
 
+/** How long a transfer that failed for a moment waits before its first retry; each later one waits twice as long. */
+export const TransferRetryWait = Context.Reference<Duration.Input>('kitman/agent-runtime/TransferRetryWait', {
+  defaultValue: () => '2 seconds'
+})
+
 /**
  * A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does, nor
  * one refused for a workflow file. `gitTransfer` has already retried a refused credential of Kitman's.
  */
 const pushTransfer = (git: RepositoryGit, env: TransferEnv, ...args: readonly string[]) =>
-  gitTransfer(git, env, 'push', ...args).pipe(
-    Effect.mapError(pushFailure),
-    Effect.retry({
-      schedule: Schedule.exponential('2 seconds'),
-      times: 3,
-      while: error =>
-        !(error instanceof WorkflowPushRefused) &&
-        !error.message.includes('[rejected]') &&
-        !kitmanCredentialRefused(env, error)
-    })
+  Effect.flatMap(Effect.service(TransferRetryWait), retryWait =>
+    gitTransfer(git, env, 'push', ...args).pipe(
+      Effect.mapError(pushFailure),
+      Effect.retry({
+        schedule: Schedule.exponential(retryWait),
+        times: 3,
+        while: error =>
+          !(error instanceof WorkflowPushRefused) &&
+          !error.message.includes('[rejected]') &&
+          !kitmanCredentialRefused(env, error)
+      })
+    )
   )
 
 /** What git says when the forge, or the way to it, failed for a moment: a 5xx, a dropped connection, a stall. */
@@ -201,13 +209,15 @@ export class ForgeUnreachable extends Data.TaggedError('ForgeUnreachable')<{ rea
 
 /** Retries a transfer through a failure that passes, and fails with ForgeUnreachable once retrying is spent. */
 const throughPassingFailures = <A, E extends Error, R>(transfer: Effect.Effect<A, E, R>) =>
-  transfer.pipe(
-    Effect.retry({
-      schedule: Schedule.exponential('2 seconds').pipe(Schedule.jittered),
-      times: 4,
-      while: passes
-    }),
-    Effect.mapError(error => (passes(error) ? new ForgeUnreachable({ message: error.message }) : error))
+  Effect.flatMap(Effect.service(TransferRetryWait), retryWait =>
+    transfer.pipe(
+      Effect.retry({
+        schedule: Schedule.exponential(retryWait).pipe(Schedule.jittered),
+        times: 4,
+        while: passes
+      }),
+      Effect.mapError(error => (passes(error) ? new ForgeUnreachable({ message: error.message }) : error))
+    )
   )
 
 /**

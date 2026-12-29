@@ -17,7 +17,7 @@ import { createServer } from 'node:https'
 import { runCheckouts } from './agent-step-executor'
 import { runCommand } from './command'
 import type { CommandRepositories } from './command-repositories'
-import { originLostAfter } from './contended-reference.test-support'
+import { originLostAfter, withoutRetryWaits } from './contended-reference.test-support'
 import { listening, portOf } from './half-close.test-support'
 import { verificationExecutor } from './verification-executor'
 
@@ -896,6 +896,7 @@ describe('a command or deploy whose repository can no longer be fetched as it is
     'is left for Kitman to offer again, having run nothing, whichever of its fetches is lost',
     () =>
       Effect.forEach(setUps, settingUp, { concurrency: 'unbounded', discard: true }).pipe(
+        withoutRetryWaits,
         Effect.scoped,
         Effect.provide(BunServices.layer)
       ),
