@@ -28,6 +28,7 @@ import {
   type RunActionSummary,
   RunActorRef,
   type RunList,
+  type RunContext,
   type RunResourceRef,
   type RunRecovery,
   type RunSteerSent,
@@ -718,7 +719,7 @@ const resumeRunIn = (
       .select({
         id: runVerifications.id,
         deferredName: runVerifications.deferredName,
-        runsOnce: sql<boolean>`${runVerifications.commandJson} is not null or ${runVerifications.deployJson} is not null`
+        runsOnce: sql<boolean>`(${runVerifications.commandJson} is not null and ${runVerifications.heldWorkJson} is null) or ${runVerifications.deployJson} is not null`
       })
       .from(runVerifications)
       .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
@@ -920,10 +921,13 @@ const resumeRunIn = (
     }
 
     // A failed verification is offered to a Runner again under its own id, which its Step looks it up by.
+    const offeredAgain: string[] = []
+
     for (const verification of failedVerifications) {
       if (!unfinished(verification.deferredName)) continue
 
-      // A command or deploy runs once for its Step name, so its failure is replayed; its host may be fixed since.
+      // A command or deploy runs once for its Step name, so its failure is replayed; its host may be fixed since. A
+      // command whose finished work is held is only pushed again.
       if (verification.runsOnce) {
         yield* tx
           .update(workUnits)
@@ -933,6 +937,7 @@ const resumeRunIn = (
       }
 
       retried.push(verification.deferredName)
+      offeredAgain.push(verification.id)
 
       yield* tx
         .update(runVerifications)
@@ -975,6 +980,7 @@ const resumeRunIn = (
           eq(questions.runId, runId),
           eq(questions.status, 'cancelled'),
           isNotNull(questions.deferredName),
+          or(isNull(questions.heldVerificationId), inArray(questions.heldVerificationId, offeredAgain)),
           stopped.size === 0 ? undefined : notInArray(questions.deferredName, [...stopped])
         )
       )
@@ -1767,6 +1773,7 @@ export const RunOperationsLive = Layer.effect(
       readonly retries?: string
       readonly buildExcept?: readonly string[]
       readonly inputNotTheirs?: boolean
+      readonly releaseNowByHuman?: boolean
     }) =>
       store.admit({
         workspaceId: input.workspaceId,
@@ -1788,7 +1795,8 @@ export const RunOperationsLive = Layer.effect(
         ...(input.overrideBlockers === true ? { overrideBlockers: true } : undefined),
         ...(input.buildExcept === undefined ? undefined : { buildExcept: input.buildExcept }),
         ...(input.retries === undefined ? undefined : { retries: input.retries }),
-        ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined)
+        ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined),
+        ...(input.releaseNowByHuman === true ? { releaseNowByHuman: true } : undefined)
       })
 
     /** The Task an id, or any key it has had, names in the Workspace, with its Type's Outcome and default Loop. */
@@ -1979,6 +1987,10 @@ export const RunOperationsLive = Layer.effect(
 
       return missionId === undefined ? { missionId, visionId: input.visionId } : { missionId, visionId: undefined }
     }
+
+    /** The Mission, else the Vision, a Run with no Task was started for. */
+    const subjectOf = (context: RunContext | null) =>
+      context?.mission === undefined ? { visionId: context?.vision?.id } : { missionId: context.mission.id }
 
     /** A Run started for a Mission or Vision needs a requester who can see it. */
     const requireSubjectSeen = (input: {
@@ -2933,6 +2945,17 @@ export const RunOperationsLive = Layer.effect(
               const reuses =
                 taskId !== null && loop === buildLoopId && from.parentRunId === null && input.fresh !== true
 
+              // Without its Mission, a rerun would be held to none of the Mission's rules, such as its delivery grant.
+              const subject =
+                rerun && taskId === null && from.parentRunId === null ? subjectOf(from.contextJson) : undefined
+
+              if (subject !== undefined)
+                yield* requireSubjectSeen({
+                  workspaceId: from.workspaceId,
+                  requestedByUserId: input.requestedByUserId,
+                  ...subject
+                })
+
               return yield* db.transaction(() =>
                 Effect.gen(function* () {
                   if (taskId !== null) yield* lockTask(taskId)
@@ -2955,11 +2978,17 @@ export const RunOperationsLive = Layer.effect(
                       loop,
                       input: launch.input,
                       ...(taskId === null ? undefined : { taskId }),
+                      ...subject,
                       actor: input.actor,
                       requestedByUserId: input.requestedByUserId,
                       overrideBlockers: input.overrideBlockers,
                       inputNotTheirs:
                         built !== undefined || !RuntimeType.isString(from.triggerJson.metadata?.['inputGivenBy']),
+                      releaseNowByHuman:
+                        rerun &&
+                        built === undefined &&
+                        input.actor.actorType === 'human' &&
+                        from.triggerJson.metadata?.['releaseNowByHuman'] === true,
                       // A rerun of a failed Child Run is its parent's Child Run when that parent awaits it with `childRetried`.
                       ...(rerun ? { retries: from.id } : undefined)
                     })

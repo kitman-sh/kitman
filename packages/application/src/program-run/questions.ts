@@ -1431,8 +1431,14 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     const approves = question.approvesChangeRequestId
     const deploys = question.approvesDeployId
 
-    // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy.
-    const resumes = question.deferredName !== null && !question.settlesAsEvent && approves === null && deploys === null
+    // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy. So does one
+    // about held work: its Run waits on the verification that pushes it.
+    const resumes =
+      question.deferredName !== null &&
+      !question.settlesAsEvent &&
+      approves === null &&
+      deploys === null &&
+      question.heldVerificationId === null
 
     if (approves !== null)
       yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)

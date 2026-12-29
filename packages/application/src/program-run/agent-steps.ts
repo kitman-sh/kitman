@@ -20,6 +20,7 @@ import {
   type HarnessHoldReason,
   type HarnessProviders,
   type PassOverReason,
+  type RefusedPush,
   type SkippedChoice,
   type StepRestart,
   type WorkDomain,
@@ -111,6 +112,8 @@ import {
   type TeamReach
 } from './shared'
 import { manifestOf } from './admission'
+import { lockMissionEventWaitsIn } from './questions'
+import { agentAsked, askAboutRefusedPushIn, stepWaitsOnQuestion } from './refused-push'
 import { type EnvironmentClaim, holdUnlessItFits, leavesOut, sizeInEnvironment } from './environment-room'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { resolveRunStepRouting, routedThatCanRun, runnerMeetsFleetBestForAttempt } from './model-routing'
@@ -232,6 +235,8 @@ export interface AgentStepsStore {
       readonly sandboxBackends: readonly string[]
       /** The Runner reports it applies a merged change; otherwise it is offered no `applyChange` Step. */
       readonly appliesChanges?: boolean
+      /** The Runner reports it pushes finished work held for a person; otherwise it is offered none. */
+      readonly pushesFinishedWork?: boolean
       /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
       readonly readsProfiles?: boolean
       /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
@@ -279,6 +284,11 @@ export interface AgentStepsStore {
   }) => Effect.Effect<void, Error>
   /** Replaces the StepAttempt's checkpoint; its session names a checkpoint file the attempt kept. */
   readonly recordCheckpoint: (lease: ProgramLease, checkpoint: StepCheckpoint) => Effect.Effect<void, Error>
+  /** Asks a person about a push of the Step the forge refused, as `askAboutRefusedPushIn` says. */
+  readonly askAboutRefusedPush: (
+    lease: ProgramLease,
+    refused: RefusedPush & { readonly commit?: string | undefined }
+  ) => Effect.Effect<void, Error>
   /**
    * The last checkpoint the Step's earlier attempts left, for a retried StepAttempt to continue from, its session as a
    * presigned GET; without object storage the session is left out.
@@ -346,6 +356,8 @@ type StepClaimant = TeamReach &
     readonly sandboxBackends: readonly string[]
     /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
     readonly appliesChanges?: boolean | undefined
+    /** The Runner pushes finished work held for a person; otherwise it is offered none. */
+    readonly pushesFinishedWork?: boolean | undefined
     /** The Runner reads the base's Repository Profile; otherwise it is offered no Step in a repository. */
     readonly readsProfiles?: boolean | undefined
     /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
@@ -433,7 +445,8 @@ export const parkedOnQuestion = (q: Pick<Transaction, 'select'>) =>
         eq(questions.runId, stepAttempts.runId),
         eq(questions.status, 'open'),
         eq(questions.stepKey, stepAttempts.stepKey),
-        isNotNull(questions.stepAttemptId)
+        isNotNull(questions.stepAttemptId),
+        stepWaitsOnQuestion
       )
     )
 
@@ -556,6 +569,8 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
       : undefined,
     // A Runner from before applyChange would run it as agent work, and push what the agent left.
     input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`,
+    // A Runner from before held work would run the agent again and complete the Step with its earlier Output.
+    input.pushesFinishedWork === true ? undefined : sql`${stepAttempts.launchJson}->'finishedWork' IS NULL`,
     // A Runner from before Repository Profiles would run it without the repository's constraints, hosts and after-merge.
     input.readsProfiles === true ? undefined : isNull(stepAttempts.repoBindingId),
     inProject(platformAmong(stepPlatform, platforms))
@@ -916,7 +931,8 @@ export const agentStepsStore = ({
               and(
                 eq(questions.runId, attempt.runId),
                 eq(questions.stepKey, attempt.stepKey),
-                isNotNull(questions.stepAttemptId)
+                isNotNull(questions.stepAttemptId),
+                agentAsked
               )
             )
             .orderBy(desc(questions.createdAt))
@@ -951,7 +967,11 @@ export const agentStepsStore = ({
             handoff,
             // Steers are for the agents doing the Run's work; a judge, a base sync or a side job reads only its brief.
             steering:
-              judge || isBaseSync(attempt) || isChangeApply(attempt) || launch.steers === 'leave'
+              judge ||
+              isBaseSync(attempt) ||
+              isChangeApply(attempt) ||
+              launch.steers === 'leave' ||
+              launch.finishedWork === true
                 ? []
                 : yield* takeQueuedSteers(tx, attempt.runId, { stepAttemptId: attempt.id, leaseId: unit.leaseId }),
             ...(asked === undefined
@@ -1008,7 +1028,7 @@ export const agentStepsStore = ({
         .select({
           outputSubmitted: sql<boolean>`${stepAttempts.submittedOutputJson} IS NOT NULL`,
           outputMerged: sql<boolean>`COALESCE(${stepAttempts.submittedOutputJson} ->> 'status' = CASE WHEN ${stepAttempts.launchJson} -> 'applyChange' IS NULL THEN 'merged' ELSE 'applied' END, false)`,
-          questionOpen: sql<boolean>`EXISTS (SELECT 1 FROM ${questions} WHERE ${questions.runId} = ${stepAttempts.runId} AND ${questions.stepAttemptId} = ${stepAttempts.id} AND ${questions.status} = 'open')`
+          questionOpen: sql<boolean>`EXISTS (SELECT 1 FROM ${questions} WHERE ${questions.runId} = ${stepAttempts.runId} AND ${questions.stepAttemptId} = ${stepAttempts.id} AND ${questions.status} = 'open' AND ${stepWaitsOnQuestion})`
         })
         .from(stepAttempts)
         .where(eq(stepAttempts.id, lease.workUnitId))
@@ -1036,6 +1056,15 @@ export const agentStepsStore = ({
         yield* recordCheckpoint(tx, attempt, checkpoint, yield* currentDate)
       })
     ),
+  askAboutRefusedPush: (lease, refused) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          yield* lockMissionEventWaitsIn(tx, lease)
+          yield* askAboutRefusedPushIn(tx, yield* requireStepLease(tx, lease), refused, yield* currentDate)
+        })
+      )
+      .pipe(noticed),
   resumePoint: lease =>
     Effect.gen(function* () {
       const point = yield* db.transaction(tx =>
@@ -1473,6 +1502,7 @@ const freshLaunch = (launch: ProgramStepLaunch): ProgramStepLaunch => {
     setupPromptRestarts: _promptRestarts,
     forgeRestarts: _forgeRestarts,
     harnessErrorRestarted: _errorRestarted,
+    finishedWork: _finished,
     ...fresh
   } = withChoice(launch, firstChoice(launchChoices(launch)))
 
@@ -1757,16 +1787,20 @@ const startNextAttempt = (
   notBefore?: Date
 ) =>
   Effect.gen(function* () {
+    // Finished work held for a person stays finished: the next attempt pushes it, and completes with its Output.
+    const finished = attempt.launchJson?.finishedWork === true
+
     yield* tx
       .update(stepAttempts)
       .set({ status: 'failed', failureSummary: safeFailureSummary(failureSummary), completedAt: now, updatedAt: now })
       .where(eq(stepAttempts.id, attempt.id))
     yield* settleWorkUnit(tx, unit.id, 'failed', now)
     yield* failPendingSteers(tx, attempt.id)
+    // The next attempt goes on from the work Kitman asks about, so that Question stays.
     yield* tx
       .update(questions)
       .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
-      .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open')))
+      .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open'), stepWaitsOnQuestion))
 
     const [retry] = yield* tx
       .insert(stepAttempts)
@@ -1774,14 +1808,14 @@ const startNextAttempt = (
         ...attempt,
         id: createId(),
         attempt: attempt.attempt + 1,
-        launchJson,
+        launchJson: finished && launchJson !== null ? { ...launchJson, finishedWork: true } : launchJson,
         ...nothingSpent,
         retryOfAttemptId: attempt.id,
         status: 'waiting',
         briefJson: null,
         outputRejections: 0,
         failureSummary: null,
-        submittedOutputJson: null,
+        submittedOutputJson: finished ? attempt.submittedOutputJson : null,
         terminalIdempotencyKey: null,
         startedAt: null,
         completedAt: null,
