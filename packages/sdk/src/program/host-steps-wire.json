@@ -6441,6 +6441,32 @@
               "required": ["releaseTrigger"],
               "additionalProperties": true
             }
+          },
+          "deliveryGrant": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "ceiling": {
+                "type": "string",
+                "enum": ["merge", "tag", "deploy"]
+              },
+              "deployTargets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "grantedBy": {
+                "type": "string"
+              },
+              "expiresAt": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "ceiling", "deployTargets", "grantedBy"],
+            "additionalProperties": true
           }
         },
         "required": ["question", "run", "mission"],

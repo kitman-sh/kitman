@@ -94,6 +94,19 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 
 ## From `@kitman-sh/software-engineering`
 
+### `runnerStopped`
+
+`steps.runnerStopped` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/runner-stopped.ts`](../../kits/software-engineering/src/runner-stopped.ts). Called by Conductor.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `revision` | `string` | yes |  |
+| `logs` | `({ name, log })[]` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ stopped: string[]; summary: string }` |
+
 ### `currentCriteria`
 
 Not exported: another Step of [`kits/software-engineering/src/current-criteria.ts`](../../kits/software-engineering/src/current-criteria.ts) calls it. Called by Build.
@@ -416,19 +429,6 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | `NotDeployed` | error | `reason` |
 | `DeployFailed` | error | `status`, `reason`, `leftUndeployed?` |
 
-### `runnerStopped`
-
-`steps.runnerStopped` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/runner-stopped.ts`](../../kits/software-engineering/src/runner-stopped.ts). Called by Conductor.
-
-| Payload field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `revision` | `string` | yes |  |
-| `logs` | `({ name, log })[]` | yes |  |
-
-| Outcome | Kind | Carries |
-| --- | --- | --- |
-| (untagged) | result | `{ stopped: string[]; summary: string }` |
-
 ### `trainWatched`
 
 `steps.trainWatched` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/train.ts`](../../kits/software-engineering/src/train.ts). Called by Conductor.
@@ -740,7 +740,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Onward` | result | `at`, `stale?` |
+| `Onward` | result | `at`, `stale?`, `passedIn?` |
 | `FailedAgain` | result | `checks`, `stopped?` |
 | `NeedsYou` | result | `at`, `reason`, `conflicts?` |
 

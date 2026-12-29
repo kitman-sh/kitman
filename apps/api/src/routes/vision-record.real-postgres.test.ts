@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import {
   createId,
@@ -470,6 +470,8 @@ const read = <Item = JsonObject>(kind: VisionRecordKind, query: Record<string, s
 afterAll(() => runtime.dispose())
 
 contract("What the agent of a Vision's PM reads", () => {
+  beforeAll(() => Effect.runPromise(Effect.all([app, seeded], { discard: true })))
+
   it.live(
     "is the Vision's Runs and Builds with their failures and what they and the Runs below them spent",
     () =>

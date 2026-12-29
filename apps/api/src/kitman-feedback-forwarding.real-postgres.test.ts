@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { FeedbackForwarder, FeedbackForwarderFromConfig, KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -163,6 +163,8 @@ const sendPreviewed = (text: string) =>
   )
 
 contract("forwarding Kitman Feedback from a control plane without Kitman's Workspace on real PostgreSQL", () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(seeded)))
+
   it.live(
     'stores a sent Feedback, forwards exactly its previewed payload, and reads its status when its sender reads it',
     () =>
