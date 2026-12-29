@@ -403,7 +403,8 @@ describe('DeliveryForge on GitLab', () => {
    * someone else pushed in the meantime, and `amended` one with other changes under the same message and author.
    * `lag` is how many looks GitLab is still rebasing for, and `stuck` the merge status it keeps once rebased.
    * `rebased` has it rebased onto `main` already, as a person or an earlier attempt left it. `fails` has GitLab give up
-   * each rebase, finding a conflict with `main` too or none, and `synced` has its head merge its target in.
+   * each rebase, finding a conflict with `main` too or none, and `synced` has its head merge its target in. `collapsed`
+   * leaves the lines out of the comparison, as GitLab does for a large file, so only the patch ids tell `amended`.
    */
   const behind = (
     options: {
@@ -419,6 +420,7 @@ describe('DeliveryForge on GitLab', () => {
       readonly rebased?: boolean
       readonly fails?: 'conflicting' | 'clean'
       readonly synced?: boolean
+      readonly collapsed?: boolean
     } = {}
   ) => {
     let failed = false
@@ -490,9 +492,23 @@ describe('DeliveryForge on GitLab', () => {
 
         return {
           commits: [commit(to, to === B ? A : from)],
-          diffs: [{ old_path: 'a.ts', new_path: 'a.ts', diff: `${hunk}\n context\n-old\n${added}\n` }]
+          diffs: [
+            {
+              old_path: 'a.ts',
+              new_path: 'a.ts',
+              diff: options.collapsed === true ? '' : `${hunk}\n context\n-old\n${added}\n`
+            }
+          ]
         }
       }
+
+      if (at(request, '/merge_requests/7/versions'))
+        return [
+          ...(rebases > 0
+            ? [{ head_commit_sha: head, patch_id_sha: options.amended === true ? '2'.repeat(40) : '1'.repeat(40) }]
+            : []),
+          { head_commit_sha: B, patch_id_sha: '1'.repeat(40) }
+        ]
 
       if (at(request, '/merge_requests/7/merge')) {
         if (request.body.sha !== head) return response({ message: 'SHA does not match HEAD of source branch' }, 409)
@@ -720,6 +736,38 @@ describe('DeliveryForge on GitLab', () => {
         code: 'SOURCE_REWRITTEN'
       })
       expect(puts(sent)).toEqual(['/merge_requests/7/rebase'])
+    })
+  )
+
+  it.live('proves a rebase by the patch ids where GitLab leaves out the lines of a large file', () =>
+    Effect.gen(function* () {
+      const same = gitlab(behind({ collapsed: true }))
+      const amended = gitlab(behind({ collapsed: true, amended: true }))
+
+      expect(yield* same.forge.mergeWhenReady(behindMain, { rebase: true, pause: 0 })).toEqual({
+        revision: E,
+        head: 'c1'.padEnd(40, '0')
+      })
+      expect(yield* Effect.flip(amended.forge.mergeWhenReady(behindMain, { rebase: true, pause: 0 }))).toMatchObject({
+        code: 'SOURCE_REWRITTEN'
+      })
+      expect(puts(amended.sent)).toEqual(['/merge_requests/7/rebase'])
+    })
+  )
+
+  it.live('refuses a rebase of a large file GitLab gives no patch id for', () =>
+    Effect.gen(function* () {
+      const collapsed = behind({ collapsed: true })
+
+      const { forge } = gitlab(request =>
+        at(request, '/merge_requests/7/versions')
+          ? [{ head_commit_sha: 'c1'.padEnd(40, '0'), patch_id_sha: null }, { head_commit_sha: B }]
+          : collapsed(request)
+      )
+
+      expect(yield* Effect.flip(forge.mergeWhenReady(behindMain, { rebase: true, pause: 0 }))).toMatchObject({
+        code: 'SOURCE_REWRITTEN'
+      })
     })
   )
 
@@ -951,11 +999,19 @@ describe('DeliveryForge on GitLab', () => {
     const rebasedHead = 'c1'.padEnd(40, '0')
 
     /**
-     * A ticket rebased onto `main` after its built head `B` had merged an older `main` in, which the rebase dropped;
-     * `pushed` adds a commit on top of the rebased ones.
+     * A ticket whose Build committed, fixed its Review's findings and then merged an older `main` in as its head `B`,
+     * before a rebase onto `main` dropped that merge; `pushed` adds a commit on top of the rebased ones.
      */
-    const rebasedPastItsMerge = (options: { readonly amended?: boolean; readonly pushed?: boolean } = {}) => {
-      const rebased = behind({ ...unmarked, rebased: true, checks: 2, amended: options.amended === true })
+    const rebasedPastItsMerge = (
+      options: { readonly amended?: boolean; readonly pushed?: boolean; readonly collapsed?: boolean } = {}
+    ) => {
+      const rebased = behind({
+        ...unmarked,
+        rebased: true,
+        checks: 2,
+        amended: options.amended === true,
+        collapsed: options.collapsed === true
+      })
 
       const work = {
         id: 'f'.repeat(40),
@@ -966,25 +1022,39 @@ describe('DeliveryForge on GitLab', () => {
         authored_date: '2026-11-14T10:00:00Z'
       }
 
+      const fix = {
+        ...work,
+        id: '9'.repeat(40),
+        parent_ids: [work.id],
+        message: 'Review fixes',
+        authored_date: '2026-11-14T10:30:00Z'
+      }
+
       const baseSync = {
         ...work,
         id: B,
-        parent_ids: [work.id, C],
+        parent_ids: [fix.id, C],
         message: "Merge remote-tracking branch 'origin/main'",
         authored_date: '2026-11-14T11:00:00Z'
       }
 
-      const replayed = { ...work, id: '1'.repeat(40), parent_ids: [D] }
-      const pushed = { ...work, id: rebasedHead, parent_ids: [replayed.id], message: 'Another change' }
+      const replayedWork = { ...work, id: '1'.repeat(40), parent_ids: [D] }
+
+      const replayedFix = {
+        ...fix,
+        id: options.pushed === true ? '2'.repeat(40) : rebasedHead,
+        parent_ids: [replayedWork.id]
+      }
+
+      const pushed = { ...work, id: rebasedHead, parent_ids: [replayedFix.id], message: 'Another change' }
+      const replayed = [replayedWork, replayedFix, ...(options.pushed === true ? [pushed] : [])]
 
       return (request: Sent) => {
         const answer = rebased(request)
 
         if (!at(request, '/repository/compare') || answer instanceof Response || !isJsonObject(answer)) return answer
 
-        if (request.url.searchParams.get('to') === B) return { ...answer, commits: [work, baseSync] }
-
-        return options.pushed === true ? { ...answer, commits: [replayed, pushed] } : answer
+        return { ...answer, commits: request.url.searchParams.get('to') === B ? [work, fix, baseSync] : replayed }
       }
     }
 
@@ -1004,7 +1074,8 @@ describe('DeliveryForge on GitLab', () => {
 
     it.live.each([
       ['a commit was pushed after the rebase', { pushed: true }],
-      ['the rebased changes differ from the built ones', { amended: true }]
+      ['the rebased changes differ from the built ones', { amended: true }],
+      ['a large file differs, whose lines GitLab leaves out', { amended: true, collapsed: true }]
     ] as const)('hands a ticket whose merge a rebase dropped back as moved when %s', ([, options]) =>
       Effect.gen(function* () {
         const { forge, sent } = gitlab(rebasedPastItsMerge(options))

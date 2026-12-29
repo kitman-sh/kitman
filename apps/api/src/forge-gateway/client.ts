@@ -313,7 +313,7 @@ export class ForgeClient {
 
   /**
    * What `head` has from where it forked off `base`: its commits, oldest first, and each file's change, as the lines
-   * it removes and adds. A file the forge sends no patch for has no `lines`.
+   * it removes and adds. A file whose changed lines the forge leaves out, as GitLab does for a large one, has no `lines`.
    */
   changesSince(base: string, head: string) {
     return Effect.andThen(requireVerb(this.provider, 'contents.compare', 'comparing commits'), () =>
@@ -330,7 +330,7 @@ export class ForgeClient {
               path: file.path,
               previousPath: file.previousPath,
               status: file.status,
-              lines: file.patch === undefined ? undefined : changedLines(file.patch)
+              lines: changedLines(file.patch ?? '') || undefined
             }))
             .toSorted((left, right) => left.path.localeCompare(right.path))
         }))
@@ -907,6 +907,15 @@ export class ForgeClient {
 
   isRebasing(number: string) {
     return this.raw().isRebasing(this.repo, number)
+  }
+
+  /** Whether the forge gives two heads the ChangeRequest has had the same patch id: the same changes, wherever they sit. */
+  samePatch(number: string, head: string, other: string) {
+    return Effect.map(this.raw().patchIds(this.repo, number), patchIds => {
+      const patchId = patchIds.get(head.toLowerCase())
+
+      return patchId !== undefined && patchId === patchIds.get(other.toLowerCase())
+    })
   }
 
   createBranch(branch: string, sha: string) {

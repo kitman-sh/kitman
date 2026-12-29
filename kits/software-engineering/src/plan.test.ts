@@ -499,6 +499,7 @@ describe('plan', () => {
         })
 
         expect(merging).toEqual([{ changeRequestId: 'cr-api', head: 'r-api', rebase: true }])
+        expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual(['merged'])
         expect(builds(run).map(([step]) => step)).toEqual(['ticketBuilt[api]/buildTried/build'])
         expect(run.questions.filter(question => question.step.endsWith('/conflict'))).toEqual([])
       })
