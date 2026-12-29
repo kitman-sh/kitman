@@ -126,12 +126,21 @@ const watchLooks = 28
 
 /**
  * How long a look at the forge's merge queue waits for an Event before it reads the queue, as GitLab sends none when it
- * drops an entry and a webhook may be lost: short for the first hour, in which a queue usually lands or drops one.
+ * drops an entry and a webhook may be lost.
  */
-const queueLook = (look: number) => (look <= 30 ? ('2 minutes' as const) : ('30 minutes' as const))
+const queueLook = '30 minutes' as const
+
+/** The same while the entry is younger than `freshEntryMillis`. */
+const freshQueueLook = '2 minutes' as const
+
+/** The longest GitHub lets a merge queue wait for an entry's checks: 6 hours. */
+const freshEntryMillis = 6 * 60 * 60 * 1000
 
 /** The looks at the forge's merge queue, a week of silent ones, before a person looks why it does not move. */
-const queueLooks = 364
+const queueLooks = 504
+
+/** Looks in a row that could not read the forge's merge queue, before a person looks why. */
+const unreadQueueLooks = 5
 
 /** Times a train or the forge's merge queue may throw a ChangeRequest out, at whatever heads, before a person looks. */
 const evictionLimit = 3
@@ -2743,7 +2752,7 @@ const dequeuedFor = ({ payload }: LoopEvent) =>
 
 /** What a look at the forge's merge queue found. */
 export class QueueLooked extends Schema.TaggedClass<QueueLooked>()('QueueLooked', {
-  status: Schema.Literals(['queued', 'merged', 'closed', 'evicted', 'removed']),
+  status: Schema.Literals(['queued', 'merged', 'closed', 'evicted', 'removed', 'unread']),
   revision: Schema.optional(Schema.String),
   why: Schema.optional(Schema.String),
   /** The checks that failed in the queue, where the forge says. */
@@ -2752,10 +2761,13 @@ export class QueueLooked extends Schema.TaggedClass<QueueLooked>()('QueueLooked'
 }) {}
 
 /** The removal `queue` tells of, unless it is of an earlier entry: GitHub dates one in whole seconds. */
-const removedSince = ({ removed }: MergeQueue, since: string | undefined) =>
-  removed === undefined || (since !== undefined && Date.parse(removed.at) + 1000 <= Date.parse(since))
+const removalOf = ({ removed }: MergeQueue, enteredAt: string | undefined) =>
+  removed === undefined || (enteredAt !== undefined && Date.parse(removed.at) + 1000 <= Date.parse(enteredAt))
     ? undefined
     : removed
+
+const isFreshEntry = (enteredAt: string | undefined, now: string | undefined) =>
+  enteredAt === undefined || now === undefined || Date.parse(now) - Date.parse(enteredAt) < freshEntryMillis
 
 const evictedFor = (reason: string | undefined, failedChecks: readonly string[] = []) =>
   new QueueLooked({
@@ -2775,18 +2787,25 @@ const closedFrom = (event: LoopEvent) =>
       })
     : new QueueLooked({ status: 'closed' })
 
-/** Waits the `look`th look for the forge's merge queue to land the ChangeRequest or throw it out, since `since`. */
+/**
+ * Waits one look for the forge's merge queue to land the ChangeRequest or throw it out, since `since`. An Event may
+ * arrive late and tell of an entry before the one of `enteredAt`, so what the queue says itself goes before it.
+ */
 export const queueLooked = step('queueLooked', {
-  payload: { changeRequestId: Schema.String, since: Schema.optional(Schema.String), look: Schema.optional(Schema.Int) },
+  payload: {
+    changeRequestId: Schema.String,
+    since: Schema.optional(Schema.String),
+    enteredAt: Schema.optional(Schema.String)
+  },
   success: QueueLooked,
-  run: ({ changeRequestId, since, look = 1 }) =>
+  run: ({ changeRequestId, since, enteredAt = since }) =>
     Effect.gen(function* () {
       const closing = { event: 'change_request.closed', filter: { changeRequestId } }
       const news = { filter: { changeRequestId }, ...(since === undefined ? undefined : { since }) }
 
       const woke = yield* waitFor('moved', {
         ...closing,
-        timeout: queueLook(look),
+        timeout: isFreshEntry(enteredAt, since) ? freshQueueLook : queueLook,
         or: [
           { event: 'change_request.dequeued', ...news },
           { event: 'change_request.pipeline', ...news },
@@ -2797,22 +2816,14 @@ export const queueLooked = step('queueLooked', {
       if (woke?.type === closing.event) return closedFrom(woke)
       const told = woke?.type === 'change_request.dequeued' ? dequeuedFor(woke) : undefined
 
-      if (told !== undefined && saysManual(told)) return new QueueLooked({ status: 'removed' })
-
-      const toldEvicted = told !== undefined && !saysMerged(told)
-
       const queue = yield* mergeQueue('queue', { changeRequestId }).pipe(
-        // An Event that says why is enough to act on without the names of the checks.
-        Effect.catchTag('StepFailed', failed => (toldEvicted ? Effect.undefined : Effect.fail(failed)))
+        Effect.catchTag('StepFailed', ({ reason }) => Effect.succeed({ unread: reason }))
       )
 
-      const removed = queue === undefined ? undefined : removedSince(queue, since)
+      if ('queued' in queue && queue.queued) return new QueueLooked({ status: 'queued', readAt: queue.readAt })
 
-      if (toldEvicted) return evictedFor(told, removed?.failedChecks)
-
-      if (queue?.queued === true) return new QueueLooked({ status: 'queued', readAt: queue.readAt })
-
-      if (removed !== undefined && saysManual(removed.reason)) return new QueueLooked({ status: 'removed' })
+      const removed = 'queued' in queue ? removalOf(queue, enteredAt) : undefined
+      const reason = removed?.reason ?? told
 
       if (removed === undefined || saysMerged(removed.reason)) {
         // It leaves the queue as it merges too, which its closing says a moment later.
@@ -2823,7 +2834,12 @@ export const queueLooked = step('queueLooked', {
         if (closed !== undefined) return closedFrom(closed)
       }
 
-      return evictedFor(removed?.reason ?? told, removed?.failedChecks)
+      if ('unread' in queue && (reason === undefined || saysMerged(reason)))
+        return new QueueLooked({ status: 'unread', why: queue.unread })
+
+      if (reason !== undefined && saysManual(reason)) return new QueueLooked({ status: 'removed' })
+
+      return evictedFor(reason, removed?.failedChecks)
     })
 })
 
@@ -2858,14 +2874,24 @@ export const queueLanded = step('queueLanded', {
         return evictedOut(charge, at, head, `The forge would not put it in its merge queue: ${entered.reason}`)
 
       let since = readAt
+      let unread = 0
 
       for (let look = 1; look <= queueLooks; look++) {
-        const found = yield* queueLooked({ changeRequestId, since, look })
+        const found = yield* queueLooked({ changeRequestId, since, enteredAt: readAt })
+        unread = found.status === 'unread' ? unread + 1 : 0
 
         switch (found.status) {
           case 'queued':
             since = found.readAt
             continue
+
+          case 'unread':
+            if (unread < unreadQueueLooks) continue
+
+            return new NeedsYou({
+              at,
+              reason: `The merge queue of ${target} could not be read ${unread} times in a row: ${found.why}`
+            })
 
           case 'merged':
             return found.revision === undefined

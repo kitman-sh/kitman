@@ -1074,7 +1074,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | --- | --- | --- | --- |
 | `changeRequestId` | `string` | yes |  |
 | `since` | `string` | no |  |
-| `look` | `number` | no |  |
+| `enteredAt` | `string` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
