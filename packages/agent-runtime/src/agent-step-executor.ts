@@ -1647,10 +1647,12 @@ const policiesOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit) =>
 
 /**
  * Holds the Run to the constraints a Runner read in its Repository Profile, naming those it was not held to yet, which
- * the agent's brief predates, and tells Kitman a platform it did not know; a Run Kitman could not hold to them, or of a
- * platform the Runner does not run, fails the Work Unit.
+ * the agent's brief predates, and tells Kitman a platform or a deploy's need of an SSH agent it did not know; a Run
+ * Kitman could not hold to them, or of a platform the Runner does not run, fails the Work Unit.
  */
-export const holdProfileConstraints = <W extends { readonly projectPlatform?: ProjectPlatform }>(
+export const holdProfileConstraints = <
+  W extends { readonly projectPlatform?: ProjectPlatform; readonly deployNeedsSshAgent?: true }
+>(
   runner: {
     readonly holdConstraints?: (work: W, profile: ProfileConstraints) => Effect.Effect<HeldConstraints, Error>
     readonly projectPlatforms?: readonly ProjectPlatform[]
@@ -1664,15 +1666,16 @@ export const holdProfileConstraints = <W extends { readonly projectPlatform?: Pr
     const { platform } = profile
     const { holdConstraints: hold, projectPlatforms: runs = ['linux', 'macos'] } = runner
     const constrains = profile.constraints.length > 0
+    const known = platform === work.projectPlatform && profile.deployNeedsSshAgent === work.deployNeedsSshAgent
 
     const { added } =
-      hold === undefined || (!constrains && platform === work.projectPlatform)
+      hold === undefined || (!constrains && known)
         ? { added: [] }
         : yield* hold(work, profile).pipe(
             Effect.catch(error =>
               constrains
                 ? Effect.fail(error)
-                : Effect.as(Effect.logWarning('runner_platform_not_recorded', error.message), { added: [] })
+                : Effect.as(Effect.logWarning('runner_profile_not_recorded', error.message), { added: [] })
             )
           )
 

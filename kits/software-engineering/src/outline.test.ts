@@ -66,7 +66,7 @@ describe('the shipped Loops read for their outlines', () => {
       'mission-update': 6,
       pm: 63,
       'pm-mission': 111,
-      release: 35,
+      release: 38,
       'release-set': 6,
       research: 8,
       review: 19,
@@ -167,7 +167,7 @@ describe('the shipped Loops read for their outlines', () => {
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1103' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1117' })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []
@@ -271,13 +271,13 @@ describe('the shipped Loops read for their outlines', () => {
     )
   })
 
-  it('shows Release as its eight Steps and every status it can end with, before a Run starts', async () => {
+  it('shows Release as its nine Steps and every status it can end with, before a Run starts', async () => {
     const outline = (await outlines).get('release') ?? []
     const own = nodesIn(outline, { intoSteps: false })
 
     expect([
       ...new Set(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : [])))
-    ]).toEqual(['deploy', 'gate', 'cut', 'notes', 'adopt', 'approve', 'land', 'publish'])
+    ]).toEqual(['ready', 'deploy', 'gate', 'cut', 'notes', 'adopt', 'approve', 'land', 'publish'])
 
     const statuses = new Set(own.flatMap(node => (node.kind === 'end' ? (node.statuses ?? []) : [])))
 
@@ -286,6 +286,7 @@ describe('the shipped Loops read for their outlines', () => {
         'not_due',
         'gate_failed',
         'services_not_started',
+        'deploy_not_ready',
         'version_taken',
         'nothing_to_release',
         'drafted',
