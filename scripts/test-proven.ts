@@ -1,11 +1,17 @@
 // The whole `test` check of kitman.config.ts. The merge queue ran the whole suite on the very commit that became
 // master's head, so at such a commit this asks GitHub for that result and ends. Anywhere else, and whenever GitHub
 // does not say so, it runs the whole suite: not knowing never fails the check, and never passes it.
+//
+// Only a person's or an agent's own `kitman verify run` of work that is not on master gets the tests nearest the change
+// instead. Kitman keeps no result of that. It keeps a Verification's by tree, and a Release takes one from another
+// branch as its proof, so a Verification never gets the short run, whatever it has checked out.
+import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand, runScript, ScriptError } from './script'
@@ -79,11 +85,37 @@ const provingRun = (commit: string) =>
     return undefined
   })
 
+/**
+ * Whether the Runner or the CLI started this for a `kitman verify run`, by what `KITMAN_WORK_UNIT` lists: the work that
+ * started a process, innermost last, and then the check. Without it, or in any other form, this is not known to be one.
+ */
+export const isVerifyRun = (workUnits: string | undefined) =>
+  (workUnits ?? '')
+    .split(':')
+    .findLast(id => !id.startsWith('check-'))
+    ?.startsWith('verify-run-') === true
+
 type Checkout = {
   readonly git: (...args: readonly string[]) => Effect.Effect<string, { readonly message: string }>
   /** Runs the whole suite, and gives its exit code. */
   readonly runWhole: Effect.Effect<number, { readonly message: string }>
+  /** Runs the tests nearest the change, and gives their exit code. */
+  readonly runAffected: Effect.Effect<number, { readonly message: string }>
+  /** What `KITMAN_WORK_UNIT` has. */
+  readonly workUnits: string | undefined
 }
+
+/** Why this checkout is not a commit of master as it is; undefined when it is one. */
+const offMaster = ({ git }: Pick<Checkout, 'git'>) =>
+  Effect.gen(function* () {
+    if ((yield* git('status', '--porcelain')) !== '') return 'the checkout has uncommitted changes'
+
+    // Without an `origin/master` git fails too.
+    return yield* git('merge-base', '--is-ancestor', 'HEAD', 'origin/master').pipe(
+      Effect.as(undefined),
+      Effect.orElseSucceed(() => 'this commit is not known to be on master')
+    )
+  }).pipe(Effect.orElseSucceed(() => 'git cannot tell what is checked out'))
 
 /** Why the whole suite has to run here, or where GitHub shows that it passed on this very commit. */
 const proofHere = ({ git }: Pick<Checkout, 'git'>) =>
@@ -105,9 +137,22 @@ const proofHere = ({ git }: Pick<Checkout, 'git'>) =>
     Effect.catch(error => Effect.succeed({ because: `no proof could be looked up: ${error.message}` }))
   )
 
-/** Gives the exit code of the whole suite, or 0 where the merge queue passed it on this very commit. */
+/**
+ * Gives the exit code of the whole suite, or 0 where the merge queue passed it on this very commit. In a `kitman verify
+ * run` of work that is not on master, it gives that of the tests nearest the change.
+ */
 export const testProven = (checkout: Checkout) =>
   Effect.gen(function* () {
+    const because = isVerifyRun(checkout.workUnits) ? yield* offMaster(checkout) : undefined
+
+    if (because !== undefined) {
+      yield* Console.log(
+        `Running only the tests nearest the change, as \`bun run test:affected\` does: this is a \`kitman verify run\`, and ${because}. CI runs every test before the merge.`
+      )
+
+      return yield* checkout.runAffected
+    }
+
     const proof = yield* proofHere(checkout)
 
     if ('run' in proof) {
@@ -126,12 +171,10 @@ export const testProven = (checkout: Checkout) =>
 const main = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
-  const exitCode = yield* testProven({
-    git: (...args) =>
-      runCommand('git', args).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
-    runWhole: spawner
+  const run = (script: string) =>
+    spawner
       .spawn(
-        ChildProcess.make('bun', ['run', 'test'], {
+        ChildProcess.make('bun', ['run', script], {
           stdin: 'inherit',
           stdout: 'inherit',
           stderr: 'inherit',
@@ -142,6 +185,13 @@ const main = Effect.gen(function* () {
         Effect.flatMap(child => child.exitCode),
         Effect.scoped
       )
+
+  const exitCode = yield* testProven({
+    git: (...args) =>
+      runCommand('git', args).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+    runWhole: run('test'),
+    runAffected: run('test:affected'),
+    workUnits: Option.getOrUndefined(yield* Config.option(Config.String('KITMAN_WORK_UNIT')))
   })
 
   yield* Effect.sync(() => (process.exitCode = exitCode))

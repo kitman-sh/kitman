@@ -206,7 +206,12 @@ describe('affectedCommands', () => {
 })
 
 test('chooses among the files Vitest runs', () => {
-  const run = ['apps/web/app/a.nuxt.test.ts', 'packages/core/src/a.test.ts', 'scripts/vitest-shard-sequencer.test.ts']
+  const run = [
+    'apps/web/app/a.nuxt.test.ts',
+    'packages/core/src/a.test.ts',
+    'scripts/test-proven.test.ts',
+    'scripts/vitest-shard-sequencer.test.ts'
+  ]
 
   const others = [
     'apps/cli/src/environments-engine.test.ts',
