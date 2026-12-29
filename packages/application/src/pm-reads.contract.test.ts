@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
-import { digestSha256 } from '@kitman/core/crypto'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import { kitVersions, runs } from '@kitman/db'
-import { eq, inArray } from 'drizzle-orm'
+import { inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { KitmanDb } from './db'
 import {
@@ -16,31 +15,26 @@ import {
 } from './pm-runs.test-support'
 import { ProgramRunStore } from './program-run.store'
 import { RunOperations } from './run-operations'
-import { contract, id, workspaceId, seedVisionPm, pmReadsRuntime } from './pm-reads.test-support'
+import { contract, seedVisionPm, pmReadsRuntime } from './pm-reads.test-support'
 
 /** The Vision's PM Run drives six Missions, each with a PM Run of its own, all with long journals. */
 const seed = Effect.gen(function* () {
-  const { subject, runId, visionId, missionPm } = yield* seedVisionPm
+  const { workspaceId, pmLoop, subject, runId, visionId, missionPm } = yield* seedVisionPm
 
   const missionPms = yield* Effect.forEach(Array.from({ length: 6 }), (_, index) =>
     missionPm(String(index), missionPmJournal, { visionId, parentRunId: runId })
   )
 
-  return { subject, runIds: [runId, ...missionPms] }
+  return { workspaceId, pmLoop, subject, runIds: [runId, ...missionPms] }
 })
 
 /** 98 Runs over 66 versions of a Kit as large as Kitman's own, as a Workspace that deploys often lists them. */
-const manyKitVersions = (runIds: readonly string[]) =>
+const manyKitVersions = ({ pmLoop, runIds }: Effect.Success<typeof seed>) =>
   Effect.gen(function* () {
     const db = yield* KitmanDb
     const [likeRun] = yield* db.select().from(runs).where(inArray(runs.id, runIds)).limit(1)
 
-    const [likeVersion] = yield* db
-      .select()
-      .from(kitVersions)
-      .where(eq(kitVersions.bundleDigest, digestSha256(`${id}:pm`, 'hex')))
-
-    if (likeRun === undefined || likeVersion === undefined) return yield* Effect.die('No Run to list more of')
+    if (likeRun === undefined) return yield* Effect.die('No Run to list more of')
 
     const loops = [...(yield* kitOutlines)].map(([loopId, outline]) => ({
       id: loopId,
@@ -54,7 +48,7 @@ const manyKitVersions = (runIds: readonly string[]) =>
     yield* Effect.forEach(versionIds, (versionId, index) =>
       db
         .insert(kitVersions)
-        .values({ ...likeVersion, id: versionId, number: index + 100, status: 'superseded', declarationsJson })
+        .values({ ...pmLoop, id: versionId, number: index + 100, status: 'superseded', declarationsJson })
     )
     yield* db.insert(runs).values(
       Array.from({ length: 98 }, (_, index) => ({
@@ -88,7 +82,7 @@ contract("reading a long-lived Vision's PM, against Postgres", () => {
   afterAll(() => runtime.dispose())
 
   /** Every action of the Vision's PM, read page by page. */
-  const actionsOf = (subject: typeof seeded.subject) =>
+  const actionsOf = ({ workspaceId, subject }: typeof seeded) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
       let page = yield* store.showPm({ workspaceId, subject, limit: 10 })
@@ -115,7 +109,7 @@ contract("reading a long-lived Vision's PM, against Postgres", () => {
                 return yield* Effect.all(
                   {
                     shown: Effect.forEach(seeded.runIds, operations.show, { concurrency: 'unbounded' }),
-                    actions: actionsOf(seeded.subject)
+                    actions: actionsOf(seeded)
                   },
                   { concurrency: 'unbounded' }
                 )
@@ -140,11 +134,11 @@ contract("reading a long-lived Vision's PM, against Postgres", () => {
         const { result, blocked } = yield* Effect.promise(() =>
           runtime.runPromise(
             Effect.gen(function* () {
-              yield* manyKitVersions(seeded.runIds)
+              yield* manyKitVersions(seeded)
               const { list } = yield* RunOperations
 
               return yield* blockedMillisDuring(
-                Effect.forEach(Array.from({ length: 9 }), () => list({ workspaceId, limit: 100 }), {
+                Effect.forEach(Array.from({ length: 9 }), () => list({ workspaceId: seeded.workspaceId, limit: 100 }), {
                   concurrency: 'unbounded'
                 })
               )

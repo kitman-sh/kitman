@@ -23,23 +23,16 @@ import { RunOperationsLive } from './run-operations'
 
 export const contract = testPostgresUrl === undefined ? describe.skip : describe
 
-/** What this file's rows are named after. */
-export const id = `pm-reads-${process.pid}-${wallClockMillis()}-${createId()}`
-
-export const workspaceId = `${id}-workspace`
-
-const owner = UserId.make(`${id}-owner`)
-
 const database = Layer.merge(KitmanDbLive, TasksLive).pipe(
   Layer.provide(kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') }))
 )
 
-/** Deploys the shipped PM Loop `loopId` with its outline, and gives the Kit version. */
-const deployed = (loopId: string) =>
+/** Deploys the shipped PM Loop `loopId` with its outline to a Workspace, and gives the Kit version. */
+const deployed = (workspaceId: string, loopId: string) =>
   Effect.gen(function* () {
     const db = yield* KitmanDb
     const outline = (yield* kitOutlines).get(loopId)
-    const digest = digestSha256(`${id}:${loopId}`, 'hex')
+    const digest = digestSha256(`${workspaceId}:${loopId}`, 'hex')
 
     if (outline === undefined) return yield* Effect.die(`No outline of ${loopId}`)
 
@@ -69,11 +62,17 @@ const journal = (...read: Parameters<typeof journalRows>) =>
     yield* db.insert(runJournalActivities).values(journalRows(...read))
   })
 
-/** A Vision with a PM Run that has a long journal, and what gives a Mission a PM Run of its own with `activities`. */
+/**
+ * A Workspace of its own, as test files share a process: a Vision there with a PM Run that has a long journal, and what
+ * gives a Mission a PM Run of its own with `activities`.
+ */
 export const seedVisionPm = Effect.gen(function* () {
   const db = yield* KitmanDb
   const store = yield* ProgramRunStore
   const now = toDate(wallClockMillis())
+  const id = `pm-reads-${createId()}`
+  const workspaceId = `${id}-workspace`
+  const owner = UserId.make(`${id}-owner`)
 
   yield* db.insert(organizations).values({ id: workspaceId, name: workspaceId, slug: workspaceId, createdAt: now })
   yield* db.insert(users).values({ id: owner, name: owner, email: `${owner}@example.com` })
@@ -81,8 +80,8 @@ export const seedVisionPm = Effect.gen(function* () {
     .insert(members)
     .values({ id: `${owner}-member`, organizationId: workspaceId, userId: owner, role: 'member', createdAt: now })
 
-  yield* deployed('pm')
-  const missionLoop = yield* deployed('pm-mission')
+  const pmLoop = yield* deployed(workspaceId, 'pm')
+  const missionLoop = yield* deployed(workspaceId, 'pm-mission')
 
   const vision = yield* Effect.flatMap(VisionCommands, visions =>
     visions.create({ workspaceId, name: id, status: 'active', ownerId: owner, actor: { type: 'human', id: owner } })
@@ -128,7 +127,7 @@ export const seedVisionPm = Effect.gen(function* () {
       return childId
     })
 
-  return { subject, runId, visionId: vision.id, missionPm }
+  return { workspaceId, pmLoop, subject, runId, visionId: vision.id, missionPm }
 })
 
 /** What the reads run in, against the same Postgres. */
