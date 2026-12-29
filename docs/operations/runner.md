@@ -827,9 +827,9 @@ Verification: max(1, floor(0.85 * effective cores / compute concurrency))
 
 A Runner with 24 cores, an io concurrency of 4 and a compute concurrency of 2 gives each agent 4 threads and each
 Verification 10. An agent's share counts both, as the agents in `io` slots run beside the checks and start builds and
-tests of their own. Checks a Verification runs side by side split its budget. The budget is read from the concurrency in effect as the attempt starts, and stays
-for that attempt. Kitman's value replaces any the Runner's own environment
-sets. A Step whose Secrets, or a `command` Step whose `env`, name one of these variables fails before it starts.
+tests of their own. A Verification runs its checks one at a time, each with its whole budget. The budget is read from the
+concurrency in effect as the attempt starts, and stays for that attempt. Kitman's value replaces any the Runner's own
+environment sets. A Step whose Secrets, or a `command` Step whose `env`, name one of these variables fails before it starts.
 
 ### Package cache
 
