@@ -1026,8 +1026,9 @@ async function submitAction() {
                   <div>
                     <p>
                       Shared resources, such as a deploy target, that a Run holds until its Step or the Run ends. A Run
-                      whose program died keeps its claims until the next Run takes them over or you let them go. A
-                      person can hold one by hand too, as a branch's merge turn on Delivery and releases.
+                      whose program died keeps its claims until the next Run takes them over or you let them go,
+                      but not a branch's merge turn, which goes to the next Run. A person can hold one by hand too,
+                      as a branch's merge turn on Delivery and releases.
                     </p>
                   </div>
                 </div>

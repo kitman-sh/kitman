@@ -3521,6 +3521,41 @@ describe('replica signals', () => {
     })
   )
 
+  it.effect('runs a Work Unit leased again to its end, though the lease before it is reported revoked late', () =>
+    Effect.gen(function* () {
+      const releases: unknown[] = []
+      const signals = yield* makeReplicaSignals
+      const again = { ...work, lease: { ...work.lease, leaseId: 'lease-2', attempt: 2, fencingToken: 'fence-2' } }
+      const crashed = { reason: 'it exited with code 1' }
+      const ends = yield* Deferred.make<void>()
+
+      const control: RunnerReplicaControl = {
+        heartbeatReplica: () => Effect.void,
+        claim: () => Effect.succeed({ workUnit: again }),
+        heartbeatWork: () => Effect.void,
+        complete: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
+        release: (_workUnitId, lease, reason) => Effect.sync(() => void releases.push([lease.leaseId, reason]))
+      }
+
+      const run = yield* Effect.forkChild(
+        runReplica(
+          control,
+          { execute: () => Effect.as(Deferred.await(ends), { status: 'deferred', crashed }) },
+          signals
+        )
+      )
+
+      yield* Effect.yieldNow
+      yield* signals.push(LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-1' }))
+      yield* Effect.yieldNow
+      yield* Deferred.succeed(ends, undefined)
+
+      expect(yield* Fiber.join(run)).toEqual({ status: 'deferred' })
+      expect(releases).toEqual([['lease-2', crashed]])
+    })
+  )
+
   it.effect.each([
     { ends: 'its Runner stops', left: true },
     { ends: 'its lease is revoked', left: true },

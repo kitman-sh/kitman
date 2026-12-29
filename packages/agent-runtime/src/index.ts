@@ -82,6 +82,8 @@ export * from './sandbox-command'
 
 export * from './docker-sandbox'
 
+export * from './agent-container-processes'
+
 export * from './check-docker'
 
 export * from './check-postgres'
