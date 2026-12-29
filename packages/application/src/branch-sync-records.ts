@@ -1,23 +1,28 @@
 import { isTargetLayer } from '@kitman/core'
-import { branchSyncs, missions, runs, stepAttempts, tasks } from '@kitman/db'
+import { branchSyncs, milestones, missions, repoBindings, runs, stepAttempts, tasks } from '@kitman/db'
 import { readableRun, type TeamReaderValue } from '@kitman/db/team-reader'
 import type { RunWaiting } from '@kitman/core/loop'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
-import { and, eq, getTableColumns, inArray, notExists, or, sql } from 'drizzle-orm'
+import { and, eq, exists, getTableColumns, inArray, notExists, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { declares } from './delivery-target'
 import { ApplicationError } from './errors'
+import { missionOfBranch } from './kept-branches'
 import type { Transaction } from './program-journal'
+import { unsettledStatuses } from './program-run/shared'
 
 export type BranchSyncRow = typeof branchSyncs.$inferSelect
 
 /** A Loop whose Input declares `syncsBranch` works on a kept branch itself, beside whoever else works there. */
 export const syncsBranch = (manifest: JsonValue) => declares(manifest, 'syncsBranch')
 
+/** A Loop whose Input declares `settlesBranch` starts from a kept branch as it is, to settle why it is behind. */
+export const settlesBranch = (manifest: JsonValue) => declares(manifest, 'settlesBranch')
+
 /** Whether a row of `runs` syncs a kept branch: it holds the branch from no other Run, and made it for none. */
-export const isBranchSync = sql`coalesce(${runs.inputJson} ->> 'syncsBranch', '') = 'true'`
+export const isBranchSync = sql`(coalesce(${runs.inputJson} ->> 'syncsBranch', '') = 'true')`
 
 /** The kept branch a syncing Run's Input names, with its base as Kitman holds it; refused for any other branch. */
 export const branchToSync = (tx: Transaction, repoBindingId: string, input: JsonValue | undefined) =>
@@ -25,14 +30,9 @@ export const branchToSync = (tx: Transaction, repoBindingId: string, input: Json
     const branch = RuntimeType.isJsonObject(input) && RuntimeType.isString(input.branch) ? input.branch : ''
 
     const [row] = yield* tx
-      .select({
-        branch: branchSyncs.branch,
-        baseBranch: branchSyncs.baseBranch,
-        missionId: branchSyncs.missionId,
-        leadId: missions.leadId
-      })
+      .select({ sync: branchSyncs, repository: repoBindings })
       .from(branchSyncs)
-      .leftJoin(missions, eq(missions.id, branchSyncs.missionId))
+      .innerJoin(repoBindings, eq(repoBindings.id, branchSyncs.repoBindingId))
       .where(and(eq(branchSyncs.repoBindingId, repoBindingId), eq(branchSyncs.branch, branch)))
       .limit(1)
 
@@ -42,7 +42,14 @@ export const branchToSync = (tx: Transaction, repoBindingId: string, input: Json
         `"${branch}" is no Mission's, Milestone's or epic's branch that Kitman keeps up to date in this repository`
       )
 
-    return row
+    const mission = yield* missionOfBranch(tx, row.repository, row.sync)
+
+    return {
+      branch,
+      baseBranch: row.sync.baseBranch,
+      missionId: mission?.missionId,
+      leadId: mission?.leadId ?? undefined
+    }
   })
 
 /** Whether a sync asked for of the branch has not brought it up to date yet. */
@@ -71,7 +78,7 @@ export const branchesWaitedFor = (db: Transaction, reader: TeamReaderValue | und
         )
       )
 
-    const onKept = starting.filter(run => run.layer === 'epic' || isTargetLayer(run.layer))
+    const onKept = starting.filter(run => run.layer === 'epic' || run.layer === 'input' || isTargetLayer(run.layer))
     const repoBindingIds = [...new Set(onKept.flatMap(run => run.repoBindingId ?? []))]
 
     if (repoBindingIds.length === 0) return waited
@@ -109,25 +116,48 @@ const textOf = (output: JsonValue | null, field: string) => {
   return RuntimeType.isString(value) ? value : null
 }
 
-const endedAs = (run: typeof runs.$inferSelect, at: Date) => {
+/** Syncs that fail in a row before the branch is left to a person, who the Mission then says it waits for. */
+const failuresToLeave = 3
+
+const endedAs = (run: typeof runs.$inferSelect, row: BranchSyncRow, at: Date) => {
   const output = run.status === 'completed' ? run.outputJson : null
   const status = textOf(output, 'status')
 
-  if (status === 'synced') return { syncedAt: at, syncedRevision: textOf(output, 'base'), refusal: null, leftAt: null }
+  if (status === 'synced')
+    return {
+      syncedAt: at,
+      baseReadAt: row.requestedAt,
+      syncedRevision: textOf(output, 'base'),
+      refusal: null,
+      leftAt: null,
+      failures: 0
+    }
 
   if (status === 'left') return { refusal: textOf(output, 'reason') ?? 'The conflict was left to a person', leftAt: at }
 
-  return { refusal: `Its Run ended ${run.status}` }
+  if (run.status === 'canceled') return { refusal: 'Its Run was stopped', leftAt: at }
+
+  const failures = row.failures + 1
+  const why = run.failureSummary === null ? '' : `: ${run.failureSummary.slice(0, 400)}`
+
+  return {
+    refusal: `Its Run ended ${run.status}${why}`,
+    failures,
+    ...(failures < failuresToLeave ? undefined : { leftAt: at })
+  }
 }
 
 /** Records how a sync's Run ended. Last in its transaction, as a request takes the Event waits lock before the row. */
 export const branchSyncEndedIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
   Effect.gen(function* () {
     const now = yield* currentDate
+    const [row] = yield* tx.select().from(branchSyncs).where(eq(branchSyncs.runId, run.id)).limit(1).for('update')
+
+    if (row === undefined) return
 
     yield* tx
       .update(branchSyncs)
-      .set({ ...endedAs(run, now), updatedAt: now })
+      .set({ ...endedAs(run, row, now), updatedAt: now })
       .where(eq(branchSyncs.runId, run.id))
   })
 
@@ -140,15 +170,41 @@ export const syncBranchesAnewIn = (
   subject: { readonly kind: 'vision' | 'mission'; readonly id: string }
 ) =>
   Effect.gen(function* () {
-    const missionIds = tx
+    const ofSubject = subject.kind === 'vision' ? eq(missions.visionId, subject.id) : eq(missions.id, subject.id)
+
+    const namesIt = tx
       .select({ id: missions.id })
       .from(missions)
-      .where(subject.kind === 'vision' ? eq(missions.visionId, subject.id) : eq(missions.id, subject.id))
+      .leftJoin(milestones, eq(milestones.missionId, missions.id))
+      .where(
+        and(
+          ofSubject,
+          eq(missions.workspaceId, branchSyncs.workspaceId),
+          or(eq(missions.targetBranch, branchSyncs.branch), eq(milestones.targetBranch, branchSyncs.branch))
+        )
+      )
 
-    const epicIds = tx.select({ id: tasks.id }).from(tasks).where(inArray(tasks.missionId, missionIds))
+    const epicIds = tx
+      .select({ id: tasks.id })
+      .from(tasks)
+      .innerJoin(missions, eq(missions.id, tasks.missionId))
+      .where(ofSubject)
+
+    const syncing = tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(and(eq(runs.id, branchSyncs.runId), inArray(runs.status, [...unsettledStatuses])))
 
     yield* tx
       .update(branchSyncs)
-      .set({ checkedAt: null, syncedAt: null, leftAt: null, requestedAt: null, updatedAt: yield* currentDate })
-      .where(or(inArray(branchSyncs.missionId, missionIds), inArray(branchSyncs.epicTaskId, epicIds)))
+      .set({
+        checkedAt: null,
+        syncedAt: null,
+        leftAt: null,
+        failures: 0,
+        // A sync still running is the request's own, so its end still says how the branch stands.
+        requestedAt: sql`case when ${exists(syncing)} then ${branchSyncs.requestedAt} end`,
+        updatedAt: yield* currentDate
+      })
+      .where(or(exists(namesIt), inArray(branchSyncs.epicTaskId, epicIds)))
   })

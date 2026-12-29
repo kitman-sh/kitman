@@ -5,6 +5,8 @@ import {
   changeRequest,
   ChangeRequestResult,
   defineLoop,
+  mergeChangeRequest,
+  runContext,
   syncBase,
   testsNotRunReasons,
   verify
@@ -21,39 +23,63 @@ export const SettleBranchInput = Schema.Struct({
   base: Schema.String.annotate({ description: 'The branch to merge into it, such as the default branch.' }),
   repoBindingId: Schema.optional(Schema.String).annotate({
     description: "The repository both are in; the Team's default repository when left out."
+  }),
+  settlesBranch: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'Marks the Loop that settles a branch: Kitman starts the Run from the branch as it is, rather than have it wait until the branch is up to date.'
   })
 })
 
 export const SettleBranchOutput = Schema.Struct({
-  status: Schema.Literals(['landed', 'nothing', 'conflict', 'needs_you']).annotate({
+  status: Schema.Literals(['landed', 'approved', 'nothing', 'conflict', 'needs_you']).annotate({
     description:
-      'landed: the settled merge is in the branch; nothing: the branch had everything; conflict: the agent could not settle some files, and nothing was opened; needs_you: the ChangeRequest with the settled merge did not land.'
+      'landed: the settled merge is in the branch; approved: its ChangeRequest is approved and green, but the forge would not merge it, as where it only squashes; nothing: the branch had everything; conflict: the agent could not settle some files, and nothing was opened; needs_you: the ChangeRequest with the settled merge was not approved.'
   }),
   reason: Schema.String.annotate({ description: 'Why it ended as it did, in a line.' }),
   base: Schema.optional(Schema.String).annotate({ description: 'The commit of `base` it merged.' }),
   files: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: 'The files the agent could not settle, on conflict.'
   }),
-  changeRequest: Schema.optional(ChangeRequestResult).annotate({ description: 'The ChangeRequest into the branch.' })
+  changeRequest: Schema.optional(ChangeRequestResult).annotate({ description: 'The ChangeRequest into the branch.' }),
+  settledOn: Schema.optional(Schema.String).annotate({
+    description: 'The branch that holds the settled merge, when it landed or was approved.'
+  })
 })
 
 type Output = typeof SettleBranchOutput.Type
 
-const landedBy = (name: string, landing: typeof conductor.input.Type) =>
-  call(name, conductor, landing).pipe(
-    Effect.map(({ status, reason }) => ({
-      merged: status === 'merged',
-      reason: `Conductor ended ${status}: ${reason}`
-    })),
+/** Has Conductor bring the ChangeRequest to approved and green, asking nobody, then merges it. */
+const landedBy = (landing: typeof conductor.input.Type) =>
+  Effect.gen(function* () {
+    const { status, reason } = yield* call('conductor', conductor, { ...landing, hold: true })
+
+    if (status === 'merged') return { status: 'landed' as const, reason }
+
+    if (status !== 'ready') return { status: 'needs_you' as const, reason: `Conductor ended ${status}: ${reason}` }
+
+    const merge = yield* mergeChangeRequest('merge', { changeRequestId: landing.changeRequestId }).pipe(
+      Effect.catchTag('StepFailed', refused => Effect.succeed({ status: 'refused' as const, reason: refused.reason }))
+    )
+
+    if (merge.status === 'merged') return { status: 'landed' as const, reason }
+
+    if (merge.status === 'moved')
+      return { status: 'needs_you' as const, reason: 'its branch moved after it was approved' }
+
+    return {
+      status: 'approved' as const,
+      reason: `the forge refused the merge${'reason' in merge && merge.reason !== undefined ? `: ${merge.reason}` : ''}`
+    }
+  }).pipe(
     Effect.catchTag('StepFailed', ({ reason }) =>
-      Effect.succeed({ merged: false, reason: `Conductor failed: ${reason}` })
+      Effect.succeed({ status: 'needs_you' as const, reason: `Conductor failed: ${reason}` })
     )
   )
 
 /**
  * Settles the conflicts between a branch others work from and the branch it is made from, away from both: on a branch of
- * its own an agent settles them, the repository's checks run on the result, and a ChangeRequest that Conductor reviews
- * and merges lands it. It asks nobody: `sync-branch` calls it, and asks once when it cannot.
+ * its own an agent settles them, the repository's checks run on the result, and a ChangeRequest that Conductor has
+ * reviewed lands it. It asks nobody: `sync-branch` calls it, and asks once when it cannot.
  */
 const settleBranch = defineLoop({
   id: 'settle-branch',
@@ -61,7 +87,7 @@ const settleBranch = defineLoop({
   intent: {
     goal: 'Settle the conflicts between a branch and the branch it is made from, and land the checked result, or say why it did not.',
     doneWhen: [
-      "The Output's `status` is one of `landed`, `nothing`, `conflict` and `needs_you`, and its `reason` says why the Run ended there."
+      "The Output's `status` is one of `landed`, `approved`, `nothing`, `conflict` and `needs_you`, and its `reason` says why the Run ended there."
     ]
   },
   title: 'Settle branch',
@@ -70,10 +96,11 @@ const settleBranch = defineLoop({
   output: SettleBranchOutput,
   agents: { implementer: 'implementer' },
   checkout: 'write',
-  capabilities: ['agent_work', 'verify', 'change_request', 'call'],
+  capabilities: ['agent_work', 'verify', 'change_request', 'merge_change_request', 'call'],
   calls: (): readonly CalledLoop[] => [conductor],
   run: ({ branch, base }) =>
     Effect.gen(function* () {
+      const { branch: settledOn } = yield* runContext
       const synced = yield* askingNobody(syncBase('sync', { agent: 'implementer', target: base }))
 
       if (synced.status === 'up_to_date')
@@ -99,7 +126,7 @@ const settleBranch = defineLoop({
           synced.settled.length === 0
             ? 'It merged cleanly.'
             : `An agent settled its conflicts in ${synced.settled.map(file => `\`${file}\``).join(', ')}.`,
-          'Merge it with a merge commit: a squash makes the same conflicts come back at the next sync.',
+          'Merged by hand, it needs a merge commit: a squash makes the same conflicts come back.',
           '## Evidence',
           evidenceTable(head)
         ].join('\n\n')
@@ -107,7 +134,7 @@ const settleBranch = defineLoop({
 
       const notRun = testsNotRunReasons(head)
 
-      const landing = yield* landedBy('conductor', {
+      const landing = yield* landedBy({
         changeRequestId: opened.id,
         branch,
         merge: true,
@@ -118,12 +145,14 @@ const settleBranch = defineLoop({
       })
 
       return {
-        status: landing.merged ? 'landed' : 'needs_you',
-        reason: landing.merged
-          ? `${opened.url} took ${base} into ${branch}`
-          : `${opened.url} takes ${base} into ${branch}, but it did not merge: ${landing.reason}`,
+        status: landing.status,
+        reason:
+          landing.status === 'landed'
+            ? `${opened.url} took ${base} into ${branch}`
+            : `${opened.url} takes ${base} into ${branch}, but it did not merge: ${landing.reason}`,
         ...(synced.base === undefined ? undefined : { base: synced.base }),
-        changeRequest: opened
+        changeRequest: opened,
+        ...(landing.status === 'needs_you' || settledOn === undefined ? undefined : { settledOn })
       } satisfies Output
     })
 })

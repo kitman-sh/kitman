@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "01c1c168-245f-4b46-9f23-6e542b54febf",
+  "id": "c87594c8-1ef8-4db3-a299-092b45b1fb9d",
   "prevIds": [
     "ace8820f-240f-474c-ac02-99fb45c3d1f1"
   ],
@@ -24,26 +24,6 @@
       ],
       "reads": [
         "n|sch|public"
-      ]
-    },
-    {
-      "statementType": "create_index",
-      "statementTarget": [
-        "index",
-        "public",
-        "branch_syncs",
-        "branch_syncs_mission_idx"
-      ],
-      "writes": [
-        "s|idx|public.branch_syncs_mission_idx",
-        "n|idx|public.branch_syncs_mission_idx",
-        "e|idx|public.branch_syncs_mission_idx",
-        "n|rel|public.branch_syncs_mission_idx"
-      ],
-      "reads": [
-        "n|tbl|public.branch_syncs",
-        "n|sch|public",
-        "n|col|public.branch_syncs.mission_id"
       ]
     },
     {
@@ -87,52 +67,6 @@
         "n|col|public.branch_syncs.repo_binding_id",
         "n|col|public.repo_bindings.id",
         "e|uniqueness|public.repo_bindings.id"
-      ]
-    },
-    {
-      "statementType": "create_fk",
-      "statementTarget": [
-        "table",
-        "public",
-        "branch_syncs"
-      ],
-      "writes": [
-        "s|fk|public.branch_syncs.branch_syncs_mission_id_missions_id_fkey",
-        "n|fk|public.branch_syncs.branch_syncs_mission_id_missions_id_fkey",
-        "e|fk|public.branch_syncs.branch_syncs_mission_id_missions_id_fkey",
-        "n|con|public.branch_syncs.branch_syncs_mission_id_missions_id_fkey"
-      ],
-      "reads": [
-        "n|tbl|public.branch_syncs",
-        "n|sch|public",
-        "n|tbl|public.missions",
-        "n|sch|public",
-        "n|col|public.branch_syncs.mission_id",
-        "n|col|public.missions.id",
-        "e|uniqueness|public.missions.id"
-      ]
-    },
-    {
-      "statementType": "create_fk",
-      "statementTarget": [
-        "table",
-        "public",
-        "branch_syncs"
-      ],
-      "writes": [
-        "s|fk|public.branch_syncs.branch_syncs_milestone_id_milestones_id_fkey",
-        "n|fk|public.branch_syncs.branch_syncs_milestone_id_milestones_id_fkey",
-        "e|fk|public.branch_syncs.branch_syncs_milestone_id_milestones_id_fkey",
-        "n|con|public.branch_syncs.branch_syncs_milestone_id_milestones_id_fkey"
-      ],
-      "reads": [
-        "n|tbl|public.branch_syncs",
-        "n|sch|public",
-        "n|tbl|public.milestones",
-        "n|sch|public",
-        "n|col|public.branch_syncs.milestone_id",
-        "n|col|public.milestones.id",
-        "e|uniqueness|public.milestones.id"
       ]
     },
     {
@@ -261,38 +195,6 @@
       "row": {
         "schema": "public",
         "table": "branch_syncs",
-        "name": "mission_id",
-        "type": "text",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "branch_syncs",
-        "name": "milestone_id",
-        "type": "text",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "branch_syncs",
         "name": "epic_task_id",
         "type": "text",
         "typeSchema": null,
@@ -343,6 +245,22 @@
         "table": "branch_syncs",
         "name": "synced_revision",
         "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "branch_syncs",
+        "name": "base_read_at",
+        "type": "timestamp with time zone",
         "typeSchema": null,
         "notNull": false,
         "dimensions": 0,
@@ -421,6 +339,22 @@
       "row": {
         "schema": "public",
         "table": "branch_syncs",
+        "name": "failures",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "branch_syncs",
         "name": "left_at",
         "type": "timestamp with time zone",
         "typeSchema": null,
@@ -469,30 +403,6 @@
       "row": {
         "schema": "public",
         "table": "branch_syncs",
-        "name": "branch_syncs_mission_idx",
-        "nameExplicit": true,
-        "columns": [
-          {
-            "value": "mission_id",
-            "isExpression": false,
-            "asc": true,
-            "nullsFirst": false,
-            "opclass": null
-          }
-        ],
-        "isUnique": false,
-        "where": null,
-        "with": "",
-        "method": "btree",
-        "concurrently": false,
-        "entityType": "indexes"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "branch_syncs",
         "name": "branch_syncs_run_idx",
         "nameExplicit": true,
         "columns": [
@@ -529,46 +439,6 @@
         ],
         "onUpdate": "NO ACTION",
         "onDelete": "CASCADE",
-        "entityType": "fks"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "branch_syncs",
-        "name": "branch_syncs_mission_id_missions_id_fkey",
-        "nameExplicit": false,
-        "columns": [
-          "mission_id"
-        ],
-        "schemaTo": "public",
-        "tableTo": "missions",
-        "columnsTo": [
-          "id"
-        ],
-        "onUpdate": "NO ACTION",
-        "onDelete": "SET NULL",
-        "entityType": "fks"
-      }
-    },
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "branch_syncs",
-        "name": "branch_syncs_milestone_id_milestones_id_fkey",
-        "nameExplicit": false,
-        "columns": [
-          "milestone_id"
-        ],
-        "schemaTo": "public",
-        "tableTo": "milestones",
-        "columnsTo": [
-          "id"
-        ],
-        "onUpdate": "NO ACTION",
-        "onDelete": "SET NULL",
         "entityType": "fks"
       }
     },

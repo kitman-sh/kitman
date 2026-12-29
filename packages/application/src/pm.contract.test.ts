@@ -431,8 +431,10 @@ contract('a PM turned on for a Vision or a standalone Mission, against Postgres'
 
       const synced = Effect.gen(function* () {
         const db = yield* KitmanDb
+
+        yield* db.update(missions).set({ targetBranch: branch }).where(eq(missions.id, missionId))
         const now = toDate(wallClockMillis())
-        const row = { workspaceId, repoBindingId: `${id}-repo`, branch, baseBranch: 'main', missionId }
+        const row = { workspaceId, repoBindingId: `${id}-repo`, branch, baseBranch: 'main' }
 
         yield* db
           .insert(repoBindings)

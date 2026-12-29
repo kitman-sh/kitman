@@ -308,7 +308,7 @@ const declaredIntents = {
   'settle-branch': {
     goal: 'Settle the conflicts between a branch and the branch it is made from, and land the checked result, or say why it did not.',
     doneWhen: [
-      "The Output's `status` is one of `landed`, `nothing`, `conflict` and `needs_you`, and its `reason` says why the Run ended there."
+      "The Output's `status` is one of `landed`, `approved`, `nothing`, `conflict` and `needs_you`, and its `reason` says why the Run ended there."
     ]
   },
   'sync-branch': {
@@ -594,6 +594,7 @@ const endings = {
     conditions: [endedWith('reason')],
     outputs: {
       landed: { status: 'landed', reason: 'main went into integration/inbox', base: 'main-head', changeRequest },
+      approved: { status: 'approved', reason: 'The forge refused the merge', base: 'main-head', changeRequest },
       nothing: { status: 'nothing', reason: 'integration/inbox already has everything on main' },
       conflict: { status: 'conflict', reason: 'src/a.ts conflicts', files: ['src/a.ts'] },
       needs_you: { status: 'needs_you', reason: 'A check fails', changeRequest }

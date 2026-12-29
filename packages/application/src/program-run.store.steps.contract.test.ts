@@ -2067,6 +2067,10 @@ contract('ProgramRunStore journal against Postgres', () => {
       expect((yield* run(claimRun(admitted.id))).journal.deferreds['sync/sync']).toEqual(
         journalSuccess({ status: 'unsettled', ...unsettledSync, base: 'b'.repeat(40), head: 'a'.repeat(40) })
       )
+
+      const [row] = yield* run(withDb(db => db.select().from(runs).where(eq(runs.id, admitted.id))))
+
+      expect(row?.headRevision).not.toBe('a'.repeat(40))
     })
   )
 

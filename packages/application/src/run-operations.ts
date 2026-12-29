@@ -104,6 +104,7 @@ import {
   type LoopScope
 } from './loop-catalog'
 import { KitmanDb, type KitmanDbValue } from './db'
+import { isBranchSync } from './branch-sync-records'
 import { buildResumedIn } from './catalog-measures'
 import { linked } from './change-request-tasks'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './errors'
@@ -506,6 +507,7 @@ const branchTakenBy = (tx: Transaction, run: typeof runs.$inferSelect) =>
     const family = yield* familyOf(tx, run)
 
     const reader = yield* TeamReader
+    const syncs = RuntimeType.isJsonObject(run.inputJson) && run.inputJson.syncsBranch === true
 
     const [owner] = yield* tx
       .select({ id: runs.id, readable: sql<boolean>`${readableRun(reader) ?? sql`true`}` })
@@ -515,6 +517,8 @@ const branchTakenBy = (tx: Transaction, run: typeof runs.$inferSelect) =>
           eq(runs.branch, run.branch),
           run.repoBindingId === null ? undefined : eq(runs.repoBindingId, run.repoBindingId),
           notInArray(runs.id, [...family]),
+          // A Run syncing a kept branch stands beside the others there, and gives way only to another that syncs it.
+          sql`${isBranchSync} = ${syncs}`,
           or(inArray(runs.status, unsettled), gt(runs.createdAt, run.createdAt))
         )
       )
@@ -1656,6 +1660,7 @@ export const RunOperationsLive = Layer.effect(
             .where(
               and(
                 eq(runs.branch, base),
+                sql`NOT ${isBranchSync}`,
                 run.repoBindingId === null ? undefined : eq(runs.repoBindingId, run.repoBindingId),
                 notInArray(runs.id, [...seen])
               )

@@ -1319,7 +1319,10 @@ export const agentStepsStore = ({
                 : changeApply
                   ? withApplyReport(submitted, outcome.appliedChange)
                   : submitted,
-              ...(outcome.revision === undefined ? undefined : { revision: outcome.revision }),
+              // A dropped merge pushed nothing, so the next Step starts from the branch as the forge has it by then.
+              ...(outcome.revision === undefined || outcome.unsettledSync !== undefined
+                ? undefined
+                : { revision: outcome.revision }),
               ...(outcome.boundary === undefined ? undefined : { boundary: outcome.boundary })
             },
             now

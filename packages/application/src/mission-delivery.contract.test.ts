@@ -27,7 +27,7 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import type { Notifications } from '@kitman/tasks/application'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
@@ -1095,7 +1095,6 @@ contract('A Project page says where its work is, what waits and what it released
         branch,
         workspaceId,
         baseBranch: 'main',
-        missionId: project,
         ...row
       })
 
@@ -1116,7 +1115,6 @@ contract('A Project page says where its work is, what waits and what it released
               sync('release/0.15', { syncedAt: hours(1), requestedAt: hours(2), runId: `${id}-sync-2` }),
               sync('flows', {
                 baseBranch: 'release/0.15',
-                milestoneId: milestone,
                 requestedAt: hours(1),
                 runId: `${id}-sync-1`
               }),
@@ -1171,6 +1169,70 @@ contract('A Project page says where its work is, what waits and what it released
 
       yield* set('flows', { requestedAt: null, refusal: null })
       expect((yield* shown)?.[0]).toMatchObject({ state: 'due' })
+    })
+  )
+
+  it.live("shows a branch two Missions share on both, and no epic's of a Team the reader may not see", () =>
+    Effect.gen(function* () {
+      const epics = [
+        [`${id}-epic-open`, team, 'PLT', 'epic/open'],
+        [`${id}-epic-secret`, secret, 'SEC', 'epic/secret']
+      ] as const
+
+      yield* run(
+        KitmanDb.use(db =>
+          Effect.gen(function* () {
+            for (const [taskId, teamId, key, branch] of epics) {
+              yield* seedTask(db, { id: taskId, workspaceId, teamId, key, number: 90, title: branch })
+              yield* db.update(tasks).set({ missionId: mixed }).where(eq(tasks.id, taskId))
+              yield* db.insert(branchSyncs).values({
+                repoBindingId: platform,
+                branch,
+                workspaceId,
+                baseBranch: 'main',
+                epicTaskId: taskId,
+                requestedAt: hours(1),
+                refusal: `${branch} conflicts`
+              })
+            }
+
+            yield* db
+              .insert(branchSyncs)
+              .values({ repoBindingId: platform, branch: 'release/0.15', workspaceId, baseBranch: 'main' })
+              .onConflictDoNothing()
+          })
+        )
+      )
+
+      const shared = (targetBranch: string | null) =>
+        run(KitmanDb.use(db => db.update(projects).set({ targetBranch }).where(eq(projects.id, mixed))))
+
+      const branchesOf = (projectId: string) =>
+        Effect.map(read(projectId), delivery =>
+          delivery?.repositories
+            .find(entry => entry.repoBindingId === platform)
+            ?.branchSyncs?.map(entry => entry.branch)
+        )
+
+      expect(yield* branchesOf(mixed)).toEqual(['epic/open'])
+      yield* shared('release/0.15')
+      expect(yield* branchesOf(mixed)).toEqual(['epic/open', 'release/0.15'])
+      expect(yield* branchesOf(project)).toContain('release/0.15')
+
+      yield* shared(null)
+      yield* run(
+        KitmanDb.use(db =>
+          db
+            .update(tasks)
+            .set({ missionId: null })
+            .where(
+              inArray(
+                tasks.id,
+                epics.map(([taskId]) => taskId)
+              )
+            )
+        )
+      )
     })
   )
 

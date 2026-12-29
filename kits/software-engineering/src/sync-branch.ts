@@ -72,11 +72,23 @@ const askedAbout = (attempt: number, prompt: string, lead: string | undefined) =
       )
 }
 
+/** Merges `target` into the branch when nothing has to be settled, and pushes it. */
+const taken = (name: string, target: string) =>
+  syncBaseCleanly(name, { agent: 'implementer', target }).pipe(
+    Effect.catchTag('StepFailed', ({ reason }) => Effect.succeed({ status: 'failed' as const, reason }))
+  )
+
+const tookIt = <Taken extends Effect.Success<ReturnType<typeof taken>>>(
+  outcome: Taken
+): outcome is Extract<Taken, { readonly status: 'merged' | 'up_to_date' }> =>
+  outcome.status === 'merged' || outcome.status === 'up_to_date'
+
 /**
  * Takes the branch a Mission's, Milestone's or epic's branch is made from into it. Kitman starts it within the hour of the
  * branch falling behind, whether or not anything works there. A clean merge is pushed to the branch with no agent and no
- * person. One that conflicts goes to `settle-branch`, which settles it elsewhere and lands it checked, and a person is
- * asked only when that fails.
+ * person. One that conflicts, or that the forge refuses to have pushed, goes to `settle-branch`, which settles it
+ * elsewhere and lands it checked. The branch it settled on is then merged in too, so the branch has the base's commit
+ * also where the forge squashes what it merges or merges no merge commit. A person is asked only when that fails.
  */
 const syncBranch = defineLoop({
   id: 'sync-branch',
@@ -101,9 +113,9 @@ const syncBranch = defineLoop({
       if (repository === undefined) return yield* Effect.die(new Error('Sync branch needs a repository to work in'))
 
       const base = given ?? repository.defaultBranch
-      const synced = yield* syncBaseCleanly('sync', { agent: 'implementer', target: base })
+      const synced = yield* taken('sync', base)
 
-      if (synced.status !== 'unsettled')
+      if (tookIt(synced))
         return {
           status: 'synced',
           reason:
@@ -120,25 +132,41 @@ const syncBranch = defineLoop({
           repoBindingId: repository.repoBinding.id
         }).pipe(
           Effect.catchTag('StepFailed', ({ reason }) =>
-            Effect.succeed({ status: 'failed' as const, reason, base: undefined })
+            Effect.succeed({ status: 'failed' as const, reason, base: undefined, settledOn: undefined })
           )
         )
 
-        if (settled.status === 'landed' || settled.status === 'nothing')
+        const joined = settled.settledOn === undefined ? undefined : yield* taken(`join:${attempt}`, settled.settledOn)
+
+        if (
+          settled.status === 'landed' ||
+          settled.status === 'nothing' ||
+          (settled.status === 'approved' && joined !== undefined && tookIt(joined))
+        )
           return {
             status: 'synced',
             reason: settled.reason,
             ...(settled.base === undefined ? undefined : { base: settled.base })
           } satisfies Output
 
-        const answer = yield* askedAbout(
+        const reason =
+          joined === undefined || tookIt(joined)
+            ? settled.reason
+            : `${settled.reason}; ${branch} could not take it either: ${joined.reason}`
+
+        const left = (why: string) => ({ status: 'left', reason: why, unsettled: [why] }) satisfies Output
+
+        const asked = yield* askedAbout(
           attempt,
-          `Kitman could not take ${base} into ${branch}: ${settled.reason}. Work that starts from ${branch} waits until it has the recent work of ${base}. Merge ${base} into it by hand, or fix what is named, and try again.`,
+          `Kitman could not take ${base} into ${branch}: ${reason}. Work that starts from ${branch} waits until it has the recent work of ${base}. Merge ${base} into it by hand, or fix what is named, and try again.`,
           lead
+        ).pipe(
+          Effect.map(answer => ({ answer, unasked: undefined })),
+          Effect.catchTag('StepFailed', refused => Effect.succeed({ answer: leaveIt, unasked: refused.reason }))
         )
 
-        if (answer === leaveIt)
-          return { status: 'left', reason: settled.reason, unsettled: [settled.reason] } satisfies Output
+        if (asked.answer === leaveIt)
+          return left(asked.unasked === undefined ? reason : `${reason}; Kitman could ask nobody: ${asked.unasked}`)
       }
     })
 })

@@ -34,6 +34,7 @@ kitman run start settle-branch --input branch=release/next --input base=main
 | `branch` | The branch to bring up to date: the Run starts from it, and its ChangeRequest merges into it. |
 | `base` | The branch to merge into it, such as the default branch. |
 | `repoBindingId` | The repository both are in; the Team's default repository when left out. |
+| `settlesBranch` | Marks the Loop that settles a branch: Kitman starts the Run from the branch as it is, rather than have it wait until the branch is up to date. |
 
 In a terminal, each is `--input <name>=<value>`. `kitman loop input settle-branch` sets one for every Run.
 
@@ -41,8 +42,9 @@ In a terminal, each is `--input <name>=<value>`. `kitman loop input settle-branc
 
 | Output | What it is |
 | --- | --- |
-| `status` | landed: the settled merge is in the branch; nothing: the branch had everything; conflict: the agent could not settle some files, and nothing was opened; needs_you: the ChangeRequest with the settled merge did not land. |
+| `status` | landed: the settled merge is in the branch; approved: its ChangeRequest is approved and green, but the forge would not merge it, as where it only squashes; nothing: the branch had everything; conflict: the agent could not settle some files, and nothing was opened; needs_you: the ChangeRequest with the settled merge was not approved. |
 | `reason` | Why it ended as it did, in a line. |
 | `base` | The commit of `base` it merged. |
 | `files` | The files the agent could not settle, on conflict. |
 | `changeRequest` | The ChangeRequest into the branch. |
+| `settledOn` | The branch that holds the settled merge, when it landed or was approved. |

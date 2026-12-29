@@ -317,7 +317,7 @@ Kitman takes the default branch into a Mission's branch every hour, while the Mi
 
 - **No conflict**: Kitman merges it, with no agent.
 - **A conflict**: an agent settles it, your checks run, and it lands like any other change.
-- **The agent can't settle it**: Kitman asks the Mission's lead, once.
+- **The agent can't settle it**: Kitman asks the Mission's lead, once. The Mission's page shows it until they merged it.
 
 A Build that would start from a branch that is behind waits for this first. Its Task's Run says so. Turn on a PM, or make a Mission active again, and its branches are brought up to date before the next Build starts. The Mission's page shows how each branch stands.
 

@@ -37,6 +37,7 @@ import {
   deliveryBase,
   file,
   first,
+  integrationBranch,
   note,
   runContext,
   step,
@@ -1214,6 +1215,17 @@ const commenter = defineLoop({
   run: () => Effect.as(comment('post', { changeRequestId: 'cr-123', body: 'No findings.' }), { posted: true })
 })
 
+const integrates = defineLoop({
+  id: 'integrates-test',
+  title: 'Integrates test',
+  input: Schema.Struct({}),
+  output: Schema.Struct({}),
+  agents: {},
+  checkout: 'none',
+  capabilities: ['create_branch'],
+  run: () => Effect.as(integrationBranch('base', {}), {})
+})
+
 const startsFromBase = defineLoop({
   id: 'base-test',
   title: 'Base test',
@@ -1343,7 +1355,10 @@ describe('host effects', () => {
     })
   )
 
-  it.effect('waits a week, not three hours, for the branch its work starts from', () =>
+  it.effect.each([
+    ['its work', startsFromBase],
+    ['its integration branch', integrates]
+  ] as const)('waits a week, not three hours, for the branch %s starts from', ([, loop]) =>
     Effect.gen(function* () {
       const plane = controlPlane()
 
@@ -1362,8 +1377,7 @@ describe('host effects', () => {
         }
       }
 
-      const replay = () =>
-        runProgram(startsFromBase, work(structuredClone(plane.journal), {}, ['change_request']), port)
+      const replay = () => runProgram(loop, work(structuredClone(plane.journal), {}, [...loop.capabilities]), port)
 
       const waits = () => plane.writes.flatMap(entry => (entry.kind === 'clock' ? [Number(entry.detail)] : []))
       let outcome = yield* replay()

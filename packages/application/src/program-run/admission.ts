@@ -49,7 +49,8 @@ import { linked } from '../change-request-tasks'
 import { actsForOf } from '../cited-proposals'
 import { attachedWork } from '../runner-eligibility'
 import { runContextIn } from '../run-context'
-import { branchToSync, isBranchSync, syncsBranch } from '../branch-sync-records'
+import { branchToSync, isBranchSync, settlesBranch, syncsBranch } from '../branch-sync-records'
+import { keptBranchChain } from '../kept-branches'
 import { declares, landsEpic, reverts, withDelivery } from '../delivery-target'
 import { branchDeliversInto, missionTargetBranch, taskBranchLayers } from '../target-branch'
 import { withPlanReviewed } from '../plan-reviewed'
@@ -1136,8 +1137,20 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         ? delivery.branches
         : { branch: syncing.branch, base: undefined, shared: true }
 
+    // One that settles a kept branch starts from it as it is, whoever worked there before.
+    const settling = settlesBranch(bundle.manifest)
+
+    const givenBranch =
+      writes && continued === undefined && syncing === undefined && !settling ? baseBranchOf(input.input) : undefined
+
+    const givenKept =
+      givenBranch !== undefined &&
+      repoBinding !== undefined &&
+      (yield* keptBranchChain(tx, repoBinding, givenBranch.baseBranch)).length > 0
+
+    // A kept branch is what work starts from and merges into, also where a Run such as Land epic had it as its own.
     const workBranch =
-      writes && repoBinding !== undefined && continued === undefined && syncing === undefined
+      givenBranch !== undefined && repoBinding !== undefined && !givenKept
         ? yield* workBranchOf(tx, input.input, repoBinding.id, {
             base: branches?.base !== undefined ? { branch: branches.base, layer: 'epic' } : layered,
             defaultBranch: repoBinding.defaultTargetBranch
@@ -1203,7 +1216,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
       workspaceId: input.workspaceId,
       teamId: input.teamId,
       taskId: input.taskId,
-      missionId: input.missionId ?? syncing?.missionId ?? undefined,
+      missionId: input.missionId ?? syncing?.missionId,
       visionId: input.visionId,
       input: input.input,
       requestedByUserId: input.requestedByUserId,
@@ -1262,7 +1275,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
             continued !== undefined || workBranch === undefined
               ? delivered
               : startingFrom(delivered, workBranch.target, branches?.base ?? layered?.branch),
-            isTargetLayer(base.layer) &&
+            (isTargetLayer(base.layer) || givenKept) &&
               manifest.checkout !== 'none' &&
               base.baseBranch !== repoBinding?.defaultTargetBranch
               ? base.baseBranch
@@ -1676,7 +1689,7 @@ const toldWhatToSync = (
   branch: syncing.branch,
   base: syncing.baseBranch,
   syncsBranch: true,
-  ...(syncing.leadId === null ? undefined : { lead: syncing.leadId })
+  ...(syncing.leadId === undefined ? undefined : { lead: syncing.leadId })
 })
 
 /**
@@ -1698,8 +1711,9 @@ const withoutKitmanBranches = (input: JsonValue | undefined) => {
 
 /**
  * A Run that starts from its Task's, Milestone's or Project's target branch is told it, so Kitman makes the branch
- * before its first Step; one given a Milestone's or Project's branch as `branch`, or as the `source` it lands, is told
- * where that branch delivers. One planned for a Mission is told its target branch when another layer's took its place.
+ * before its first Step, and so is one that writes and is given a kept branch as `branch`; one given a Milestone's or
+ * Project's branch as `branch`, or as the `source` it lands, is told where that branch delivers. One planned for a
+ * Mission is told its target branch when another layer's took its place.
  */
 const withTargetBranch = (
   input: JsonValue | undefined,

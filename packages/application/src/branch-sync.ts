@@ -1,24 +1,21 @@
-import { branchBehindEvent, madeFrom, SettingLayerProjectValue } from '@kitman/core'
-import type { StateCategory } from '@kitman/tasks/domain'
-import { currentDate, toDate } from '@kitman/core/time'
-import { branchSyncs, milestones, missions, repoBindings, runs, tasks, teamDeliverySettings } from '@kitman/db'
-import { and, desc, eq, inArray, isNotNull, isNull, lt, min, ne, notInArray, or, sql } from 'drizzle-orm'
+import { branchBehindEvent } from '@kitman/core'
+import { currentDate } from '@kitman/core/time'
+import { branchSyncs, type repoBindings, runs } from '@kitman/db'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
-import { isBranchSync, type BranchSyncRow } from './branch-sync-records'
+import { isBranchSync, isUnsynced, type BranchSyncRow } from './branch-sync-records'
 import { KitmanDb } from './db'
-import { taskWorksIn } from './delivery-events'
 import { storeEventIn } from './event.service'
 import { lockEventWaits } from './event-waits'
 import type { RunChangeRequests } from './host-effect'
+import { epicBranches, namedBranches, type KeptBranch } from './kept-branches'
 import { pmEventKeys } from './mission-event-names'
 import { pmEvent } from './pm-event-envelope'
 import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
-import { forgeTarget, type ChangeRequestRepository, type KeptBranch } from './program-run/forge-effects'
+import { forgeTarget, type ChangeRequestRepository } from './program-run/forge-effects'
 import { unsettledStatuses } from './program-run/shared'
-import { taskBranchLayers } from './target-branch'
-
-const doneCategories = ['completed', 'canceled', 'duplicate'] satisfies StateCategory[]
 
 /** How often Kitman takes a kept branch's base into it, and so how far behind a Build may start from it. */
 const syncEveryMillis = 60 * 60 * 1000
@@ -54,12 +51,14 @@ const keepIn = (tx: Transaction, repository: Repository, kept: KeptBranch, check
 
     const scope = {
       baseBranch: kept.from,
-      missionId: kept.missionId ?? null,
-      milestoneId: kept.milestoneId ?? null,
-      epicTaskId: kept.epicTaskId ?? null,
+      ...(kept.epicTaskId === undefined ? undefined : { epicTaskId: kept.epicTaskId }),
       updatedAt: now,
       ...(checkedAt === undefined ? undefined : { checkedAt })
     }
+
+    // A branch made from another base now was never synced with that one.
+    const ofSameBase = (column: AnyPgColumn) =>
+      sql`case when ${branchSyncs.baseBranch} = ${kept.from} then ${column} end`
 
     const [row] = yield* tx
       .insert(branchSyncs)
@@ -72,10 +71,10 @@ const keepIn = (tx: Transaction, repository: Repository, kept: KeptBranch, check
       })
       .onConflictDoUpdate({
         target: [branchSyncs.repoBindingId, branchSyncs.branch],
-        // A branch made from another base now was never synced with that one.
         set: {
           ...scope,
-          syncedAt: sql`case when ${branchSyncs.baseBranch} = ${kept.from} then ${branchSyncs.syncedAt} end`
+          syncedAt: ofSameBase(branchSyncs.syncedAt),
+          syncedRevision: ofSameBase(branchSyncs.syncedRevision)
         }
       })
       .returning()
@@ -83,14 +82,21 @@ const keepIn = (tx: Transaction, repository: Repository, kept: KeptBranch, check
     return row ?? (yield* Effect.die(new Error('A kept branch was not recorded')))
   })
 
-const recordSyncedIn = (tx: Transaction, repository: Repository, kept: KeptBranch, revision: string) =>
+const recordLevelIn = (tx: Transaction, repository: Repository, kept: KeptBranch, read: Read) =>
   Effect.gen(function* () {
     const now = yield* currentDate
 
     yield* keepIn(tx, repository, kept, now)
     yield* tx
       .update(branchSyncs)
-      .set({ syncedAt: now, syncedRevision: revision, refusal: null, leftAt: null })
+      .set({
+        syncedAt: now,
+        baseReadAt: read.readAt,
+        syncedRevision: read.baseHead,
+        refusal: null,
+        leftAt: null,
+        failures: 0
+      })
       .where(and(eq(branchSyncs.repoBindingId, repository.id), eq(branchSyncs.branch, kept.branch)))
   })
 
@@ -142,7 +148,9 @@ const requestIn = (
 
     if (yield* isRunning(tx, row.runId)) return row
 
-    if (!asked.mergedByHand && (row.leftAt !== null || within(row.requestedAt, retryAfterMillis, now))) return row
+    const waits = row.leftAt !== null || (isUnsynced(row) && within(row.requestedAt, retryAfterMillis, now))
+
+    if (waits && !asked.mergedByHand) return row
 
     const starts = yield* intakeIn(tx, yield* storeEventIn(tx, behindEvent(repository, kept, now)))
     const started = starts.find(start => 'runId' in start)
@@ -167,23 +175,50 @@ const requestIn = (
     return requested ?? row
   })
 
+type Read = {
+  /** Before the forge was asked, so whatever the base took in by then is in `baseHead`. */
+  readonly readAt: Date
+  readonly baseHead: string
+  readonly behind: boolean
+  readonly mergedByHand: boolean
+}
+
 /** The heads a sync of `kept` compares, or undefined while the forge lacks either branch. */
 const readBehind = (writer: BranchReader, kept: KeptBranch, row: BranchSyncRow | undefined) =>
   Effect.gen(function* () {
+    const readAt = yield* currentDate
     const head = yield* writer.branchHead({ branch: kept.branch })
     const baseHead = yield* writer.branchHead({ branch: kept.from })
 
     if (head === null || baseHead === null) return undefined
 
-    const behind = !(yield* writer.contains({ revision: head, ancestor: baseHead }))
+    // A forge that squashes what it merges leaves the branch with the base's work, but not its commit.
+    const tookIt = row?.baseBranch === kept.from && row.syncedRevision === baseHead
+    const behind = !tookIt && !(yield* writer.contains({ revision: head, ancestor: baseHead }))
     const left = row?.leftAt == null ? null : row.requestedRevision
 
     return {
+      readAt,
       baseHead,
       behind,
       mergedByHand: behind && left !== null && (yield* writer.contains({ revision: head, ancestor: left }))
-    }
+    } satisfies Read
   })
+
+/**
+ * Whether the branch took its base in within the last hour, and read that base no earlier than the base itself was last
+ * synced: one synced with a stale base lacks what the base took in since.
+ */
+const isFresh = (
+  row: BranchSyncRow | undefined,
+  kept: KeptBranch,
+  base: BranchSyncRow | undefined,
+  now: Date
+): boolean =>
+  row !== undefined &&
+  row.baseBranch === kept.from &&
+  within(row.syncedAt, syncEveryMillis, now) &&
+  (base?.syncedAt == null || (row.baseReadAt !== null && row.baseReadAt >= base.syncedAt))
 
 const waitingWords = (kept: KeptBranch, row: BranchSyncRow) =>
   `${kept.branch} is behind ${kept.from}, so work waits until Kitman has taken it in${
@@ -192,7 +227,7 @@ const waitingWords = (kept: KeptBranch, row: BranchSyncRow) =>
 
 /**
  * Why a Run may not start from its base branch yet: the first of the kept branches beneath it, the deepest first, that
- * did not take its base in within the last hour, which this has synced; undefined once each did.
+ * did not take its base's recent work in within the last hour, which this has synced; undefined once each did.
  */
 export const behindBranchOf = (
   db: typeof KitmanDb.Service,
@@ -204,19 +239,16 @@ export const behindBranchOf = (
     for (const kept of branches) {
       const row = yield* rowOf(db, repository, kept.branch)
 
-      if (
-        row !== undefined &&
-        row.baseBranch === kept.from &&
-        within(row.syncedAt, syncEveryMillis, yield* currentDate)
-      )
-        continue
+      const base = yield* rowOf(db, repository, kept.from)
+
+      if (isFresh(row, kept, base, yield* currentDate)) continue
 
       const read = yield* readBehind(writer, kept, row)
 
       if (read === undefined) continue
 
       if (!read.behind) {
-        yield* db.transaction(tx => recordSyncedIn(tx, repository, kept, read.baseHead))
+        yield* db.transaction(tx => recordLevelIn(tx, repository, kept, read))
         continue
       }
 
@@ -230,109 +262,16 @@ export const behindBranchOf = (
 
 type Due = { readonly repository: typeof repoBindings.$inferSelect; readonly teamId: string; readonly kept: KeptBranch }
 
-const activeRepository = and(eq(repoBindings.status, 'active'), ne(repoBindings.provider, 'generic_git'))
-
-/** The branches active Missions and their Milestones name, in each repository their Tasks work in. */
-const namedBranches = (tx: Transaction) =>
-  Effect.gen(function* () {
-    const rows = yield* tx
-      .select({
-        repository: repoBindings,
-        teamId: min(tasks.teamId),
-        missionId: missions.id,
-        missionBranch: missions.targetBranch,
-        milestoneId: milestones.id,
-        milestoneBranch: sql<
-          string | null
-        >`case when bool_or(${notInArray(tasks.stateCategory, doneCategories)}) then ${milestones.targetBranch} end`
-      })
-      .from(missions)
-      .innerJoin(tasks, and(eq(tasks.missionId, missions.id), eq(tasks.workspaceId, missions.workspaceId)))
-      .leftJoin(milestones, eq(milestones.id, tasks.milestoneId))
-      .leftJoin(teamDeliverySettings, eq(teamDeliverySettings.teamId, tasks.teamId))
-      .innerJoin(
-        repoBindings,
-        and(
-          eq(repoBindings.workspaceId, missions.workspaceId),
-          activeRepository,
-          taskWorksIn(missions.workspaceId, repoBindings.id)
-        )
-      )
-      .where(
-        and(eq(missions.status, 'active'), or(isNotNull(missions.targetBranch), isNotNull(milestones.targetBranch)))
-      )
-      .groupBy(repoBindings.id, missions.id, milestones.id)
-
-    return rows.flatMap(({ repository, teamId, missionId, missionBranch, milestoneId, milestoneBranch }) => {
-      const team = repository.teamId ?? teamId
-
-      if (team === null) return []
-
-      const { first } = madeFrom(
-        { milestone: milestoneBranch, [SettingLayerProjectValue.literal]: missionBranch },
-        repository.defaultTargetBranch
-      )
-
-      return first.map((made): Due => ({
-        repository,
-        teamId: team,
-        kept: {
-          ...made,
-          missionId,
-          ...(made.branch === milestoneBranch && milestoneId !== null ? { milestoneId } : undefined)
-        }
-      }))
-    })
-  })
-
-/** The branches of open epics, as the Runs that started from them found them, outside a Mission that is not active. */
-const epicBranches = (tx: Transaction) =>
-  Effect.gen(function* () {
-    const epicId = sql<string>`${runs.inputJson} -> 'epic' ->> 'taskId'`
-
-    const rows = yield* tx
-      .selectDistinctOn([runs.repoBindingId, runs.baseBranch], {
-        repository: repoBindings,
-        branch: runs.baseBranch,
-        epicTaskId: tasks.id,
-        teamId: tasks.teamId,
-        missionId: missions.id
-      })
-      .from(runs)
-      .innerJoin(repoBindings, and(eq(repoBindings.id, runs.repoBindingId), activeRepository))
-      .innerJoin(tasks, and(eq(tasks.id, epicId), eq(tasks.workspaceId, runs.workspaceId)))
-      .leftJoin(missions, eq(missions.id, tasks.missionId))
-      .where(
-        and(
-          eq(runs.baseBranchLayer, 'epic'),
-          isNotNull(runs.baseBranch),
-          notInArray(tasks.stateCategory, doneCategories),
-          or(isNull(missions.id), eq(missions.status, 'active'))
-        )
-      )
-      .orderBy(runs.repoBindingId, runs.baseBranch, desc(runs.createdAt))
-
-    return yield* Effect.forEach(rows, ({ repository, branch, epicTaskId, teamId, missionId }) =>
-      Effect.map(taskBranchLayers(tx, repository.workspaceId, epicTaskId), (layers): Due => ({
-        repository,
-        teamId: repository.teamId ?? teamId,
-        kept: {
-          branch: branch ?? '',
-          from: madeFrom(layers, repository.defaultTargetBranch).from,
-          epicTaskId,
-          ...(missionId === null ? undefined : { missionId })
-        }
-      }))
-    )
-  })
-
-/** Takes the branch's turn for this hour, so one API of several looks at it. */
+/** Takes the branch's turn for this hour, or since its base was synced, so one API of several looks at it. */
 const claimed = (tx: Transaction, { repository, kept }: Due) =>
   Effect.gen(function* () {
     const now = yield* currentDate
     const before = yield* rowOf(tx, repository, kept.branch)
+    const base = yield* rowOf(tx, repository, kept.from)
+    const checkedAt = before?.checkedAt ?? null
+    const baseMoved = checkedAt !== null && base?.syncedAt != null && base.syncedAt > checkedAt
 
-    if (within(before?.checkedAt ?? null, syncEveryMillis, now)) return false
+    if (within(checkedAt, syncEveryMillis, now) && !baseMoved) return false
 
     if (before === undefined) yield* keepIn(tx, repository, kept)
 
@@ -343,7 +282,7 @@ const claimed = (tx: Transaction, { repository, kept }: Due) =>
         and(
           eq(branchSyncs.repoBindingId, repository.id),
           eq(branchSyncs.branch, kept.branch),
-          or(isNull(branchSyncs.checkedAt), lt(branchSyncs.checkedAt, toDate(now.getTime() - syncEveryMillis)))
+          checkedAt === null ? isNull(branchSyncs.checkedAt) : eq(branchSyncs.checkedAt, checkedAt)
         )
       )
       .returning({ branch: branchSyncs.branch })
@@ -383,7 +322,7 @@ const syncDue = (forges: BranchReaders, due: Due) =>
 
     if (read === undefined) return
 
-    if (!read.behind) yield* db.transaction(tx => recordSyncedIn(tx, repository, kept, read.baseHead))
+    if (!read.behind) yield* db.transaction(tx => recordLevelIn(tx, repository, kept, read))
     else if (!(yield* workedOn(db, repository.id, kept.branch)))
       yield* db.transaction(tx => requestIn(tx, repository, kept, read))
   })
@@ -395,8 +334,20 @@ const syncDue = (forges: BranchReaders, due: Due) =>
 export const syncDueBranches = (forges: BranchReaders) =>
   Effect.gen(function* () {
     const db = yield* KitmanDb
-    const named = yield* namedBranches(db)
-    const due = [...named, ...(yield* epicBranches(db))]
+
+    const named = (yield* namedBranches(db)).flatMap(({ repository, teamId, made }) => {
+      const team = repository.teamId ?? teamId
+
+      return team === null ? [] : made.map((kept): Due => ({ repository, teamId: team, kept }))
+    })
+
+    const epics = (yield* epicBranches(db)).map(({ repository, teamId, epic }): Due => ({
+      repository,
+      teamId: repository.teamId ?? teamId,
+      kept: epic
+    }))
+
+    const due = [...named, ...epics]
 
     yield* Effect.forEach(
       new Map(due.map(entry => [`${entry.repository.id}:${entry.kept.branch}`, entry])).values(),

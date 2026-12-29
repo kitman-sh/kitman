@@ -1,4 +1,4 @@
-import { testLoop } from '@kitman-sh/sdk/loop'
+import { scriptedFailure, testLoop } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import { describe, expect, it } from 'bun:test'
@@ -50,6 +50,48 @@ describe('sync-branch', () => {
       }
     ])
     expect(run.questions).toEqual([])
+  })
+
+  it('has a merge the forge refuses to have pushed landed by a Run of its own, asking nobody', async () => {
+    const run = await started({
+      outputs: { sync: scriptedFailure('the branch takes no pushes') },
+      children: { 'settle:1': { status: 'landed', reason: 'Landed it', base: 'main-2' } }
+    })
+
+    expect(run.result).toEqual(Exit.succeed({ status: 'synced', reason: 'Landed it', base: 'main-2' }))
+    expect(run.questions).toEqual([])
+  })
+
+  it.each(['landed', 'approved'] as const)(
+    "merges the branch it was settled on once %s, so a forge that squashes leaves the base's commit in it too",
+    async status => {
+      const run = await started({
+        outputs: { sync: conflicted, 'join:1': { status: 'merged', settled: [], base: 'settled-1' } },
+        children: { 'settle:1': { status, reason: 'Settled it', base: 'main-2', settledOn: 'kitman/settle-1' } }
+      })
+
+      expect(run.result).toEqual(Exit.succeed({ status: 'synced', reason: 'Settled it', base: 'main-2' }))
+      expect(run.agentLaunches).toMatchObject([
+        { step: 'sync', mergeTarget: 'main' },
+        { step: 'join:1', mergeTarget: 'kitman/settle-1', leavesConflicts: true }
+      ])
+      expect(run.questions).toEqual([])
+    }
+  )
+
+  it('asks when neither the forge merges it nor the branch takes the push, naming both', async () => {
+    const run = await started({
+      outputs: { sync: conflicted, 'join:1': scriptedFailure('the branch takes no pushes') },
+      children: {
+        'settle:1': { status: 'approved', reason: 'the forge refused the merge', settledOn: 'kitman/settle-1' }
+      },
+      answers: { 'unsettled:1': 'Leave it to me' }
+    })
+
+    expect(run.result).toMatchObject(
+      Exit.succeed({ status: 'left', reason: expect.stringMatching(/refused the merge.*takes no pushes/) })
+    )
+    expect(run.questions).toHaveLength(1)
   })
 
   it('asks the lead once it cannot be settled, and settles afresh on Try again', async () => {

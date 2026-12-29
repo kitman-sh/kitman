@@ -47,8 +47,11 @@ const forges = { changeRequests: () => Effect.succeed(writer) }
 
 const sweep = run(Effect.suspend(() => syncDueBranches(forges)))
 
-const behind = (branch: string, from = 'master', scope: { readonly missionId?: string } = {}) =>
-  run(Effect.flatMap(KitmanDb, db => behindBranchOf(db, writer, repository, [{ branch, from, ...scope }])))
+const behind = (branch: string, from = 'master') =>
+  run(Effect.flatMap(KitmanDb, db => behindBranchOf(db, writer, repository, [{ branch, from }])))
+
+const anew = (missionId: string) =>
+  run(Effect.flatMap(KitmanDb, db => syncBranchesAnewIn(db, { kind: 'mission', id: missionId })))
 
 const syncOf = (branch: string) =>
   run(
@@ -141,6 +144,49 @@ const missionOn = (branch: string, status: 'active' | 'paused' = 'active') =>
     })
   )
 
+const milestoneOn = (missionId: string, branch: string) =>
+  run(
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const milestoneId = createId()
+
+      yield* db
+        .insert(milestones)
+        .values({ id: milestoneId, missionId, name: branch, position: 1, targetBranch: branch })
+      yield* taskIn(missionId, milestoneId)
+    })
+  )
+
+/** Has the forge show what a sync's Run pushed, and ends that Run. */
+const synced = (branch: string, base = 'master') =>
+  Effect.gen(function* () {
+    const took = heads.get(base) ?? ''
+
+    commit(branch, `${branch}-took-${took}`, took)
+    yield* settle(branch, 'completed', { status: 'synced', base: took })
+  })
+
+const admitted = (loop: string, input: JsonObject) =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* ProgramRunStore
+      const db = yield* KitmanDb
+
+      const { id: runId } = yield* store.admit({
+        workspaceId,
+        teamId,
+        loop,
+        input,
+        actor: { actorType: 'human', actorId: 'user-1' },
+        requestedByUserId: 'user-1'
+      })
+
+      const [row] = yield* db.select().from(runs).where(eq(runs.id, runId))
+
+      return row ?? (yield* Effect.die('The Run was not admitted'))
+    })
+  )
+
 /** Makes `branch` from the default branch, which then gets work the branch lacks. */
 const leftBehind = (branch: string) => {
   heads.set(branch, heads.get('master') ?? '')
@@ -210,10 +256,39 @@ const deploySync = (when: readonly JsonObject[]) =>
     deployedForUserId: 'user-1'
   })
 
+const writeLoop = 'writes'
+
+const settleLoop = 'settle-branch'
+
+const deployWriting = (loopSlug: string, properties: JsonObject) =>
+  deployedLoop({
+    workspaceId,
+    digest: digestSha256(`${id}:${loopSlug}`, 'hex'),
+    loopSlug,
+    manifest: {
+      id: loopSlug,
+      capabilities: ['agent_work'],
+      checkout: 'write',
+      input: { type: 'object', properties: { branch: { type: 'string' }, ...properties } }
+    },
+    bundle: loopSlug,
+    deployedForUserId: 'user-1'
+  })
+
 const startsSync = [{ event: 'branch.behind', input: { branch: 'branch', repoBindingId: 'repository' } }]
 
 contract('keeping integration branches up to date, against Postgres', () => {
-  beforeAll(() => Effect.runPromise(run(deploySync(startsSync))))
+  beforeAll(() =>
+    Effect.runPromise(
+      run(
+        Effect.all([
+          deploySync(startsSync),
+          deployWriting(writeLoop, {}),
+          deployWriting(settleLoop, { base: { type: 'string' }, settlesBranch: { type: 'boolean' } })
+        ])
+      )
+    )
+  )
 
   it.live("syncs an active Mission's branch within the hour with no Build and no PM, on the branch itself", () =>
     Effect.gen(function* () {
@@ -297,18 +372,7 @@ contract('keeping integration branches up to date, against Postgres', () => {
   it.live("syncs a Milestone's branch with its Mission's, and that with the default branch", () =>
     Effect.gen(function* () {
       const { missionId } = yield* missionOn('integration/mission')
-      const milestoneId = createId()
-
-      yield* run(
-        Effect.gen(function* () {
-          const db = yield* KitmanDb
-
-          yield* db
-            .insert(milestones)
-            .values({ id: milestoneId, missionId, name: 'First', position: 1, targetBranch: 'integration/milestone' })
-          yield* taskIn(missionId, milestoneId)
-        })
-      )
+      yield* milestoneOn(missionId, 'integration/milestone')
       leftBehind('integration/mission')
       heads.set('integration/milestone', heads.get('integration/mission') ?? '')
       commit('integration/mission', 'mission-moved')
@@ -317,7 +381,7 @@ contract('keeping integration branches up to date, against Postgres', () => {
 
       expect(yield* syncRuns('integration/mission')).toMatchObject([{ baseBranch: 'master' }])
       expect(yield* syncRuns('integration/milestone')).toMatchObject([{ baseBranch: 'integration/mission' }])
-      expect(yield* syncOf('integration/milestone')).toMatchObject({ missionId, milestoneId })
+      expect((yield* syncRuns('integration/milestone'))[0]?.contextJson).toMatchObject({ mission: { id: missionId } })
     })
   )
 
@@ -373,13 +437,10 @@ contract('keeping integration branches up to date, against Postgres', () => {
   it.live('holds a Build until the branch is synced, naming the Run, and asks for one sync however many wait', () =>
     Effect.gen(function* () {
       const branch = 'integration/held'
-      const { missionId } = yield* missionOn(branch)
+      yield* missionOn(branch)
       leftBehind(branch)
 
-      const [first, second] = yield* Effect.all(
-        [behind(branch, 'master', { missionId }), behind(branch, 'master', { missionId })],
-        { concurrency: 2 }
-      )
+      const [first, second] = yield* Effect.all([behind(branch), behind(branch)], { concurrency: 2 })
 
       const [sync, ...others] = yield* syncRuns(branch)
 
@@ -400,7 +461,7 @@ contract('keeping integration branches up to date, against Postgres', () => {
       yield* settle(branch, 'completed', { status: 'synced', base: heads.get('master') ?? '' })
       expect((yield* waitsFor(onMission))[0]).not.toHaveProperty('behind')
 
-      expect(yield* behind(branch, 'master', { missionId })).toBeUndefined()
+      expect(yield* behind(branch)).toBeUndefined()
     })
   )
 
@@ -410,11 +471,11 @@ contract('keeping integration branches up to date, against Postgres', () => {
       const { missionId } = yield* missionOn(branch)
       leftBehind(branch)
 
-      yield* behind(branch, 'master', { missionId })
+      yield* behind(branch)
       yield* settle(branch, 'completed', { status: 'left', reason: 'a.ts conflicts' })
       yield* hoursPass(branch)
 
-      expect(yield* behind(branch, 'master', { missionId })).toContain('a.ts conflicts')
+      expect(yield* behind(branch)).toContain('a.ts conflicts')
       yield* hoursPass(branch)
       yield* sweep
       expect(yield* syncRuns(branch)).toHaveLength(1)
@@ -422,11 +483,11 @@ contract('keeping integration branches up to date, against Postgres', () => {
       const conflicted = heads.get('master') ?? ''
       commit('master', 'master-past-the-conflict')
       commit(branch, 'merged-by-hand', conflicted)
-      yield* behind(branch, 'master', { missionId })
+      yield* behind(branch)
       expect(yield* syncRuns(branch)).toHaveLength(2)
 
       yield* settle(branch, 'completed', { status: 'left', reason: 'b.ts conflicts' })
-      yield* run(Effect.flatMap(KitmanDb, db => syncBranchesAnewIn(db, { kind: 'mission', id: missionId })))
+      yield* anew(missionId)
       yield* sweep
       expect(yield* syncRuns(branch)).toHaveLength(3)
     })
@@ -438,12 +499,12 @@ contract('keeping integration branches up to date, against Postgres', () => {
       const { missionId } = yield* missionOn(branch)
       heads.set(branch, heads.get('master') ?? '')
 
-      expect(yield* behind(branch, 'master', { missionId })).toBeUndefined()
+      expect(yield* behind(branch)).toBeUndefined()
       commit('master', 'master-after-resumed')
-      expect(yield* behind(branch, 'master', { missionId })).toBeUndefined()
+      expect(yield* behind(branch)).toBeUndefined()
 
-      yield* run(Effect.flatMap(KitmanDb, db => syncBranchesAnewIn(db, { kind: 'mission', id: missionId })))
-      expect(yield* behind(branch, 'master', { missionId })).toContain('is behind master')
+      yield* anew(missionId)
+      expect(yield* behind(branch)).toContain('is behind master')
     })
   )
 
@@ -461,6 +522,220 @@ contract('keeping integration branches up to date, against Postgres', () => {
       yield* hoursPass(branch)
       yield* behind(branch)
       expect(yield* syncRuns(branch)).toHaveLength(2)
+    })
+  )
+
+  it.live("holds work on a Milestone's branch level with its Mission's until both have the default branch's work", () =>
+    Effect.gen(function* () {
+      const mission = 'integration/layered'
+      const milestone = 'integration/layered-m1'
+      const { missionId } = yield* missionOn(mission)
+      yield* milestoneOn(missionId, milestone)
+      leftBehind(mission)
+      heads.set(milestone, heads.get(mission) ?? '')
+
+      const starts = run(
+        Effect.flatMap(KitmanDb, db =>
+          behindBranchOf(db, writer, repository, [
+            { branch: mission, from: 'master' },
+            { branch: milestone, from: mission }
+          ])
+        )
+      )
+
+      yield* sweep
+      expect((yield* syncOf(milestone))?.syncedAt).toBeInstanceOf(Date)
+      expect(yield* starts).toContain(`${mission} is behind master`)
+
+      yield* synced(mission)
+      expect(yield* starts).toContain(`${milestone} is behind ${mission}`)
+
+      yield* synced(milestone, mission)
+      expect(yield* starts).toBeUndefined()
+      expect(descends(heads.get(milestone) ?? '', heads.get('master') ?? '')).toBe(true)
+    })
+  )
+
+  it.live("syncs a branch again when its sync took its base from before that base's own sync", () =>
+    Effect.gen(function* () {
+      const mission = 'integration/crossed'
+      const milestone = 'integration/crossed-m1'
+      const { missionId } = yield* missionOn(mission)
+      yield* milestoneOn(missionId, milestone)
+      leftBehind(mission)
+      heads.set(milestone, heads.get(mission) ?? '')
+      commit(mission, 'crossed-moved')
+      yield* sweep
+
+      const early = heads.get(mission) ?? ''
+
+      yield* synced(mission)
+      commit(milestone, 'crossed-m1-early', early)
+      yield* settle(milestone, 'completed', { status: 'synced', base: early })
+
+      expect(yield* behind(milestone, mission)).toContain('is behind')
+      expect(yield* syncRuns(milestone)).toHaveLength(2)
+    })
+  )
+
+  it.live("looks at a Milestone's branch again within the hour once its Mission's was synced", () =>
+    Effect.gen(function* () {
+      const mission = 'integration/chained'
+      const milestone = 'integration/chained-m1'
+      const { missionId } = yield* missionOn(mission)
+      yield* milestoneOn(missionId, milestone)
+      leftBehind(mission)
+      heads.set(milestone, heads.get(mission) ?? '')
+
+      yield* sweep
+      expect(yield* syncRuns(milestone)).toEqual([])
+
+      yield* synced(mission)
+      yield* sweep
+      expect(yield* syncRuns(milestone)).toHaveLength(1)
+    })
+  )
+
+  it.live(
+    'takes a branch that has the work but not its commit, as after a squash, for level until its base moves',
+    () =>
+      Effect.gen(function* () {
+        const branch = 'integration/squashed'
+        yield* missionOn(branch)
+        leftBehind(branch)
+        yield* behind(branch)
+
+        commit(branch, 'squashed-work')
+        yield* settle(branch, 'completed', { status: 'synced', base: heads.get('master') ?? '' })
+        yield* hoursPass(branch)
+        expect(yield* behind(branch)).toBeUndefined()
+
+        commit('master', 'master-after-squash')
+        yield* hoursPass(branch)
+        expect(yield* behind(branch)).toContain('is behind master')
+      })
+  )
+
+  it.live('syncs a branch two Missions name for either of them, asking the lead of the first', () =>
+    Effect.gen(function* () {
+      const branch = 'release/shared'
+      const first = yield* missionOn(branch)
+      const second = yield* missionOn(branch)
+      heads.set(branch, heads.get('master') ?? '')
+      yield* sweep
+
+      for (const { missionId } of [first, second]) {
+        expect((yield* syncOf(branch))?.syncedAt).toBeInstanceOf(Date)
+        yield* anew(missionId)
+        expect((yield* syncOf(branch))?.syncedAt).toBeNull()
+        yield* sweep
+      }
+
+      commit('master', 'master-after-shared')
+      yield* hoursPass(branch)
+      yield* sweep
+
+      const started = yield* syncRuns(branch)
+
+      expect(started).toHaveLength(1)
+      expect(started[0]?.contextJson).toMatchObject({ mission: { id: first.missionId } })
+    })
+  )
+
+  it.live('still says a person was left it when its Run was asking as the Mission started anew', () =>
+    Effect.gen(function* () {
+      const branch = 'integration/asking'
+      const { missionId } = yield* missionOn(branch)
+      leftBehind(branch)
+      yield* behind(branch)
+
+      yield* anew(missionId)
+
+      const during = yield* syncOf(branch)
+
+      expect(during).toMatchObject({ requestedAt: expect.any(Date), syncedAt: null })
+      yield* sweep
+      expect(yield* syncRuns(branch)).toHaveLength(1)
+
+      yield* settle(branch, 'completed', { status: 'left', reason: 'c.ts conflicts' })
+
+      const after = yield* syncOf(branch)
+
+      expect(after).toMatchObject({ requestedAt: expect.any(Date), leftAt: expect.any(Date) })
+    })
+  )
+
+  it.live('leaves a branch to a person once its Run was stopped, or failed three times in a row', () =>
+    Effect.gen(function* () {
+      const stopped = 'integration/stopped'
+      const failing = 'integration/failing'
+      yield* missionOn(stopped)
+      yield* missionOn(failing)
+      leftBehind(stopped)
+      leftBehind(failing)
+
+      yield* behind(stopped)
+      yield* settle(stopped, 'canceled')
+      yield* hoursPass(stopped)
+      expect(yield* behind(stopped)).toContain('Its Run was stopped')
+      expect(yield* syncRuns(stopped)).toHaveLength(1)
+
+      for (const _ of [1, 2, 3, 4]) {
+        yield* behind(failing)
+
+        if ((yield* syncOf(failing))?.leftAt == null) yield* settle(failing, 'failed')
+        yield* hoursPass(failing)
+      }
+
+      expect(yield* syncRuns(failing)).toHaveLength(3)
+      expect(yield* syncOf(failing)).toMatchObject({ failures: 3, leftAt: expect.any(Date) })
+    })
+  )
+
+  it.live(
+    'has a Run given a kept branch start once that is up to date, also where an earlier Run had it as its own',
+    () =>
+      Effect.gen(function* () {
+        const branch = 'integration/given'
+        yield* missionOn(branch)
+
+        expect((yield* admitted(writeLoop, { branch: 'feature/given' })).inputJson).not.toHaveProperty('targetBranch')
+
+        const landing = yield* admitted(writeLoop, {})
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(runs).set({ branch, status: 'completed' }).where(eq(runs.id, landing.id))
+          )
+        )
+
+        expect(yield* admitted(writeLoop, { branch })).toMatchObject({
+          baseBranch: branch,
+          baseBranchLayer: 'input',
+          headRevision: null,
+          inputJson: { branch, targetBranch: branch }
+        })
+      })
+  )
+
+  it.live('starts the Run that settles a branch from it as it is, also where an earlier Run had it as its own', () =>
+    Effect.gen(function* () {
+      const branch = 'integration/settled'
+      yield* missionOn(branch)
+
+      const landing = yield* admitted(writeLoop, {})
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.update(runs).set({ branch, status: 'completed' }).where(eq(runs.id, landing.id))
+        )
+      )
+
+      const settling = yield* admitted(settleLoop, { branch, base: 'master' })
+
+      expect(settling).toMatchObject({ baseBranch: branch, headRevision: null, inputJson: { branch, base: 'master' } })
+      expect(settling.branch).not.toBe(branch)
+      expect(settling.inputJson).not.toHaveProperty('targetBranch')
     })
   )
 

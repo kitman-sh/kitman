@@ -58,6 +58,7 @@ import * as Layer from 'effect/Layer'
 import { Notifications } from '@kitman/tasks/application'
 import { isUnsynced, type BranchSyncRow } from './branch-sync-records'
 import { linked } from './change-request-tasks'
+import { doneCategories } from './kept-branches'
 import { KitmanDb } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { storeEventIn } from './event.service'
@@ -466,11 +467,9 @@ const integrationBranchesOf = (db: Transaction, reader: ReleaseReader, projectId
 const branchSyncState = (row: BranchSyncRow, running: boolean, asks: boolean): BranchSyncState => {
   if (!isUnsynced(row)) return row.syncedAt === null ? 'due' : 'level'
 
-  if (row.leftAt !== null) return 'left'
+  if (running) return asks ? 'asks' : 'syncing'
 
-  if (!running) return 'failed'
-
-  return asks ? 'asks' : 'syncing'
+  return row.leftAt === null ? 'failed' : 'left'
 }
 
 /** How up to date Kitman keeps the Mission's branch, its Milestones' and its open epics' in a repository. */
@@ -490,7 +489,6 @@ const branchSyncsOf = (db: Transaction, reader: ReleaseReader, projectId: string
       })
       .from(branchSyncs)
       .innerJoin(missions, eq(missions.id, projectId))
-      .leftJoin(milestones, eq(milestones.id, branchSyncs.milestoneId))
       .leftJoin(tasks, eq(tasks.id, branchSyncs.epicTaskId))
       .leftJoin(runs, and(eq(runs.id, branchSyncs.runId), readableBy(reader, runs.teamId)))
       .where(
@@ -500,13 +498,15 @@ const branchSyncsOf = (db: Transaction, reader: ReleaseReader, projectId: string
           or(
             and(
               eq(tasks.missionId, projectId),
-              notInArray(tasks.stateCategory, ['completed', 'canceled', 'duplicate'])
+              notInArray(tasks.stateCategory, doneCategories),
+              readableBy(reader, tasks.teamId)
             ),
-            and(eq(branchSyncs.missionId, projectId), eq(milestones.targetBranch, branchSyncs.branch)),
-            and(
-              eq(branchSyncs.missionId, projectId),
-              isNull(branchSyncs.epicTaskId),
-              eq(missions.targetBranch, branchSyncs.branch)
+            eq(missions.targetBranch, branchSyncs.branch),
+            exists(
+              db
+                .select({ id: milestones.id })
+                .from(milestones)
+                .where(and(eq(milestones.missionId, projectId), eq(milestones.targetBranch, branchSyncs.branch)))
             )
           )
         )

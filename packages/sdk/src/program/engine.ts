@@ -29,6 +29,7 @@ import type { ChangeToApply } from '../loop/steps'
 import {
   StepFailed,
   DeliveryBaseStep,
+  IntegrationBranchStep,
   type EventFilter,
   type FileRequest,
   type HostStepImplementations,
@@ -499,7 +500,7 @@ export const refusedStep = (cause: Error) => {
 /** Minutes a Step waits before each new ask for an effect Kitman could not confirm, about three hours in all. */
 const unconfirmedWaits: readonly number[] = [1, 2, 4, 8, 15, 30, 30, 30, 30, 30]
 
-/** The same for the branch a Run starts from, which may wait days for a person to settle its conflicts: a week in all. */
+/** The same for a branch work starts from, which may wait days for a person to settle its conflicts: a week in all. */
 const baseBranchWaits: readonly number[] = [...unconfirmedWaits, ...Array.from({ length: 7 * 24 * 2 }, () => 30)]
 
 const unconfirmedClocks = (step: string, waits: readonly number[]) =>
@@ -903,6 +904,8 @@ const keepFile = (
     return { id: kept.id }
   })
 
+const startsFromBase: ReadonlySet<string> = new Set([DeliveryBaseStep.id, IntegrationBranchStep.id])
+
 /** Each host Step asks Kitman through the Runner RPC, but a file, which the program reads and uploads itself. */
 const runnerHostSteps = (
   capabilities: ProgramCapabilities,
@@ -913,7 +916,7 @@ const runnerHostSteps = (
       requested(
         payload.step,
         capabilities.runHostStep(payload),
-        step.id === DeliveryBaseStep.id ? baseBranchWaits : unconfirmedWaits
+        startsFromBase.has(step.id) ? baseBranchWaits : unconfirmedWaits
       )
     )
   ),
