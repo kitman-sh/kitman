@@ -1,6 +1,6 @@
 import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import type { HarnessProviders, ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
+import type { HarnessProviders, HeldBackWork, ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, asc, eq, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
@@ -18,6 +18,7 @@ import {
   type WorkNeed
 } from '../runner-fit'
 import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent-steps'
+import { type EnvironmentClaim, WorkHeldBack } from './environment-room'
 import { offeredOrchestration } from './lifecycle'
 import { launchable } from './queue'
 import {
@@ -48,39 +49,40 @@ const overdueRecordBatch = 200
 /** A kind of Work Unit, with a completed Run's Judgement apart from the agent Steps that move a Run forward. */
 export type ClaimKind = WorkUnitKind | 'finished_judgement'
 
-type Claimant = TeamReach & {
-  readonly runnerId: string
-  readonly personalOwnerUserId?: string
-  readonly harnesses: readonly string[]
-  readonly defaultHarness?: string
-  /** Which of them start in `srt`, where the Runner reports it. */
-  readonly harnessesInSrt?: readonly string[]
-  readonly harnessProviders?: HarnessProviders
-  readonly sandboxBackends: readonly string[]
-  /** The Runner benchmarks a measure. */
-  readonly measures: boolean
-  /** The Runner resolves revisions. */
-  readonly resolves?: boolean
-  /** The Runner runs a repository's deploy script. */
-  readonly deploys?: boolean
-  /** The Runner claims every deploy beside its slots, so none of them is offered one. */
-  readonly deploysBesideSlots?: boolean
-  /** The Runner reads tags for versions. */
-  readonly readsVersions?: boolean
-  /** The Runner compares revisions' histories. */
-  readonly compares?: boolean
-  /** The Runner runs a repository's commands. */
-  readonly runsCommands?: boolean
-  /** The Runner reads the Repository Profile at a Run's base branch head. */
-  readonly readsProfiles?: boolean
-  /** The Runner runs `exclusive` work alone. */
-  readonly isolates?: boolean
-  /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
-  readonly projectPlatforms?: readonly ProjectPlatform[]
-  /** The Runner applies a merged change. */
-  readonly appliesChanges?: boolean
-  readonly now?: Date
-}
+type Claimant = TeamReach &
+  Omit<EnvironmentClaim, 'freeMemoryMib'> & {
+    readonly runnerId: string
+    readonly personalOwnerUserId?: string
+    readonly harnesses: readonly string[]
+    readonly defaultHarness?: string
+    /** Which of them start in `srt`, where the Runner reports it. */
+    readonly harnessesInSrt?: readonly string[]
+    readonly harnessProviders?: HarnessProviders
+    readonly sandboxBackends: readonly string[]
+    /** The Runner benchmarks a measure. */
+    readonly measures: boolean
+    /** The Runner resolves revisions. */
+    readonly resolves?: boolean
+    /** The Runner runs a repository's deploy script. */
+    readonly deploys?: boolean
+    /** The Runner claims every deploy beside its slots, so none of them is offered one. */
+    readonly deploysBesideSlots?: boolean
+    /** The Runner reads tags for versions. */
+    readonly readsVersions?: boolean
+    /** The Runner compares revisions' histories. */
+    readonly compares?: boolean
+    /** The Runner runs a repository's commands. */
+    readonly runsCommands?: boolean
+    /** The Runner reads the Repository Profile at a Run's base branch head. */
+    readonly readsProfiles?: boolean
+    /** The Runner runs `exclusive` work alone. */
+    readonly isolates?: boolean
+    /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+    readonly projectPlatforms?: readonly ProjectPlatform[]
+    /** The Runner applies a merged change. */
+    readonly appliesChanges?: boolean
+    readonly now?: Date
+  }
 
 /** Work a Runner reaches but cannot run, for want of a capability no online Runner that reaches it has. */
 export interface WorkWaitingOnRunner {
@@ -137,26 +139,40 @@ export interface ClaimOrder {
   readonly turn?: ClaimTurn
 }
 
+/** How each kind is claimed: on the turn its order was read, and with `withoutEnvironments` once work was held back. */
+export type ClaimPass = Pick<EnvironmentClaim, 'withoutEnvironments'> & { readonly turn: ClaimTurn | undefined }
+
 /**
  * Claims the first of the order's kinds that gives work: one whose head another slot took a moment ago falls through to
  * the next. The order is read again each time another slot's claim passed the replica's turn on meanwhile, so racing
- * claims alternate across kinds.
+ * claims alternate across kinds. Once the first work that needs an Environment does not fit, nothing that needs one goes
+ * past it: the claim starts over without any, and `heldBack` says for what.
  */
 export const claimInOrder = <Work>(
-  order: Effect.Effect<ClaimOrder, Error>,
-  claim: (kind: ClaimKind, turn: ClaimTurn | undefined) => Effect.Effect<Work | undefined, Error>
-) =>
-  Effect.gen(function* () {
-    const { kinds, turn } = yield* order
+  order: (pass: Pick<ClaimPass, 'withoutEnvironments'>) => Effect.Effect<ClaimOrder, Error>,
+  claim: (kind: ClaimKind, pass: ClaimPass) => Effect.Effect<Work | undefined, Error>
+) => {
+  const claimed = (heldBack?: HeldBackWork) =>
+    Effect.gen(function* () {
+      const withoutEnvironments = heldBack !== undefined
+      const { kinds, turn } = yield* order({ withoutEnvironments })
 
-    for (const kind of kinds) {
-      const work = yield* claim(kind, turn)
+      for (const kind of kinds) {
+        const work = yield* claim(kind, { turn, withoutEnvironments })
 
-      if (work !== undefined) return { kinds, work }
-    }
+        if (work !== undefined) return { kinds, work, heldBack }
+      }
 
-    return { kinds, work: undefined }
-  }).pipe(Effect.retry({ while: error => error instanceof ClaimTurnPassed }))
+      return { kinds, work: undefined, heldBack }
+    }).pipe(Effect.retry({ while: error => error instanceof ClaimTurnPassed }))
+
+  return claimed().pipe(
+    Effect.catchIf(
+      error => error instanceof WorkHeldBack,
+      ({ heldBack }) => claimed(heldBack)
+    )
+  )
+}
 
 export interface ClaimOrderStore {
   /**
@@ -166,7 +182,8 @@ export interface ClaimOrderStore {
    * slot, and it comes back whatever pool it is in. With `heldOnly` there is no other. With `resolveOnly` the only work
    * is a `resolveRevisions` Step, with `deployOnly` a deploy to a target that names the Runner, and with
    * `unnamedDeployOnly` one to a target that names none. With `withoutChecks` no verify Step, measure or command but
-   * `deploy` and those of `carriesOn` is among it. Claim by it with `claimInOrder`.
+   * `deploy` and those of `carriesOn` is among it, and with `withoutEnvironments` nothing else that needs an Environment
+   * either. Claim by it with `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &

@@ -66,6 +66,17 @@ async function showOlder() {
           <dd class="tabular-nums">{{ pmInterruptionsWords(pm.interruptions) }}</dd>
         </template>
       </dl>
+      <div v-if="pm.undrivenMissions?.length" class="text-sm" role="status">
+        <p class="font-medium text-warning">Active Missions with no running PM</p>
+        <ul>
+          <li v-for="mission in pm.undrivenMissions" :key="mission.missionId">
+            {{ mission.name }}
+            <span class="text-muted">
+              since <time :datetime="mission.since" class="tabular-nums">{{ mission.since }}</time>
+            </span>
+          </li>
+        </ul>
+      </div>
       <p v-if="actions.length === 0" class="text-sm text-muted">No actions yet</p>
       <ol v-else class="space-y-1 text-sm" aria-label="PM actions, newest first">
         <li v-for="action in actions" :key="`${action.runId}:${action.at}:${action.kind}:${action.subject.id}`">

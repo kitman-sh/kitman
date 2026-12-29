@@ -47,6 +47,7 @@ import {
   pmConversationGrounds,
   recordProposalRound,
   withdrawMissionProposal,
+  withdrawQuestion,
   startGate,
   activateMission,
   parkTask,
@@ -281,6 +282,7 @@ export const hostStepsLoop = defineLoop({
           recommended: 'Yes',
           recommendationReason: 'It is ready'
         }),
+        questionWithdrawn: yield* withdrawQuestion('question-withdrawn', 'test-question/asked'),
         measured: yield* recordMeasure('measured', { visionId: 'vision', measureId: 'measure', value: 42 }),
         child: yield* Effect.gen(function* () {
           const child = yield* startChild('child', { id: 'build' }, {})

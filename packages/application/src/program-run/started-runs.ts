@@ -37,7 +37,9 @@ import {
   workspaceTask
 } from './admission'
 import { transcriptsArtifactKind } from './artifacts'
+import { handledThroughOf } from './handled-through'
 import { readerOf } from './missions'
+import { newerVersionOf } from './pm-loop-upgrade'
 import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, unsettledStatuses } from './shared'
 
 export type StartRunRequest = {
@@ -90,6 +92,10 @@ export type RunResult = {
   readonly output?: JsonValue
   readonly outputTooLarge?: boolean
   readonly failure?: { readonly summary?: string; readonly code?: string }
+  /** For the calling Run's own Child Run: the Event sequence up to which it dealt with what it read. */
+  readonly handledThrough?: number
+  /** For the calling Run's own Child Run: the version a new one would run, when that is not the one it ran. */
+  readonly newerVersion?: string
 }
 
 export type RunArtifactRead = {
@@ -350,8 +356,8 @@ const publishedBy = (tx: Transaction, row: typeof runs.$inferSelect, reader: Tea
   })
 
 /**
- * A Run in the lease's Run's Workspace that its Delivery Owner may read, and that `admits` when given, with that reader;
- * any other is not found.
+ * A Run in the lease's Run's Workspace that its Delivery Owner may read, and that `admits` when given, with the lease's
+ * Run and that reader; any other is not found.
  */
 const readRunOf = (tx: Transaction, lease: ProgramLease, runId: string, admits?: (callerId: string) => SQL) =>
   Effect.gen(function* () {
@@ -375,7 +381,19 @@ const readRunOf = (tx: Transaction, lease: ProgramLease, runId: string, admits?:
 
     if (run === undefined) return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
 
-    return { run, reader }
+    return { run, caller, reader }
+  })
+
+/** What a parent reads of its settled Child Run to start a new one in its place. */
+const replacementFacts = (tx: Transaction, row: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    const handledThrough = yield* handledThroughOf(tx, row)
+    const newerVersion = yield* newerVersionOf(tx, row)
+
+    return {
+      ...(handledThrough === undefined ? undefined : { handledThrough }),
+      ...(newerVersion === undefined ? undefined : { newerVersion })
+    }
   })
 
 export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStore => ({
@@ -453,7 +471,8 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
   runResult: (lease, { runId }) =>
     db.transaction(tx =>
       Effect.gen(function* () {
-        const { run: row, reader } = yield* readRunOf(tx, lease, runId)
+        const { run: row, caller, reader } = yield* readRunOf(tx, lease, runId)
+        const settled = !unsettledStatuses.includes(row.status)
         const published = yield* publishedBy(tx, row, { person: reader.person })
 
         return {
@@ -467,7 +486,8 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
           ...(row.inputJson === null ? undefined : { input: row.inputJson }),
           ...(row.repoBindingId === null ? undefined : { repoBindingId: row.repoBindingId }),
           ...published,
-          ...(unsettledStatuses.includes(row.status) ? undefined : yield* settledResultOf(tx, row))
+          ...(settled ? yield* settledResultOf(tx, row) : undefined),
+          ...(settled && row.parentRunId === caller.id ? yield* replacementFacts(tx, row) : undefined)
         }
       })
     ),

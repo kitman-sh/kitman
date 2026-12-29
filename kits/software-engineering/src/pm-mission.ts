@@ -3,12 +3,12 @@ import {
   type ActionSubjectType,
   capabilitiesOf,
   defineLoop,
+  type EventsRead,
   type CaughtUpFailure,
   type CaughtUpQuestion,
   getMission,
   handOn,
   missionCatchUp,
-  missionStanding,
   nextEvents,
   passTurn,
   pmAnswer,
@@ -58,7 +58,7 @@ import {
   releaseQuestionStep
 } from './pm-release-failure'
 import { settledWords, standingOf, taskClosed } from './pm-standing'
-import { type ReportCause, reportHealth, startReporting } from './pm-update'
+import { earliest, type ReportCause, reportHealth, type Reporting, standingToReport, startReporting } from './pm-update'
 import conductor from './conductor'
 import { stuckLandings } from './pm-stuck-landing'
 import {
@@ -267,6 +267,8 @@ const landsTask = (loop: string | undefined) => loop === buildLoop || landingLoo
 
 const stoppedKey = (ended: Stalled['ended'], data: RecordedEvent['data']) =>
   `${ended}:${text(data.runId)}:${integer(data.attempt) ?? 1}`
+
+const stopEventTypes: readonly string[] = ['run.failed', 'run.partial']
 
 /** Notes, of the Runs in `events` that stopped landing one Task, the last not `followed` yet as followed for the others. */
 const noteLaterStops = (events: readonly RecordedEvent[], followed: ReadonlySet<string>, later: Landings['later']) => {
@@ -750,22 +752,24 @@ const planReviewHandOff = {
     'Handed on: approving a plan decides what gets built, so a person decides it, above all over points the plan reviewer still disputes, which no default approves.'
 } as const
 
-/** Hands a Plan Run's review Question on to a person with why, journaling `handed_on`: the PM approves no plan. */
-const handOnPlanReview = (at: string, questionId: string) =>
+/** Hands a Plan Run's review Question on to a person with why, journaling `handed_on`: the PM approves no plan. Whether it did. */
+const handOnPlanReview = (at: string, questionId: string, key: string) =>
   Effect.gen(function* () {
-    const handed = yield* handOn(`hand_on:${questionId}`, questionId, planReviewHandOff).pipe(
+    const handed = yield* handOn(`hand_on:${key}`, questionId, planReviewHandOff).pipe(
       Effect.as(true),
       Effect.catchTag('StepFailed', () => Effect.succeed(false))
     )
 
     if (handed)
-      yield* action(`handed_on:${questionId}`, {
+      yield* action(`handed_on:${key}`, {
         v: 1,
         at,
         kind: 'handed_on',
         subject: { type: 'question', id: questionId },
         reason: planReviewHandOff.reason
       })
+
+    return handed
   })
 
 /** A work Run's open Question the PM may decide. */
@@ -775,6 +779,8 @@ type AskedQuestion = {
   readonly loop?: string | undefined
   readonly name?: string | undefined
   readonly at: string
+  /** The Event that said the PM got its turn only later, which names the Steps apart from those an earlier read took. */
+  readonly reopenedBy?: number
 }
 
 /**
@@ -784,7 +790,7 @@ type AskedQuestion = {
  * plan review it hands on to a person, as the PM approves no plan. A human-only Question, and one a PM's own Run asked,
  * is left alone.
  */
-export const decideWorkQuestion = (event: RecordedEvent, decided: Decided = new Set()) => {
+export const decideWorkQuestion = (event: RecordedEvent, decided: Decided = new Map()) => {
   const questionId = text(event.data.questionId)
 
   return questionId === undefined
@@ -795,36 +801,53 @@ export const decideWorkQuestion = (event: RecordedEvent, decided: Decided = new 
           humanOnly: event.data.humanOnly === true,
           loop: text(event.data.loop),
           name: text(event.data.name),
-          at: event.occurredAt
+          at: event.occurredAt,
+          ...(event.data.reopened === true ? { reopenedBy: event.sequence } : undefined)
         },
         decided
       )
 }
 
-/** The Questions a Run's PM decided, so its `run.question_asked` and a steered turn decide each once between them. */
-type Decided = Set<string>
+/**
+ * The Questions a Run's PM took up, so its `run.question_asked` and a steered turn decide each once between them. It takes
+ * one up again when it gets the turn on it again.
+ */
+export type Decided = Map<string, 'taken' | 'skipped'>
 
 const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
   Effect.gen(function* () {
-    const { questionId } = asked
+    const { questionId, reopenedBy } = asked
+    const before = once.get(questionId)
 
-    if (asked.humanOnly || pmLoops.has(asked.loop ?? '') || once.has(questionId)) return
+    if (asked.humanOnly || pmLoops.has(asked.loop ?? '')) return
 
-    once.add(questionId)
+    if (before !== undefined && reopenedBy === undefined) return
 
-    if (planReviewName.test(asked.name ?? '')) return yield* handOnPlanReview(asked.at, questionId)
+    const key = reopenedBy === undefined ? questionId : `${questionId}:${reopenedBy}`
+
+    once.set(questionId, 'taken')
+
+    if (planReviewName.test(asked.name ?? '')) {
+      if (!(yield* handOnPlanReview(asked.at, questionId, key))) once.set(questionId, 'skipped')
+
+      return
+    }
 
     const subject = { type: 'question' as const, id: questionId }
 
     const journal = (kind: string, reason: string) =>
-      action(`${kind}:${questionId}`, { v: 1, at: asked.at, kind, subject, reason })
+      action(`${kind}:${key}`, { v: 1, at: asked.at, kind, subject, reason })
 
-    const skipped = (refused: StepFailed) => journal('skipped', `Skipped: ${refused.reason}`)
+    const skipped = (refused: StepFailed) => {
+      once.set(questionId, 'skipped')
+
+      return journal('skipped', `Skipped: ${refused.reason}`)
+    }
 
     const pass = (why: string) => {
       const reason = clipped(`Passed: ${why}`)
 
-      return passTurn(`pass:${questionId}`, questionId, reason).pipe(
+      return passTurn(`pass:${key}`, questionId, reason).pipe(
         Effect.andThen(journal('passed', reason)),
         Effect.catchTag('StepFailed', skipped)
       )
@@ -837,12 +860,15 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const refusedRead = (refused: StepFailed) => Effect.asVoid(refusedWith('its read of the Question')(refused))
 
     const readGrounds = (step: string, onRefused = refusedRead) =>
-      pmQuestionGrounds(`${step}:${questionId}`, questionId).pipe(
+      pmQuestionGrounds(`${step}:${key}`, questionId).pipe(
         Effect.asSome,
         Effect.catchTag('StepFailed', refused => Effect.as(onRefused(refused), Option.none()))
       )
 
-    const first = yield* readGrounds('grounds')
+    const quietOnceSettled = (refused: StepFailed) => (isSettled(refused) ? Effect.void : refusedRead(refused))
+
+    // One a steered turn already decided, before this read its reopening, is settled.
+    const first = yield* readGrounds('grounds', before === 'taken' ? quietOnceSettled : refusedRead)
 
     if (Option.isNone(first)) return
 
@@ -850,14 +876,12 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const readBefore =
       first.value.deliverySettings === undefined && releaseDecisionOf(first.value, asked.name ?? '') !== undefined
 
-    const grounds = readBefore
-      ? yield* readGrounds('grounds_again', refused => (isSettled(refused) ? Effect.void : refusedRead(refused)))
-      : first
+    const grounds = readBefore ? yield* readGrounds('grounds_again', quietOnceSettled) : first
 
     if (Option.isNone(grounds)) return
 
     const handOnAs = (handOff: ReturnType<typeof releaseHandOff>) =>
-      handOn(`hand_on:${questionId}`, questionId, handOff).pipe(
+      handOn(`hand_on:${key}`, questionId, handOff).pipe(
         Effect.andThen(journal('handed_on', handOff.reason)),
         Effect.catchTag('StepFailed', refusedWith('its hand-on'))
       )
@@ -871,7 +895,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     if (release?.by === 'person') return yield* handOnAs(releaseHandOff(grounds.value, release.because))
 
     const answerWith = (value: string, reason: string) =>
-      pmAnswer(`decide:${questionId}`, questionId, value, reason).pipe(
+      pmAnswer(`decide:${key}`, questionId, value, reason).pipe(
         Effect.andThen(journal('answered', reason)),
         Effect.catchTag('StepFailed', refusedWith('its answer'))
       )
@@ -893,7 +917,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
         yield* answerWith(value, clipped(`Answered, as ${still.because}: ${reason}`))
       })
 
-    const decided = yield* pm(`${readBefore ? 'answer_again' : 'answer'}:${questionId}`, {
+    const decided = yield* pm(`${readBefore ? 'answer_again' : 'answer'}:${key}`, {
       prompt: answerPrompt(grounds.value, steer, release?.because),
       output: release === undefined ? PmDecision : PmReleaseDecision
     }).pipe(
@@ -916,7 +940,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
     const { kind, recommendation, reason } = decision
 
-    yield* handOn(`decide:${questionId}`, questionId, { kind, recommendation, reason }).pipe(
+    yield* handOn(`decide:${key}`, questionId, { kind, recommendation, reason }).pipe(
       Effect.andThen(journal('handed_on', `${kind}, recommending "${recommendation}": ${reason}`)),
       Effect.catchTag('StepFailed', refusedWith('its hand-on'))
     )
@@ -1235,9 +1259,6 @@ const followPartialRun = (
       ? decideLanding(landings, stalled, undefined, oneConductor)
       : oneConductor
   })
-
-const earliest = (one: string | undefined, other: string | undefined) =>
-  one === undefined || (other !== undefined && Date.parse(other) < Date.parse(one)) ? other : one
 
 const finished = (mission: MissionWithPermissions) =>
   mission.progress !== undefined && mission.progress.total > 0 && mission.progress.completed === mission.progress.total
@@ -1737,7 +1758,7 @@ export default defineLoop({
       const read = yield* getMission('mission', missionId)
       const asked: Asked = { stalled: new Map(), diagnoses: new Map(), kitmanBugs: new Map() }
       const landings: Landings = { ...landingsAsking(asked), later: new Map() }
-      const decided: Decided = new Set()
+      const decided: Decided = new Map()
       const refusal: Refusal = {}
 
       if (read.gateReady) gate = yield* startReadyGate('gate:start', missionId)
@@ -1751,6 +1772,14 @@ export default defineLoop({
         yield* catchUpFailure(missionId, failed, `catch_up:${index}`, asked, landings)
 
       for (const question of caughtUp.openQuestions) yield* catchUpQuestion(question)
+
+      if (caughtUp.omitted !== undefined)
+        yield* action('not_caught_up', {
+          v: 1,
+          kind: 'not_caught_up',
+          subject: { type: 'mission', id: missionId },
+          reason: `Not caught up on the oldest from before it started, too many to read at once: ${caughtUp.omitted.failedRuns} failed Runs and ${caughtUp.omitted.openQuestions} open Questions`
+        })
 
       const settle = (
         event: RecordedEvent,
@@ -1862,21 +1891,40 @@ export default defineLoop({
           }
         })
 
-      let standing = yield* missionStanding('standing:start', missionId)
-      // Answered while no PM Run was there to carry it out.
-      const { unappliedMove } = standing
-
-      if (unappliedMove !== undefined) {
-        yield* applyMove(missionId, unappliedMove, standing.at)
-        standing = yield* missionStanding('standing:moved', missionId)
-      }
-
-      const reporting = startReporting(standing)
+      const reporting: Reporting = {}
+      const handledMoves = new Set<string>()
       const askedDeadlines: AskedDeadlines = new Set()
+      let firstRead = true
+
+      /** The standing, or undefined when it cannot be read; the first one read once an earlier answer is carried out. */
+      const readStanding = (key: string, cause?: ReportCause) =>
+        Effect.gen(function* () {
+          const read = yield* standingToReport(key, missionId, cause, reporting)
+
+          if (read === undefined || !firstRead) return read
+
+          firstRead = false
+
+          // Answered while no PM Run was there to carry it out.
+          const { unappliedMove } = read
+
+          if (unappliedMove === undefined || handledMoves.has(unappliedMove)) return read
+
+          handledMoves.add(unappliedMove)
+          yield* applyMove(missionId, unappliedMove, read.at)
+
+          return yield* standingToReport(cause === undefined ? 'moved' : `${key}:moved`, missionId, cause, reporting)
+        })
+
+      const standing = yield* readStanding('start')
+
+      if (standing !== undefined) Object.assign(reporting, startReporting(standing))
 
       const followHealth = (key: string, cause: ReportCause) =>
         Effect.gen(function* () {
-          const standing = yield* missionStanding(`standing:${key}`, missionId)
+          const standing = yield* readStanding(key, cause)
+
+          if (standing === undefined) return
 
           yield* reportHealth(key, missionId, standing, cause, reporting)
 
@@ -1902,7 +1950,7 @@ export default defineLoop({
 
             yield* landings.resume()
             yield* followReleaseAnswer(event)
-            yield* followDeadlineAnswer(missionId, event, unappliedMove)
+            yield* followDeadlineAnswer(missionId, event, handledMoves)
 
             return
           }
@@ -1946,6 +1994,9 @@ export default defineLoop({
           }
         })
 
+      /** The stops recorded after the last one read, up to its cursor. */
+      let ahead: EventsRead = { events: [], cursor: 0 }
+
       for (let round = 1; ; round++) {
         yield* releaseUnblocked(missionId, round, refusal)
 
@@ -1955,6 +2006,8 @@ export default defineLoop({
           types: missionEventTypes,
           correlate: { missionId },
           after,
+          // One at a time, so a new Child Run started in place of a failed one reads on from the Event that failed it.
+          max: 1,
           ...(until === undefined ? undefined : { until }),
           steered: true
         })
@@ -1971,7 +2024,22 @@ export default defineLoop({
             yield* followHealth(`time:${round}:${reporting.until}`, { _tag: 'Time', due: reporting.until })
         }
 
-        noteLaterStops(read.events, followed, landings.later)
+        const stop = read.events.findLast(({ type }) => stopEventTypes.includes(type))
+
+        // Without `max`, so stops it reads one at a time are still followed as one.
+        if (stop !== undefined && read.cursor >= ahead.cursor)
+          ahead = yield* nextEvents(`ahead:${round}`, {
+            types: stopEventTypes,
+            correlate: { missionId },
+            after,
+            until: stop.occurredAt
+          })
+
+        noteLaterStops(
+          [...read.events, ...ahead.events.filter(({ sequence }) => sequence > read.cursor)],
+          followed,
+          landings.later
+        )
 
         for (const event of read.events) {
           yield* handleEvent(event)

@@ -87,9 +87,11 @@ export const defineStep = <const Id extends string, const Kind extends string, R
   } & DoubleOf<NoInfer<Request>, NoInfer<Result>> & {
       /** Refuses a Step name the host would refuse too, before the Activity starts, with that refusal's code. */
       readonly refuseName?: (name: string) => { readonly code: string; readonly reason: string } | undefined
+      /** Cuts a result that may be too large for the journal, before it is journaled. */
+      readonly fit?: (result: NoInfer<Result>) => NoInfer<Result>
     }
 ): HostStep<Id, Kind, Request, Result> => {
-  const { id, kind, capability, request, result, refuseName } = definition
+  const { id, kind, capability, request, result, refuseName, fit } = definition
 
   const service = Context.Service<HostStepService<Id>, HostStepImplementation<Request, Result>>(
     `@kitman-sh/sdk/loop/HostStep/${id}`
@@ -112,7 +114,9 @@ export const defineStep = <const Id extends string, const Kind extends string, R
             success: result,
             error: StepFailed,
             execute: Effect.gen(function* () {
-              return yield* (yield* service).run(stepRequest, step)
+              const answered = yield* (yield* service).run(stepRequest, step)
+
+              return fit === undefined ? answered : fit(answered)
             })
           })
         )
