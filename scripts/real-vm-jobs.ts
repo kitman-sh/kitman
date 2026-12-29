@@ -20,7 +20,7 @@ export const measuringFiles = ['measurements', 'snapshot-starts']
  */
 const arranged: readonly (readonly string[])[] = [
   ['snapshots', 'snapshot-starts', 'secrets'],
-  ['certificate-snapshot', 'certificate-snapshot-starts check-pipeline-container'],
+  ['certificate-snapshot', 'certificate-snapshot-starts', 'check-pipeline-container'],
   ['check-restarts check-engine-restart', 'check-endings check-containers'],
   ['measurements', 'checks', 'project-image-builds'],
   ['lint', 'harness-agents certificate-project-image'],
