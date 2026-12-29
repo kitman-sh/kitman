@@ -360,6 +360,16 @@ describe('why no online Runner can run a Work Unit', () => {
 
     expect(unrunnable([shared], inTeam, open)?.why).toBe('Runner "ci" has no docker sandbox')
     expect(unrunnable([shared, personal('bob')], inTeam, open)).toBeUndefined()
+
+    const inDocker = { ...shared, capabilities: capabilities({ sandboxBackends: ['docker'] }) }
+    const inVm: OnlineRunner = { ...inDocker, id: 'vm', name: 'vm', inEnvironments: ['programs'] }
+
+    expect(unrunnable([inDocker], inTeam, open)).toBeUndefined()
+    expect(unrunnable([inVm], inTeam, open)?.why).toBe(
+      'Runner "vm" runs Loop programs in vm, where none opens the network'
+    )
+    expect(unrunnable([inVm, inDocker], inTeam, open)).toBeUndefined()
+    expect(unrunnable([inVm], inTeam, { ...open, openNetwork: false })).toBeUndefined()
   })
 
   test('a Runner that takes no agent Steps says so', () => {

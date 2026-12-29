@@ -7,6 +7,7 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
+import type * as Scope from 'effect/Scope'
 import * as TestClock from 'effect/testing/TestClock'
 import { makeMemoryFiles } from '../memory-files.test-support'
 import { Engine, EnvironmentImage, type EnvironmentWork, GiB } from './engine'
@@ -54,6 +55,7 @@ type DiskState = {
   readonly leased: Set<string>
   /** What an Environment waits for before it is made. */
   creating: Effect.Effect<void>
+  withheldSpare: Effect.Effect<void, never, Scope.Scope>
 }
 
 /** A Runner's Engine directory on a disk in memory of `size` GiB, on which other files take `others`. */
@@ -71,7 +73,8 @@ const onDisk = ({ size, others = 0 }: { readonly size: number; readonly others?:
       isMeasured: true,
       versionInUse: '1.45.0',
       leased: new Set(),
-      creating: Effect.void
+      creating: Effect.void,
+      withheldSpare: Effect.void
     }
 
     const engine = pausableEngine({
@@ -89,6 +92,7 @@ const onDisk = ({ size, others = 0 }: { readonly size: number; readonly others?:
       settings: () => ({ environmentDiskGib: state.setting, concurrency: 1 }),
       mayDelete: () => state.mayDelete,
       versionInUse: Effect.sync(() => state.versionInUse),
+      withheldSpare: Effect.suspend(() => state.withheldSpare),
       host: {
         space: Effect.sync(() => ({
           paths: [files.directory],
@@ -306,6 +310,47 @@ describe('the disk budget of Environments', () => {
 
       for (const path of [snapshotOf('recent'), old, oldEngine, seed]) expect(memory.has(path)).toBe(true)
       expect(report.problem?.message).toContain('It deleted 1 snapshot copy.')
+    })
+  )
+
+  it.effect('deletes the spare, and none is made meanwhile, only when it has to make room', () =>
+    Effect.gen(function* () {
+      const { disk, engine, memory, put, state } = yield* onDisk({ size: 100, others: 40 })
+      const seed = `${seeds}/${hash('a')}`
+      const archive = `${files.state}/.cache/smolvm-image-archives/${hash('b')}`
+      const oldEngine = `${files.versions}/1.40.0`
+      put(`${seed}/storage.raw`, 1, 20)
+      put(`${archive}/image.tar`, 1, 20)
+      put(`${oldEngine}/smolvm`, 1, 20, oldEngine)
+
+      const { id } = yield* engine.engine.create({
+        runnerId: 'runner-1',
+        work: { kind: 'spare' },
+        image,
+        cpus: 1,
+        memory: GiB.make(1)
+      })
+
+      const withheld: string[] = []
+
+      state.withheldSpare = Effect.acquireRelease(
+        Effect.andThen(
+          Effect.sync(() => void withheld.push('withheld')),
+          Effect.orDie(engine.engine.remove(id))
+        ),
+        () => Effect.sync(() => void withheld.push(`given back with ${disk.report().hasRoom ? '' : 'no '}room`))
+      )
+
+      yield* disk.check
+      expect(withheld).toEqual([])
+      expect(yield* engine.engine.list({})).toHaveLength(1)
+
+      state.others = 90
+      yield* disk.check
+      expect(withheld).toEqual(['withheld', 'given back with no room'])
+
+      for (const path of [seed, archive, oldEngine]) expect(memory.has(path)).toBe(false)
+      expect(disk.report().problem?.message).toContain('It deleted 2 image copies and 1 Engine version.')
     })
   )
 

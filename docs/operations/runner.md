@@ -486,7 +486,8 @@ Environment uses until neither is so. It deletes what was used longest ago first
 3. Harness versions and Engine versions this `kitman` no longer pins.
 
 It never deletes what belongs to a repository that has an Environment, also a paused or stopped one, what an Environment
-mounts, what was used in the last 5 minutes, or `images/environment.tar`. It deletes nothing while the Engine does not
+mounts, what was used in the last 5 minutes, or `images/environment.tar`. The [spare](#loop-programs-in-vm) counts as no
+Environment here: the Runner deletes it before it makes room, and makes another once there is some. It deletes nothing while the Engine does not
 say which Environments there are, or while another process of the Runner works beside it, as during an update. What it
 deleted is made or downloaded again when work next needs it. Each deletion is logged as
 `unused_environment_files_deleted`.
@@ -606,15 +607,21 @@ a process of its owner.
   has the `kitman` program and the Loop's bundle, both read-only, and no checkout, Snapshot, Docker or Harness. A Runner from a
   checkout needs the [`kitman` built for it](#harnesses-in-environments).
 - It reaches Kitman's API and storage and the hosts the Loop declares, through [Egress](#egress). A Loop that opens the network
-  is refused by name.
+  is refused by name. The Runner tells Kitman in its heartbeat that its programs run in `vm`, so it is offered no such
+  Loop even with a `docker` image: the Run waits for a Runner that runs programs in `docker`, or says why none can. While
+  Kitman has not heard of a change of this, the Runner claims no programs.
 - The program holds its own credential, which is good for its one Work Unit. An API or storage that is on a private network is
-  reached by the name or address the Runner itself uses.
+  reached by the name or address the Runner itself uses, which is a name with a dot or an IP address: a program is given back
+  with the address in its reason when it is another, such as `localhost` or `http://kitman:3000`.
 - The Runner keeps one such Environment started and unused, the spare, so a program does not wait for a boot. A program that
   finds none has one made for it. The spare is used once, and until then it is no Environment that runs: an update does not wait
   for it, and one Environment may always start beside it.
+- A program waits for [memory](#memory-for-one-more-environment) as other work in an Environment does: it is expected to need
+  1 GiB.
 - Before work is held back for memory, the Runner deletes the spare and asks Kitman again with the memory that frees. It makes
   another once nothing is held back and there is room for it beside the memory it keeps free. It keeps none while Egress is down, the disk is nearly
-  full, an update has stopped its claims, or another worker of the Runner runs.
+  full or its Environments are over their [budget](#disk-for-environments), an update has stopped its claims, or another
+  worker of the Runner runs.
 - One that ends under its program is reported as a crash of the program, with the end of what it wrote. Kitman offers the Work
   Unit again and the Run goes on from its journal.
 - A Runner that starts deletes the Environments its programs left.
@@ -906,7 +913,7 @@ slices, and builds BuildKit runs inside the daemon, count as other processes.
 
 ### Memory for one more Environment
 
-A Runner whose checks run in `vm` starts another Environment only when its free memory holds what that work is expected
+A Runner whose checks or Loop programs run in `vm` starts another Environment only when its free memory holds what that work is expected
 to need: by its repository and kind of work, or by check, as learned from what the Runner reported it used, and a default
 until then. Work that names Secrets runs outside Environments, so it does not wait for memory once Kitman knows that it
 does.
@@ -914,7 +921,7 @@ does.
 - What is free is the host's available memory, less what the running Environments are still expected to take, less 2 GiB
   or a tenth of memory, whichever is more. The Runner sends it with each claim.
 - When the first work in line that needs an Environment does not fit, the Runner gets none that needs one, so no smaller
-  work goes past it. It still gets the rest, such as a `resolveRevisions` Step. It asks again when an Environment ends,
+  work goes past it, whichever pool either is of. It still gets the rest, such as a `resolveRevisions` Step. It asks again when an Environment ends,
   and every 10 seconds. A check that runs on in an Environment an earlier process left starts none, so it is not held
   back.
 - One Environment may always start while none runs, whatever it is expected to need.
@@ -923,7 +930,7 @@ does.
   claim is held back. The Runner logs `environment_waits_for_memory` with the reason when one starts to wait.
 
 `ioConcurrency` and `computeConcurrency` apply beside this. While work is held back the Runner reports `memory_short`
-with the Step and Run, what it is expected to need and what is free, and the reading `9 GiB needed, 4 GiB free`. It
+with the Step, or the program, and its Run, what it is expected to need and what is free, and the reading `9 GiB needed, 4 GiB free`. It
 clears by itself, so nobody is notified. A waiting Run says so too: `Runner "build-box" is online but holds back work
 that needs an Environment because the first in line needs more memory than it has free (9 GiB needed, 4 GiB free)`. A Kitman from before this holds nothing back, and a Runner from before it is handed work as before.
 

@@ -332,7 +332,7 @@ export type WorkNeed = {
   /** The setting by which a Runner may run it in an Environment; left out for work that never needs one. */
   readonly environment?: RunnerVmWork
 } &
-  /** An `open` Loop's orchestration, which a shared Runner runs only in docker. */
+  /** An `open` Loop's orchestration, which a shared Runner runs only in docker, and not while its programs run in `vm`. */
   (
     | { readonly kind: 'orchestration'; readonly openNetwork: boolean }
     /** The choices the Step may launch on, and the sandbox it requires. */
@@ -496,11 +496,11 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
   switch (need.kind) {
     case 'orchestration':
-      return need.openNetwork &&
-        runner.personalOwnerUserId === undefined &&
-        !capabilities.sandboxBackends.includes('docker')
-        ? { kind: 'sandbox', sandbox: 'docker' }
-        : undefined
+      if (!need.openNetwork || runner.personalOwnerUserId !== undefined) return undefined
+
+      if (!capabilities.sandboxBackends.includes('docker')) return { kind: 'sandbox', sandbox: 'docker' }
+
+      return runner.inEnvironments?.includes('programs') === true ? { kind: 'open_network_in_vm' } : undefined
     case 'agent_step': {
       if (!runnerTakesAgentSteps(capabilities)) return { kind: 'agent_steps' }
 

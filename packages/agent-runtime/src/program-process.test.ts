@@ -572,6 +572,51 @@ describe('a Kit Run as its own process', () => {
     )
 
     it.live(
+      'in vm, reaches Kitman at a private address by its port, and refuses one Egress does not take by name',
+      () =>
+        run(
+          Effect.gen(function* () {
+            const { runner, bundles } = yield* runnerState
+
+            const { made, process } = yield* programEngine({
+              on: engine => ({
+                ...engine,
+                start: () => Effect.fail(new EngineRefused({ operation: 'start an Environment', reason: 'no KVM' }))
+              })
+            })
+
+            const { programs } = yield* process
+
+            const at = (apiUrl: string, storageOrigin: string) =>
+              programProcessExecutor({
+                bundles,
+                apiUrl,
+                sandbox: { backend: 'vm', environments: programs, runner }
+              })({ ...workFor({ digest: built.digest, mode: 'write' }), storageOrigin })
+
+            yield* at('https://10.0.0.5', 'http://192.168.1.10')
+            yield* at('http://[fd12::4]', 'https://storage.kitman.test:9000')
+            expect(made.map(({ network }) => network)).toMatchObject([
+              { allowed: ['10.0.0.5', '192.168.1.10'], privateHosts: ['10.0.0.5:443', '192.168.1.10:80'] },
+              { allowed: ['storage.kitman.test'], privateHosts: ['[fd12::4]:80', 'storage.kitman.test:9000'] }
+            ])
+
+            expect(yield* at('http://kitman:3000', 'https://storage.kitman.test')).toEqual({
+              status: 'deferred',
+              crashed: {
+                reason: expect.stringContaining('only by a name with a dot or an IP address, not by kitman:3000'),
+                hostCause: 'sandbox'
+              }
+            })
+            expect(yield* at('https://kitman.test', 'http://localhost')).toMatchObject({
+              crashed: { reason: expect.stringContaining('not by localhost:80') }
+            })
+            expect(made).toHaveLength(2)
+          })
+        )
+    )
+
+    it.live(
       'in vm, deletes at its start the Environments an earlier process left, and finishes the Run from its journal',
       () =>
         run(

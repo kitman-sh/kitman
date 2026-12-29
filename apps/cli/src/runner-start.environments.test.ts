@@ -655,6 +655,8 @@ describe('a Runner whose Engine waits for an update', () => {
 })
 
 describe('a shared Runner set to vm, on a machine without srt and docker', () => {
+  const InVm = Schema.Struct({ appliedSettings: Schema.Struct({ programsInVm: Schema.Literal(true) }) })
+
   const orchestration = (id: string, digest: string): KitWorkUnit => ({
     kind: 'orchestration',
     id,
@@ -682,6 +684,21 @@ describe('a shared Runner set to vm, on a machine without srt and docker', () =>
           const withPrograms: boolean[] = []
           const queued: WorkUnit[] = []
           const settled: string[] = []
+          const settings = withSettings(() => ({ sandbox: 'vm' }), { ownership: { kind: 'team', teamId: 'team-1' } })
+          let refuses = true
+
+          const kitman: ReturnType<typeof fakeKitman> = fakeKitman((route, nth) => {
+            const { body } = kitman.calls.filter(call => call.route === route)[nth - 1] ?? {}
+
+            // As a Kitman from before the report does.
+            return refuses && Schema.is(InVm)(body)
+              ? new Response('unexpected programsInVm', { status: 400 })
+              : settings(route, nth)
+          })
+
+          const saysInVm = () =>
+            Schema.is(InVm)(kitman.calls.findLast(({ route }) => route === 'POST /v1/runners/runner-1/heartbeat')?.body)
+
           yield* writeText(`${home}/kitman-program`, 'kitman')
           yield* storeRunnerCredential
           const rpc = yield* fakeRunnerRpc(undefined)
@@ -704,12 +721,7 @@ describe('a shared Runner set to vm, on a machine without srt and docker', () =>
             }))
 
           const runner = yield* Effect.forkChild(
-            start(
-              fakeKitman(withSettings(() => ({ sandbox: 'vm' }), { ownership: { kind: 'team', teamId: 'team-1' } }))
-                .fetch,
-              open,
-              () => Effect.succeed(false)
-            ).pipe(
+            start(kitman.fetch, open, () => Effect.succeed(false)).pipe(
               onCore(makeFakeHerdrCore()),
               Effect.provideService(RunnerHostPressureReader, idleHost),
               Effect.provideService(OpenRunnerEngine, () => Effect.succeed(engine)),
@@ -745,6 +757,9 @@ describe('a shared Runner set to vm, on a machine without srt and docker', () =>
             )
 
           yield* lists('spare')
+          expect(saysInVm()).toBe(false)
+          refuses = false
+          yield* until(Effect.sync(saysInVm))
           const [spare] = yield* engine.list({})
           queued.push(orchestration('first', digest))
           yield* until(Effect.sync(() => memory.ran.length === 1))

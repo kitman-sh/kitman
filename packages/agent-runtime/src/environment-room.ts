@@ -138,7 +138,13 @@ export const makeEnvironmentRoom = (options: {
     const waiting = new Set<string>()
     /** Of Environments that neither gives, as those an earlier process of the Runner left, by their work. */
     const found = new Map<string, number>()
-    const heldBack = new Map<ResourcePool | undefined, { readonly work: HeldBackWork; readonly at: number }>()
+
+    /** The first in line of each pool; `since` when it was first held back, and `at` when it last was. */
+    const heldBack = new Map<
+      ResourcePool | undefined,
+      { readonly work: HeldBackWork; readonly since: number; readonly at: number }
+    >()
+
     let changed = Deferred.makeUnsafe<void>()
     let recheckDue = false
 
@@ -149,11 +155,12 @@ export const makeEnvironmentRoom = (options: {
       return Effect.asVoid(Deferred.succeed(waited, undefined))
     })
 
+    /** The longest held back comes first. */
     const heldNow = Effect.map(Clock.currentTimeMillis, now =>
-      [...heldBack.values()]
-        .filter(({ at }) => now - at < Duration.toMillis(heldBackFor))
-        .toSorted((a, b) => b.at - a.at)
-        .map(({ work }) => work)
+      [...heldBack]
+        .filter(([, { at }]) => now - at < Duration.toMillis(heldBackFor))
+        .toSorted(([, a], [, b]) => a.since - b.since)
+        .map(([pool, { work, since }]) => ({ pool, work, since }))
     )
 
     /** Memory something of the Runner's gave back may let what waits start. */
@@ -281,6 +288,10 @@ export const makeEnvironmentRoom = (options: {
         return options.pressure().memoryThrottled === true ? 0 : freeMemoryMib
       })
 
+    /** Whether work of another pool was held back before any of `pool`: nothing of `pool` goes past it. */
+    const isBehind = (pool: ResourcePool | undefined) =>
+      Effect.map(heldNow, ([first]) => first !== undefined && first.pool !== pool)
+
     const askAgainLater = Effect.suspend(() => {
       if (recheckDue) return Effect.void
       recheckDue = true
@@ -304,7 +315,8 @@ export const makeEnvironmentRoom = (options: {
       workUnit === undefined
         ? sought && replicaFull !== true
         : // A lost Step is claimed as its next attempt, a Work Unit of its own.
-          workUnit.kind !== 'orchestration' && workUnit.runId === held.runId && workUnit.stepKey === held.step
+          workUnit.runId === held.runId &&
+          (workUnit.kind === 'orchestration' ? undefined : workUnit.stepKey) === held.step
 
     const holds = (pool: ResourcePool | undefined, asked: AskedClaim) =>
       Effect.gen(function* () {
@@ -312,11 +324,13 @@ export const makeEnvironmentRoom = (options: {
         const before = heldBack.get(pool)
 
         if (held !== undefined) {
-          heldBack.set(pool, { work: held, at: yield* Clock.currentTimeMillis })
+          const at = yield* Clock.currentTimeMillis
+          const still = (yield* heldNow).find(entry => entry.pool === pool)
+          heldBack.set(pool, { work: held, since: still?.since ?? at, at })
           yield* askAgainLater
         } else if (before !== undefined && settles(asked, before.work)) {
           heldBack.delete(pool)
-          yield* change
+          yield* roomChanged
         }
       })
 
@@ -356,7 +370,7 @@ export const makeEnvironmentRoom = (options: {
               idempotencyKey,
               Effect.gen(function* () {
                 const ask = Effect.gen(function* () {
-                  const freeMemoryMib = yield* limitFor(idempotencyKey)
+                  const freeMemoryMib = (yield* isBehind(pool)) ? 0 : yield* limitFor(idempotencyKey)
                   const now = yield* Clock.currentTimeMillis
                   unanswered.set(idempotencyKey, unanswered.get(idempotencyKey) ?? now)
                   const asked = yield* claim(freeMemoryMib === undefined ? {} : { freeMemoryMib })
@@ -452,16 +466,17 @@ export const makeEnvironmentRoom = (options: {
         })
       ),
       /** What is held back, what it needs and what is free, for the Runner's heartbeat. */
-      problems: Effect.map(heldNow, ([held]): readonly RunnerProblemReport[] => {
-        if (held === undefined) return []
-        const step = `Step "${held.step.slice(0, 80)}" of Run ${held.runId}`
+      problems: Effect.map(heldNow, ([first]): readonly RunnerProblemReport[] => {
+        if (first === undefined) return []
+        const held = first.work
+        const what = held.step === undefined ? 'The program' : `Step "${held.step.slice(0, 80)}"`
         const needs = inGib(held.neededMemoryMib)
         const free = inGib(held.freeMemoryMib)
 
         return [
           {
             code: 'memory_short',
-            message: `${step} is first in line and is expected to need ${needs} of memory, and ${free} is free for it; until it fits, the Runner starts no work that needs an Environment.`,
+            message: `${what} of Run ${held.runId} is first in line and is expected to need ${needs} of memory, and ${free} is free for it; until it fits, the Runner starts no work that needs an Environment.`,
             fix: 'Wait for running work to finish, or free memory on the host.',
             reading: `${needs} needed, ${free} free`
           }

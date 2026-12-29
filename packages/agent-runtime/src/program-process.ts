@@ -1,5 +1,5 @@
 import {
-  kitmanHosts,
+  kitmanHostsWithPorts,
   NetworkHost,
   PrivateNetworkHost,
   programCrashOutputChars,
@@ -67,7 +67,8 @@ const crash = (reason: string, output: KeptOutput): ProgramCrash => {
 
 const isNetworkHost = Schema.is(NetworkHost)
 
-const isPrivateNetworkHost = Schema.is(PrivateNetworkHost)
+/** Whether Egress takes a host that may have a private address. */
+const isPrivateNetworkHost: (host: string) => boolean = Schema.is(PrivateNetworkHost)
 
 /** Where an Environment has the Work Unit its program reads on stdin. */
 const stdinFile: EnvironmentPath = '/var/tmp/kitman-program/work-unit.json'
@@ -167,6 +168,16 @@ export const programProcessExecutor =
       if (sandbox?.backend === 'vm' && work.network === 'open')
         return failed('The Loop opens the network, which `vm` cannot do; it needs a Runner that uses `docker`.')
 
+      const kitman = kitmanHostsWithPorts({ apiUrl: input.apiUrl, storageOrigin: work.storageOrigin })
+      const unreachable = sandbox?.backend === 'vm' ? kitman.find(host => !isPrivateNetworkHost(host)) : undefined
+
+      // Another Runner may have an address of Kitman's that its programs reach.
+      if (unreachable !== undefined)
+        return yield* new ProgramSandboxFailed({
+          message: `programs in \`vm\` reach Kitman only by a name with a dot or an IP address, not by ${unreachable}`,
+          hostCause: 'sandbox'
+        })
+
       const file = yield* input.bundles.file(work.loopDigest)
       const { program, blockedHosts: _blocked, ...unit } = work
       const blockedHosts = blockedHostNames(work)
@@ -239,9 +250,7 @@ export const programProcessExecutor =
                 network: {
                   allowed: (hosts ?? []).filter(isNetworkHost),
                   // Kitman itself may be on a private network, as `srt` and `docker` let it be.
-                  privateHosts: kitmanHosts({ apiUrl: input.apiUrl, storageOrigin: work.storageOrigin }).filter(
-                    isPrivateNetworkHost
-                  ),
+                  privateHosts: kitman,
                   blocked: work.blockedHosts ?? []
                 },
                 env: programEnv,

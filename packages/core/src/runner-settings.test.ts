@@ -174,5 +174,9 @@ describe('Runner settings', () => {
     expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'vm' } })).toEqual(['agents', 'checks'])
     expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'srt', checkSandbox: 'srt' } })).toEqual([])
     expect(environmentWorkOf({ settings: defaultRunnerSettings(true) })).toEqual([])
+    expect(environmentWorkOf({ settings, appliedSettings: { sandbox: 'srt', programsInVm: true } })).toEqual([
+      'checks',
+      'programs'
+    ])
   })
 })

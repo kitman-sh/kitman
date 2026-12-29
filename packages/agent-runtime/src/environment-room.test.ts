@@ -363,6 +363,77 @@ describe('Work held back for memory', () => {
   )
 })
 
+describe('Work held back in one pool', () => {
+  const heldProgram: HeldBackWork = {
+    workUnitId: 'program',
+    runId: 'run-program',
+    neededMemoryMib: 1024,
+    freeMemoryMib: 0
+  }
+
+  const asked = (pool: 'io' | 'compute', answer: WorkUnitClaimResult) => {
+    const limits: (number | undefined)[] = []
+
+    return {
+      limits,
+      asker: { pool, idempotencyKey: pool, heldOnly: undefined },
+      claim: ({ freeMemoryMib }: { readonly freeMemoryMib?: number }) =>
+        Effect.sync(() => {
+          limits.push(freeMemoryMib)
+
+          return { answer, sought: true }
+        })
+    }
+  }
+
+  it.effect('is passed by none of the other, whose first in line waits without holding it back in turn', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, run, host } = yield* machine
+        run('left', checks('left'), 6144)
+
+        const check = asked('compute', { heldBack: large })
+        yield* room.claiming(check.asker, check.claim)
+        const free = check.limits[0]
+        expect(free).toBeGreaterThan(1024)
+
+        const program = asked('io', { heldBack: heldProgram })
+        yield* TestClock.adjust('1 second')
+        yield* room.claiming(program.asker, program.claim)
+        yield* room.claiming(check.asker, check.claim)
+        expect(program.limits).toEqual([0])
+        expect(check.limits).toEqual([free, free])
+        expect((yield* room.problems)[0]?.message).toContain('Step "checks" of Run run-large')
+
+        const started = asked('compute', { workUnit: { ...unit('large'), runId: large.runId }, expected: sized(1024) })
+        const woken = host.woken
+        yield* room.claiming(started.asker, started.claim)
+        expect(host.woken).toBe(woken + 1)
+        expect((yield* room.problems)[0]?.message).toContain('The program of Run run-program')
+
+        yield* room.claiming(program.asker, program.claim)
+        expect(program.limits[1]).toBeGreaterThan(0)
+      })
+    )
+  )
+
+  it.effect('holds the other back no more once no claim asked for it in half a minute', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, run } = yield* machine
+        run('left', checks('left'), 6144)
+        const check = asked('compute', { heldBack: large })
+        yield* room.claiming(check.asker, check.claim)
+        yield* TestClock.adjust('30 seconds')
+
+        const program = asked('io', {})
+        yield* room.claiming(program.asker, program.claim)
+        expect(program.limits[0]).toBeGreaterThan(0)
+      })
+    )
+  )
+})
+
 describe('The spare Environment', () => {
   const spare = { kind: 'spare' } as const
 

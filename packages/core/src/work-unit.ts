@@ -811,7 +811,8 @@ const MemoryMib = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 export const HeldBackWork = Schema.Struct({
   workUnitId: Id,
   runId: Id,
-  step: Schema.String,
+  /** Left out for the Run's own program. */
+  step: Schema.optionalKey(Schema.String),
   /** What it is expected to need. */
   neededMemoryMib: MemoryMib,
   freeMemoryMib: MemoryMib

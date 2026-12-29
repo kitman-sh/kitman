@@ -563,10 +563,14 @@ const runner = (
 
       const { work, heldBack } = yield* claimInOrder(order, (kind, pass) =>
         Effect.gen(function* () {
-          const { turn } = pass
-
           const claims = {
-            orchestration: store.claimOrchestration({ ...claimant, idempotencyKey, turn, sandboxBackends: ['host'] }),
+            orchestration: store.claimOrchestration({
+              ...claimant,
+              ...environments,
+              ...pass,
+              idempotencyKey,
+              sandboxBackends: ['host']
+            }),
             agent_step: store.claimAgentStep({
               ...claimant,
               ...capabilities,
@@ -2108,6 +2112,51 @@ contract('Claiming the oldest Run first', () => {
 
         expect(answer.work?.runId).toBe(applying)
         expect(answer.heldBack?.runId).toBe(agent)
+      })
+    )
+
+    it.live('holds a program back that does not fit, and passes none by smaller or later work', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const program = yield* run(openRun(space, hoursAgo(5)))
+        yield* run(orchestrate(space, program))
+        const { answered } = runner(space)
+
+        const next = (freeMemoryMib: number | undefined, idempotencyKey = createId()) =>
+          run(answered(idempotencyKey, false, { inEnvironments: { freeMemoryMib, work: ['programs'] } }))
+
+        const held = yield* next(1023)
+        expect(held.work).toBeUndefined()
+        expect(held.heldBack).toEqual({
+          workUnitId: expect.any(String),
+          runId: program,
+          neededMemoryMib: 1024,
+          freeMemoryMib: 1023
+        })
+        expect(yield* run(leasesOn(space))).toEqual([])
+
+        const key = createId()
+        const fits = yield* next(1024, key)
+        expect(fits.work).toMatchObject({ runId: program, orchestration: { expected: { memoryMib: 1024 } } })
+        expect((yield* next(0, key)).work?.runId).toBe(program)
+      })
+    )
+
+    it.live('is offered no program while a larger check of its pool is held back', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const check = yield* run(verifying(space, hoursAgo(6)))
+        const program = yield* run(openRun(space, hoursAgo(5)))
+        yield* run(orchestrate(space, program))
+        const { answered } = runner(space)
+
+        const next = (work: readonly RunnerVmWork[]) =>
+          run(answered(createId(), false, { inEnvironments: { freeMemoryMib: 2048, work } }))
+
+        const both = yield* next(['checks', 'programs'])
+        expect(both.work).toBeUndefined()
+        expect(both.heldBack?.runId).toBe(check)
+        expect((yield* next(['checks'])).work?.runId).toBe(program)
       })
     )
 
