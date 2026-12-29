@@ -1100,19 +1100,50 @@ describe('transcript relay', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    /** Claude Code writes a script's own calls after its result, and what came of each beside the empty one. */
+    const scriptCall = (id: string, name: string, args: JsonValue, came: JsonValue) => [
+      toolCall(id, name, args),
+      { ...claude.result(id, ''), toolUseResult: came }
+    ]
+
+    const movedAsk =
+      'MCP tool "kitman/ask" is still running after 570s. It was moved to the background as task kq1 and keeps running'
+
+    const testsInBackground = [
+      toolCall('toolu_tests', 'Bash', { command: 'bun test', run_in_background: true }),
+      { ...claude.result('toolu_tests', 'Command running in background'), toolUseResult: { backgroundTaskId: 'bg1' } }
+    ]
+
     it.effect.each([
-      ['outlived its timeout', '[stderr] $: moved to the background. It went on as task bg1, writing to a file.'],
-      ['was started in the background', 'Command running in background with ID: bg1. Output is being written'],
-      ['is a Monitor', 'Monitor started (task bg1, expires in 30m)']
-    ] as const)('does not wait until a command that %s has ended', ([, started]) =>
+      ['a command started in the background', testsInBackground],
+      [
+        'a command a script left running',
+        [
+          replCall('toolu_1', "globalThis.tests = $`bun test`; await $`true`; 'started'"),
+          claude.result('toolu_1', 'Bash ×2 were still running when the script ended'),
+          ...scriptCall('repl_1', 'Bash', { command: 'true' }, { stdout: '' }),
+          ...scriptCall('repl_2', 'Bash', { command: 'bun test' }, { stdout: '', backgroundTaskId: 'bg1' })
+        ]
+      ],
+      [
+        'a Monitor',
+        [
+          toolCall('toolu_1', 'Monitor', { command: 'bun run watch' }),
+          { ...claude.result('toolu_1', 'Monitor started'), toolUseResult: { taskId: 'bg1', persistent: false } }
+        ]
+      ],
+      [
+        'a subagent',
+        [
+          toolCall('toolu_1', 'Agent', { prompt: 'Look' }),
+          { ...claude.result('toolu_1', 'Launched'), toolUseResult: { status: 'async_launched', agentId: 'bg1' } }
+        ]
+      ]
+    ] as const)('does not wait beside %s until its end is told', ([, started]) =>
       Effect.gen(function* () {
         const { relay, replay } = yield* replayed
 
-        yield* replay(
-          replCall('toolu_1', 'await $`bun test`'),
-          claude.result('toolu_1', started),
-          replCall('toolu_2', sleeps)
-        )
+        yield* replay(...started, replCall('toolu_2', sleeps))
         expect(yield* relay.onlyWaits).toBe(false)
 
         yield* replay(ended('bg1'))
@@ -1120,37 +1151,14 @@ describe('transcript relay', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect('does not wait beside a command a script left running, until its end is told', () =>
+    it.effect('waits once it stopped the command it had in the background', () =>
       Effect.gen(function* () {
         const { relay, replay } = yield* replayed
 
         yield* replay(
-          replCall('toolu_1', "globalThis.tests = $`bun test`; 'started'"),
-          claude.result(
-            'toolu_1',
-            '1 tool call(s) were still running when the script ended, before their results came: Bash. Do not'
-          ),
-          toolCall('repl_tests', 'Bash', { command: 'bun test' }),
-          claude.result('repl_tests', ''),
-          replCall('toolu_2', 'await globalThis.tests')
-        )
-        expect(yield* relay.onlyWaits).toBe(false)
-
-        yield* replay(ended('repl_tests'))
-        expect(yield* relay.onlyWaits).toBe(true)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-    )
-
-    it.effect('waits beside its own ask, moved to the background', () =>
-      Effect.gen(function* () {
-        const { relay, replay } = yield* replayed
-
-        yield* replay(
-          replCall('toolu_1', "await tools.mcp__kitman__ask({ prompt: 'Which?' })"),
-          claude.result(
-            'toolu_1',
-            'mcp__kitman__ask moved to the background:\n  MCP tool "kitman/ask" is still running after 570s. It was moved to the background as task kq1 and keeps running'
-          ),
+          ...testsInBackground,
+          toolCall('toolu_stop', 'TaskStop', { task_id: 'bg1' }),
+          { ...claude.result('toolu_stop', 'Stopped'), toolUseResult: { task_id: 'bg1' } },
           replCall('toolu_2', sleeps)
         )
 
@@ -1158,11 +1166,97 @@ describe('transcript relay', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.effect.each([
+      [
+        'its own ask, moved to the background',
+        [
+          replCall('toolu_1', "await tools.mcp__kitman__ask({ prompt: 'Which?' })"),
+          claude.result('toolu_1', movedAsk),
+          ...scriptCall('repl_1', 'mcp__kitman__ask', { prompt: 'Which?' }, movedAsk)
+        ]
+      ],
+      [
+        'a background command that only waits',
+        [
+          toolCall('toolu_1', 'Bash', { command: 'sleep 900', run_in_background: true }),
+          { ...claude.result('toolu_1', 'Running'), toolUseResult: { backgroundTaskId: 'bg1' } }
+        ]
+      ],
+      [
+        'a result that only quotes a background task',
+        [
+          toolCall('toolu_1', 'Bash', { command: 'bun run show-log' }),
+          { ...claude.result('toolu_1', movedAsk), toolUseResult: { stdout: 'It went on as task bg1' } }
+        ]
+      ]
+    ] as const)('waits beside %s', ([, before]) =>
+      Effect.gen(function* () {
+        const { relay, replay } = yield* replayed
+
+        yield* replay(...before, toolCall('toolu_2', 'Bash', { command: 'sleep 560' }))
+
+        expect(yield* relay.onlyWaits).toBe(true)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    const limit = 20 * 60_000
+
+    it.effect('is idle after sleeps and looks in calls of their own, and not while it reads on', () =>
+      Effect.gen(function* () {
+        const { relay, replay } = yield* replayed
+
+        const call = (id: string, command: string) =>
+          replay(toolCall(id, 'Bash', { command }), claude.result(id, 'done'))
+
+        yield* replay(...askedUnawaited)
+
+        for (const turn of [1, 2]) {
+          yield* call(`sleep_${turn}`, 'sleep 540')
+          yield* TestClock.adjust('10 minutes')
+          yield* call(`look_${turn}`, 'kitman run show 01a2')
+        }
+
+        expect(yield* relay.idleFor(limit)).toBe(true)
+
+        for (const file of ['a', 'b', 'c']) yield* call(`read_${file}`, `cat ${file}.ts`)
+        expect(yield* relay.idleFor(limit)).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('is idle beside work in the background only after three times as long', () =>
+      Effect.gen(function* () {
+        const { relay, replay } = yield* replayed
+
+        yield* replay(...askedUnawaited, ...testsInBackground, replCall('toolu_2', sleeps))
+        yield* TestClock.adjust('59 minutes')
+        expect(yield* relay.idleFor(limit)).toBe(false)
+
+        yield* TestClock.adjust('1 minute')
+        expect(yield* relay.idleFor(limit)).toBe(true)
+
+        yield* replay(ended('bg1'))
+        expect(yield* relay.idleFor(limit)).toBe(false)
+
+        yield* TestClock.adjust('20 minutes')
+        expect(yield* relay.idleFor(limit)).toBe(true)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('is not idle while one call of its own still works', () =>
+      Effect.gen(function* () {
+        const { relay, replay } = yield* replayed
+
+        yield* replay(...askedUnawaited, toolCall('toolu_1', 'Agent', { prompt: 'Build it' }))
+        yield* TestClock.adjust('30 minutes')
+
+        expect(yield* relay.idleFor(limit)).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     it.effect('is idle once it only looked again for the time given, and not while it works', () =>
       Effect.gen(function* () {
         const { relay, replay } = yield* replayed
         const looks = 'await sleep(540000); await $`kitman run show 01a2`.text()'
-        const limit = 20 * 60_000
 
         yield* replay(...askedUnawaited)
 

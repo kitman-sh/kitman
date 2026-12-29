@@ -1,38 +1,47 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
-import { scriptUse, type ScriptUse } from './claude-script'
+import { toolUse } from './claude-script'
 import { ownText } from './opencode-store'
+import type { ToolUse } from './shell-command'
 
 /** An agent can start calls without end; a real one has a few running. */
 const maxTracked = 1024
 
 const maxIdChars = 240
 
-const askTool = /^mcp__kitman__(?:ask|submit_output)$/
+/** An agent waiting for an answer looks at a thing or two between sleeps; one that reads on is working. */
+const looksPerWait = 3
+
+/** How many times longer an agent may sit idle beside work still running, before that is taken for a server left on. */
+const patienceBesideWork = 3
 
 /** Claude Code gives a script's own calls such ids, and writes them only after the script's result. */
 const isScriptCall = (id: string) => id.startsWith('repl_')
 
-const backgroundStarted =
-  /(?:went on as task|running in background with ID:|Monitor started \(task) ([\w-]{1,80})|MCP tool "([^"]{1,200})" is still running[^\n]{0,80}moved to the background as task ([\w-]{1,80})/g
-
-const leftRunning = /still running when the script ended[^\n]*? results came: ([\w, ]+)\./
+const movedToBackground =
+  /^MCP tool "[^"]{1,200}" is still running[^\n]{0,80}moved to the background as task ([\w-]{1,80})/
 
 const endedTask = /<(?:task-id|tool-use-id)>([\w-]{1,240})</g
 
-const resultText = (content: JsonValue | undefined) =>
-  RuntimeType.isString(content)
-    ? content
-    : Array.isArray(content)
-      ? content
-          .flatMap(block => (RuntimeType.isJsonObject(block) && RuntimeType.isString(block.text) ? [block.text] : []))
-          .join('\n')
-      : ''
+const textOf = (content: JsonValue | undefined) => {
+  const first = Array.isArray(content) ? content[0] : content
+  const text = RuntimeType.isJsonObject(first) ? first.text : first
 
-const startsInBackground = (name: string, input: JsonValue | undefined) => {
-  const asked = RuntimeType.isJsonObject(input) ? input.run_in_background : undefined
+  return RuntimeType.isString(text) ? text : ''
+}
 
-  return name === 'Monitor' || asked === true || (name === 'Agent' && asked !== false)
+/** The task a call goes on as in the background, from the result Claude Code keeps beside what the model reads. */
+const backgroundTask = (name: string, result: JsonValue | undefined) => {
+  if (name.startsWith('mcp__')) return movedToBackground.exec(textOf(result))?.[1]
+
+  if (!RuntimeType.isJsonObject(result)) return undefined
+
+  const startedAgent = result.isAsync === true || result.status === 'async_launched'
+
+  const task =
+    name === 'Monitor' ? result.taskId : (result.backgroundTaskId ?? (startedAgent ? result.agentId : undefined))
+
+  return RuntimeType.isString(task) ? task : undefined
 }
 
 /** The notification that a background task ended, which reaches a turn under way as a queued command. */
@@ -50,52 +59,69 @@ const notification = (line: JsonObject) => {
  * An `ask` in a script is no evidence of its own: the session shows it only once the script has ended.
  */
 export const claudeActivity = () => {
-  const running = new Map<string, ScriptUse>()
-  /** What runs on beside the conversation, by task id and call id; one whose end is never told stays. */
-  const background = new Set<string>()
-  /** The tools whose calls the script that ended last left running. */
-  let left: ReadonlySet<string> = new Set()
+  const calls = new Map<string, { readonly name: string; readonly use: ToolUse }>()
+  /** The call each background task still at work came from; one whose end is never told stays. */
+  const background = new Map<string, string>()
+  let looksLeft = 0
   let workedAt: number | undefined
 
-  const inBackground = (id: string) => {
-    if (background.size < maxTracked && id.length <= maxIdChars) background.add(ownText(id))
+  const worked = (now: number) => {
+    workedAt = now
+    looksLeft = 0
+  }
+
+  const ended = (id: string, now: number) => {
+    for (const [task, call] of background) {
+      if (task !== id && call !== id) continue
+      background.delete(task)
+      // The agent has yet to act on what the task found.
+      worked(now)
+    }
   }
 
   const called = (id: string, name: string, input: JsonValue | undefined, now: number) => {
-    if (startsInBackground(name, input) || (isScriptCall(id) && left.has(name))) inBackground(id)
+    // A Monitor runs a command as Bash does, beside the conversation.
+    const use = toolUse(name === 'Monitor' ? 'Bash' : name, input)
+
+    if (calls.size < maxTracked && id.length <= maxIdChars) calls.set(ownText(id), { name: ownText(name), use })
 
     if (isScriptCall(id)) return
-    const code = name === 'REPL' && RuntimeType.isJsonObject(input) ? input.code : undefined
-    const use = askTool.test(name) ? 'waits' : RuntimeType.isString(code) ? scriptUse(code) : 'works'
+    const code = RuntimeType.isJsonObject(input) ? input.code : undefined
+    const asks = name === 'REPL' && RuntimeType.isString(code) && code.includes('mcp__kitman__ask')
 
-    if (use === 'works' || (RuntimeType.isString(code) && code.includes('mcp__kitman__ask'))) workedAt = now
+    if (use === 'works' || asks || (use === 'looks' && looksLeft === 0)) worked(now)
+    else if (use === 'looks') looksLeft -= 1
 
-    if (running.size < maxTracked && id.length <= maxIdChars) running.set(ownText(id), use)
+    if (use === 'waits' || use === 'polls') looksLeft = looksPerWait
   }
 
-  const returned = (id: string, text: string, now: number) => {
-    if (isScriptCall(id)) return
+  const returned = (id: string, result: JsonValue | undefined, now: number) => {
+    const call = calls.get(id)
 
-    if (running.get(id) === 'works') workedAt = now
-    running.delete(id)
+    if (call === undefined) return
+    calls.delete(id)
 
-    if (text.includes('[Subagent hand-back]')) background.delete(id)
+    if (call.name === 'TaskStop' && RuntimeType.isJsonObject(result) && RuntimeType.isString(result.task_id))
+      ended(result.task_id, now)
 
-    for (const [, task, server, moved] of text.matchAll(backgroundStarted)) {
-      if (task !== undefined) inBackground(task)
+    if (call.use !== 'works') return
 
-      if (moved !== undefined && server !== 'kitman/ask' && server !== 'kitman/submit_output') inBackground(moved)
-    }
+    if (!isScriptCall(id)) worked(now)
+    const task = backgroundTask(call.name, result)
 
-    left = new Set((leftRunning.exec(text)?.[1] ?? '').split(', ').filter(tool => tool !== '' && !askTool.test(tool)))
+    if (task !== undefined && background.size < maxTracked && task.length <= maxIdChars)
+      background.set(ownText(task), ownText(id))
   }
+
+  /** What the agent has running itself; a script's own calls are told only once the script has ended. */
+  const running = () => [...calls].flatMap(([id, { use }]) => (isScriptCall(id) ? [] : [use]))
 
   return {
     saw: (line: JsonValue | undefined, now: number) => {
       if (!RuntimeType.isJsonObject(line)) return
       workedAt ??= now
 
-      for (const [, id = ''] of notification(line)?.matchAll(endedTask) ?? []) background.delete(id)
+      for (const [, id = ''] of notification(line)?.matchAll(endedTask) ?? []) ended(id, now)
       const content = RuntimeType.isJsonObject(line.message) ? line.message.content : undefined
 
       if (!Array.isArray(content)) return
@@ -107,16 +133,22 @@ export const claudeActivity = () => {
           if (RuntimeType.isString(block.id) && RuntimeType.isString(block.name))
             called(block.id, block.name, block.input, now)
         } else if (line.type === 'user' && block.type === 'tool_result' && RuntimeType.isString(block.tool_use_id))
-          returned(block.tool_use_id, resultText(block.content), now)
+          returned(block.tool_use_id, line.toolUseResult ?? block.content, now)
       }
     },
     /** Counts work the session's lines do not show, such as a subagent's. */
-    worked: (now: number) => {
-      workedAt = now
+    worked,
+    /** Whether something runs and all of it can only wait, with nothing at work in the background. */
+    onlyWaits: () => {
+      const uses = running()
+
+      return uses.length > 0 && background.size === 0 && uses.every(use => use === 'waits')
     },
-    /** Whether something runs and all of it can only wait, with nothing left running in the background. */
-    onlyWaits: () => running.size > 0 && background.size === 0 && [...running.values()].every(use => use === 'waits'),
-    /** Whether the agent did nothing for `millis` but wait and look again. */
-    idleFor: (millis: number, now: number) => workedAt !== undefined && now - workedAt >= millis
+    /** Whether the agent did nothing for `millis` but wait and look again, or for longer beside work still running. */
+    idleFor: (millis: number, now: number) => {
+      const besideWork = background.size > 0 || running().includes('works')
+
+      return workedAt !== undefined && now - workedAt >= millis * (besideWork ? patienceBesideWork : 1)
+    }
   }
 }

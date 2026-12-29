@@ -1,14 +1,38 @@
-/** What a Code Mode script can do while it runs: only wait, look again between sleeps, or work. */
-export type ScriptUse = 'waits' | 'polls' | 'works'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import { commandUse, maxReadChars, useOf, type ToolUse } from './shell-command'
 
 /** Kitman's tools that wait on a person, or return at once and change nothing in the workspace. */
-const waitingTool = /(?<![\w$.])(?:tools\s*\.\s*)?mcp__kitman__(?:ask|submit_output|session_update)(?![\w$])/g
+const waitingTools = 'mcp__kitman__(?:ask|submit_output|session_update)'
+
+const lookingTools =
+  'Read|Grep|Glob|TaskOutput|ToolSearch|mcp__kitman__(?:check_output|wait_run|step_brief|skills|search_run_files|run_file|test_failures)'
+
+const waitingTool = new RegExp(`^(?:${waitingTools})$`)
+
+const lookingTool = new RegExp(`^(?:${lookingTools})$`)
+
+const waitingCall = new RegExp(String.raw`(?<![\w$.])(?:tools\s*\.\s*)?${waitingTools}(?![\w$])`, 'g')
+
+const lookingCall = new RegExp(String.raw`(?<![\w$.])tools\s*\.\s*(?:${lookingTools})(?![\w$])`, 'g')
 
 const toolByName = /(?<![\w$.])tools\s*\[\s*(['"`])(\w+)\1\s*\]/g
 
-const sleepCommand = /^\s*sleep\s+[\d.]+[smh]?\s*$/
+/** A Kitman Code Mode operation that only reads. */
+const readingOperation = /(?<![\w$.])kitman(?:\.\w+){1,4}\.(?:list|get|read|search|show|find|describe)\w*\s*\(/g
 
-const lookingCommand = /^\s*(?:cat|tail|head|grep|rg|ls|wc|pgrep|ps|kitman run show)\s/
+const operationsUse = (code: string): ToolUse =>
+  code.length <= maxReadChars && !/kitman/.test(code.replace(readingOperation, '')) ? 'looks' : 'works'
+
+/** The calls whose text says what they run, each matched up to where that text starts. */
+const callsByText = [
+  { call: /(?<![\w$.])\$\s*\(?\s*$/, use: commandUse },
+  { call: /(?<![\w$.])tools\s*\.\s*Bash\s*\(\s*\{(?:[^(){}]*,)?\s*command\s*:\s*$/, use: commandUse },
+  { call: /(?<![\w$.])tools\s*\.\s*mcp__kitman__execute\s*\(\s*\{(?:[^(){}]*,)?\s*code\s*:\s*$/, use: operationsUse }
+]
+
+/** The harmless call that stands for one whose text says it does no work. */
+const standIns = { waits: 'sleep', looks: 'kitmanLook', polls: 'kitmanPoll' } as const
 
 const harmlessCalls = new Set([
   'if',
@@ -58,6 +82,9 @@ const harmlessMethods = new Set([
   'trim',
   'toString',
   'toISOString',
+  'test',
+  'match',
+  'replace',
   'startsWith',
   'endsWith',
   'text',
@@ -69,10 +96,9 @@ const harmlessMethods = new Set([
   'timeout'
 ])
 
-/** Longer scripts are taken to work: the agent writes them, and they are read on the Runner's one thread. */
-const maxScriptChars = 16 * 1024
+const sleepingCalls = new Set(['sleep', 'setTimeout', standIns.polls])
 
-const lookingCalls = new Set(['look', 'file'])
+const lookingCalls = new Set(['file', standIns.looks, standIns.polls])
 
 /** A name that gives a script every tool, even where it is not called, as in `commands.map($)`. */
 const anyTool = /(?<![\w$.])(?:\$|tools|eval|Function)(?![\w$])/
@@ -81,10 +107,14 @@ const calls = /(?<![\w$])((?:\??\.\s*)?[\w$]+(?:\s*\??\.\s*[\w$]+)*)\s*(?:\?\.\s
 
 const callOfAnExpression = /[\])]\s*(?:\?\.\s*)?\(/
 
-/** Where an expression starts, a `/` opens a regular expression, whose quotes would be read as strings. */
+/** Where an expression starts, a `/` opens a regular expression; after a `)` or `}` it may do either. */
 const expressionStarts = /(?:^|[(,=:[!&|?{};+\-*%<>~^]|\breturn|\btypeof)\s*$/
 
+const regularExpression = /\/(?:[^\\/\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[a-z]*/y
+
 const quoted = { '"': /"(?:[^\\\n"]|\\[^])*"/y, "'": /'(?:[^\\\n']|\\[^])*'/y }
+
+const unescaped = (text: string) => text.replace(/\\([^])/g, (_, char: string) => (char === 'n' ? '\n' : char))
 
 const templateText = /(?:[^\\`$]|\\[^]|\$(?!\{))*/y
 
@@ -96,8 +126,8 @@ const codeAlone = (script: string): string | undefined => {
   let code = ''
   let at = 0
   let braces = 0
-  /** How many braces were open around each template expression being read. */
-  const expressions: number[] = []
+  /** The templates whose expression is being read: where each started, its text, and the braces open around it. */
+  const templates: { readonly from: number; readonly text: string; readonly braces: number }[] = []
 
   const take = (pattern: RegExp) => {
     pattern.lastIndex = at
@@ -107,18 +137,41 @@ const codeAlone = (script: string): string | undefined => {
     return taken
   }
 
-  /** Reads template text up to the template's end or its next expression; undefined when it never ends. */
-  const takeTemplate = () => {
-    const text = take(templateText) ?? ''
+  /** Puts a stand-in for the call that runs `text`, which starts at `from` in the code, when it does no work. */
+  const standIn = (from: number, text: string) => {
+    const before = code.slice(Math.max(0, from - 512), from)
+    const tagged = /\$\s*$/.test(before)
+
+    // The text goes on in another expression, as in `$('sleep 1; ' + command)`.
+    if (!tagged && !/^\s*[,)}]/.test(script.slice(at, at + 64))) return
+    const run = tagged ? text.replace(/\\([`$])/g, '$1') : unescaped(text)
+
+    for (const { call, use } of callsByText) {
+      const start = call.exec(before)?.index
+      const does = start === undefined ? 'works' : use(run)
+
+      if (start === undefined || does === 'works') continue
+      const callee = /^(?:\$|tools\s*\.\s*\w+)/.exec(before.slice(start))?.[0].length ?? 0
+      const calledAt = from - before.length + start
+      code = code.slice(0, calledAt) + standIns[does] + code.slice(calledAt + callee)
+
+      return
+    }
+  }
+
+  /** Reads template text up to the template's end or its next expression; false when it never ends. */
+  const takeTemplate = (from: number, earlier: string) => {
+    const text = earlier + (take(templateText) ?? '')
     const ended = script[at] === '`'
 
-    if (!ended && script[at] !== '$') return undefined
+    if (!ended && script[at] !== '$') return false
     at += ended ? 1 : 2
-
-    if (!ended) expressions.push(braces)
     code += ended ? '0)' : '('
 
-    return { text, ended }
+    if (ended) standIn(from, text)
+    else templates.push({ from, text: `${text}0`, braces })
+
+    return true
   }
 
   while (at < script.length) {
@@ -129,30 +182,29 @@ const codeAlone = (script: string): string | undefined => {
     } else if (script.startsWith('/*', at)) {
       if (take(/\/\*[^]*?\*\//y) === undefined) return undefined
     } else if (char === '/' && expressionStarts.test(code.slice(-64))) {
+      if (take(regularExpression) === undefined) return undefined
+      code += '0'
+    } else if (char === '/' && /[)}]\s*$/.test(code.slice(-64))) {
       return undefined
     } else if (char === '"' || char === "'") {
-      if (take(quoted[char]) === undefined) return undefined
+      const text = take(quoted[char])
+
+      if (text === undefined) return undefined
+      const from = code.length
       code += '0'
+      standIn(from, text.slice(1, -1))
     } else if (char === '`') {
-      const before = code
+      const from = code.length
       at += 1
       code += '('
-      const template = takeTemplate()
 
-      if (template === undefined) return undefined
-      const command = /(?<![\w$.])\$\s*$/.exec(before)
-
-      if (command !== null) {
-        const only = template.ended && sleepCommand.test(template.text)
-        const name = only ? 'sleep' : lookingCommand.test(template.text) ? 'look' : '$'
-        code = before.slice(0, command.index) + name + code.slice(before.length)
-      }
-    } else if (char === '}' && expressions.at(-1) === braces) {
-      expressions.pop()
+      if (!takeTemplate(from, '')) return undefined
+    } else if (char === '}' && templates.at(-1)?.braces === braces) {
+      const { from, text } = templates.pop() ?? { from: 0, text: '' }
       at += 1
       code += ')'
 
-      if (takeTemplate() === undefined) return undefined
+      if (!takeTemplate(from, text)) return undefined
     } else {
       if (char === '{') braces += 1
 
@@ -169,12 +221,16 @@ const codeAlone = (script: string): string | undefined => {
  * What a Claude Code REPL script can do while it runs, read from its text because Claude Code writes a script's calls to
  * the session only once it ends. Whatever is not known to be harmless works.
  */
-export const scriptUse = (script: string): ScriptUse => {
-  if (script.length > maxScriptChars) return 'works'
-  const code = codeAlone(script.replace(toolByName, 'tools.$2'))?.replace(waitingTool, 'sleep')
+export const scriptUse = (script: string): ToolUse => {
+  if (script.length > maxReadChars) return 'works'
+
+  const code = codeAlone(script.replace(toolByName, 'tools.$2'))
+    ?.replace(waitingCall, standIns.waits)
+    .replace(lookingCall, standIns.looks)
 
   if (code === undefined || anyTool.test(code) || callOfAnExpression.test(code)) return 'works'
   const called = [...code.matchAll(calls)].map(([, name = '']) => name)
+  const waits = (name: string) => sleepingCalls.has(name)
   const looks = (name: string) => lookingCalls.has(name)
 
   const harmless = (name: string) =>
@@ -182,9 +238,22 @@ export const scriptUse = (script: string): ScriptUse => {
     harmlessObjects.test(name) ||
     (name.includes('.') && harmlessMethods.has(name.split('.').at(-1)?.trim() ?? ''))
 
-  if (!called.every(name => looks(name) || harmless(name))) return 'works'
+  if (!called.every(name => waits(name) || looks(name) || harmless(name))) return 'works'
 
-  if (!called.some(looks)) return 'waits'
+  // A script that runs nothing, such as one awaiting an ask it kept, can only wait.
+  return called.some(looks) ? useOf({ waits: called.some(waits), looks: true }) : 'waits'
+}
 
-  return called.includes('sleep') ? 'polls' : 'works'
+/** What a call of a Claude Code tool can do while it runs. */
+export const toolUse = (name: string, input: JsonValue | undefined): ToolUse => {
+  if (waitingTool.test(name)) return 'waits'
+
+  if (lookingTool.test(name)) return 'looks'
+  const { code, command } = RuntimeType.isJsonObject(input) ? input : {}
+
+  if (name === 'REPL' && RuntimeType.isString(code)) return scriptUse(code)
+
+  if (name === 'mcp__kitman__execute' && RuntimeType.isString(code)) return operationsUse(code)
+
+  return name === 'Bash' && RuntimeType.isString(command) ? commandUse(command) : 'works'
 }

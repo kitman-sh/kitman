@@ -1566,9 +1566,9 @@ export const transcriptRelay = (input: {
       ),
     asking: Effect.sync(() => asking.size > 0),
     scriptRunning: Effect.sync(() => scripts.size > 0),
-    /** Whether a Claude session has calls running and none of them, nor anything in the background, can do more than wait. */
+    /** Whether a Claude session has calls running that can only wait, and nothing at work in the background. */
     onlyWaits: Effect.sync(() => activity?.onlyWaits() === true && !backedUp()),
-    /** Whether a Claude session showed nothing for `millis` but waiting and looking again. */
+    /** Whether a Claude session showed nothing for `millis`, or longer beside work still running, but waiting and looking. */
     idleFor: (millis: number) => Effect.map(Clock.currentTimeMillis, now => activity?.idleFor(millis, now) === true),
     /** What the Harness said, once the session has shown the API refused its login. */
     loginLost: Effect.sync(() => loginLost),
