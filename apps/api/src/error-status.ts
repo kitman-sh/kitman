@@ -19,6 +19,8 @@ import {
   type DraftNotFound,
   type NoDraftRecipient,
   type AutoPostNotAllowed,
+  type DeliveryGrantNotAllowed,
+  type InvalidDeliveryGrant,
   type MissionChanged,
   type InvalidPlannedVersion,
   type PlannedVersionNotAllowed,
@@ -304,6 +306,8 @@ const domainErrorStatuses: Record<
     | DraftNotFound
     | NoDraftRecipient
     | AutoPostNotAllowed
+    | DeliveryGrantNotAllowed
+    | InvalidDeliveryGrant
     | TaskTypeNameTaken
     | TaskTypeReplacementInvalid
     | TaskTypeIsDefault
@@ -315,8 +319,9 @@ const domainErrorStatuses: Record<
     | TriageRuleNotFound
     | TriageRuleInvalid
   )['_tag'],
-  403 | 404 | 409 | 422
+  400 | 403 | 404 | 409 | 422
 > = {
+  InvalidDeliveryGrant: 400,
   PeopleOnly: 403,
   MeasuresNotAllowed: 403,
   VisionOwnerNotAllowed: 403,
@@ -345,6 +350,7 @@ const domainErrorStatuses: Record<
   DraftNotFound: 404,
   NoDraftRecipient: 409,
   AutoPostNotAllowed: 403,
+  DeliveryGrantNotAllowed: 403,
   VisionNotFound: 404,
   TaskTypeNotFound: 404,
   TaskRelationNotFound: 404,
