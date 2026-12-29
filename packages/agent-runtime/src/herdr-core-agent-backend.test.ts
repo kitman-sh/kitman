@@ -518,9 +518,13 @@ const homeFiles = (home: string) =>
     const fs = yield* FileSystem.FileSystem
     const files: Record<string, Uint8Array> = {}
 
-    // The Step brief is not Kit setup; the launch tests check it.
+    // The Step brief and Claude Code's plugins root are not Kit setup; the launch tests check them.
     for (const entry of yield* fs.readDirectory(home, { recursive: true }))
-      if (entry !== 'kitman-brief.md' && (yield* fs.stat(`${home}/${entry}`)).type === 'File')
+      if (
+        entry !== 'kitman-brief.md' &&
+        !entry.startsWith('claude-plugins/') &&
+        (yield* fs.stat(`${home}/${entry}`)).type === 'File'
+      )
         files[entry] = new Uint8Array(yield* fs.readFile(`${home}/${entry}`))
 
     return files

@@ -202,6 +202,11 @@ export type HarnessAdapter = {
    * what srt hands any sandboxed harness as TMPDIR.
    */
   readonly tempDirectoryVariable?: string
+  /**
+   * The attempt's own plugins root, `path` under the config directory, which `variable` names. A directory takes the
+   * place of its `marketplaces` file, so the harness can register none; it still writes its plugins' data there.
+   */
+  readonly pluginsRoot?: { readonly variable: string; readonly path: string; readonly marketplaces: string }
   /** Under the home directory: the SQLite database OpenCode keeps its sessions in, which stay on this machine. */
   readonly sessionDatabase?: string
   /**
@@ -395,6 +400,14 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     mcpToolTimeout: { kind: 'env', variables: ['MCP_TOOL_TIMEOUT', 'CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT'], unit: 'ms' },
     // Otherwise /tmp/claude-<uid>/<workspace>, which outlives the Run.
     tempDirectoryVariable: 'CLAUDE_CODE_TMPDIR',
+    // Claude Code otherwise stops to recommend a marketplace's plugin, and only the operator's own `~/.claude.json`
+    // turns that off. An empty root is not enough: it registers the marketplaces a repository's settings use (KIT-1492).
+    // https://code.claude.com/docs/en/plugins/code-intelligence
+    pluginsRoot: {
+      variable: 'CLAUDE_CODE_PLUGIN_CACHE_DIR',
+      path: 'claude-plugins',
+      marketplaces: 'known_marketplaces.json'
+    },
     // https://code.claude.com/docs/en/sessions#where-transcripts-are-stored
     session: {
       location: { root: '.claude/projects', layout: 'per_directory', subagentFiles: true },
@@ -813,9 +826,25 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
     input.adapter,
     configFilesLaunch(
       input,
-      settingsLaunch(input, ownHomeLaunch(input, globalConfigLaunch(input, sandboxHomeLaunch(input, effortful))))
+      settingsLaunch(
+        input,
+        ownHomeLaunch(input, globalConfigLaunch(input, sandboxHomeLaunch(input, pluginsRootLaunch(input, effortful))))
+      )
     )
   )
+}
+
+function pluginsRootLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
+  const { pluginsRoot } = input.adapter
+
+  if (pluginsRoot === undefined) return launch
+  const root = `${input.configDir}/${pluginsRoot.path}`
+
+  return {
+    ...launch,
+    env: { ...launch.env, [pluginsRoot.variable]: root },
+    files: [...launch.files, { path: `${root}/${pluginsRoot.marketplaces}/blocked`, content: '' }]
+  }
 }
 
 function configFilesLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
