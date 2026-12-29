@@ -23,6 +23,7 @@ import { intakeIn } from './program-events'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './errors'
 import { insertOrchestration, type Transaction } from './program-journal'
 import { programDigest } from './program-run/admission'
+import { stalledSinceIn } from './program-run/unrecorded-claims'
 import { recordControlEvent } from './run-pause'
 import { runEvent, runSubjectsIn } from './run-events'
 
@@ -125,6 +126,12 @@ export const occupiedIn = (tx: Transaction, runId: string, now: Date) => {
   )
 }
 
+/** Whether something moves the Run: it is occupied, and not only by a program claimed again and again in vain. */
+const movingIn = (tx: Transaction, runId: string, now: Date) =>
+  Effect.gen(function* () {
+    return (yield* occupiedIn(tx, runId, now)) && (yield* stalledSinceIn(tx, runId)) === undefined
+  })
+
 type Ended = {
   readonly tx: Transaction
   readonly runId: string
@@ -135,8 +142,9 @@ type Ended = {
 }
 
 /**
- * Records `run.idle` for a running, unpaused Run nothing occupies, once per idle stretch: a stretch is new when what
- * ended occupied the Run after the last report. An occupied Run is marked as no longer reported.
+ * Records `run.idle` for a running, unpaused Run nothing occupies, or whose program is claimed again and again without
+ * progress, once per idle stretch: a stretch is new when what ended occupied the Run, or the claims in vain began, after
+ * the last report. A Run that moves is marked as no longer reported.
  */
 const reportIfIdleIn = ({ tx, runId, until, notifications }: Ended) =>
   Effect.gen(function* () {
@@ -145,13 +153,17 @@ const reportIfIdleIn = ({ tx, runId, until, notifications }: Ended) =>
 
     if (run === undefined || run.status !== 'running' || run.pausedAt !== null) return
 
-    if (yield* occupiedIn(tx, runId, now)) {
+    const stalledSince = yield* stalledSinceIn(tx, runId)
+
+    if (stalledSince === undefined && (yield* occupiedIn(tx, runId, now))) {
       if (run.idleReportedAt !== null) yield* tx.update(runs).set({ idleReportedAt: null }).where(eq(runs.id, runId))
 
       return
     }
 
-    if (run.idleReportedAt !== null && until.getTime() <= run.idleReportedAt.getTime()) return
+    const idleSince = stalledSince ?? until
+
+    if (run.idleReportedAt !== null && idleSince.getTime() <= run.idleReportedAt.getTime()) return
 
     const subjects = yield* runSubjectsIn(tx, run)
 
@@ -160,14 +172,14 @@ const reportIfIdleIn = ({ tx, runId, until, notifications }: Ended) =>
       runEvent(run, {
         eventType: runIdleEvent,
         at: now,
-        occurrence: String(until.getTime()),
+        occurrence: String(idleSince.getTime()),
         subjects,
         correlation: run.parentRunId === null ? undefined : { parentRunId: run.parentRunId },
         data: {
           runId: run.id,
           ...(run.taskId === null ? undefined : { taskId: run.taskId }),
           ...subjects,
-          idleSince: until.toISOString()
+          idleSince: idleSince.toISOString()
         }
       })
     )
@@ -197,7 +209,10 @@ export const occupationEnded = (tx: Transaction, runId: string, until: Date) =>
     gatherBeforeCommit(idleChecks, { tx, runId, until, notifications })
   )
 
-/** Offers an idle Run's program afresh, replacing an orchestration Work Unit whose lease was released or ran out. */
+/**
+ * Offers an idle Run's program afresh, replacing an orchestration Work Unit whose lease was released or ran out, or one
+ * claimed again and again without progress, whose holder then stops.
+ */
 export const recoverIn = (tx: Transaction, runId: string, reason: string, actor: RunActorRef) =>
   Effect.gen(function* () {
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
@@ -219,7 +234,7 @@ export const recoverIn = (tx: Transaction, runId: string, reason: string, actor:
 
     const now = yield* currentDate
 
-    if (run.idleReportedAt === null || (yield* occupiedIn(tx, runId, now))) return { outcome: 'not_idle' as const, run }
+    if (run.idleReportedAt === null || (yield* movingIn(tx, runId, now))) return { outcome: 'not_idle' as const, run }
 
     yield* tx
       .update(workUnits)
@@ -243,7 +258,7 @@ export const recoverIn = (tx: Transaction, runId: string, reason: string, actor:
     return { outcome: 'recovered' as const, run: recovered ?? run }
   })
 
-/** Whether `recoverIn` would find the Run idle now: running, unpaused, open, reported idle and occupied by nothing. */
+/** Whether `recoverIn` would find the Run idle now: running, unpaused, open, reported idle and moved by nothing. */
 export const idleNowIn = (tx: Transaction, runId: string) =>
   Effect.gen(function* () {
     const [run] = yield* tx
@@ -267,7 +282,7 @@ export const idleNowIn = (tx: Transaction, runId: string) =>
     )
       return false
 
-    return !(yield* occupiedIn(tx, runId, yield* currentDate))
+    return !(yield* movingIn(tx, runId, yield* currentDate))
   })
 
 /** The Runs the Run's record says recovered it with `reason`, as `recoverIn` records them. */
