@@ -9,6 +9,7 @@ import {
   runActorId,
   tagVersion
 } from '@kitman/core'
+import { effectUnconfirmed } from '@kitman/core/run-journal'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
 import * as Cause from 'effect/Cause'
@@ -964,7 +965,7 @@ export class EffectUnconfirmedError extends ApplicationError {
   readonly recordedUnknown: boolean
 
   constructor(message: string, { recordedUnknown }: { readonly recordedUnknown: boolean }) {
-    super('effect_unconfirmed', message)
+    super(effectUnconfirmed, message)
     this.recordedUnknown = recordedUnknown
   }
 }

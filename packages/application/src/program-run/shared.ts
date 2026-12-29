@@ -398,10 +398,6 @@ const passClaimTurn = (
         .where(eq(runnerReplicas.id, claim.runnerReplicaId))
   })
 
-/** The Work Unit's lapsed leases as its lease is replaced: one still on it ran out rather than being given back. */
-const lapsedLeasesOf = (unit: Pick<typeof workUnits.$inferSelect, 'kind' | 'leaseId' | 'lapsedLeases'>) =>
-  unit.kind === 'orchestration' && unit.leaseId !== null ? unit.lapsedLeases + 1 : unit.lapsedLeases
-
 export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSelect, claim: LeasingClaim, now: Date) =>
   Effect.gen(function* () {
     yield* passClaimTurn(tx, unit, claim, now)
@@ -418,7 +414,7 @@ export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSele
         lastHeartbeatAt: now,
         claimIdempotencyKey: claim.idempotencyKey,
         leaseAttempt: unit.leaseAttempt + 1,
-        lapsedLeases: lapsedLeasesOf(unit),
+        unrecordedLeases: unit.kind === 'orchestration' ? unit.unrecordedLeases + 1 : 0,
         claimRank: 0,
         updatedAt: now
       })
@@ -475,16 +471,16 @@ export const heartbeatLease = (
 export const maxProgramCrashes = 5
 
 /** Leases in a row that ran out with nothing recorded after which a program's Run fails rather than being offered again. */
-export const maxLapsedLeases = 5
+export const maxUnrecordedLeases = 5
 
 /** Whether the Work Unit's lease, once it runs out, is the last its program is given. */
-export const onLastLease = gte(workUnits.lapsedLeases, maxLapsedLeases - 1)
+export const onLastLease = gte(workUnits.unrecordedLeases, maxUnrecordedLeases)
 
-/** Starts the count of lapsed leases again, as the program recorded something under this one. */
-export const madeProgress = (tx: Transaction, unit: Pick<typeof workUnits.$inferSelect, 'id' | 'lapsedLeases'>) =>
-  unit.lapsedLeases === 0
+/** Starts the count of leases with nothing recorded again, as the program recorded something under this one. */
+export const madeProgress = (tx: Transaction, unit: Pick<typeof workUnits.$inferSelect, 'id' | 'unrecordedLeases'>) =>
+  unit.unrecordedLeases === 0
     ? Effect.void
-    : Effect.asVoid(tx.update(workUnits).set({ lapsedLeases: 0 }).where(eq(workUnits.id, unit.id)))
+    : Effect.asVoid(tx.update(workUnits).set({ unrecordedLeases: 0 }).where(eq(workUnits.id, unit.id)))
 
 /** Why Kitman refuses the Run's program whatever it does: its Kit was built for a Runner protocol no longer served. */
 const programRefusal = (tx: Transaction, runId: string) =>
@@ -522,7 +518,7 @@ export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkU
       const exhausted = refused !== undefined || consecutiveCrashes >= maxProgramCrashes
       yield* tx
         .update(workUnits)
-        .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, updatedAt: now })
+        .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, unrecordedLeases: 0, updatedAt: now })
         .where(eq(workUnits.id, lease.workUnitId))
 
       return { exhausted, refused, runId: unit.runId }
@@ -546,7 +542,7 @@ export const releaseUnstartedLease = (tx: Transaction, lease: ProgramLease, kind
 
     yield* tx
       .update(workUnits)
-      .set({ ...noLease, updatedAt: yield* currentDate })
+      .set({ ...noLease, unrecordedLeases: 0, updatedAt: yield* currentDate })
       .where(eq(workUnits.id, lease.workUnitId))
 
     return unit
@@ -920,9 +916,18 @@ export const reachedWorkUnit = (
   )
 }
 
+const ranOut = (now: Date) => lte(workUnits.leaseExpiresAt, now)
+
 /** A held lease to take back: it ran out, or its Runner no longer serves the Work Unit. */
 export const lapsedLease = (now: Date) =>
-  and(isNotNull(workUnits.leaseId), or(lte(workUnits.leaseExpiresAt, now), not(leaseHolderServes(workUnits))))
+  and(isNotNull(workUnits.leaseId), or(ranOut(now), not(leaseHolderServes(workUnits))))
+
+/** A held lease that ran out and was the last its program is given. */
+export const lastLeaseRanOut = (now: Date) => and(isNotNull(workUnits.leaseId), ranOut(now), onLastLease)
+
+/** The count of leases with nothing recorded once a lapsed one is taken back: one cut short starts it again. */
+export const unrecordedLeasesTakenBack = (now: Date) =>
+  sql<number>`CASE WHEN ${ranOut(now)} THEN ${workUnits.unrecordedLeases} ELSE 0 END`
 
 /** A Work Unit's lease, held by `runnerId` under `idempotencyKey`, that its Runner still serves. */
 export const heldByClaim = (input: { readonly runnerId: string; readonly idempotencyKey: string }, now: Date) =>

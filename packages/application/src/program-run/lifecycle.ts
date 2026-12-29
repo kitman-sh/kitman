@@ -25,6 +25,7 @@ import {
   runJournalClocks,
   runConversations,
   runJournalActivities,
+  runJournalDeferreds,
   runEventWaits,
   runs,
   runVerifications,
@@ -60,7 +61,8 @@ import {
   type StoreContext,
   heartbeatLease,
   leaseWorkUnit,
-  maxLapsedLeases,
+  lastLeaseRanOut,
+  maxUnrecordedLeases,
   maxProgramCrashes,
   onLastLease,
   heldOrOffered,
@@ -75,6 +77,7 @@ import {
   reachedWorkUnit,
   heldByClaim,
   lapsedLease,
+  unrecordedLeasesTakenBack,
   claimOrderBy,
   claimOverdueSince,
   type TeamReach,
@@ -162,7 +165,7 @@ export interface LifecycleStore {
   /**
    * Offers again the work whose Runner stopped renewing its lease: an agent Step is retried as a new attempt, a
    * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas. A Run whose
-   * orchestration leases ran out `maxLapsedLeases` times in a row with nothing recorded is failed instead, as died.
+   * orchestration leases ran out `maxUnrecordedLeases` times in a row with nothing recorded is failed instead, as died.
    */
   readonly reofferExpiredLeases: (now?: Date) => Effect.Effect<number, Error>
   /** Cancels the Run, its open Steps and Work Units, and its Child Runs. Idempotent. */
@@ -271,19 +274,29 @@ export const lifecycleStore = ({
     )
   }
 
+  /** The entry last added to the Run's journal, of whichever kind. */
+  const lastJournaled = (runId: string) =>
+    Effect.gen(function* () {
+      const newest = yield* Effect.forEach([runJournalActivities, runJournalDeferreds, runJournalClocks], entries =>
+        db
+          .select({ name: entries.name, at: entries.createdAt })
+          .from(entries)
+          .where(eq(entries.runId, runId))
+          .orderBy(desc(entries.createdAt))
+          .limit(1)
+      )
+
+      return newest.flat().toSorted((one, other) => other.at.getTime() - one.at.getTime())[0]?.name
+    })
+
   /** Fails the Run of a Work Unit whose last lease ran out too, unless its program came back meanwhile. */
   const failStuck = (stuck: { readonly id: string; readonly runId: string }, now: Date) =>
     Effect.gen(function* () {
-      const [last] = yield* db
-        .select({ name: runJournalActivities.name })
-        .from(runJournalActivities)
-        .where(eq(runJournalActivities.runId, stuck.runId))
-        .orderBy(desc(runJournalActivities.createdAt))
-        .limit(1)
+      const last = yield* lastJournaled(stuck.runId)
 
       const failureSummary = yield* storedFailureSummary(
         stuck.runId,
-        `It was stuck: its lease ran out ${maxLapsedLeases} times in a row with nothing recorded. ${last === undefined ? 'It never recorded anything.' : `The last it recorded was "${last.name}".`}`
+        `It was stuck: its lease ran out ${maxUnrecordedLeases} times in a row with nothing recorded. ${last === undefined ? 'Its journal is empty.' : `The last entry in its journal is "${last}".`}`
       )
 
       const failed = yield* db.transaction(tx =>
@@ -294,13 +307,8 @@ export const lifecycleStore = ({
 
           const settled = yield* tx
             .update(workUnits)
-            .set({
-              status: 'failed',
-              lapsedLeases: sql`${workUnits.lapsedLeases} + 1`,
-              settledAt: now,
-              updatedAt: now
-            })
-            .where(and(eq(workUnits.id, stuck.id), sql`${workUnits.status} = 'active'`, onLastLease, lapsedLease(now)))
+            .set({ status: 'failed', settledAt: now, updatedAt: now })
+            .where(and(eq(workUnits.id, stuck.id), sql`${workUnits.status} = 'active'`, lastLeaseRanOut(now)))
             .returning({ id: workUnits.id })
 
           if (settled.length === 0 || run === undefined) return false
@@ -675,7 +683,7 @@ export const lifecycleStore = ({
                   id: workUnits.id,
                   runId: workUnits.runId,
                   until: workUnits.leaseExpiresAt,
-                  stuck: sql<boolean>`${onLastLease}`
+                  stuck: sql<boolean>`${lastLeaseRanOut(now)}`
                 })
                 .from(workUnits)
                 .where(expiredOrchestration)
@@ -688,7 +696,7 @@ export const lifecycleStore = ({
                   ? []
                   : yield* tx
                       .update(workUnits)
-                      .set({ ...noLease, lapsedLeases: sql`${workUnits.lapsedLeases} + 1`, updatedAt: now })
+                      .set({ ...noLease, unrecordedLeases: unrecordedLeasesTakenBack(now), updatedAt: now })
                       .where(
                         inArray(
                           workUnits.id,

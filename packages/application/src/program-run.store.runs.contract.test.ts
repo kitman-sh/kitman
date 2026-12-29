@@ -27,6 +27,7 @@ import {
   liveEvents,
   runIntents,
   runJournalActivities,
+  runJournalClocks,
   runJournalDeferreds,
   runJudgements,
   runMessages,
@@ -6996,6 +6997,58 @@ contract('ProgramRunStore journal against Postgres', () => {
         expect(journal.activities).toHaveProperty(`${opened}/1`)
         expect(journal.activities).not.toHaveProperty(`${visit}/1`)
       })
+  )
+
+  // KIT-1461: a forge read that outlasted its waits asks again on resume, with its waits renewed.
+  it.live('a resumed Run asks the forge again for what it never answered, and replays what it refused', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+      const waits = ['looked/pipeline/unconfirmed/1', 'other/unconfirmed/1']
+
+      const failedWith = (step: string, code: string) =>
+        journalFailure(JournalStepFailed.make({ step, reason: 'GITLAB_HTTP_503', code }))
+
+      for (const [name, exit] of [
+        ['pipeline_status/looked/pipeline', failedWith('looked/pipeline', 'effect_unconfirmed')],
+        ['close_change_request/close', failedWith('close', 'effect_unconfirmed')],
+        ['review_threads/refused', failedWith('refused', 'step_refused')],
+        ['pipeline_status/other', journalSuccess(null)]
+      ] as const)
+        yield* run(withStore(store => store.recordActivity(lease, { name, attempt: 1, exit })))
+
+      for (const name of waits)
+        yield* run(
+          withStore(store =>
+            store.scheduleClock(lease, {
+              name,
+              deferredName: `DurableClock/${name}`,
+              firesAt: toDate(wallClockMillis() - 1000)
+            })
+          )
+        )
+      yield* run(withStore(store => store.fireDueClocks()))
+      yield* run(withStore(store => store.finish(lease, { status: 'failed', failureSummary: 'GITLAB_HTTP_503' })))
+      yield* run(withOperations(operations => operations.resume(admitted.id)))
+
+      const journal = yield* run(withStore(store => store.journal(admitted.id)))
+
+      expect(Object.keys(journal.activities).toSorted()).toEqual([
+        'pipeline_status/other/1',
+        'review_threads/refused/1'
+      ])
+      expect(Object.keys(journal.deferreds)).toEqual(['DurableClock/other/unconfirmed/1'])
+      expect(
+        yield* run(
+          withDb(db =>
+            db
+              .select({ name: runJournalClocks.name })
+              .from(runJournalClocks)
+              .where(eq(runJournalClocks.runId, admitted.id))
+          )
+        )
+      ).toEqual([{ name: 'other/unconfirmed/1' }])
+    })
   )
 
   // KIT-457: a ChangeRequest the forge could not confirm is looked up again on resume, not failed again from the journal.

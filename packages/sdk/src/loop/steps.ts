@@ -61,8 +61,7 @@ export const needsDecisionOf = (failed: StepFailed) => {
   return decision === undefined ? undefined : new NeedsDecision({ step: failed.step, decision })
 }
 
-/** Kitman's code for a forge effect it could not confirm, which its next ask looks up before making again. */
-export const effectUnconfirmed = 'effect_unconfirmed'
+export { effectUnconfirmed } from '@kitman/core/run-journal'
 
 export class OutputInvalid extends Schema.TaggedError<OutputInvalid>()('OutputInvalid', {
   step: Schema.String,

@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "9ddd8672-6139-4c93-b75d-f68161a38c42",
+  "id": "cf7a1e92-0796-4cab-bf7a-8e7f68895056",
   "prevIds": [
     "09061c44-d9cb-49d2-9f87-2e6c0972fbde"
   ],
@@ -13,12 +13,12 @@
         "column",
         "public",
         "work_units",
-        "lapsed_leases"
+        "unrecorded_leases"
       ],
       "writes": [
-        "s|col|public.work_units.lapsed_leases",
-        "n|col|public.work_units.lapsed_leases",
-        "e|col|public.work_units.lapsed_leases"
+        "s|col|public.work_units.unrecorded_leases",
+        "n|col|public.work_units.unrecorded_leases",
+        "e|col|public.work_units.unrecorded_leases"
       ],
       "reads": [
         "n|tbl|public.work_units",
@@ -32,7 +32,7 @@
       "row": {
         "schema": "public",
         "table": "work_units",
-        "name": "lapsed_leases",
+        "name": "unrecorded_leases",
         "type": "integer",
         "typeSchema": null,
         "notNull": true,

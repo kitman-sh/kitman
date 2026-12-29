@@ -41,6 +41,8 @@ import {
   type TaskRuns
 } from '@kitman/core'
 import { agentRoundOf, refusedRoundOf } from '@kitman/core/agent-round'
+import { effectUnconfirmed, JournalStepFailed } from '@kitman/core/run-journal'
+import { unconfirmedStepOf } from '@kitman/core/unconfirmed-clock'
 import { waitingOnFrom } from '@kitman/core/waiting-on'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -58,6 +60,7 @@ import {
   runClosures,
   runEvents,
   runJournalActivities,
+  runJournalClocks,
   runJournalDeferreds,
   runs,
   runVerifications,
@@ -78,6 +81,7 @@ import {
   type TeamReaderValue
 } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -573,6 +577,56 @@ const ledgeredActivities: ReadonlyMap<string, string> = new Map([
   ['release', 'publish_release']
 ])
 
+const decodeStepFailed = Schema.decodeUnknownOption(JournalStepFailed)
+
+/** Whether a journaled Step failed because the forge confirmed nothing in all its waits. */
+const wentUnconfirmed = (exit: JsonValue) =>
+  Effect.map(
+    Effect.option(decodeJournalExit(exit)),
+    decoded =>
+      Option.isSome(decoded) &&
+      Exit.isFailure(decoded.value) &&
+      Option.exists(decodeStepFailed(Cause.squash(decoded.value.cause)), failed => failed.code === effectUnconfirmed)
+  )
+
+/** Forgets the waits these Steps spent on the forge, so each has them all again. */
+const renewForgeWaits = (tx: Transaction, runId: string, steps: ReadonlySet<string>) =>
+  Effect.gen(function* () {
+    if (steps.size === 0) return
+
+    const clocks = yield* tx
+      .select({ name: runJournalClocks.name, deferredName: runJournalClocks.deferredName })
+      .from(runJournalClocks)
+      .where(eq(runJournalClocks.runId, runId))
+
+    const spent = clocks.filter(clock => {
+      const step = unconfirmedStepOf(clock.name)
+
+      return step !== undefined && steps.has(step)
+    })
+
+    if (spent.length === 0) return
+
+    yield* tx.delete(runJournalClocks).where(
+      and(
+        eq(runJournalClocks.runId, runId),
+        inArray(
+          runJournalClocks.name,
+          spent.map(clock => clock.name)
+        )
+      )
+    )
+    yield* tx.delete(runJournalDeferreds).where(
+      and(
+        eq(runJournalDeferreds.runId, runId),
+        inArray(
+          runJournalDeferreds.name,
+          spent.map(clock => clock.deferredName)
+        )
+      )
+    )
+  })
+
 const day = 24 * 60 * 60 * 1000
 
 /**
@@ -623,7 +677,8 @@ export type RunRetry = {
 /**
  * Puts a stopped or failed Run back to running: its failed or stopped agent Steps get a new attempt from the same
  * base, one whose Output was refused has its last round done again, its stopped Questions open again, its stopped Child
- * Runs resume, and a failed forge write looks its result up again. Finished Steps keep their journal.
+ * Runs resume, a failed forge write looks its result up again, and a Step the forge never answered asks it again.
+ * Finished Steps keep their journal.
  */
 export const resumeIn = (tx: Transaction, runId: string, retry?: RunRetry) => resumeRunIn(tx, runId, { retry })
 
@@ -938,6 +993,7 @@ const resumeRunIn = (
 
     const rerun = [...reclaimed]
     const rewritten = new Map<string, string[]>()
+    const unanswered = new Set<string>()
 
     for (const activity of activities) {
       // A defined Step's visit outcome is written again on replay, from the Steps that ran in it this time.
@@ -953,16 +1009,23 @@ const resumeRunIn = (
         continue
       }
 
-      // A forge write that failed runs again: the forge may be back, or a person may have fixed the cause since.
+      // A forge write that failed, or any Step the forge never answered, runs again: the forge may be back, or a person
+      // may have fixed the cause since.
       const slash = activity.name.indexOf('/')
       const family = slash < 0 ? undefined : ledgeredActivities.get(activity.name.slice(0, slash))
+      const step = activity.name.slice(slash + 1)
+      const unconfirmed = yield* wentUnconfirmed(activity.exitJson)
 
-      if (family === undefined || (yield* succeeded(activity.exitJson))) continue
+      if (unconfirmed) unanswered.add(step)
+
+      if (!unconfirmed && (family === undefined || (yield* succeeded(activity.exitJson)))) continue
       rerun.push(activity.name)
-      rewritten.set(family, [...(rewritten.get(family) ?? []), activity.name.slice(slash + 1)])
+
+      if (family !== undefined) rewritten.set(family, [...(rewritten.get(family) ?? []), step])
     }
 
     for (const [family, steps] of rewritten) yield* renewEffectWindows(tx, runId, family, steps, now)
+    yield* renewForgeWaits(tx, runId, unanswered)
 
     // A reclaimed claim's launch too, so the replay asks for the resource again.
     if (rerun.length > 0)

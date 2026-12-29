@@ -1,1 +1,0 @@
-ALTER TABLE "work_units" ADD COLUMN "lapsed_leases" integer DEFAULT 0 NOT NULL;

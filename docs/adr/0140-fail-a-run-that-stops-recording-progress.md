@@ -14,11 +14,11 @@ GitLab answered 502 and 503 for a few minutes, and two Conductors got stuck. One
 
 ## Decision
 
-- **A Step that asks the forge waits for it**, whether it reads or writes: the same recorded clocks an unconfirmed write already had, about three hours in all. The Run shows the Step and when it asks again. It reuses the `effect_unconfirmed` answer, so the programs of Kits already published wait too.
+- **A Step that asks the forge waits for it**, whether it reads or writes: the same recorded clocks an unconfirmed write already had, about three hours in all. The Run shows the Step and when it asks again. It reuses the `effect_unconfirmed` answer, so the programs of Kits already published wait too. Resuming a Run that failed on it asks the forge again, with those waits renewed.
 - **A revocation names its lease**, and a Runner applies it to that lease alone.
 - **The Runner asks Kitman whether the Work Unit settled** when its program exits, whatever the exit code. Anything but a yes is logged and counted as a crash.
-- **Leases that run out are counted**, apart from crashes. The count starts again when the program records an Activity, a deferred or a new clock. At five in a row Kitman fails the Run, says so in its failure summary, and names the last thing it recorded.
-- **A Run whose program died lets go its merge turn.** Its other claims, such as a deploy target, are still kept for a takeover.
+- **Leases that run out with nothing recorded are counted**, apart from crashes. The count starts again when the program records an Activity, a deferred or a new clock, and when a lease ends otherwise: given back, or cut short because its Runner no longer serves the Run. At five in a row Kitman fails the Run, says so in its failure summary, and names the last entry in its journal.
+- **A Run whose program died lets go its merge turn.** Its other claims, such as a deploy target, are still kept for a takeover. The migration frees the merge turns that dead Runs kept before this.
 
 ## Why
 

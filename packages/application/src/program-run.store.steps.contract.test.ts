@@ -43,7 +43,13 @@ import { seedTask } from '@kitman/db/test-tasks'
 import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
 import { KitmanDb } from './db'
-import { type ClaimedAgentStep, type ProgramLease, type ProgramRunStoreValue } from './program-run.store'
+import {
+  type ClaimedAgentStep,
+  type ProgramLease,
+  type ProgramRunStore,
+  type ProgramRunStoreValue
+} from './program-run.store'
+import { maxUnrecordedLeases } from './program-run/shared'
 import { launchedColumns } from './run-displays'
 import { failedRunner, lossesLimit, recordLoss } from './program-run/lost-runners'
 import { RunService } from './run.service'
@@ -92,6 +98,14 @@ contract('ProgramRunStore journal against Postgres', () => {
     claimStepOf,
     stepLease
   } = h
+
+  const ranOut = (lease: ProgramLease) =>
+    withDb(db =>
+      db
+        .update(workUnits)
+        .set({ leaseExpiresAt: toDate(wallClockMillis() - 60_000) })
+        .where(eq(workUnits.id, lease.workUnitId))
+    )
 
   const disposalOf = (objectKey: string) =>
     withDb(db =>
@@ -326,14 +340,6 @@ contract('ProgramRunStore journal against Postgres', () => {
         const admitted = yield* run(admit())
         const claimLease = Effect.map(claimRun(admitted.id), leaseOf)
 
-        const ranOut = (lease: ProgramLease) =>
-          withDb(db =>
-            db
-              .update(workUnits)
-              .set({ leaseExpiresAt: toDate(wallClockMillis() - 60_000) })
-              .where(eq(workUnits.id, lease.workUnitId))
-          )
-
         const sweep = withStore(store => store.reofferExpiredLeases())
         const lapse = Effect.flatMap(claimLease, ranOut)
 
@@ -358,7 +364,8 @@ contract('ProgramRunStore journal against Postgres', () => {
         yield* run(record('step/reported'))
         yield* run(sweep)
 
-        for (let lapses = 0; lapses < 3; lapses++) yield* run(Effect.andThen(lapse, sweep))
+        // The lease that recorded something is not the first of the five.
+        for (let lapses = 0; lapses < 4; lapses++) yield* run(Effect.andThen(lapse, sweep))
         expect(yield* run(state)).toEqual([{ status: 'running', failureSummary: null }])
 
         yield* run(lapse)
@@ -368,11 +375,89 @@ contract('ProgramRunStore journal against Postgres', () => {
           {
             status: 'failed',
             failureSummary:
-              'It was stuck: its lease ran out 5 times in a row with nothing recorded. The last it recorded was "step/reported".'
+              'It was stuck: its lease ran out 5 times in a row with nothing recorded. The last entry in its journal is "step/reported".'
           }
         ])
         expect(yield* run(activeWorkUnits(admitted.id))).toBe(0)
       })
+  )
+
+  it.live('names the forge wait a stuck Run recorded last, or says its journal is empty', () =>
+    Effect.gen(function* () {
+      const stuckAfter = (record: (lease: ProgramLease) => Effect.Effect<void, Error, ProgramRunStore>) =>
+        Effect.gen(function* () {
+          const admitted = yield* admit()
+          const recording = leaseOf(yield* claimRun(admitted.id))
+
+          yield* record(recording)
+          yield* withStore(store => store.release(recording))
+          yield* withDb(db =>
+            db
+              .update(workUnits)
+              .set({ unrecordedLeases: maxUnrecordedLeases - 1 })
+              .where(eq(workUnits.id, recording.workUnitId))
+          )
+          yield* ranOut(leaseOf(yield* claimRun(admitted.id)))
+          yield* withStore(store => store.reofferExpiredLeases())
+
+          const [failed] = yield* withDb(db =>
+            db.select({ failureSummary: runs.failureSummary }).from(runs).where(eq(runs.id, admitted.id))
+          )
+
+          return failed?.failureSummary
+        })
+
+      const waited = yield* run(
+        stuckAfter(lease =>
+          Effect.andThen(
+            withStore(store =>
+              store.recordActivity(lease, { name: 'step/reported', attempt: 1, exit: journalSuccess('done') })
+            ),
+            withStore(store =>
+              store.scheduleClock(lease, {
+                name: 'looked/unconfirmed/1',
+                deferredName: 'DurableClock/looked/unconfirmed/1',
+                firesAt: toDate(wallClockMillis() + 60_000)
+              })
+            )
+          )
+        )
+      )
+
+      expect(waited).toContain('The last entry in its journal is "looked/unconfirmed/1".')
+      expect(yield* run(stuckAfter(() => Effect.void))).toContain('Its journal is empty.')
+    })
+  )
+
+  it.live('counts no lease given back, or cut short as its Runner stopped serving the Run, as one that ran out', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const claimLease = Effect.map(claimRun(admitted.id), leaseOf)
+      const sweep = withStore(store => store.reofferExpiredLeases())
+      const lapses = Effect.repeat(Effect.andThen(Effect.flatMap(claimLease, ranOut), sweep), { times: 3 })
+
+      const ownedBy = (lease: ProgramLease, leaseOwnerId: string) =>
+        withDb(db => db.update(workUnits).set({ leaseOwnerId }).where(eq(workUnits.id, lease.workUnitId)))
+
+      const endedEarly = [
+        Effect.flatMap(claimLease, lease => withStore(store => store.releaseUnstarted(lease, 'orchestration'))),
+        Effect.flatMap(claimLease, lease => withStore(store => store.release(lease, { reason: 'it exited' }))),
+        Effect.andThen(
+          Effect.flatMap(claimLease, lease => ownedBy(lease, 'a-runner-no-longer-there')),
+          sweep
+        )
+      ]
+
+      for (const ended of endedEarly) {
+        yield* run(lapses)
+        yield* run(ended)
+      }
+
+      yield* run(lapses)
+      expect(
+        yield* run(withDb(db => db.select({ status: runs.status }).from(runs).where(eq(runs.id, admitted.id))))
+      ).toEqual([{ status: 'running' }])
+    })
   )
 
   it.live(
