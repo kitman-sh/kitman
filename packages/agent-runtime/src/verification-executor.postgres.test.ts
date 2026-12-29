@@ -463,6 +463,25 @@ describe('verificationExecutor', () => {
           }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
       )
 
+      it.live('starts no other fresh one when the files of its failed tests run out of time there', () =>
+        Effect.gen(function* () {
+          const check = affected({ head: { [`${reads} > a`]: 'failed' }, files: { [`${reads} > a`]: 'passed' } })
+
+          const { outcome, fake } = yield* verifyWith(
+            {
+              ...check,
+              command: `if test -f feature.txt && test "$(git diff --name-only "$KITMAN_BASE_REVISION" HEAD)" = ${reads}; then exec sleep 60; fi\n${check.command}`
+            },
+            { manifest, checkTimeout: '3 seconds' }
+          )
+
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { status: 'failed', exitCode: 1, tests: { failedTests: [`${reads} > a`] } }
+          ])
+          expect(fake.started).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-1'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+
       it.live('says the tests passed at the baseline when a fresh one fails them too', () =>
         Effect.gen(function* () {
           const { outcome } = yield* verifyWith(

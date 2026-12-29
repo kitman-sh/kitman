@@ -36,6 +36,7 @@ describe('runShell', () => {
         output: expect.stringMatching(/^(one\ntwo|two\none)\nTimed out$/u)
       })
       expect(yield* ran('exec sleep 60')).toEqual({ exitCode: undefined, output: 'Timed out' })
+      expect(yield* ran('echo; exec sleep 60')).toEqual({ exitCode: undefined, output: 'Timed out' })
     }).pipe(Effect.provide(BunServices.layer))
   )
 

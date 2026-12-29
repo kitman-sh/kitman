@@ -4716,10 +4716,10 @@ export const verificationExecutor =
                   return undefined
                 const failures = failuresOf(ran)
 
-                const failed = ran.evidence.status === 'failed' ? named(failures) : []
+                const isFailed = ran.evidence.status === 'failed'
 
-                if (ran.evidence.status === 'failed' && (hasNone(failures) || failed.length >= maxFailedTests))
-                  return undefined
+                if (isFailed && (hasNone(failures) || named(failures).length >= maxFailedTests)) return undefined
+                const failed = isFailed ? [...failures.reported, ...failures.printed] : []
 
                 // The baseline's checkout may be gone by now.
                 const atHead = yield* trackedAtHead
@@ -4833,7 +4833,7 @@ export const verificationExecutor =
                   if (files === undefined) return yield* onFreshService(check, `${attempt}`, onPostgres)
                   const some = yield* onFreshService(check, `${attempt}`, onPostgres, files)
 
-                  return some === undefined || files.toldBy(some)
+                  return some === undefined || ranOutOfTime(some) || files.toldBy(some)
                     ? some
                     : yield* onFreshService(check, `${attempt}-whole`, onPostgres)
                 })

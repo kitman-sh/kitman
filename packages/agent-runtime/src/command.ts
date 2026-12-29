@@ -227,8 +227,11 @@ export const stalledNote = (after: Duration.Duration) =>
 export const timedOut = { exitCode: undefined, output: 'Timed out' }
 
 /** How one reads that printed `output` first. */
-export const timedOutAfter = (output: string) =>
-  output === '' ? timedOut : { exitCode: undefined, output: `${output.trimEnd()}\n${timedOut.output}` }
+export const timedOutAfter = (output: string) => {
+  const printed = output.trimEnd()
+
+  return printed === '' ? timedOut : { exitCode: undefined, output: `${printed}\n${timedOut.output}` }
+}
 
 /**
  * Reports how the command that `run` follows exited, with the last `shellOutputTailChars` of the output it drains.
