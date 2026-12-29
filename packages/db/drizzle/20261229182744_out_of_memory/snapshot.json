@@ -1,0 +1,81 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "b8c44518-ebf2-4284-8992-32cf40fd1aa0",
+  "prevIds": [
+    "eca34d12-491d-4e24-b124-acf264af634f"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runner_sizes",
+        "out_of_memory_mib"
+      ],
+      "writes": [
+        "s|col|public.runner_sizes.out_of_memory_mib",
+        "n|col|public.runner_sizes.out_of_memory_mib",
+        "e|col|public.runner_sizes.out_of_memory_mib"
+      ],
+      "reads": [
+        "n|tbl|public.runner_sizes",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "out_of_memory_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.out_of_memory_json",
+        "n|col|public.run_verifications.out_of_memory_json",
+        "e|col|public.run_verifications.out_of_memory_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_sizes",
+        "name": "out_of_memory_mib",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "out_of_memory_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

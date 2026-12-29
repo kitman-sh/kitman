@@ -101,6 +101,7 @@ export const kitmanErrorClasses = [
   'FeedbackIntakeRefused',
   'FeedbackRefused',
   'ForgeAccessRefused',
+  'ForgeCredentialRefused',
   'ForgeProviderError',
   'ForgeUnreachable',
   'FreeTextCompared',

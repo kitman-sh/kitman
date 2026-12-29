@@ -23,6 +23,7 @@ describe('withVerificationEnvironment', () => {
 
       const machine: RunnerMachine = {
         cores: 8,
+        machineCores: 24,
         totalMemoryMb: 32_000,
         loadAverage: () => load,
         freeMemoryMb: () => (load[0] === 6.5 ? 4_000 : 2_500)
@@ -43,6 +44,7 @@ describe('withVerificationEnvironment', () => {
 
       expect(outcome.evidence?.environment).toEqual({
         cores: 8,
+        machineCores: 24,
         totalMemoryMb: 32_000,
         isolated: false,
         started: {
@@ -63,7 +65,14 @@ describe('withVerificationEnvironment', () => {
 
   it.effect('counts no compute beside exclusive work while a resolve runs', () =>
     Effect.gen(function* () {
-      const machine: RunnerMachine = { cores: 4, totalMemoryMb: 8_000, loadAverage: () => [1], freeMemoryMb: () => 1 }
+      const machine: RunnerMachine = {
+        cores: 4,
+        machineCores: 4,
+        totalMemoryMb: 8_000,
+        loadAverage: () => [1],
+        freeMemoryMb: () => 1
+      }
+
       const idle = { verifications: 0, agentSteps: 0, programs: 0, compute: 0 }
 
       const works = [
@@ -91,7 +100,14 @@ describe('withVerificationEnvironment', () => {
 
   it.effect('says when the verification ran isolated, and leaves an outcome with no evidence as it is', () =>
     Effect.gen(function* () {
-      const machine: RunnerMachine = { cores: 4, totalMemoryMb: 8_000, loadAverage: () => [1], freeMemoryMb: () => 1 }
+      const machine: RunnerMachine = {
+        cores: 4,
+        machineCores: 4,
+        totalMemoryMb: 8_000,
+        loadAverage: () => [1],
+        freeMemoryMb: () => 1
+      }
+
       const options = { machine, running: Effect.succeed(new Map<string, RunningWork>()) }
 
       const isolated = yield* withVerificationEnvironment(

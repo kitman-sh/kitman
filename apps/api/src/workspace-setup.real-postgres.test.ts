@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { CredentialEncryptionService, KitmanDb, KitStore } from '@kitman/application'
 import { createId, defaultKitName, type WorkspaceSetup } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
@@ -157,6 +157,8 @@ const empty: WorkspaceSetup = {
 }
 
 contract('Workspace setup state on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.effect('reads each step as done once its rows exist', () =>
     Effect.gen(function* () {
       yield* insert(db =>

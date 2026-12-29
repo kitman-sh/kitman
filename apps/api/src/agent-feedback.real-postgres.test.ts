@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { agentMaySendBug, createId } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -93,6 +93,8 @@ const write = <A, E>(change: (db: KitmanDb['Service']) => Effect.Effect<A, E>) =
   inApp(Effect.flatMap(KitmanDb, change))
 
 contract("A Workspace's agent Kitman Feedback setting on real PostgreSQL", () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.effect(
     "an owner's choice survives a replaced organization metadata, and only an owner or admin person sets it",
     () =>

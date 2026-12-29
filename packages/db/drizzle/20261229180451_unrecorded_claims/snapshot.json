@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "bfdf431f-e677-40e7-bc7b-92852dba3d7a",
+  "id": "eca34d12-491d-4e24-b124-acf264af634f",
   "prevIds": [
     "68b237bc-fb1f-4fc6-9f8f-f1298cb1d996"
   ],
@@ -12,16 +12,16 @@
       "statementTarget": [
         "column",
         "public",
-        "runner_sizes",
-        "out_of_memory_mib"
+        "work_units",
+        "unrecorded_claims"
       ],
       "writes": [
-        "s|col|public.runner_sizes.out_of_memory_mib",
-        "n|col|public.runner_sizes.out_of_memory_mib",
-        "e|col|public.runner_sizes.out_of_memory_mib"
+        "s|col|public.work_units.unrecorded_claims",
+        "n|col|public.work_units.unrecorded_claims",
+        "e|col|public.work_units.unrecorded_claims"
       ],
       "reads": [
-        "n|tbl|public.runner_sizes",
+        "n|tbl|public.work_units",
         "n|sch|public"
       ]
     },
@@ -30,16 +30,16 @@
       "statementTarget": [
         "column",
         "public",
-        "run_verifications",
-        "out_of_memory_json"
+        "work_units",
+        "unrecorded_since"
       ],
       "writes": [
-        "s|col|public.run_verifications.out_of_memory_json",
-        "n|col|public.run_verifications.out_of_memory_json",
-        "e|col|public.run_verifications.out_of_memory_json"
+        "s|col|public.work_units.unrecorded_since",
+        "n|col|public.work_units.unrecorded_since",
+        "e|col|public.work_units.unrecorded_since"
       ],
       "reads": [
-        "n|tbl|public.run_verifications",
+        "n|tbl|public.work_units",
         "n|sch|public"
       ]
     }
@@ -49,13 +49,13 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "runner_sizes",
-        "name": "out_of_memory_mib",
-        "type": "double precision",
+        "table": "work_units",
+        "name": "unrecorded_claims",
+        "type": "integer",
         "typeSchema": null,
-        "notNull": false,
+        "notNull": true,
         "dimensions": 0,
-        "default": null,
+        "default": "0",
         "generated": null,
         "identity": null,
         "entityType": "columns"
@@ -65,9 +65,9 @@
       "op": "create",
       "row": {
         "schema": "public",
-        "table": "run_verifications",
-        "name": "out_of_memory_json",
-        "type": "jsonb",
+        "table": "work_units",
+        "name": "unrecorded_since",
+        "type": "timestamp",
         "typeSchema": null,
         "notNull": false,
         "dimensions": 0,
