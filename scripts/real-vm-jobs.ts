@@ -42,6 +42,7 @@ export const realVmTestInputs = [
   'packages/agent-runtime/src/{agent-step-executor,certificate-trust,check-docker,check-environment,check-environments,check-files,check-postgres,check-postgres-container,check-stall,checkout-files,checkout-git,checks-under-way,command,docker-command,docker-sandbox,docker-secret-proxy,egress-proxy,environment-shell,environment-snapshots}.ts',
   'packages/agent-runtime/src/{half-close-relay,helper-scripts,herdr-core-connection,herdr-executor,jsonc,kvm-host,loop-bundles,loopback-tunnel,machine-processes,package-cache,process-identity,program-environments,program-process,project-image,resource-budget,runner-authority,runner-host-cause,runner-slice,runner-storage,sandbox-command,secret-proxy,srt-sandbox,srt-step,step-containers,step-herdr-core,step-processes,tag-versions,tcp-forwarder,temp-directory,thread-budget,unresolved-dependencies,verification-executor,warm-bases}.ts',
   'packages/agent-runtime/src/{checked-origin,client-hello,detached-process,half-close,kit-program,real-work,unix-sockets,unlinked-workspace}.test-support.ts',
+  'packages/agent-runtime/fixtures/{program-rpc-server.ts,packages/relay/**}',
   'docker/environment/*',
   'docs/research/environments/project-types/*.json',
   'scripts/{compile-kitman.ts,platform-images.sh,real-vm-jobs.ts,test-environments.ts}',

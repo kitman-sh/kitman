@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import { realVmTests } from '../apps/cli/real-vm-tests'
 import { coveredByRealVmTests, realVmJobs, realVmTestFile } from './real-vm-jobs'
@@ -118,7 +119,19 @@ const root = import.meta.dir.slice(0, -'/scripts'.length)
 
 const filesOf = (pattern: string) => [...new Bun.Glob(pattern).scanSync(root)]
 
-/** The repository's files that `file` imports, or starts by a path from it, by one from the root or by a name beside it. */
+/** What `file` names in its `../fixtures`: a file, or all of a directory. */
+const fixturesNamedBy = Effect.fnUntraced(function* (file: string, text: string) {
+  if (!text.includes("'../fixtures'")) return []
+  const path = yield* Path.Path
+  const fixtures = path.join(path.dirname(file), '../fixtures')
+  const names = [...text.matchAll(/'(\w[\w./-]*)'/gu)].map(([, name]) => `${fixtures}/${name}`)
+
+  return filesOf(`${fixtures}/**`).filter(fixture =>
+    names.some(name => fixture === name || fixture.startsWith(`${name}/`))
+  )
+})
+
+/** The repository's files that `file` imports, or names by a path from it or the root, beside it or in its fixtures. */
 const namedBy = Effect.fnUntraced(function* (file: string) {
   const fs = yield* FileSystem.FileSystem
   const text = yield* fs.readFileString(`${root}/${file}`)
@@ -128,7 +141,7 @@ const namedBy = Effect.fnUntraced(function* (file: string) {
   const imported = new Bun.Transpiler({ loader: 'ts' }).scanImports(text).map(({ path }) => path)
   const directory = `${root}/${file}`.replace(/\/[^/]*$/u, '')
 
-  return [...imported, ...beside, ...fromRoot, ...neighbours].flatMap(path => {
+  const named = [...imported, ...beside, ...fromRoot, ...neighbours].flatMap(path => {
     try {
       const found = Bun.resolveSync(path, directory)
 
@@ -137,6 +150,8 @@ const namedBy = Effect.fnUntraced(function* (file: string) {
       return []
     }
   })
+
+  return [...named, ...(yield* fixturesNamedBy(file, text))]
 })
 
 const isOnlyForTests = (file: string) => /(?:\.test|\.test-support|\.fixture|-for-tests)\.ts$/u.test(file)
@@ -181,7 +196,9 @@ describe('the real-VM tests', () => {
           'scripts/platform-images.sh',
           'scripts/compile-kitman.ts',
           'packages/agent-runtime/src/tcp-forwarder.ts',
-          'packages/agent-runtime/src/unresolved-dependencies.ts'
+          'packages/agent-runtime/src/unresolved-dependencies.ts',
+          'packages/agent-runtime/fixtures/program-rpc-server.ts',
+          'packages/agent-runtime/fixtures/packages/relay/loops/prober.ts'
         ])
       )
       expect(reached.filter(file => !isLeft(file) && coveredByRealVmTests([file]).length === 0)).toEqual([])
