@@ -693,7 +693,7 @@ describe('DeliveryForge on GitHub', () => {
 
       if (query.includes('mergeQueue(branch')) return { data: { repository: { mergeQueue: state.queue } } }
 
-      return { data: { node: { id: 'PR_node_7', mergeQueueEntry: state.entry } } }
+      return { data: { node: { id: 'PR_node_7', mergeQueueEntry: state.entry, timelineItems: { nodes: [] } } } }
     })
 
   const enqueues = (sent: readonly Sent[]) =>
@@ -708,6 +708,76 @@ describe('DeliveryForge on GitHub', () => {
       expect(yield* enqueueOn(forge, '7', B)).toEqual({ status: 'queued' })
       expect(enqueues(sent)).toBe(1)
       expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: true, queued: true })
+    })
+  )
+
+  const thrownOut = (checks: Answer) => {
+    const queueCommit = 'c'.repeat(40)
+
+    return github(request => {
+      if (ends(request, '/pulls/7')) return pullRequest({ node_id: 'PR_node_7' })
+
+      if (request.url.pathname.endsWith(`/commits/${queueCommit}/check-runs`)) return checks
+
+      if (!ends(request, '/graphql')) return undefined
+      const query = text(request.body.query)
+
+      if (query.includes('mergeQueue(branch')) return { data: { repository: { mergeQueue: { id: 'MQ_1' } } } }
+
+      return {
+        data: {
+          node: {
+            id: 'PR_node_7',
+            mergeQueueEntry: null,
+            timelineItems: {
+              nodes: [
+                { createdAt: '2026-12-25T16:10:41Z', reason: 'failed_checks', beforeCommit: { oid: queueCommit } }
+              ]
+            }
+          }
+        }
+      }
+    })
+  }
+
+  it.effect('says why the queue took a pull request out, and which checks failed on the commit it tested', () =>
+    Effect.gen(function* () {
+      const run = (id: number, name: string, conclusion: string) => ({
+        id,
+        name,
+        status: 'completed',
+        conclusion,
+        head_sha: 'c'.repeat(40)
+      })
+
+      const { forge } = thrownOut({
+        total_count: 5,
+        check_runs: [
+          run(1, 'platform', 'failure'),
+          run(2, 'desktop', 'success'),
+          run(3, 'platform', 'failure'),
+          run(4, 'private-terms', 'skipped'),
+          run(5, 'images', 'cancelled')
+        ]
+      })
+
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({
+        available: true,
+        queued: false,
+        removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
+      })
+    })
+  )
+
+  it.effect('still says why the queue took it out when its checks cannot be read', () =>
+    Effect.gen(function* () {
+      const { forge } = thrownOut(new Response('{"message":"Not Found"}', { status: 404 }))
+
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({
+        available: true,
+        queued: false,
+        removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z' }
+      })
     })
   )
 
