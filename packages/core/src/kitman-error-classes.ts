@@ -71,6 +71,7 @@ export const kitmanErrorClasses = [
   'DeliveryPolicyInvariantError',
   'DependencyInstallFailed',
   'DeployFailed',
+  'DeployNotReady',
   'DeployRefused',
   'DraftNotFound',
   'DriftReportNotFound',

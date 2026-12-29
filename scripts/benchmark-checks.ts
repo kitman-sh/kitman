@@ -73,7 +73,14 @@ export const seededPromise = () => {
 `
 
 /** A violation in each of `lint:code`'s shards. */
-const lintSeeds: readonly Seed[] = ['apps/api', 'packages/application', 'packages/core'].map(workspace => ({
+const lintSeeds: readonly Seed[] = [
+  'apps/api',
+  'apps/cli',
+  'apps/mcp',
+  'packages/agent-runtime',
+  'packages/application',
+  'packages/core'
+].map(workspace => ({
   file: seedFile(`${workspace}/src`, 'lint'),
   text: lintViolations
 }))

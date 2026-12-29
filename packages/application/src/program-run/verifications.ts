@@ -1476,7 +1476,7 @@ export const verificationsStore = ({
 
           yield* tx
             .update(workUnits)
-            .set({ ...noLease, updatedAt: now })
+            .set({ ...noLease, leaseAttempt: 0, updatedAt: now })
             .where(eq(workUnits.id, verification.id))
 
           return yield* noticed(noticeIfNoDeployRunner(tx, verification, now))

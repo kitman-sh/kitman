@@ -343,20 +343,21 @@ export const sortByWeight = <T>(
     .toSorted(compareByWeightThenPath)
     .map(({ item }) => item)
 
-/** The variable that names, one a line, the test files to start before all others. */
+/** The variable that names, one a line, the test files to start before all others, in that order. */
 export const RUN_FIRST = 'VITEST_RUN_FIRST'
 
-const runFirst = (env: NodeJS.ProcessEnv = process.env) => new Set(env[RUN_FIRST]?.split('\n'))
+const runFirst = (env: NodeJS.ProcessEnv = process.env) => env[RUN_FIRST]?.split('\n') ?? []
 
-/** The order to start test files in: those of `first`, then the others, the longest first in each. */
+/** The order to start test files in: those of `first` as it has them, then the others, the longest first. */
 export const compareToRun = (
-  first: ReadonlySet<string>,
+  first: readonly string[],
   weights: Readonly<Record<string, number>> = FILE_DURATION_SECONDS
 ) => {
   const at = (path: string) => ({ path, weight: weightOf(path, weights) })
+  const places = new Map(first.map((path, place) => [path, place]))
+  const place = (path: string) => places.get(path) ?? first.length
 
-  return (left: string, right: string) =>
-    Number(first.has(right)) - Number(first.has(left)) || compareByWeightThenPath(at(left), at(right))
+  return (left: string, right: string) => place(left) - place(right) || compareByWeightThenPath(at(left), at(right))
 }
 
 /**

@@ -14,9 +14,16 @@ import {
   releasePlanShipWords,
   releasePlanTagWords
 } from '@kitman/core'
-import type { KitmanEffectClient } from '@kitman-sh/sdk/effect'
+import type {
+  KitmanEffectClient,
+  MissionDeliveryGrant,
+  MissionDeliveryGrantActList,
+  MissionDeliveryGrantSet
+} from '@kitman-sh/sdk/effect'
 import * as Console from 'effect/Console'
+import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
+import { timeOf } from './calendar-time'
 import {
   activeWorkspaceId,
   type CliEffect,
@@ -196,11 +203,178 @@ const workspacePeople = (client: KitmanEffectClient, workspaceId: string) =>
     return new Map([...detail.members, ...detail.nonMembers].map(person => [person.id, person.name]))
   })
 
+const deliveryCeilings = ['merge', 'tag', 'deploy'] as const
+
+const deliveryGrantBoundary =
+  "Note: the grant bounds Kitman's own merge, tag and deploy steps. It does not bound external CI deploys that a merge or tag push triggers automatically."
+
+const recentActs = 10
+
+/** When a grant given `--expires` ends: a bare date lasts to its end in UTC. */
+const grantExpiry = (given: string) => {
+  const date = given.trim()
+  const time = timeOf(/^\d{4}-\d{2}-\d{2}$/.test(date) ? `${date}T23:59:59.999Z` : date)
+
+  return time === undefined
+    ? Effect.fail(
+        new CliError({
+          message: `--expires takes a date or an ISO time, such as 2027-01-31 or 2027-01-31T12:00:00Z, not ${given}`
+        })
+      )
+    : Effect.succeed(DateTime.formatIso(DateTime.makeUnsafe(time)))
+}
+
+const givenDeliveryGrant = ({ ceiling: given, grantTargets = [], expires }: ParsedCommand['flags']) =>
+  Effect.gen(function* () {
+    if (given === undefined)
+      return yield* new CliError({
+        message: `${missionNoun.command} delivery-grant <${missionNoun.command}> set takes --ceiling merge, tag or deploy`
+      })
+
+    const ceiling = deliveryCeilings.find(known => known === given)
+
+    if (ceiling === undefined)
+      return yield* new CliError({ message: `--ceiling takes merge, tag or deploy, not ${given}` })
+
+    if (ceiling === 'deploy' && grantTargets.length === 0)
+      return yield* new CliError({ message: '--ceiling deploy takes at least one --target' })
+
+    if (ceiling !== 'deploy' && grantTargets.length > 0)
+      return yield* new CliError({ message: `--target goes only with --ceiling deploy, not ${ceiling}` })
+
+    const grant: MissionDeliveryGrantSet = {
+      ceiling,
+      ...(ceiling === 'deploy' ? { deployTargets: grantTargets } : undefined),
+      ...(expires === undefined ? undefined : { expiresAt: yield* grantExpiry(expires) })
+    }
+
+    return grant
+  })
+
+type DeliveryGrantRequest = Effect.Success<ReturnType<typeof deliveryGrantRequest>>
+
+const deliveryGrantRequest = ({ args, flags }: ParsedCommand) =>
+  Effect.gen(function* () {
+    const [, kind = 'show', unexpected] = args
+    const usage = `${missionNoun.command} delivery-grant <${missionNoun.command}>`
+
+    if (args.length > 1 && kind !== 'set' && kind !== 'end')
+      return yield* new CliError({ message: `${usage} takes set or end, not ${kind}` })
+
+    if (unexpected !== undefined)
+      return yield* new CliError({
+        message: `${usage} ${kind} takes no ${unexpected}${kind === 'set' ? '; repeat --target for each Deploy Target' : ''}`
+      })
+
+    if (kind === 'set') return { kind: 'set', grant: yield* givenDeliveryGrant(flags) } as const
+
+    if (flags.ceiling !== undefined || flags.grantTargets !== undefined || flags.expires !== undefined)
+      return yield* new CliError({ message: '--ceiling, --target and --expires go only with set' })
+
+    return { kind: kind === 'end' ? 'end' : 'show' } as const
+  })
+
+const deliveryGrantLines = (
+  missionName: string,
+  grant: MissionDeliveryGrant,
+  nameOf: (userId: string) => string
+): readonly string[] =>
+  grant.active
+    ? [
+        `${missionName}: delivery grant up to ${grant.ceiling}`,
+        ...(grant.deployTargets.length === 0 ? [] : [`Deploy Targets: ${grant.deployTargets.join(', ')}`]),
+        `Given by: ${nameOf(grant.grantedBy)}, ${grant.grantedAt}`,
+        ...(grant.expiresAt === undefined ? [] : [`Ends: ${grant.expiresAt}`])
+      ]
+    : [`${missionName}: delivery grant off`]
+
+type DeliveryGrantAct = MissionDeliveryGrantActList['items'][number]
+
+/** Each act's ChangeRequest as its forge writes it, such as !42; its id when the reader cannot read it. */
+const actChangeRequests = (client: KitmanEffectClient, acts: readonly DeliveryGrantAct[]) =>
+  Effect.map(
+    Effect.forEach(
+      new Set(acts.flatMap(act => (act.changeRequestId === undefined ? [] : [act.changeRequestId]))),
+      id =>
+        Effect.match(client.getChangeRequest(id), {
+          onFailure: () => [id, id] as const,
+          onSuccess: ({ provider, externalId }) =>
+            [id, changeRequestReference({ provider, number: externalId })] as const
+        }),
+      { concurrency: 5 }
+    ),
+    references => new Map<string, string>(references)
+  )
+
+const actLine = (act: DeliveryGrantAct, changeRequests: ReadonlyMap<string, string>) => {
+  const changeRequest = act.changeRequestId === undefined ? undefined : changeRequests.get(act.changeRequestId)
+  const target = act.deployTarget === undefined ? undefined : `to ${act.deployTarget}`
+  const subject = [act.act, changeRequest, act.tag, target].filter(word => word !== undefined).join(' ')
+
+  return `  ${act.actedAt}  ${subject}  ${act.outcome.replaceAll('_', ' ')}${act.detail === undefined ? '' : `: ${act.detail}`}`
+}
+
+/** `kitman mission delivery-grant <mission> [set|end]`: reads, gives or ends how far its PM may deliver without asking. */
+const deliveryGrantCommand = (
+  client: KitmanEffectClient,
+  workspaceId: string,
+  mission: { readonly id: string; readonly name: string },
+  request: DeliveryGrantRequest,
+  json: boolean | undefined
+) =>
+  Effect.gen(function* () {
+    if (request.kind === 'end') {
+      const ended = yield* client.revokeMissionDeliveryGrant(workspaceId, mission.id)
+
+      return yield* json === true ? printJson(ended) : Console.log(`${mission.name}: its delivery grant has ended`)
+    }
+
+    if (request.kind === 'set') {
+      const saved = yield* client.setMissionDeliveryGrant(workspaceId, mission.id, request.grant)
+
+      if (json === true) {
+        yield* printJson(saved)
+
+        return yield* Console.error(deliveryGrantBoundary)
+      }
+
+      const people = yield* workspacePeople(client, workspaceId)
+
+      return yield* Console.log(
+        [...deliveryGrantLines(mission.name, saved, id => people.get(id) ?? id), '', deliveryGrantBoundary].join('\n')
+      )
+    }
+
+    const [grant, acts] = yield* Effect.all(
+      [
+        client.getMissionDeliveryGrant(workspaceId, mission.id),
+        client.listMissionDeliveryGrantActs(workspaceId, mission.id, { limit: recentActs })
+      ],
+      { concurrency: 2 }
+    )
+
+    if (json === true) return yield* printJson({ grant, acts })
+
+    const people = yield* workspacePeople(client, workspaceId)
+    const changeRequests = yield* actChangeRequests(client, acts.items)
+
+    return yield* Console.log(
+      [
+        ...deliveryGrantLines(mission.name, grant, id => people.get(id) ?? id),
+        '',
+        ...(acts.items.length === 0
+          ? ['No acts recorded']
+          : ['Recent acts, newest first:', ...acts.items.map(act => actLine(act, changeRequests))]),
+        ...(acts.nextCursor === undefined ? [] : ['  and older acts'])
+      ].join('\n')
+    )
+  })
+
 export function missionCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
 
-    if (!['show', 'release', 'update', 'updates'].includes(command.action))
+    if (!['show', 'release', 'update', 'updates', 'delivery-grant'].includes(command.action))
       return yield* new CliError({ message: `Unknown ${missionNoun.command} command: ${command.action}` })
 
     const [named] = command.args
@@ -210,10 +384,14 @@ export function missionCommand(args: readonly string[]) {
         message: `${missionNoun.command} ${command.action} takes a ${missionNoun.noun}, by name or id`
       })
 
+    const grantRequest = command.action === 'delivery-grant' ? yield* deliveryGrantRequest(command) : undefined
     const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
     const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
     const mission = yield* missionNamed(client, workspaceId, named)
+
+    if (grantRequest !== undefined)
+      return yield* deliveryGrantCommand(client, workspaceId, mission, grantRequest, command.flags.json)
 
     if (command.action === 'update') {
       const { plannedVersion, promise, gate } = command.flags

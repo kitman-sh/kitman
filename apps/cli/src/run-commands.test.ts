@@ -1489,6 +1489,55 @@ describe('kitman run show display', () => {
     )
   )
 
+  it.live('says of a check Runners keep giving back that it waits for one that finishes it, not for a slot', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const givenBack = 'Runners claimed it 9 times in a row and gave it back unfinished each time'
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/intent': noIntent,
+          'GET /v1/runs/run-1/drift': noDrift,
+          'GET /v1/runs/run-1/overview': () =>
+            Response.json({
+              run,
+              display: { state: 'queued', retried: false },
+              header: { loopTitle: 'Build' },
+              graph: { columns: [], needs: [] },
+              steps: [],
+              questions: [],
+              children: [],
+              activities: [],
+              artifacts: [],
+              findings: [],
+              events: [],
+              evidence: [],
+              steers: [],
+              waiting: [
+                {
+                  kind: 'queue',
+                  name: 'verify',
+                  workUnitId: 'unit-1',
+                  rank: 'in_progress',
+                  position: 1,
+                  reason: 'next in line for a free Runner slot',
+                  givenBack
+                }
+              ],
+              closures: []
+            })
+        })
+
+        yield* kitman(['run', 'show', 'run-1'], api.fetch)
+
+        const shown = yield* logged
+        expect(shown).toContain(`Waiting for a Runner that finishes verify: ${givenBack}`)
+        expect(shown).not.toContain('Waiting for a Runner slot')
+      })
+    )
+  )
+
   it.live('says which Run retried a Run into its current attempt, and why', () =>
     cliTest(() =>
       Effect.gen(function* () {

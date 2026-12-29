@@ -163,7 +163,7 @@ import { type FollowNetworkHosts, hostsAtClaim } from './network-host-watch'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { addFilesLast, addFilesLastWithin, restoreHistory, restoreHistoryWithin } from './changed-files-history'
 import { forgetCheckouts, gitAlone, gitAt, gitIn, mergeInto, settleCheckout, stageAll } from './checkout-git'
-import { runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
+import { runProcess, commandEnvironment, type OutputSink, type ProcessResult, withNotes } from './command'
 import type { DockerSandbox } from './docker-sandbox'
 import { type EngineValue, EnvironmentImage } from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
@@ -1012,7 +1012,7 @@ const checkRunner =
         if (ran.exitCode === 0) return ran
         yield* onOutput?.(new TextEncoder().encode(`\n${ignored}\n`)) ?? Effect.void
 
-        return { ...ran, output: `${ran.output.trimEnd()}\n${ignored}\n` }
+        return withNotes(ran, ignored)
       })
     )
 
@@ -3373,14 +3373,15 @@ const runApprovedCommand = <E, R>(
         failed: `${command.run} did not exit within ${Duration.format(Duration.millis(timeoutMillis))}`
       })
 
-    const redacted = redactedWith(hidden)(ran.output)
+    const redacted = redactedWith(hidden)
+    const printed = redacted(ran.printed ?? ran.output)
 
     return commandRan({
       result: {
         status: 'exited',
         exitCode: ran.exitCode,
-        lastLine: (redacted.trimEnd().split('\n').at(-1) ?? '').slice(-commandTextLimit),
-        outputTail: redacted.slice(-commandTextLimit),
+        lastLine: (printed.trimEnd().split('\n').at(-1) ?? '').slice(-commandTextLimit),
+        outputTail: redacted(ran.output).slice(-commandTextLimit),
         durationMs,
         ...(logFileId === undefined ? undefined : { logFileId })
       }

@@ -354,7 +354,17 @@ export const runProcess = (
     )
   }).pipe(Effect.scoped)
 
-export type ProcessResult = Effect.Success<ReturnType<typeof runProcess>>
+export type ProcessResult = Effect.Success<ReturnType<typeof runProcess>> & {
+  /** What the program itself printed, when `output` ends with Kitman's notes. */
+  readonly printed?: string
+}
+
+/** `ran`, with Kitman's `notes` on it as the end of its output. */
+export const withNotes = <Ran extends ProcessResult>(ran: Ran, notes: string): Ran => ({
+  ...ran,
+  printed: ran.printed ?? ran.output,
+  output: `${ran.output.trimEnd()}\n${notes}\n`
+})
 
 /** Runs a program sync depends on, such as a Harness updater; tests substitute a fake. */
 export const CommandRunner = Context.Reference<
