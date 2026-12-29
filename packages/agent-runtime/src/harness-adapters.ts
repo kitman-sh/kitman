@@ -790,6 +790,8 @@ type LaunchInput = {
   readonly kitSetup?: MaterializedKitSetup
   /** The Step brief, for a harness that takes it into its system prompt. */
   readonly brief?: string
+  /** Keeps the operator's own plugins, for a session a person sits at; a Step gets the adapter's `pluginsRoot`. */
+  readonly operatorPlugins?: boolean
   /** The operator's home directory; the Runner's by default. */
   readonly home?: string
   /** The operator's XDG_CONFIG_HOME; `${home}/.config` by default. */
@@ -837,7 +839,7 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
 function pluginsRootLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
   const { pluginsRoot } = input.adapter
 
-  if (pluginsRoot === undefined) return launch
+  if (pluginsRoot === undefined || input.operatorPlugins === true) return launch
   const root = `${input.configDir}/${pluginsRoot.path}`
 
   return {
