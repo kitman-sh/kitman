@@ -1571,6 +1571,10 @@ describe('Runner RPC group', () => {
     { hostStep: 'passTurn', code: 'pm_reason_required', status: 400 },
     { hostStep: 'passTurn', code: 'pm_turn_not_open', status: 400 },
     { hostStep: 'passTurn', code: 'question_not_open', status: 409 },
+    { hostStep: 'startRun', code: 'task_run_unsettled', status: 423 },
+    { hostStep: 'startRun', code: 'task_branch_busy', status: 423 },
+    { hostStep: 'startChild', code: 'task_run_unsettled', status: 423 },
+    { hostStep: 'startChild', code: 'epic_landing', status: 423 },
     { hostStep: 'pageSections', code: 'run_file_not_found', status: 404 },
     { hostStep: 'pageSections', code: 'run_file_unavailable', status: 409 },
     { hostStep: 'pageSections', code: 'run_file_page_too_large', status: 400 },
@@ -1599,6 +1603,8 @@ describe('Runner RPC group', () => {
           | 'pmAnswer'
           | 'handOn'
           | 'passTurn'
+          | 'startRun'
+          | 'admitChild'
         > = {
           claimMissionPm: () => Effect.fail(refusal),
           releaseMissionPm: () => Effect.fail(refusal),
@@ -1615,13 +1621,15 @@ describe('Runner RPC group', () => {
           releaseBacklog: () => Effect.fail(refusal),
           pmAnswer: () => Effect.fail(refusal),
           handOn: () => Effect.fail(refusal),
-          passTurn: () => Effect.fail(refusal)
+          passTurn: () => Effect.fail(refusal),
+          startRun: () => Effect.fail(refusal),
+          admitChild: () => Effect.fail(refusal)
         }
 
         const files: Pick<RunFileStoreValue, 'pageSections'> = { pageSections: () => Effect.fail(refusal) }
 
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
-          // SAFETY: a store double; this call reaches only the Mission PM methods, the PM's turn, and its Task and gate Steps.
+          // SAFETY: a store double; this call reaches only the methods it gives.
           authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue),
           // SAFETY: a store double; this call reaches only pageSections.
           runFiles: () => Effect.succeed({ store: files, scope: {} } as never)
@@ -1637,6 +1645,8 @@ describe('Runner RPC group', () => {
               hostStep,
               request: {
                 file: { runFile: 'file-1' },
+                loop: 'conductor',
+                input: { changeRequestId: 'cr-1' },
                 missionId: 'mission-1',
                 taskId: 'task-1',
                 childRunId: 'run-2',

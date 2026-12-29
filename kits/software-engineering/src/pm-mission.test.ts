@@ -40,6 +40,8 @@ import { workActionsOf, workStepsOf, workLaunchesOf } from './pm-update.test-sup
 
 const missionId = 'mission-1'
 
+const taskRunUnsettled = 'TSK-1 already has Run build-0, which has not settled; wait for it, or stop it first'
+
 let sequence = 200
 
 const event = (type: string, data: RecordedEvent['data']): RecordedEvent => {
@@ -417,6 +419,22 @@ describe('pm-mission and a failed Build', () => {
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['conductor_started', 'parked'])
     expect(actions(ran.journal.activities)[0]?.reason).toContain('on ChangeRequest cr-1, once')
     expect(actions(ran.journal.activities)[0]?.reason).toContain('ForgeUnreachable')
+  })
+
+  it('leaves the Task to the unsettled Run it has when Kitman refuses a new Conductor for it, and reads its next Event', async () => {
+    const ran = await run({
+      recordedEvents: [conductorForgeFailed(), buildFailed({ runId: 'build-9', taskId: 'task-9' }), completed()],
+      hostSteps: { 'conductor_failed:conductor-1:1': scriptedFailure(taskRunUnsettled, 'task_run_unsettled') }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(actions(ran.journal.activities)[0]).toEqual({
+      kind: 'not_needed',
+      subject: { type: 'task', id: 'task-1' },
+      reason: expect.stringContaining(`Conductor not started: ${taskRunUnsettled}`)
+    })
+    expect(ran.steps.filter(step => step.kind === 'park_task')).toEqual([])
+    expect(retries(ran)).toEqual(['retry:build-9:1'])
   })
 
   it('starts a new Conductor for a Land whose agent Step could not reach the forge', async () => {
@@ -2249,6 +2267,27 @@ describe("pm-mission and a person's answer to its own Question", () => {
       'conductor_answer:test-question/ask_partial:conductor-1:1'
     ])
     expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['conductor_started'])
+  })
+
+  it('journals a finding and asks nothing again when another unsettled Run of the Task has its Conductor refused', async () => {
+    const ran = await answered('conductor it', {
+      ...readAs('conductor'),
+      hostSteps: {
+        'conductor_answer:test-question/ask_partial:conductor-1:1': scriptedFailure(
+          taskRunUnsettled,
+          'task_run_unsettled'
+        )
+      }
+    })
+
+    expect(onTheAnswer(ran)).toEqual([
+      {
+        kind: 'finding',
+        subject: { type: 'task', id: 'task-1' },
+        reason: expect.stringContaining(`Not carried out: Kitman refused its Conductor: ${taskRunUnsettled}`)
+      }
+    ])
+    expect(ran.openedQuestions.map(question => question.step)).toEqual(['ask_partial:conductor-1:1'])
   })
 
   it('starts the stalled Run again on the answer "start it again"', async () => {

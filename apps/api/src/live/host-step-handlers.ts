@@ -51,8 +51,8 @@ import { HttpError } from '../http-error'
 import type { ProgramCaller, RunnerService } from '../services/runner.service'
 
 /**
- * Refusals of a Child Run, or of a retried Run, while another Run holds its branch or its Task: they end the Step, where
- * a 500 replays the call.
+ * Refusals of a Child Run, or of a started or retried Run, while another Run holds its branch or its Task: they end the
+ * Step, where a 500 replays the call.
  */
 const branchHeldCodes: ReadonlySet<string> = new Set(['task_branch_busy', 'epic_landing', 'task_run_unsettled'])
 
@@ -566,13 +566,15 @@ export const hostStepHandlersFor = ({
     startChild: (request, { lease, step, options }) =>
       Effect.flatMap(checked(StartChildStep.request, request), ({ constraints, byId, ...child }) =>
         journal(options.clientId, lease, store =>
-          store.admitChild(lease, {
-            step,
-            ...child,
-            deferredName: `${startedChildPrefix}${step}`,
-            ...(constraints === undefined ? undefined : { constraints }),
-            ...(byId === true ? { byId } : undefined)
-          })
+          store
+            .admitChild(lease, {
+              step,
+              ...child,
+              deferredName: `${startedChildPrefix}${step}`,
+              ...(constraints === undefined ? undefined : { constraints }),
+              ...(byId === true ? { byId } : undefined)
+            })
+            .pipe(Effect.mapError(branchHeld))
         )
       ),
     stopChild: (request, { lease, options }) =>
@@ -585,7 +587,9 @@ export const hostStepHandlersFor = ({
       journal(options.clientId, lease, store => Effect.map(store.childRuns(lease), children => ({ children }))),
     startRun: (request, { lease, step, options }) =>
       Effect.flatMap(checked(StartRunStep.request, request), ({ byId: _byId, ...start }) =>
-        journal(options.clientId, lease, store => store.startRun(lease, { step, ...start }))
+        journal(options.clientId, lease, store =>
+          store.startRun(lease, { step, ...start }).pipe(Effect.mapError(branchHeld))
+        )
       ),
     runResult: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.runResult(lease, request)),

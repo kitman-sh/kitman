@@ -463,7 +463,16 @@ const followFailedRun = (
     ).pipe(
       Effect.map(started => started.runId),
       Effect.catchTag('StepFailed', refused =>
-        goOn(`Kitman refused a new Conductor for it: ${refused.reason}`, again).pipe(Effect.as(undefined))
+        (refused.code === 'task_run_unsettled'
+          ? action(`not_needed:${key}`, {
+              v: 1,
+              at,
+              kind: 'not_needed',
+              subject: stalledSubject(stalled),
+              reason: clipped(`Conductor not started: ${refused.reason}: ${why}`)
+            })
+          : goOn(`Kitman refused a new Conductor for it: ${refused.reason}`, again)
+        ).pipe(Effect.as(undefined))
       )
     )
 
@@ -1503,10 +1512,17 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
           }
         ).pipe(
           Effect.map(run => ({ runId: run.runId })),
-          Effect.catchTag('StepFailed', refused => Effect.succeed({ refused: refused.reason }))
+          Effect.catchTag('StepFailed', refused => Effect.succeed({ refused }))
         )
 
-        if ('refused' in started) return yield* notCarriedOut(`Kitman refused its Conductor: ${started.refused}`)
+        if ('refused' in started) {
+          const why = `Kitman refused its Conductor: ${started.refused.reason}`
+
+          // Another Run works on the Task by now, so there is nothing to ask the person again.
+          return started.refused.code === 'task_run_unsettled'
+            ? yield* journal('finding', `Not carried out: ${why}, on ${answered}`)
+            : yield* notCarriedOut(why)
+        }
 
         return yield* journal(
           'conductor_started',
