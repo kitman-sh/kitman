@@ -262,7 +262,13 @@ export const trainRechecked = step('trainRechecked', {
       if (!gate.forge || names.every(name => gate.checks.includes(name)))
         return yield* trainVerified({ revision, checks: names, tier: gate.tier, again: true })
 
-      const reran = yield* rerunPipeline('rerun', { ref: branch })
+      const reran = yield* rerunPipeline('rerun', { ref: branch }).pipe(
+        Effect.catchTag('StepFailed', error =>
+          Effect.succeed(new TrainOff({ reason: `The train's failed checks could not run again: ${error.reason}` }))
+        )
+      )
+
+      if ('_tag' in reran) return reran
 
       return reran.pipelines === 0 ? failing : yield* trainChecked({ branch, revision, gate, rerun: true })
     })

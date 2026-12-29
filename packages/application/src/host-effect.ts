@@ -992,6 +992,34 @@ const waitingOnForge =
       )
     )
 
+/** A forge answer that left out what Kitman reads. */
+const unreadableForgeCode = /^MALFORMED_PROVIDER_RESPONSE$|_CHECKS_INCOMPLETE$/u
+
+/** Settles a rerun of `what` the forge did not make: refused when it said no, and asked for again when it did not say. */
+const rerunSettled =
+  (what: string) =>
+  <A, E extends Error, R>(rerun: Effect.Effect<A, E, R>) =>
+    rerun.pipe(
+      Effect.catch((error): Effect.Effect<never, E | ApplicationError> => {
+        if (error instanceof ApplicationError) return Effect.fail(error)
+
+        const unanswered =
+          uncertainForgeAnswer(error) || (error instanceof ForgeProviderError && unreadableForgeCode.test(error.code))
+
+        if (unanswered) {
+          const message = `Kitman could not confirm that the forge ran ${what} again: ${messageOf(error)}`
+
+          return Effect.fail(new EffectUnconfirmedError(message, { recordedUnknown: false }))
+        }
+
+        return Effect.fail(
+          rejection(error)
+            ? new ApplicationError('step_refused', `The forge did not run ${what} again: ${messageOf(error)}`)
+            : error
+        )
+      })
+    )
+
 /**
  * Makes the last branch of `chain`, each made from the one before it, making only those missing above the highest
  * that exists, and gives the last one's head.
@@ -1963,10 +1991,9 @@ export const HostEffectsLive = Layer.effect(
               return yield* new ApplicationError('invalid_input', 'Name a ChangeRequest or a ref to run again')
             const target = yield* programs.repositoryTarget(lease, 'merge_change_request')
 
-            return yield* (yield* forges.changeRequests(target.repository)).rerunAt({
-              ref,
-              ...(all === undefined ? undefined : { all })
-            })
+            return yield* (yield* forges.changeRequests(target.repository))
+              .rerunAt({ ref, ...(all === undefined ? undefined : { all }) })
+              .pipe(rerunSettled(all === true ? `the pipeline of ${ref}` : `the failed jobs of ${ref}`))
           }
 
           const target = yield* programs.hostEffectTarget(lease, {
@@ -1974,9 +2001,11 @@ export const HostEffectsLive = Layer.effect(
             changeRequestId
           })
 
-          return yield* (yield* forges.changeRequests(target.repository)).rerunFailed({
-            number: target.changeRequestNumber
-          })
+          const { owner, name } = target.repository
+
+          return yield* (yield* forges.changeRequests(target.repository))
+            .rerunFailed({ number: target.changeRequestNumber })
+            .pipe(rerunSettled(`the failed jobs of ChangeRequest ${target.changeRequestNumber} of ${owner}/${name}`))
         }),
       perform: (lease, { step, effect }) => {
         switch (effect.kind) {

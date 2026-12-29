@@ -8,8 +8,10 @@ import {
   ForgeApiError,
   ForgeNetworkError,
   ForgeTimeoutError,
+  InsufficientScopeError,
   MergeBlockedError,
   MergeConflictError,
+  RateLimitedError,
   UnsupportedOperationError,
   type ForgeProvider,
   type ForgeVerb
@@ -46,6 +48,22 @@ export function requireVerb(provider: ForgeProvider, verb: ForgeVerb, operation:
   return fullySupported(provider, verb) ? Effect.void : Effect.fail(refusal(provider.forge, operation))
 }
 
+/**
+ * What the forge says the connection lacks for a call it refused, if anything. GitHub lists the permissions a call
+ * takes on other refusals too, so only its own wording says that one is missing.
+ */
+function missingGrant(cause: ForgeApiError) {
+  if (!(cause instanceof InsufficientScopeError)) return undefined
+  const { acceptedPermissionsRaw, acceptedScopes = [], grantedScopes = [] } = cause
+
+  if (acceptedPermissionsRaw !== undefined && /not accessible by/iu.test(cause.body))
+    return `the permission ${acceptedPermissionsRaw}`
+
+  return acceptedScopes.length > 0 && !acceptedScopes.some(scope => grantedScopes.includes(scope))
+    ? `the scope ${acceptedScopes.join(' or ')}`
+    : undefined
+}
+
 function translate(forge: string, operation: string, write: boolean, cause: unknown): ForgeCallError {
   const label = forgeLabel(forge)
 
@@ -66,9 +84,13 @@ function translate(forge: string, operation: string, write: boolean, cause: unkn
 
     if (write && cause.status >= 500) return new ForgeLostResponseError(label, operation)
 
+    // GitHub answers a rate limit with 403 or 200 too, which would read as a refusal.
+    const status = cause instanceof RateLimitedError ? 429 : cause.status
+    const missing = missingGrant(cause)
+
     return new ForgeProviderError(
-      `${forge.toUpperCase()}_HTTP_${cause.status}`,
-      `${label} rejected the delivery operation (${cause.status})`
+      `${forge.toUpperCase()}_HTTP_${status}`,
+      `${label} rejected the delivery operation (${status})${missing === undefined ? '' : `: Kitman's connection lacks ${missing}`}`
     )
   }
 

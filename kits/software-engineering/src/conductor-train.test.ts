@@ -330,6 +330,20 @@ describe('a train', () => {
     expect(run.verifyLaunches).toEqual([])
   })
 
+  it('goes on without a train whose failed checks the forge refuses to run again', async () => {
+    const run = await testing(eight.slice(0, 2), onForge, {
+      hostSteps: {
+        'trainTested/trainChecked/trainWatched/read:1': { head: upTo(2), status: 'failed', jobs: jobs('failed') },
+        'trainTested/trainRechecked/rerun': scriptedFailure('No permission actions=write', 'step_refused')
+      }
+    })
+
+    expect(run.tested).toMatchObject({
+      _tag: 'TrainOff',
+      reason: expect.stringContaining('No permission actions=write')
+    })
+  })
+
   it('leaves a ChangeRequest that conflicts with the ones before it for a later train', async () => {
     const [first, second, third] = [car('1'), car('2'), car('3')]
 

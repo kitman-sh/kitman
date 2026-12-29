@@ -2937,6 +2937,24 @@ describe('conductor', () => {
     expect(output(run.result)).toMatchObject({ status: 'merged' })
   })
 
+  it('leaves a flaky job the forge refuses to run again to a person, asking the forge once', async () => {
+    const refusal = 'The forge did not run the failed jobs of ChangeRequest 136 again: no permission actions=write'
+
+    const run = await Effect.runPromise(
+      conductorOn([red('h1')], {
+        outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed locally twice' } },
+        hostSteps: { 'reran/rerun': scriptedFailure(refusal, 'step_refused') }
+      })
+    )
+
+    expect(output(run.result)).toEqual(
+      expect.objectContaining({ status: 'needs_you', reason: expect.stringContaining(refusal) })
+    )
+    expect(output(run.result).reason).toContain('Passed locally twice')
+    expect(run.steps.filter(({ name }) => name.endsWith('/rerun'))).toHaveLength(1)
+    expect(run.waits.map(({ step }) => step)).not.toContain('reran/rerun-wait')
+  })
+
   it('leaves a job that fails again after its rerun and one more round to a person', async () => {
     const run = await Effect.runPromise(
       conductorOn([red('h1')], {
