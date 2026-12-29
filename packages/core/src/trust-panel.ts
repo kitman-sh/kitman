@@ -222,7 +222,7 @@ const checksRow = (evidence: RunShow['evidence']) => {
     'checks',
     'Checks',
     notRun === 0 ? 'verified' : 'partial',
-    `${passed} passed at ${revision}${preExisting === 0 ? '' : `, ${preExisting} also failing on the base branch`}${notRun === 0 ? '' : `, ${counted(notRun, 'test')} never ran`}`,
+    `${passed} passed at ${revision}${preExisting === 0 ? '' : `, ${preExisting} also failing where the branch began`}${notRun === 0 ? '' : `, ${counted(notRun, 'test')} never ran`}`,
     latest.step
   )
 }

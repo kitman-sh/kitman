@@ -68,6 +68,7 @@ export const kitmanErrorClasses = [
   'DeclarationsInvalid',
   'DeliveryAttemptConflictError',
   'DeliveryGrantNotAllowed',
+  'DeliveryGrantRequired',
   'DeliveryPolicyInvariantError',
   'DependencyInstallFailed',
   'DeployFailed',

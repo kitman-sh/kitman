@@ -37,7 +37,7 @@ import { AgentBackend, type AgentBackendRequest } from './agent-backend'
 import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
 import { harnessAdapter } from './harness-adapters'
 import { herdrCoreAgentBackendLayer, paneSettleMs, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
-import { StepProcesses, stepProcessesLayer } from './step-processes'
+import { StepProcesses, stepProcessEnvironment, stepProcessesLayer } from './step-processes'
 import {
   verifyQueueProxiedVariable,
   verifyQueueSocketVariable,
@@ -50,7 +50,7 @@ import { secretFilter } from './srt-step'
 import { proxiedStatus } from './proxied-request.test-support'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 import { connect } from 'node:net'
-import { processAlive, startDetachedGrandchild } from './detached-process.test-support'
+import { processAlive, startDetachedGrandchild, stopProcess } from './detached-process.test-support'
 import { HerdrCore } from './herdr-core-connection'
 import { expectedKitFiles, instructionsBlock, loadableKitmanSkill, teamKit, workspaceKit } from './kit-setup.fixture'
 import { tomlInline } from './kit-setup-materializer'
@@ -1236,6 +1236,20 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live('ends the Step at its timeout though a command its agent started never ends, and stops that command', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const input = request({ settled: Effect.succeed(false), executionTimeoutMs: 1_000 })
+      const pid = yield* startDetachedGrandchild(stepProcessEnvironment(input.runnerId, input.attempt.attempt.id))
+
+      yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(pid)))
+      expect(processAlive(pid)).toBe(true)
+
+      expect(yield* execute(core, input)).toMatchObject({ status: 'failed', reason: 'timeout' })
+      expect(processAlive(pid)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('launches the harness without web search when a policy blocks it for the Step, and with it otherwise', () =>
     Effect.gen(function* () {
       const argvWith = (launch: Partial<AgentBackendRequest['launch']>) =>
@@ -2199,6 +2213,7 @@ describe('herdr-core Agent Backend', () => {
           reapAttempt: () => Effect.succeed([]),
           reapRunner: () => Effect.succeed([]),
           attemptRunning: () => Effect.succeed(false),
+          watchCommands: () => () => Effect.succeed(false),
           problems: Effect.succeed([])
         })
       )
@@ -2321,6 +2336,7 @@ describe('herdr-core Agent Backend', () => {
               Effect.succeed({ DOCKER_HOST: `unix:///runs/${runnerId}/${attemptId}/docker.sock` }),
             reapAttempt: (runnerId, attemptId) => Effect.sync(() => (reaped.push(`${runnerId} ${attemptId}`), [])),
             attemptRunning: () => Effect.succeed(false),
+            watchCommands: () => () => Effect.succeed(false),
             reapRunner: () => Effect.succeed([]),
             problems: Effect.succeed([])
           })

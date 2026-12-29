@@ -57,6 +57,7 @@ import { AgentBindings } from '../auth/agent-actor'
 import { HeldWorkProtocols } from '../auth/client-protocol'
 import { BetterAuthService } from '../auth/auth'
 import { toApiError } from '../http-error'
+import { CurrentWork } from '../main-thread-watch'
 import { AgentSessionCacheTtlMs } from '../plugins/actor'
 import { RunnerService, type RunnerServiceValue } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
@@ -327,6 +328,23 @@ const missionDiff = {
 }
 
 describe('Runner RPC group', () => {
+  it.effect('names the procedure a call is of as the work it does', () =>
+    Effect.gen(function* () {
+      const works: string[] = []
+
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+        claimWorkUnit: () => Effect.map(CurrentWork, current => (works.push(current), {}))
+      })
+
+      const client = yield* harness.client
+      yield* authorized(
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+      )
+
+      expect(works).toEqual(['Runner RPC Claim'])
+    }).pipe(Effect.scoped)
+  )
+
   it.effect('refuses a call without the Runner credential', () =>
     Effect.gen(function* () {
       const harness = runnerHarness({ leaseState: 'held', canceled: false })
@@ -849,7 +867,7 @@ describe('Runner RPC group', () => {
           },
           enqueueChangeRequest: {
             request: { changeRequestId: 'cr-1', head: 'abc' },
-            reaches: ['enqueue', { changeRequestId: 'cr-1', head: 'abc' }],
+            reaches: ['enqueue', { step: 's', changeRequestId: 'cr-1', head: 'abc' }],
             answer: { status: 'queued' },
             result: { status: 'queued' }
           },
@@ -1596,6 +1614,8 @@ describe('Runner RPC group', () => {
     { hostStep: 'passTurn', code: 'pm_reason_required', status: 400 },
     { hostStep: 'passTurn', code: 'pm_turn_not_open', status: 400 },
     { hostStep: 'passTurn', code: 'question_not_open', status: 409 },
+    { hostStep: 'startRun', code: 'task_run_unsettled', status: 423 },
+    { hostStep: 'startChild', code: 'task_run_unsettled', status: 423 },
     { hostStep: 'pageSections', code: 'run_file_not_found', status: 404 },
     { hostStep: 'pageSections', code: 'run_file_unavailable', status: 409 },
     { hostStep: 'pageSections', code: 'run_file_page_too_large', status: 400 },
@@ -1624,6 +1644,8 @@ describe('Runner RPC group', () => {
           | 'pmAnswer'
           | 'handOn'
           | 'passTurn'
+          | 'startRun'
+          | 'admitChild'
         > = {
           claimMissionPm: () => Effect.fail(refusal),
           releaseMissionPm: () => Effect.fail(refusal),
@@ -1640,13 +1662,15 @@ describe('Runner RPC group', () => {
           releaseBacklog: () => Effect.fail(refusal),
           pmAnswer: () => Effect.fail(refusal),
           handOn: () => Effect.fail(refusal),
-          passTurn: () => Effect.fail(refusal)
+          passTurn: () => Effect.fail(refusal),
+          startRun: () => Effect.fail(refusal),
+          admitChild: () => Effect.fail(refusal)
         }
 
         const files: Pick<RunFileStoreValue, 'pageSections'> = { pageSections: () => Effect.fail(refusal) }
 
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
-          // SAFETY: a store double; this call reaches only the Mission PM methods, the PM's turn, and its Task and gate Steps.
+          // SAFETY: a store double; this call reaches only the methods it gives.
           authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue),
           // SAFETY: a store double; this call reaches only pageSections.
           runFiles: () => Effect.succeed({ store: files, scope: {} } as never)
@@ -1662,6 +1686,8 @@ describe('Runner RPC group', () => {
               hostStep,
               request: {
                 file: { runFile: 'file-1' },
+                loop: 'conductor',
+                input: { changeRequestId: 'cr-1' },
                 missionId: 'mission-1',
                 taskId: 'task-1',
                 childRunId: 'run-2',
@@ -1689,6 +1715,47 @@ describe('Runner RPC group', () => {
           refused: refusedStep(refused)
         }).toEqual({ code, message: 'refused', status, refused: true })
       }).pipe(Effect.scoped)
+  )
+
+  it.effect.each([
+    { hostStep: 'startRun', code: 'task_branch_busy' },
+    { hostStep: 'startRun', code: 'epic_landing' },
+    { hostStep: 'startChild', code: 'task_branch_busy' },
+    { hostStep: 'startChild', code: 'epic_landing' }
+  ] as const)('replays $hostStep refused with $code until the branch is free', ({ hostStep, code }) =>
+    Effect.gen(function* () {
+      const refusal = new ApplicationError(code, 'refused')
+
+      const store: Pick<ProgramRunStoreValue, 'startRun' | 'admitChild'> = {
+        startRun: () => Effect.fail(refusal),
+        admitChild: () => Effect.fail(refusal)
+      }
+
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+        // SAFETY: a store double; this call reaches only startRun and admitChild.
+        authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
+      })
+
+      const client = yield* harness.client
+
+      const failed = yield* RpcClient.withHeaders(
+        Effect.flip(
+          client.RunHostStep({
+            lease: { workUnitId: 'work-1', ...lease },
+            step: 's',
+            hostStep,
+            request: { loop: 'conductor', input: { changeRequestId: 'cr-1' } }
+          })
+        ),
+        programHeaders
+      )
+
+      expect({ code: failed.code, status: failed.status, refused: refusedStep(failed) }).toEqual({
+        code,
+        status: 500,
+        refused: false
+      })
+    }).pipe(Effect.scoped)
   )
 
   it.effect.each(['next week', 'Tue, 01 Dec 2026 10:00:00 PST'])(

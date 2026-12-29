@@ -17,6 +17,7 @@ import {
 } from '@kitman/core'
 import { Compression, CompressionError, makeCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
+import { unconfirmedClockName } from '@kitman/core/unconfirmed-clock'
 import { needsDecisionCode } from '@kitman/core/needs-decision'
 import { programFailureSummary } from '@kitman/core/program-failure'
 import type { ResourceClass } from '@kitman/core/resource-class'
@@ -495,7 +496,7 @@ const unconfirmedWaits = [1, 2, 4, 8, 15, 30, 30, 30, 30, 30]
 
 const unconfirmedClocks = (step: string) =>
   unconfirmedWaits.map((minutes, wait) =>
-    DurableClock.make({ name: `${step}/unconfirmed/${wait + 1}`, duration: `${minutes} minutes` })
+    DurableClock.make({ name: unconfirmedClockName(step, wait + 1), duration: `${minutes} minutes` })
   )
 
 /**

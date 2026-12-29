@@ -217,7 +217,9 @@ const OversightStatuses = new Map([
   ['DriftReportNotOpen', 409],
   ['IntentNotAmendable', 409],
   ['IntentChanged', 409],
-  ['AdmissionsHeld', 409]
+  ['AdmissionsHeld', 409],
+  // A 403 would replay the Step rather than end it.
+  ['DeliveryGrantRequired', 400]
 ])
 
 /** The status of one of Oversight's tagged errors, with its tag as the error code. */
