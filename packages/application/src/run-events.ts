@@ -40,6 +40,7 @@ import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import { openChangeRequestOf, readsPartial } from './notifications'
 import { readRunFailure } from './run-failure'
+import { missionLandMergedIn } from './mission-land-merged'
 import { ancestorDepth } from './mission-of-run'
 import { currentRunsBelow, failedCheck, reportsUnsettled, unstartedJudge } from './runs-below'
 import { pmRunEndedIn } from './pm'
@@ -746,7 +747,7 @@ export const settledResultOf = (tx: Transaction, run: RunRow) =>
 /**
  * Records `run.settled` for a Run that just reached a terminal status, in the transaction of that transition,
  * correlated by its id and by its parent, or by the Run that started it with `startRun`. Each terminal transition
- * records one.
+ * records one. A Conductor Run that merged a Mission's work into the default branch records `mission.land_merged` too.
  */
 export const runSettledEventIn = (tx: Transaction, run: RunRow) =>
   !terminalStatuses.includes(run.status)
@@ -779,4 +780,5 @@ export const runSettledEventIn = (tx: Transaction, run: RunRow) =>
         })
 
         yield* intakeIn(tx, yield* storeEventIn(tx, { ...event, correlation: { runId: run.id, ...related } }))
+        yield* missionLandMergedIn(tx, run)
       })
