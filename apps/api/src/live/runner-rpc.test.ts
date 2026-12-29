@@ -835,8 +835,16 @@ describe('Runner RPC group', () => {
           mergeQueue: {
             request: { changeRequestId: 'cr-1' },
             reaches: ['mergeQueue', { changeRequestId: 'cr-1' }],
-            answer: { available: true, queued: false },
-            result: { available: true, queued: false }
+            answer: {
+              available: true,
+              queued: false,
+              removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
+            },
+            result: {
+              available: true,
+              queued: false,
+              removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
+            }
           },
           enqueueChangeRequest: {
             request: { changeRequestId: 'cr-1', head: 'abc' },
