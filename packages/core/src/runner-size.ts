@@ -95,18 +95,21 @@ export const defaultSizeOf = (work: { readonly kind: SizedWork['kind'] } | Verif
       ])
     : defaultSizes[work.kind]
 
+/** The repository work on a Runner is for. */
+export const RunnerRepository = Schema.Struct({
+  repoBindingId: Id,
+  host: Schema.String,
+  owner: Schema.String,
+  name: Schema.String,
+  pathPrefix: Schema.optionalKey(Schema.String)
+})
+
+export type RunnerRepository = (typeof RunnerRepository)['Type']
+
 /** What a Runner has learned of one kind of work, or one check, of one repository. */
 export const RunnerSize = Schema.Struct({
   /** Absent for work without a repository. */
-  repository: Schema.optionalKey(
-    Schema.Struct({
-      repoBindingId: Id,
-      host: Schema.String,
-      owner: Schema.String,
-      name: Schema.String,
-      pathPrefix: Schema.optionalKey(Schema.String)
-    })
-  ),
+  repository: Schema.optionalKey(RunnerRepository),
   work: SizedWork,
   /** How many sizes it has, without the partial ones. */
   sizes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),

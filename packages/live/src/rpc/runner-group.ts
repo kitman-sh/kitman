@@ -20,6 +20,7 @@ import {
   RegistryPushAccess,
   ReportedEnvironmentEnd,
   reportedEnvironmentEndsMax,
+  ReportedUnclaimedEnvironment,
   ReportedSize,
   reportedSizesMax,
   ProfileSpec,
@@ -286,6 +287,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
    */
   Rpc.make('ReportEnvironments', {
     payload: { ends: Schema.Array(ReportedEnvironmentEnd).check(Schema.isMaxLength(reportedEnvironmentEndsMax)) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * A state an Environment came to that the Runner made without a claim. Each state is stored once by the id, so
+   * resending one changes nothing.
+   */
+  Rpc.make('ReportUnclaimedEnvironment', {
+    payload: ReportedUnclaimedEnvironment,
     success: Schema.Void,
     error: RunnerRpcError
   }),

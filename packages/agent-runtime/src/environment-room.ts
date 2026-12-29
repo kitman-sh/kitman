@@ -7,6 +7,7 @@ import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import type { EngineValue, Environment, EnvironmentWork } from './environment/engine'
+import type { UnclaimedWork } from './environment-reports'
 import type { HostMemoryInfo, HostPressureState } from './host-pressure'
 import { programMemory } from './program-environments'
 import { memoryKeptFree } from './runner-room'
@@ -28,12 +29,8 @@ const answerTime = '2 seconds'
 /** How long a claim without an answer counts for all the memory: work of one still open after that is not expected. */
 const answerExpectedFor = roomRecheck
 
-/** An Environment the Runner starts without a claim of its own. */
-export type UnclaimedWork = {
-  readonly kind: 'after_merge' | 'command' | 'preparation'
-  readonly workUnitId?: string
-  readonly repoBindingId: string
-}
+/** Work whose Environment no claim counted memory for. A `command` has a claim, so its Environment is not reported. */
+type ReservedWork = Omit<UnclaimedWork, 'kind'> & { readonly kind: UnclaimedWork['kind'] | 'command' }
 
 type Served = Pick<EnvironmentWork, 'kind' | 'workUnitId' | 'repoBindingId'>
 
@@ -335,7 +332,7 @@ export const makeEnvironmentRoom = (options: {
       })
 
     /** Why work without a claim, expected to need `memoryMib`, may not start now; undefined when it may. */
-    const waitsFor = (asker: string, kind: UnclaimedWork['kind'], memoryMib: number) =>
+    const waitsFor = (asker: string, kind: ReservedWork['kind'], memoryMib: number) =>
       Effect.gen(function* () {
         if (options.pressure().memorySaturated) return 'the host is under memory pressure'
 
@@ -406,7 +403,7 @@ export const makeEnvironmentRoom = (options: {
        * Waits until an Environment for `work` fits, and counts what it is expected to need until the scope closes. A
        * preparation also waits while a claim is held back.
        */
-      reserve: ({ kind, ...work }: UnclaimedWork) =>
+      reserve: ({ kind, ...work }: ReservedWork) =>
         Effect.gen(function* () {
           const { workUnitId } = work
 
