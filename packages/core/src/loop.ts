@@ -1,6 +1,7 @@
 import { ReleaseScope, ResolvedReleaseTrigger } from './release-trigger'
 import { EpicDelivery, ResolvedDeliveryTarget } from './delivery-target'
 import { BaseBranchLayer } from './target-branch'
+import { RunCheckStall } from './check-stall'
 import { InputSource } from './input-defaults'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -850,7 +851,9 @@ export const RunQueuePlace = Schema.Struct({
   /** Why every Runner that could run it paused claiming because its disk is low. */
   diskLow: Schema.optionalKey(Schema.String),
   /** Why every Runner that could run it holds it back under host pressure, naming the pressure. */
-  hostPressure: Schema.optionalKey(Schema.String)
+  hostPressure: Schema.optionalKey(Schema.String),
+  /** That Runners claimed the check several times in a row and gave it back unfinished each time. */
+  givenBack: Schema.optionalKey(Schema.String)
 })
 
 export type RunQueuePlace = (typeof RunQueuePlace)['Type']
@@ -1880,6 +1883,8 @@ export const RunShow = Schema.Struct({
   ),
   /** What Runners proved for the Run's `verify` Steps; Step Outputs stay claims. */
   evidence: Schema.Array(RunEvidence),
+  /** The checks of the Run's `verify` Steps a Runner ended as stalled, oldest first; missing when none stalled. */
+  stalledChecks: Schema.optionalKey(Schema.Array(RunCheckStall)),
   steers: Schema.Array(RunSteer),
   waiting: Schema.Array(RunWaiting),
   /** Every Closure, newest first; the first is the Run's. */

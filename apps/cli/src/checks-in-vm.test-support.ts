@@ -6,6 +6,7 @@ import { runCommand } from '@kitman/agent-runtime/command'
 import type { EngineValue, EnvironmentImage } from '@kitman/agent-runtime/environment/engine'
 import type { EngineFiles } from '@kitman/agent-runtime/environment/engine-files'
 import type { EnvironmentSnapshots } from '@kitman/agent-runtime/environment-snapshots'
+import { runnerAuthority } from '@kitman/agent-runtime/runner-authority'
 import {
   afterMergeRunner,
   type EnvironmentSandbox,
@@ -29,8 +30,18 @@ export const verifyingOn = Effect.fnUntraced(function* (
     files,
     image,
     runnerId,
-    snapshots
-  }: { files: EngineFiles; image: EnvironmentImage; runnerId: string; snapshots?: EnvironmentSnapshots }
+    snapshots,
+    hosts = [],
+    authorityDirectory
+  }: {
+    files: EngineFiles
+    image: EnvironmentImage
+    runnerId: string
+    snapshots?: EnvironmentSnapshots
+    hosts?: readonly string[]
+    /** Where the Runner keeps its authority; a directory of these tests' own by default. */
+    authorityDirectory?: string
+  }
 ) {
   const fs = yield* FileSystem.FileSystem
   const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-checks-' })
@@ -51,11 +62,16 @@ export const verifyingOn = Effect.fnUntraced(function* (
   const vm: EnvironmentSandbox = {
     backend: 'vm',
     apiUrl,
+    hosts,
     engine,
     files,
     image,
     runnerId,
     environments: makeCheckEnvironments({ engine, runnerId, noteKey: 'note-key' }),
+    certificate: Effect.map(
+      runnerAuthority(authorityDirectory ?? `${kitmanConfigDir}/authority`),
+      ({ certificate }) => certificate
+    ),
     ...(snapshots === undefined ? undefined : { snapshots }),
     otherwise: srt
   }
@@ -64,7 +80,7 @@ export const verifyingOn = Effect.fnUntraced(function* (
     work: VerificationWorkUnit,
     options: Pick<
       Parameters<typeof verificationExecutor>[0],
-      'budget' | 'checkHistory' | 'checkTimeout' | 'resolveChecks'
+      'budget' | 'checkHistory' | 'checkTimeout' | 'resolveChecks' | 'revokedSecrets' | 'revocationEvery'
     > & {
       readonly in?: 'srt' | 'vm'
     } = {}

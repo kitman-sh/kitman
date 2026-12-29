@@ -1,5 +1,5 @@
 import { changedFilesWithGit, selectChangedChecks } from '@kitman/agent-runtime/changed-checks'
-import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
+import { dockerCheckPostgres, verifyRunOwner } from '@kitman/agent-runtime/check-postgres'
 import type { RunnerStatePaths } from '@kitman/agent-runtime/herdr-executor'
 import {
   defaultVerifyWaitTimeoutMs,
@@ -240,6 +240,36 @@ const printSkippedTests = (result: { readonly skippedTestCount: number; readonly
       yield* Console.log(`  and ${result.skippedTestCount - maxListedSkippedTests} more`)
   })
 
+/** Says which checks `--changed` left out, and why. */
+const printLeftOut = (skipped: readonly string[], gates: readonly string[]) =>
+  Effect.forEach(
+    skipped,
+    name =>
+      Console.log(
+        gates.includes(name)
+          ? `skipped ${name} (a gate check, which --changed leaves out; \`kitman verify run ${name}\` runs it)`
+          : `skipped ${name} (no matching changed files)`
+      ),
+    { discard: true }
+  )
+
+const noneRan = (gates: readonly string[]) =>
+  gates.length === 0
+    ? 'No checks affected by changed files'
+    : 'No checks ran: each is a gate check or has no matching changed files'
+
+/** The checks left out, as `--json` prints them. */
+const leftOut = ({
+  skipped,
+  gates = []
+}: {
+  readonly skipped: readonly string[]
+  readonly gates?: readonly string[] | undefined
+}) => ({
+  ...(skipped.length === 0 ? undefined : { skipped }),
+  ...(gates.length === 0 ? undefined : { gates })
+})
+
 const printTerminalJob = (snapshot: LocalVerificationJobSnapshot, json: boolean, streamed: boolean) =>
   Effect.gen(function* () {
     if (snapshot.status === 'canceled')
@@ -254,7 +284,7 @@ const printTerminalJob = (snapshot: LocalVerificationJobSnapshot, json: boolean,
           jobId: snapshot.jobId,
           status: snapshot.status,
           checks: snapshot.results,
-          ...(snapshot.skipped.length === 0 ? undefined : { skipped: snapshot.skipped })
+          ...leftOut(snapshot)
         })
 
       return yield* new CliError({
@@ -263,17 +293,15 @@ const printTerminalJob = (snapshot: LocalVerificationJobSnapshot, json: boolean,
           jobId: snapshot.jobId,
           status: snapshot.status,
           checks: snapshot.results,
-          ...(snapshot.skipped.length === 0 ? undefined : { skipped: snapshot.skipped })
+          ...leftOut(snapshot)
         }
       })
     }
 
-    yield* Effect.forEach(snapshot.skipped, name => Console.log(`skipped ${name} (no matching changed files)`), {
-      discard: true
-    })
+    yield* printLeftOut(snapshot.skipped, snapshot.gates ?? [])
 
     if (snapshot.results.length === 0 && snapshot.skipped.length > 0 && snapshot.status === 'passed') {
-      yield* Console.log('No checks affected by changed files')
+      yield* Console.log(noneRan(snapshot.gates ?? []))
 
       return
     }
@@ -437,22 +465,26 @@ export const verifyRunCommand = <
 
     const git = yield* Git
 
-    const { run: checks, skipped } = given.changed
+    const {
+      run: checks,
+      skipped,
+      gates
+    } = given.changed
       ? selectChangedChecks(
           selected,
-          yield* changedFilesWithGit((...gitArgs) => git(['-C', resolved.checkout, ...gitArgs]))
+          yield* changedFilesWithGit((...gitArgs) => git(['-C', resolved.checkout, ...gitArgs])),
+          given.names
         )
-      : { run: selected, skipped: [] }
+      : { run: selected, skipped: [], gates: [] }
 
-    if (!given.json)
-      yield* Effect.forEach(skipped, check => Console.log(`skipped ${check.name} (no matching changed files)`), {
-        discard: true
-      })
+    const skippedNames = skipped.map(check => check.name)
+
+    if (!given.json) yield* printLeftOut(skippedNames, gates)
 
     if (checks.length === 0) {
-      if (given.json) return yield* printJson({ checks: [], skipped: skipped.map(check => check.name) })
+      if (given.json) return yield* printJson({ checks: [], ...leftOut({ skipped: skippedNames, gates }) })
 
-      return yield* Console.log('No checks affected by changed files')
+      return yield* Console.log(noneRan(gates))
     }
 
     const origin = yield* git(['-C', resolved.checkout, 'remote', 'get-url', 'origin']).pipe(
@@ -484,7 +516,7 @@ export const verifyRunCommand = <
       network: resolved.network,
       secrets,
       repositoryHost: remoteHost(origin),
-      postgres: dockerCheckPostgres('kitman-verify-run', SecureRandom.uuidV4Unsafe()),
+      postgres: dockerCheckPostgres(verifyRunOwner, SecureRandom.uuidV4Unsafe()),
       ...(verificationSandbox === undefined ? undefined : { sandbox: verificationSandbox }),
       ...(given.json
         ? undefined
@@ -513,13 +545,12 @@ export const verifyRunCommand = <
     }))
 
     const failed = results.filter(result => result.status === 'failed')
-    const skippedNames = skipped.map(check => check.name)
 
     if (given.json) {
       if (failed.length === 0)
         return yield* printJson({
           checks: results,
-          ...(skippedNames.length === 0 ? undefined : { skipped: skippedNames })
+          ...leftOut({ skipped: skippedNames, gates })
         })
     } else
       yield* Effect.forEach(
@@ -545,7 +576,7 @@ export const verifyRunCommand = <
     if (failed.length > 0)
       return yield* new CliError({
         message: `${failed.length} of ${results.length} checks failed: ${failed.map(result => result.name).join(', ')}`,
-        details: { checks: results, ...(skippedNames.length === 0 ? undefined : { skipped: skippedNames }) }
+        details: { checks: results, ...leftOut({ skipped: skippedNames, gates }) }
       })
   }).pipe(Effect.provideService(Logger.LogToStderr, true))
 

@@ -220,6 +220,8 @@ describe('why no online Runner can run a Work Unit', () => {
     compare: false,
     command: false,
     profile: false,
+    heldWork: false,
+    profileOnly: false,
     resourceClass: 'compute' as const,
     requestedByUserId: null,
     verificationPlatform: null,
@@ -240,6 +242,14 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(unrunnable([current], inTeam, verify)).toBeUndefined()
   })
 
+  test('a verification that only reads the Repository Profile needs no Environment, as one that runs checks does', () => {
+    const verify = { ...verification, deploy: false, deployScriptFound: false, profile: true }
+
+    expect(verificationNeed(verify)).toMatchObject({ environment: 'checks' })
+    expect(verificationNeed({ ...verify, profileOnly: true })).not.toHaveProperty('environment')
+    expect(verificationNeed({ ...verify, profileOnly: true }).capabilities).toEqual(['profile'])
+  })
+
   test.each(['deploy', 'measure', 'command'] as const)(
     'a %s waits for a Runner that also reads the Repository Profile',
     capability => {
@@ -254,6 +264,20 @@ describe('why no online Runner can run a Work Unit', () => {
       expect(lackOf({ [capability]: true, profile: true })).toBeUndefined()
     }
   )
+
+  test('a finished command waits for a Runner that pushes held work, which needs no Environment', () => {
+    const command = { ...verification, deploy: false, deployScriptFound: false, command: true }
+    const need = verificationNeed({ ...command, heldWork: true })
+    const inTeam = { ...teamless, teamId: 'team-1' }
+    const able = { command: true, profile: true }
+
+    expect(unrunnable([personal('ada', able)], inTeam, need)?.lacking.map(({ lack }) => lack)).toEqual([
+      { kind: 'capability', capability: 'finishedWork' }
+    ])
+    expect(unrunnable([personal('ada', { ...able, finishedWork: true })], inTeam, need)).toBeUndefined()
+    expect(verificationNeed(command)).toHaveProperty('environment', 'checks')
+    expect(need).not.toHaveProperty('environment')
+  })
 
   test.each(['deploy', 'measure', 'command'] as const)(
     'an exclusive %s waits for a Runner that runs it alone',
@@ -275,7 +299,7 @@ describe('why no online Runner can run a Work Unit', () => {
   test('an agent Step in a repository waits for a Runner that reads the Repository Profile', () => {
     const need = (inRepository: boolean) => ({
       ...codexStep,
-      capabilities: agentStepCapabilities({ appliesChange: false, inRepository })
+      capabilities: agentStepCapabilities({ appliesChange: false, finishedWork: false, inRepository })
     })
 
     const older = personal('ada', { harnesses: ['codex'] })
@@ -359,6 +383,16 @@ describe('why no online Runner can run a Work Unit', () => {
 
     expect(unrunnable([shared], inTeam, open)?.why).toBe('Runner "ci" has no docker sandbox')
     expect(unrunnable([shared, personal('bob')], inTeam, open)).toBeUndefined()
+
+    const inDocker = { ...shared, capabilities: capabilities({ sandboxBackends: ['docker'] }) }
+    const inVm: OnlineRunner = { ...inDocker, id: 'vm', name: 'vm', inEnvironments: ['programs'] }
+
+    expect(unrunnable([inDocker], inTeam, open)).toBeUndefined()
+    expect(unrunnable([inVm], inTeam, open)?.why).toBe(
+      'Runner "vm" runs Loop programs in vm, where none opens the network'
+    )
+    expect(unrunnable([inVm, inDocker], inTeam, open)).toBeUndefined()
+    expect(unrunnable([inVm], inTeam, { ...open, openNetwork: false })).toBeUndefined()
   })
 
   test('a Runner that takes no agent Steps says so', () => {
@@ -397,6 +431,8 @@ describe('which work a Runner claims beside its slots', () => {
     compare: false,
     command: false,
     profile: false,
+    heldWork: false,
+    profileOnly: false,
     resourceClass: 'compute' as const,
     requestedByUserId: 'ada',
     verificationPlatform: null,
@@ -573,6 +609,19 @@ describe('which online Runners hold work back under host pressure', () => {
     expect(heldBackByHostPressure([older], work, deploy)).toEqual([{ ...older, hostPressure: [memory] }])
     expect(heldBackByHostPressure([{ ...older, hostPressure: [cpu] }], work, deploy)).toEqual([])
     expect(heldBackByHostPressure([{ ...older, takesNamedDeploys: true }], work, deploy)).toEqual([])
+  })
+
+  test('short of memory for the first in line it holds back only what it would run in an Environment', () => {
+    const memoryShort = [{ code: 'memory_short', reading: '9 GiB needed, 4 GiB free' }] as const
+    const short = { ...personal('ada'), hostPressure: memoryShort, inEnvironments: ['checks'] } as const
+    const inTeam = { ...work, teamId: 'team-1' }
+    const checks = { kind: 'verification', pool: 'compute', environment: 'checks' } as const
+
+    expect(heldBackByHostPressure([short], inTeam, checks)).toEqual([short])
+    expect(heldBackByHostPressure([short], inTeam, check)).toEqual([])
+    expect(heldBackByHostPressure([short], work, { ...step, environment: 'agents' })).toEqual([])
+    expect(heldBackByHostPressure([short, { ...personal('ada'), id: 'ada-desktop' }], inTeam, checks)).toEqual([])
+    expect(heldBackByHostPressure([{ ...short, takesCompute: false, takesWork: false }], inTeam, checks)).toEqual([])
   })
 
   test('none while another Runner that could run the work takes it, or for one that takes no work for another reason', () => {

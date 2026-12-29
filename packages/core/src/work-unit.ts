@@ -2,6 +2,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import { CalverFormat } from './calver'
+import { CheckStall } from './check-stall'
 import { Id, Timestamp } from './common'
 import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
@@ -15,6 +16,7 @@ import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
 import { RunContext } from './run-context'
 import { RunnerHostCause } from './runner-host-cause'
+import { WorkSize } from './runner-size'
 
 /** The authoritative lease fields shared by every externally executed WorkUnit kind. */
 const WorkUnitLease = Schema.Struct({
@@ -124,6 +126,18 @@ export const RunnerAppliedChange = Schema.Union([
 
 export type RunnerAppliedChange = (typeof RunnerAppliedChange)['Type']
 
+/** A push the forge refused because the credential it was made with may not change the workflow file it changes. */
+export const RefusedPush = Schema.Struct({
+  file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
+  /** What the credential lacks: a GitHub App's permission, or the scope of a person's token. */
+  missing: Schema.Literals(['workflows permission', 'workflow scope'])
+})
+
+export type RefusedPush = (typeof RefusedPush)['Type']
+
+/** The file a checkpoint's commit holds alone, in place of the work itself, once the forge refused a workflow file in it. */
+export const heldWorkBundle = 'kitman-work.bundle'
+
 /** What a verification is called, wherever one is named: approved, or suggested by an agent's Output. */
 export const CheckName = Schema.String.check(
   Schema.isMinLength(1),
@@ -194,6 +208,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   policies: Schema.optionalKey(BlockedPolicies),
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
+  /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
@@ -206,6 +222,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** A merged ChangeRequest's change the Runner applies to a write checkout, or reverts, before any agent starts. */
   applyChange: Schema.optionalKey(ResolvedChange),
+  /** Its work is finished and held at its checkpoint, as the forge refused the push: the Runner pushes it and runs no agent. */
+  finishedWork: Schema.optionalKey(Schema.Literal(true)),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
@@ -294,8 +312,8 @@ export const tierOf = (check: Pick<RepositoryCheck, 'tier' | 'pipeline' | 'reads
 export const SelectedCheck = Schema.Struct({
   ...Struct.omit(RepositoryCheck.fields, ['tier', 'affected']),
   /**
-   * The whole check, when `command` runs only what the change affects. The baseline runs this one once `command`
-   * failed: nothing is affected there, so `command` would pass without showing a failure the baseline already has.
+   * The whole check, when `command` runs only what the change affects. The baseline runs this one when `command` failed
+   * on no test whose file is known: nothing is affected there, so `command` would pass without showing that failure.
    */
   fullCommand: Schema.optionalKey(RepositoryCheck.fields.command)
 })
@@ -304,26 +322,39 @@ export const SelectedCheck = Schema.Struct({
 export const wholeCheck = ({ fullCommand, ...check }: SelectedCheck): SelectedCheck =>
   fullCommand === undefined ? check : { ...check, command: fullCommand }
 
-const onSkippedFiles = ({ command }: SelectedCheck) => `${command.slice(0, 1_900)} # on the files of skipped tests, `
+/** Also how the evidence of a Runner that asked only of skipped tests names it, and what an older server knows it by. */
+const onTestFiles = ({ command }: SelectedCheck) => `${command.slice(0, 1_900)} # on the files of skipped tests, `
 
 /**
- * The check as its evidence names it when the baseline ran `command` on only the files of tests the head skipped, which
- * `digest` tells from others. That evidence never answers for the check itself.
+ * The check as its evidence names it when the baseline ran `command` on only the files of tests the head skipped or
+ * failed, which `digest` tells from others. That evidence never answers for the check itself.
  */
-export const skippedFilesCheck = (check: SelectedCheck, digest: string): SelectedCheck => ({
+export const testFilesCheck = (check: SelectedCheck, digest: string): SelectedCheck => ({
   ...wholeCheck(check),
-  command: `${onSkippedFiles(check)}${digest}`
+  command: `${onTestFiles(check)}or failed ones, ${digest}`
 })
 
-/** Whether `command` is one `skippedFilesCheck` gave this check. */
-export const isSkippedFilesCommand = (check: SelectedCheck, command: string) =>
-  check.fullCommand !== undefined && command.startsWith(onSkippedFiles(check))
+/** Whether `command` is one `testFilesCheck` gave this check. */
+export const isTestFilesCommand = (check: SelectedCheck, command: string) =>
+  check.fullCommand !== undefined && command.startsWith(onTestFiles(check))
 
 /**
  * The checks a `verify` runs: those of one tier, `all`, or what a `landing` needs where the forge must pass its own
  * checks before the merge: both tiers but the pipeline, each on only what the change affects when it says how.
  */
 export const VerifyTier = Schema.Literals(['inner', 'gate', 'all', 'landing'])
+
+const BranchName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))
+
+/** The branch at whose head a Runner reads the Repository Profile, running no checks. */
+export const ProfileSpec = Schema.Struct({ branch: BranchName })
+
+export type ProfileSpec = (typeof ProfileSpec)['Type']
+
+/** Where a Runner read a Repository Profile: the head of `branch`, which is the default branch when the one asked for is gone. */
+export const ProfileRead = Schema.Struct({ branch: Schema.String, revision: Schema.optionalKey(Schema.String) })
+
+export type ProfileRead = (typeof ProfileRead)['Type']
 
 /** What a `verify` asked for, which Kitman selects its checks by once a Runner has read the Repository Profile. */
 export const VerifyRequest = Schema.Struct({
@@ -333,7 +364,9 @@ export const VerifyRequest = Schema.Struct({
   suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   /** A pipeline that passed on the tree within `gateProofHours` proves its checks, save those that read the target. */
-  reuseProof: Schema.optionalKey(Schema.Boolean)
+  reuseProof: Schema.optionalKey(Schema.Boolean),
+  /** Runs no check: its Runner only reads the Repository Profile at the head of this branch, for Kitman to record. */
+  profileOf: Schema.optionalKey(BranchName)
 })
 
 const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))
@@ -364,7 +397,10 @@ export const ProfileChecks = Schema.Struct({
   revision: Schema.optionalKey(FullCommitSha)
 })
 
-/** What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing constraints and platform. */
+/**
+ * What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing
+ * constraints, its platform and whether its deploy needs an SSH agent.
+ */
 export const ProfileConstraints = Schema.Struct({
   file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   constraints: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))).check(
@@ -372,7 +408,9 @@ export const ProfileConstraints = Schema.Struct({
   ),
   /** The platform its project needs, and the branch whose head it was read at; left out by a Runner from before it said so. */
   platform: Schema.optionalKey(ProjectPlatform),
-  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)))
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+  /** Its `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true))
 })
 
 /** The constraints the Run was held to only once its Runner read them. */
@@ -697,6 +735,14 @@ export const commandTimeoutMillisLimit = 3 * 60 * 60 * 1000
 /** How long a `command` Step runs when it names no timeout. */
 export const commandTimeoutMillisDefault = 30 * 60 * 1000
 
+const noExitWithin = (run: string) => `${run} did not exit within `
+
+/** The failure of a `command` Step whose command `run` ran past `limit`, such as `3h`. */
+export const commandTimedOutSummary = (run: string, limit: string) => `${noExitWithin(run)}${limit}`
+
+/** Whether a failure is that of the command `run` running past its limit, as no failure class says so. */
+export const isCommandTimedOut = (run: string, failureSummary: string) => failureSummary.startsWith(noExitWithin(run))
+
 const CommandEnvName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u))
 
 /** A `command` Step's request: the repository's command `run` with `args` appended, each one argument, never through a shell. */
@@ -761,8 +807,8 @@ export const CommandResult = Schema.Union([
 ])
 
 /**
- * Runs the repository's checks at a revision with no agent, and at `baseline`, the default branch's head when left out; or,
- * with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
+ * Runs the repository's checks at a revision with no agent, and where it left `baseline`, the default branch when left
+ * out; or, with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
  * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `command`, runs one
  * of the repository's commands at the revision.
@@ -779,6 +825,8 @@ export const VerificationWorkUnit = Schema.Struct({
   repoBinding: WorkUnitRepoBinding,
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
+  /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   checks: Schema.Array(SelectedCheck).check(Schema.isMaxLength(50)),
@@ -789,6 +837,8 @@ export const VerificationWorkUnit = Schema.Struct({
   compare: Schema.optionalKey(CompareSpec),
   train: Schema.optionalKey(TrainSpec),
   command: Schema.optionalKey(CommandWork),
+  /** Its command or train is finished and held, as the forge refused the push: the Runner pushes it and runs nothing. */
+  heldWork: Schema.optionalKey(Schema.suspend((): typeof HeldVerification => HeldVerification)),
   resourceClass: ResourceClass,
   /**
    * How many files its checks leave may be kept beyond their logs: the room the Run has under its file limit, less a
@@ -803,8 +853,27 @@ export const VerificationWorkUnit = Schema.Struct({
 
 export const WorkUnit = Schema.Union([OrchestrationWorkUnit, AgentStepWorkUnit, VerificationWorkUnit])
 
+const MemoryMib = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+
+/** The first work in line that needs an Environment, for which a claim's `freeMemoryMib` was too little. */
+export const HeldBackWork = Schema.Struct({
+  workUnitId: Id,
+  runId: Id,
+  /** Left out for the Run's own program. */
+  step: Schema.optionalKey(Schema.String),
+  /** What it is expected to need. */
+  neededMemoryMib: MemoryMib,
+  freeMemoryMib: MemoryMib
+})
+
+export type HeldBackWork = (typeof HeldBackWork)['Type']
+
 export const WorkUnitClaimResult = Schema.Struct({
   workUnit: Schema.optionalKey(WorkUnit),
+  /** What `workUnit` is expected to need, where the Runner runs it in an Environment. */
+  expected: Schema.optionalKey(WorkSize),
+  /** The claim was offered no work that needs an Environment, since this did not fit. */
+  heldBack: Schema.optionalKey(HeldBackWork),
   /** No Work Unit, though work waits for this Runner: Kitman counts every slot of the replica as filled. */
   replicaFull: Schema.optionalKey(Schema.Literal(true))
 })
@@ -837,8 +906,12 @@ export const WorkUnitClaimInput = Schema.Struct({
   unnamedDeployOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to be offered no verify Step, measure or command but `deploy`, as while the Runner can start no Environment. */
   withoutChecks: Schema.optionalKey(Schema.Boolean),
+  /** `true` to be offered no Loop program, as while the Runner runs them in Environments and can start none. */
+  withoutPrograms: Schema.optionalKey(Schema.Boolean),
   /** Verify Steps whose checks run on in an Environment of this Runner, which a claim `withoutChecks` is offered too. */
-  carriesOn: Schema.optionalKey(Schema.Array(Id).check(Schema.isMaxLength(MaxCarriedOnWorkUnits)))
+  carriesOn: Schema.optionalKey(Schema.Array(Id).check(Schema.isMaxLength(MaxCarriedOnWorkUnits))),
+  /** The memory the Runner has for one more Environment; no limit when left out, as while it runs none. */
+  freeMemoryMib: Schema.optionalKey(MemoryMib)
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */
@@ -893,7 +966,7 @@ export const programCrashOutputChars = 4000
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
  * the Step's pane, a check that stalled with no progress, services a check needs that a Runner could not start — these
  * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
- * allow it, or a person refused its deploy files.
+ * allow it, or a person refused its deploy files, or a merge, tag or deploy its Mission's delivery grant does not cover.
  */
 export const WorkUnitFailureClass = Schema.Literals([
   'BranchConflict',
@@ -902,38 +975,11 @@ export const WorkUnitFailureClass = Schema.Literals([
   'ServicesUnavailable',
   'NoChecks',
   'DeployRefused',
-  'DeployNotApproved'
+  'DeployNotApproved',
+  'DeliveryGrantRequired'
 ])
 
 export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
-
-/** Why a Runner could not run a Work Unit's program or verification, and the end of what it wrote, unredacted. */
-export const ProgramCrash = Schema.Struct({
-  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  output: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(programCrashOutputChars))),
-  /** `output` starts partway through what the program wrote. */
-  outputCut: Schema.optionalKey(Schema.Boolean),
-  /** The error class behind the failure, carried into the Step's failure code if retries run out. */
-  failureClass: Schema.optionalKey(WorkUnitFailureClass),
-  /** The cause on the Runner's own host, as the Runner found it. */
-  hostCause: Schema.optionalKey(RunnerHostCause)
-})
-
-export type ProgramCrash = typeof ProgramCrash.Type
-
-/** Releases an uncompleted WorkUnit after verifying the complete lease tuple. */
-export const WorkUnitReleaseInput = Schema.Struct({
-  workUnitId: Id,
-  lease: WorkUnitLeaseInput,
-  /** The Runner gives it back because it could not run it: a program crashed, or an executor failed. */
-  crashed: Schema.optionalKey(ProgramCrash),
-  /** The Runner never started it: it is offered again as if never claimed, a command included. */
-  unstarted: Schema.optionalKey(Schema.Literal(true)),
-  /** What a parked agent Step's Harness reported it spent before the Runner gave it back. */
-  tokens: Schema.optionalKey(AttemptTokens),
-  /** The model an agent Step's Harness ran, as its session named it. */
-  ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)))
-})
 
 /** One check's run at a tree: what an EvidenceRef records. */
 /** The most of a check's output its evidence keeps. */
@@ -962,6 +1008,49 @@ export const TreeEvidence = Schema.Struct({
   /** A digest of how the checkout was set up for its checks; absent from older Runners. */
   setup: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
   checks: Schema.Array(CheckEvidence).check(Schema.isMaxLength(50))
+})
+
+/** A check its Runner ended as it made no progress, and what the verification's other checks came to before that. */
+export const StalledCheck = Schema.Struct({
+  check: CheckStall.fields.check,
+  silentMs: CheckStall.fields.silentMs,
+  /** The checks that finished, by tree, which the next try does not run again. */
+  finished: Schema.Array(TreeEvidence).check(Schema.isMaxLength(2))
+})
+
+export type StalledCheck = typeof StalledCheck.Type
+
+/** Why a Runner could not run a Work Unit's program or verification, and the end of what it wrote, unredacted. */
+export const ProgramCrash = Schema.Struct({
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  output: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(programCrashOutputChars))),
+  /** `output` starts partway through what the program wrote. */
+  outputCut: Schema.optionalKey(Schema.Boolean),
+  /** The error class behind the failure, carried into the Step's failure code if retries run out. */
+  failureClass: Schema.optionalKey(WorkUnitFailureClass),
+  /** The cause on the Runner's own host, as the Runner found it. */
+  hostCause: Schema.optionalKey(RunnerHostCause),
+  /** The check that stalled, when one did. */
+  stalled: Schema.optionalKey(StalledCheck)
+})
+
+export type ProgramCrash = typeof ProgramCrash.Type
+
+/** Releases an uncompleted WorkUnit after verifying the complete lease tuple. */
+export const WorkUnitReleaseInput = Schema.Struct({
+  workUnitId: Id,
+  lease: WorkUnitLeaseInput,
+  /** The Runner gives it back because it could not run it: a program crashed, or an executor failed. */
+  crashed: Schema.optionalKey(ProgramCrash),
+  /**
+   * The Runner never started it: it is offered again, a command included. As if never claimed, unless `crashed` says
+   * why, as when its repository could not be fetched: a verification then waits first, and fails once it keeps happening.
+   */
+  unstarted: Schema.optionalKey(Schema.Literal(true)),
+  /** What a parked agent Step's Harness reported it spent before the Runner gave it back. */
+  tokens: Schema.optionalKey(AttemptTokens),
+  /** The model an agent Step's Harness ran, as its session named it. */
+  ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)))
 })
 
 /** A write checkout's change since the Run began, bounded and redacted by the Runner; Kitman bounds it again. */
@@ -1002,7 +1091,10 @@ export const RunnerLoad = Schema.Struct({
 
 /** The Runner a verification ran on, as it was when the verification started and finished. */
 export const VerificationEnvironment = Schema.Struct({
+  /** The cores its Runner may use. */
   cores: Count,
+  /** All the cores of its machine, which its load is on; absent from older Runners. */
+  machineCores: Schema.optionalKey(Count),
   totalMemoryMb: Count,
   /** Its resource class was `exclusive`, so no other compute ran beside it. */
   isolated: Schema.Boolean,
@@ -1036,6 +1128,16 @@ export const VerificationEvidence = Schema.Struct({
   history: Schema.optionalKey(CommitHistory),
   train: Schema.optionalKey(Train)
 })
+
+/** A finished command's change, or a train, whose push the forge refused: a bundle on a hidden ref, and what it reports. */
+export const HeldVerification = Schema.Struct({
+  ref: Schema.String.check(Schema.isPattern(/^refs\/kitman\/checkpoints\/[A-Za-z0-9._/-]+$/)),
+  /** The commit that holds the bundle. */
+  revision: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)),
+  evidence: VerificationEvidence
+})
+
+export type HeldVerification = (typeof HeldVerification)['Type']
 
 export type BoundaryChange = (typeof BoundaryChange)['Type']
 

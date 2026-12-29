@@ -1159,6 +1159,15 @@ describe('kitman run show', () => {
                   recordedAt: '2026-10-09T00:00:00.000Z'
                 }
               ],
+              stalledChecks: [
+                {
+                  step: 'verify-head',
+                  check: 'integration',
+                  silentMs: 600_000,
+                  attempt: 2,
+                  stalledAt: '2026-10-09T00:00:00.000Z'
+                }
+              ],
               steers: [],
               waiting: [],
               closures: []
@@ -1176,7 +1185,8 @@ describe('kitman run show', () => {
             '  Never ran: docker.test.ts > waits (new)',
             '  Never ran: socket.test.ts > decodes (ran on the base branch)',
             'Evidence verify-head lint: failed (pre-existing) at tree tree-1 (abc123, 300ms)',
-            '  Failed: a.test.ts > adds'
+            '  Failed: a.test.ts > adds',
+            'verify-head integration: ended as stalled on try 2, after 10m with no output and no CPU time'
           ].join('\n')
         )
       })
@@ -1485,6 +1495,55 @@ describe('kitman run show display', () => {
         yield* kitman(['run', 'show', 'run-1'], api.fetch)
 
         expect(yield* logged).toContain(['Run run-1: Failed · Retried', 'Now: verify:2 failed: test'].join('\n'))
+      })
+    )
+  )
+
+  it.live('says of a check Runners keep giving back that it waits for one that finishes it, not for a slot', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const givenBack = 'Runners claimed it 9 times in a row and gave it back unfinished each time'
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/intent': noIntent,
+          'GET /v1/runs/run-1/drift': noDrift,
+          'GET /v1/runs/run-1/overview': () =>
+            Response.json({
+              run,
+              display: { state: 'queued', retried: false },
+              header: { loopTitle: 'Build' },
+              graph: { columns: [], needs: [] },
+              steps: [],
+              questions: [],
+              children: [],
+              activities: [],
+              artifacts: [],
+              findings: [],
+              events: [],
+              evidence: [],
+              steers: [],
+              waiting: [
+                {
+                  kind: 'queue',
+                  name: 'verify',
+                  workUnitId: 'unit-1',
+                  rank: 'in_progress',
+                  position: 1,
+                  reason: 'next in line for a free Runner slot',
+                  givenBack
+                }
+              ],
+              closures: []
+            })
+        })
+
+        yield* kitman(['run', 'show', 'run-1'], api.fetch)
+
+        const shown = yield* logged
+        expect(shown).toContain(`Waiting for a Runner that finishes verify: ${givenBack}`)
+        expect(shown).not.toContain('Waiting for a Runner slot')
       })
     )
   )
@@ -2382,7 +2441,8 @@ describe('kitman run files', () => {
                     reason: 'too_large',
                     limit: 2 * 1024 ** 3,
                     actual: 3 * 1024 ** 3
-                  }
+                  },
+                  { ...runFile({ id: 'file-4', name: 'test.log', sha256: helloDigest }), verificationAttempt: 2 }
                 ]
               })
           })
@@ -2397,6 +2457,7 @@ describe('kitman run files', () => {
           expect(yield* logged).toContain(
             'file-3  run.webm  program  image  3.0 GiB  refused: Over 2 GiB per file: 3 GiB'
           )
+          expect(yield* logged).toContain('file-4  test.log  try 2  program  image  5 B  available')
         })
       )
   )
@@ -2612,6 +2673,7 @@ describe('kitman run file read, search, and test-failures', () => {
                     runId: 'run-1',
                     name: 'platform-quality.log',
                     step: 'verify:1',
+                    verificationAttempt: 2,
                     madeBy: 'check',
                     contentType: 'text/x-log',
                     byteSize: 1024,
@@ -2661,7 +2723,7 @@ describe('kitman run file read, search, and test-failures', () => {
 
         const out = yield* logged
 
-        expect(out).toContain('platform-quality.log:77')
+        expect(out).toContain('platform-quality.log:77  try 2  ')
         expect(out).toContain('FAIL: timeout waiting for server')
         expect(out).toContain('/runs/run-1?tab=files&file=file-1&line=77&offset=4096')
       })

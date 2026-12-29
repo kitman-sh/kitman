@@ -3,7 +3,6 @@ import { runCommand } from '@kitman/agent-runtime/command'
 import { Engine, EnvironmentImage, GiB, type EnvironmentSpec } from '@kitman/agent-runtime/environment/engine'
 import type { EngineFiles } from '@kitman/agent-runtime/environment/engine-files'
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
-import { defaultEnvironmentImage, environmentImageArchive } from '@kitman/agent-runtime/environment/environment-image'
 import {
   EngineUnderTest,
   type EngineTests,
@@ -11,16 +10,14 @@ import {
   testsOnEngine
 } from '@kitman/agent-runtime/environment/engine-suite.test-support'
 import { environmentObstacle } from '@kitman/agent-runtime/environment/environment-obstacle.test-support'
-import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
-import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
-import * as Option from 'effect/Option'
 import { inject } from 'vitest'
 import { egressDecider } from './egress-decider.test-support'
 import { egressService, engineService, systemctl } from './engine-service.test-support'
 import { type EgressBinding, mediatedMachines } from './mediated-machines.test-support'
+import { sharedKitmanImage } from './shared-images.test-support'
 
 /** From a mirror of Docker Hub, which refuses many pulls. */
 export const images = {
@@ -117,37 +114,9 @@ export const realEngine = Layer.unwrap(
   })
 ).pipe(Layer.provide(BunServices.layer))
 
-/** The archive of Kitman's own Environment image, built once for every test file of this run. */
-const sharedKitmanImage = Effect.gen(function* () {
-  const archive = `${inject('sharedImages')}/environment.tar`
-
-  // The files that need it run at once, in processes of their own.
-  yield* runCommand(
-    'flock',
-    [
-      `${archive}.lock`,
-      'sh',
-      '-c',
-      '[ -e "$2" ] || exec "$1" archive "$2"',
-      'sh',
-      `${import.meta.dirname}/../../../scripts/platform-images.sh`,
-      archive
-    ],
-    { timeout: '10 minutes' }
-  )
-
-  return archive
-})
-
 /** Kitman's own Environment image, among the images of the Engine under test. */
 export const kitmanImage = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
-  const files = yield* EngineFilesUnderTest
-  const archive = environmentImageArchive(files)
-
-  if (!(yield* fs.exists(archive))) yield* fs.link(yield* sharedKitmanImage, archive)
-
-  return yield* defaultEnvironmentImage(files)
+  return yield* sharedKitmanImage(inject('sharedImages'), yield* EngineFilesUnderTest, yield* Engine)
 })
 
 /** What a shell script prints in a started Environment of `image` with `given` mounted, and how it exits. */
@@ -175,10 +144,6 @@ export const environmentWith = Effect.fnUntraced(function* (
   return (script: string) =>
     Effect.flatMap(engine.run(id, { command: ['sh', '-c', script] }), command => readCommandOutput(command))
 })
-
-export const required = Effect.runSync(Config.option(Config.String('KITMAN_TEST_ENVIRONMENTS'))).pipe(
-  Option.contains('required')
-)
 
 export const noParent = '0'.repeat(32)
 

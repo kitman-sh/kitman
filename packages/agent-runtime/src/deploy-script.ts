@@ -1,5 +1,7 @@
 import {
   deployCommandName,
+  deployReportLine,
+  deployScriptStatus,
   redactedOutputTail,
   type DeployOutcome,
   type DeployWork,
@@ -14,7 +16,7 @@ import { gitAt } from './checkout-git'
 import { runProcess, shellOutputTailChars } from './command'
 import type { runCheckouts } from './agent-step-executor'
 import { approvedCommand, requireMerged } from './command-repositories'
-import { refusedToStart, releasedDeployCommand, setupFailed, type NotStarted } from './released-deploy'
+import { failedSetup, refusedToStart, releasedDeployCommand, type NotStarted } from './released-deploy'
 import { profileRepositories, readRepositoryProfile, repositoryCommand } from './repository-profile'
 
 const deployCommandRan = 'The deploy command'
@@ -23,35 +25,6 @@ const deployCommandRan = 'The deploy command'
 export const deployTimeout: Duration.Input = '3 hours'
 
 const detailLimit = 1200
-
-const reportedStatus = /^kitman-deploy: (deployed|published|failed|rolled_back|rollback_failed|export_failed) /u
-
-/** The script's last `kitman-deploy: <status> <detail>` line, which the other stream's output can follow. */
-const reportLine = (output: string) =>
-  output
-    .split('\n')
-    .map(line => line.trim())
-    .findLast(line => reportedStatus.test(line)) ?? ''
-
-/**
- * The script's documented exit codes: 0 succeeded, deploying unless it reports it only `published` a release
- * candidate; 1 failed before production changed; 4 deployed when it reports `export_failed`; any other exit, or none,
- * is a failure too.
- */
-const statusOfExit = (exitCode: number | undefined, output: string): DeployOutcome['status'] => {
-  switch (exitCode) {
-    case 0:
-      return reportLine(output).startsWith('kitman-deploy: published ') ? 'published' : 'deployed'
-    case 2:
-      return 'rolled_back'
-    case 3:
-      return 'rollback_failed'
-    case 4:
-      return reportLine(output).startsWith('kitman-deploy: export_failed ') ? 'export_failed' : 'failed'
-    default:
-      return 'failed'
-  }
-}
 
 /** What a deploy command is given in its environment, and how what is secret of it leaves its output. */
 type Reached = {
@@ -69,8 +42,7 @@ const headOf = (checkout: string) =>
 
 /** The detail of the script's `kitman-deploy: <status> <detail>` line, or how it ended and its output's end. */
 export const deployDetail = (output: string, exitCode: number | undefined, ran = deployCommandRan) => {
-  const last = output.trimEnd().split('\n').at(-1)?.trim() ?? ''
-  const report = reportedStatus.test(last) ? last : reportLine(output) || last
+  const report = deployReportLine(output) || (output.trimEnd().split('\n').at(-1)?.trim() ?? '')
   const reported = /^kitman-deploy: \S+ (.+)$/u.exec(report)?.[1]?.trim()
 
   if (reported !== undefined && reported !== '') return redactedOutputTail(reported, detailLimit)
@@ -165,7 +137,7 @@ export const deployTag = <E extends { readonly message: string }, R>(
             yield* requireMerged(approved, checkout, tags)
 
             return { command: approved.line, reached: yield* reach(approved.listed) }
-          }).pipe(Effect.catch(error => Effect.succeed(setupFailed('deploy did not start', error, released))))
+          }).pipe(Effect.catch(failedSetup('deploy did not start', released)))
 
     if ('failed' in prepared) return prepared
 
@@ -207,7 +179,7 @@ const runDeploy = (
     const output = redact(result.exitCode === undefined ? printed : result.output)
 
     const deployed: DeployOutcome = {
-      status: statusOfExit(result.exitCode, output),
+      status: deployScriptStatus(result.exitCode, output),
       ...(result.exitCode === undefined ? undefined : { exitCode: result.exitCode }),
       detail: deployDetail(output, result.exitCode, ran)
     }

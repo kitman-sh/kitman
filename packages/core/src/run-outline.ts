@@ -267,8 +267,16 @@ const kindFits = (node: OutlineNode, kind: RunGraphNode['kind']) => {
   return !launchedKinds.has(kind)
 }
 
-/** A Step that asks again under another name when what its first try gave is refused. */
-const asksAgain = (node: OutlineNode) => node.kind === 'step' && node.step === 'agentWorkOnce'
+/** What a Step that goes on under other names adds to its own: to ask again, or to read what its first read lacked. */
+const laterNames: ReadonlyMap<string, readonly string[]> = new Map([
+  ['agentWorkOnce', [':again']],
+  ['pipelineStatus', [':profile', ':again']]
+])
+
+const namedLater = (node: OutlineNode) =>
+  node.kind === 'step'
+    ? node.names.flatMap(name => (laterNames.get(node.step) ?? []).map(suffix => `${name}${suffix}`))
+    : []
 
 const isDefined = (node: OutlineNode): node is OutlineStep => node.kind === 'step' && node.defined === true
 
@@ -495,7 +503,7 @@ const assign = function* (
             node,
             names: [
               ...node.names.map(name => ({ name, again: false })),
-              ...(asksAgain(node) ? node.names.map(name => ({ name: `${name}:again`, again: true })) : [])
+              ...namedLater(node).map(name => ({ name, again: true }))
             ].map(({ name, again }) => {
               const { parts, holes } = readWritten(name)
 
@@ -1690,6 +1698,8 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     claim_offers: ['claimOffers'],
     task_criteria: ['taskCriteria'],
     task_split: ['taskSplit'],
+    pm_standing: ['pmStanding'],
+    blockers_in_base: ['blockersInBase'],
     list_missions: ['listMissions'],
     get_mission: ['getMission'],
     mission_standing: ['missionStanding'],
@@ -1727,6 +1737,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     unpark_tasks: ['unparkTasks'],
     release_backlog: ['releaseBacklog'],
     open_question: ['openQuestion'],
+    withdraw_question: ['withdrawQuestion'],
     proposal: ['proposal'],
     next_events: ['nextEvents'],
     next_events_again: ['nextEvents'],
@@ -1754,6 +1765,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     let_go: ['letGo'],
     claim_end: [],
     deploy: ['runDeploy'],
+    profile: ['pipelineStatus'],
     resolve: ['resolveRevisions'],
     compare: ['compare'],
     train: ['buildTrain'],
@@ -1778,11 +1790,7 @@ const asksFor = (outline: readonly OutlineNode[], steps: readonly string[], key:
 
     if (node.kind !== 'step') return false
 
-    if (node.defined !== true)
-      return (
-        steps.includes(node.step) &&
-        named(asksAgain(node) ? [...node.names, ...node.names.map(name => `${name}:again`)] : node.names)
-      )
+    if (node.defined !== true) return steps.includes(node.step) && named([...node.names, ...namedLater(node)])
     const visit = visitPattern(node.step).exec(key)?.[0]
 
     return (

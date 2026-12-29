@@ -3,6 +3,7 @@ import {
   reportedModelName,
   tokensSpent,
   type AttemptTokens,
+  type RefusedNetworkHost,
   type TranscriptAppendEntry,
   type TokenUsage
 } from '@kitman/core'
@@ -15,6 +16,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
+import { claudeActivity } from './claude-activity'
 import { readSessionRange, sessionExtent, subagentFiles, type TranscriptSource } from './harness-sessions'
 import {
   databaseStamp,
@@ -23,6 +25,7 @@ import {
   linesPerTurn,
   lookAtOpencode,
   maxLineBytes,
+  ownText,
   readOpencode,
   sliceBytes,
   type OpencodeFrame,
@@ -143,9 +146,6 @@ const shownArguments = (args: JsonValue): JsonValue => {
 
   return shown(args, maxArgumentDepth)
 }
-
-/** A cut string can share the memory of the whole line it came from, so what outlives a line is kept as its own copy. */
-const ownText = (text: string) => new TextDecoder().decode(new TextEncoder().encode(text))
 
 const cutId = (id: string) => (id.length > maxIdChars ? ownText(id.slice(0, maxIdChars)) : id)
 
@@ -1065,8 +1065,14 @@ export const transcriptRelay = (input: {
   /** How far the session had got when last looked at without being read. */
   let lastSeen: number | undefined
   const asking = new Set<string>()
+  let calledTool = false
+  /** When the last look that found no tool call began, or the attempt before any look. */
+  let uncalledAt = input.startedAt
+  const refusedHosts = new Set<string>()
   /** OpenCode's scripts still running, which may wait on a person inside; only Kitman knows whether one does. */
   const scripts = new Set<string>()
+  const activity = input.harness === 'claude' ? claudeActivity() : undefined
+  let subagentsSeen: number | undefined
   let loginLost: string | undefined
   let refusal: ProviderRefusal | undefined
   let harnessError: string | undefined
@@ -1112,6 +1118,8 @@ export const transcriptRelay = (input: {
 
       for (const event of events)
         if (event.kind === 'tool_call') {
+          calledTool = true
+
           if (waitsOnPerson(event.name)) remembered(asking, event.callId)
 
           if (input.harness === 'opencode' && event.name === opencodeScriptTool) remembered(scripts, event.callId)
@@ -1128,6 +1136,19 @@ export const transcriptRelay = (input: {
         unsentChars += chars
       }
     })
+
+  /** Records each host the session's Environment was refused, the first time it is given. */
+  const recordRefusedHosts = (refused: readonly RefusedNetworkHost[]) =>
+    Effect.suspend(() =>
+      record(
+        refused.flatMap(({ host, reason }) => {
+          if (refusedHosts.has(host)) return []
+          refusedHosts.add(host)
+
+          return [{ kind: 'network_host_refused' as const, host, reason }]
+        })
+      )
+    )
 
   /** The next entries to send, always at least one. */
   const nextBatch = () => {
@@ -1211,11 +1232,12 @@ export const transcriptRelay = (input: {
 
   const drain = Effect.gen(function* () {
     while (queued.length > 0) {
-      yield* Effect.suspend(() =>
+      yield* Effect.flatMap(Clock.currentTimeMillis, now =>
         record(
           queued.splice(0, linesPerTurn).flatMap(line => {
             const value = decoded(line)
             tokens.saw(value)
+            activity?.saw(value, now)
 
             if (input.harness === 'claude') loginLost = claudeLoginLost(value) ?? loginLost
 
@@ -1255,7 +1277,11 @@ export const transcriptRelay = (input: {
         const end = bytes.indexOf(newline)
 
         // A line this long is still the agent working, though it gives the Transcript nothing.
-        if (bytes.length > 0) progressAt = yield* Clock.currentTimeMillis
+        if (bytes.length > 0) {
+          progressAt = yield* Clock.currentTimeMillis
+          activity?.worked(progressAt)
+        }
+
         position += end < 0 ? bytes.length : end + 1
         passingOver = end < 0
 
@@ -1550,8 +1576,17 @@ export const transcriptRelay = (input: {
       )
     )
 
+  const lookedForCalls = <E, R>(look: Effect.Effect<void, E, R>) =>
+    Effect.gen(function* () {
+      const began = yield* Clock.currentTimeMillis
+      yield* look
+
+      if (!calledTool) uncalledAt = began
+    })
+
   return {
     record,
+    recordRefusedHosts,
     /** Whether the session gained nothing for `millis` while no `ask` waits on a person. */
     stalledFor: (millis: number) =>
       Effect.map(
@@ -1559,7 +1594,13 @@ export const transcriptRelay = (input: {
         now => asking.size === 0 && progressAt !== undefined && now - progressAt >= millis
       ),
     asking: Effect.sync(() => asking.size > 0),
+    /** A time before the agent's first tool call in this attempt, by which its Harness had started; undefined without one. */
+    beforeFirstCall: Effect.sync(() => (calledTool ? uncalledAt : undefined)),
     scriptRunning: Effect.sync(() => scripts.size > 0),
+    /** Whether a Claude session has calls running that can only wait, and nothing at work in the background. */
+    onlyWaits: Effect.sync(() => activity?.onlyWaits() === true && !backedUp()),
+    /** Whether a Claude session showed nothing for `millis`, or longer beside work still running, but waiting and looking. */
+    idleFor: (millis: number) => Effect.map(Clock.currentTimeMillis, now => activity?.idleFor(millis, now) === true),
     /** What the Harness said, once the session has shown the API refused its login. */
     loginLost: Effect.sync(() => loginLost),
     /** Why the provider would not serve the Harness, once the session has said so. */
@@ -1598,10 +1639,12 @@ export const transcriptRelay = (input: {
     /**
      * Records what the session gained since the last read and sends what is unsent: a file's whole lines, or
      * OpenCode's parts as each runs or settles. 2.2 keeps parts in their messages, so its cursor is a message and an
-     * ordinal in it.
+     * ordinal in it. `undefined` is a session not there yet.
      */
-    read: (source: TranscriptSource) =>
+    read: (source: TranscriptSource | undefined) =>
       Effect.gen(function* () {
+        if (source === undefined) return
+
         if (sandboxed(source)) return yield* lookAt(source)
 
         if (source.kind === 'opencode_v2') {
@@ -1650,7 +1693,13 @@ export const transcriptRelay = (input: {
           subagentsFrom = new Map(earlier.map(file => [file.path, file.size]))
         }
 
-        if (backedUp() || source.subagents !== undefined) yield* sawSession(yield* sessionExtent(source))
+        if (backedUp() || source.subagents !== undefined) {
+          const { own, subagents } = yield* sessionExtent(source)
+          yield* sawSession(own + subagents)
+
+          if (backedUp() || subagents !== subagentsSeen) activity?.worked(yield* Clock.currentTimeMillis)
+          subagentsSeen = subagents
+        }
 
         while (!backedUp() && (yield* take(source))) {
           yield* drain
@@ -1659,6 +1708,7 @@ export const transcriptRelay = (input: {
 
         yield* drain
       }).pipe(
+        lookedForCalls,
         Effect.catch(error => Effect.logWarning('runner_transcript_unread', error.message)),
         Effect.andThen(flush)
       ),

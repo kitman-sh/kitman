@@ -44,6 +44,7 @@ import {
   runEventWaits,
   repoBindings,
   runs,
+  runVerifications,
   taskHistory,
   taskLabels,
   taskRelations,
@@ -53,7 +54,8 @@ import {
   users,
   visionMeasures,
   visionMembers,
-  visions
+  visions,
+  workUnits
 } from '@kitman/db'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { readableRun } from '@kitman/db/team-reader'
@@ -1279,6 +1281,46 @@ contract('ProgramRunStore journal against Postgres', () => {
 
           expect(b.runId).toBe(a.runId)
         })
+      )
+
+      it.live.each(['a key', 'its Step alone'])(
+        "returns a Task's unsettled Run to a start found by %s that a later claim sends again, and refuses another start",
+        foundBy =>
+          Effect.gen(function* () {
+            const taskId = yield* run(seededTask(`${id}-team`, 'RSN', foundBy === 'a key' ? 14711 : 14712))
+            const pm = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(pm.id)))
+            const key = foundBy === 'a key' ? { idempotencyKey: `pm-answer:${createId()}` } : undefined
+
+            const start = (from: ProgramLease, step: string, keyed = key) =>
+              withStore(store =>
+                store.startRun(from, { step, loop: loopSlug, input: { name: 'Ada' }, taskId, ...keyed })
+              )
+
+            const started = yield* run(start(lease, 'conductor_answer'))
+
+            // The program ends before it journals the start, and its Work Unit is claimed again.
+            yield* run(
+              withDb(db =>
+                db
+                  .update(workUnits)
+                  .set({ leaseExpiresAt: toDate(wallClockMillis() - 1_000) })
+                  .where(and(eq(workUnits.runId, pm.id), eq(workUnits.kind, 'orchestration')))
+              )
+            )
+
+            const again = leaseOf(yield* run(claimRun(pm.id)))
+
+            expect(again.leaseId).not.toBe(lease.leaseId)
+            expect(yield* run(start(again, 'conductor_answer'))).toEqual(started)
+
+            const refused = yield* run(
+              Effect.flip(start(again, 'conductor_other', { idempotencyKey: `pm-failed:${createId()}` }))
+            )
+
+            expect(refused).toMatchObject({ code: 'task_run_unsettled' })
+            expect(refused.message).toContain(started.runId)
+          })
       )
 
       it.live(
@@ -5226,6 +5268,54 @@ contract('ProgramRunStore journal against Postgres', () => {
                 })
             )
 
+            it.live('reads the newest activity of a busy Mission in short, and counts what it leaves out', () =>
+              Effect.gen(function* () {
+                const { lease, missionId } = yield* run(reportingMission)
+                const busy = yield* run(taskOf(missionId, teamId, 'GRT'))
+
+                yield* run(
+                  withDb(db =>
+                    db.insert(taskHistory).values(
+                      Array.from({ length: 1000 }, (_, change) => ({
+                        id: createId(),
+                        taskId: busy,
+                        sequence: 5000 + change,
+                        event: change === 999 ? 'TaskPrioritySet' : 'TaskEstimateSet',
+                        payloadJson: {},
+                        actorType: 'human' as const,
+                        actorId: 'user-1',
+                        causeJson: { kind: 'user' },
+                        occurredAt: toDate(wallClockMillis() + change * 1000)
+                      }))
+                    )
+                  )
+                )
+
+                const activity = yield* run(
+                  withStore(store =>
+                    store.readMission(lease, { projectId: missionId }, () => () => Effect.succeed(true))
+                  )
+                )
+
+                const [all] = yield* run(
+                  withDb(db =>
+                    db
+                      .select({ changes: sql<number>`count(*)`.mapWith(Number) })
+                      .from(taskHistory)
+                      .innerJoin(tasks, eq(tasks.id, taskHistory.taskId))
+                      .where(eq(tasks.missionId, missionId))
+                  )
+                )
+
+                const times = activity.taskChanges.map(change => change.at)
+
+                expect(activity.taskChanges[0]?.change).toBe('Priority set')
+                expect(times).toEqual(times.toSorted().toReversed())
+                expect(times.length).toBeGreaterThan(50)
+                expect(times.length + (activity.omitted?.taskChanges ?? 0)).toBe(all?.changes ?? 0)
+              })
+            )
+
             it.live(
               "keys a draft by the PM's Event for the Mission's PM alone, and by the Run and Step for any Run",
               () =>
@@ -5630,11 +5720,47 @@ contract('ProgramRunStore journal against Postgres', () => {
             const partial = yield* run(admitWith({ taskId }))
             const whole = yield* run(admitWith({ taskId }))
             const stalled = 'land: Conductor went past its ci-fix budget'
+            const repoBindingId = `${id}-partial-repo`
+            const now = toDate(wallClockMillis())
+
+            yield* run(
+              withDb(db =>
+                db.insert(repoBindings).values({
+                  id: repoBindingId,
+                  workspaceId,
+                  provider: 'gitlab',
+                  host: 'gitlab.com',
+                  owner: `acme-${id}`,
+                  name: 'partial',
+                  defaultTargetBranch: 'main',
+                  createdAt: now,
+                  updatedAt: now
+                })
+              )
+            )
 
             for (const [admitted, output] of [
               [partial, { greeting: 'hi', unsettled: [stalled] }],
               [whole, { greeting: 'hi' }]
             ] as const) {
+              // A Repository Profile the Loop went on without leaves nothing undone.
+              yield* run(
+                withDb(db =>
+                  db.insert(runVerifications).values({
+                    id: createId(),
+                    workspaceId,
+                    runId: admitted.id,
+                    repoBindingId,
+                    step: 'pipeline:profile',
+                    deferredName: 'profile/pipeline:profile',
+                    revision: 'origin/main',
+                    checksJson: [],
+                    requestJson: { profileOf: 'main' },
+                    status: 'failed'
+                  })
+                )
+              )
+
               const lease = leaseOf(yield* run(claimRun(admitted.id)))
 
               yield* run(withStore(store => store.finish(lease, { status: 'completed', output })))

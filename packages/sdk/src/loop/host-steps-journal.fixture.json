@@ -294,6 +294,18 @@
         "_tag": "Success",
         "value": {}
       },
+      "pm_standing/pm-standing/1": {
+        "_tag": "Success",
+        "value": {
+          "driven": false
+        }
+      },
+      "blockers_in_base/blockers/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "none"
+        }
+      },
       "proposal/proposal/1": {
         "_tag": "Success",
         "value": {
@@ -606,6 +618,13 @@
           "runId": "test-run"
         }
       },
+      "withdraw_question/question-withdrawn/1": {
+        "_tag": "Success",
+        "value": {
+          "questionId": "test-question/asked",
+          "withdrawn": true
+        }
+      },
       "record_measure/measured/1": {
         "_tag": "Success",
         "value": {
@@ -886,6 +905,12 @@
       "acceptanceCriteria": []
     },
     "split": {},
+    "pmStood": {
+      "driven": false
+    },
+    "blockers": {
+      "status": "none"
+    },
     "missionProposal": {
       "proposalId": "proposal-1",
       "visionId": "vision",
@@ -1095,6 +1120,10 @@
     "asked": {
       "questionId": "test-question/asked",
       "runId": "test-run"
+    },
+    "questionWithdrawn": {
+      "questionId": "test-question/asked",
+      "withdrawn": true
     },
     "measured": {
       "at": "1970-01-01T00:00:00.000Z",
@@ -1544,6 +1573,22 @@
       "result": {}
     },
     {
+      "name": "pm-standing",
+      "kind": "pm_standing",
+      "status": "succeeded",
+      "result": {
+        "driven": false
+      }
+    },
+    {
+      "name": "blockers",
+      "kind": "blockers_in_base",
+      "status": "succeeded",
+      "result": {
+        "status": "none"
+      }
+    },
+    {
       "name": "proposal",
       "kind": "proposal",
       "status": "succeeded",
@@ -1968,6 +2013,15 @@
       "result": {
         "questionId": "test-question/asked",
         "runId": "test-run"
+      }
+    },
+    {
+      "name": "question-withdrawn",
+      "kind": "withdraw_question",
+      "status": "succeeded",
+      "result": {
+        "questionId": "test-question/asked",
+        "withdrawn": true
       }
     },
     {

@@ -4,7 +4,13 @@ import * as Schema from 'effect/Schema'
 const bounded = (maxLength: number, description: string) =>
   Schema.String.check(Schema.isMaxLength(maxLength)).annotate({ description })
 
-export const OneSentence = bounded(300, 'One sentence, at most 300 characters.')
+const oneSentenceLength = 300
+
+export const OneSentence = bounded(oneSentenceLength, `One sentence, at most ${oneSentenceLength} characters.`)
+
+/** `text` cut to what `OneSentence` takes. */
+export const withinOneSentence = (text: string) =>
+  text.length <= oneSentenceLength ? text : `${text.slice(0, oneSentenceLength - 1)}…`
 
 /** A summary that becomes a ChangeRequest's description. */
 export const ChangeRequestSummary = bounded(3000, 'At most 3,000 characters.')

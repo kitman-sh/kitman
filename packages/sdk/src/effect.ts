@@ -18,6 +18,9 @@ import type {
   MissionUpdateDraftList as ProjectUpdateDraftListSchema,
   MissionAutoPostView as MissionAutoPostViewSchema,
   MissionAutoPostSet as MissionAutoPostSetSchema,
+  MissionDeliveryGrantActList as MissionDeliveryGrantActListSchema,
+  MissionDeliveryGrantSet as MissionDeliveryGrantSetSchema,
+  MissionDeliveryGrantView as MissionDeliveryGrantViewSchema,
   MissionUpdateList as ProjectUpdateListSchema,
   MissionUpdatePost as ProjectUpdatePostSchema,
   MissionUpdateView as ProjectUpdateViewSchema,
@@ -587,6 +590,15 @@ export type MissionAutoPost = (typeof MissionAutoPostViewSchema)['Encoded']
 
 export type MissionAutoPostSet = (typeof MissionAutoPostSetSchema)['Encoded']
 
+/** How far a Mission's PM may deliver its work without asking, and who allowed it. */
+export type MissionDeliveryGrant = (typeof MissionDeliveryGrantViewSchema)['Encoded']
+
+export type MissionDeliveryGrantSet = (typeof MissionDeliveryGrantSetSchema)['Encoded'] & PersonsDecision
+
+export type MissionDeliveryGrantActList = (typeof MissionDeliveryGrantActListSchema)['Encoded']
+
+export type MissionDeliveryGrantActsOptions = { readonly limit?: number; readonly cursor?: string }
+
 export type ProjectProgress = (typeof ProjectProgressSchema)['Encoded']
 
 export type ProjectTaskList = (typeof ProjectTaskListSchema)['Encoded']
@@ -650,6 +662,8 @@ export type PmShow = {
   readonly runId: string | null
   /** The PM Run and its Child Runs driving Missions you can see, while a PM is on; left out by an older server. */
   readonly runs?: readonly PmRunVersion[]
+  /** The active Missions you can see that no Child Run drives, or only a paused one, while a PM is on, and since when; absent from an older server. */
+  readonly undrivenMissions?: readonly { readonly missionId: string; readonly name: string; readonly since: string }[]
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
   /** Questions whose PM turn lapsed unanswered, newest first; absent from an older server. */
   readonly lapsedTurns?: readonly PmLapsedTurn[]
@@ -2086,6 +2100,53 @@ export class KitmanEffectClient {
       'setMissionAutoPost',
       `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/updates/autopost`,
       { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  getMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string
+  ): Effect.Effect<MissionDeliveryGrant, KitmanClientError> {
+    return this.request(
+      'getMissionDeliveryGrant',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant`,
+      { headers: this.headers() }
+    )
+  }
+
+  setMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string,
+    input: MissionDeliveryGrantSet
+  ): Effect.Effect<MissionDeliveryGrant, KitmanClientError> {
+    return this.request(
+      'setMissionDeliveryGrant',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  revokeMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string,
+    input?: PersonsDecision
+  ): Effect.Effect<MissionDeliveryGrant, KitmanClientError> {
+    return this.request(
+      'revokeMissionDeliveryGrant',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant`,
+      { method: 'DELETE', ...this.decided(input) }
+    )
+  }
+
+  listMissionDeliveryGrantActs(
+    workspaceId: string,
+    missionId: string,
+    options: MissionDeliveryGrantActsOptions = {}
+  ): Effect.Effect<MissionDeliveryGrantActList, KitmanClientError> {
+    return this.request(
+      'listMissionDeliveryGrantActs',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant/acts${deliveryGrantActsQuery(options)}`,
+      { headers: this.headers() }
     )
   }
 
@@ -5108,6 +5169,16 @@ function memoryQuery(options: MemoryListOptions): string {
   if (options.visionId !== undefined) search.set('visionId', options.visionId)
 
   if (options.missionId !== undefined) search.set('missionId', options.missionId)
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function deliveryGrantActsQuery(options: MissionDeliveryGrantActsOptions): string {
+  const search = new URLSearchParams()
 
   if (options.limit !== undefined) search.set('limit', String(options.limit))
 

@@ -20,6 +20,7 @@ import {
   pageSections,
   integrationBranch,
   claimOffers,
+  blockersInBase,
   liveBranches,
   branchPipeline,
   mergeQueue,
@@ -47,6 +48,7 @@ import {
   pmConversationGrounds,
   recordProposalRound,
   withdrawMissionProposal,
+  withdrawQuestion,
   startGate,
   activateMission,
   parkTask,
@@ -87,6 +89,7 @@ import {
   proposal,
   taskCriteria,
   taskSplit,
+  pmStanding,
   transcripts,
   writeBack
 } from './index'
@@ -196,6 +199,8 @@ export const hostStepsLoop = defineLoop({
         reverted: yield* recordRevert('reverted', { changeRequestId: 'merged', revertedBy: opened.id }),
         criteria: yield* taskCriteria('criteria'),
         split: yield* taskSplit('split'),
+        pmStood: yield* pmStanding('pm-standing'),
+        blockers: yield* blockersInBase('blockers', {}),
         missionProposal: yield* proposal('proposal', 'proposal-1', 1),
         events: yield* nextEvents('events', { types: ['task.state_changed'], after: 0 }),
         missions: yield* listMissions('missions', { visionId: 'vision' }),
@@ -281,6 +286,7 @@ export const hostStepsLoop = defineLoop({
           recommended: 'Yes',
           recommendationReason: 'It is ready'
         }),
+        questionWithdrawn: yield* withdrawQuestion('question-withdrawn', 'test-question/asked'),
         measured: yield* recordMeasure('measured', { visionId: 'vision', measureId: 'measure', value: 42 }),
         child: yield* Effect.gen(function* () {
           const child = yield* startChild('child', { id: 'build' }, {})

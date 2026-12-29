@@ -26,6 +26,7 @@ import type { WorkDomain } from '@kitman/core'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
+import { stepFailureMessage } from '@kitman/core/program-failure'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
@@ -40,7 +41,7 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()('StepFailed', {
   code: Schema.optional(Schema.String)
 }) {
   override get message() {
-    return `Step "${this.step}" failed: ${this.reason}`
+    return stepFailureMessage(this.step, this.reason)
   }
 }
 
@@ -61,8 +62,7 @@ export const needsDecisionOf = (failed: StepFailed) => {
   return decision === undefined ? undefined : new NeedsDecision({ step: failed.step, decision })
 }
 
-/** Kitman's code for a forge effect it could not confirm, which its next ask looks up before making again. */
-export const effectUnconfirmed = 'effect_unconfirmed'
+export { effectUnconfirmed } from '@kitman/core/run-journal'
 
 export class OutputInvalid extends Schema.TaggedError<OutputInvalid>()('OutputInvalid', {
   step: Schema.String,
@@ -283,10 +283,12 @@ export type VerificationLaunch = Launch & {
   readonly rerunFailed?: boolean
   /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
   readonly reuseProof?: boolean
-  /** `compute` when left out; a resolve, versions, compare or train only does git work, and is always `io`. */
+  /** `compute` when left out; a profile read, resolve, versions, compare or train only does git work, and is always `io`. */
   readonly resourceClass?: ResourceClass
   /** Benchmarks the revision against `base` (the Run's base branch head when left out) in place of checks. */
   readonly measure?: MeasureLaunch
+  /** Only reads the Repository Profile at the head of a branch, in place of checks. */
+  readonly profile?: ProfileLaunch
   /** Resolves revisions to the commits they name now, in place of checks. */
   readonly resolve?: ResolveLaunch
   /** Deploys a release tag with the repository's `deploy` command, in place of checks. */
@@ -311,6 +313,8 @@ export type CommandLaunch = {
   readonly secrets?: readonly string[]
   readonly timeoutMillis?: number
 }
+
+export type ProfileLaunch = { readonly branch: string }
 
 export type ResolveLaunch = { readonly revisions: readonly string[] }
 
@@ -486,6 +490,14 @@ const recordStep = (name: string, kind: StepKind, exit: Exit.Exit<unknown, unkno
   return { name, kind, status: 'failed', error: Cause.squash(exit.cause) }
 }
 
+/** Adds a record, or puts it in place of the one a `first` that kept its Step running took of it before. */
+export const recordByName = <Entry extends { readonly name: string }>(records: Entry[], record: Entry) => {
+  const at = records.findIndex(({ name }) => name === record.name)
+
+  if (at < 0) records.push(record)
+  else records[at] = record
+}
+
 /** The visit of the defined Step a Step is asked for in, which names it; empty at the top of a Loop. */
 export const StepScope = Context.Reference<string>('@kitman-sh/sdk/loop/StepScope', { defaultValue: () => '' })
 
@@ -548,7 +560,10 @@ export const takeStep = <A, E, R>(
         Effect.sync(() => {
           const record = recordStep(step, kind, exit)
 
-          if (record !== undefined) run.steps.push(record)
+          if (record === undefined) return
+
+          if (taken) run.steps.push(record)
+          else recordByName(run.steps, record)
         })
       ),
       Effect.withSpan(step, { attributes: { 'kitman.loop': run.loop, 'kitman.step': step, 'kitman.kind': kind } })

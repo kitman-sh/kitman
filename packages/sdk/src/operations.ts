@@ -1158,6 +1158,42 @@ const operationSpecs: readonly OperationSpec[] = [
       "Let the Mission's current PM Runs post their Updates without approval ({ on: true }), or make them wait for approval again ({ on: false }). Its lead or a Workspace admin who can see it, in person; an agent is refused with PeopleOnly. The grant lapses when the lead changes."
   },
   {
+    name: 'getMissionDeliveryGrant',
+    parameters: ['workspaceId', 'missionId'],
+    namespacePath: ['missions', 'deliveryGrant', 'get'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      "How far the Mission's PM may deliver its work without asking (merge, tag or deploy), on which Deploy targets, until when, and who allowed it. It bounds Kitman's own merge, tag publish and deploy command steps, not external CI pipelines a merge or tag push triggers."
+  },
+  {
+    name: 'setMissionDeliveryGrant',
+    parameters: ['workspaceId', 'missionId', 'input'],
+    namespacePath: ['missions', 'deliveryGrant', 'set'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary:
+      "Let the Mission's PM deliver its work without asking up to `ceiling` (merge, tag or deploy, which names `deployTargets`), until `expiresAt` when given, replacing the grant it has. For its lead or a Workspace admin who can see it, in person or through their own agent, which sends personsWords. The grant ends with the Mission and when its lead changes. It bounds Kitman's own merge, tag publish and deploy command steps, not external CI pipelines a merge or tag push triggers."
+  },
+  {
+    name: 'revokeMissionDeliveryGrant',
+    parameters: ['workspaceId', 'missionId', ['input', false]],
+    namespacePath: ['missions', 'deliveryGrant', 'revoke'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary:
+      "End the Mission's delivery grant, keeping its history. For its lead or a Workspace admin who can see it, in person or through their own agent, which sends personsWords."
+  },
+  {
+    name: 'listMissionDeliveryGrantActs',
+    parameters: ['workspaceId', 'missionId', 'options'],
+    namespacePath: ['missions', 'deliveryGrant', 'acts'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      "The merges, tags and deploys done or refused under the Mission's past and active delivery grants, newest first in pages of options.limit (default 50, at most 200) continued by options.cursor from nextCursor."
+  },
+  {
     name: 'listMissionDrafts',
     parameters: ['workspaceId', 'missionId'],
     namespacePath: ['missions', 'drafts'],
@@ -2781,7 +2817,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'updateSettings'],
     tags: ['runners'],
     summary:
-      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker, vm or host), a sandbox for checks alone (checkSandbox; null follows sandbox), Docker image, check hosts, check images, or how much of its machine it may use: memoryGib and cpuCores (each auto or a number from 1; they change nothing about what it starts yet), or previousHarnesses (the Harnesses whose previous pinned version its Environments get); each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
+      "Change a Runner's concurrency (1 or more), verification concurrency (auto or 1 or more), priority (normal or background), sandbox (srt, docker, vm or host), a sandbox for checks alone (checkSandbox; null follows sandbox), Docker image, check hosts, check images, or how much of its machine it may use: memoryGib and cpuCores (each auto or a number from 1; they change nothing about what it starts yet), previousHarnesses (the Harnesses whose previous pinned version its Environments get), or environmentDiskGib (the disk its Environments' snapshots, images and Harnesses may take together: auto, a third of the disk, or a number of GiB from 20); each change is recorded. A personal Runner's owner, or a Workspace admin. `host` takes the machine's own consent.",
     approvalPolicy: {
       mode: 'pause',
       category: 'authority',

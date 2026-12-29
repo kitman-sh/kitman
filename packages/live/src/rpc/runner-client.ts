@@ -98,6 +98,7 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       appendTranscript: (input: Parameters<typeof client.AppendTranscript>[0]) =>
         authorized(client.AppendTranscript(input)),
       reportSizes: (input: Parameters<typeof client.ReportSizes>[0]) => authorized(client.ReportSizes(input)),
+      expectedSize: (input: Parameters<typeof client.ExpectedSize>[0]) => authorized(client.ExpectedSize(input)),
       reportEnvironments: (input: Parameters<typeof client.ReportEnvironments>[0]) =>
         authorized(client.ReportEnvironments(input)),
       createCheckpointFile: (input: Parameters<typeof client.CreateCheckpointFile>[0]) =>
@@ -109,6 +110,10 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       saveCheckpoint: (input: Parameters<typeof client.SaveCheckpoint>[0]) => authorized(client.SaveCheckpoint(input)),
       resumeCheckpoint: (input: Parameters<typeof client.ResumeCheckpoint>[0]) =>
         authorized(client.ResumeCheckpoint(input)),
+      askAboutRefusedPush: (input: Parameters<typeof client.AskAboutRefusedPush>[0]) =>
+        authorized(client.AskAboutRefusedPush(input)),
+      holdRefusedPush: (input: Parameters<typeof client.HoldRefusedPush>[0]) =>
+        authorized(client.HoldRefusedPush(input)),
       settledCheckpoints: authorized(client.SettledCheckpoints()),
       forgetCheckpoints: (stepAttemptIds: readonly string[]) =>
         authorized(client.ForgetCheckpoints({ stepAttemptIds })),

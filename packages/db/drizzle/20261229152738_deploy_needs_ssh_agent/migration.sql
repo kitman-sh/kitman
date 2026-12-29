@@ -1,0 +1,1 @@
+ALTER TABLE "repo_bindings" ADD COLUMN "deploy_needs_ssh_agent" boolean DEFAULT false NOT NULL;

@@ -36,13 +36,19 @@ export * from './check-environment'
 
 export * from './check-environments'
 
+export * from './environment-room'
+
 export * from './environment-snapshots'
 
 export * from './environment/engine-pause'
 
+export * from './environment/environment-disk'
+
 export * from './step-containers'
 
 export * from './workspace-retention'
+
+export * from './runner-authority'
 
 export * from './runner-storage'
 
@@ -66,6 +72,8 @@ export * from './sandbox-host'
 
 export * from './kvm-host'
 
+export * from './ssh-agent'
+
 export * from './srt-sandbox'
 
 export * from './srt-harness-probe'
@@ -74,11 +82,15 @@ export * from './sandbox-command'
 
 export * from './docker-sandbox'
 
+export * from './agent-container-processes'
+
 export * from './check-docker'
 
 export * from './check-postgres'
 
 export * from './check-postgres-container'
+
+export * from './machine-processes'
 
 export * from './process-identity'
 
@@ -117,6 +129,8 @@ export * from './kitman-mcp-preflight'
 export * from './loop-bundles'
 
 export * from './program-process'
+
+export * from './program-environments'
 
 export * from './agent-step-executor'
 

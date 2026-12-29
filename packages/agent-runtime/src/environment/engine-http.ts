@@ -9,7 +9,9 @@ import * as Stream from 'effect/Stream'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import type * as Duration from 'effect/Duration'
 import type { EgressControl } from '../egress/control'
+import { placeholderAddress } from '../egress/destination'
 import { type EnvironmentPolicy, VmId } from '../egress/policy'
+import { certificateId } from '../runner-authority'
 import {
   type Command,
   CommandEvent,
@@ -41,6 +43,7 @@ import {
 import { EngineHealth } from './engine-health'
 import { type EngineAnswer, type EngineRequest, isSuccess, requestEngine } from './engine-request'
 import { workOf } from './environment-sizes'
+import { trustCertificate } from './environment-trust'
 import { linuxVmHost, type VmHost } from './vm-host'
 
 const label = {
@@ -53,6 +56,8 @@ const label = {
   cpuMillis: 'kitman.cpu-millis',
   /** The id Egress holds its policy by, for whichever process starts or resumes it: that of its VM, once it had one. */
   policy: 'kitman.policy',
+  /** Set on an Environment made from a snapshot, whose programs were running before it started. */
+  restored: 'kitman.restored',
   /** The boot of the machine its VM last started in. */
   boot: 'kitman.boot',
   /** The cgroup of the VM it last had: smolvm no longer names the VM once that has ended. */
@@ -137,14 +142,14 @@ const nameHosts = `[ ! -e /etc/kitman/resolv.conf ] || exit 0
 named=' '
 if [ -e /etc/hosts ]; then
   while read -r address name _; do
-    if [ "$address" = 198.18.0.2 ]; then named="$named$name "; fi
+    if [ "$address" = ${placeholderAddress} ]; then named="$named$name "; fi
   done </etc/hosts
 fi
 for name; do
   shift
   case "$named" in *" $name "*) ;; *) set -- "$@" "$name" ;; esac
 done
-[ $# -eq 0 ] || { echo; printf '198.18.0.2 %s\\n' "$@"; } >>/etc/hosts`
+[ $# -eq 0 ] || { echo; printf '${placeholderAddress} %s\\n' "$@"; } >>/etc/hosts`
 
 /**
  * Readies a VM to be saved. The files it holds in memory would be saved with it, and read back at each start from there.
@@ -204,6 +209,8 @@ const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environme
     state: environmentState(state),
     ...(mounts.length === 0 ? undefined : { mounts })
   }
+
+  if (kind === 'spare') return { ...own, work: { kind } }
 
   if (kind === 'other' || kind === 'preparation')
     return {
@@ -604,7 +611,8 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         allowed,
         ...(privateHosts === undefined ? undefined : { privateHosts }),
         blocked,
-        work: workOf(work)
+        // An Egress from before spares knows none.
+        work: work.kind === 'spare' ? { kind: 'other' } : workOf(work)
       }
 
       const asked = send(
@@ -614,7 +622,12 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
           body: jsonBody({
             ...body,
             name: id,
-            labels: present({ [label.runner]: runnerId, ...workLabels(work), [label.policy]: heldBy })
+            labels: present({
+              [label.runner]: runnerId,
+              ...workLabels(work),
+              [label.policy]: heldBy,
+              [label.restored]: 'from' in body ? 'yes' : undefined
+            })
           })
         },
         slow
@@ -679,6 +692,22 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         yield* execute(environment, operation, awaitReady)
         yield* nameAllowedHosts(environment, operation)
       }).pipe(Effect.catchTag('EngineRefused', refused => Effect.fail(imageRefusal(refused)))),
+    trust: (environment, certificate) =>
+      Effect.gen(function* () {
+        const operation = "have an Environment trust its Runner's certificate"
+        const { labels } = yield* liveMachine(environment)
+        const isRestored = labels[label.restored] !== undefined
+        const { stdoutB64 } = yield* execute(environment, operation, trustCertificate(certificate, { isRestored }))
+        const refused = Buffer.from(stdoutB64, 'base64').toString('utf8').trim()
+
+        if (refused !== '')
+          yield* Effect.logWarning('environment_java_without_certificate', { environment, reason: refused })
+
+        yield* holdingPolicyOf(
+          environment,
+          changePolicy(environment, operation, policy => ({ ...policy, trusts: certificateId(certificate) }))
+        )
+      }),
     pause: environment =>
       Effect.gen(function* () {
         if ((yield* liveMachine(environment)).state === 'paused') return
@@ -783,14 +812,43 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
           operation,
           Object.fromEntries(Object.entries(workLabels(work)).map(([key, value]) => [key, value ?? null]))
         )
-        yield* changePolicy(environment, operation, policy => ({ ...policy, work: workOf(work) }))
+        yield* changePolicy(environment, operation, ({ secrets, ...policy }) => ({
+          ...policy,
+          work: workOf(work),
+          // Another Run has Secrets of its own.
+          ...(secrets === undefined || work.runId !== policy.work.runId ? undefined : { secrets })
+        }))
       }).pipe(assigning => holdingPolicyOf(environment, assigning)),
     lossOf,
     setNetwork: (environment, network) =>
       holdingPolicyOf(
         environment,
-        changePolicy(environment, "change an Environment's network", ({ work }) => ({ ...network, work }))
+        changePolicy(environment, "change an Environment's network", ({ work, secrets, trusts }) => ({
+          ...network,
+          ...(trusts === undefined ? undefined : { trusts }),
+          ...(secrets === undefined ? undefined : { secrets }),
+          work
+        }))
       ),
+    setSecrets: (environment, secrets) =>
+      holdingPolicyOf(
+        environment,
+        changePolicy(environment, 'give an Environment its Secrets', policy => ({ ...policy, secrets }))
+      ),
+    secretRefusals: environment =>
+      Effect.gen(function* () {
+        const operation = 'say what an Environment was refused'
+        const { heldBy } = yield* policyOf(operation, yield* machineOf(environment))
+
+        return yield* whileEgressRestarts(egress.secretRefusals(heldBy))
+      }),
+    refusedHosts: environment =>
+      Effect.gen(function* () {
+        const { labels } = yield* machineOf(environment)
+        const vm = Schema.decodeUnknownOption(VmId)(labels[label.policy])
+
+        return Option.isNone(vm) ? [] : yield* egress.refusedHosts(vm.value)
+      }),
     version: Effect.gen(function* () {
       const operation = 'say its version'
       const answer = yield* send({ method: 'GET', path: '/health' })

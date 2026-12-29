@@ -1,6 +1,7 @@
 import type { ReleaseTrigger } from '@kitman/core/release-trigger'
 import {
   changeRequests,
+  changeRequestTasks,
   eventSequences,
   members,
   missions,
@@ -8,6 +9,7 @@ import {
   repoBindings,
   runs,
   tasks,
+  teamDeliverySettings,
   teams,
   visions
 } from '@kitman/db'
@@ -20,14 +22,19 @@ import {
   type TeamReaderValue
 } from '@kitman/db/team-reader'
 import { and, desc, eq, gte, inArray, isNull, ne, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { currentDate } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
+import { linked } from '../change-request-tasks'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
+import { lockLeasedEventWaits } from '../event-waits'
+import { type DeliveryGrantRow, liveDeliveryGrantIn } from '../mission-delivery-grant'
 import { deliveryOwnerOf } from '../notifications'
 import { runSubjectsIn } from '../run-events'
 import { idleNowIn, recoverIn, runsThatRecoveredIn } from '../run-idle'
 import type { Transaction } from '../program-journal'
 import { missionBranchTriggerIn, repositoriesMergedIn, resolveReleaseTriggerIn } from '../release-trigger'
-import { endPmTurnsHeldByIn } from './pm-turn'
+import { endPmTurnsHeldByIn, pmReleasedReason } from './pm-turn'
+import { reopenPmTurnsIn } from './pm-turn-reopen'
 import { type ProgramLease, type StoreContext, requireRunLease, unsettledStatuses } from './shared'
 
 /** A Mission as a PM Loop reads it. */
@@ -54,6 +61,13 @@ export type PmMissionWithPermissions = PmMission & {
   readonly releaseTrigger: ReleaseTrigger
   /** Once every Task is done: where its Tasks merged into its branch, and what already delivers the branch there. */
   readonly branchRepositories?: readonly BranchRepository[]
+  /** How far its live delivery grant lets its PM deliver; left out when none is live. */
+  readonly deliveryGrant?: {
+    readonly ceiling: DeliveryGrantRow['ceiling']
+    readonly deployTargets: readonly string[]
+  }
+  /** The Deploy Targets, in order, of each repository of its work that the Delivery Owner may see. */
+  readonly repositoryDeployTargets?: readonly RepositoryDeployTargets[]
   /** What the calling Run's Delivery Owner may do to the Mission. */
   readonly may: { readonly updateTargetDate: boolean; readonly moveGateToPickup: boolean }
 }
@@ -86,7 +100,8 @@ export interface MissionReadsStore {
   /**
    * Makes `childRunId` the Mission's driving Child Run when none drives it, or the one that did has settled. Only the
    * Mission's current PM Run may: its Vision's, or its own when standalone; any other is refused with not_the_pm.
-   * A `childRunId` that is not the calling Run's Child Run is not_found, and a settled one is child_run_settled.
+   * A `childRunId` that is not the calling Run's Child Run is not_found, and a settled one is child_run_settled. Claiming
+   * gives `childRunId` the turn on each open Question that went to a person while the Mission had no PM.
    */
   readonly claimMissionPm: (
     lease: ProgramLease,
@@ -387,6 +402,62 @@ const branchRepositoriesOf = (
     })
   })
 
+type RepositoryDeployTargets = { readonly repoBindingId: string; readonly deployTargets: readonly string[] }
+
+/**
+ * The Deploy Targets, in order, of each repository `reader` may see that a Task of the Mission, a ChangeRequest of one
+ * or of the Mission's own branch, or a Team of its Tasks works in.
+ */
+const repositoryDeployTargetsOf = (
+  tx: Transaction,
+  scope: { readonly workspaceId: string; readonly missionId: string; readonly branch: string | null },
+  reader: TeamReaderValue
+) => {
+  const { workspaceId, missionId, branch } = scope
+  const inMission = and(eq(tasks.missionId, missionId), eq(tasks.workspaceId, workspaceId))
+  const missionTeams = tx.select({ teamId: tasks.teamId }).from(tasks).where(inMission)
+
+  return tx
+    .select({ repoBindingId: repoBindings.id, deployTargets: repoBindings.deployTargetsJson })
+    .from(repoBindings)
+    .where(
+      and(
+        eq(repoBindings.workspaceId, workspaceId),
+        readableTeam(repoBindings.teamId, reader),
+        or(
+          inArray(repoBindings.id, tx.select({ id: tasks.repoBindingId }).from(tasks).where(inMission)),
+          inArray(repoBindings.teamId, missionTeams),
+          inArray(
+            repoBindings.id,
+            tx
+              .select({ id: teamDeliverySettings.defaultRepoBindingId })
+              .from(teamDeliverySettings)
+              .where(inArray(teamDeliverySettings.teamId, missionTeams))
+          ),
+          inArray(
+            repoBindings.id,
+            tx
+              .select({ id: changeRequests.repoBindingId })
+              .from(changeRequestTasks)
+              .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
+              .innerJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
+              .where(and(linked, inMission))
+          ),
+          branch === null
+            ? undefined
+            : inArray(
+                repoBindings.id,
+                tx
+                  .select({ id: changeRequests.repoBindingId })
+                  .from(changeRequests)
+                  .where(and(eq(changeRequests.workspaceId, workspaceId), eq(changeRequests.sourceBranch, branch)))
+              )
+        )
+      )
+    )
+    .orderBy(repoBindings.id)
+}
+
 /** Locks the Mission and checks `run` is its current PM Run, which alone may do `what`. */
 export const lockMissionAsPm = (
   tx: Transaction,
@@ -543,10 +614,27 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
                 { person: reader.person }
               )
 
+        const grant = yield* liveDeliveryGrantIn(tx, {
+          workspaceId: run.workspaceId,
+          missionId,
+          now: yield* currentDate,
+          lock: false
+        })
+
+        const repositoryDeployTargets = yield* repositoryDeployTargetsOf(
+          tx,
+          { workspaceId: run.workspaceId, missionId, branch: row.targetBranch },
+          { person: reader.person }
+        )
+
         return {
           ...mission,
           ...(row.targetBranch === null ? undefined : { targetBranch: row.targetBranch }),
           ...(branchRepositories === undefined ? undefined : { branchRepositories }),
+          ...(grant === undefined
+            ? undefined
+            : { deliveryGrant: { ceiling: grant.ceiling, deployTargets: grant.deployTargetsJson } }),
+          repositoryDeployTargets,
           progress: { completed: progress?.completed ?? 0, total: progress?.total ?? 0 },
           releaseTrigger: releaseTrigger.trigger,
           may: { updateTargetDate: leadOrAdmin, moveGateToPickup: mayStartGate && row.gateTaskId !== null }
@@ -591,50 +679,58 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
       })
     ),
   claimMissionPm: (lease, { missionId, childRunId }) =>
-    db.transaction(tx =>
-      Effect.gen(function* () {
-        const run = yield* requirePm(tx, lease, missionId)
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          // Before the Run's own lock, in delivery's order: reopening a turn records an Event.
+          yield* lockLeasedEventWaits(tx, lease.workUnitId)
+          const run = yield* requirePm(tx, lease, missionId)
 
-        const [child] = yield* tx
-          .select({ status: runs.status })
-          .from(runs)
-          .where(and(eq(runs.id, childRunId), eq(runs.parentRunId, run.id)))
-          .limit(1)
+          const [child] = yield* tx
+            .select({ status: runs.status })
+            .from(runs)
+            .where(and(eq(runs.id, childRunId), eq(runs.parentRunId, run.id)))
+            .limit(1)
 
-        if (child === undefined) return yield* new ApplicationNotFoundError(`Child Run ${childRunId} not found`)
+          if (child === undefined) return yield* new ApplicationNotFoundError(`Child Run ${childRunId} not found`)
 
-        if (!unsettledStatuses.includes(child.status))
-          return yield* new ApplicationError(
-            'child_run_settled',
-            `Child Run ${childRunId} has settled, so it cannot drive a Mission`
-          )
+          if (!unsettledStatuses.includes(child.status))
+            return yield* new ApplicationError(
+              'child_run_settled',
+              `Child Run ${childRunId} has settled, so it cannot drive a Mission`
+            )
 
-        const claimed = yield* tx
-          .update(missions)
-          .set({ pmChildRunId: childRunId })
-          .where(
-            and(
-              eq(missions.id, missionId),
-              or(
-                isNull(missions.pmChildRunId),
-                eq(missions.pmChildRunId, childRunId),
-                sql`EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${missions.pmChildRunId} AND ${notInArray(runs.status, [...unsettledStatuses])})`
+          const claimed = yield* tx
+            .update(missions)
+            .set({ pmChildRunId: childRunId })
+            .where(
+              and(
+                eq(missions.id, missionId),
+                or(
+                  isNull(missions.pmChildRunId),
+                  eq(missions.pmChildRunId, childRunId),
+                  sql`EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${missions.pmChildRunId} AND ${notInArray(runs.status, [...unsettledStatuses])})`
+                )
               )
             )
-          )
-          .returning({ id: missions.id })
+            .returning({ id: missions.id })
 
-        if (claimed.length > 0) return { _tag: 'Claimed' as const }
+          if (claimed.length > 0) {
+            yield* reopenPmTurnsIn(tx, run, missionId, childRunId)
 
-        const [held] = yield* tx
-          .select({ runId: missions.pmChildRunId })
-          .from(missions)
-          .where(eq(missions.id, missionId))
-          .limit(1)
+            return { _tag: 'Claimed' as const }
+          }
 
-        return { _tag: 'HeldBy' as const, runId: held?.runId ?? '' }
-      })
-    ),
+          const [held] = yield* tx
+            .select({ runId: missions.pmChildRunId })
+            .from(missions)
+            .where(eq(missions.id, missionId))
+            .limit(1)
+
+          return { _tag: 'HeldBy' as const, runId: held?.runId ?? '' }
+        })
+      )
+      .pipe(noticed),
   releaseMissionPm: (lease, { missionId, childRunId }) =>
     db
       .transaction(tx =>
@@ -647,7 +743,7 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
             .where(and(eq(missions.id, missionId), eq(missions.pmChildRunId, childRunId)))
             .returning({ id: missions.id })
 
-          if (released.length > 0) yield* endPmTurnsHeldByIn(tx, childRunId, 'The PM released the Mission')
+          if (released.length > 0) yield* endPmTurnsHeldByIn(tx, childRunId, pmReleasedReason)
 
           return { released: released.length > 0 }
         })

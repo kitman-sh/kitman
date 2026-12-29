@@ -229,6 +229,7 @@ describe('KitmanClient', () => {
       yield* client.stopMissionPm('ws', 'mission', decided)
       yield* client.requestVisionPmProposals('ws', 'vision', decided)
       yield* client.deleteVisionMeasure('ws', 'vision', 'measure', decided)
+      yield* client.revokeMissionDeliveryGrant('ws', 'mission', decided)
       yield* client.stopVisionPm('ws', 'vision')
 
       const words = '{"personsWords":"Do it for me"}'
@@ -238,6 +239,7 @@ describe('KitmanClient', () => {
         ['DELETE /v1/workspaces/ws/missions/mission/pm', words],
         ['POST /v1/workspaces/ws/visions/vision/pm/shape', words],
         ['DELETE /v1/workspaces/ws/visions/vision/measures/measure', words],
+        ['DELETE /v1/workspaces/ws/missions/mission/delivery-grant', words],
         ['DELETE /v1/workspaces/ws/visions/vision/pm', null]
       ])
     })

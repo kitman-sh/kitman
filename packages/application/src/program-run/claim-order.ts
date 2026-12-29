@@ -1,6 +1,6 @@
 import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import type { HarnessProviders, ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
+import type { HarnessProviders, HeldBackWork, ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, asc, eq, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
@@ -18,6 +18,7 @@ import {
   type WorkNeed
 } from '../runner-fit'
 import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent-steps'
+import { type EnvironmentClaim, WorkHeldBack } from './environment-room'
 import { offeredOrchestration } from './lifecycle'
 import { launchable } from './queue'
 import {
@@ -48,39 +49,42 @@ const overdueRecordBatch = 200
 /** A kind of Work Unit, with a completed Run's Judgement apart from the agent Steps that move a Run forward. */
 export type ClaimKind = WorkUnitKind | 'finished_judgement'
 
-type Claimant = TeamReach & {
-  readonly runnerId: string
-  readonly personalOwnerUserId?: string
-  readonly harnesses: readonly string[]
-  readonly defaultHarness?: string
-  /** Which of them start in `srt`, where the Runner reports it. */
-  readonly harnessesInSrt?: readonly string[]
-  readonly harnessProviders?: HarnessProviders
-  readonly sandboxBackends: readonly string[]
-  /** The Runner benchmarks a measure. */
-  readonly measures: boolean
-  /** The Runner resolves revisions. */
-  readonly resolves?: boolean
-  /** The Runner runs a repository's deploy script. */
-  readonly deploys?: boolean
-  /** The Runner claims every deploy beside its slots, so none of them is offered one. */
-  readonly deploysBesideSlots?: boolean
-  /** The Runner reads tags for versions. */
-  readonly readsVersions?: boolean
-  /** The Runner compares revisions' histories. */
-  readonly compares?: boolean
-  /** The Runner runs a repository's commands. */
-  readonly runsCommands?: boolean
-  /** The Runner reads the Repository Profile at a Run's base branch head. */
-  readonly readsProfiles?: boolean
-  /** The Runner runs `exclusive` work alone. */
-  readonly isolates?: boolean
-  /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
-  readonly projectPlatforms?: readonly ProjectPlatform[]
-  /** The Runner applies a merged change. */
-  readonly appliesChanges?: boolean
-  readonly now?: Date
-}
+type Claimant = TeamReach &
+  Omit<EnvironmentClaim, 'freeMemoryMib'> & {
+    readonly runnerId: string
+    readonly personalOwnerUserId?: string
+    readonly harnesses: readonly string[]
+    readonly defaultHarness?: string
+    /** Which of them start in `srt`, where the Runner reports it. */
+    readonly harnessesInSrt?: readonly string[]
+    readonly harnessProviders?: HarnessProviders
+    readonly sandboxBackends: readonly string[]
+    /** The Runner benchmarks a measure. */
+    readonly measures: boolean
+    /** The Runner resolves revisions. */
+    readonly resolves?: boolean
+    /** The Runner runs a repository's deploy script. */
+    readonly deploys?: boolean
+    /** The Runner claims every deploy beside its slots, so none of them is offered one. */
+    readonly deploysBesideSlots?: boolean
+    /** The Runner reads tags for versions. */
+    readonly readsVersions?: boolean
+    /** The Runner compares revisions' histories. */
+    readonly compares?: boolean
+    /** The Runner runs a repository's commands. */
+    readonly runsCommands?: boolean
+    /** The Runner reads the Repository Profile at a Run's base branch head. */
+    readonly readsProfiles?: boolean
+    /** The Runner runs `exclusive` work alone. */
+    readonly isolates?: boolean
+    /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
+    readonly projectPlatforms?: readonly ProjectPlatform[]
+    /** The Runner applies a merged change. */
+    readonly appliesChanges?: boolean
+    /** The Runner pushes finished work held for a person. */
+    readonly pushesFinishedWork?: boolean
+    readonly now?: Date
+  }
 
 /** Work a Runner reaches but cannot run, for want of a capability no online Runner that reaches it has. */
 export interface WorkWaitingOnRunner {
@@ -106,7 +110,8 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
   'versions',
   'command',
   'profile',
-  'isolate'
+  'isolate',
+  'finishedWork'
 ]
 
 const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolean> => ({
@@ -117,7 +122,8 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
   versions: claimant.readsVersions === true,
   command: claimant.runsCommands === true,
   profile: claimant.readsProfiles === true,
-  isolate: claimant.isolates === true
+  isolate: claimant.isolates === true,
+  finishedWork: claimant.pushesFinishedWork === true
 })
 
 const needsCapability: Record<VerificationCapability, SQL | undefined> = {
@@ -128,7 +134,8 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
   profile: readsBaseProfile,
-  isolate: eq(workUnits.resourceClass, 'exclusive')
+  isolate: eq(workUnits.resourceClass, 'exclusive'),
+  finishedWork: isNotNull(runVerifications.heldWorkJson)
 }
 
 /** The kinds to claim, first to last, and the replica's turn that order was read on, when the order depends on it. */
@@ -137,26 +144,40 @@ export interface ClaimOrder {
   readonly turn?: ClaimTurn
 }
 
+/** How each kind is claimed: on the turn its order was read, and with `withoutEnvironments` once work was held back. */
+export type ClaimPass = Pick<EnvironmentClaim, 'withoutEnvironments'> & { readonly turn: ClaimTurn | undefined }
+
 /**
  * Claims the first of the order's kinds that gives work: one whose head another slot took a moment ago falls through to
  * the next. The order is read again each time another slot's claim passed the replica's turn on meanwhile, so racing
- * claims alternate across kinds.
+ * claims alternate across kinds. Once the first work that needs an Environment does not fit, nothing that needs one goes
+ * past it: the claim starts over without any, and `heldBack` says for what.
  */
 export const claimInOrder = <Work>(
-  order: Effect.Effect<ClaimOrder, Error>,
-  claim: (kind: ClaimKind, turn: ClaimTurn | undefined) => Effect.Effect<Work | undefined, Error>
-) =>
-  Effect.gen(function* () {
-    const { kinds, turn } = yield* order
+  order: (pass: Pick<ClaimPass, 'withoutEnvironments'>) => Effect.Effect<ClaimOrder, Error>,
+  claim: (kind: ClaimKind, pass: ClaimPass) => Effect.Effect<Work | undefined, Error>
+) => {
+  const claimed = (heldBack?: HeldBackWork) =>
+    Effect.gen(function* () {
+      const withoutEnvironments = heldBack !== undefined
+      const { kinds, turn } = yield* order({ withoutEnvironments })
 
-    for (const kind of kinds) {
-      const work = yield* claim(kind, turn)
+      for (const kind of kinds) {
+        const work = yield* claim(kind, { turn, withoutEnvironments })
 
-      if (work !== undefined) return { kinds, work }
-    }
+        if (work !== undefined) return { kinds, work, heldBack }
+      }
 
-    return { kinds, work: undefined }
-  }).pipe(Effect.retry({ while: error => error instanceof ClaimTurnPassed }))
+      return { kinds, work: undefined, heldBack }
+    }).pipe(Effect.retry({ while: error => error instanceof ClaimTurnPassed }))
+
+  return claimed().pipe(
+    Effect.catchIf(
+      error => error instanceof WorkHeldBack,
+      ({ heldBack }) => claimed(heldBack)
+    )
+  )
+}
 
 export interface ClaimOrderStore {
   /**
@@ -166,7 +187,8 @@ export interface ClaimOrderStore {
    * slot, and it comes back whatever pool it is in. With `heldOnly` there is no other. With `resolveOnly` the only work
    * is a `resolveRevisions` Step, with `deployOnly` a deploy to a target that names the Runner, and with
    * `unnamedDeployOnly` one to a target that names none. With `withoutChecks` no verify Step, measure or command but
-   * `deploy` and those of `carriesOn` is among it. Claim by it with `claimInOrder`.
+   * `deploy` and those of `carriesOn` is among it, and with `withoutEnvironments` nothing else that needs an Environment
+   * either. With `withoutPrograms` no Run's program is among it. Claim by it with `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
@@ -178,6 +200,7 @@ export interface ClaimOrderStore {
         readonly deployOnly?: boolean | undefined
         readonly unnamedDeployOnly?: boolean | undefined
         readonly withoutChecks?: boolean | undefined
+        readonly withoutPrograms?: boolean | undefined
         readonly carriesOn?: readonly string[] | undefined
         readonly capacitySlot?: string | undefined
       }
@@ -259,13 +282,16 @@ const liveHeads = (
   input: Claimant & {
     readonly pool: ResourcePool
     readonly withoutChecks?: boolean | undefined
+    readonly withoutPrograms?: boolean | undefined
     readonly carriesOn?: readonly string[] | undefined
   },
   now: Date,
   turn: ClaimTurn
 ) =>
   Effect.all([
-    input.pool === 'io' ? oldest(q, input, now, turn, offeredOrchestration(q, input, now)) : Effect.succeed([]),
+    input.pool === 'io' && input.withoutPrograms !== true
+      ? oldest(q, input, now, turn, offeredOrchestration(q, input, now))
+      : Effect.succeed([]),
     oldestStep(q, input, now, turn, offeredStep(q, input, now)),
     oldest(q, input, now, turn, offeredVerification(q, input, now))
   ])
@@ -342,7 +368,8 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       compares: true,
                       runsCommands: true,
                       readsProfiles: true,
-                      isolates: true
+                      isolates: true,
+                      pushesFinishedWork: true
                     },
                     now
                   ),
@@ -353,7 +380,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const steps =
-        claimant.appliesChanges === true && claimant.readsProfiles === true
+        claimant.appliesChanges === true && claimant.pushesFinishedWork === true && claimant.readsProfiles === true
           ? []
           : yield* db
               .select({
@@ -370,9 +397,14 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
               .where(
                 and(
-                  offeredStep(db, { ...claimant, appliesChanges: true, readsProfiles: true }, now),
+                  offeredStep(
+                    db,
+                    { ...claimant, appliesChanges: true, pushesFinishedWork: true, readsProfiles: true },
+                    now
+                  ),
                   or(
                     claimant.appliesChanges === true ? undefined : agentStepNeedColumns.appliesChange,
+                    claimant.pushesFinishedWork === true ? undefined : agentStepNeedColumns.finishedWork,
                     claimant.readsProfiles === true ? undefined : agentStepNeedColumns.inRepository
                   )
                 )
@@ -381,13 +413,13 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const waiting = [
-        ...steps.map(({ choices, sandbox, appliesChange, inRepository, stepPlatform, ...step }) => ({
+        ...steps.map(({ choices, sandbox, appliesChange, finishedWork, inRepository, stepPlatform, ...step }) => ({
           ...step,
           need: {
             kind: 'agent_step',
             choices,
             sandbox,
-            capabilities: agentStepCapabilities({ appliesChange, inRepository }),
+            capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository }),
             projectPlatform: stepPlatform
           } satisfies WorkNeed
         })),

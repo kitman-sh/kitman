@@ -1,6 +1,7 @@
 import {
   type AcceptedDeploy,
   runnerDefaultHarness,
+  type SshAgentState,
   type ProjectPlatform,
   type RepoBinding,
   type RunnerCapabilities,
@@ -22,6 +23,8 @@ type HerdrRunnerProfile = {
   /** RepoBindings it probed; one it has not is left out, so Kitman does not count it unreachable. */
   readonly reached?: readonly RepositoryReached[]
   readonly fullAccess?: boolean
+  /** The SSH agent of its machine; left out while nothing asked it. */
+  readonly sshAgent?: SshAgentState
   /** What the host enforces; without it, only `host`. */
   readonly sandbox?: SandboxHost
   /** A shared Runner takes agent Steps only where it can sandbox them. */
@@ -59,19 +62,23 @@ const launchableHarnesses = (input: HerdrRunnerProfile) => {
   }
 }
 
+type CredentialRefs = Pick<RepoBinding, 'credentialRefs'>
+
+/** Whether git reaches the repository with the machine's SSH agent alone; also true of one that names no credential. */
+const usesOnlySshAgent = ({ credentialRefs }: CredentialRefs) =>
+  credentialRefs.every(credential => credential.kind === 'ssh_agent')
+
+const needsSshAgent = ({ credentialRefs }: CredentialRefs) =>
+  credentialRefs.some(credential => credential.kind === 'ssh_agent')
+
 export function herdrRunnerCapabilitiesForRepoBinding(
   repoBinding: Pick<RepoBinding, 'id' | 'provider' | 'host' | 'credentialRefs'>,
-  input: HerdrRunnerProfile & {
-    /** Whether an SSH agent socket is available to authenticate ssh_agent credentials. */
-    readonly sshAgentAvailable?: boolean
-  }
+  input: HerdrRunnerProfile
 ): RunnerCapabilities {
   const capabilities = herdrRunnerCapabilities(input)
-  const sshAgentAvailable = input.sshAgentAvailable === true
+  const throughSshAgent = usesOnlySshAgent(repoBinding) && input.sshAgent === 'ready'
 
-  const authenticated =
-    repoBinding.credentialRefs.every(credential => credential.kind === 'none') ||
-    (repoBinding.credentialRefs.every(credential => credential.kind === 'ssh_agent') && sshAgentAvailable)
+  const authenticated = repoBinding.credentialRefs.every(credential => credential.kind === 'none') || throughSshAgent
 
   return {
     ...capabilities,
@@ -86,10 +93,7 @@ export function herdrRunnerCapabilitiesForRepoBinding(
             reported.repoBindingId === repoBinding.id
               ? {
                   ...reported,
-                  canPush:
-                    input.fullAccess === true &&
-                    repoBinding.credentialRefs.every(credential => credential.kind === 'ssh_agent') &&
-                    sshAgentAvailable
+                  canPush: input.fullAccess === true && throughSshAgent
                 }
               : reported
           )
@@ -97,8 +101,11 @@ export function herdrRunnerCapabilitiesForRepoBinding(
   }
 }
 
-/** What the Runner reports of a RepoBinding it probed: `authenticated` is whether it reached the repository. */
-const reportedRepoBinding = ({ repoBinding, reachable }: RepositoryReached) => ({
+/**
+ * What the Runner reports of a RepoBinding it probed: `authenticated` is whether it reached the repository, and its SSH
+ * agent, where that is the credential, has not failed since.
+ */
+const reportedRepoBinding = ({ repoBinding, reachable }: RepositoryReached, sshAgent: SshAgentState | undefined) => ({
   repoBindingId: repoBinding.id,
   provider: repoBinding.provider,
   host: repoBinding.host,
@@ -112,7 +119,7 @@ const reportedRepoBinding = ({ repoBinding, reachable }: RepositoryReached) => (
       )
     )
   ],
-  authenticated: reachable
+  authenticated: reachable && !(needsSshAgent(repoBinding) && (sshAgent === 'empty' || sshAgent === 'unreachable'))
 })
 
 export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabilities {
@@ -143,6 +150,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     ...(input.harnessesInSrt === undefined || !projectPlatforms.includes('macos')
       ? undefined
       : { harnessesInSrt: [...input.harnessesInSrt] }),
+    ...(input.sshAgent === undefined ? undefined : { sshAgent: input.sshAgent }),
     nativeExtensions: herdrNativeExtensionIds,
     deliveryTools: [],
     bun: { available: bunVersion !== undefined, ...(bunVersion === undefined ? undefined : { version: bunVersion }) },
@@ -165,7 +173,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     },
     ...(input.reached === undefined || input.reached.length === 0
       ? undefined
-      : { repoBindings: input.reached.map(reportedRepoBinding) }),
+      : { repoBindings: input.reached.map(probed => reportedRepoBinding(probed, input.sshAgent)) }),
     resourceLimits: { maxRunSeconds: 86400 },
     measure: true,
     resolve: true,
@@ -182,7 +190,8 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     command: true,
     profile: true,
     isolate: true,
-    applyChange: true
+    applyChange: true,
+    finishedWork: true
   }
 }
 

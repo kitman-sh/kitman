@@ -127,7 +127,8 @@ export const ChangeBuilt = Schema.Struct({
   }),
   settled: Schema.Boolean.annotate({ description: 'Whether the review rally ended with nothing left standing.' }),
   unsettled: Schema.Array(Schema.String).annotate({
-    description: 'What still stands when the rally ended, one line each.'
+    description:
+      'What still stands when the rally ended, one line each, and that no Conductor could start to land the change.'
   }),
   rounds: Schema.Int.annotate({ description: 'Review rounds the rally ran.' }),
   stopped: Schema.Literals(['settled', 'dispute_stands', 'findings_returned', 'round_cap']).annotate({

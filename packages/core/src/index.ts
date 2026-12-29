@@ -80,9 +80,13 @@ export * from './work-unit'
 
 export * from './tokens'
 
+export * from './command-failures'
+
 export * from './test-report'
 
 export * from './check-log'
+
+export * from './check-stall'
 
 export * from './parallel-output'
 
@@ -263,5 +267,7 @@ export * from './kit-install'
 export * from './callable-loop'
 
 export * from './mission-delivery'
+
+export * from './mission-delivery-ceiling'
 
 export * from './model-routing'

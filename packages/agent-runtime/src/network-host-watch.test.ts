@@ -91,6 +91,7 @@ const checkUnderWay = Effect.fnUntraced(function* (
 
   const egress = yield* startEgress({
     files,
+    authorities: `${directory}/authorities`,
     port: yield* freePort,
     addressGuard: { allowedDomains: ['127.0.0.1'] },
     lookup: () => Effect.succeed(['127.0.0.1']),
@@ -189,6 +190,7 @@ export default defineRepository({ network: ['${options.network.join("', '")}'] }
         files: engineFiles('/nowhere', 'runner-1'),
         runnerId: 'runner-1',
         environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+        certificate: Effect.succeed('certificate'),
         image: EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`),
         otherwise: undefined
       }
@@ -258,7 +260,7 @@ export default defineRepository({ network: ['${options.network.join("', '")}'] }
 
 const nothing: ListedHosts = { allowed: [], blocked: [] }
 
-const denied = { answer: 'deny', read: '' }
+const denied = { answer: 'redirect', read: expect.stringMatching(/^HTTP\/1\.1 403 Forbidden/u) }
 
 const passedInOne = { statuses: ['passed'], started: 1 }
 

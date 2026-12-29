@@ -7,7 +7,6 @@ import {
   type AnswerSchemaJson,
   type EarlierAnswer,
   journalSuccess,
-  runQuestionAskedEvent,
   storableNeedsDecision,
   type Question,
   type QuestionAdvice,
@@ -32,14 +31,13 @@ import {
   workUnits
 } from '@kitman/db'
 import { teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
-import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lte, or, type SQL, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from '../errors'
-import { visibleEvents } from '../event-visibility'
 import { lockEventWaits, lockLeasedEventWaits } from '../event-waits'
-import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
+import { notify, resolveRun } from '../notifications'
 import { offerResume, resolveDeferred, type Transaction } from '../program-journal'
 import { resolveReleaseTriggerIn } from '../release-trigger'
 import { questionFromRow, questionRow } from '../run.service'
@@ -47,24 +45,20 @@ import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questio
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
 import { type DeliverySettings, deliverySettingsIn } from '../delivery-settings'
+import { type DeliveryGrantRow, liveDeliveryGrantIn } from '../mission-delivery-grant'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
 import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
+import { drivingPmIn, runningRun } from './driving-pm'
 import { humanOnlyClass } from './human-only'
 import { readerOf, visibleMissions } from './missions'
 import { requireMissionPm } from './park-task'
 import { lockVerification, refuseWaitingDeploy } from './verifications'
 import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
-import {
-  type ProgramLease,
-  type StoreContext,
-  requireGranted,
-  requireRunLease,
-  rootRunOf,
-  unsettledStatuses
-} from './shared'
+import { pmReadsQuestionIn } from './pm-turn-reopen'
+import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, rootRunOf } from './shared'
 
 export interface QuestionsStore {
   /** Idempotent per Run and deferred, since a replay may put the same Question again. */
@@ -84,7 +78,7 @@ export interface QuestionsStore {
       readonly auto?: string
       /** Taken at once, with nobody asked, when the Run's Team delivers in full auto and nobody attends the Run. */
       readonly unattendedAuto?: string
-      /** What a full-auto answer relies on, recorded with it when full auto takes it. */
+      /** What its answer relies on, kept on the Question and recorded with the answer when full auto takes it. */
       readonly evidence?: QuestionEvidence
       readonly timeoutMillis?: number
       readonly deferredName: string
@@ -106,6 +100,14 @@ export interface QuestionsStore {
     readonly byAgent?: true
     readonly idempotencyKey: string
   }) => Effect.Effect<Question, Error>
+  /**
+   * Withdraws a Question the Run opened with `openQuestion`, recording its `question.settled` as canceled and taking it
+   * out of its addressee's Inbox; `withdrawn` is false when it had settled first.
+   */
+  readonly withdrawQuestion: (
+    lease: ProgramLease,
+    question: { readonly questionId: string }
+  ) => Effect.Effect<{ readonly questionId: string; readonly withdrawn: boolean }, Error>
   /**
    * Opens a Question as `putQuestion` does, journaled by `step`, whose settling records `question.settled` for the
    * Run to read rather than resuming it.
@@ -203,7 +205,23 @@ export type PmQuestionGrounds = {
     readonly targetBranch?: string
   }
   readonly deliverySettings?: readonly DeliverySettings[]
+  /** The Mission's delivery grant that holds as the PM reads it. */
+  readonly deliveryGrant?: {
+    readonly id: string
+    readonly ceiling: DeliveryGrantRow['ceiling']
+    readonly deployTargets: readonly string[]
+    readonly grantedBy: string
+    readonly expiresAt?: string
+  }
 }
+
+const groundsGrant = (grant: DeliveryGrantRow): NonNullable<PmQuestionGrounds['deliveryGrant']> => ({
+  id: grant.id,
+  ceiling: grant.ceiling,
+  deployTargets: grant.deployTargetsJson,
+  grantedBy: grant.grantedByUserId,
+  ...(grant.expiresAt === null ? undefined : { expiresAt: grant.expiresAt.toISOString() })
+})
 
 /** The ChangeRequest a Run's Input names, as a Conductor's does. */
 const changeRequestInput = Schema.decodeUnknownOption(Schema.Struct({ changeRequestId: Schema.String }))
@@ -315,9 +333,6 @@ export const lockMissionEventWaitsIn = (tx: Transaction, lease: ProgramLease, se
       yield* lockEventWaits(tx, leased.run.workspaceId)
   })
 
-const runningRun = (row: typeof runs.$inferSelect | undefined): row is typeof runs.$inferSelect =>
-  row !== undefined && unsettledStatuses.includes(row.status) && row.pausedAt === null
-
 /**
  * The running PM Run that may get the first turn on a Question just opened in a work Run, locked FOR SHARE before the
  * Question's `run.question_asked` can wake its pm-mission Child Run, so the parent is locked before its Child. Undefined
@@ -331,25 +346,9 @@ const pmOfQuestionIn = (tx: Transaction, run: typeof runs.$inferSelect, question
 
     if (subjects.missionId === undefined) return undefined
 
-    const [mission] = yield* tx
-      .select({ pmChildRunId: missions.pmChildRunId })
-      .from(missions)
-      .where(eq(missions.id, subjects.missionId))
-      .limit(1)
+    const driving = yield* drivingPmIn(tx, subjects.missionId, { lock: true })
 
-    if (mission?.pmChildRunId == null) return undefined
-
-    const [named] = yield* tx
-      .select({ parentRunId: runs.parentRunId })
-      .from(runs)
-      .where(eq(runs.id, mission.pmChildRunId))
-      .limit(1)
-
-    if (named?.parentRunId == null) return undefined
-
-    const [pm] = yield* tx.select().from(runs).where(eq(runs.id, named.parentRunId)).for('share').limit(1)
-
-    return runningRun(pm) ? { pm, childRunId: mission.pmChildRunId, subjects } : undefined
+    return driving === undefined ? undefined : { ...driving, subjects }
   })
 
 /**
@@ -369,20 +368,7 @@ const pmTurnHolderIn = (
 
     if (!runningRun(child) || child.parentRunId !== pm.id) return undefined
 
-    const readable = yield* visibleEvents(
-      tx,
-      [
-        {
-          eventType: runQuestionAskedEvent,
-          correlation: { ...subjects },
-          data: { runId: run.id, questionId: question.id, ...subjects }
-        }
-      ],
-      run.workspaceId,
-      { person: deliveryOwnerOf(pm) }
-    )
-
-    return readable.length > 0 ? child.id : undefined
+    return (yield* pmReadsQuestionIn(tx, pm, run, question.id, subjects)) ? child.id : undefined
   })
 
 /**
@@ -531,6 +517,9 @@ export const minimumDefaultWaitMillis = 60_000
 
 /** The agent a PM's answer is recorded as given by. */
 const pmAgent = 'pm'
+
+/** The agent an answer is recorded as given by when a person's own agent gave it for them. */
+const delegatedAgent = 'delegated'
 
 type Answer = {
   readonly value: string
@@ -749,6 +738,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                 question.pm?.deadline?.mayMove === true,
               ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema }),
               ...questionRow(question),
+              ...(question.evidence === undefined ? undefined : { evidenceJson: question.evidence }),
               humanOnly: classed.humanOnly,
               ...(fallback === undefined ? undefined : { defaultValue: fallback }),
               ...(defaultAt === undefined ? undefined : { defaultAt }),
@@ -812,6 +802,29 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
             })
 
           return questionFromRow(stored)
+        })
+      )
+      .pipe(noticed),
+  withdrawQuestion: (lease, { questionId }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          yield* lockLeasedEventWaits(tx, lease.workUnitId)
+          const { run } = yield* requireRunLease(tx, lease)
+
+          const [asked] = yield* tx
+            .select({ waitId: questions.waitId })
+            .from(questions)
+            .where(and(eq(questions.id, questionId), eq(questions.runId, run.id), eq(questions.settlesAsEvent, true)))
+            .limit(1)
+
+          if (asked === undefined) return yield* new ApplicationNotFoundError(`Question ${questionId} not found`)
+
+          const canceled = yield* cancelQuestionsIn(tx, run, yield* currentDate, eq(questions.id, questionId))
+
+          if (canceled.length > 0) yield* resolveRun(run.id, ['question_waiting'], asked.waitId)
+
+          return { questionId, withdrawn: canceled.length > 0 }
         })
       )
       .pipe(noticed),
@@ -1054,6 +1067,13 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
         const { prompt, options, answerSchema, recommended, recommendationReason } = questionFromRow(question)
 
+        const grant = yield* liveDeliveryGrantIn(tx, {
+          workspaceId: mission.workspaceId,
+          missionId: mission.id,
+          now: yield* currentDate,
+          lock: false
+        })
+
         return {
           question: {
             id: question.id,
@@ -1097,7 +1117,8 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
             releaseTrigger,
             ...(mission.targetBranch === null ? undefined : { targetBranch: mission.targetBranch })
           },
-          deliverySettings: yield* deliverySettingsIn(tx, asking, mission.id)
+          deliverySettings: yield* deliverySettingsIn(tx, asking, mission.id),
+          ...(grant === undefined ? undefined : { deliveryGrant: groundsGrant(grant) })
         }
       })
     ),
@@ -1208,20 +1229,17 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
     })
 })
 
-/**
- * Cancels the open Questions of a Run that settled, since an answer would reach no one, recording `question.settled`
- * for each one `openQuestion` opened.
- */
-export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSelect, now: Date) =>
+/** Cancels the Run's open Questions `where` matches, recording `question.settled` for each one `openQuestion` opened. */
+const cancelQuestionsIn = (tx: Transaction, run: typeof runs.$inferSelect, now: Date, where?: SQL) =>
   Effect.gen(function* () {
     const locked = yield* tx
       .select({ id: questions.id })
       .from(questions)
-      .where(and(eq(questions.runId, run.id), eq(questions.status, 'open')))
+      .where(and(eq(questions.runId, run.id), eq(questions.status, 'open'), where))
       .orderBy(asc(questions.id))
       .for('update')
 
-    if (locked.length === 0) return
+    if (locked.length === 0) return []
 
     const canceled = yield* tx
       .update(questions)
@@ -1255,7 +1273,16 @@ export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSe
           { id: question.id, name: question.stepKey, at: now, missionId: question.pmMissionId },
           { status: 'canceled' }
         )
+
+    return canceled
   })
+
+/**
+ * Cancels the open Questions of a Run that settled, since an answer would reach no one, recording `question.settled`
+ * for each one `openQuestion` opened.
+ */
+export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSelect, now: Date) =>
+  Effect.asVoid(cancelQuestionsIn(tx, run, now))
 
 /** The code Kitman refuses an answer to a human-only Question with, when anyone but a person gave it. */
 export const humanOnlyCode = 'HumanOnly'
@@ -1404,8 +1431,14 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     const approves = question.approvesChangeRequestId
     const deploys = question.approvesDeployId
 
-    // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy.
-    const resumes = question.deferredName !== null && !question.settlesAsEvent && approves === null && deploys === null
+    // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy. So does one
+    // about held work: its Run waits on the verification that pushes it.
+    const resumes =
+      question.deferredName !== null &&
+      !question.settlesAsEvent &&
+      approves === null &&
+      deploys === null &&
+      question.heldVerificationId === null
 
     if (approves !== null)
       yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)
@@ -1423,6 +1456,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
         : yield* confirmThroughQuestionIn(tx, { ...question, confirmsFeedbackDraftId: confirms }, answer, feedbackFiler)
 
     const now = yield* currentDate
+    const answeringAgent = answer.answeredByAgent ?? (answer.byAgent === true ? delegatedAgent : undefined)
 
     if (question.deferredName !== null && resumes)
       yield* resolveDeferred(
@@ -1443,7 +1477,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
           ...(answer.answeredByUserId === undefined ? undefined : { answeredByUserId: answer.answeredByUserId }),
           ...(answer.byDefault === undefined ? undefined : { byDefault: true }),
           ...(answer.byAuto === undefined ? undefined : { byAuto: true }),
-          ...(answer.answeredByAgent === undefined ? undefined : { answeredByAgent: answer.answeredByAgent }),
+          ...(answeringAgent === undefined ? undefined : { answeredByAgent: answeringAgent }),
           ...(answer.evidence === undefined ? undefined : { evidence: answer.evidence }),
           ...(feedbackId === undefined ? undefined : { feedbackId }),
           answeredAt: now.toISOString(),

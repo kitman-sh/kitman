@@ -53,6 +53,10 @@ const output = <A>(result: Exit.Exit<A, unknown>) => {
   return result.value
 }
 
+const notPublished = { code: 'loop_not_published', reason: 'Loop "conductor" is not published' }
+
+const leftOpen = [expect.stringContaining('is open for a person to merge')]
+
 describe('backport', () => {
   it('applies the change with no agent of its own, verifies, opens a ChangeRequest naming the original, and Conductor lands it', async () => {
     const { opened, activities } = host()
@@ -205,5 +209,37 @@ describe('backport', () => {
     })
     expect(opened).toEqual([])
     expect(run.childLaunches).toEqual([])
+  })
+
+  it('asks what to do with its ChangeRequest while Kitman finds no Conductor, which gets the same Input again', async () => {
+    const backporting = (answer: string) =>
+      Effect.runPromise(
+        testLoop(backport, {
+          input: { ...input, hold: true },
+          outputs: { apply: { status: 'applied', revision: 'b'.repeat(40), settled: [] } },
+          verifications: { verify: passing },
+          refusedChildren: { conductor: notPublished },
+          answers: { 'relanded/unpublished': answer },
+          children: { 'relanded/land': landed },
+          activities: host().activities
+        })
+      )
+
+    const takenOver = await backporting('Taken over')
+    const again = await backporting('Try again')
+
+    expect(output(takenOver.result)).toMatchObject({
+      status: 'opened',
+      changeRequest: { id: 'cr-200' },
+      unsettled: leftOpen
+    })
+    expect(output(again.result)).toMatchObject({ status: 'opened', landed })
+    expect(again.childLaunches).toEqual([
+      {
+        step: 'relanded/land',
+        loop: 'conductor',
+        input: { changeRequestId: 'cr-200', branch: 'release/1.x', offersBackports: false, hold: true }
+      }
+    ])
   })
 })

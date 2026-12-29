@@ -53,7 +53,8 @@ export const defaultSettings: Omit<RunnerSettings, 'failedWorkspaceRetentionHour
   checkRegistryImage: null,
   memoryGib: 'auto',
   cpuCores: 'auto',
-  previousHarnesses: []
+  previousHarnesses: [],
+  environmentDiskGib: 'auto'
 }
 
 /** Kitman answering the Runner's heartbeat with these settings. */
@@ -138,12 +139,15 @@ export const idleRunnerRpc: RunnerRpcClient = {
   workUnitHolds: () => Effect.succeed([]),
   reportSteer: () => Effect.void,
   reportSizes: () => Effect.void,
+  expectedSize: unexpected('expectedSize'),
   reportEnvironments: () => Effect.void,
   appendTranscript: () => Effect.void,
   createCheckpointFile: unexpected('createCheckpointFile'),
   checkpointFileParts: unexpected('checkpointFileParts'),
   completeCheckpointFile: unexpected('completeCheckpointFile'),
   saveCheckpoint: () => Effect.void,
+  askAboutRefusedPush: unexpected('askAboutRefusedPush'),
+  holdRefusedPush: unexpected('holdRefusedPush'),
   resumeCheckpoint: () => Effect.undefined,
   settledCheckpoints: Effect.succeed([]),
   forgetCheckpoints: () => Effect.void,

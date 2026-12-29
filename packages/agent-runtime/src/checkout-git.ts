@@ -20,6 +20,7 @@ import { DANGEROUS_DIRECTORIES, DANGEROUS_FILES } from '@anthropic-ai/sandbox-ru
 const commands = {
   apply: [],
   blame: [],
+  bundle: [],
   'cat-file': [],
   'check-attr': [],
   checkout: [],

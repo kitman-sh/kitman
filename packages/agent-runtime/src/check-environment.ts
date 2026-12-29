@@ -16,6 +16,7 @@ import * as Stream from 'effect/Stream'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
 import type { ChildProcessSpawner } from 'effect/process'
 import { isKeepableCheckFile } from './check-files'
+import { certificateVariables } from './certificate-trust'
 import type { CheckEnvironments } from './check-environments'
 import {
   type CheckPostgres,
@@ -27,7 +28,8 @@ import {
 import type { StallBound } from './check-stall'
 import { applyPatch, type Git, gitAlone, gitAt, gitIn, lfsObjectsOf, packCommits } from './checkout-git'
 import { preparing } from './checks-under-way'
-import { type OutputSink, type ProcessResult, timedOut } from './command'
+import { type OutputSink, type ProcessResult, timedOut, timedOutAfter, withNotes } from './command'
+import { refusedHostLine, refusedHostsSummary } from './egress/refusal'
 import {
   CheckEnvironmentLost,
   endedBy,
@@ -48,8 +50,11 @@ import {
   type EnvironmentWork,
   GiB
 } from './environment/engine'
+import type { EnvironmentSecrets } from './egress/policy'
+import { type EnvironmentSecretRefusal, secretsNotInHeader, secretsPerhapsNotInHeader } from './egress/secret-refusals'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
+import { environmentBundle } from './environment/environment-trust'
 import { RunningPostgres, type Snapshot, type SnapshotContent } from './environment-snapshots'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
 import type { ListedHosts } from './network-host-watch'
@@ -139,6 +144,9 @@ export type OfferedSnapshots = {
 
 export type EnvironmentLike = Pick<EnvironmentSpec, 'image' | 'cpus' | 'memory'>
 
+/** Read as each Environment is made, for it may have been renewed since. */
+export type RunnerCertificate = Effect.Effect<string, Error, FileSystem.FileSystem>
+
 /** Where one Work Unit's checks or commands are made an Environment, and what it may use. */
 export type CheckEnvironmentSpec = {
   readonly engine: EngineValue
@@ -151,6 +159,8 @@ export type CheckEnvironmentSpec = {
   readonly image?: EnvironmentImage | undefined
   readonly files: EngineFiles
   readonly work: CheckEnvironmentWork
+  /** The certificate of the Runner's authority, in PEM, which every Environment but one for `preparation` trusts. */
+  readonly certificate: RunnerCertificate
   /** What they may connect to whatever Kitman lists, and may not once it blocks it. */
   readonly network: Omit<Parameters<typeof environmentNetworkHosts>[0], 'blocked' | 'providerHosts'> & {
     /** Those that may have a private address. */
@@ -229,6 +239,8 @@ export type EnvironmentCall = {
   readonly timeout: Duration.Input
   readonly onOutput?: OutputSink | undefined
   readonly stall?: StallBound | undefined
+  /** The Secrets whose references `env` holds, which Egress swaps while the script runs, as each change has them. */
+  readonly secrets?: SubscriptionRef.SubscriptionRef<EnvironmentSecrets> | undefined
 }
 
 const root = environmentRoot
@@ -246,6 +258,8 @@ const StepNote = Schema.Struct({
   checkout: Schema.Int,
   processesId: Schema.optionalKey(Schema.String),
   reaped: Schema.optionalKey(Schema.Boolean),
+  /** When a script began, in milliseconds since the epoch. */
+  startedAt: Schema.optionalKey(Schema.Finite),
   /** The run of Egress a script began under; none when no Egress answered. */
   egressStart: Schema.optionalKey(Schema.String),
   /** What the Environment's Docker held as a script that uses it began. */
@@ -284,6 +298,13 @@ export type LeftChecks = {
   /** In the order they started. */
   readonly steps: readonly LeftStep[]
 }
+
+/** How often Egress is asked whether a script sent a Secret where it cannot be swapped. */
+const refusalsEvery = '1 second'
+
+/** Whether `refusal` was surely of a connection to its Secret's own host, which stops and fails the work. */
+const isNotInHeader = ({ reason, host }: EnvironmentSecretRefusal) =>
+  reason === 'secret_not_in_header' && host !== undefined
 
 const digestOf = (...parts: readonly unknown[]) => sha256Hex(encodeUnknownJsonStringSync(parts))
 
@@ -336,6 +357,8 @@ const makingOf = (
         spec.project === undefined ? yield* defaultImage : projectImageName(spec.project),
         size.cpus,
         size.memory,
+        // The commands' variables name it, so none may carry on in an Environment without it.
+        environmentBundle,
         allowed.toSorted(),
         privateHosts.toSorted(),
         blocked.map(({ host, level }) => `${host} ${level}`).toSorted()
@@ -548,12 +571,52 @@ const markedProcesses = `marked() {
   grep -lzE "^${workUnitVariable}=(.*:)?$1(:.*)?$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3
 }`
 
-/** Stops what `$1` left running: with SIGTERM, then after 10 seconds with SIGKILL. */
-const reap = `${markedProcesses}
+/**
+ * Looks in `/proc` at the processes `$2`: prints `left <pid>` for one that `$1` started, and `hidden <pid>` for one that
+ * showed no environment though it may have one, as while it starts a program or ends. What marks a process and whether
+ * it showed anything come from one read of its environment, as it may start another program before a second.
+ * One that wrote its title over its environment, as Postgres does, shows empty lines and is not hidden.
+ * In its `stat`, `start_code` ($24) is 0 until its environment, from $48 to $49, is in place; 0x200000 in $7 is a kernel
+ * thread. Each entry becomes one line, as a process's name and its variables may hold newlines, and `uniq` leaves one
+ * of the thousands of empty lines a title can make.
+ */
+const lookAtProcesses = `look() {
+  LC_ALL=C grep -azH '' $(printf '%s/environ ' $2) $(printf '%s/stat ' $2) 2>/dev/null | tr '\\0\\n' '\\n ' | LC_ALL=C uniq |
+    LC_ALL=C awk -v mark="^[0-9]+/environ:${workUnitVariable}=(.*:)?$1(:.*)?$" '
+    { pid = $0 + 0 }
+    /^[0-9]+[/]environ:/ {
+      shown[pid] = 1
+      if ($0 ~ mark) print "left", pid
+      next
+    }
+    {
+      sub(/^.*[)] /, "")
+      ended = $1 ~ /[ZX]/
+      kernel = int($7 / 2097152) % 2
+      bare = $24 != 0 && $48 == $49
+      if (!(pid in shown) && !ended && !kernel && !bare) print "hidden", pid
+    }'
+}`
+
+/**
+ * Stops what `$1` left running: with SIGTERM, then after 10 seconds with SIGKILL. Only what ran at the first look gets
+ * SIGTERM, as what starts later may be the cleanup of a process that got it.
+ */
+const reap = `${lookAtProcesses}
+cd /proc || exit 1
 i=0
-while left=$(marked "$1") && [ -n "$left" ]; do
-  if [ $i -eq 0 ]; then kill -TERM $left 2>/dev/null; fi
-  if [ $i -ge 100 ]; then kill -KILL $left 2>/dev/null; fi
+while :; do
+  seen=$(look "$1" "$(echo [0-9]*)")
+  left=$(echo "$seen" | sed -n 's/^left //p')
+  hidden=$(echo "$seen" | sed -n 's/^hidden //p')
+  [ -n "$left$hidden" ] || break
+  [ $i -gt 0 ] || unasked=" $(echo $left $hidden) "
+  for pid in $left; do
+    case $unasked in *" $pid "*) ;; *) continue ;; esac
+    kill -TERM "$pid" 2>/dev/null
+    unasked="\${unasked%% $pid *} \${unasked#* $pid }"
+  done
+  if [ $i -ge 100 ] && [ -n "$left" ]; then kill -KILL $left 2>/dev/null; fi
   [ $i -lt 120 ] || break
   i=$((i + 1))
   sleep 0.1
@@ -605,11 +668,17 @@ const networkRetries = Schedule.min([Schedule.exponential('200 millis'), Schedul
 /** Go's words for a connection that Egress closed, by the host it was for. */
 const refusedConnection = /"https?:\/\/([^/"\s:]+)[^"\s]*": (?:read tcp \S+: read: connection reset by peer|EOF)/gu
 
+/** Docker's words around the answer Egress gave it in a registry's place. */
+const answeredRefusal =
+  /(?:denied: |403 response body.*)Kitman refused the connection to ([^\s:]+): |unexpected status from [A-Z]+ request to https?:\/\/([^/"\s:]+)\S*: 403 Forbidden/gu
+
 /** Names the registries Docker could not pull from because they are not among `hosts`; `undefined` without any. */
 export const refusedPull = (output: string, hosts: readonly string[]) => {
-  const refused = [...new Set([...output.matchAll(refusedConnection)].flatMap(([, host]) => host ?? []))].filter(
-    host => !hosts.some(listed => networkHostsOverlap(listed, host))
+  const named = [...output.matchAll(refusedConnection), ...output.matchAll(answeredRefusal)].flatMap(
+    ([, host, requested]) => host ?? requested ?? []
   )
+
+  const refused = [...new Set(named)].filter(host => !hosts.some(listed => networkHostsOverlap(listed, host)))
 
   return refused.length === 0
     ? undefined
@@ -845,6 +914,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     } = shell
 
     const network = networkNow(spec)
+    // What is prepared holds no Secret, and a snapshot would keep the certificate past its renewal.
+    const isTrusting = spec.work.kind !== 'preparation'
     const dockerReadyWithin = spec.dockerReadyWithin ?? '60 seconds'
     let left = spec.left?.steps ?? []
     let made = Math.max(0, ...left.map(({ number }) => number))
@@ -870,9 +941,20 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     let postgresId: string | undefined
     /** One an earlier attempt started, which may be gone. */
     let takenPostgres: string | undefined
+    /** Whether Egress may still swap what an earlier attempt's script held. */
+    let mayHoldSecrets = spec.left !== undefined
 
     const refusedPullNow = (output: string) =>
       Effect.map(network, ({ allowed, privateHosts = [] }) => refusedPull(output, [...allowed, ...privateHosts]))
+
+    /** The hosts the Environment was refused since `startedAt`. */
+    const refusedHostsSince = (environment: string, startedAt: number) =>
+      engine.refusedHosts(environment).pipe(
+        Effect.map(refused => refused.filter(({ at }) => at >= startedAt)),
+        Effect.catch(({ message }) =>
+          Effect.as(Effect.logWarning('refused_hosts_unread', { environment, reason: message }), [])
+        )
+      )
 
     /** Holds the Environment, which has `applied`, to each new list, trying the newest again until it is taken. */
     const followNetwork = (environment: string, applied: EnvironmentNetwork) => {
@@ -895,6 +977,50 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         )
       ).pipe(Effect.ignore)
     }
+
+    const giveSecrets = (environment: string, secrets: EnvironmentSecrets) =>
+      Effect.suspend(() => {
+        const isHolding = Object.keys(secrets).length > 0
+
+        if (!isHolding && !mayHoldSecrets) return Effect.void
+
+        return lost(engine.setSecrets(environment, secrets)).pipe(
+          Effect.tap(() => Effect.sync(() => (mayHoldSecrets = isHolding)))
+        )
+      })
+
+    /** Gives Egress, which has `applied`, each change of `secrets`, trying the newest again until it is taken. */
+    const followSecrets = (
+      environment: string,
+      secrets: SubscriptionRef.SubscriptionRef<EnvironmentSecrets>,
+      applied: EnvironmentSecrets
+    ) => {
+      let held = applied
+
+      const applyNewest = Effect.gen(function* () {
+        const newest = yield* SubscriptionRef.get(secrets)
+
+        if (newest === held) return
+        yield* engine.setSecrets(environment, newest)
+        held = newest
+      })
+
+      return Stream.runForEach(SubscriptionRef.changes(secrets), () =>
+        applyNewest.pipe(
+          Effect.tapError(({ message }) =>
+            Effect.logWarning('check_environment_secrets_not_changed', { environment, reason: message })
+          ),
+          Effect.retry({ while: ({ _tag }) => _tag !== 'EnvironmentLost', schedule: networkRetries })
+        )
+      ).pipe(Effect.ignore)
+    }
+
+    /** What Egress refused of a script that began at `since` because of a Secret, by `until` if that is over. */
+    const refusedSince = (environment: string, since: number, until = Infinity) =>
+      engine.secretRefusals(environment).pipe(
+        Effect.map(refusals => refusals.filter(({ firstAt, lastAt }) => lastAt >= since && firstAt <= until)),
+        Effect.orElseSucceed(() => [])
+      )
 
     const signedNote = (environment: string, note: typeof Note.Type) => environments.sign(environment, encodeNote(note))
 
@@ -990,6 +1116,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         const work = environmentWork(spec.work)
         const lfsObjects = yield* lfsObjectsHeld(spec.repository)
         lfsObjectNames = lfsObjects.map(({ name }) => name)
+        const certificate = isTrusting ? yield* lost(spec.certificate) : undefined
 
         const { image, check } =
           project === undefined || spec.work.id === undefined
@@ -1020,6 +1147,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         const readied = (environment: string, from?: Snapshot) =>
           Effect.gen(function* () {
             yield* check(environment)
+
+            if (certificate !== undefined) yield* lost(engine.trust(environment, certificate))
             yield* bringLinkProbe(environment)
             yield* bringRepository(environment, lfsObjects, from)
 
@@ -1280,25 +1409,22 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         )
 
         const inside = (args: readonly string[], timeout: Duration.Input) =>
-          docker(environment, args, timeout).pipe(
-            unlessEgressStopped,
-            Effect.flatMap(({ exitCode, output }) =>
-              exitCode === 0
-                ? Effect.succeed(output)
-                : Effect.flatMap(refusedPullNow(output), refused =>
-                    Effect.fail(
-                      new CheckPostgresUnavailable({
-                        reason: [
-                          `docker ${args[0]} failed${exitCode === undefined ? '' : ` with exit code ${exitCode}`}: ${output.trim().slice(-500)}`,
-                          refused
-                        ]
-                          .filter(Boolean)
-                          .join('\n')
-                      })
-                    )
-                  )
-            )
-          )
+          Effect.gen(function* () {
+            const startedAt = yield* Clock.currentTimeMillis
+            const { exitCode, output } = yield* docker(environment, args, timeout).pipe(unlessEgressStopped)
+
+            if (exitCode === 0) return output
+
+            return yield* new CheckPostgresUnavailable({
+              reason: [
+                `docker ${args[0]} failed${exitCode === undefined ? '' : ` with exit code ${exitCode}`}: ${output.trim().slice(-500)}`,
+                yield* refusedPullNow(output),
+                ...refusedHostsSummary(yield* refusedHostsSince(environment, startedAt))
+              ]
+                .filter(Boolean)
+                .join('\n')
+            })
+          })
 
         const startedNow = Effect.gen(function* () {
           yield* dockerReady(environment)
@@ -1453,6 +1579,16 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             return { ...noted, dockerHeld: yield* heldByDocker(environment) }
           })
 
+          const { secrets } = call
+          let given: EnvironmentSecrets = {}
+
+          const giveNewest = Effect.gen(function* () {
+            given = secrets === undefined ? {} : yield* SubscriptionRef.get(secrets)
+            yield* giveSecrets(environment, given)
+          })
+
+          const startedBefore = made
+
           const started = yield* begun(
             environment,
             digestOf(
@@ -1466,8 +1602,13 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             Effect.gen(function* () {
               const noted = yield* prepared
               const start = yield* egressStart
+              yield* giveNewest
 
-              return start === undefined ? noted : { ...noted, egressStart: start }
+              return {
+                ...noted,
+                startedAt: yield* Clock.currentTimeMillis,
+                ...(start === undefined ? undefined : { egressStart: start })
+              }
             }),
             place => ({
               command: [
@@ -1482,6 +1623,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               ],
               ...(call.name === undefined ? undefined : { name: call.name }),
               env: {
+                ...(isTrusting ? certificateVariables(environmentBundle) : undefined),
                 ...call.env,
                 KITMAN_RUN_FILES_DIR: `${scratchPath(place.number)}/files`,
                 TMPDIR: `${scratchPath(place.number)}/tmp`
@@ -1490,7 +1632,12 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           )
 
           checkouts.set(worktree, { ...checkout, number: started.checkout })
-          const { number, processesId = call.processesId, ranMillis } = started
+          const { number, processesId = call.processesId, ranMillis, startedAt } = started
+          // An earlier attempt went on to a later step, which may hold Secrets of its own.
+          const isLast = left.length === 0
+
+          // The values it began with may have been replaced since.
+          if (isLast && started.number <= startedBefore && !started.ended) yield* giveNewest
           const scratch = scratchPath(number)
           const command = Effect.succeed(started.command)
           const takenUpAt = yield* Clock.currentTimeMillis
@@ -1515,40 +1662,99 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                       Effect.map(Number),
                       Effect.orElseSucceed(() => undefined)
                     )
-                  }
+                  },
+            timeout
           }).pipe(
-            Effect.timeoutOrElse({
-              duration: timeout,
-              orElse: () =>
-                Effect.as(
-                  lost(
+            Effect.tap(ran =>
+              ran.exitCode === undefined && !('stalled' in ran)
+                ? lost(
                     engine.run(environment, { command: ['true'], note: signedNote(environment, { timedOut: number }) })
-                  ),
-                  timedOut
-                )
-            })
+                  )
+                : Effect.void
+            )
           )
 
           const stoppedBefore = Effect.gen(function* () {
             yield* own(environment, reap, processesId)
-            yield* observed(command, { onOutput: call.onOutput }).pipe(Effect.timeoutOption(transferTimeout))
+            const printed = yield* observed(command, { onOutput: call.onOutput, timeout: transferTimeout })
 
-            return timedOut
+            return printed.exitCode === undefined ? printed : timedOutAfter(printed.output)
           })
 
-          const over = yield* ranTooLong ? stoppedBefore : followed
+          const stopOnceNotInHeader = (since: number) =>
+            refusedSince(environment, since).pipe(
+              Effect.map(refusals => refusals.some(isNotInHeader)),
+              Effect.repeat({ until: Boolean, schedule: Schedule.spaced(refusalsEvery) }),
+              Effect.andThen(own(environment, reap, processesId)),
+              Effect.ignore
+            )
+
+          const followedWithSecrets =
+            secrets === undefined || startedAt === undefined || started.ended
+              ? followed
+              : Effect.gen(function* () {
+                  yield* Effect.forkScoped(followSecrets(environment, secrets, given))
+                  yield* Effect.forkScoped(stopOnceNotInHeader(startedAt))
+
+                  return yield* followed
+                }).pipe(Effect.scoped)
+
+          const over = yield* ranTooLong ? stoppedBefore : followedWithSecrets
           // An earlier attempt did so already before it went on to a later step.
-          const ended = left.length === 0 ? yield* unlessEgressStoppedSince(started.egressStart, over) : over
+          const exited = isLast ? yield* unlessEgressStoppedSince(started.egressStart, over) : over
+
+          const secretRefusals =
+            secrets === undefined || startedAt === undefined
+              ? []
+              : yield* refusedSince(environment, startedAt, isLast ? undefined : startedAt + (ranMillis ?? 0))
+
+          const notInHeader = secretRefusals.filter(isNotInHeader).map(({ reference }) => reference)
+
+          const perhapsNotInHeader = secretRefusals.filter(
+            ({ reason, host }) => reason === 'secret_not_in_header' && host === undefined
+          )
+
+          const ended =
+            notInHeader.length === 0
+              ? exited
+              : { exitCode: exited.exitCode === undefined ? 1 : exited.exitCode || 1, output: exited.output }
 
           const ranFor =
             ranMillis === undefined
               ? undefined
               : { ranMillis: ranMillis + (started.ended ? 0 : (yield* Clock.currentTimeMillis) - takenUpAt) }
 
-          const refused = ended.exitCode === 0 ? undefined : yield* refusedPullNow(ended.output)
-          const ran = refused === undefined ? ended : { ...ended, output: `${ended.output.trimEnd()}\n${refused}\n` }
+          const secretLines =
+            ended.exitCode === 0
+              ? []
+              : [
+                  ...secretRefusals.flatMap(({ reason, reference, host, detail }) =>
+                    reason === 'secret_refused' ? [`secret_refused: ${reference} to ${host}: ${detail}`] : []
+                  ),
+                  ...(perhapsNotInHeader.length === 0 ? [] : [secretsPerhapsNotInHeader(perhapsNotInHeader)]),
+                  ...(notInHeader.length === 0 ? [] : [secretsNotInHeader(notInHeader)])
+                ]
 
-          if (refused !== undefined) yield* call.onOutput?.(new TextEncoder().encode(`\n${refused}\n`)) ?? Effect.void
+          const refusedPulls = ended.exitCode === 0 ? undefined : yield* refusedPullNow(ended.output)
+
+          // What a measure or command that ended well prints is its result.
+          const refusedHosts =
+            startedAt === undefined || (spec.work.kind !== 'check' && ended.exitCode === 0)
+              ? []
+              : yield* refusedHostsSince(environment, startedAt)
+
+          const withRefusals = (hostLines: readonly string[]) =>
+            [...(refusedPulls === undefined ? [] : [refusedPulls]), ...hostLines, ...secretLines].join('\n')
+
+          const summary = withRefusals(refusedHostsSummary(refusedHosts))
+          const ran = summary === '' ? ended : withNotes(ended, summary)
+
+          // The whole output is kept beside its tail, so it has room for every host.
+          if (summary !== '')
+            yield* (
+              call.onOutput?.(new TextEncoder().encode(`\n${withRefusals(refusedHosts.map(refusedHostLine))}\n`)) ??
+                Effect.void
+            )
 
           if (call.reaped) {
             yield* own(environment, reap, processesId)
@@ -1557,8 +1763,10 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             yield* own(environment, 'rm -rf "$1/tmp" "$1/listed" 2>/dev/null || :', scratch)
           }
 
+          if (isLast) yield* giveSecrets(environment, {})
+
           // An earlier attempt did so already before it went on to a later step.
-          if (started.dockerHeld !== undefined && left.length === 0) yield* emptyDocker(environment, started.dockerHeld)
+          if (started.dockerHeld !== undefined && isLast) yield* emptyDocker(environment, started.dockerHeld)
 
           return { ...ran, ...ranFor }
         }).pipe(preparing)

@@ -7,6 +7,9 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { EgressUnavailable } from '../egress/control'
+import type { EnvironmentSecrets } from '../egress/policy'
+import type { RefusedHost } from '../egress/refusal'
+import type { EnvironmentSecretRefusal } from '../egress/secret-refusals'
 import {
   type Command,
   CommandEvent,
@@ -69,6 +72,11 @@ export const makeInMemoryEngine = (
   /** What was saved, by the file it was saved to. */
   const snapshots = new Map<string, Pick<Held, 'spec' | 'files'>>()
   const ran: InMemoryCommand[] = []
+  const trusted = new Map<string, string>()
+  const secrets = new Map<string, EnvironmentSecrets>()
+  const secretsGiven: EnvironmentSecrets[] = []
+  const refusals = new Map<string, readonly EnvironmentSecretRefusal[]>()
+  const refusedHosts = new Map<string, Map<string, RefusedHost>>()
   const answers = Latch.makeUnsafe(true)
   let made = 0
   let egressRuns = true
@@ -201,6 +209,7 @@ export const makeInMemoryEngine = (
 
         move(found, 'running')
       }),
+    trust: (id, certificate) => Effect.map(running(id, 'trust a certificate'), () => void trusted.set(id, certificate)),
     pause: id =>
       Effect.gen(function* () {
         const found = yield* live(id)
@@ -322,6 +331,13 @@ export const makeInMemoryEngine = (
       Effect.map(held(id), found => {
         found.spec = { ...found.spec, network }
       }),
+    setSecrets: (id, given) =>
+      Effect.map(held(id), () => {
+        secrets.set(id, given)
+        secretsGiven.push(given)
+      }),
+    secretRefusals: id => Effect.map(held(id), () => refusals.get(id) ?? []),
+    refusedHosts: id => Effect.map(held(id), () => [...(refusedHosts.get(id)?.values() ?? [])]),
     version: Effect.as(reached, 'in-memory'),
     egressStart: Effect.suspend(() =>
       egressRuns
@@ -335,6 +351,16 @@ export const makeInMemoryEngine = (
     layer: Layer.succeed(Engine, engine),
     /** Every command run so far. */
     ran,
+    /** The certificate each Environment was last given to trust, whether or not it was removed since. */
+    trusted,
+    /** The Secrets each Environment has now, and all that any was given so far, in order. */
+    secrets,
+    secretsGiven,
+    /** Has Egress refuse something of an Environment because of a Secret, now. */
+    refuse: (environment: string, refused: Omit<EnvironmentSecretRefusal, 'firstAt' | 'lastAt'>) =>
+      Effect.map(Clock.currentTimeMillis, now => {
+        refusals.set(environment, [...(refusals.get(environment) ?? []), { ...refused, firstAt: now, lastAt: now }])
+      }),
     /** What each Environment not yet removed was created with, and the network it has now. */
     spec: (environment: string) => environments.get(environment)?.spec,
     /** Stops the Engine's service: operations wait for `startService`, then fail with `EngineUnavailable`. */
@@ -349,6 +375,12 @@ export const makeInMemoryEngine = (
         found.loss = loss
         move(found, 'stopped')
         yield* endCommands(found)
+      }),
+    /** Has Egress refuse an Environment a host, now. */
+    refuseHost: (environment: string, refused: Omit<RefusedHost, 'at'>) =>
+      Effect.map(Clock.currentTimeMillis, at => {
+        const hosts = refusedHosts.get(environment) ?? new Map<string, RefusedHost>()
+        refusedHosts.set(environment, hosts.set(refused.host, { ...refused, at }))
       }),
     stopEgress: Effect.sync(() => void (egressRuns = false)),
     startEgress: Effect.sync(() => {
