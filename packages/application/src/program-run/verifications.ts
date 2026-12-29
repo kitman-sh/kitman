@@ -4,6 +4,7 @@ import {
   journalFailure,
   type ApprovedCheck,
   type CheckEvidence,
+  type CheckStall,
   type RepositoryCheck,
   type SelectedCheck,
   type VerifyTier,
@@ -46,6 +47,7 @@ import {
   type TreeEvidence,
   type ProgramCrash,
   type RanOutOfMemory,
+  type StalledCheck,
   type WorkSize,
   type WorkUnitFailureClass
 } from '@kitman/core'
@@ -120,7 +122,6 @@ import {
   heldOrOffered,
   noLease,
   maxProgramCrashes,
-  releaseLease,
   requireLease,
   requireGranted,
   anyRow,
@@ -309,7 +310,8 @@ export interface VerificationsStore {
    * Gives the verification back to be offered again; a command, which may have changed something, ends interrupted, save
    * one whose finished work is held. One
    * its Runner could not run, such as a check that stalled, comes back `crashed`: a lost Runner, and the
-   * `maxProgramCrashes`th in a row, or one lost on too many Runners, fails saying why.
+   * `maxProgramCrashes`th in a row, one whose check stalled on as many tries, or one lost on too many Runners, fails
+   * saying why. The checks that finished before one stalled keep their results for the next try.
    */
   readonly releaseVerification: (lease: ProgramLease, crashed?: ProgramCrash) => Effect.Effect<void, Error>
   /**
@@ -1184,10 +1186,12 @@ export const verificationsStore = ({
 
       if (released === undefined || !endsWithItsRunner(released))
         return yield* crashed === undefined
-          ? Effect.asVoid(releaseLease(db, lease, 'verification'))
+          ? db.transaction(tx => giveBackStopped(tx, lease))
           : db
               .transaction(tx =>
-                Effect.flatMap(currentDate, now => giveBackUnrun(tx, lease, crashed, now, storedFailureSummary))
+                Effect.flatMap(currentDate, now =>
+                  giveBackUnrun(tx, lease, crashed, now, { storedFailureSummary, redactorFor })
+                )
               )
               .pipe(noticed)
 
@@ -1328,6 +1332,7 @@ export const verificationsStore = ({
             revision: verificationEvidence.revision,
             readsTarget: verificationEvidence.readsTarget,
             createdAt: verificationEvidence.createdAt,
+            verificationId: verificationEvidence.verificationId,
             durationMs: verificationEvidence.durationMs,
             name: verificationEvidence.name,
             command: verificationEvidence.command,
@@ -1348,7 +1353,13 @@ export const verificationsStore = ({
                 sql`${verificationEvidence.readsTarget} = false`,
                 targetHead === undefined
                   ? undefined
-                  : and(eq(verificationEvidence.targetHead, targetHead), eq(verificationEvidence.status, 'passed'))
+                  : and(
+                      eq(verificationEvidence.targetHead, targetHead),
+                      or(
+                        eq(verificationEvidence.status, 'passed'),
+                        eq(verificationEvidence.verificationId, verification.id)
+                      )
+                    )
               )
             )
           )
@@ -1367,19 +1378,25 @@ export const verificationsStore = ({
         const proves = (stored: (typeof known)[number]) =>
           stored.tree !== headTree || stored.status === 'failed' || findsBreaks(stored.name) || stored.createdAt > since
 
+        const finishedEarlier = (stored: Pick<(typeof known)[number], 'verificationId' | 'createdAt'>) =>
+          stored.verificationId === verification.id &&
+          (verification.resumedAt === null || stored.createdAt > verification.resumedAt)
+
         // A pipeline can fail on its network or services, so its failure is run again rather than reused.
         // Evidence of a check of this name and command from another directory is not this check's.
         // A check that could not start may start once the checkout is set up, so it runs again, as one an agent named
-        // does at the head when it ran no test: its `partOf` may give it the service that test skipped for.
+        // does at the head when it ran no test: its `partOf` may give it the service that test skipped for. A
+        // result this verification already got since it last resumed is not run again.
         const held = known.flatMap(({ environmentJudged, ...stored }) => {
           const entry = { tree: stored.tree, name: stored.name, command: stored.command }
 
           return readsTarget(verification, entry) !== stored.readsTarget ||
             !proves({ ...stored, environmentJudged }) ||
-            (stored.status === 'failed' && reruns(verification, entry)) ||
-            couldNotStart(stored) ||
-            (stored.tree === headTree && suggestedRanNone(verification, stored)) ||
-            stored.workingDirectory !== directoryOf(verification, entry)
+            stored.workingDirectory !== directoryOf(verification, entry) ||
+            (!finishedEarlier(stored) &&
+              ((stored.status === 'failed' && reruns(verification, entry)) ||
+                couldNotStart(stored) ||
+                (stored.tree === headTree && suggestedRanNone(verification, stored))))
             ? []
             : [
                 {
@@ -1669,7 +1686,10 @@ export const verificationsStore = ({
         const baseline =
           outcome.evidence.baseline === undefined ? undefined : redactedTreeEvidence(redact, outcome.evidence.baseline)
 
-        yield* requireCheckFiles(tx, verification, outcome.evidence)
+        yield* requireCheckFiles(tx, verification, [
+          outcome.evidence.head,
+          ...(outcome.evidence.baseline === undefined ? [] : [outcome.evidence.baseline])
+        ])
         yield* recordEvidence(tx, verification, head)
 
         if (baseline !== undefined) yield* recordEvidence(tx, verification, baseline)
@@ -1909,21 +1929,74 @@ const endOutOfMemory = (tx: Transaction, verification: Verification, ran: RanOut
     yield* countAttempt(tx, verification, now)
   })
 
+/** A verification whose Runner stopped, offered again. Its checks start over, so those are a try of their own. */
+const giveBackStopped = (tx: Transaction, lease: ProgramLease) =>
+  Effect.gen(function* () {
+    const verification = yield* requireVerificationLease(tx, lease)
+    const now = yield* currentDate
+
+    yield* tx
+      .update(workUnits)
+      .set({ ...noLease, consecutiveCrashes: 0, updatedAt: now })
+      .where(eq(workUnits.id, verification.id))
+
+    if (verification.requestJson !== null) yield* countAttempt(tx, verification, now)
+  })
+
+/** Records the results of the checks that finished before `stalled`, and that it stalled; why to end, once it did too often. */
+const recordStall = (
+  tx: Transaction,
+  verification: Verification,
+  { check, silentMs, finished }: StalledCheck,
+  now: Date,
+  redactorFor: StoreContext['redactorFor']
+) =>
+  Effect.gen(function* () {
+    const redact = yield* redactorFor(verification.runId)
+    yield* requireCheckFiles(tx, verification, finished)
+
+    // SAFETY: storable keeps every key, array and non-string value, and only drops characters from strings.
+    for (const tree of storable(finished.map(treeWithStorableTestIds)) as readonly TreeEvidence[])
+      yield* recordEvidence(tx, verification, redactedTreeEvidence(redact, tree))
+
+    const stalls: readonly CheckStall[] = [
+      ...verification.stallsJson,
+      { check, silentMs, attempt: verification.attempt, stalledAt: now.toISOString() }
+    ]
+
+    yield* tx.update(runVerifications).set({ stallsJson: stalls }).where(eq(runVerifications.id, verification.id))
+
+    const { resumedAt } = verification
+
+    const tries = stalls.filter(
+      stall => stall.check === check && (resumedAt === null || Date.parse(stall.stalledAt) > resumedAt.getTime())
+    ).length
+
+    return tries < maxProgramCrashes ? undefined : `The check "${check}" stalled on ${tries} tries, as many as it gets`
+  })
+
 /** A verification its Runner could not run, offered again as a lost Runner's, unless it keeps coming back unrun. */
 const giveBackUnrun = (
   tx: Transaction,
   lease: ProgramLease,
   crashed: ProgramCrash,
   now: Date,
-  storedFailureSummary: StoreContext['storedFailureSummary']
+  { storedFailureSummary, redactorFor }: Pick<StoreContext, 'storedFailureSummary' | 'redactorFor'>
 ) =>
   Effect.gen(function* () {
     const verification = yield* requireVerificationLease(tx, lease)
     const unit = yield* requireLease(tx, lease, 'verification')
     const consecutiveCrashes = unit.consecutiveCrashes + 1
+
+    const keepsStalling =
+      crashed.stalled === undefined
+        ? undefined
+        : yield* recordStall(tx, verification, crashed.stalled, now, redactorFor)
+
     const stopsItsRunners = yield* recordLostRunner(tx, { verification, unit }, now, unrunLead)
 
     const failure =
+      keepsStalling ??
       stopsItsRunners ??
       (consecutiveCrashes >= maxProgramCrashes ? `${unrunLead} ${consecutiveCrashes} times in a row` : undefined)
 
@@ -2187,11 +2260,9 @@ export const refuseWaitingDeploy = (
   })
 
 /** Fails unless every file the evidence lists was kept by this verification. */
-const requireCheckFiles = (tx: Transaction, verification: Verification, evidence: VerificationEvidence) =>
+const requireCheckFiles = (tx: Transaction, verification: Verification, trees: readonly TreeEvidence[]) =>
   Effect.gen(function* () {
-    const fileIds = [
-      ...new Set([...evidence.head.checks, ...(evidence.baseline?.checks ?? [])].flatMap(check => check.fileIds ?? []))
-    ]
+    const fileIds = [...new Set(trees.flatMap(tree => tree.checks).flatMap(check => check.fileIds ?? []))]
 
     if (fileIds.length === 0) return
 
@@ -2467,7 +2538,21 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
 
     if (rerun.length > 0) yield* recordOver(rerun, sql`(${eq(verificationEvidence.status, 'failed')} OR ${outdated})`)
 
-    if (ofTarget.length > 0) yield* tx.insert(verificationEvidence).values(ofTarget)
+    if (ofTarget.length > 0) {
+      // An earlier try's, of a target that has moved since.
+      yield* tx.delete(verificationEvidence).where(
+        and(
+          eq(verificationEvidence.verificationId, verification.id),
+          eq(verificationEvidence.treeFingerprint, evidence.tree),
+          sql`${verificationEvidence.readsTarget} = true`,
+          inArray(
+            verificationEvidence.name,
+            ofTarget.map(row => row.name)
+          )
+        )
+      )
+      yield* tx.insert(verificationEvidence).values(ofTarget)
+    }
   })
 
 type RanCheck = Pick<typeof verificationEvidence.$inferSelect, 'status' | 'exitCode' | 'outputTail' | 'testsJson'>

@@ -24,7 +24,7 @@ import { LoopOutline } from '@kitman/core/loop-outline'
 import type { RunKitPin } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
-import { kits, kitVersions, type runs } from '@kitman/db'
+import { kits, kitVersions, runs } from '@kitman/db'
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -275,6 +275,58 @@ export const resolveProgramLoop = (
   Effect.map(loopListings(db, input), listings =>
     resolveLayered(input.loop, listings, input.below === undefined ? {} : { below: input.below })
   )
+
+/**
+ * The Loop a Child Run of `parentRunId` runs: as `resolveProgramLoop` finds it, else as the Kit version the parent
+ * started on declares it, which a Kit update may have renamed or removed since. A Kit removed since starts nothing more,
+ * and a Team's Kit reaches no other Team.
+ */
+export const resolveChildLoop = (
+  db: Reader,
+  input: LoopScope & { readonly loop: string; readonly parentRunId: string }
+) =>
+  Effect.gen(function* () {
+    const current = yield* resolveProgramLoop(db, input)
+
+    if (current !== undefined) return current
+
+    const [pinned] = yield* db
+      .select({
+        teamId: runs.teamId,
+        layer: runs.loopLayer,
+        versionId: kitVersions.id,
+        digest: kitVersions.bundleDigest,
+        manifest: sql<JsonValue | null>`jsonb_path_query_first(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop)', jsonb_build_object('loop', ${input.loop}::text))`,
+        deployedAt: kitVersions.deployedAt
+      })
+      .from(runs)
+      .innerJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
+      .where(
+        and(
+          eq(runs.id, input.parentRunId),
+          eq(runs.workspaceId, input.workspaceId),
+          inArray(kitVersions.status, ['current', 'superseded'])
+        )
+      )
+      .limit(1)
+
+    if (pinned === undefined || pinned.layer === null) return undefined
+
+    if (pinned.layer === 'team' && pinned.teamId !== (input.teamId ?? null)) return undefined
+
+    if (pinned.manifest === null) return undefined
+
+    return {
+      layer: pinned.layer,
+      entry: {
+        id: input.loop,
+        digest: pinned.digest,
+        manifest: pinned.manifest,
+        publishedAt: pinned.deployedAt,
+        kitVersion: { id: pinned.versionId }
+      } satisfies LoopListing
+    }
+  })
 
 /** The Loop a dev version declares, which only the person who built it may run. */
 export const devLoop = (
