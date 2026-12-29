@@ -392,6 +392,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- |
 | `Published` | result | `tag`, `revision`, `url` |
 | `TagTaken` | error | `tag`, `reason`, `releasedByOther` |
+| `Rejected` | error | `reason` |
 
 ### `adopt`
 

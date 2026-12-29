@@ -201,7 +201,7 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect([
       ...new Set(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : [])))
-    ]).toEqual(['ready', 'deploy', 'gate', 'cut', 'notes', 'adopt', 'approve', 'land', 'publish'])
+    ]).toEqual(['deploy', 'gate', 'cut', 'notes', 'adopt', 'ready', 'approve', 'land', 'publish'])
 
     const statuses = new Set(own.flatMap(node => (node.kind === 'end' ? (node.statuses ?? []) : [])))
 
