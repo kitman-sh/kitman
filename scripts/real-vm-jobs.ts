@@ -78,7 +78,10 @@ const alsoCovered = [
   'apps/cli/{real-vm-tests,vitest.config}.ts',
   'apps/cli/src/{share-images,shared-images.test-global-setup}.ts',
   'packages/agent-runtime/src/{egress,environment}/*',
+  // Only the files that bring the whole Runner together name these, and `reachedFrom` does not follow those. Add one here
+  // when a real-VM test is about it.
   'packages/agent-runtime/src/package-cache.ts',
+  'packages/agent-runtime/src/step-secrets.ts',
   'docker/environment/*',
   'docs/research/environments/project-types/*.json',
   'scripts/{real-vm-jobs,real-vm-reach,test-environments}.ts',
