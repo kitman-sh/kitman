@@ -26,15 +26,37 @@ import {
 } from '@kitman/db'
 import { readableTeam } from '@kitman/db/team-reader'
 import { toDate } from '@kitman/core/time'
-import { and, eq, exists, gte, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  eq,
+  exists,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+  type SQLWrapper
+} from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
 
+/**
+ * `exists`, looked up for each row of the outer query: OFFSET 0 keeps Postgres from joining or hashing what `query`
+ * reads, which would have a claim read the rows of every Workspace.
+ */
+export const existsPerRow = (query: SQLWrapper) => sql<boolean>`EXISTS (${query} OFFSET 0)`
+
 /** The Work Unit `workUnitId` names is a `resolveRevisions` Step. */
-export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
-  SELECT 1 FROM ${runVerifications} WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
-)`
+export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) =>
+  existsPerRow(sql`
+    SELECT 1 FROM ${runVerifications}
+    WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
+  `)
 
 /** Runner `runnerId` takes any work, rather than only what its role names. */
 export const takesAnyWork = (runnerId: string) => sql<boolean>`NOT EXISTS (
@@ -201,7 +223,7 @@ export const claimableRun = (
   input: { readonly workspaceId: string; readonly personalOwnerUserId?: string | undefined },
   statuses: readonly Run['status'][] = ['running']
 ) =>
-  exists(
+  existsPerRow(
     tx
       .select({ id: runs.id })
       .from(runs)

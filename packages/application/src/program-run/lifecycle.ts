@@ -101,8 +101,8 @@ export interface LifecycleStore {
     readonly teamIds: readonly string[]
     /** The Runner reaches every Team of the Workspace, so `teamIds` need not list them. */
     readonly everyTeam?: boolean
-    /** The personal Runner also serves its owner's work in Workspaces they attached it to. */
-    readonly attached?: boolean
+    /** The Workspaces its owner attached the personal Runner to, where it also serves their work. */
+    readonly attachedWorkspaceIds?: readonly string[]
     /** The Runner serves the whole Workspace, so it also takes Runs without a Team. */
     readonly wholeWorkspace?: boolean
     readonly runnerId: string

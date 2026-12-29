@@ -53,6 +53,7 @@ import type { BetterAuthService } from '../auth/auth'
 import { databaseFailureKind } from '../database-failure'
 import { errorStatus, isDeliberate } from '../error-status'
 import { loggedFailure } from '../logged-failure'
+import { CurrentWork } from '../main-thread-watch'
 import { invalidateAgentSessionCache, resolveActor } from '../plugins/actor'
 import { isRefused, presigned, runFileRecord, uploadRecord } from '../services/run-file-records'
 import { RunnerService, type ProgramCaller } from '../services/runner.service'
@@ -313,7 +314,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
     )
 
   const authentication = Layer.succeed(RunnerAuthentication)(
-    RunnerAuthentication.of((effect, { client, headers }) =>
+    RunnerAuthentication.of((effect, { client, headers, rpc }) =>
       Effect.gen(function* () {
         if (!callers.has(client.id)) callers.set(client.id, yield* Effect.cached(authenticate(headers)))
 
@@ -332,7 +333,8 @@ export const runnerRpcLayer = Effect.gen(function* () {
             Effect.logError('runner_rpc_defect', loggedFailure(defect)),
             Effect.fail(maskedReply(defect, internalFailure))
           )
-        )
+        ),
+        Effect.provideService(CurrentWork, `Runner RPC ${rpc._tag}`)
       )
     )
   )

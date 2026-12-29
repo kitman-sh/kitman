@@ -23,6 +23,7 @@ import {
   members,
   milestones,
   organizations,
+  missionDeliveryGrants,
   missions as projects,
   citedProposals,
   proposalRevisions,
@@ -4274,6 +4275,25 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       )
 
       expect(yield* linkedTasks(delivered?.id ?? '')).toEqual(expect.arrayContaining([taskId, ticket]))
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.gen(function* () {
+            const [planTask] = yield* db.select({ missionId: tasks.missionId }).from(tasks).where(eq(tasks.id, taskId))
+
+            if (planTask?.missionId == null) return
+
+            yield* db.insert(missionDeliveryGrants).values({
+              id: createId(),
+              workspaceId,
+              missionId: planTask.missionId,
+              ceiling: 'merge',
+              grantedByUserId: 'user-1',
+              grantedAt: toDate(wallClockMillis())
+            })
+          })
+        )
+      )
       expect(yield* merge('merge:delivery', delivered?.id ?? '')).toMatchObject({ status: 'merged' })
       expect(yield* stateOf()).toBe('completed')
     })
@@ -4642,7 +4662,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         ownChangeRequests: effects => effects.ownChangeRequests(tidies.lease),
         integrationBranch: effects => effects.integrationBranch(merges),
         branch: effects => effects.branch(branches, { branch: 'release/down' }),
-        enqueue: effects => effects.enqueue(merges, { changeRequestId, head: 'abc' }),
+        enqueue: effects => effects.enqueue(merges, { step: 'enqueue', changeRequestId, head: 'abc' }),
         closeChangeRequest: effects =>
           effects.closeChangeRequest(merges, { step: 'close', number: '123', head: 'abc', note: 'Landed' }),
         rerunPipeline: effects => effects.rerunPipeline(merges, { step: 'rerun', changeRequestId }),
@@ -5583,7 +5603,9 @@ contract('Host effects through the external-effect ledger against Postgres', () 
   it.effect("puts a ChangeRequest in its forge's merge queue for a Run granted merge_change_request, only", () =>
     Effect.gen(function* () {
       const enqueue = (lease: ProgramLease) =>
-        Effect.flatMap(HostEffects, effects => effects.enqueue(lease, { changeRequestId, head: 'abc' }))
+        Effect.flatMap(HostEffects, effects =>
+          effects.enqueue(lease, { step: 'enqueue', changeRequestId, head: 'abc' })
+        )
 
       const { lease } = yield* run(orchestrate(planner))
 
