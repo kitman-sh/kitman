@@ -1106,7 +1106,7 @@ export class DeliveryForge {
    * with the same messages, on top of the target, changing each file as the pinned head does, without line numbers or
    * context; one with anything else on it is refused as rewritten. The pinned head's merges are left out, as a rebase
    * drops them; what one settled still counts among the changes to each file. Where the forge leaves a file's lines
-   * out, its patch ids for the two heads must be the same.
+   * out, its patch ids for the two heads must be the same, and a binary file must have the same content at both.
    */
   private rebasedPin(pin: Pin, rebased: ChangeRequestSnapshot) {
     return Effect.gen({ self: this }, function* () {
@@ -1135,16 +1135,21 @@ export class DeliveryForge {
             file.path === theirs?.path &&
             file.previousPath === theirs.previousPath &&
             file.status === theirs.status &&
+            file.binary === theirs.binary &&
             (file.lines === theirs.lines || file.lines === undefined || theirs.lines === undefined)
           )
         })
 
+      const binaries = replayed.files.filter(file => file.binary && file.status !== 'removed')
       const linesLeftOut = [...replayed.files, ...pinned.files].some(file => file.lines === undefined)
 
       if (
         !sameCommits ||
         !sameChanges ||
-        (linesLeftOut && !(yield* this.client.samePatch(pin.number, pin.sourceSha, rebased.sourceSha)))
+        (linesLeftOut && !(yield* this.client.samePatch(pin.number, pin.sourceSha, rebased.sourceSha))) ||
+        (yield* Effect.forEach(binaries, file => this.client.sameContent(file.path, pin.sourceSha, rebased.sourceSha), {
+          concurrency: 4
+        })).includes(false)
       )
         return yield* this.fail('SOURCE_REWRITTEN', 'ChangeRequest source is not the pinned revision rebased')
 
