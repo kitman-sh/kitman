@@ -466,7 +466,7 @@ _Avoid_: Engineering Loop
 
 ## Conductor
 
-The software-engineering Kit's Loop (`conductor`) that sees one open ChangeRequest through to merge: it fixes its pipeline, settles its conflicts, answers its review threads, gets it approved and lands it. Every ChangeRequest has a Conductor Run of its own, and the claim on its target's merge turn is the line they land from: only the Run holding it lands anything, through the forge's own merge queue where the branch has one, else in a [Train](#train) or alone ([ADR-0130](docs/adr/0130-land-changerequests-from-a-line-with-conductor.md)).
+The software-engineering Kit's Loop (`conductor`) that sees one open ChangeRequest through to merge: it fixes its pipeline, settles its conflicts, answers its review threads, gets it approved and lands it. Every ChangeRequest has a Conductor Run of its own, and the claim on its target's merge turn is the line they land from: only the Run holding it lands anything, through the forge's own merge queue where the branch has one, else in a [Train](#train) or alone ([ADR-0130](docs/adr/0130-land-changerequests-from-a-line-with-conductor.md)). When it stops for good and no [PM](#pm) drives its Task, it asks a person, naming why, unless it is held or a Loop runs it unattended.
 
 _Avoid_: Shepherd, merge bot
 
@@ -863,14 +863,14 @@ What a StepAttempt's Harness runs inside, enforcing its AgentSandboxPolicy. Ther
 - `host`: no sandbox. The Harness runs as the Runner's user, with that user's access, its Kitman login included. Only a personal Runner whose owner sets it runs agents on `host`.
 - `srt`: an operating-system sandbox around the Harness process (bubblewrap on Linux, Seatbelt on macOS). It starts as fast as a process, runs the machine's own toolchain, writes only to the StepAttempt's workspace, and reaches only the network the policy allows.
 - `docker`: one container per StepAttempt from an image, with the workspace mounted, for project toolchains and services the machine does not have.
-- `vm`: an [Environment](#environment), a microVM that sees nothing of the machine and reaches only what is listed. A Runner setting turns it on, for checks alone or for agents too ([ADR-0125](docs/adr/0125-run-every-run-in-a-microvm-of-its-own.md)).
+- `vm`: an [Environment](#environment), a microVM that sees nothing of the machine and reaches only what is listed. A Runner setting turns it on, for checks alone or for agents too, and on a shared Runner then for its Loop programs ([ADR-0125](docs/adr/0125-run-every-run-in-a-microvm-of-its-own.md)).
 
 A shared Runner runs agents only in `srt`, `docker` or `vm`. SandboxBackend is not a Harness and not a local/remote split: the same Runner protocol, RepoBinding materialization, AgentEnvironment resolution, and audit apply to all four.
 _Avoid_: just-bash, secure-exec (Code Mode's script isolation is not a SandboxBackend), k8s-agent-sandbox, trusted runner profile
 
 ## Environment
 
-The small computer one Run works in, or one set of checks: a microVM that holds the project's code, its Docker and the Harness with all its own tools, and sees nothing of the machine it runs on. It exists until its work ends. Checks never run in the Environment an agent worked in. It is neither an [AgentEnvironment](#agentenvironment), which is how a Harness is set up, nor a [DevelopmentEnvironment](#developmentenvironment), which is what a project needs to run ([ADR-0125](docs/adr/0125-run-every-run-in-a-microvm-of-its-own.md)).
+The small computer one Run works in, or one set of checks, or one Loop program of a shared [Runner](#runner): a microVM that holds the project's code, its Docker and the Harness with all its own tools, and sees nothing of the machine it runs on. It exists until its work ends. Checks never run in the Environment an agent worked in. It is neither an [AgentEnvironment](#agentenvironment), which is how a Harness is set up, nor a [DevelopmentEnvironment](#developmentenvironment), which is what a project needs to run ([ADR-0125](docs/adr/0125-run-every-run-in-a-microvm-of-its-own.md)).
 
 _Avoid_: VM, container, sandbox, for the thing a Run works in
 

@@ -314,6 +314,8 @@ export type RunnerLack =
       readonly models?: readonly string[]
     }
   | { readonly kind: 'sandbox'; readonly sandbox: string }
+  /** The Loop opens the network, and the Runner runs its programs in `vm`. */
+  | { readonly kind: 'open_network_in_vm' }
 
 /** An online Runner that reaches a Work Unit and cannot run it, with the kitman it last reported. */
 export interface LackingRunner {
@@ -397,6 +399,8 @@ const lackWords = (runner: LackingRunner) => {
       return harnessLackWords(runner.lack)
     case 'sandbox':
       return `has no ${runner.lack.sandbox} sandbox`
+    case 'open_network_in_vm':
+      return 'runs Loop programs in vm, where none opens the network'
   }
 }
 

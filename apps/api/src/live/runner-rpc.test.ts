@@ -1052,6 +1052,7 @@ describe('Runner RPC group', () => {
               taskSplitAsked: []
             }
           },
+          pmStanding: { request: {}, reaches: ['pmStanding'], answer: { driven: true }, result: { driven: true } },
           blockersInBase: {
             request: { ticket: { taskId: 'task-1', repoBindingId: 'repo-2' } },
             reaches: ['blockersInBase', { ticket: { taskId: 'task-1', repoBindingId: 'repo-2' } }],

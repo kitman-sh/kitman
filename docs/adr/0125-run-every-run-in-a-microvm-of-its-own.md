@@ -17,7 +17,8 @@ smolvm 1.45.0 was measured on 2026-12-22: a VM starts from a snapshot in 1.5 to 
 - **The wall is outside the Harness.** Everything out is refused unless it is listed, and Egress looks up the name and connects itself. A Harness update can therefore not widen what an agent may do. There is no open network in `vm`.
 - **Allowed adds up, blocked wins.** A Workspace, a Team, a repository and a Run can each allow an address. A Workspace or Team can block one, and nothing below opens it. An agent may ask; only a person approves, and chooses the level.
 - **No key in the VM.** An API key and Kitman's own access are references, bound to that Environment, which Egress swaps for their values.
-- **A subscription login is the exception.** Its maker forbids Kitman to handle it, so the owner's own login is mounted into the owner's own Runs. It is never swapped, renewed, uploaded or part of a snapshot. Teams use API keys.
+- **A Loop program holds its own credential as a value.** On a shared Runner set to `vm`, each program runs in an Environment of its own, and its credential for Kitman is no reference: it travels inside the WebSocket to Kitman and not in an HTTP header, so Egress cannot swap it. It is good for this one Work Unit only, no agent runs beside it, and Egress passes that connection on undecrypted. The program opens the connection again when it is lost.
+- **A subscription login is the exception for agents.** Its maker forbids Kitman to handle it, so the owner's own login is mounted into the owner's own Runs. It is never swapped, renewed, uploaded or part of a snapshot. Teams use API keys.
 - **Checks never run where the agent worked.** They run in a new Environment, from the base branch's snapshot and check definitions plus the pushed commit.
 - **Snapshots come from the base branch only**, and are never shared between repositories or Workspaces.
 - **It becomes the default only after a comparison** of the same real Tasks in both setups. Go back if checks take more than 1.3 times as long, results differ without a reason, or more than one Environment in 200 Runs is lost. The comparison is 10 Tasks, each built once in each setup, and passes if at most one fewer is finished in `vm`.
@@ -28,7 +29,8 @@ smolvm 1.45.0 was measured on 2026-12-22: a VM starts from a snapshot in 1.5 to 
 - The kernel decides who may open `/dev/kvm` again at every VM start and stop, so access is proven by starting and stopping a VM and opening it once more, not by reading its mode.
 - Data can still leave to an address that is listed, so the list is short.
 - A project's code can read a subscription login. Its owner accepts that when adding it.
-- A Secret that travels outside an HTTP header cannot be used in `vm`; Kitman refuses it by name.
+- A Secret that travels outside an HTTP header cannot be used in `vm`; Kitman refuses it by name. A program's own credential, above, is no Secret.
+- A shared Runner set to `vm` keeps one Environment started for its next program, which takes up to 1 GiB. It gives way to any other work, and to an update of the Engine or Egress.
 - macOS projects keep `srt` on a Mac, which is weaker, and Kitman says so. Environments on a Mac are not built yet, so Linux projects there stay in `srt` too.
 
 ## Rejected alternatives
