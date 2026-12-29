@@ -1411,6 +1411,40 @@ describe('verificationExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect("compares with the default branch's head once a base branch was squash-merged and deleted", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { origin } = yield* forge
+      const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-clone-' })
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const git = (...args: readonly string[]) => runCommand('git', ['-C', clone, ...args])
+
+      const commit = (message: string) =>
+        git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', message)
+
+      yield* runCommand('git', ['clone', origin, clone])
+      yield* git('checkout', '-b', 'parent')
+      yield* fs.writeFileString(`${clone}/parent.txt`, 'parent')
+      yield* git('add', '--all')
+      yield* commit('parent')
+      yield* git('checkout', '-b', 'child')
+      yield* fs.writeFileString(`${clone}/child.txt`, 'child')
+      yield* git('add', '--all')
+      yield* commit('child')
+      yield* git('checkout', 'main')
+      yield* git('merge', '--squash', 'parent')
+      yield* commit('parent, squashed')
+      yield* git('push', 'origin', 'main', 'child')
+
+      const { evidence } = yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]) })({
+        ...work(origin, 'origin/child'),
+        baseline: 'origin/parent'
+      })
+
+      expect(evidence?.baseline?.revision).toBe((yield* git('rev-parse', 'main')).trim())
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('fails the verification when the install fails, rather than every check at head and baseline', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -1480,6 +1514,7 @@ describe('verificationExecutor', () => {
         .map(name => `<testcase classname="a.test.ts" name="${name}">${name === 'runs' ? '' : '<skipped/>'}</testcase>`)
         .join('')}</testsuite>`
 
+    /** Verifies a branch from before the rename, whose own commit reports `atHead`; it has none when that is left out. */
     const verifyBranch = (atHead?: string) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
@@ -1499,7 +1534,7 @@ describe('verificationExecutor', () => {
 
         yield* runCommand('git', ['clone', origin, clone])
         const branchPoint = yield* commitTests(skipped('starts a VM'))
-        const baseHead = yield* commitTests(skipped('starts a VM here'))
+        yield* commitTests(skipped('starts a VM here'))
         yield* git('push', 'origin', 'main')
         yield* git('checkout', '-b', 'behind', branchPoint)
         yield* fs.writeFileString(`${clone}/change.txt`, 'change')
@@ -1511,7 +1546,7 @@ describe('verificationExecutor', () => {
           checks: [check]
         })
 
-        return { branchPoint, baseHead, evidence }
+        return { branchPoint, evidence }
       })
 
     it.effect('compares the head with where the branch began, so the old name is not new', () =>
@@ -1537,11 +1572,13 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.effect("compares a head already in the base branch's history with that branch's head", () =>
+    it.effect('compares a head the base branch already holds with nothing, as it changed nothing', () =>
       Effect.gen(function* () {
-        const { baseHead, evidence } = yield* verifyBranch()
+        const { branchPoint, evidence } = yield* verifyBranch()
 
-        expect(evidence?.baseline?.revision).toBe(baseHead)
+        expect(evidence?.head.revision).toBe(branchPoint)
+        expect(evidence?.baseline).toBeUndefined()
+        expect(testsNotRun(evidence?.head.checks[0]?.tests, undefined)).toBeUndefined()
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
   })

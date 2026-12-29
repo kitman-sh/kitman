@@ -3380,24 +3380,12 @@ const commitAt = (worktree: string, revision: string) =>
     Effect.orElseSucceed(() => undefined)
   )
 
-/**
- * Where the head in `worktree` left the first of `branches` that exists: their merge base, or the branch's head when they
- * share none or it already holds the head. Undefined when none of the branches exists.
- */
-const branchPointIn = (worktree: string, branches: readonly string[]) =>
-  Effect.gen(function* () {
-    const found = yield* Effect.forEach(branches, branch => commitAt(worktree, branch))
-    const target = found.find(commit => commit !== undefined)
-
-    if (target === undefined) return undefined
-
-    const shared = yield* gitAt(worktree)('merge-base', 'HEAD', target).pipe(
-      Effect.map(commit => commit.trim()),
-      Effect.orElseSucceed(() => undefined)
-    )
-
-    return shared === undefined || shared === (yield* commitOf(worktree)) ? target : shared
-  })
+/** Where the head in `worktree` left `branch`: their merge base; undefined when they share none or the branch has gone. */
+const branchPointIn = (worktree: string, branch: string) =>
+  gitAt(worktree)('merge-base', 'HEAD', branch).pipe(
+    Effect.map(commit => commit.trim()),
+    Effect.orElseSucceed(() => undefined)
+  )
 
 /** Those of `commits` whose tree is `tree`. One the clone lacks is fetched, and passed over when the forge has it no more. */
 const commitsOfTree = (
@@ -4200,11 +4188,11 @@ export const verificationExecutor =
             // A pipeline reports its head alone; the agent that fixes a failure compares it with the target itself.
             const pipelineOnly = given.length > 0 && given.every(check => check.pipeline === true)
 
+            const baseBranch = work.baseline ?? `origin/${work.repoBinding.defaultTargetBranch}`
+
             // Read before any check reads it: should it move meanwhile, their evidence counts for the older head alone.
             const targetHeadIn = (worktree: string) =>
-              given.some(check => check.readsTarget === true)
-                ? commitAt(worktree, work.baseline ?? `origin/${work.repoBinding.defaultTargetBranch}`)
-                : Effect.undefined
+              given.some(check => check.readsTarget === true) ? commitAt(worktree, baseBranch) : Effect.undefined
 
             const checkedOut = Effect.gen(function* () {
               const worktree = yield* headAt(work.revision)
@@ -4212,15 +4200,13 @@ export const verificationExecutor =
 
               if (pipelineOnly) return { head: worktree, targetHead, baseline: worktree }
 
-              // A branch merged and deleted since the Run began leaves the default branch to compare with.
-              const branchPoint = yield* branchPointIn(worktree, [
-                ...(work.baseline === undefined ? [] : [work.baseline]),
-                `origin/${work.repoBinding.defaultTargetBranch}`
-              ])
+              const branchPoint = yield* branchPointIn(worktree, baseBranch)
 
               return {
                 head: worktree,
                 targetHead,
+                // A base branch merged and deleted leaves the default branch's head: once squashed, the merge base with
+                // that branch would lack the base branch's own changes.
                 baseline: yield* baselineAt(branchPoint ?? work.baseline).pipe(Effect.catch(() => baselineAt()))
               }
             })
