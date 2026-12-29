@@ -136,6 +136,10 @@ import {
   type ProjectUpdateDraftList,
   type MissionAutoPost,
   type MissionAutoPostSet,
+  type MissionDeliveryGrant,
+  type MissionDeliveryGrantActList,
+  type MissionDeliveryGrantActsOptions,
+  type MissionDeliveryGrantSet,
   type ProjectUpdateList,
   type ProjectUpdatePost,
   type ProjectProgress,
@@ -554,6 +558,10 @@ export type {
   ProjectUpdateDraftList,
   MissionAutoPost,
   MissionAutoPostSet,
+  MissionDeliveryGrant,
+  MissionDeliveryGrantActList,
+  MissionDeliveryGrantActsOptions,
+  MissionDeliveryGrantSet,
   ProjectUpdateList,
   ProjectUpdatePost,
   ProjectProgress,
@@ -1001,6 +1009,34 @@ export class KitmanClient {
 
   setMissionAutoPost(workspaceId: string, missionId: string, input: MissionAutoPostSet): Promise<MissionAutoPost> {
     return this.run(this.effectClient.setMissionAutoPost(workspaceId, missionId, input))
+  }
+
+  getMissionDeliveryGrant(workspaceId: string, missionId: string): Promise<MissionDeliveryGrant> {
+    return this.run(this.effectClient.getMissionDeliveryGrant(workspaceId, missionId))
+  }
+
+  setMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string,
+    input: MissionDeliveryGrantSet
+  ): Promise<MissionDeliveryGrant> {
+    return this.run(this.effectClient.setMissionDeliveryGrant(workspaceId, missionId, input))
+  }
+
+  revokeMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string,
+    input?: PersonsDecision
+  ): Promise<MissionDeliveryGrant> {
+    return this.run(this.effectClient.revokeMissionDeliveryGrant(workspaceId, missionId, input))
+  }
+
+  listMissionDeliveryGrantActs(
+    workspaceId: string,
+    missionId: string,
+    options: MissionDeliveryGrantActsOptions = {}
+  ): Promise<MissionDeliveryGrantActList> {
+    return this.run(this.effectClient.listMissionDeliveryGrantActs(workspaceId, missionId, options))
   }
 
   listMissionDrafts(workspaceId: string, missionId: string): Promise<ProjectUpdateDraftList> {

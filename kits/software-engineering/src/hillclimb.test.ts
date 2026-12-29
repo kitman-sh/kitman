@@ -82,6 +82,38 @@ const value = <A>(result: Exit.Exit<A, unknown>) => {
 }
 
 describe('hillclimb', () => {
+  it('starts nothing for its Task until the base has what another plan delivered of its blocker', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const blocker = { key: 'KIT-7', integration: 'kitman/OTHER-1/integration' }
+
+        const read = (state: 'landed' | 'missing') => ({
+          status: 'read',
+          repoBindingId: 'repo-a',
+          base: { branch: 'main', revision: 'main-1' },
+          blockers: [{ ...blocker, state }],
+          readAt: '2026-12-28T10:00:00.000Z'
+        })
+
+        const run = yield* testLoop(hillclimb, {
+          context: { continuing: undefined },
+          input: { cycles: 1, taskId: 'task-1' },
+          outputs: { ...climb, 'climbed/change': changed('Index the search column') },
+          verifications: { 'harnessed/verify': verified('r0'), 'climbed/verify': verified('r1') },
+          measurements: { 'harnessed/calibrate': calibrate, 'climbed/measure': same },
+          hostSteps: {
+            'blockersAwaited/baseLooked/read': read('missing'),
+            'blockersAwaited/baseLooked#2/read': read('landed')
+          }
+        })
+
+        const names = run.steps.map(step => step.name)
+
+        expect(run.waits).toHaveLength(1)
+        expect(names.indexOf('blockersAwaited/baseLooked#2/held')).toBe(names.indexOf('discovered/discover') - 1)
+      })
+    ))
+
   it('commits a harness, calibrates, keeps a gain, and opens a ChangeRequest whose numbers come from Measure', () =>
     Effect.runPromise(
       Effect.gen(function* () {
