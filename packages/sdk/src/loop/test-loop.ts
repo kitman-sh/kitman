@@ -498,6 +498,8 @@ type QuestionRecord = {
   readonly default?: string
   /** What full auto takes when nobody attends. */
   readonly unattendedAuto?: string
+  /** What an answer to it relies on. */
+  readonly evidence?: QuestionLaunch['evidence']
   /** Only a person may answer it: neither full auto nor its default does. */
   readonly humanOnly?: true
   /** The one person it is addressed to. */
@@ -748,6 +750,7 @@ const scriptedHost = (
             ...(launch.answerSchema === undefined ? undefined : { answerSchema: launch.answerSchema }),
             ...(launch.default === undefined ? undefined : { default: launch.default }),
             ...(launch.unattendedAuto === undefined ? undefined : { unattendedAuto: launch.unattendedAuto }),
+            ...(launch.evidence === undefined ? undefined : { evidence: launch.evidence }),
             ...(humanOnly ? { humanOnly: true } : undefined),
             ...(launch.to === undefined ? undefined : { to: launch.to })
           })

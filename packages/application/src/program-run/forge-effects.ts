@@ -33,8 +33,10 @@ import { ApplicationError, ApplicationNotFoundError, DeliveryGrantRequired } fro
 import {
   authorizeDeliveryActIn,
   type DeliveryAuthorization,
+  needsShippedCommitsIn,
   settleEnqueuedMergeIn,
-  settleGrantActIn
+  settleGrantActIn,
+  type ShippedCommits
 } from '../mission-delivery-grant'
 import { linkBySignal, linkedTaskIds, tasksOf } from '../change-request-tasks'
 import { observedChangeRequest, runMilestone, type RunWriteBackMilestone } from '../notifications'
@@ -366,6 +368,25 @@ export interface ForgeEffectsStore {
     lease: ProgramLease,
     merge: { readonly step: string; readonly changeRequestId: string; readonly head?: string | undefined }
   ) => Effect.Effect<DeliveryAuthorization, Error>
+  /** Checks the lease and `publish_release`, and says whether a live grant allows the tag once its commits are known. */
+  readonly tagNeedsCommits: (lease: ProgramLease, tag: ReleaseTag) => Effect.Effect<boolean, Error>
+  /**
+   * Checks the lease and `publish_release`, and that a tag in a Mission needs no delivery grant, was approved by a
+   * person, or has a live grant and ships that Mission's work alone, whose act it records as started. Fails with
+   * `DeliveryGrantRequired` otherwise; `ships` is what the tag would ship, read where it needs a grant.
+   */
+  readonly authorizeTag: (
+    lease: ProgramLease,
+    tag: ReleaseTag & { readonly ships?: Omit<ShippedCommits, 'branches'> | undefined }
+  ) => Effect.Effect<DeliveryAuthorization, Error>
+  /** Records how a tag a delivery grant allowed ended, whoever holds the Run's lease by then. */
+  readonly settleTag: (settled: {
+    readonly runId: string
+    readonly stepKey: string
+    readonly outcome: 'tagged' | 'failed' | 'refused'
+    readonly revision?: string | undefined
+    readonly detail?: string | undefined
+  }) => Effect.Effect<void, Error>
   /** Records how a merge a delivery grant allowed ended, whoever holds the Run's lease by then. */
   readonly settleMerge: (settled: {
     readonly runId: string
@@ -376,7 +397,7 @@ export interface ForgeEffectsStore {
   }) => Effect.Effect<void, Error>
   /**
    * Checks the lease and `publish_release`, and records the Release the Run tagged on its repository, cut from its base
-   * branch or the branch it names, once per tag.
+   * branch or the branch it names, once per tag, and gives the record's id.
    */
   readonly recordReleased: (
     lease: ProgramLease,
@@ -392,17 +413,26 @@ export interface ForgeEffectsStore {
       /** The branch it was cut on, as the branch a Release landed on; the Run's base branch when left out. */
       readonly branch?: string
       readonly squashed?: boolean
-      /** False when recording a tag made outside the Run so an existing forge webhook Release stands. */
+      /**
+       * False when the tag was already on the repository: this Run did not publish it, though an earlier one may have, so
+       * it is recorded as adopted and an existing forge webhook Release stands.
+       */
       readonly takeOver?: boolean
-      /** The tag was already on the repository; this Run did not publish it, though an earlier one may have. */
-      readonly adopted?: boolean
     }
-  ) => Effect.Effect<void, Error>
+  ) => Effect.Effect<string | undefined, Error>
   /** Checks the lease and `write_back`, and gives the Run's Task the Run's milestone. */
   readonly recordWriteBack: (
     lease: ProgramLease,
     milestone: RunWriteBackMilestone | undefined
   ) => Effect.Effect<void, Error>
+}
+
+export type ReleaseTag = {
+  readonly step: string
+  readonly tag: string
+  readonly revision?: string | undefined
+  /** The branch it is cut on; the Run's base branch when left out. */
+  readonly branch?: string | undefined
 }
 
 export type ProfileBranch = { readonly repoBindingId: string; readonly branch: string }
@@ -423,6 +453,29 @@ export type OwnChangeRequest = {
   readonly title: string
   readonly sourceBranch: string
 }
+
+/** Gives a refusal as a result, so its transaction commits the record of it before the caller fails with it. */
+const refusalKept = <A>(authorized: Effect.Effect<A, Error>) =>
+  authorized.pipe(
+    Effect.map(allowed => Result.succeed(allowed)),
+    Effect.catchIf(
+      error => error instanceof DeliveryGrantRequired,
+      refused => Effect.succeed(Result.fail(refused))
+    )
+  )
+
+/** The tag as an act to authorize, and the branches work it ships may have been merged into. */
+const tagActIn = (tx: Transaction, lease: ProgramLease, { step, tag, revision, branch }: ReleaseTag) =>
+  Effect.gen(function* () {
+    const run = yield* requireGranted(tx, lease, 'publish_release')
+    const { row } = yield* runRepository(tx, run)
+    const { defaultTargetBranch } = row
+
+    return {
+      request: { run, act: 'tag', stepKey: step, repoBindingId: row.id, tag, revision } as const,
+      branches: [branch, run.baseBranch, defaultTargetBranch].filter(name => name !== undefined && name !== null)
+    }
+  })
 
 export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsStore => ({
   ownChangeRequests: lease =>
@@ -1228,20 +1281,27 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             sourceBranch: changeRequest.sourceBranch,
             targetBranch: changeRequest.targetBranch,
             defaultBranch
-          }).pipe(
-            Effect.map(Result.succeed),
-            Effect.catchIf(
-              error => error instanceof DeliveryGrantRequired,
-              refused => Effect.succeed(Result.fail(refused))
-            )
-          )
+          }).pipe(refusalKept)
         })
       )
-      .pipe(
-        // Failed only once the transaction that recorded the refusal committed.
-        Effect.flatMap(Effect.fromResult)
-      ),
+      .pipe(Effect.flatMap(Effect.fromResult)),
   settleMerge: settled => db.transaction(tx => settleGrantActIn(tx, { act: 'merge', ...settled })),
+  tagNeedsCommits: (lease, tag) =>
+    db.transaction(tx => Effect.flatMap(tagActIn(tx, lease, tag), ({ request }) => needsShippedCommitsIn(tx, request))),
+  authorizeTag: (lease, { ships, ...tag }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const { request, branches } = yield* tagActIn(tx, lease, tag)
+
+          return yield* authorizeDeliveryActIn(tx, {
+            ...request,
+            ...(ships === undefined ? undefined : { ships: { ...ships, branches } })
+          }).pipe(refusalKept)
+        })
+      )
+      .pipe(Effect.flatMap(Effect.fromResult)),
+  settleTag: settled => db.transaction(tx => settleGrantActIn(tx, { act: 'tag', ...settled })),
   recordReleased: (lease, release) =>
     db
       .transaction(tx =>
@@ -1249,7 +1309,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           const run = yield* requireGranted(tx, lease, 'publish_release')
           const { row } = yield* runRepository(tx, run)
 
-          yield* recordReleaseIn(tx, {
+          const recorded = yield* recordReleaseIn(tx, {
             workspaceId: run.workspaceId,
             teamId: run.teamId ?? row.teamId,
             repoBindingId: row.id,
@@ -1264,9 +1324,10 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             url: release.url,
             runId: run.id,
             ...(release.takeOver === undefined ? undefined : { takeOver: release.takeOver }),
-            ...(release.adopted === undefined ? undefined : { adopted: release.adopted }),
             publishedAt: yield* currentDate
           })
+
+          return recorded?.id
         })
       )
       .pipe(noticed),

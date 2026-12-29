@@ -588,7 +588,9 @@ export const Conducting = Schema.Struct({
     Schema.Struct({ head: Schema.String, targetHead: Schema.optional(Schema.String), moved: Schema.Boolean })
   ),
   /** Each red target Conductor traced and raised, by `redTargetKey`, so a wait that goes round raises it once. */
-  redRaised: Schema.optionalKey(Schema.Array(Schema.String))
+  redRaised: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The head a person said to merge once the Mission's delivery grant no longer covered it. */
+  mergeAgreed: Schema.optionalKey(Schema.String)
 })
 
 type Conducting = typeof Conducting.Type
@@ -2247,6 +2249,49 @@ export const targetWatched = step('targetWatched', {
     })
 })
 
+/** Kitman refused a merge no delivery grant covers, which `mergeUngranted` settles. */
+const isGrantRefusal = (error: unknown): error is StepFailed =>
+  error instanceof StepFailed && error.code === 'DeliveryGrantRequired'
+
+/**
+ * Gives the turn on and asks a person about a merge the Mission's delivery grant does not cover. The answer may take
+ * days, so on `Merge` the ChangeRequest goes round once more, checked against its target as it is by then.
+ */
+const mergeUngranted = (charge: Charge, before: Conducting, pipeline: PipelineStatus, refused: StepFailed) =>
+  Effect.gen(function* () {
+    const { head } = pipeline
+    const at = yield* passTurn(before)
+
+    if (at.mergeAgreed === head)
+      return new NeedsYou({
+        at,
+        reason: `A person said to merge ${head}, but Kitman refused it again: ${refused.reason}`
+      })
+
+    const answer = yield* ask('merge-grant-fallback', {
+      prompt: `The ChangeRequest is ready to merge into ${charge.target} at ${head}, but the Mission's delivery grant no longer covers the merge: ${refused.reason}\n\nMerge now?`,
+      options: [
+        { value: 'Merge', description: 'Merges this head, once it still passes against its target.' },
+        { value: 'Wait', description: 'Leaves the merge to a person.' }
+      ],
+      recommended: 'Merge',
+      recommendationReason: 'It passed everything a merge waits for; only the delivery grant is missing.',
+      default: 'Wait',
+      humanOnly: true,
+      evidence: { head }
+    })
+
+    return answer === 'Merge'
+      ? new Again({ at: { ...at, mergeAgreed: head } })
+      : yield* targetWatched({
+          charge,
+          at,
+          pipeline,
+          ready:
+            "Ready to merge, but the Mission's delivery grant no longer covers the merge; left for a person to merge"
+        })
+  })
+
 const EpicLanding = Schema.Struct({ status: Schema.String, reason: Schema.String })
 
 /** Calls Land epic once, and waits for the epic branch to be free when another Run works it, unless this is the last call. */
@@ -3071,21 +3116,26 @@ export const queueLanded = step('queueLanded', {
   payload: {
     charge: Charge,
     at: Conducting,
-    head: Schema.String,
+    pipeline: PipelineStatus,
     queued: Schema.Boolean,
     /** The forge says the head needs its target merged in, and no sync took it in yet. */
     needsTarget: Schema.optionalKey(Schema.Boolean),
     readAt: Schema.optional(Schema.String),
     review: Schema.optional(Schema.String)
   },
-  success: Schema.Union([Again, NeedsYou, MergedElsewhere, Landed]),
-  run: ({ charge, at: before, head, queued, needsTarget, readAt, review }) =>
+  success: Schema.Union([Again, Landed, ...Ended]),
+  run: ({ charge, at: before, pipeline, queued, needsTarget, readAt, review }) =>
     Effect.gen(function* () {
       const { changeRequestId, target } = charge
+      const { head } = pipeline
 
       const entered = queued
         ? { status: 'queued' as const }
-        : yield* enqueueChangeRequest('enqueue', { changeRequestId, head })
+        : yield* enqueueChangeRequest('enqueue', { changeRequestId, head }).pipe(
+            Effect.catchIf(isGrantRefusal, refused => Effect.succeed(refused))
+          )
+
+      if (entered instanceof StepFailed) return yield* mergeUngranted(charge, before, pipeline, entered)
 
       const passed = yield* passTurn(before)
 
@@ -3161,7 +3211,7 @@ export const queueLanded = step('queueLanded', {
 /** Merges the next ChangeRequest of a train that passed, at the head it passed with; the forge may rebase it to do so. */
 export const carLanded = step('carLanded', {
   payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, review: Schema.optional(Schema.String) },
-  success: Schema.Union([Again, NeedsYou, Landed]),
+  success: Schema.Union([Again, Landed, ...Ended]),
   run: ({ charge, at, pipeline, review }) =>
     Effect.gen(function* () {
       const { changeRequestId } = charge
@@ -3178,7 +3228,11 @@ export const carLanded = step('carLanded', {
       if (read.head !== head || (pipeline.approved === head && read.approved !== head))
         return new Again({ at: yield* passTurn(broken) })
 
-      const merged = yield* mergeChangeRequest('merge', { changeRequestId, head, rebase: true })
+      const merged = yield* mergeChangeRequest('merge', { changeRequestId, head, rebase: true }).pipe(
+        Effect.catchIf(isGrantRefusal, refused => Effect.succeed(refused))
+      )
+
+      if (merged instanceof StepFailed) return yield* mergeUngranted(charge, broken, pipeline, merged)
 
       if (merged.status !== 'merged')
         return new Again({ at: { ...(yield* passTurn(broken)), behind: merged.status === 'conflict' } })
@@ -3388,7 +3442,7 @@ export const mergedOnTurn = step('mergedOnTurn', {
         return yield* queueLanded({
           charge,
           at: turn.at,
-          head,
+          pipeline,
           queued: queue.queued,
           needsTarget: pipeline.needsRebase === true && !tookTargetIn(turn.at, pipeline),
           ...(queue.readAt === undefined ? undefined : { readAt: queue.readAt }),
@@ -3456,7 +3510,12 @@ export const mergedOnTurn = step('mergedOnTurn', {
         read: passedWhenRerun(at.passedOnRerun, pipeline) ? { ...pipeline, status: 'success' } : pipeline,
         catchUp: false,
         ...(at.repository === undefined ? undefined : { repository: at.repository })
-      }).pipe(Effect.catchTag('MergeRefused', refused => Effect.succeed(refused)))
+      }).pipe(
+        Effect.catchTag('MergeRefused', refused => Effect.succeed(refused)),
+        Effect.catchIf(isGrantRefusal, refused => Effect.succeed(refused))
+      )
+
+      if (merged instanceof StepFailed) return yield* mergeUngranted(charge, at, pipeline, merged)
 
       if (merged._tag === 'MergeRefused' && merged.cause === 'turn')
         return new NeedsYou({ at: at, reason: `The turn to merge into ${target} was refused: ${merged.reason}` })
@@ -3826,7 +3885,7 @@ export const looked = step('looked', {
       const unapproved = unranOf(at, head)
       const notRun = unapproved?.notRun ?? charge.notRun ?? []
       const unaccepted = charge.notRunAccepted === true ? notRunBeyond(notRun, charge.notRun ?? []) : notRun
-      const mergesUnasked = charge.merge && unaccepted.length === 0
+      const mergesUnasked = at.mergeAgreed === head || (charge.merge && unaccepted.length === 0)
 
       // Read again, as a person may have changed it since this look began; an unasked merge reads it on its turn.
       if ((pipeline.draft === true || !mergesUnasked) && (yield* isDraft(changeRequestId))) return yield* leftDraft(at)
@@ -3871,7 +3930,10 @@ export const looked = step('looked', {
             default: 'Wait',
             // A full-auto Team merges what its Review approved and its checks passed.
             ...(notRun.length === 0 ? { auto: 'Merge' } : undefined),
-            evidence: evidenceAt(approvalAt(asking, head) ?? approvalRef(approvedBy), head),
+            evidence: evidenceAt(
+              notRun.length === 0 ? (approvalAt(asking, head) ?? approvalRef(approvedBy)) : undefined,
+              head
+            ),
             timeout: '1 hour'
           })
 

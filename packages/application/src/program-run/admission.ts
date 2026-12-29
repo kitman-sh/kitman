@@ -119,6 +119,8 @@ export interface AdmissionStore {
     readonly buildExcept?: readonly string[]
     /** Its Input is one an agent or a program gave another Run, so a person who starts it did not choose what it says. */
     readonly inputNotTheirs?: boolean
+    /** It retries a Run a person started with Release now, for a person. */
+    readonly releaseNowByHuman?: boolean
   }) => Effect.Effect<Run, Error>
   /** Admits a Child Run whose result resolves `deferredName`; a replay gets back the child it already admitted. */
   readonly admitChild: (
@@ -470,6 +472,8 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
   readonly startedBy?: { readonly runId: string; readonly startKey: string; readonly granted: readonly string[] }
   /** The person who chose the Input; absent when an agent, a program or an Event gave it. */
   readonly inputGivenBy?: string
+  /** A person pressed Release now, which the Event that then starts the Run does not say. */
+  readonly releaseNowByHuman?: boolean
   /** The Loop as the caller already resolved it in this transaction. */
   readonly resolved?: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
 }
@@ -904,9 +908,15 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const scoped = yield* withTaskTeam(tx, requested)
 
+    const releaseNow =
+      scoped.releaseNowByHuman === true && scoped.parent === undefined && scoped.startedBy === undefined
+        ? { releaseNowByHuman: true }
+        : undefined
+
     const requester = {
       requestedByUserId: scoped.requestedByUserId,
       ...(scoped.inputGivenBy === undefined ? undefined : { inputGivenBy: scoped.inputGivenBy }),
+      ...releaseNow,
       ...(overridden.length === 0
         ? undefined
         : {
@@ -1211,7 +1221,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
                 event: input.automatic.event.eventType,
                 eventId: input.automatic.event.id,
                 occurredAt: input.automatic.event.occurredAt,
-                metadata: { requestedByUserId: input.requestedByUserId }
+                metadata: { requestedByUserId: input.requestedByUserId, ...releaseNow }
               },
         stateJson: { stepStates: [], resultMetadata: {} },
         kitVersionId: bundle.kitVersion.id,

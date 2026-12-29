@@ -283,7 +283,10 @@ describe('harness sessions', () => {
         yield* fs.writeFileString(path, 'abc')
         yield* fs.symlink(outside, `${place.home}/subagents`)
 
-        expect(yield* sessionExtent({ path, confinedTo: place.home, subagents: `${place.home}/subagents` })).toBe(3)
+        expect(yield* sessionExtent({ path, confinedTo: place.home, subagents: `${place.home}/subagents` })).toEqual({
+          own: 3,
+          subagents: 0
+        })
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 

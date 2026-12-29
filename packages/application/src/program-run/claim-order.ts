@@ -81,6 +81,8 @@ type Claimant = TeamReach &
     readonly projectPlatforms?: readonly ProjectPlatform[]
     /** The Runner applies a merged change. */
     readonly appliesChanges?: boolean
+    /** The Runner pushes finished work held for a person. */
+    readonly pushesFinishedWork?: boolean
     readonly now?: Date
   }
 
@@ -108,7 +110,8 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
   'versions',
   'command',
   'profile',
-  'isolate'
+  'isolate',
+  'finishedWork'
 ]
 
 const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolean> => ({
@@ -119,7 +122,8 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
   versions: claimant.readsVersions === true,
   command: claimant.runsCommands === true,
   profile: claimant.readsProfiles === true,
-  isolate: claimant.isolates === true
+  isolate: claimant.isolates === true,
+  finishedWork: claimant.pushesFinishedWork === true
 })
 
 const needsCapability: Record<VerificationCapability, SQL | undefined> = {
@@ -130,7 +134,8 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
   profile: readsBaseProfile,
-  isolate: eq(workUnits.resourceClass, 'exclusive')
+  isolate: eq(workUnits.resourceClass, 'exclusive'),
+  finishedWork: isNotNull(runVerifications.heldWorkJson)
 }
 
 /** The kinds to claim, first to last, and the replica's turn that order was read on, when the order depends on it. */
@@ -359,7 +364,8 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       compares: true,
                       runsCommands: true,
                       readsProfiles: true,
-                      isolates: true
+                      isolates: true,
+                      pushesFinishedWork: true
                     },
                     now
                   ),
@@ -370,7 +376,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const steps =
-        claimant.appliesChanges === true && claimant.readsProfiles === true
+        claimant.appliesChanges === true && claimant.pushesFinishedWork === true && claimant.readsProfiles === true
           ? []
           : yield* db
               .select({
@@ -387,9 +393,14 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
               .where(
                 and(
-                  offeredStep(db, { ...claimant, appliesChanges: true, readsProfiles: true }, now),
+                  offeredStep(
+                    db,
+                    { ...claimant, appliesChanges: true, pushesFinishedWork: true, readsProfiles: true },
+                    now
+                  ),
                   or(
                     claimant.appliesChanges === true ? undefined : agentStepNeedColumns.appliesChange,
+                    claimant.pushesFinishedWork === true ? undefined : agentStepNeedColumns.finishedWork,
                     claimant.readsProfiles === true ? undefined : agentStepNeedColumns.inRepository
                   )
                 )
@@ -398,13 +409,13 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const waiting = [
-        ...steps.map(({ choices, sandbox, appliesChange, inRepository, stepPlatform, ...step }) => ({
+        ...steps.map(({ choices, sandbox, appliesChange, finishedWork, inRepository, stepPlatform, ...step }) => ({
           ...step,
           need: {
             kind: 'agent_step',
             choices,
             sandbox,
-            capabilities: agentStepCapabilities({ appliesChange, inRepository }),
+            capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository }),
             projectPlatform: stepPlatform
           } satisfies WorkNeed
         })),

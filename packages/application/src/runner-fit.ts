@@ -360,6 +360,7 @@ export const poolOf = (need: WorkNeed): ResourcePool => need.pool ?? 'io'
 /** What `agentStepCapabilities` reads of an agent Step. */
 export const agentStepNeedColumns = {
   appliesChange: sql<boolean>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
+  finishedWork: sql<boolean>`${stepAttempts.launchJson}->'finishedWork' IS NOT NULL`,
   inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`,
   stepPlatform
 }
@@ -367,9 +368,11 @@ export const agentStepNeedColumns = {
 /** What an agent Step needs of its Runner: one in a repository is held to the base's Repository Profile. */
 export const agentStepCapabilities = (step: {
   readonly appliesChange: boolean
+  readonly finishedWork: boolean
   readonly inRepository: boolean
 }): readonly RunnerCapability[] => [
   ...(step.appliesChange ? (['applyChange'] as const) : []),
+  ...(step.finishedWork ? (['finishedWork'] as const) : []),
   ...(step.inRepository ? (['profile'] as const) : [])
 ]
 
@@ -390,6 +393,7 @@ export const verificationNeedColumns = {
   compare: sql<boolean>`${runVerifications.compareJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
+  heldWork: sql<boolean>`${runVerifications.heldWorkJson} IS NOT NULL`,
   profileOnly: onlyReadsProfile,
   namesSecrets,
   resourceClass: workUnits.resourceClass,
@@ -408,6 +412,7 @@ type VerificationNeeds = {
   readonly compare: boolean
   readonly command: boolean
   readonly profile: boolean
+  readonly heldWork: boolean
   readonly profileOnly: boolean
   readonly namesSecrets: boolean
   readonly resourceClass: ResourceClass
@@ -428,6 +433,7 @@ const verificationCapabilities = (verification: VerificationNeeds): readonly Run
     ['compare', compare],
     ['command', command],
     ['profile', profile || command || deploy || measure],
+    ['finishedWork', verification.heldWork],
     ['isolate', verification.resourceClass === 'exclusive' && verification.namedDeploy === null],
     ['deployBesideSlots', verification.namedDeploy !== null],
     ['deployFromRelease', verification.namedDeploy !== null],
@@ -444,6 +450,7 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   capabilities: verificationCapabilities(verification),
   projectPlatform: verification.verificationPlatform,
   ...(!verification.namesSecrets &&
+  !verification.heldWork &&
   ((verification.profile && !verification.profileOnly) ||
     verification.measure ||
     (verification.command && !verification.deployCommand))

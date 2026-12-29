@@ -5,6 +5,7 @@ import {
   type MergeResult,
   type PipelineStatus,
   scriptedFailure,
+  StepFailed,
   testLoop,
   type VerifyResult
 } from '@kitman-sh/sdk/loop'
@@ -545,7 +546,8 @@ const conducting = async (
   }: Omit<Script, 'input'> & {
     readonly handed?: Baton | undefined
     readonly line?: readonly Car[]
-    readonly merge?: MergeResult
+    /** Each merge's result in turn, the last one repeating. */
+    readonly merge?: MergeResult | readonly (MergeResult | StepFailed)[]
     readonly reads?: readonly PipelineStatus[]
     readonly input?: {
       readonly level?: boolean
@@ -618,10 +620,12 @@ const conducting = async (
         },
         mergeChangeRequest: {
           run: request =>
-            Effect.sync(() => {
+            Effect.suspend((): Effect.Effect<MergeResult, StepFailed> => {
               merges.push(request)
+              const results = [merge].flat()
+              const result = results[Math.min(merges.length, results.length) - 1] ?? { status: 'conflict' }
 
-              return merge
+              return result instanceof StepFailed ? Effect.fail(result) : Effect.succeed(result)
             })
         }
       }
@@ -727,6 +731,52 @@ describe('Conductor in line for its target', () => {
     expect(run.trainLaunches).toEqual([])
     expect(run.verifyLaunches).toEqual([])
     expect(run.hands).toEqual([{ riders: [three], targetHead: sha('a'), evicted: [] }])
+  })
+
+  describe("when the Mission's delivery grant does not cover it", () => {
+    const fallback = `${inLine}/carLanded/merge-grant-fallback`
+    const handed = { riders: [two, three], targetHead, evicted: [] }
+
+    const refusedThen = (answer: 'Merge' | 'Wait') =>
+      conducting(two, {
+        handed,
+        merge: [
+          new StepFailed({ step: 'merge', reason: 'The grant was revoked', code: 'DeliveryGrantRequired' }),
+          { status: 'merged', revision: sha('a') }
+        ],
+        answers: { [fallback]: answer }
+      })
+
+    it('passes the turn with no train, asks a person alone, and merges the head alone once they say Merge', async () => {
+      const run = await refusedThen('Merge')
+      const order = names(run)
+
+      expect(run.questions).toEqual([
+        {
+          step: fallback,
+          prompt: expect.stringContaining('The grant was revoked'),
+          default: 'Wait',
+          humanOnly: true,
+          evidence: { head: two.head }
+        }
+      ])
+      expect(run.hands[0]).toBeUndefined()
+      expect(order.indexOf(`${inLine}/carLanded/pass-turn`)).toBeGreaterThan(-1)
+      expect(order.indexOf(`${inLine}/carLanded/pass-turn`)).toBeLessThan(order.indexOf(fallback))
+      expect(run.merges).toEqual([
+        { changeRequestId: 'cr-2', head: two.head, rebase: true },
+        { changeRequestId: 'cr-2', head: two.head }
+      ])
+      expect(run.output).toMatchObject({ status: 'merged' })
+    })
+
+    it('leaves it to a person on Wait, and merges nothing', async () => {
+      const run = await refusedThen('Wait')
+
+      expect(run.merges).toHaveLength(1)
+      expect(run.visits.map(({ name }) => name)).toContain(`${inLine}/carLanded/targetWatched`)
+      expect(run.output).toMatchObject({ status: 'ready', reason: expect.stringContaining('delivery grant') })
+    })
   })
 
   it('checks again rather than land a train on a target that moved under it', async () => {
@@ -1163,6 +1213,54 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     })
 
     expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+  })
+
+  describe("when the Mission's delivery grant does not cover it", () => {
+    const fallback = `${landing}/merge-grant-fallback`
+    const again = 'looked#2/mergedOnTurn'
+
+    const refusedThen = (answer: 'Merge' | 'Wait') =>
+      conducting(own, {
+        hostSteps: {
+          [queue]: available,
+          [`${landing}/enqueue`]: scriptedFailure('The grant was revoked', 'DeliveryGrantRequired'),
+          [`${again}/queue`]: available
+        },
+        events: { [`${again}/queueLanded/queueLooked/moved`]: closed },
+        answers: { [fallback]: answer }
+      })
+
+    const enqueued = (run: Awaited<ReturnType<typeof conducting>>) =>
+      run.hostRequests.flatMap(({ kind, request }) => (kind === 'enqueue_change_request' ? [request] : []))
+
+    const entry = { changeRequestId: own.changeRequestId, head: own.head }
+
+    it('passes the turn, asks a person alone, and queues the head once they say Merge', async () => {
+      const run = await refusedThen('Merge')
+      const order = names(run)
+
+      expect(run.questions).toEqual([
+        {
+          step: fallback,
+          prompt: expect.stringContaining('The grant was revoked'),
+          default: 'Wait',
+          humanOnly: true,
+          evidence: { head: own.head }
+        }
+      ])
+      expect(order.indexOf(`${landing}/pass-turn`)).toBeGreaterThan(-1)
+      expect(order.indexOf(`${landing}/pass-turn`)).toBeLessThan(order.indexOf(fallback))
+      expect(enqueued(run)).toEqual([entry, entry])
+      expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+    })
+
+    it('leaves it to a person on Wait, and queues nothing', async () => {
+      const run = await refusedThen('Wait')
+
+      expect(enqueued(run)).toEqual([entry])
+      expect(run.visits.map(({ name }) => name)).toContain(`${landing}/targetWatched`)
+      expect(run.output).toMatchObject({ status: 'ready', reason: expect.stringContaining('delivery grant') })
+    })
   })
 
   it('watches one already queued, and keeps watching while it stays there', async () => {

@@ -42,6 +42,7 @@ import {
   runners,
   runBoundaries,
   runs,
+  questions,
   runVerifications,
   stepAttempts,
   verificationEvidence,
@@ -49,7 +50,7 @@ import {
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { and, eq, sql } from 'drizzle-orm'
+import { asc, and, eq, sql } from 'drizzle-orm'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Cause from 'effect/Cause'
@@ -87,6 +88,7 @@ import {
 } from './repository-profile-checks'
 import { RunFileStore, runFileStoreLayer, type RunFileScope } from './run-file.store'
 import { RunOperations, RunOperationsLive } from './run-operations'
+import { servedRepository } from './step-checkpoints'
 import { deployedLoop } from './deployed-loop.test-support'
 import { SecretStore } from './secret.store'
 import { makeWorkspaceStorage, WorkspaceStorage } from './workspace-storage'
@@ -4962,7 +4964,13 @@ contract('Evidence against Postgres', () => {
       })
 
     /** Claims the Run's next verification as a Runner that runs commands, letting other Runs' go. */
-    const claimCommand = (runId: string, runsCommands = true, personalOwnerUserId?: string, readsProfiles = true) =>
+    const claimCommand = (
+      runId: string,
+      runsCommands = true,
+      personalOwnerUserId?: string,
+      readsProfiles = true,
+      pushesFinishedWork = true
+    ) =>
       Effect.gen(function* () {
         const claim = Effect.flatMap(ProgramRunStore, store =>
           store.claimVerification({
@@ -4979,7 +4987,8 @@ contract('Evidence against Postgres', () => {
             resolves: true,
             readsVersions: true,
             runsCommands,
-            readsProfiles
+            readsProfiles,
+            pushesFinishedWork
           })
         )
 
@@ -5706,6 +5715,358 @@ contract('Evidence against Postgres', () => {
         expect(result.outputTail).toHaveLength(commandTextLimit)
         expect(result.outputTail.endsWith('[Secret API_TOKEN]')).toBe(true)
         expect(result.lastLine).not.toContain(apiToken)
+      })
+    )
+  })
+
+  describe('finished work whose push the forge refused for a workflow file', () => {
+    const file = '.github/workflows/images.yml'
+
+    const withStore = <A>(use: (store: ProgramRunStore['Service']) => Effect.Effect<A, Error>) =>
+      Effect.flatMap(ProgramRunStore, use)
+
+    const commanded = {
+      status: 'exited' as const,
+      exitCode: 0,
+      lastLine: 'regenerated',
+      outputTail: `regenerated with ${apiToken}`,
+      durationMs: 40
+    }
+
+    const redacted = { ...commanded, outputTail: 'regenerated with [Secret API_TOKEN]' }
+
+    const commit = 'd'.repeat(40)
+
+    const head = { revision: 'c'.repeat(40), tree: tree('regenerated'), checks: [] }
+
+    const heldAs = (lease: ProgramLease, evidence: VerificationEvidence) => ({
+      file,
+      missing: 'workflows permission' as const,
+      ref: `refs/kitman/checkpoints/run/${lease.workUnitId}`,
+      revision: 'e'.repeat(40),
+      commit,
+      evidence
+    })
+
+    /** Claims the Run's next verification, letting other Runs' go; one that waits is not offered. */
+    const claimOf = (runId: string, pushesFinishedWork = true) =>
+      Effect.gen(function* () {
+        const claim = (pool: 'io' | 'compute') =>
+          withStore(store =>
+            store.claimVerification({
+              workspaceId,
+              pool,
+              teamIds: [teamId],
+              runnerId,
+              runnerReplicaId: replica,
+              capacitySlot: 'slot-1',
+              idempotencyKey: createId(),
+              leaseDurationSeconds: 60,
+              runsCommands: true,
+              readsProfiles: true,
+              pushesFinishedWork
+            })
+          )
+
+        for (const pool of ['io', 'compute'] as const)
+          for (let claimed = yield* run(claim(pool)); claimed !== undefined; claimed = yield* run(claim(pool))) {
+            if (claimed.verification.runId === runId) return claimed
+            const leftover = verificationLease(claimed)
+            // Settled, as one given back would be claimed again.
+            yield* run(
+              withStore(store =>
+                store.completeVerification(leftover, { status: 'canceled', failureSummary: 'Left by another test' })
+              )
+            )
+          }
+
+        return undefined
+      })
+
+    const claimedOf = (runId: string) =>
+      Effect.gen(function* () {
+        return (yield* claimOf(runId)) ?? (yield* Effect.die('the verification was not offered'))
+      })
+
+    const askedOf = (runId: string) =>
+      run(
+        Effect.flatMap(KitmanDb, db =>
+          db.select().from(questions).where(eq(questions.runId, runId)).orderBy(asc(questions.createdAt))
+        )
+      )
+
+    const answer = (runId: string, value: string) =>
+      Effect.gen(function* () {
+        const open = (yield* askedOf(runId)).find(({ status }) => status === 'open')
+
+        yield* run(
+          withStore(store =>
+            store.answerQuestion({
+              questionId: open?.id ?? '',
+              value,
+              answeredByUserId: 'user-1',
+              idempotencyKey: createId()
+            })
+          )
+        )
+      })
+
+    const settledAs = (runId: string, deferredName: string) =>
+      Effect.gen(function* () {
+        const [deferred] = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select()
+              .from(runJournalDeferreds)
+              .where(and(eq(runJournalDeferreds.runId, runId), eq(runJournalDeferreds.name, deferredName)))
+          )
+        )
+
+        return deferred === undefined ? undefined : yield* Effect.orDie(decodeJournalExit(deferred.exitJson))
+      })
+
+    /** A command that finished, was held and asked about, and was given back by its Runner. */
+    const heldCommand = Effect.gen(function* () {
+      const writer = yield* run(orchestrate(writerSlug, { repoBindingId: commandRepoBindingId }))
+
+      yield* run(
+        withStore(store =>
+          store.startVerification(writer.lease, {
+            step: 'regenerate',
+            deferredName: 'command/regenerate',
+            command: { run: 'regenerate' }
+          })
+        )
+      )
+      yield* run(withStore(store => store.suspend(writer.lease)))
+      const lease = verificationLease(yield* claimedOf(writer.run.id))
+      const held = heldAs(lease, { head, commanded })
+      yield* run(withStore(store => store.holdRefusedPush(lease, held)))
+      // A lost reply is asked again.
+      yield* run(withStore(store => store.holdRefusedPush(lease, held)))
+      yield* run(withStore(store => store.releaseVerification(lease)))
+
+      return { runId: writer.run.id, held }
+    })
+
+    it.live('asks a person once about a finished command, and offers it to no Runner until they answer', () =>
+      Effect.gen(function* () {
+        const { runId, held } = yield* heldCommand
+        const [question, ...others] = yield* askedOf(runId)
+
+        expect(others).toEqual([])
+        expect(question).toMatchObject({
+          status: 'open',
+          humanOnly: true,
+          refusedPush: 'finished',
+          stepKey: 'regenerate',
+          options: ['Permission granted', 'Commit pushed']
+        })
+
+        for (const named of [file, '`workflows` permission', commit, `git fetch origin ${held.ref}`])
+          expect(question?.prompt).toContain(named)
+
+        expect(question?.prompt).not.toContain('--force')
+        expect(yield* settledAs(runId, 'command/regenerate')).toBeUndefined()
+        expect(yield* claimOf(runId)).toBeUndefined()
+      })
+    )
+
+    it.live('goes on from the held command once answered, on a Runner that pushes it, even after one is lost', () =>
+      Effect.gen(function* () {
+        const { runId, held } = yield* heldCommand
+        yield* answer(runId, 'Commit pushed')
+
+        // The Run waits for the push, not for the answer.
+        expect(yield* settledAs(runId, 'command/regenerate')).toBeUndefined()
+        expect(yield* claimOf(runId, false)).toBeUndefined()
+
+        const pushing = yield* claimedOf(runId)
+        expect(pushing.verification.heldWorkJson).toEqual({
+          ref: held.ref,
+          revision: held.revision,
+          evidence: { head, commanded: redacted }
+        })
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(workUnits)
+              .set({ leaseExpiresAt: toDate(wallClockMillis() - 60_000) })
+              .where(eq(workUnits.id, pushing.verification.id))
+          )
+        )
+
+        const again = yield* claimedOf(runId)
+        expect(again.verification.id).toBe(pushing.verification.id)
+        expect(again.verification.heldWorkJson).toEqual(pushing.verification.heldWorkJson)
+
+        yield* run(
+          withStore(store =>
+            store.completeVerification(verificationLease(again), {
+              status: 'completed',
+              evidence: { head, commanded, pushed: commit }
+            })
+          )
+        )
+
+        const [after] = yield* run(Effect.flatMap(KitmanDb, db => db.select().from(runs).where(eq(runs.id, runId))))
+        expect(after?.headRevision).toBe(commit)
+        expect(yield* settledAs(runId, 'command/regenerate')).toEqual(Exit.succeed(redacted))
+      })
+    )
+
+    it.live('asks again about held work the forge still refuses', () =>
+      Effect.gen(function* () {
+        const { runId, held } = yield* heldCommand
+        yield* answer(runId, 'Commit pushed')
+        const lease = verificationLease(yield* claimedOf(runId))
+        yield* run(withStore(store => store.holdRefusedPush(lease, held)))
+        yield* run(withStore(store => store.releaseVerification(lease)))
+
+        expect((yield* askedOf(runId)).map(({ status }) => status)).toEqual(['answered', 'open'])
+        expect(yield* claimOf(runId)).toBeUndefined()
+      })
+    )
+
+    it.live('withdraws the Question when the command its Runner still holds fails', () =>
+      Effect.gen(function* () {
+        const { runId, held } = yield* heldCommand
+        yield* answer(runId, 'Commit pushed')
+        const lease = verificationLease(yield* claimedOf(runId))
+        yield* run(withStore(store => store.holdRefusedPush(lease, held)))
+        yield* run(
+          withStore(store =>
+            store.completeVerification(lease, { status: 'failed', failureSummary: 'The reply was lost' })
+          )
+        )
+
+        expect((yield* askedOf(runId)).map(({ status }) => status)).toEqual(['answered', 'cancelled'])
+      })
+    )
+
+    it.live('waits for the same answer in a Run that was stopped and resumed, and does not run the command again', () =>
+      Effect.gen(function* () {
+        const { runId } = yield* heldCommand
+        yield* run(withStore(store => store.stop(runId)))
+        expect((yield* askedOf(runId)).map(({ status }) => status)).toEqual(['cancelled'])
+
+        yield* run(Effect.flatMap(RunOperations, operations => operations.resume(runId)))
+        expect((yield* askedOf(runId)).map(({ status }) => status)).toEqual(['open'])
+        expect(yield* claimOf(runId)).toBeUndefined()
+
+        yield* answer(runId, 'Permission granted')
+        expect((yield* claimedOf(runId)).verification.heldWorkJson).not.toBeNull()
+      })
+    )
+
+    it.live('holds only what a Step that pushes says it did', () =>
+      Effect.gen(function* () {
+        const reader = yield* run(orchestrate(commanderSlug, { repoBindingId: commandRepoBindingId }))
+
+        yield* run(
+          withStore(store =>
+            store.startVerification(reader.lease, {
+              step: 'reads',
+              deferredName: 'command/reads',
+              command: { run: 'reads' }
+            })
+          )
+        )
+        yield* run(withStore(store => store.suspend(reader.lease)))
+        const reads = verificationLease(yield* claimedOf(reader.run.id))
+
+        expect(
+          yield* failure(withStore(store => store.holdRefusedPush(reads, heldAs(reads, { head, commanded }))))
+        ).toBe('capability_denied')
+
+        const { runId } = yield* heldCommand
+        yield* answer(runId, 'Commit pushed')
+        const pushing = verificationLease(yield* claimedOf(runId))
+        expect(yield* failure(withStore(store => store.holdRefusedPush(pushing, heldAs(pushing, { head }))))).toBe(
+          'evidence_missing'
+        )
+      })
+    )
+
+    it.live('asks about a finished train, which the grant lets the Run push', () =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* run(orchestrate())
+
+        yield* run(
+          withStore(store =>
+            store.startVerification(lease, {
+              step: 'built',
+              deferredName: 'train/built',
+              train: { branch: 'kitman/train/main', target: 'main', heads: ['a'.repeat(40)] }
+            })
+          )
+        )
+        yield* run(withStore(store => store.suspend(lease)))
+        const building = verificationLease(yield* claimedOf(admitted.id))
+
+        const train = {
+          target: 'c'.repeat(40),
+          revision: commit,
+          cars: [{ head: 'a'.repeat(40), revision: commit }],
+          left: []
+        }
+
+        yield* run(withStore(store => store.holdRefusedPush(building, heldAs(building, { head, train }))))
+        yield* run(withStore(store => store.releaseVerification(building)))
+
+        const [question] = yield* askedOf(admitted.id)
+        expect(question?.prompt).toContain(`git push --force origin '${commit}:refs/heads/kitman/train/main'`)
+        expect(yield* claimOf(admitted.id)).toBeUndefined()
+
+        const granted = run(withStore(store => store.workflowsGranted(building.workUnitId)))
+        expect(yield* granted).toBe(false)
+        yield* answer(admitted.id, 'Permission granted')
+        expect(yield* granted).toBe(true)
+        expect((yield* claimedOf(admitted.id)).verification.heldWorkJson?.evidence).toEqual({ head, train })
+      })
+    )
+
+    it.live('keeps the ref until the Run is done with it, then has it deleted', () =>
+      Effect.gen(function* () {
+        const { runId, held } = yield* heldCommand
+
+        const listed = run(
+          Effect.map(
+            withStore(store => store.settledCheckpoints(runnerId)),
+            rows => rows.filter(({ ref }) => ref === held.ref).map(({ stepAttemptId }) => stepAttemptId)
+          )
+        )
+
+        const servedRef = run(
+          Effect.map(
+            Effect.flatMap(KitmanDb, db => servedRepository(db, runnerId, commandRepoBindingId)),
+            served => served?.hasSettledCheckpointRef
+          )
+        )
+
+        const [verification] = yield* run(
+          Effect.flatMap(KitmanDb, db => db.select().from(runVerifications).where(eq(runVerifications.runId, runId)))
+        )
+
+        const id = verification?.id ?? ''
+        expect(yield* listed).toEqual([])
+        yield* run(withStore(store => store.stop(runId)))
+        expect(yield* listed).toEqual([])
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({ updatedAt: toDate('2020-01-01T00:00:00Z') })
+              .where(eq(runs.id, runId))
+          )
+        )
+        expect(yield* listed).toEqual([id])
+        expect(yield* servedRef).toBe(true)
+
+        yield* run(withStore(store => store.forgetCheckpoints(runnerId, [id])))
+        expect(yield* listed).toEqual([])
       })
     )
   })

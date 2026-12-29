@@ -437,6 +437,7 @@ export const canClaimAttemptAtFleetBest = (input: {
     projectPlatform: input.projectPlatform,
     capabilities: agentStepCapabilities({
       appliesChange: input.launch.applyChange !== undefined,
+      finishedWork: input.launch.finishedWork === true,
       inRepository: input.repoBindingId !== null
     })
   })
