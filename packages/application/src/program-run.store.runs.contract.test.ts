@@ -7010,10 +7010,10 @@ contract('ProgramRunStore journal against Postgres', () => {
         journalFailure(JournalStepFailed.make({ step, reason: 'GITLAB_HTTP_503', code }))
 
       for (const [name, exit] of [
-        ['pipeline_status/looked/pipeline', failedWith('looked/pipeline', 'effect_unconfirmed')],
-        ['close_change_request/close', failedWith('close', 'effect_unconfirmed')],
         ['review_threads/refused', failedWith('refused', 'step_refused')],
-        ['pipeline_status/other', journalSuccess(null)]
+        ['pipeline_status/other', journalSuccess(null)],
+        ['pipeline_status/looked/pipeline', failedWith('looked/pipeline', 'effect_unconfirmed')],
+        ['close_change_request/close', failedWith('close', 'effect_unconfirmed')]
       ] as const)
         yield* run(withStore(store => store.recordActivity(lease, { name, attempt: 1, exit })))
 
@@ -7048,6 +7048,60 @@ contract('ProgramRunStore journal against Postgres', () => {
           )
         )
       ).toEqual([{ name: 'other/unconfirmed/1' }])
+    })
+  )
+
+  // KIT-1461: entries recorded past a caught failure belong to the path it led to, so the replay must take it again.
+  it.live.each([
+    {
+      title: 'keeps a forge read the Loop caught and carried on from, with its waits',
+      failureSummary: 'StepFailed: Step "merge" failed: conflicts',
+      asksAgain: false
+    },
+    {
+      title: 'asks again the forge read that ended the Run, though a Step beside it was recorded later',
+      failureSummary: 'StepFailed: Step "branches" failed: GITLAB_HTTP_503',
+      asksAgain: true
+    }
+  ])('a resumed Run $title', ({ failureSummary, asksAgain }) =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+      const wait = 'branches/unconfirmed/1'
+
+      const unread = journalFailure(
+        JournalStepFailed.make({ step: 'branches', reason: 'GITLAB_HTTP_503', code: 'effect_unconfirmed' })
+      )
+
+      yield* run(
+        withStore(store =>
+          store.scheduleClock(lease, {
+            name: wait,
+            deferredName: `DurableClock/${wait}`,
+            firesAt: toDate(wallClockMillis() - 1000)
+          })
+        )
+      )
+      yield* run(withStore(store => store.fireDueClocks()))
+
+      for (const [name, exit] of [
+        ['live_branches/branches', unread],
+        ['pipeline_status/later', journalSuccess(null)]
+      ] as const) {
+        yield* run(withStore(store => store.recordActivity(lease, { name, attempt: 1, exit })))
+        yield* Effect.sleep('5 millis')
+      }
+
+      yield* run(withStore(store => store.finish(lease, { status: 'failed', failureSummary })))
+      yield* run(withOperations(operations => operations.resume(admitted.id)))
+
+      const journal = yield* run(withStore(store => store.journal(admitted.id)))
+
+      expect(Object.keys(journal.activities).toSorted()).toEqual([
+        ...(asksAgain ? [] : ['live_branches/branches/1']),
+        'pipeline_status/later/1'
+      ])
+      expect(Object.keys(journal.deferreds)).toEqual(asksAgain ? [] : [`DurableClock/${wait}`])
     })
   )
 

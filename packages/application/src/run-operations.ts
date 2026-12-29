@@ -41,6 +41,7 @@ import {
   type TaskRuns
 } from '@kitman/core'
 import { agentRoundOf, refusedRoundOf } from '@kitman/core/agent-round'
+import { stepFailureMessage } from '@kitman/core/program-failure'
 import { effectUnconfirmed, JournalStepFailed } from '@kitman/core/run-journal'
 import { unconfirmedStepOf } from '@kitman/core/unconfirmed-clock'
 import { waitingOnFrom } from '@kitman/core/waiting-on'
@@ -579,6 +580,28 @@ const ledgeredActivities: ReadonlyMap<string, string> = new Map([
 
 const decodeStepFailed = Schema.decodeUnknownOption(JournalStepFailed)
 
+type JournaledActivity = Pick<typeof runJournalActivities.$inferSelect, 'name' | 'createdAt'>
+
+const stepOf = (activity: string) => activity.slice(activity.indexOf('/') + 1)
+
+/**
+ * The Steps of `unanswered` that a resumed Run asks the forge again: those that ended it, or that no `kept` entry
+ * follows. Any other the Loop caught, so what it recorded since belongs to the path that failure led to.
+ */
+const askedAgain = (
+  unanswered: readonly JournaledActivity[],
+  kept: readonly JournaledActivity[],
+  failureSummary: string | null
+) => {
+  const lastKept = Math.max(...kept.map(activity => activity.createdAt.getTime()))
+
+  return unanswered.filter(
+    activity =>
+      activity.createdAt.getTime() >= lastKept ||
+      failureSummary?.includes(stepFailureMessage(stepOf(activity.name), '')) === true
+  )
+}
+
 /** Whether a journaled Step failed because the forge confirmed nothing in all its waits. */
 const wentUnconfirmed = (exit: JsonValue) =>
   Effect.map(
@@ -677,8 +700,8 @@ export type RunRetry = {
 /**
  * Puts a stopped or failed Run back to running: its failed or stopped agent Steps get a new attempt from the same
  * base, one whose Output was refused has its last round done again, its stopped Questions open again, its stopped Child
- * Runs resume, a failed forge write looks its result up again, and a Step the forge never answered asks it again.
- * Finished Steps keep their journal.
+ * Runs resume, a failed forge write looks its result up again, and a Step the forge never answered asks it again unless
+ * the Loop carried on without the answer. Finished Steps keep their journal.
  */
 export const resumeIn = (tx: Transaction, runId: string, retry?: RunRetry) => resumeRunIn(tx, runId, { retry })
 
@@ -788,7 +811,11 @@ const resumeRunIn = (
       }
 
     const activities = yield* tx
-      .select({ name: runJournalActivities.name, exitJson: runJournalActivities.exitJson })
+      .select({
+        name: runJournalActivities.name,
+        exitJson: runJournalActivities.exitJson,
+        createdAt: runJournalActivities.createdAt
+      })
       .from(runJournalActivities)
       .where(eq(runJournalActivities.runId, runId))
 
@@ -993,7 +1020,8 @@ const resumeRunIn = (
 
     const rerun = [...reclaimed]
     const rewritten = new Map<string, string[]>()
-    const unanswered = new Set<string>()
+    const renewed = new Set<string>()
+    const unanswered: JournaledActivity[] = []
 
     for (const activity of activities) {
       // A defined Step's visit outcome is written again on replay, from the Steps that ran in it this time.
@@ -1009,23 +1037,34 @@ const resumeRunIn = (
         continue
       }
 
-      // A forge write that failed, or any Step the forge never answered, runs again: the forge may be back, or a person
-      // may have fixed the cause since.
+      // A forge write that failed runs again: the forge may be back, or a person may have fixed the cause since.
       const slash = activity.name.indexOf('/')
       const family = slash < 0 ? undefined : ledgeredActivities.get(activity.name.slice(0, slash))
-      const step = activity.name.slice(slash + 1)
       const unconfirmed = yield* wentUnconfirmed(activity.exitJson)
 
-      if (unconfirmed) unanswered.add(step)
+      if (family === undefined) {
+        if (unconfirmed) unanswered.push(activity)
+        continue
+      }
 
-      if (!unconfirmed && (family === undefined || (yield* succeeded(activity.exitJson)))) continue
+      if (yield* succeeded(activity.exitJson)) continue
+      const step = stepOf(activity.name)
       rerun.push(activity.name)
+      rewritten.set(family, [...(rewritten.get(family) ?? []), step])
 
-      if (family !== undefined) rewritten.set(family, [...(rewritten.get(family) ?? []), step])
+      if (unconfirmed) renewed.add(step)
+    }
+
+    const dropped = new Set([...rerun, ...unanswered.map(activity => activity.name)])
+    const kept = activities.filter(activity => !dropped.has(activity.name) && !isLetGo(activity.name))
+
+    for (const { name } of askedAgain(unanswered, kept, run.failureSummary)) {
+      rerun.push(name)
+      renewed.add(stepOf(name))
     }
 
     for (const [family, steps] of rewritten) yield* renewEffectWindows(tx, runId, family, steps, now)
-    yield* renewForgeWaits(tx, runId, unanswered)
+    yield* renewForgeWaits(tx, runId, renewed)
 
     // A reclaimed claim's launch too, so the replay asks for the resource again.
     if (rerun.length > 0)
