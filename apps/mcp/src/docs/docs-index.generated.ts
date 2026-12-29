@@ -1750,7 +1750,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "run/sandbox#allow-a-host",
     "level": 2,
     "link": "https://kitman.sh/docs/run/sandbox#allow-a-host",
-    "text": "## Allow a host\n\nFor one Team, by a person:\n\n```sh\nkitman network-host add docs.example.com --team <team>\n```\n\nOr in the repository, reviewed like any change: `network: ['docs.example.com']` in its [`kitman.config.ts`](/docs/reference/config)."
+    "text": "## Allow a host\n\nFor one Team, by a person:\n\n```sh\nkitman network-host add docs.example.com --team <team>\n```\n\nOr in the repository, reviewed like any change: `network: ['docs.example.com']` in its [`kitman.config.ts`](/docs/reference/config).\n\nIn a virtual machine, a program that asks for another host over HTTP or HTTPS gets a `403` that names the host, says whether it is not listed or who blocks it, and where a person can allow it. A check's output names each such host too."
   },
   {
     "title": "Sandbox › Block one",
