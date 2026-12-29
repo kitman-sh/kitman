@@ -44,6 +44,7 @@ import {
   runEventWaits,
   repoBindings,
   runs,
+  runVerifications,
   taskHistory,
   taskLabels,
   taskRelations,
@@ -5678,11 +5679,47 @@ contract('ProgramRunStore journal against Postgres', () => {
             const partial = yield* run(admitWith({ taskId }))
             const whole = yield* run(admitWith({ taskId }))
             const stalled = 'land: Conductor went past its ci-fix budget'
+            const repoBindingId = `${id}-partial-repo`
+            const now = toDate(wallClockMillis())
+
+            yield* run(
+              withDb(db =>
+                db.insert(repoBindings).values({
+                  id: repoBindingId,
+                  workspaceId,
+                  provider: 'gitlab',
+                  host: 'gitlab.com',
+                  owner: `acme-${id}`,
+                  name: 'partial',
+                  defaultTargetBranch: 'main',
+                  createdAt: now,
+                  updatedAt: now
+                })
+              )
+            )
 
             for (const [admitted, output] of [
               [partial, { greeting: 'hi', unsettled: [stalled] }],
               [whole, { greeting: 'hi' }]
             ] as const) {
+              // A Repository Profile the Loop went on without leaves nothing undone.
+              yield* run(
+                withDb(db =>
+                  db.insert(runVerifications).values({
+                    id: createId(),
+                    workspaceId,
+                    runId: admitted.id,
+                    repoBindingId,
+                    step: 'pipeline:profile',
+                    deferredName: 'profile/pipeline:profile',
+                    revision: 'origin/main',
+                    checksJson: [],
+                    requestJson: { profileOf: 'main' },
+                    status: 'failed'
+                  })
+                )
+              )
+
               const lease = leaseOf(yield* run(claimRun(admitted.id)))
 
               yield* run(withStore(store => store.finish(lease, { status: 'completed', output })))

@@ -60,6 +60,7 @@ import {
   verificationEvidence,
   workUnits
 } from '@kitman/db'
+import { onlyReadsProfile } from '@kitman/db/runs-below'
 import {
   and,
   asc,
@@ -524,8 +525,6 @@ export const readsBaseProfile = or(
 
 const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
 
-const onlyReadsProfile = sql`${runVerifications.requestJson}->>'profileOf' IS NOT NULL`
-
 /** The verifications that never run in an Environment. */
 const needsNoEnvironment = or(
   onlyReadsProfile,
@@ -733,6 +732,23 @@ export const offeredVerification = (
   )
 }
 
+type VerificationLaunch = Parameters<VerificationsStore['startVerification']>[1]
+
+/** What a verification can do besides reading the Repository Profile, each under a capability of its own. */
+const workBesideProfile = [
+  'checks',
+  'tier',
+  'suggested',
+  'extra',
+  'measure',
+  'resolve',
+  'deploy',
+  'versions',
+  'compare',
+  'train',
+  'command'
+] as const satisfies readonly (keyof VerificationLaunch)[]
+
 export const verificationsStore = ({
   db,
   noticed,
@@ -782,6 +798,15 @@ export const verificationsStore = ({
                       ? 'verify'
                       : 'measure'
           )
+
+          const beside =
+            launch.profile === undefined ? [] : workBesideProfile.filter(work => launch[work] !== undefined)
+
+          if (beside.length > 0)
+            return yield* new ApplicationError(
+              'step_refused',
+              `Step "${launch.step}" reads a Repository Profile, so it cannot also ask for ${beside.join(', ')}`
+            )
 
           const [launched] = yield* tx
             .select({ id: runVerifications.id })

@@ -42,6 +42,7 @@ import {
   teams,
   workUnits
 } from '@kitman/db'
+import { onlyReadsProfile } from '@kitman/db/runs-below'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
@@ -389,7 +390,7 @@ export const verificationNeedColumns = {
   compare: sql<boolean>`${runVerifications.compareJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
-  profileOnly: sql<boolean>`${runVerifications.requestJson}->>'profileOf' IS NOT NULL`,
+  profileOnly: onlyReadsProfile,
   namesSecrets,
   resourceClass: workUnits.resourceClass,
   requestedByUserId: runRequester,

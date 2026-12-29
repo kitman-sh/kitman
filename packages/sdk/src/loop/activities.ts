@@ -2501,7 +2501,7 @@ const profileRead = (
  * The pipeline at a ChangeRequest's head, with a log tail per failed job. It is read when the Step runs, so read again
  * under another name after waiting for `change_request.pipeline`. While no Runner has read the repository's
  * `kitman.config.ts` at the target's head, it has one read it there, as `<name>:profile`, and reads again, as
- * `<name>:again`; when the file cannot be read, it gives the first read.
+ * `<name>:again`; when the file cannot be read, it gives the first read, and the next `pipelineStatus` tries again.
  */
 export const pipelineStatus = (name: string, request: typeof PipelineStatusRequest.Type) =>
   Effect.gen(function* () {

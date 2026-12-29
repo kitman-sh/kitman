@@ -41,7 +41,7 @@ import type { Transaction } from './program-journal'
 import { openChangeRequestOf, readsPartial } from './notifications'
 import { readRunFailure } from './run-failure'
 import { ancestorDepth } from './mission-of-run'
-import { currentRunsBelow, reportsUnsettled, unstartedJudge } from './runs-below'
+import { currentRunsBelow, failedCheck, reportsUnsettled, unstartedJudge } from './runs-below'
 import { pmRunEndedIn } from './pm'
 
 type RunRow = typeof runs.$inferSelect
@@ -482,7 +482,7 @@ const partialReasonOf = (tx: Transaction, run: RunRow) =>
     const checks = yield* tx
       .select({ step: runVerifications.step })
       .from(runVerifications)
-      .where(and(eq(runVerifications.runId, run.id), eq(runVerifications.status, 'failed')))
+      .where(and(eq(runVerifications.runId, run.id), failedCheck))
       .orderBy(asc(runVerifications.createdAt))
 
     const parts = [
@@ -517,7 +517,7 @@ const partialHostFailureIn = (tx: Transaction, run: RunRow): Effect.Effect<HostF
       })
       .from(runVerifications)
       .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
-      .where(and(eq(runVerifications.runId, run.id), eq(runVerifications.status, 'failed')))
+      .where(and(eq(runVerifications.runId, run.id), failedCheck))
 
     const own = [...(yield* failedStepsOf(tx, run)), ...checks].sort(
       (one, other) => (other.completedAt?.getTime() ?? 0) - (one.completedAt?.getTime() ?? 0)

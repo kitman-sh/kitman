@@ -6018,6 +6018,15 @@ export const RunnerServiceLive = Layer.effect(
             return yield* new ForbiddenError('The lease belongs to another Runner')
           yield* requireRunnerRunOf(runner, unit)
 
+          const [verification] = yield* db
+            .select({ requestJson: runVerifications.requestJson })
+            .from(runVerifications)
+            .where(eq(runVerifications.id, lease.workUnitId))
+            .limit(1)
+
+          // It may read another branch than the Run's base, whose platform and constraints are not the Run's.
+          if (verification?.requestJson?.profileOf !== undefined) return { added: [] }
+
           const held = unit.kind === 'agent_step' ? stepAttempts : runVerifications
 
           const [work] = yield* db
@@ -6035,15 +6044,6 @@ export const RunnerServiceLive = Layer.effect(
             })
 
           if (profile.constraints.length === 0) return { added: [] }
-
-          const [verification] = yield* db
-            .select({ requestJson: runVerifications.requestJson })
-            .from(runVerifications)
-            .where(eq(runVerifications.id, lease.workUnitId))
-            .limit(1)
-
-          // It may read another branch than the Run's base, whose constraints are not the Run's.
-          if (verification?.requestJson?.profileOf !== undefined) return { added: [] }
 
           const added = yield* holdConfigConstraintsIn(db, {
             runId: unit.runId,

@@ -2188,6 +2188,39 @@ contract('Evidence against Postgres', () => {
       })
   )
 
+  it.live('refuses a Repository Profile read that also asks for work another capability covers', () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate(loopSlug, { repoBindingId: bareRepoBindingId }))
+      const revisions = { base: 'main', head: 'release/1.x' }
+
+      const asked = {
+        checks: { checks: ['test'] },
+        resolve: { resolve: { revisions: ['main'] } },
+        versions: { versions: {} },
+        compare: { compare: revisions }
+      } as const
+
+      for (const [work, request] of Object.entries(asked)) {
+        const refused = yield* run(
+          Effect.flip(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.startVerification(lease, {
+                step: work,
+                deferredName: `profile/${work}`,
+                profile: { branch: 'main' },
+                ...request
+              })
+            )
+          )
+        )
+
+        expect(refused).toMatchObject({ code: 'step_refused', message: expect.stringContaining(work) })
+      }
+
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
+    })
+  )
+
   it.live(
     "reads another branch's Repository Profile on a Runner, running no check, and settles the Step with where",
     () =>
