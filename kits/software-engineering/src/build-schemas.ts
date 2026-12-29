@@ -10,6 +10,7 @@ import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import { Conclusion } from './conclusion'
 import { DeliveryFields } from './delivery'
+import { SurfaceLook } from './look'
 import { OutOfScopeFinding, outOfScopeCase } from './out-of-scope'
 import { ReviewedScope } from './reviewed-scope'
 import { ConductorOutput } from './conductor-output'
@@ -163,6 +164,10 @@ export const ChangeBuilt = Schema.Struct({
   judgedCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
       "The Task's acceptance criteria as Kitman read them for the last review, which judged them; absent for a Build without a Task."
+  }),
+  look: Schema.optional(Schema.Array(SurfaceLook)).annotate({
+    description:
+      'What the last review round saw of each Surface the change touches, before and after it, as Run Files; absent when it touches none.'
   }),
   followUp: Schema.optional(FiledMinors).annotate({
     description: 'The follow-up Task that lists the minor findings Review left; absent when the Build knows of none.'

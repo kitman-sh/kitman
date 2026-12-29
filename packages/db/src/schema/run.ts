@@ -889,7 +889,7 @@ export const runVerifications = pgTable(
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */
     compareJson: jsonb('compare_json').$type<CompareSpec>(),
-    /** What a `surfaces` or `changedSurfaces` Step reads in place of checks. */
+    /** What a `surfaces`, `changedSurfaces` or `deletedFiles` Step reads in place of checks. */
     surfacesJson: jsonb('surfaces_json').$type<SurfacesSpec>(),
     /** The Surfaces a `surfaces` Step's Runner read, with the definitions a Step given one of them is held to. */
     surfacesReadJson: jsonb('surfaces_read_json').$type<DescribedSurfacesReading>(),

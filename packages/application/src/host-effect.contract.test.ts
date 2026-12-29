@@ -57,6 +57,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
+import { linkToRunFile } from '@kitman/core/run-file-link'
 import * as Redacted from 'effect/Redacted'
 import * as ChangeRequestTasks from './change-request-tasks'
 import { KitmanDb, KitmanDbLive, type KitmanDbValue } from './db'
@@ -925,6 +926,19 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       expect(host.posted.slice(before)).toMatchObject([{ number: '123', body: 'Kitman review: no findings.' }])
       expect(yield* run(effectsOf(runId))).toEqual([{ state: 'confirmed_applied' }])
+    })
+  )
+
+  it.effect("links a Run File from a post to the Run's files in the web app", () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(reviewer))
+      const before = host.posted.length
+
+      yield* run(post(lease, 'post', `See ${linkToRunFile('before', { id: 'file-1' })}.`))
+
+      expect(host.posted.slice(before)).toMatchObject([
+        { body: `See [before](http://localhost:3010/runs/${runId}?tab=files&file=file-1).` }
+      ])
     })
   )
 

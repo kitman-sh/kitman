@@ -40,12 +40,13 @@ import {
   TranscriptStoreLive,
   ReleaseTriggersLive,
   ReleaseRecordsLive,
-  DeliveryTargetsLive
+  DeliveryTargetsLive,
+  WebAppUrl
 } from '@kitman/application'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { AgentBindingsLive } from './auth/agent-actor'
 import { BetterAuthLive } from './auth/auth'
-import { AppConfigLive } from './infra/config'
+import { AppConfig, AppConfigLive } from './infra/config'
 import { DbLive, KitmanDbFromApiDbLive, PgClientLive } from './infra/db'
 import { RunnerServiceLive } from './services/runner.service'
 import { DelegatedToolCredentialServiceLive } from './services/delegated-tool-credential.service'
@@ -427,8 +428,13 @@ const ProgramEventsAppLive = ProgramEventsLive.pipe(Layer.provide(NotifyingDbLiv
 
 const EventServiceAppLive = EventServiceLive.pipe(Layer.provide(Layer.mergeAll(NotifyingDbLive, ProgramEventsAppLive)))
 
+const WebAppUrlLive = Layer.effect(
+  WebAppUrl,
+  Effect.map(AppConfig, config => config.webAppUrl ?? config.betterAuthUrl)
+).pipe(Layer.provide(AppConfigLive))
+
 const HostEffectsAppLive = HostEffectsLive.pipe(
-  Layer.provide(Layer.mergeAll(ProgramRunStoreAppLive, ExternalEffectLedgerAppLive, EventServiceAppLive))
+  Layer.provide(Layer.mergeAll(ProgramRunStoreAppLive, ExternalEffectLedgerAppLive, EventServiceAppLive, WebAppUrlLive))
 )
 
 const ReleaseRecordsAppLive = ReleaseRecordsLive.pipe(

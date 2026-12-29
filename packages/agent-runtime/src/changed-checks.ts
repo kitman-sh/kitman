@@ -80,6 +80,13 @@ export const changedFilesBetween = (git: Git, from: string, to: string) =>
     output.split('\0').filter(file => file !== '')
   )
 
+/** The files of the commit `from` that `to` lacks, a renamed one at its old path. */
+export const deletedFilesBetween = (git: Git, from: string, to: string) =>
+  Effect.map(
+    git('diff', '--name-only', '--diff-filter=D', '--no-renames', '-z', '--end-of-options', from, to, '--'),
+    output => output.split('\0').filter(file => file !== '')
+  )
+
 /** The files changed in a checkout the Runner made; `undefined` for any other, whose git the Runner does not run. */
 export const changedFilesInCheckout = (checkout: string) => {
   const git = gitAt(checkout)

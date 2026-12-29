@@ -11,6 +11,7 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Struct from 'effect/Struct'
 import { type Conclusion, conclusionSection } from './conclusion'
+import { lookSection, type SurfaceLook } from './look'
 import { outOfScopeSection } from './out-of-scope'
 
 /** Each part of the Task the reviewer found not done, as a blocker the implementer fixes or rebuts like any other. */
@@ -261,6 +262,8 @@ export const changeRequestBody = (build: {
   readonly laterNote?: string
   /** The findings in cases the Task lists as Out of scope; they never hold the change. */
   readonly outOfScope?: readonly string[]
+  /** What the last review round saw of each Surface the change touches. */
+  readonly look?: readonly SurfaceLook[] | undefined
   readonly rounds: number
   readonly stopped: string
 }) =>
@@ -269,6 +272,7 @@ export const changeRequestBody = (build: {
     ...conclusionSection(build.conclusion),
     '## Evidence',
     evidenceTable(build.head),
+    ...lookSection(build.look),
     ...(build.criteria === undefined || build.criteria.length === 0
       ? []
       : ['## Acceptance criteria', ...build.criteria.map(answer => `- ${answer}`)]),

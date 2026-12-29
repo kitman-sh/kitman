@@ -6,6 +6,7 @@ import {
   agent,
   changedSurfaces,
   defineLoop,
+  deletedFiles,
   DescribedSurfaces,
   scriptedFailure,
   surface,
@@ -141,6 +142,39 @@ describe('changedSurfaces', () => {
 
       expect(run.result).toEqual(Exit.succeed([]))
       expect(run.surfacesLaunches.map(({ step }) => step)).toEqual(['surfaces'])
+    })
+  )
+})
+
+describe('deletedFiles', () => {
+  const removing = (files: readonly string[]) =>
+    defineLoop({ ...judging, run: ({ from, to }) => deletedFiles('deleted', files, { from, to }) })
+
+  const script = {
+    input: { from: base, to: head },
+    deletedFiles: (from: string, to: string) => (from === base && to === head ? ['apps/web/x.vue', 'README.md'] : [])
+  }
+
+  it.effect('gives those of the files asked for that the change deletes, and the same on replay', () =>
+    Effect.gen(function* () {
+      const loop = removing(['apps/web/x.vue', 'apps/web/x.vue', 'apps/web/y.vue'])
+      const run = yield* testLoop(loop, script)
+      const replayed = yield* testLoop(loop, { ...script, deletedFiles: () => [], journal: run.journal })
+
+      expect(run.result).toEqual(Exit.succeed(['apps/web/x.vue']))
+      expect(replayed.result).toEqual(run.result)
+      expect(run.surfacesLaunches).toEqual([
+        { step: 'deleted', kind: 'deleted', from: base, to: head, files: ['apps/web/x.vue', 'apps/web/y.vue'] }
+      ])
+    })
+  )
+
+  it.effect('asks nothing for no files', () =>
+    Effect.gen(function* () {
+      const run = yield* testLoop(removing([]), script)
+
+      expect(run.result).toEqual(Exit.succeed([]))
+      expect(run.surfacesLaunches).toEqual([])
     })
   )
 })

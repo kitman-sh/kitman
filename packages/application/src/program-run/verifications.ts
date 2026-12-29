@@ -121,7 +121,7 @@ import {
   type TeamReach
 } from './shared'
 import { baselineBranchIn, runBaseRevisionIn } from './agent-steps'
-import { describedSurfaces } from './surfaces'
+import { surfacesResult } from './surfaces'
 import { recordLoss } from './lost-runners'
 import { comparisonOf, mergedAsIn } from './comparison'
 import { manifestOf } from './admission'
@@ -1458,14 +1458,7 @@ export const verificationsStore = ({
         if (verification.surfacesJson !== null) {
           const read = outcome.evidence.surfaces
 
-          const result =
-            verification.surfacesJson.kind === 'changed'
-              ? read?.kind === 'changed'
-                ? [...read.surfaces]
-                : undefined
-              : read?.kind === 'described'
-                ? describedSurfaces(verification.repoBindingId, read)
-                : undefined
+          const result = surfacesResult(verification.surfacesJson, verification.repoBindingId, read)
 
           if (result === undefined)
             return yield* new ApplicationError('evidence_missing', 'A read of Surfaces came back without them')
