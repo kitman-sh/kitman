@@ -2134,10 +2134,9 @@ contract('Claiming the oldest Run first', () => {
       })
     )
 
-    it.live('neither sizes nor holds back work that names Secrets, which runs outside Environments', () =>
+    it.live('sizes and holds back work that names Secrets, which runs in Environments too', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)
-        const check = yield* run(checking(space, 'test', 4))
         const command = yield* run(commanding(space, hoursAgo(3), compute.resourceClass))
         const selected = yield* run(checking(space, 'lint', 2))
         yield* run(
@@ -2154,12 +2153,19 @@ contract('Claiming the oldest Run first', () => {
           })
         )
         const { answered } = runner(space)
-        const next = () => run(answered(createId(), false, { ...takes(0), deploys: true }))
-        const answers = [yield* next(), yield* next(), yield* next()]
 
-        expect(answers.map(({ work }) => work?.runId)).toEqual([command, selected, undefined])
-        expect(answers.map(({ heldBack }) => heldBack?.runId)).toEqual([check, check, check])
-        expect(answers[0]?.work).not.toHaveProperty('unit.expected')
+        const next = (freeMemoryMib?: number) =>
+          run(answered(createId(), false, { ...takes(freeMemoryMib), deploys: true }))
+
+        for (const waiting of [command, selected]) {
+          const held = yield* next(0)
+          expect(held.work).toBeUndefined()
+          expect(held.heldBack?.runId).toBe(waiting)
+
+          const { work } = yield* next()
+          expect(work?.runId).toBe(waiting)
+          expect(work).toHaveProperty('unit.expected')
+        }
       })
     )
 

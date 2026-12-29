@@ -7,17 +7,37 @@ import * as FiberSet from 'effect/FiberSet'
 import * as FileSystem from 'effect/FileSystem'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import type * as Duration from 'effect/Duration'
-import { connect, createServer, type Socket } from 'node:net'
+import { connect, createServer, isIP, type LookupFunction, type Socket } from 'node:net'
+import { databaseAt } from '../database-ports'
 import { environmentAddressGuard } from './address-guard'
 import { serveControl } from './control'
-import { nameIn } from './destination'
+import { isHttp, isTls, type NameReading, nameIn, placeholderAddress } from './destination'
 import type { EgressFiles } from './egress-files'
 import { engineAnswer, type EnginePrelude, readPrelude } from './engine-prelude'
-import { blockedReason, type EnvironmentPolicy, listedAsPrivate, policyReason, type VmId } from './policy'
+import {
+  blockedReason,
+  type EnvironmentPolicy,
+  listedAsPrivate,
+  policyReason,
+  secretHostsAt,
+  secretRegistryOf,
+  secretsFor,
+  type VmId
+} from './policy'
 import { openPolicies, type Policies } from './policy-files'
-import { isHostRefusal, type Refusal, refusalLine, type RefusalReason } from './refusal'
+import { isHostRefusal, type Refusal, refusalLine, type RefusalReason, type SecretRefusalReason } from './refusal'
 import { refusalAnswers } from './refusal-answer'
 import { refusedHostsByVm, type RefusedHosts } from './refused-hosts'
+import type { SecretRefusal } from '../secret-proxy'
+import { openSecretRefusals, type SecretRefusals } from './secret-refusals'
+import {
+  answerRefused,
+  holdsWholeHead,
+  plainRequest,
+  signingAuthorities,
+  swapBudget,
+  swappedConnection
+} from './secret-swap'
 import { endWith, readUntil, relay } from './sockets'
 import { addressesOf, type Connect, connectedTo, connectedToFirst, type Lookup, machineLookup } from './upstream'
 
@@ -44,6 +64,8 @@ export type EgressOptions = {
   /** The address guard's options and this machine's interfaces; test seams. */
   readonly addressGuard?: Parameters<typeof environmentAddressGuard>[0]
   readonly interfaces?: Parameters<typeof environmentAddressGuard>[1]
+  /** What it trusts at a Secret's host instead of this machine's authorities; a test seam. */
+  readonly upstreamCA?: string | Buffer
   /** How long a connection may take to name its host. */
   readonly nameWithin?: Duration.Input
 }
@@ -60,9 +82,23 @@ const nameToListedWithin = '1 second'
 class ConnectionRefused extends Data.TaggedError('EgressConnectionRefused')<{
   readonly reason: RefusalReason
   readonly host?: string
+  /** Whether it is on record already, by the Secret it is about. */
+  readonly noted?: boolean
 }> {}
 
-const decider = (options: EgressOptions, policies: Policies, refusedHosts: RefusedHosts, token: Uint8Array) => {
+type Destination = { readonly vm: VmId; readonly host: string; readonly port: number }
+
+const notHttp = 'The connection is not HTTP, so no header can carry the Secret.'
+
+/** Where a program may hold a connection open before it has a request for it. */
+const webPorts: readonly number[] = [80, 443]
+
+const decider = (
+  options: EgressOptions,
+  policies: Policies,
+  { secretRefusals, refusedHosts }: { readonly secretRefusals: SecretRefusals; readonly refusedHosts: RefusedHosts },
+  token: Uint8Array
+) => {
   const {
     report = refusal => Console.log(refusalLine(refusal)),
     lookup = machineLookup,
@@ -71,6 +107,8 @@ const decider = (options: EgressOptions, policies: Policies, refusedHosts: Refus
   } = options
 
   const guard = environmentAddressGuard(options.addressGuard, options.interfaces)
+  const authorityOf = signingAuthorities(options.authorities)
+  const budget = swapBudget()
   const answerRefusal = refusalAnswers(options.authorities)
 
   /** Why `policy` refuses `host` at an `address` it has, or undefined if it lets it through. */
@@ -84,8 +122,8 @@ const decider = (options: EgressOptions, policies: Policies, refusedHosts: Refus
       reason => Effect.fail(new ConnectionRefused({ host, reason }))
     )
 
-  /** A connection to `host` at an address it has and an Environment with `policy` may reach. */
-  const open = (policy: EnvironmentPolicy, host: string, port: number) =>
+  /** The addresses of `host` that an Environment with `policy` may reach. */
+  const reachableAddresses = (policy: EnvironmentPolicy, host: string, port: number) =>
     Effect.gen(function* () {
       const refuse = (reason: RefusalReason) => Effect.fail(new ConnectionRefused({ host, reason }))
       const found = yield* addressesOf(host, lookup).pipe(Effect.orElseSucceed(() => []))
@@ -94,16 +132,170 @@ const decider = (options: EgressOptions, policies: Policies, refusedHosts: Refus
       const judged = found.map(address => ({ address, reason: addressReason(policy, host, address, port) }))
       const reachable = judged.flatMap(({ address, reason }) => (reason === undefined ? [address] : []))
 
-      if (reachable.length === 0)
-        return yield* refuse(judged.find(({ reason }) => reason !== 'private_address')?.reason ?? 'private_address')
+      return reachable.length === 0
+        ? yield* refuse(judged.find(({ reason }) => reason !== 'private_address')?.reason ?? 'private_address')
+        : reachable
+    })
 
-      return yield* connectedToFirst(reachable, port, connect).pipe(Effect.catch(() => refuse('unreachable')))
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: connectWithin,
-        orElse: () => Effect.fail(new ConnectionRefused({ host, reason: 'unreachable' }))
+  const inTime = (host: string) =>
+    Effect.timeoutOrElse({
+      duration: connectWithin,
+      orElse: () => Effect.fail(new ConnectionRefused({ host, reason: 'unreachable' }))
+    })
+
+  /** A connection to `host` at an address it has and an Environment with `policy` may reach. */
+  const open = (policy: EnvironmentPolicy, host: string, port: number) =>
+    Effect.flatMap(reachableAddresses(policy, host, port), reachable =>
+      connectedToFirst(reachable, port, connect).pipe(
+        Effect.mapError(() => new ConnectionRefused({ host, reason: 'unreachable' }))
+      )
+    ).pipe(inTime(host))
+
+  /** Records what `vm` was refused because of a Secret, and reports it the first time. */
+  const noteRefused = (
+    vm: VmId,
+    {
+      detail,
+      ...refusal
+    }: Omit<Refusal, 'vm' | 'reason' | 'port' | 'reference'> & {
+      readonly port: number
+      readonly reference: string
+      readonly reason: SecretRefusalReason
+      readonly detail: string
+    }
+  ) =>
+    Effect.gen(function* () {
+      // One that is refused as its VM goes would otherwise be kept for ever.
+      if (policies.get(vm) === undefined) return
+
+      if (secretRefusals.note(vm, { ...refusal, detail }, yield* Clock.currentTimeMillis))
+        yield* report({ vm, ...refusal })
+    })
+
+  /**
+   * The Secrets of `policy` whose host a connection to `address:port` that names none is for: one with that address or,
+   * when the program connected by a name, one listed with that very port. At a database's port it is `perhaps` for any
+   * listed without one, as every name has the same address.
+   */
+  const namelessSecrets = (policy: EnvironmentPolicy, address: string, port: number) => {
+    const atPort = secretHostsAt(policy.secrets, port)
+
+    if (address === placeholderAddress)
+      return Effect.succeed({
+        meant: atPort.filter(({ namesPort }) => namesPort && !webPorts.includes(port)),
+        perhaps: databaseAt(port) === undefined ? [] : atPort.filter(({ namesPort }) => !namesPort)
       })
-    )
+
+    return Effect.filter(atPort, ({ name }) =>
+      name.startsWith('*.')
+        ? Effect.succeed(false)
+        : addressesOf(name, lookup).pipe(
+            inTime(name),
+            Effect.match({ onFailure: () => false, onSuccess: found => found.includes(address) })
+          )
+    ).pipe(Effect.map(meant => ({ meant, perhaps: [] })))
+  }
+
+  /**
+   * Carries the HTTPS connection of `vm` to a Secret's `host`, each request with its references swapped, or refused.
+   * `accept` lets the program send on.
+   */
+  const swap = (
+    {
+      vm,
+      host,
+      port,
+      policy,
+      own
+    }: Destination & { readonly policy: EnvironmentPolicy; readonly own: readonly string[] },
+    socket: Socket,
+    bytes: Buffer,
+    accept: Effect.Effect<void>
+  ) =>
+    Effect.gen(function* () {
+      const run = yield* FiberSet.makeRuntime()
+
+      yield* Effect.raceFirst(
+        refusedOnce(vm, host, now => policyReason(now, host, port)),
+        inTime(host)(reachableAddresses(policy, host, port))
+      )
+
+      const authority = policy.trusts === undefined ? undefined : yield* authorityOf(policy.trusts)
+
+      if (authority === undefined) return yield* new ConnectionRefused({ host, reason: 'no_authority' })
+      const dialled = new Set(isIP(host) === 0 ? [] : [host])
+
+      /** Judges the addresses anew each time a request needs a connection. */
+      const reachableNow: LookupFunction = (_, { all }, found) => {
+        const now = policies.get(vm)
+
+        run(
+          (now === undefined
+            ? Effect.fail(new ConnectionRefused({ host, reason: 'unknown_vm' }))
+            : reachableAddresses(now, host, port)
+          ).pipe(
+            inTime(host),
+            Effect.match({
+              onFailure: ({ reason }) => found(new Error(`Egress refused ${host}: ${reason}`), []),
+              onSuccess: reachable => {
+                const [first = '', ...others] = reachable
+                const taken = all === true ? [first, ...others] : [first]
+                taken.forEach(address => dialled.add(address))
+
+                if (all === true)
+                  found(
+                    null,
+                    taken.map(address => ({ address, family: isIP(address) }))
+                  )
+                else found(null, first, isIP(first))
+              }
+            })
+          )
+        )
+      }
+
+      yield* Effect.raceFirst(
+        refusedOnce(
+          vm,
+          host,
+          now =>
+            blockedReason(now, host, port) ??
+            [...dialled].map(address => addressReason(now, host, address, port)).find(reason => reason !== undefined)
+        ),
+        Effect.andThen(
+          accept,
+          swappedConnection(socket, bytes, {
+            ...requestsOf({ vm, host, port }, run),
+            authority,
+            lookup: reachableNow,
+            budget,
+            upstreamCA: options.upstreamCA,
+            notHttp: () =>
+              void run(
+                Effect.forEach(own, reference =>
+                  noteRefused(vm, { host, port, reference, reason: 'secret_not_in_header', detail: notHttp })
+                )
+              )
+          })
+        )
+      )
+    })
+
+  /** What decides on the requests of `vm` to a Secret's `host`, by the references it holds at each. */
+  const requestsOf = ({ vm, host, port }: Destination, run: (effect: Effect.Effect<void>) => void) => ({
+    host,
+    port,
+    registry: () => secretRegistryOf(policies.get(vm)?.secrets),
+    refused: (refusals: readonly SecretRefusal[]) =>
+      run(
+        Effect.forEach(
+          refusals,
+          ({ reference = '', reason: detail }) =>
+            noteRefused(vm, { host, port, reference, reason: 'secret_refused', detail }),
+          { discard: true }
+        )
+      )
+  })
 
   /** Decides on one connection of a VM, and carries it until it ends. */
   const serve = (socket: Socket, { vm, address, port, firstBytes, ...shown }: EnginePrelude) =>
@@ -122,7 +314,7 @@ const decider = (options: EgressOptions, policies: Policies, refusedHosts: Refus
       /** smolvm gives at most what came in 100 ms, and passes the rest on only once it is redirected. */
       const readOn = (within: Duration.Input) =>
         Effect.suspend(() => {
-          const nameless = Effect.succeed({ found: 'none' as const })
+          const nameless = (left: boolean) => Effect.succeed({ found: 'none' as const, left })
 
           return Effect.andThen(
             redirect,
@@ -133,8 +325,8 @@ const decider = (options: EgressOptions, policies: Policies, refusedHosts: Refus
               return name === 'more' ? undefined : name
             })
           ).pipe(
-            Effect.timeoutOrElse({ duration: within, orElse: () => nameless }),
-            Effect.catchTag('StoppedSending', () => nameless)
+            Effect.timeoutOrElse({ duration: within, orElse: () => nameless(false) }),
+            Effect.catchTag('StoppedSending', () => nameless(true))
           )
         })
 
@@ -148,16 +340,70 @@ const decider = (options: EgressOptions, policies: Policies, refusedHosts: Refus
         const known = policies.get(vm)
 
         if (known === undefined) return yield* refuse('unknown_vm')
-        const within = listedAsPrivate(known, address, port) ? nameToListedWithin : nameWithin
-        const { found: name } = early === 'more' ? yield* readOn(within) : { found: early }
+        const isSecretHost = secretsFor(known.secrets, address, port).length > 0
+        const within = listedAsPrivate(known, address, port) && !isSecretHost ? nameToListedWithin : nameWithin
+
+        const read: { readonly found: NameReading; readonly left?: boolean } =
+          early === 'more' ? yield* readOn(within) : { found: early }
+
+        const name = read.found
+        const bytes = received
         const policy = policies.get(vm)
+        const isSilent = bytes.length === 0
+
+        // A program that only looked whether the port answers has not tried to use the Secret.
+        if (
+          policy !== undefined &&
+          name === 'none' &&
+          !isTls(bytes) &&
+          !isHttp(bytes) &&
+          !(isSilent && (read.left === true || webPorts.includes(port)))
+        ) {
+          const { meant, perhaps } = yield* namelessSecrets(policy, address, port)
+
+          yield* Effect.forEach(meant, ({ reference, name: host }) =>
+            noteRefused(vm, { host, port, reference, reason: 'secret_not_in_header', detail: notHttp })
+          )
+
+          if (meant.length > 0) return yield* new ConnectionRefused({ reason: 'secret_not_in_header', noted: true })
+          const at = yield* Clock.currentTimeMillis
+
+          for (const { reference } of perhaps)
+            secretRefusals.note(vm, { port, reference, reason: 'secret_not_in_header', detail: notHttp }, at)
+        }
 
         if (name === 'none' && (policy === undefined || !listedAsPrivate(policy, address, port)))
           return yield* new ConnectionRefused({ reason: 'no_name' })
 
-        const host = name === 'none' ? address : name.host
+        const host = name === 'none' || name === 'more' ? address : name.host
 
         if (policy === undefined) return yield* new ConnectionRefused({ host, reason: 'unknown_vm' })
+
+        const own = secretsFor(policy.secrets, host, port)
+
+        if (own.length > 0 && isTls(bytes)) {
+          const accept = Effect.andThen(
+            redirect,
+            Effect.sync(() => void (carried = true))
+          )
+
+          return yield* swap({ vm, host, port, policy, own }, socket, bytes, accept)
+        }
+
+        // What it sends later would go on unread.
+        if (own.length > 0 && !holdsWholeHead(bytes) && !(isSilent && read.left === true))
+          return yield* new ConnectionRefused({ host, reason: 'no_name' })
+
+        const request =
+          own.length > 0 && isHttp(bytes)
+            ? plainRequest(bytes, requestsOf({ vm, host, port }, yield* FiberSet.makeRuntime()))
+            : { refusal: undefined, start: bytes, rest: undefined }
+
+        if (request.refusal !== undefined) {
+          yield* redirect
+
+          return yield* Effect.asVoid(Effect.timeoutOption(answerRefused(socket, request.refusal), '1 second'))
+        }
 
         const { address: connectedAddress, socket: upstream } = yield* Effect.raceFirst(
           refusedOnce(vm, host, now => policyReason(now, host, port)),
@@ -174,14 +420,14 @@ const decider = (options: EgressOptions, policies: Policies, refusedHosts: Refus
           Effect.gen(function* () {
             yield* redirect
             carried = true
-            upstream.write(received)
-            yield* relay(socket, upstream)
+            upstream.write(request.start)
+            yield* relay(socket, upstream, request.rest)
           })
         )
       }).pipe(
-        Effect.catchTag('EgressConnectionRefused', ({ reason, host }) =>
+        Effect.catchTag('EgressConnectionRefused', ({ reason, host, noted }) =>
           Effect.gen(function* () {
-            yield* report({ vm, ...(host === undefined ? undefined : { host }), port, reason })
+            if (noted !== true) yield* report({ vm, ...(host === undefined ? undefined : { host }), port, reason })
             const name = nameIn(received)
 
             if (isHostRefusal(reason) && name !== 'more' && name !== 'none') {
@@ -275,9 +521,10 @@ export const startEgress = (options: EgressOptions) =>
 
     const token = yield* keptToken(files.token)
     const policies = yield* openPolicies(files.policies)
-    const run = yield* FiberSet.makeRuntime<FileSystem.FileSystem>()
+    const secretRefusals = openSecretRefusals()
     const refusedHosts = refusedHostsByVm()
-    const decide = decider(options, policies, refusedHosts, Buffer.from(token, 'hex'))
+    const run = yield* FiberSet.makeRuntime<FileSystem.FileSystem>()
+    const decide = decider(options, policies, { secretRefusals, refusedHosts }, Buffer.from(token, 'hex'))
 
     const server = createServer({ allowHalfOpen: true, pauseOnConnect: true }, socket => {
       // Without a listener, an error ends the process. The close after it is what counts.
@@ -297,6 +544,7 @@ export const startEgress = (options: EgressOptions) =>
     yield* fs.remove(files.socket, { force: true })
     yield* serveControl(files.socket, {
       policies,
+      secretRefusals,
       refusedHosts,
       binding: { address: `127.0.0.1:${port}`, token },
       kitman: options.kitman

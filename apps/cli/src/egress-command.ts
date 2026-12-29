@@ -34,6 +34,10 @@ export const egressCommand = ({ action, runnerId, port, directory }: EgressComma
     const dataDir =
       given?.endsWith(inDataDir) === true ? given.slice(0, -inDataDir.length) : (yield* resolveRunnerDataDir).dataDir
 
+    // With it, the library that swaps references logs the requests.
+    // oxlint-disable-next-line effecttsgo/process-env-in-effect -- a Config reads the environment, and cannot take from it
+    yield* Effect.sync(() => delete process.env['SRT_DEBUG'])
+
     const files = given === undefined ? egressFiles(dataDir, runnerId) : egressFilesIn(given)
     yield* startEgress({
       files,
