@@ -1055,6 +1055,56 @@ export const TaskSplit = Schema.Struct({
 
 export type TaskSplit = typeof TaskSplit.Type
 
+/** A ticket of the Run's plan, read against the Run's integration branch on its repository, the Run's own when left out. */
+export const PlannedTicket = Schema.Struct({ taskId: Schema.String, repoBindingId: Schema.optionalKey(Schema.String) })
+
+export const BlockersInBaseRequest = Schema.Struct({
+  /** The Run's own Task and base branch when left out. */
+  ticket: Schema.optionalKey(PlannedTicket)
+})
+
+/**
+ * Whether the base has a blocker's change: `landed` when the branch it is made from has it too, or it is made from none;
+ * `merged_in` when only the base has it; `behind` when only the branch it is made from has it; `missing` otherwise.
+ */
+export const BlockerState = Schema.Literals(['landed', 'merged_in', 'behind', 'missing'])
+
+/** A blocker whose change another plan's integration branch took. */
+export const DeliveredBlocker = Schema.Struct({
+  /** Left out for a Task the Run cannot see. */
+  key: Schema.optionalKey(Schema.String),
+  /** The other plan's integration branch. */
+  integration: Schema.String,
+  state: BlockerState
+})
+
+export type DeliveredBlocker = typeof DeliveredBlocker.Type
+
+const BranchHead = Schema.Struct({ branch: Schema.String, revision: Schema.String })
+
+export const BlockersInBase = Schema.Union([
+  /** No blocker's change is on another plan's integration branch. */
+  Schema.Struct({ status: Schema.Literal('none') }),
+  Schema.Struct({
+    status: Schema.Literal('read'),
+    repoBindingId: Schema.String,
+    base: BranchHead,
+    /** The branch the base is made from, for an integration branch, or merges into, for the Run's own work. */
+    madeFrom: Schema.optionalKey(BranchHead),
+    /**
+     * Where the Run's work starts, when not at the head of its base branch: `own_work` for an earlier Run's branch or a
+     * commit, which it may bring up to date with `madeFrom`; `awaited` for a commit of the integration branch of the
+     * plan that called it, which waited for the blockers itself.
+     */
+    start: Schema.optionalKey(Schema.Literals(['own_work', 'awaited'])),
+    blockers: Schema.Array(DeliveredBlocker),
+    /** When Kitman read it, for a later `waitFor`'s `since`. */
+    readAt: Schema.String
+  })
+])
+
+export type BlockersInBase = typeof BlockersInBase.Type
+
 export const ChangeRequestStep = defineStep({
   id: 'changeRequest',
   kind: 'change_request',
@@ -2195,6 +2245,15 @@ export const TaskSplitStep = defineStep({
   double: () => Effect.succeed({})
 })
 
+export const BlockersInBaseStep = defineStep({
+  id: 'blockersInBase',
+  kind: 'blockers_in_base',
+  capability: undefined,
+  request: BlockersInBaseRequest,
+  result: BlockersInBase,
+  double: () => Effect.succeed({ status: 'none' as const })
+})
+
 /** Every Step Kitman performs for a Loop; a Runner and `testLoop` provide each one's service. */
 export const hostSteps = [
   ChangeRequestStep,
@@ -2240,6 +2299,7 @@ export const hostSteps = [
   RecordRevertStep,
   TaskCriteriaStep,
   TaskSplitStep,
+  BlockersInBaseStep,
   ProposalStep,
   ReadEventsStep,
   ListMissionsStep,
@@ -2555,6 +2615,12 @@ export const taskCriteria = (name: string) => TaskCriteriaStep.step(name, {})
 
 /** Reads what splits did to the Run's Task's acceptance criteria now, with any a person approved since the Run started. */
 export const taskSplit = (name: string) => TaskSplitStep.step(name, {})
+
+/**
+ * Reads whether the Run's base branch, or its integration branch for a `ticket`, has the change of each blocker of the
+ * Task that another plan's integration branch took. A blocker the Run was started over is left out.
+ */
+export const blockersInBase = BlockersInBaseStep.step
 
 /**
  * The Missions of a Vision, or the one Mission, that the Run's Delivery Owner may see, read when the Step runs, with

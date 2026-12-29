@@ -41,6 +41,7 @@ import {
   type IntegrationTarget,
   type OwnChangeRequest
 } from './program-run/forge-effects'
+import type { BlockersInBase, PlannedTicket } from './program-run/blocker-deliveries'
 import type { LandingGroundsRequest, LandingTarget } from './program-run/pm-nonconvergence'
 import {
   ProgramRunStore,
@@ -469,6 +470,14 @@ export class HostEffects extends Context.Service<
         readonly repoBindingId?: string
       }
     ) => Effect.Effect<BranchChangeRequestOutcome, Error>
+    /**
+     * Whether the Run's base branch, or its integration branch for a `ticket`, has each blocker's change that another
+     * plan's integration branch took, as the forge's history says.
+     */
+    readonly blockersInBase: (
+      lease: ProgramLease,
+      request: { readonly ticket?: PlannedTicket }
+    ) => Effect.Effect<BlockersInBase, Error>
     /** Merges a ChangeRequest in the Run's Team once per Run and Step, through the ledger. */
     readonly merge: (
       lease: ProgramLease,
@@ -1616,6 +1625,74 @@ export const HostEffectsLive = Layer.effect(
             branch: recorded,
             revision: kept.revision,
             created: kept.created
+          }
+        }),
+      blockersInBase: (lease, { ticket }) =>
+        Effect.gen(function* () {
+          const found = yield* programs.blockerDeliveries(lease, ticket)
+
+          if (found === undefined) return { status: 'none' }
+
+          const readAt = (yield* currentDate).toISOString()
+          const writer = yield* forges.changeRequests(found.repository)
+
+          const headOf = (given: NonNullable<typeof found.madeFrom>) =>
+            Effect.gen(function* () {
+              for (const branch of [given.branch, ...(given.else ?? [])]) {
+                const revision = yield* writer.branchHead({ branch })
+
+                if (revision !== null) return { branch, revision }
+              }
+
+              return yield* new ApplicationError('step_refused', `The forge has no branch "${given.branch}"`)
+            })
+
+          const base =
+            found.base.revision === undefined
+              ? yield* headOf(found.base)
+              : { branch: found.base.branch, revision: found.base.revision }
+
+          const madeFrom = found.madeFrom === undefined ? undefined : yield* headOf(found.madeFrom)
+
+          const holds = (head: { readonly revision: string }, revisions: readonly string[]) =>
+            Effect.gen(function* () {
+              for (const ancestor of revisions)
+                if (yield* writer.contains({ revision: head.revision, ancestor })) return true
+
+              return false
+            })
+
+          const blockers = yield* Effect.forEach(found.blockers, ({ changes, ...blocker }) =>
+            Effect.gen(function* () {
+              const held = yield* Effect.forEach(changes, revisions =>
+                Effect.gen(function* () {
+                  const inBase = yield* holds(base, revisions)
+
+                  return { inBase, beneath: madeFrom === undefined ? inBase : yield* holds(madeFrom, revisions) }
+                })
+              )
+
+              return {
+                ...blocker,
+                state: held.every(({ inBase }) => inBase)
+                  ? held.every(({ beneath }) => beneath)
+                    ? 'landed'
+                    : 'merged_in'
+                  : held.every(({ inBase, beneath }) => inBase || beneath)
+                    ? 'behind'
+                    : 'missing'
+              } as const
+            })
+          )
+
+          return {
+            status: 'read',
+            repoBindingId: found.repository.repoBindingId,
+            base,
+            ...(madeFrom === undefined ? undefined : { madeFrom }),
+            ...(found.start === undefined ? undefined : { start: found.start }),
+            blockers,
+            readAt
           }
         }),
       branch: (lease, request) =>
