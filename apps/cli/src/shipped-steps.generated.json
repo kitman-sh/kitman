@@ -6,6 +6,16 @@
       "from": "@kitman-sh/software-engineering"
     },
     {
+      "name": "blockersAwaited",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.blockersAwaited"
+    },
+    {
+      "name": "baseLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.baseLooked"
+    },
+    {
       "name": "reproduced",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.reproduced"
@@ -104,6 +114,16 @@
   ],
   "errand": [
     {
+      "name": "blockersAwaited",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.blockersAwaited"
+    },
+    {
+      "name": "baseLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.baseLooked"
+    },
+    {
       "name": "done",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.done"
@@ -116,6 +136,16 @@
   ],
   "file-tasks": [],
   "hillclimb": [
+    {
+      "name": "blockersAwaited",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.blockersAwaited"
+    },
+    {
+      "name": "baseLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.baseLooked"
+    },
     {
       "name": "discovered",
       "from": "@kitman-sh/software-engineering",
@@ -194,6 +224,16 @@
   ],
   "plan": [
     {
+      "name": "blockersAwaited",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.blockersAwaited"
+    },
+    {
+      "name": "baseLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.baseLooked"
+    },
+    {
       "name": "keptPlanRead",
       "from": "@kitman-sh/software-engineering"
     },
@@ -250,6 +290,16 @@
       "name": "ticketCaughtUp",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.ticketCaughtUp"
+    },
+    {
+      "name": "ticketBased",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ticketBased"
+    },
+    {
+      "name": "integrationCaughtUp",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.integrationCaughtUp"
     },
     {
       "name": "branchVerified",
@@ -587,6 +637,11 @@
       "name": "queueLooked",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.queueLooked"
+    },
+    {
+      "name": "conflictLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.conflictLooked"
     },
     {
       "name": "landedInLine",

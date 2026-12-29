@@ -1,6 +1,10 @@
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import { TransferRetryWait } from './agent-step-executor'
 import { runCommand } from './command'
+
+/** Has a transfer make all its tries at once, where a test spends them: their real waits add up to 30 seconds. */
+export const withoutRetryWaits = Effect.provideService(TransferRetryWait, '10 millis')
 
 /** Runs `before` in a shell each time git reads from the origin of `clone`; `before` is given which read it is, from 1. */
 const readingThrough = (clone: string, before: (count: string) => string) =>
