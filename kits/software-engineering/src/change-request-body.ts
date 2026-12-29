@@ -243,7 +243,7 @@ export const evidenceTable = (head: VerifyResult) => {
     '| --- | --- | --- |',
     ...head.checks.map(
       entry =>
-        `| ${entry.name}${entry.suggested === true ? ' (suggested by the agent)' : ''} | \`${entry.command}\` | ${entry.status}${entry.status === 'failed' && (entry.preExisting || head.unchanged === true) ? ' (also fails on the base branch)' : entry.status === 'passed' && entry.environmentFailure !== undefined ? ' (flaky, passed on recheck)' : ''} |`
+        `| ${entry.name}${entry.suggested === true ? ' (suggested by the agent)' : ''} | \`${entry.command}\` | ${entry.status}${entry.status === 'failed' && (entry.preExisting || head.unchanged === true) ? ' (also fails where the branch began)' : entry.status === 'passed' && entry.environmentFailure !== undefined ? ' (flaky, passed on recheck)' : ''} |`
     ),
     ...(flaky === undefined ? [] : ['', flaky]),
     ...(notVerified === undefined ? [] : ['', notVerified]),

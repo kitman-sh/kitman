@@ -120,6 +120,10 @@ if (verb === 'run') {
   const labels = Object.fromEntries(valuesOf('--label').map(label => [label.split('=')[0], label.split('=').slice(1).join('=')]))
   writeFileSync(containers + '/' + name, JSON.stringify({ id, name, labels }))
   console.log(id)
+  if (args.includes('--interactive')) {
+    for await (const _ of process.stdin);
+    rmSync(containers + '/' + name, { force: true })
+  }
 } else if (verb === 'port') console.log('127.0.0.1:5432')
 else if (verb === 'ps') {
   const found = all().filter(container => valuesOf('--filter', '-f').every(matches(container)))
@@ -693,7 +697,7 @@ describe('kitman verify queued through Runner', () => {
 
 describe('the Postgres container of a kitman verify run', () => {
   it.live(
-    'is removed by a later run once its own run was killed, and kept while its own run is still going',
+    'is removed once its own run was killed, with no later run, and kept while its own run is still going',
     () =>
       cliTest(root =>
         Effect.gen(function* () {
@@ -740,9 +744,6 @@ describe('the Postgres container of a kitman verify run', () => {
           yield* killed.run.kill({ killSignal: 'SIGKILL' })
           yield* fs.remove(`${killed.repo}/hold`)
 
-          const later = yield* verifyRunProcess(root, yield* repository('later'), bin)
-
-          expect(yield* later.exitCode).toBe(0)
           yield* until(
             Effect.map(containers, left => !killed.started.some(container => left.includes(container))),
             50
