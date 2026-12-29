@@ -166,13 +166,14 @@ const notCovered = [
 const isLeft = (file: string) => notCovered.some(pattern => pattern.test(file))
 
 /** They bring together every part of the Runner. Of what only they name, the list has what they run VMs with. */
-const executors = /^packages\/agent-runtime\/src\/(?:agent-step|verification)-executor\.ts$/u
+const gathering =
+  /^packages\/agent-runtime\/src\/(?:agent-step-executor|herdr-executor|runner-host-cause|verification-executor)\.ts$/u
 
 describe('the real-VM tests', () => {
   test('are run by a change to any code of the CLI and the Runner they reach', () =>
     Effect.gen(function* () {
       const tests = filesOf(`apps/cli/${realVmTests}`)
-      const reached = yield* reachedFrom(tests, file => !isLeft(file) && !executors.test(file))
+      const reached = yield* reachedFrom(tests, file => !isLeft(file) && !gathering.test(file))
 
       expect(tests.length).toBeGreaterThan(5)
       expect(reached).toContain('packages/agent-runtime/src/certificate-trust.ts')
