@@ -427,7 +427,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/backport#what-you-get",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/backport#what-you-get",
-    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | not_merged, reverted, nothing_to_do, conflict, or opened the backport ChangeRequest. |\n| `reason` | Why it ended as it did, in a line. |\n| `original` | The merged ChangeRequest it backports. |\n| `changeRequest` | The backport's ChangeRequest. |\n| `landed` | What Conductor did with the backport's ChangeRequest. |"
+    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | not_merged, reverted, nothing_to_do, conflict, or opened the backport ChangeRequest. |\n| `reason` | Why it ended as it did, in a line. |\n| `original` | The merged ChangeRequest it backports. |\n| `changeRequest` | The backport's ChangeRequest. |\n| `landed` | What Conductor did with the backport's ChangeRequest. |\n| `unsettled` | That the ChangeRequest is open with no Conductor to land it, so the Run reads partial. |"
   },
   {
     "title": "Build",
@@ -462,7 +462,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/build#what-you-get",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/build#what-you-get",
-    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `changeRequest` | The ChangeRequest the Build opened or fixed forward. |\n| `criteria` | Each Acceptance Criterion with whether the change meets it, after merge, or not, and what shows it. |\n| `settled` | Whether the review rally ended with nothing left standing. |\n| `unsettled` | What still stands when the rally ended, one line each. |\n| `notRun` | Why each head test verify never ran is unverified; absent when it ran them all. |"
+    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `changeRequest` | The ChangeRequest the Build opened or fixed forward. |\n| `criteria` | Each Acceptance Criterion with whether the change meets it, after merge, or not, and what shows it. |\n| `settled` | Whether the review rally ended with nothing left standing. |\n| `unsettled` | What still stands when the rally ended, one line each, and that no Conductor could start to land the change. |\n| `notRun` | Why each head test verify never ran is unverified; absent when it ran them all. |"
   },
   {
     "title": "Build › Why it stopped",
@@ -539,7 +539,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/conductor#every-output",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/conductor#every-output",
-    "text": "## Every output\n\nMostly for the Loops that start this one.\n\n| Output | What it is |\n| --- | --- |\n| `replies` | Replies it posted to comments on the ChangeRequest. |\n| `passes` | The looks it took: each read the ChangeRequest and did what that read said was next. |\n| `reused` | Each passed Review another Run recorded that Conductor used for a head instead of reviewing that head again. |\n| `unrequired` | The checks that failed though the target branch does not require them, so they held nothing up: at the last head it read, and at the head of the train it landed with; with a sign-off check, the commits without a sign-off. |\n| `unsettled` | What still stands when it stopped without landing (needs_you, handed_back), so the Run and a Build above it read partial. |\n| `conflicts` | With hold, the files merging the target in conflicted on when it could not settle them; empty when the forge said it conflicts and the merge named none. |\n| `releaseWhen` | The release trigger the Run used and the layer it came from. |\n| `deliversTo` | Where the Run's delivery landed and the layer it came from. |\n| `backports` | Each other live branch of the repository after the merge, offered a Backport that starts only when a person takes it. |\n| `backportsUnread` | Why it could not read the live branches after the merge, so it offered and started no Backport. |\n| `backported` | The Backports it started itself, for the live branches its `backportTo` names, and how each ended. |\n| `epicLanding` | What Land epic did after a sub-task merged into its epic's branch: kept it up with the default branch, or opened the epic's ChangeRequest. |\n| `handBack` | The Build its offer starts when it hands the ChangeRequest back: that ChangeRequest, and what is still open. |"
+    "text": "## Every output\n\nMostly for the Loops that start this one.\n\n| Output | What it is |\n| --- | --- |\n| `replies` | Replies it posted to comments on the ChangeRequest. |\n| `passes` | The looks it took: each read the ChangeRequest and did what that read said was next. |\n| `reused` | Each passed Review another Run recorded that Conductor used for a head instead of reviewing that head again. |\n| `unrequired` | The checks that failed though the target branch does not require them, so they held nothing up: at the last head it read, and at the head of the train it landed with; with a sign-off check, the commits without a sign-off. |\n| `unsettled` | What still stands when it stopped without landing (needs_you, handed_back), so the Run and a Build above it read partial. |\n| `notStarted` | Why Kitman started no Conductor, when the ChangeRequest was taken over from the Loop that asked what to do about it. |\n| `conflicts` | With hold, the files merging the target in conflicted on when it could not settle them; empty when the forge said it conflicts and the merge named none. |\n| `releaseWhen` | The release trigger the Run used and the layer it came from. |\n| `deliversTo` | Where the Run's delivery landed and the layer it came from. |\n| `backports` | Each other live branch of the repository after the merge, offered a Backport that starts only when a person takes it. |\n| `backportsUnread` | Why it could not read the live branches after the merge, so it offered and started no Backport. |\n| `backported` | The Backports it started itself, for the live branches its `backportTo` names, and how each ended. |\n| `epicLanding` | What Land epic did after a sub-task merged into its epic's branch: kept it up with the default branch, or opened the epic's ChangeRequest. |\n| `handBack` | The Build its offer starts when it hands the ChangeRequest back: that ChangeRequest, and what is still open. |"
   },
   {
     "title": "Deploy",
@@ -847,7 +847,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/land-epic#what-you-get",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/land-epic#what-you-get",
-    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | not_epic, synced with the default branch, landed already, conflict, or opened the epic's ChangeRequest. |\n| `reason` | Why it ended as it did, in a line. |\n| `changeRequest` | The epic's ChangeRequest into the default branch, once it is open. |\n| `landed` | What Conductor did with the epic's ChangeRequest. |\n| `deliversTo` | Where the Run's delivery landed and the layer it came from. |"
+    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | not_epic, synced with the default branch, landed already, conflict, or opened the epic's ChangeRequest. |\n| `reason` | Why it ended as it did, in a line. |\n| `changeRequest` | The epic's ChangeRequest into the default branch, once it is open. |\n| `landed` | What Conductor did with the epic's ChangeRequest. |\n| `unsettled` | That the ChangeRequest is open with no Conductor to land it, so the Run reads partial. |\n| `deliversTo` | Where the Run's delivery landed and the layer it came from. |"
   },
   {
     "title": "Land epic › Every input",
@@ -896,7 +896,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/land#every-output",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/land#every-output",
-    "text": "## Every output\n\nMostly for the Loops that start this one.\n\n| Output | What it is |\n| --- | --- |\n| `team` | The Team that holds the ChangeRequest, when elsewhere. |\n| `conflicts` | With hold, the files of a conflict with `target` Conductor could not settle; Kitman tells the Mission's lead when a delivery Event started the Run. |\n| `conductor` | What Conductor did with the ChangeRequest. |\n| `unsettled` | What still stands because another Run held the branch, or with `waitForBranch` another Team the ChangeRequest, so the Run reads partial. |"
+    "text": "## Every output\n\nMostly for the Loops that start this one.\n\n| Output | What it is |\n| --- | --- |\n| `team` | The Team that holds the ChangeRequest, when elsewhere. |\n| `conflicts` | With hold, the files of a conflict with `target` Conductor could not settle; Kitman tells the Mission's lead when a delivery Event started the Run. |\n| `conductor` | What Conductor did with the ChangeRequest. |\n| `unsettled` | What still stands because another Run held the branch, or with `waitForBranch` another Team the ChangeRequest, or because no Conductor could start, so the Run reads partial. |"
   },
   {
     "title": "Mission Update",
@@ -1169,7 +1169,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/revert#what-you-get",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/revert#what-you-get",
-    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | reverted: the revert landed and the Tasks moved back; opened: Conductor did not land it; already: the branch has no change to take out; not_merged; conflict: later changes conflict where the agent could not settle them; stopped: a person stopped it. |\n| `reason` | Why it ended as it did, in a line. |\n| `shippedIn` | The first full version that shipped the change, when one did. |\n| `dependents` | The later ChangeRequests into the branch that changed what the revert conflicted on. |\n| `changeRequest` | The revert ChangeRequest. |\n| `landed` | What Conductor did with the revert. |\n| `reopened` | The original's Tasks, with the state each moved back to. |"
+    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | reverted: the revert landed and the Tasks moved back; opened: Conductor did not land it; already: the branch has no change to take out; not_merged; conflict: later changes conflict where the agent could not settle them; stopped: a person stopped it. |\n| `reason` | Why it ended as it did, in a line. |\n| `shippedIn` | The first full version that shipped the change, when one did. |\n| `dependents` | The later ChangeRequests into the branch that changed what the revert conflicted on. |\n| `changeRequest` | The revert ChangeRequest. |\n| `landed` | What Conductor did with the revert. |\n| `unsettled` | That the ChangeRequest is open with no Conductor to land it, so the Run reads partial. |\n| `reopened` | The original's Tasks, with the state each moved back to. |"
   },
   {
     "title": "Revert › Every input",
@@ -1253,7 +1253,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "loops/sweep#what-you-get",
     "level": 2,
     "link": "https://kitman.sh/docs/loops/sweep#what-you-get",
-    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | nothing_to_sweep: the bots have nothing open; reported: nothing could be batched or it did not pass; opened: the ChangeRequest waits for a person; landed: it is merged. |\n| `summary` | What the sweep did, in a line. |\n| `landed` | The updates the batch took in. |\n| `left` | Left for a person: updates that go alone, are held, or dropped out of the batch. |\n| `reportArtifactId` | The Artifact holding the report, when it wrote one. |\n| `changeRequest` | The batch's ChangeRequest, when it opened one. |"
+    "text": "## What you get\n\n| Output | What it is |\n| --- | --- |\n| `status` | nothing_to_sweep: the bots have nothing open; reported: nothing could be batched or it did not pass; opened: the ChangeRequest waits for a person; landed: it is merged. |\n| `summary` | What the sweep did, in a line. |\n| `landed` | The updates the batch took in. |\n| `left` | Left for a person: updates that go alone, are held, or dropped out of the batch. |\n| `reportArtifactId` | The Artifact holding the report, when it wrote one. |\n| `changeRequest` | The batch's ChangeRequest, when it opened one. |\n| `unsettled` | That the ChangeRequest is open with no Conductor to land it, so the Run reads partial. |"
   },
   {
     "title": "Talk to PM",
