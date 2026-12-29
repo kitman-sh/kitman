@@ -28,7 +28,7 @@ import {
 import type { StallBound } from './check-stall'
 import { applyPatch, type Git, gitAlone, gitAt, gitIn, lfsObjectsOf, packCommits } from './checkout-git'
 import { preparing } from './checks-under-way'
-import { type OutputSink, type ProcessResult, timedOut } from './command'
+import { type OutputSink, type ProcessResult, timedOut, timedOutAfter } from './command'
 import {
   CheckEnvironmentLost,
   endedBy,
@@ -1570,25 +1570,23 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                       Effect.map(Number),
                       Effect.orElseSucceed(() => undefined)
                     )
-                  }
+                  },
+            timeout
           }).pipe(
-            Effect.timeoutOrElse({
-              duration: timeout,
-              orElse: () =>
-                Effect.as(
-                  lost(
+            Effect.tap(ran =>
+              ran.exitCode === undefined && !('stalled' in ran)
+                ? lost(
                     engine.run(environment, { command: ['true'], note: signedNote(environment, { timedOut: number }) })
-                  ),
-                  timedOut
-                )
-            })
+                  )
+                : Effect.void
+            )
           )
 
           const stoppedBefore = Effect.gen(function* () {
             yield* own(environment, reap, processesId)
-            yield* observed(command, { onOutput: call.onOutput }).pipe(Effect.timeoutOption(transferTimeout))
+            const printed = yield* observed(command, { onOutput: call.onOutput, timeout: transferTimeout })
 
-            return timedOut
+            return printed.exitCode === undefined ? printed : timedOutAfter(printed.output)
           })
 
           const over = yield* ranTooLong ? stoppedBefore : followed
