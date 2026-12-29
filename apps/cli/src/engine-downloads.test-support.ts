@@ -1,6 +1,6 @@
 import { type EngineFiles, engineFilesIn } from '@kitman/agent-runtime/environment/engine-files'
 import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
-import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
+import { EngineRelease, pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -20,10 +20,11 @@ export const engineFilesWithKeptDownload = (directory: string) =>
   }))
 
 /** The file that may hold the pinned Engine's archive, by its hash. CI fetches it once for all jobs of a run. */
-export const keptEngineArchive = Effect.map(
-  downloads,
-  kept => `${kept}/archives/${pinnedEngine.archives[process.arch]?.sha256}`
-)
+export const keptEngineArchive = Effect.gen(function* () {
+  const { archives } = yield* EngineRelease
+
+  return `${yield* downloads}/archives/${archives[process.arch]?.sha256}`
+})
 
 /** Installs the pinned Engine from its kept archive when that is there, and otherwise from its release page. */
 export const installKeptEngine = Effect.fnUntraced(function* (files: EngineFiles) {

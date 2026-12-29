@@ -89,13 +89,25 @@ jobs:
           echo "desktop=${desktop}" | tee -a "$GITHUB_OUTPUT"
           echo "images=${images}" | tee -a "$GITHUB_OUTPUT"
           echo "vm-jobs=${vm_jobs}" | tee -a "$GITHUB_OUTPUT"
+      # GitHub refuses some of its machines a release for a while. So this one fetches the Engine for every job with real
+      # VMs, and a job that finds none here still fetches it itself.
+      - id: engine
+        if: steps.filter.outputs.vm-jobs != '[]'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/kitman-test-environments/archives
+          key: smolvm-${{ runner.os }}-${{ hashFiles('packages/agent-runtime/src/environment/engine-release.ts') }}
       # The choice of a pull request's tests follows imports between workspaces, which needs the packages installed. So
       # does fetching the Engine.
-      - if: github.event_name == 'pull_request' || steps.filter.outputs.vm-jobs != '[]'
+      - if: github.event_name == 'pull_request' || (steps.filter.outputs.vm-jobs != '[]' && steps.engine.outputs.cache-hit != 'true')
         uses: ./.github/actions/platform
         with:
           postgres: 'false'
           herdr-core: 'false'
+      - if: steps.filter.outputs.vm-jobs != '[]' && steps.engine.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: bun apps/cli/src/keep-engine-archive.ts
       - id: tests
         name: Count the shards for the tests the change may affect
         if: github.event_name == 'pull_request'
@@ -105,17 +117,6 @@ jobs:
           echo "test-shards=${shards}" | tee -a "$GITHUB_OUTPUT"
         env:
           KITMAN_BASE_REVISION: origin/${{ github.base_ref }}
-      # GitHub refuses some of its machines a release for a while. So this one fetches the Engine for every job with real
-      # VMs, and a job that finds none here still fetches it itself.
-      - id: engine
-        if: steps.filter.outputs.vm-jobs != '[]'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: ~/.cache/kitman-test-environments/archives
-          key: smolvm-${{ runner.os }}-${{ hashFiles('packages/agent-runtime/src/environment/engine-release.ts') }}
-      - if: steps.filter.outputs.vm-jobs != '[]' && steps.engine.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: bun apps/cli/src/keep-engine-archive.ts
 
   # Lint, types and builds take one job together: each takes under a minute, and a job of its own would hold one of the
   # 20 places and set up again for it. A failing one leaves the others running, so one round shows every failure.

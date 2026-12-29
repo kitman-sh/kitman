@@ -2,7 +2,7 @@
 // `installKeptEngine` looks. Only an archive with the pinned hash is kept.
 import * as BunRuntime from '@effect/platform-bun/BunRuntime'
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
+import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
 import { downloadNeededArchive } from '@kitman/agent-runtime/environment/pinned-archive'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -13,7 +13,7 @@ import { CliError } from './errors'
 Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  const archive = pinnedEngine.archives[process.arch]
+  const archive = (yield* EngineRelease).archives[process.arch]
 
   if (archive === undefined) return yield* new CliError({ message: `No Engine for ${process.arch}` })
 
