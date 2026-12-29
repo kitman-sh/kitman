@@ -10,6 +10,7 @@ import * as Schedule from 'effect/Schedule'
 import { devDependencies } from '../package.json'
 import { publicPackages } from '../packages/npm-release/src/pack'
 import { anonymousKbBySession, encodeMetrics, instructionCounter, offline, stepEnvironment } from './benchmark-support'
+import { realTsc } from './guard-tsc'
 import { runScript, ScriptError } from './script'
 
 type Seed = { readonly file: string; readonly text: string }
@@ -82,7 +83,7 @@ const focusedSeed = typeSeed('packages/core/src', 'focused')
 const focusedTypecheck = ['bun', '--filter', '@kitman/core', 'typecheck']
 
 /** What an editor's TypeScript runs, which has to agree with the gate. */
-const editorTypecheck = ['bun', 'x', 'tsc', '--noEmit', '-p', 'packages/core']
+const editorTypecheck = ['bun', realTsc, '--noEmit', '-p', 'packages/core']
 
 const layout = Effect.gen(function* () {
   const path = yield* Path.Path
