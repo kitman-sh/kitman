@@ -42,7 +42,11 @@ const run = (options: {
 
     const ran = Bun.spawnSync(['bun', '-e', program], {
       cwd: `${import.meta.dir}/..`,
-      env: { ...Bun.env, FIXTURE_CASE: options.fixtureCase }
+      env: {
+        ...Bun.env,
+        FIXTURE_CASE: options.fixtureCase,
+        ...(options.check === true ? { VITEST_MAX_WORKERS: '6', FIXTURE_WORKERS: '1' } : undefined)
+      }
     })
 
     return {
@@ -105,7 +109,7 @@ test('exits non-zero and says why on a machine without KVM', () =>
     expect(record).toBeUndefined()
   }))
 
-test('records nothing as a check, and reports each suite for Kitman to read', () =>
+test('records nothing as a check, keeps to its workers whatever the caller has, and reports each suite', () =>
   run({ obstacle: noObstacle, fixtureCase: 'passes', suites: 2, check: true }).then(
     ({ exitCode, said, record, reports }) => {
       expect(exitCode).toBe(0)
