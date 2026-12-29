@@ -17,6 +17,7 @@ import {
 } from '@kitman/core'
 import { Compression, CompressionError, makeCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
+import { unconfirmedClockName } from '@kitman/core/unconfirmed-clock'
 import { needsDecisionCode } from '@kitman/core/needs-decision'
 import { programFailureSummary } from '@kitman/core/program-failure'
 import type { ResourceClass } from '@kitman/core/resource-class'
@@ -44,6 +45,7 @@ import {
   type LoopHost,
   type MeasureLaunch,
   type OtherEvent,
+  type ProfileLaunch,
   type ResolveLaunch,
   type VersionsLaunch,
   answerDeferred,
@@ -54,6 +56,7 @@ import {
   loopWorkflow,
   verifyDeferred,
   measureDeferred,
+  profileDeferred,
   resolveDeferred,
   deployDeferred,
   versionsDeferred,
@@ -142,6 +145,7 @@ export type ProgramCapabilities = {
     readonly reuseProof?: boolean
     readonly resourceClass?: ResourceClass
     readonly measure?: MeasureLaunch
+    readonly profile?: ProfileLaunch
     readonly resolve?: ResolveLaunch
     readonly deploy?: DeployLaunch
     readonly versions?: VersionsLaunch
@@ -495,7 +499,7 @@ const unconfirmedWaits = [1, 2, 4, 8, 15, 30, 30, 30, 30, 30]
 
 const unconfirmedClocks = (step: string) =>
   unconfirmedWaits.map((minutes, wait) =>
-    DurableClock.make({ name: `${step}/unconfirmed/${wait + 1}`, duration: `${minutes} minutes` })
+    DurableClock.make({ name: unconfirmedClockName(step, wait + 1), duration: `${minutes} minutes` })
   )
 
 /**
@@ -639,9 +643,11 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
                   ? deployDeferred
                   : launch.resolve !== undefined
                     ? resolveDeferred
-                    : launch.measure === undefined
-                      ? verifyDeferred
-                      : measureDeferred)(launch.step).name,
+                    : launch.profile !== undefined
+                      ? profileDeferred
+                      : launch.measure === undefined
+                        ? verifyDeferred
+                        : measureDeferred)(launch.step).name,
         ...(revision === undefined ? undefined : { revision }),
         ...(launch.repoBindingId === undefined ? undefined : { repoBindingId: launch.repoBindingId }),
         ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
@@ -652,6 +658,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.reuseProof === undefined ? undefined : { reuseProof: launch.reuseProof }),
         ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
         ...(launch.measure === undefined ? undefined : { measure: launch.measure }),
+        ...(launch.profile === undefined ? undefined : { profile: launch.profile }),
         ...(launch.resolve === undefined ? undefined : { resolve: launch.resolve }),
         ...(launch.deploy === undefined ? undefined : { deploy: launch.deploy }),
         ...(launch.versions === undefined ? undefined : { versions: launch.versions }),
@@ -1047,6 +1054,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...(verification.reuseProof === undefined ? undefined : { reuseProof: verification.reuseProof }),
         ...(verification.resourceClass === undefined ? undefined : { resourceClass: verification.resourceClass }),
         ...(verification.measure === undefined ? undefined : { measure: verification.measure }),
+        ...(verification.profile === undefined ? undefined : { profile: verification.profile }),
         ...(verification.resolve === undefined
           ? undefined
           : { resolve: { revisions: [...verification.resolve.revisions] } }),

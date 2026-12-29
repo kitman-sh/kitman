@@ -8,9 +8,13 @@ import {
   type HerdrCoreValue
 } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
+import { fakeSshAgent, noKeys, oneKey } from '@kitman/agent-runtime/ssh-agent.test-support'
+import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import * as Fiber from 'effect/Fiber'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -153,6 +157,11 @@ describe('kitman runner start on herdr-core', () => {
     problems: Schema.Array(Schema.Struct({ code: Schema.String, fix: Schema.String }))
   })
 
+  const SshAgentReport = Schema.Struct({
+    problems: Schema.Array(Schema.Struct({ code: Schema.String })),
+    capabilities: Schema.Struct({ sshAgent: Schema.String })
+  })
+
   const reportedProblems = (calls: readonly Call[]) =>
     calls.flatMap(({ route, body }) =>
       route === 'POST /v1/runners/runner-1/heartbeat'
@@ -260,6 +269,80 @@ describe('kitman runner start on herdr-core', () => {
       { KITMAN_RUNNER_ALLOW_FULL_ACCESS: '1' }
     )
   )
+
+  const sshAgentReports = (calls: readonly Call[]) =>
+    calls.flatMap(({ route, body }) =>
+      route === 'POST /v1/runners/runner-1/heartbeat' && Schema.is(SshAgentReport)(body)
+        ? [
+            {
+              sshAgent: body.capabilities.sshAgent,
+              problems: body.problems.filter(({ code }) => code === 'ssh_agent_unusable').length
+            }
+          ]
+        : []
+    )
+
+  describe.skipIf(!unixSocketsAllowed)('with an SSH agent that listens', () => {
+    it.effect('reports ssh_agent_unusable while its agent holds no keys, and closes it once a key is loaded', () =>
+      Effect.gen(function* () {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped()
+        const socket = `${directory}/agent.sock`
+        let answer = noKeys
+        yield* fakeSshAgent(socket, connection => void connection.write(answer))
+
+        yield* cliTest(
+          home =>
+            Effect.gen(function* () {
+              yield* stubCommands(home)
+              yield* storeRunnerCredential
+              const rpc = yield* fakeRunnerRpc(undefined)
+              const kitman = fakeKitman()
+              const runner = yield* Effect.forkChild(start(kitman.fetch, rpc.open).pipe(onCore(makeFakeHerdrCore())))
+              const reports = () => sshAgentReports(kitman.calls)
+
+              while (reports().length === 0 && runner.pollUnsafe() === undefined) yield* settle
+
+              expect(reports()[0]).toEqual({ sshAgent: 'empty', problems: 1 })
+
+              answer = oneKey
+
+              for (let second = 0; second < 240 && reports().at(-1)?.sshAgent !== 'ready'; second += 1) {
+                yield* settle
+                yield* TestClock.adjust('1 second')
+              }
+
+              yield* Fiber.interrupt(runner)
+
+              expect(reports().at(-1)).toEqual({ sshAgent: 'ready', problems: 0 })
+            }),
+          { SSH_AUTH_SOCK: socket }
+        )
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
+
+  for (const { agent, env, sshAgent, problems } of [
+    {
+      agent: 'names a socket nothing answers on',
+      env: { SSH_AUTH_SOCK: '/nowhere/agent.sock' },
+      sshAgent: 'unreachable',
+      problems: 1
+    },
+    { agent: 'is not set', env: {}, sshAgent: 'not_set', problems: 0 }
+  ])
+    it.live(`reports ${problems === 0 ? 'no ' : ''}ssh_agent_unusable when SSH_AUTH_SOCK ${agent}`, () =>
+      cliTest(
+        () =>
+          Effect.gen(function* () {
+            yield* storeRunnerCredential
+            const kitman = fakeKitman()
+            yield* failureMessage(start(kitman.fetch).pipe(onCore(makeFakeHerdrCore())))
+
+            expect(sshAgentReports(kitman.calls).at(-1)).toEqual({ sshAgent, problems })
+          }),
+        env
+      )
+    )
 
   it.live('asks nothing about a login stored beside a Runner that signs in with a credential file', () =>
     cliTest(home =>

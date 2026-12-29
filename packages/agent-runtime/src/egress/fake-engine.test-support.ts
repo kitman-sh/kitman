@@ -1,5 +1,7 @@
+import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
-import { connect } from 'node:net'
+import { connect, isIP, type Socket } from 'node:net'
+import { connect as connectTls, type TLSSocket } from 'node:tls'
 
 /** What came of a connection the Engine asked about: its answer, and what the program in the VM then read. */
 export type Connected = { readonly answer: 'direct' | 'deny' | 'redirect' | 'none'; readonly read: string }
@@ -81,6 +83,58 @@ export const engineConnection = (port: number, connection: FakeConnection) =>
     )
 
     return Effect.sync(() => socket.destroy())
+  })
+
+class HandshakeFailed extends Data.TaggedError('HandshakeFailed')<{ readonly reason: string }> {}
+
+/**
+ * The connection of a program in a VM that Egress reads on, at what the program itself sends next: over TLS, where it
+ * trusts `ca`, or in the clear.
+ */
+export const programConnection = (
+  port: number,
+  connection: FakeConnection,
+  secure?: { readonly host: string; readonly ca: string }
+) =>
+  Effect.gen(function* () {
+    const socket = yield* Effect.acquireRelease(
+      Effect.sync(() => connect({ host: '127.0.0.1', port })),
+      opened => Effect.sync(() => opened.destroy())
+    )
+
+    socket.on('error', () => socket.destroy())
+    socket.write(preludeBytes(connection))
+    yield* Effect.callback<void>(resume => {
+      socket.once('data', () => resume(Effect.void))
+      socket.once('close', () => resume(Effect.void))
+    })
+
+    if (secure === undefined) return socket
+    const { host, ca } = secure
+
+    return yield* Effect.callback<TLSSocket, HandshakeFailed>(resume => {
+      const inside = connectTls({ socket, ca, host, ...(isIP(host) === 0 ? { servername: host } : undefined) })
+      inside.once('secureConnect', () => resume(Effect.succeed(inside)))
+      inside.on('error', error => resume(Effect.fail(new HandshakeFailed({ reason: error.message }))))
+      inside.once('close', () => resume(Effect.fail(new HandshakeFailed({ reason: 'it was closed' }))))
+    })
+  })
+
+/** Sends `request` and gives all that comes back until the connection closes, or until `until` is in it. */
+export const answerTo = (socket: Socket, request: string, until?: string) =>
+  Effect.callback<string>(resume => {
+    let answer = ''
+    const done = () => resume(Effect.succeed(answer))
+
+    socket.on('data', (chunk: Buffer) => {
+      answer += chunk.toString('latin1')
+
+      if (until !== undefined && answer.includes(until)) done()
+    })
+    socket.once('close', done)
+
+    if (socket.destroyed) return done()
+    socket.write(request)
   })
 
 /** A ClientHello as a TLS record, naming `serverName` if given. */

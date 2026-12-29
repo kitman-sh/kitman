@@ -138,7 +138,7 @@ Kitman keeps a **scope record** on each Run of the tree:
 
 ### 4. Where its program runs
 
-- **Always in `srt` or `docker`, on every Runner.** On a shared Runner that is the sandbox a program has today. On a personal Runner the same sandbox is used for a Written Loop, with the home directory unreadable. An `open` network needs `docker`, as it does today.
+- **Always in `srt`, `docker` or `vm`, on every Runner.** On a shared Runner that is the sandbox a program has today. Amended 2026-12-29: on a shared Runner set to `vm` it is an Environment of the program's own, made and deleted as for any Loop program ([ADR-0125](0125-run-every-run-in-a-microvm-of-its-own.md)). Everything out goes through Egress, which passes the program's connection to Kitman on unopened, so point 3's route beside the proxy is not needed there. On a personal Runner the same sandbox is used for a Written Loop, with the home directory unreadable. An `open` network needs `docker`, as it does today; `srt` and `vm` refuse it by name.
 - **Nothing on `host` from its parent down.** A Run granted `write_loop`, and every Run below it, has no Work Unit on a Runner set to `host`: no program, agent Step, command or check. Three reasons:
   - A `host` agent or command Step gets Secret values. An agent kept from a Secret could write a Loop whose Step on `host` returns it encoded.
   - A `host` agent has its owner's stored login, which the API reads as that person (ADR-0088), so it could answer point 5's Question.

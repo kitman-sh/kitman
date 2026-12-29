@@ -92,7 +92,7 @@ import type {
   RunClosure,
   RunState,
   RunStatus,
-  RunnerAppliedSettings,
+  StoredRunnerAppliedSettings,
   RunnerServicesUpdateReport,
   RunnerUpdateDrainReport,
   RunnerCapabilities,
@@ -109,6 +109,7 @@ import type {
   StepAttemptStatus,
   TaskMemberCapability,
   TaskMemberRole,
+  QuestionEvidence,
   QuestionSplit,
   ReportedEnvironmentEnd,
   DeployFilesQuestion,
@@ -222,6 +223,8 @@ export type ProgramStepLaunch = {
   readonly mergeTarget?: string
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
+  /** The agent's work is finished and held at the attempt's checkpoint, as the forge refused its push: no agent runs again. */
+  readonly finishedWork?: true
   /** The Step is handed no steers: they wait for the Run's next agent Step that takes them. */
   readonly steers?: 'leave'
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
@@ -286,6 +289,8 @@ export const repoBindings = pgTable(
       .notNull(),
     /** The platform of the Repository Profile last read at the default target branch's head; null until one is. */
     projectPlatform: text('project_platform').$type<ProjectPlatform>(),
+    /** Its `deploy` command needs its Runner's SSH agent, as last read there too. */
+    deployNeedsSshAgent: boolean('deploy_needs_ssh_agent').default(false).notNull(),
     ...timestamps
   },
   table => [
@@ -967,6 +972,101 @@ export const missionPmPostGrants = pgTable(
   ]
 )
 
+/** What a person lets a Mission's PM deliver without asking, up to `ceiling`; at most one unrevoked per Mission. */
+export const missionDeliveryGrants = pgTable(
+  'mission_delivery_grants',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    missionId: text('mission_id')
+      .notNull()
+      .references((): AnyPgColumn => missions.id, { onDelete: 'cascade' }),
+    ceiling: text('ceiling').$type<'merge' | 'tag' | 'deploy'>().notNull(),
+    /** The Deploy targets it covers; empty unless `ceiling` is `deploy`. */
+    deployTargetsJson: jsonb('deploy_targets_json').$type<readonly string[]>().default([]).notNull(),
+    grantedByUserId: text('granted_by_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    grantedAt: timestamp('granted_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    /** Null on a revoked grant when Kitman revoked it, as when the Mission ended. */
+    revokedByUserId: text('revoked_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    revokedReason: text('revoked_reason')
+  },
+  table => [
+    uniqueIndex('mission_delivery_grants_active_uidx')
+      .on(table.missionId)
+      .where(sql`${table.revokedAt} IS NULL`),
+    check('mission_delivery_grants_ceiling_check', sql`${table.ceiling} IN ('merge', 'tag', 'deploy')`),
+    check(
+      'mission_delivery_grants_deploy_targets_check',
+      sql`(${table.ceiling} = 'deploy') = (jsonb_array_length(${table.deployTargetsJson}) > 0)`
+    )
+  ]
+)
+
+/** A merge, tag or deploy a Mission's PM started under its delivery grant, or was refused, and how it ended. */
+export const missionDeliveryGrantActs = pgTable(
+  'mission_delivery_grant_acts',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    missionId: text('mission_id')
+      .notNull()
+      .references((): AnyPgColumn => missions.id, { onDelete: 'cascade' }),
+    /** The grant that allowed it or fell short of it; null when it was refused with no live grant. */
+    grantId: text('grant_id').references(() => missionDeliveryGrants.id, { onDelete: 'set null' }),
+    runId: text('run_id').references((): AnyPgColumn => runs.id, { onDelete: 'set null' }),
+    stepKey: text('step_key').notNull(),
+    act: text('act').$type<'merge' | 'tag' | 'deploy'>().notNull(),
+    outcome: text('outcome')
+      .$type<
+        | 'started'
+        | 'merged'
+        | 'enqueued'
+        | 'evicted'
+        | 'tagged'
+        | 'deployed'
+        | 'published'
+        | 'rolled_back'
+        | 'failed'
+        | 'rollback_failed'
+        | 'export_failed'
+        | 'timed_out'
+        | 'refused'
+      >()
+      .notNull(),
+    repoBindingId: text('repo_binding_id').references((): AnyPgColumn => repoBindings.id, { onDelete: 'set null' }),
+    changeRequestId: text('change_request_id'),
+    tag: text('tag'),
+    deployTarget: text('deploy_target'),
+    revision: text('revision'),
+    detail: text('detail'),
+    actedAt: timestamp('acted_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull()
+  },
+  table => [
+    uniqueIndex('mission_delivery_grant_acts_step_uidx')
+      .on(table.runId, table.stepKey, table.act)
+      .where(sql`${table.runId} IS NOT NULL`),
+    index('mission_delivery_grant_acts_mission_idx').on(
+      table.missionId,
+      table.actedAt.desc().nullsFirst(),
+      table.id.desc().nullsFirst()
+    ),
+    check('mission_delivery_grant_acts_act_check', sql`${table.act} IN ('merge', 'tag', 'deploy')`),
+    check(
+      'mission_delivery_grant_acts_outcome_check',
+      sql`${table.outcome} IN ('started', 'merged', 'enqueued', 'evicted', 'tagged', 'deployed', 'published', 'rolled_back', 'failed', 'rollback_failed', 'export_failed', 'timed_out', 'refused')`
+    )
+  ]
+)
+
 /** Who a private Vision shows to. */
 export const visionMembers = pgTable(
   'vision_members',
@@ -1513,7 +1613,7 @@ export const runners = pgTable(
     automaticUpdates: boolean('automatic_updates').default(true).notNull(),
     /** Only the settings someone set or the Runner adopted from its environment variables; the rest are defaults. */
     settingsJson: jsonb('settings_json').$type<RunnerSettingsUpdate>(),
-    appliedSettingsJson: jsonb('applied_settings_json').$type<RunnerAppliedSettings>(),
+    appliedSettingsJson: jsonb('applied_settings_json').$type<StoredRunnerAppliedSettings>(),
     /** Its drain for an update, as its last heartbeat reported it; null while it takes work. */
     updateDrainJson: jsonb('update_drain_json').$type<RunnerUpdateDrainReport>(),
     /** The update of its Engine or Egress that waits for its Environments, as its last heartbeat reported it. */
@@ -2399,7 +2499,7 @@ export const runs = pgTable(
     pausedByJson: jsonb('paused_by_json').$type<RunActorRef>(),
     /** A deferred resolved while an orchestration Work Unit held the Run; offer another once it is released. */
     resumeRequested: boolean('resume_requested').default(false).notNull(),
-    /** When Kitman last recorded `run.idle` for the Run; cleared once something occupies it again. */
+    /** When Kitman last recorded `run.idle` for the Run; cleared once something moves it again. */
     idleReportedAt: timestamp('idle_reported_at'),
     /** What the program may ask for: its declared capabilities as granted at admission. */
     grantedCapabilities: text('granted_capabilities').array(),
@@ -2602,6 +2702,10 @@ export const stepAttempts = pgTable(
   },
   table => [
     index('step_attempts_task_created_idx').on(table.taskId, table.createdAt, table.id),
+    // A claim reads the waiting attempts of the Workspaces its Runner serves, not of every Workspace.
+    index('step_attempts_workspace_waiting_idx')
+      .on(table.workspaceId)
+      .where(sql`${table.status} = 'waiting'`),
     index('step_attempts_waiting_deadline_idx')
       .on(table.deadlineAt)
       .where(sql`${table.deadlineAt} IS NOT NULL AND ${table.status} = 'waiting'`),
@@ -2706,6 +2810,8 @@ export const questions = pgTable(
     humanOnly: boolean('human_only').default(false).notNull(),
     /** The operation refused to its Step attempt that made it human-only. */
     refusedOperation: text('refused_operation'),
+    /** What its answer relies on, such as the head to merge, whoever answers it. */
+    evidenceJson: jsonb('evidence_json').$type<QuestionEvidence>(),
     /** What the Run takes when nobody answers by `default_at`. */
     defaultValue: text('default_value'),
     defaultAt: timestamp('default_at'),
@@ -2743,6 +2849,10 @@ export const questions = pgTable(
     approvesDeployFilesJson: jsonb('approves_deploy_files_json').$type<DeployFiles>(),
     /** What it shows of them, with the versions last approved, which its answer replaces; null for one asked before it was kept. */
     deployFilesQuestionJson: jsonb('deploy_files_question_json').$type<DeployFilesQuestion>(),
+    /** Kitman's own Question about a push the forge refused for a workflow file, while the agent works or once the work is finished: only its answer grants the Run that permission. */
+    refusedPush: text('refused_push').$type<'working' | 'finished'>(),
+    /** The verification whose finished work waits for the answer to its `refused_push`. */
+    heldVerificationId: text('held_verification_id'),
     pmMissionId: text('pm_mission_id'),
     /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
     pmTargetDate: date('pm_target_date', { mode: 'string' }),
@@ -2776,6 +2886,9 @@ export const questions = pgTable(
     uniqueIndex('questions_open_deploy_approval_uidx')
       .on(table.approvesDeployId)
       .where(sql`${table.status} = 'open' AND ${table.approvesDeployId} IS NOT NULL`),
+    uniqueIndex('questions_open_held_verification_uidx')
+      .on(table.heldVerificationId)
+      .where(sql`${table.status} = 'open' AND ${table.heldVerificationId} IS NOT NULL`),
     uniqueIndex('questions_run_deferred_uidx')
       .on(table.runId, table.deferredName)
       .where(sql`${table.deferredName} IS NOT NULL`),
@@ -2969,6 +3082,8 @@ export const releases = pgTable(
     url: text('url'),
     runId: text('run_id').references(() => runs.id, { onDelete: 'set null' }),
     source: text('source').$type<'run' | 'forge'>().notNull(),
+    /** Release's `adopt` Step recorded a tag already on the repository, which Kitman has no record of publishing. */
+    adopted: boolean('adopted').default(false).notNull(),
     state: text('state').$type<'pending' | 'read' | 'unreadable'>().default('pending').notNull(),
     /** How often reading its contents from the forge failed. */
     readFailures: integer('read_failures').default(0).notNull(),

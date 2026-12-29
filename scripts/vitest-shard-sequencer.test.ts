@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   assignShards,
+  compareToRun,
   DEFAULT_FILE_WEIGHT,
   FILE_DURATION_SECONDS,
   sortByWeight,
@@ -47,16 +48,16 @@ describe('vitest-shard-sequencer', () => {
     expect(Object.keys(FILE_DURATION_SECONDS).filter(file => !existsSync(file))).toEqual([])
   })
 
-  it('partitions all known files and unknowns into 12 disjoint, balanced shards deterministically', () => {
+  it('partitions all known files and unknowns into 14 disjoint, balanced shards deterministically', () => {
     const known = Object.keys(FILE_DURATION_SECONDS)
     const unknown = Array.from({ length: 60 }, (_, index) => `packages/core/src/unknown-${index}.test.ts`)
     const all = [...known, ...unknown]
 
-    const first = assignShards(all, 12, path => path)
-    const reversed = assignShards([...all].toReversed(), 12, path => path)
+    const first = assignShards(all, 14, path => path)
+    const reversed = assignShards([...all].toReversed(), 14, path => path)
 
     expect(first).toEqual(reversed)
-    expect(first).toHaveLength(12)
+    expect(first).toHaveLength(14)
 
     const seen = new Set<string>()
 
@@ -76,6 +77,18 @@ describe('vitest-shard-sequencer', () => {
     const max = Math.max(...totals)
 
     expect(max - min).toBeLessThan(2)
+  })
+
+  it('starts the files it is given first in their order, then the others, the longest first', () => {
+    const weights = { 'a.test.ts': 1, 'b.test.ts': 5, 'c.test.ts': 90, 'd.test.ts': 2 }
+    const first = ['a.test.ts', 'gone.test.ts', 'b.test.ts']
+
+    expect(['a.test.ts', 'd.test.ts', 'c.test.ts', 'b.test.ts'].toSorted(compareToRun(first, weights))).toEqual([
+      'a.test.ts',
+      'b.test.ts',
+      'c.test.ts',
+      'd.test.ts'
+    ])
   })
 
   it('handles zero-weight files and sorts heaviest files first with path tie-breaking', () => {

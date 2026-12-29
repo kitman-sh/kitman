@@ -1,6 +1,9 @@
 import { serverNameFromClientHello } from '@anthropic-ai/sandbox-runtime/dist/sandbox/tls-terminate-proxy.js'
 import { canonicalHost } from '../egress-proxy'
 
+/** What every name has as its address in an Environment, so a connection to it was made by a name. */
+export const placeholderAddress = '198.18.0.2'
+
 /** What a connection's first bytes say of its host: `more` until they say enough, and `none` once they never will. */
 export type NameReading = { readonly host: string } | 'more' | 'none'
 
@@ -8,10 +11,13 @@ const tls = { handshake: 0x16, headerBytes: 5, maxRecordBytes: 16_384 }
 
 const maxHeadBytes = 16_384
 
+/** The longest name DNS has. */
+const maxNameLength = 253
+
 const named = (name: string): NameReading => {
   const host = canonicalHost(name)
 
-  return host === undefined || host === '' ? 'none' : { host }
+  return host === undefined || host === '' || host.length > maxNameLength ? 'none' : { host }
 }
 
 const serverName = (bytes: Buffer): NameReading => {
@@ -60,9 +66,15 @@ const httpHost = (bytes: Buffer): NameReading => {
   return bytes.length <= maxHeadBytes && /^[a-z-]{1,32}(?: |$)/iu.test(text) ? 'more' : 'none'
 }
 
+/** Whether a connection that starts with `bytes` speaks TLS. */
+export const isTls = (bytes: Buffer) => bytes[0] === tls.handshake
+
+/** Whether `bytes` begin a request, also one no host can be read from. */
+export const isHttp = (bytes: Buffer) => /^[^\r\n]* HTTP\/\d/u.test(bytes.toString('latin1', 0, maxHeadBytes))
+
 /** The host a connection is for, by the server name of its ClientHello or the Host of its first HTTP request. */
 export const nameIn = (bytes: Buffer): NameReading => {
   if (bytes.length === 0) return 'more'
 
-  return bytes[0] === tls.handshake ? serverName(bytes) : httpHost(bytes)
+  return isTls(bytes) ? serverName(bytes) : httpHost(bytes)
 }

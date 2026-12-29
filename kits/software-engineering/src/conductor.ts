@@ -1,5 +1,6 @@
 import {
   approveChangeRequest,
+  artifact,
   ask,
   branchPipeline,
   call,
@@ -12,6 +13,7 @@ import {
   defineLoop,
   enqueueChangeRequest,
   EpicDelivery,
+  first,
   green,
   isBlocking,
   isUnansweredQuestion,
@@ -23,6 +25,7 @@ import {
   mergeChangeRequest,
   MergedFinding,
   mergeQueue,
+  type MergeQueue,
   mergeTurnResource,
   note,
   notRunBeyond,
@@ -32,7 +35,7 @@ import {
   PipelineNotRun,
   PipelineStatus,
   pipelineStatus,
-  ReleaseTrigger,
+  pmStanding,
   releasesOn,
   reportPipeline,
   rerunPipeline,
@@ -53,7 +56,8 @@ import {
   WaitTimedOut,
   type LoopServices,
   type ReviewThreads,
-  type StepError
+  type StepError,
+  type VerifyResult
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -63,14 +67,23 @@ import backport from './backport'
 import { BackportInput, BackportOutput } from './backport-schemas'
 import { approved } from './approved'
 import { landingTier } from './change-request-body'
-import { DeliveryFields, epicOf, ownDeliveryTarget } from './delivery'
+import { ConductorInput } from './conductor-input'
+import { epicOf, ownDeliveryTarget } from './delivery'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
 import { OutOfScopeFinding } from './out-of-scope'
 import release, { approvalRef } from './release'
 import review from './review'
 import { ReviewedScope } from './reviewed-scope'
 import { BackportOffer, BackportStarted, HandBack, ConductorOutput } from './conductor-output'
-import { failuresJudged, infrastructureReason, RunnerStopped, stoppedAmong } from './runner-stopped'
+import {
+  failuresJudged,
+  infrastructureReason,
+  newFailures,
+  RunnerStopped,
+  settledPastOverload,
+  stoppedAmong,
+  verifyPastOverload
+} from './runner-stopped'
 import { OneSentence } from './text-limits'
 import {
   Baton,
@@ -85,6 +98,15 @@ import {
   trainTested,
   withoutTrain
 } from './train'
+import {
+  asRequired,
+  signOffWanted,
+  Unrequired,
+  unrequiredAt,
+  unrequiredWords,
+  withoutSignOff,
+  withTrain
+} from './unrequired'
 
 /** Land epic, by its schemas: it calls this Loop, so its definition may not be ready yet. */
 const landEpicLoop = () => ({ id: 'land-epic', input: LandEpicInput, output: LandEpicOutput })
@@ -122,11 +144,23 @@ const watchLook = '6 hours' as const
 /** The looks it takes, about a week of them, before it leaves the merge to a person for good. */
 const watchLooks = 28
 
-/** How long one look at the forge's merge queue waits for an Event, as GitLab sends none when it drops an entry. */
+/**
+ * How long a look at the forge's merge queue waits for an Event before it reads the queue, as GitLab sends none when it
+ * drops an entry and a webhook may be lost.
+ */
 const queueLook = '30 minutes' as const
 
+/** The same while the entry is younger than `freshEntryMillis`. */
+const freshQueueLook = '2 minutes' as const
+
+/** The longest GitHub lets a merge queue wait for an entry's checks: 6 hours. */
+const freshEntryMillis = 6 * 60 * 60 * 1000
+
 /** The looks at the forge's merge queue, a week of silent ones, before a person looks why it does not move. */
-const queueLooks = 336
+const queueLooks = 504
+
+/** Looks in a row that could not read the forge's merge queue, before a person looks why. */
+const unreadQueueLooks = 5
 
 /** Times a train or the forge's merge queue may throw a ChangeRequest out, at whatever heads, before a person looks. */
 const evictionLimit = 3
@@ -153,62 +187,12 @@ type RoundKind = keyof typeof roundLimits
 
 const handBackAnswer = 'Hand back to Build'
 
-const Input = Schema.Struct({
-  changeRequestId: Schema.String.annotate({
-    description: 'The open ChangeRequest to see through to merge; the Run works on its branch.'
-  }),
-  taskId: Schema.optional(Schema.String).annotate({
-    description: 'The Task the ChangeRequest delivers, whose release trigger and delivery target the Run uses.'
-  }),
-  merge: Schema.optional(Schema.Boolean).annotate({
-    description: 'Merges once it is approved, green and mergeable, without asking.'
-  }),
-  hold: Schema.optional(Schema.Boolean).annotate({
-    description:
-      'Stops as ready once it is level with its target, green and approved, merging nothing and asking nothing about a merge; it catches up a ChangeRequest that is only behind.'
-  }),
-  level: Schema.optional(Schema.Boolean).annotate({
-    description:
-      'Merges only a head level with its target, read again on its turn, catching up first even where the forge would merge it behind.'
-  }),
-  freshMerge: Schema.optional(Schema.Boolean).annotate({
-    description:
-      'Merges its target in once before anything else, also when it is only behind, so no fix starts from a stale head.'
-  }),
-  head: Schema.optional(Schema.String).annotate({
-    description:
-      'The head approved to merge, as a Release approved it: Conductor merges it, or a head its own catch-up pushed from it, and stops for a person at any other.'
-  }),
-  notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
-    description: 'Why each test verify never ran is unverified, for the person asked whether to merge.'
-  }),
-  notRunAccepted: Schema.optional(Schema.Boolean).annotate({
-    description:
-      'A person already said to merge it with the tests `notRun` names unrun, so with `merge` only others verify never ran hold it back.'
-  }),
-  unattended: Schema.optional(Schema.Boolean).annotate({
-    description:
-      'With `merge`, for a Loop that waits on it: has Kitman review a head nobody approved without asking, and stops as needs you, rather than ask, at a head with tests verify never ran.'
-  }),
-  branch: Schema.optional(Schema.String).annotate({
-    description: "The target branch, for merging it in on a conflict, when Kitman does not say the ChangeRequest's own."
-  }),
-  maxCycles: Schema.optional(Schema.Int).annotate({
-    description: 'Times it looks at the ChangeRequest before asking whether to go on; 20 when left out.'
-  }),
-  releaseTrigger: Schema.optional(ReleaseTrigger).annotate({
-    description:
-      "This Run's own release trigger, over its Mission's, Team's and Workspace's; `merge` releases this merge, as for a hotfix."
-  }),
-  backportTo: Schema.optional(Schema.Array(Schema.String)).annotate({
-    description:
-      'Live branches each merge is backported to without asking, as a Team sets with an Input Default; every other live branch is only offered a Backport.'
-  }),
-  offersBackports: Schema.optional(Schema.Boolean).annotate({
-    description: "false offers and starts no Backport after the merge, as a Backport's own Conductor does."
-  }),
-  ...DeliveryFields
-})
+const tryAgainAnswer = 'Try again'
+
+const stopAnswer = 'Stop here'
+
+/** How long a stop waits for a person before it asks them anew. */
+const stopLook = '30 days' as const
 
 const layerWords = { run: 'this Run', mission: 'its Mission', team: 'its Team', workspace: 'the Workspace' } as const
 
@@ -505,6 +489,8 @@ export const Conducting = Schema.Struct({
   approvalOf: Schema.Array(Schema.Struct({ head: Schema.String, approval: Schema.String })),
   /** Why an approval of the head is still needed after a catch-up merge, for a person who is left to give it. */
   notCarried: Schema.optional(Schema.String),
+  /** What failed that its target does not require: at the last head read, and on the train it landed with. */
+  unrequired: Schema.optional(Schema.Array(Unrequired)),
   /** The last merge did not go in as the ChangeRequest is: its target moved on, or it conflicts. */
   behind: Schema.Boolean,
   /** It was told to merge its target in first, and has not yet. */
@@ -554,7 +540,9 @@ export const Conducting = Schema.Struct({
     Schema.Struct({ head: Schema.String, targetHead: Schema.optional(Schema.String), moved: Schema.Boolean })
   ),
   /** Each red target Conductor traced and raised, by `redTargetKey`, so a wait that goes round raises it once. */
-  redRaised: Schema.optionalKey(Schema.Array(Schema.String))
+  redRaised: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The head a person said to merge once the Mission's delivery grant no longer covered it. */
+  mergeAgreed: Schema.optionalKey(Schema.String)
 })
 
 type Conducting = typeof Conducting.Type
@@ -588,11 +576,19 @@ export class Again extends Schema.TaggedClass<Again>()('Again', {
 /** The look goes on from `at`. */
 export class Onward extends Schema.TaggedClass<Onward>()('Onward', { at: Conducting }) {}
 
+/** A person made the Run stop, as by closing the ChangeRequest or answering so, and is not asked about it. */
+const ByPerson = { byPerson: Schema.optionalKey(Schema.Literal(true)) }
+
+/** The look ended before it read the ChangeRequest, so it is no pass. */
+const Unread = { unread: Schema.optionalKey(Schema.Literal(true)) }
+
 /** The Run stops for a person, for `reason`; held, with the files a catch-up could not settle in `conflicts`. */
 export class NeedsYou extends Schema.TaggedClass<NeedsYou>()('NeedsYou', {
   at: Conducting,
   reason: Schema.String,
-  conflicts: Schema.optional(Schema.Array(Schema.String))
+  conflicts: Schema.optional(Schema.Array(Schema.String)),
+  ...ByPerson,
+  ...Unread
 }) {}
 
 /** The ChangeRequest is ready: held, or left for a person to merge. */
@@ -601,14 +597,16 @@ export class Ready extends Schema.TaggedClass<Ready>()('Ready', { at: Conducting
 /** Someone else merged the ChangeRequest. */
 export class MergedElsewhere extends Schema.TaggedClass<MergedElsewhere>()('MergedElsewhere', {
   at: Conducting,
-  reason: Schema.String
+  reason: Schema.String,
+  ...Unread
 }) {}
 
 /** The ChangeRequest goes back to Build with what still stands. */
 export class HandedBack extends Schema.TaggedClass<HandedBack>()('HandedBack', {
   at: Conducting,
   reason: Schema.String,
-  handBack: HandBack
+  handBack: HandBack,
+  ...ByPerson
 }) {}
 
 /** Each way the Run stops short of its own merge. */
@@ -677,7 +675,16 @@ export class Left extends Schema.TaggedClass<Left>()('Left', { at: Conducting })
 export class RoundTaken extends Schema.TaggedClass<RoundTaken>()('RoundTaken', { limit: Schema.Int }) {}
 
 /** The rounds ran out, and nobody allowed another. */
-export class RoundsSpent extends Schema.TaggedClass<RoundsSpent>()('RoundsSpent', {}) {}
+export class RoundsSpent extends Schema.TaggedClass<RoundsSpent>()('RoundsSpent', ByPerson) {}
+
+/** A person has the stopped Run look at the ChangeRequest afresh. */
+export class TryAgain extends Schema.TaggedClass<TryAgain>()('TryAgain', {}) {}
+
+/** A person leaves the Run stopped. */
+export class LeftStopped extends Schema.TaggedClass<LeftStopped>()('LeftStopped', {}) {}
+
+/** Nobody has answered yet whether a stopped Run tries again. */
+export class Unanswered extends Schema.TaggedClass<Unanswered>()('Unanswered', {}) {}
 
 /** The checks that read the target passed against it. */
 export class TargetPassed extends Schema.TaggedClass<TargetPassed>()('TargetPassed', { at: Conducting }) {}
@@ -711,11 +718,12 @@ const done = (
   revision?: string
 ): Output => ({
   status,
-  reason,
+  reason: at.unrequired?.length ? `${reason}. ${unrequiredWords(at.unrequired, charge.target)}` : reason,
   fixRounds,
   replies: at.replies,
   ...(revision === undefined ? undefined : { revision }),
   ...(at.reused.length === 0 ? undefined : { reused: at.reused }),
+  ...(at.unrequired?.length ? { unrequired: at.unrequired } : undefined),
   releaseWhen: charge.releaseWhen,
   ...(charge.deliversTo === undefined ? undefined : { deliversTo: charge.deliversTo }),
   ...(status === 'needs_you' || status === 'handed_back' ? { unsettled: [reason] } : undefined)
@@ -741,13 +749,32 @@ const readsBehind = (charge: Charge) => (charge.hold || charge.level === true ? 
 const approvedToMerge = (charge: Charge, at: Conducting, head: string) =>
   charge.head === undefined || charge.head === head || (at.caughtUpFrom ?? []).includes(head)
 
-/** What full auto relies on to take its answer: the approval of the ChangeRequest head, and `head`. */
+/** What an answer to merge or release relies on, whoever gives it: the approval of the ChangeRequest head, and `head`. */
 const evidenceAt = (review: string | undefined, head: string) => ({
   ...(review === undefined ? undefined : { review }),
   head
 })
 
 const syncedKey = (head: string, targetHead: string) => `${head}@${targetHead}`
+
+/** Whether a person keeps the ChangeRequest as a draft now, which any wait or check since the last read may have changed. */
+const isDraft = (changeRequestId: string) =>
+  Effect.map(mergeQueue('draft', { changeRequestId }), ({ draft }) => draft === true)
+
+/** `isDraft` where nothing merges next, so an unreadable forge counts as no draft: the next turn reads it again. */
+const isKnownDraft = (changeRequestId: string) =>
+  isDraft(changeRequestId).pipe(Effect.catchTag('StepFailed', () => Effect.succeed(false)))
+
+/** Ends on a ChangeRequest a person keeps as a draft: whoever made it one says when it may land. */
+const leftDraft = (at: Conducting) =>
+  Effect.map(
+    passTurn(at),
+    passed =>
+      new NeedsYou({
+        at: passed,
+        reason: 'The ChangeRequest is a draft, so it was not merged. A person marks it ready'
+      })
+  )
 
 /**
  * Takes the target's turn, waiting for any Run ahead, held until passed or the Run ends; why not, when refused. While it
@@ -851,23 +878,142 @@ const redTargetWait = (charge: Charge, repository: string | undefined, since: st
   return { ...merged, or: [...merged.or, { ...steered, ...(since === undefined ? undefined : { since }) }] }
 }
 
+const closedByPerson = (at: Conducting) => new NeedsYou({ at, reason: 'The ChangeRequest was closed', byPerson: true })
+
 /** How a wait for the target ended this ChangeRequest, when the Event that woke it closed this one. */
 const closedBy = (charge: Charge, at: Conducting, woke: LoopEvent | undefined, mergedBy: string) =>
   woke?.payload.changeRequestId !== charge.changeRequestId
     ? undefined
     : woke.payload.merged === true
       ? new MergedElsewhere({ at, reason: `${mergedBy} merged the ChangeRequest` })
-      : new NeedsYou({ at, reason: 'The ChangeRequest was closed' })
+      : closedByPerson(at)
+
+/**
+ * Whether only a person can take this Run's stop on: no PM drives its Task, and no Loop waits on the Run to hear of it,
+ * as one does that holds it or runs it unattended. When Kitman cannot tell, a person is asked.
+ */
+export const stopLeftToPerson = step('stopLeftToPerson', {
+  payload: { charge: Charge },
+  success: Schema.Boolean,
+  run: ({ charge }) =>
+    charge.hold || charge.unattended === true
+      ? Effect.succeed(false)
+      : pmStanding('pm').pipe(
+          Effect.map(({ driven }) => !driven),
+          Effect.catchTag('StepFailed', () => Effect.succeed(true))
+        )
+})
+
+/**
+ * Waits for a person's answer to a Question without a default until the ChangeRequest closes: the answer, or how the
+ * ChangeRequest ended; `Unanswered` when neither came in 30 days.
+ */
+const answeredOrClosed = <Answer, E, R>(charge: Charge, at: Conducting, answered: Effect.Effect<Answer, E, R>) =>
+  Effect.gen(function* () {
+    const closed = waitFor('closed', {
+      event: 'change_request.closed',
+      filter: { changeRequestId: charge.changeRequestId },
+      timeout: stopLook
+    }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
+
+    const settled = yield* first('answeredOrClosed', { answered, closed })
+
+    return settled._tag === 'answered'
+      ? { answer: settled.value }
+      : (closedBy(charge, at, settled.value, 'Someone else') ?? new Unanswered())
+  })
+
+/** Asks a person how a Run that stopped for `reason` goes on, until they answer or the ChangeRequest closes. */
+export const stopAsked = step('stopAsked', {
+  payload: { charge: Charge, at: Conducting, reason: Schema.String, handsBack: Schema.Boolean },
+  success: Schema.Union([TryAgain, LeftStopped, Unanswered, NeedsYou, MergedElsewhere]),
+  run: ({ charge, at, reason, handsBack }) =>
+    Effect.gen(function* () {
+      const answered = ask('stopped', {
+        prompt: `Conductor stopped on this ChangeRequest: ${reason}\n\nNo PM drives its Task, so nothing goes on until you say how.`,
+        options: [
+          { value: tryAgainAnswer, description: 'Looks at the ChangeRequest afresh, with new fix rounds.' },
+          {
+            value: stopAnswer,
+            description: handsBack
+              ? 'Ends the Run; the ChangeRequest stays open, with a Build offer that carries what is open.'
+              : 'Ends the Run; the ChangeRequest stays open.'
+          }
+        ],
+        recommended: handsBack ? stopAnswer : tryAgainAnswer,
+        recommendationReason: handsBack
+          ? 'Conductor could not settle it here, and Build fixes and reviews the change as a whole.'
+          : 'Once what stopped it is settled, a new look takes the ChangeRequest on to merge.',
+        // No default: one is taken at once in a Run nobody attends, so nobody would be asked.
+        default: null
+      })
+
+      const settled = yield* answeredOrClosed(charge, at, answered)
+
+      if (!('answer' in settled)) return settled
+
+      return settled.answer === tryAgainAnswer ? new TryAgain() : new LeftStopped()
+    })
+})
+
+/**
+ * What a Run a person has try again starts from: what it learned of the ChangeRequest's reviews, threads and heads,
+ * without the counts and heads that made it give up.
+ */
+const startedAfresh = (at: Conducting): Conducting => ({
+  ...unconducted,
+  repository: at.repository,
+  answered: at.answered,
+  replies: at.replies,
+  headFindings: at.headFindings,
+  headFindingsAt: at.headFindingsAt,
+  headScope: at.headScope,
+  outOfScopeFindings: at.outOfScopeFindings,
+  unranAt: at.unranAt,
+  unreviewed: at.unreviewed,
+  reviewedHeads: at.reviewedHeads,
+  reused: at.reused,
+  approvalOf: at.approvalOf,
+  ...(at.freshMergeDue === undefined ? undefined : { freshMergeDue: at.freshMergeDue }),
+  ...(at.caughtUpFrom === undefined ? undefined : { caughtUpFrom: at.caughtUpFrom }),
+  ...(at.redRaised === undefined ? undefined : { redRaised: at.redRaised })
+})
+
+/**
+ * How a stop goes on: asked of a person when only a person can take it on, it looks at the ChangeRequest again when they
+ * say so. Any other stop, and one a person made, stands. The turn goes to the next Run before a person is asked.
+ */
+const stopSettled = (charge: Charge, end: NeedsYou | HandedBack) =>
+  Effect.gen(function* () {
+    if (end.byPerson === true) return end
+
+    let { at } = end
+
+    while (yield* stopLeftToPerson({ charge })) {
+      at = yield* passTurn(at)
+
+      const answer = yield* stopAsked({ charge, at, reason: end.reason, handsBack: end._tag === 'HandedBack' })
+
+      if (answer._tag === 'LeftStopped') return end
+
+      if (answer._tag === 'TryAgain') return new Again({ at: startedAfresh(at) })
+
+      if (answer._tag !== 'Unanswered') return answer
+    }
+
+    return end
+  })
 
 /** Stops the Run with what still stands, for Build to fix forward: the hand-back. */
 export const handedBack = step('handedBack', {
-  payload: { charge: Charge, at: Conducting, ...Standing.fields },
+  payload: { charge: Charge, at: Conducting, ...Standing.fields, ...ByPerson },
   success: HandedBack,
-  run: ({ charge, at, reason, open, review: reviewed }) =>
+  run: ({ charge, at, reason, open, review: reviewed, byPerson }) =>
     Effect.succeed(
       new HandedBack({
         at,
         reason,
+        ...(byPerson === undefined ? undefined : { byPerson }),
         handBack: {
           changeRequestId: charge.changeRequestId,
           words: `Conductor handed ChangeRequest ${charge.changeRequestId} back: ${reason}. Fix it forward on its branch:\n${open}`,
@@ -922,7 +1068,7 @@ const endedOn =
           return Effect.succeed(
             error.merged
               ? new MergedElsewhere({ at, reason: 'Someone else merged the ChangeRequest' })
-              : new NeedsYou({ at, reason: 'The ChangeRequest was closed' })
+              : closedByPerson(at)
           )
 
         return Effect.fail(error)
@@ -936,14 +1082,16 @@ export const roundAllowed = step('roundAllowed', {
     taken: Schema.Int,
     limit: Schema.Int,
     /** What still stands, as the Question names it. */
-    standing: Schema.String
+    standing: Schema.String,
+    /** Nobody but a person takes a hand-back on, so the Question waits for one until this ChangeRequest closes. */
+    waits: Schema.optional(Schema.Struct({ charge: Charge, at: Conducting }))
   },
-  success: Schema.Union([RoundTaken, RoundsSpent]),
-  run: ({ kind, taken, limit, standing }) =>
+  success: Schema.Union([RoundTaken, RoundsSpent, NeedsYou, MergedElsewhere]),
+  run: ({ kind, taken, limit, standing, waits }) =>
     Effect.gen(function* () {
       if (taken < limit) return new RoundTaken({ limit })
 
-      const answer = yield* ask('rounds', {
+      const answered = ask('rounds', {
         prompt: `Conductor has run ${taken} ${kind} rounds, its limit, and ${standing} still stands. Hand the ChangeRequest back to Build?`,
         options: [
           {
@@ -955,13 +1103,20 @@ export const roundAllowed = step('roundAllowed', {
         recommended: handBackAnswer,
         recommendationReason:
           'More rounds here have not settled it, and Build fixes and reviews the change as a whole.',
-        default: handBackAnswer,
         // A full-auto Team stops the loop rather than going round again.
-        auto: handBackAnswer,
-        timeout: '1 hour'
+        ...(waits === undefined
+          ? { default: handBackAnswer, auto: handBackAnswer, timeout: '1 hour' }
+          : { default: null })
       })
 
-      return answer === handBackAnswer ? new RoundsSpent() : new RoundTaken({ limit: limit + 1 })
+      const settled =
+        waits === undefined ? { answer: yield* answered } : yield* answeredOrClosed(waits.charge, waits.at, answered)
+
+      if (!('answer' in settled)) return settled._tag === 'Unanswered' ? new RoundsSpent() : settled
+
+      return settled.answer === handBackAnswer
+        ? new RoundsSpent(waits === undefined ? {} : { byPerson: true })
+        : new RoundTaken({ limit: limit + 1 })
     })
 })
 
@@ -1225,7 +1380,7 @@ export const targetChecked = step('targetChecked', {
       const ran = atTarget?.checks.filter(check => onRunner.includes(check.name)) ?? []
 
       const { own, stopped, summary } = yield* failuresJudged(
-        atTarget?.revision ?? charge.target,
+        atTarget ?? { revision: charge.target },
         ran.filter(check => check.status === 'failed')
       )
 
@@ -1300,7 +1455,7 @@ export const belowChecked = step('belowChecked', {
       const ran = checked?.checks.filter(check => checks.includes(check.name)) ?? []
 
       const { stopped, summary } = yield* failuresJudged(
-        revision,
+        checked ?? { revision },
         ran.filter(check => check.status === 'failed')
       )
 
@@ -1610,6 +1765,8 @@ const recorded = (name: string, changeRequestId: string, text: string) =>
     )
   )
 
+const failingAgain = 'failing-again'
+
 /**
  * Runs a ci-fix's failing Runner checks again at the head before any round is spent on it: `Onward` when they pass
  * there now, so the failure was stale, `NeedsYou` when the Runner stopped every one that failed, or `FailedAgain` with
@@ -1624,38 +1781,49 @@ export const failureRechecked = step('failureRechecked', {
     recordStale: Schema.optional(Schema.Boolean)
   },
   success: Schema.Union([
-    Schema.TaggedStruct('Onward', { at: Conducting, stale: Schema.optionalKey(Schema.Boolean) }),
+    Schema.TaggedStruct('Onward', {
+      at: Conducting,
+      stale: Schema.optionalKey(Schema.Boolean),
+      /** The verify Step they passed in, when that is not `failing-again`. */
+      passedIn: Schema.optionalKey(Schema.String)
+    }),
     FailedAgain,
     NeedsYou
   ]),
   run: ({ charge, at, pipeline, recordStale = true }) =>
     Effect.gen(function* () {
       const failing = failingJobs(pipeline)
+      const isFailing = ({ name }: { readonly name: string }) => failing.includes(name)
 
-      const again = yield* verify('failing-again', {
-        revision: pipeline.head,
-        checks: pipeline.runnerChecks ?? [],
-        rerunFailed: true
-      }).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
+      // Once the pipeline's own failures pass, any other new failure is what keeps the head from passing.
+      const judged = (failed: VerifyResult['checks']) =>
+        failed.some(isFailing) ? failed.filter(isFailing) : newFailures(failed)
 
-      const failedAgain = (again?.checks ?? []).filter(
-        check => failing.includes(check.name) && check.status === 'failed'
-      )
+      const settled = yield* settledPastOverload(
+        failingAgain,
+        { revision: pipeline.head, checks: pipeline.runnerChecks ?? [], rerunFailed: true },
+        judged
+      ).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
 
-      const { own, stopped, summary } = yield* failuresJudged(pipeline.head, failedAgain)
+      const again = settled?.result
+      const passedIn = settled?.step ?? failingAgain
+
+      const failedAgain = judged((again?.checks ?? []).filter(check => check.status === 'failed'))
+
+      const { own, stopped, summary } = yield* failuresJudged(again ?? { revision: pipeline.head }, failedAgain)
 
       if (stopped.length > 0 && own.length === 0) return new NeedsYou({ at, reason: infrastructureReason(summary) })
 
       if (again?.passed !== true || failedAgain.length > 0)
         return new FailedAgain({
-          checks: own.map(check => ({ name: check.name, failedTests: check.failedTests ?? [] })),
+          checks: own.filter(isFailing).map(check => ({ name: check.name, failedTests: check.failedTests ?? [] })),
           ...(stopped.length === 0 ? undefined : { stopped: { stopped, summary } })
         })
 
       if (recordStale) {
         yield* reportPipeline('failing-again-report', {
           changeRequestId: charge.changeRequestId,
-          verification: 'failing-again'
+          verification: passedIn
         })
         yield* recorded(
           'ci-fix-stale',
@@ -1664,7 +1832,11 @@ export const failureRechecked = step('failureRechecked', {
         )
       }
 
-      return { _tag: 'Onward' as const, at, ...(recordStale ? undefined : { stale: true }) }
+      return {
+        _tag: 'Onward' as const,
+        at,
+        ...(recordStale ? undefined : { stale: true, ...(passedIn === failingAgain ? undefined : { passedIn }) })
+      }
     })
 })
 
@@ -2050,7 +2222,7 @@ export const targetVerified = step('targetVerified', {
 
       const tier = yield* landingTier('target-forge-checks', charge.changeRequestId)
 
-      const checked = yield* verify('target-verify', {
+      const checked = yield* verifyPastOverload('target-verify', {
         revision: pipeline.head,
         checks,
         ...(tier === undefined ? undefined : { tier })
@@ -2067,7 +2239,7 @@ export const targetVerified = step('targetVerified', {
       if (checked.passed) return new TargetPassed({ at })
 
       const { own, stopped, summary } = yield* failuresJudged(
-        checked.revision,
+        checked,
         checked.checks.filter(check => check.status === 'failed' && !check.preExisting)
       )
 
@@ -2120,13 +2292,20 @@ export const targetLooked = step('targetLooked', {
 
       if (read.head !== pipeline.head) return new Again({ at })
 
+      if (read.draft === true) return yield* leftDraft(at)
+
       // A push straight to the target makes no Event: only a read that names its head shows it.
       const targetHead = read.target?.head
 
       if (woke === undefined && (targetHead === undefined || checkedAgainst(at, pipeline.head, targetHead)))
         return new Watching({ at, since: readSince })
 
-      const ran = yield* targetVerified({ charge, at, pipeline, targetHead })
+      // What moved the target may have changed which checks read it.
+      const { targetChecks = [] } = read
+
+      if (targetChecks.length === 0) return new Watching({ at, since: readSince })
+
+      const ran = yield* targetVerified({ charge, at, pipeline: { ...pipeline, targetChecks }, targetHead })
 
       return ran._tag === 'TargetPassed' ? new Watching({ at: ran.at, since: readSince }) : ran
     })
@@ -2142,6 +2321,8 @@ export const targetWatched = step('targetWatched', {
   success: Schema.Union([Again, ...Ended]),
   run: ({ charge, at: before, pipeline, ready }) =>
     Effect.gen(function* () {
+      if (yield* isKnownDraft(charge.changeRequestId)) return yield* leftDraft(before)
+
       if ((pipeline.targetChecks ?? []).length === 0) return new Ready({ at: before, reason: ready })
 
       const at = yield* passTurn(before)
@@ -2165,6 +2346,49 @@ export const targetWatched = step('targetWatched', {
       return new Ready({ at: watching.at, reason: ready })
     })
 })
+
+/** Kitman refused a merge no delivery grant covers, which `mergeUngranted` settles. */
+const isGrantRefusal = (error: unknown): error is StepFailed =>
+  error instanceof StepFailed && error.code === 'DeliveryGrantRequired'
+
+/**
+ * Gives the turn on and asks a person about a merge the Mission's delivery grant does not cover. The answer may take
+ * days, so on `Merge` the ChangeRequest goes round once more, checked against its target as it is by then.
+ */
+const mergeUngranted = (charge: Charge, before: Conducting, pipeline: PipelineStatus, refused: StepFailed) =>
+  Effect.gen(function* () {
+    const { head } = pipeline
+    const at = yield* passTurn(before)
+
+    if (at.mergeAgreed === head)
+      return new NeedsYou({
+        at,
+        reason: `A person said to merge ${head}, but Kitman refused it again: ${refused.reason}`
+      })
+
+    const answer = yield* ask('merge-grant-fallback', {
+      prompt: `The ChangeRequest is ready to merge into ${charge.target} at ${head}, but the Mission's delivery grant no longer covers the merge: ${refused.reason}\n\nMerge now?`,
+      options: [
+        { value: 'Merge', description: 'Merges this head, once it still passes against its target.' },
+        { value: 'Wait', description: 'Leaves the merge to a person.' }
+      ],
+      recommended: 'Merge',
+      recommendationReason: 'It passed everything a merge waits for; only the delivery grant is missing.',
+      default: 'Wait',
+      humanOnly: true,
+      evidence: { head }
+    })
+
+    return answer === 'Merge'
+      ? new Again({ at: { ...at, mergeAgreed: head } })
+      : yield* targetWatched({
+          charge,
+          at,
+          pipeline,
+          ready:
+            "Ready to merge, but the Mission's delivery grant no longer covers the merge; left for a person to merge"
+        })
+  })
 
 const EpicLanding = Schema.Struct({ status: Schema.String, reason: Schema.String })
 
@@ -2548,7 +2772,7 @@ const failureWeighed = (charge: Charge, at: Conducting, pipeline: PipelineStatus
       if (rechecked.stale === true) {
         yield* reportPipeline('failing-again-report', {
           changeRequestId: charge.changeRequestId,
-          verification: 'looked/failureRechecked/failing-again'
+          verification: `looked/failureRechecked/${rechecked.passedIn ?? failingAgain}`
         })
         yield* recorded(
           'ci-fix-stale',
@@ -2710,22 +2934,26 @@ export const heldReady = step('heldReady', {
       if (again.head !== head || again.conflicts === true || again.needsRebase === true || again.behind === true)
         return new Again({ at, read: again })
 
+      const draftSaid = again.draft === true ? '. The ChangeRequest is a draft; a person marks it ready' : ''
       const levelSaid = again.behind === undefined ? `Not known to be level with ${target}` : `Level with ${target}`
       const unapproved = unranOf(at, head)
 
       if (unapproved !== undefined)
         return new NeedsYou({
           at,
-          reason: `${levelSaid} and green at ${head}, reviewed with nothing blocking, but not approved: verify never ran ${unapproved.notRun.join('; ')}`
+          reason: `${levelSaid} and green at ${head}, reviewed with nothing blocking, but not approved: verify never ran ${unapproved.notRun.join('; ')}${draftSaid}`
         })
 
       if (again.behind === undefined)
         return new NeedsYou({
           at,
-          reason: `Green and approved at ${head}, but the forge could not say whether it is level with ${target}`
+          reason: `Green and approved at ${head}, but the forge could not say whether it is level with ${target}${draftSaid}`
         })
 
-      return new Ready({ at, reason: `Level with ${target}, green and approved at ${head}; held, not merged` })
+      return new Ready({
+        at,
+        reason: `Level with ${target}, green and approved at ${head}; held, not merged${draftSaid}`
+      })
     })
 })
 
@@ -2859,8 +3087,15 @@ const queueConflicted = (
     return new Again({ at: { ...at, behind: waiting.moved } })
   })
 
-/** GitHub's reasons for an entry that left its merge queue because it merged. */
-const mergedReasons = ['MERGE', 'ALREADY_MERGED']
+/** What a look finds once the ChangeRequest left the forge's merge queue still open. */
+const takenOut: readonly QueueLooked['status'][] = ['evicted', 'conflicted', 'removed']
+
+/** GitHub's reasons for an entry that left its merge queue because it merged, as its webhook and its API spell them. */
+const mergedReasons = ['MERGE', 'MERGED', 'ALREADY_MERGED']
+
+const saysMerged = (reason: string) => mergedReasons.includes(reason.toUpperCase())
+
+const saysManual = (reason: string) => reason.toUpperCase() === 'MANUAL'
 
 /** GitHub's reason for an entry that conflicts, which it spells in either case. */
 const isConflictReason = (reason: string | undefined) => reason?.toUpperCase() === 'MERGE_CONFLICT'
@@ -2870,13 +3105,34 @@ const dequeuedFor = ({ payload }: LoopEvent) =>
 
 /** What a look at the forge's merge queue found. */
 export class QueueLooked extends Schema.TaggedClass<QueueLooked>()('QueueLooked', {
-  status: Schema.Literals(['queued', 'merged', 'closed', 'evicted', 'conflicted', 'removed']),
+  status: Schema.Literals(['queued', 'merged', 'closed', 'evicted', 'conflicted', 'removed', 'unread']),
   /** Conflicted, whether the forge shows the conflict with the target itself. */
   withTarget: Schema.optionalKey(Schema.Boolean),
   revision: Schema.optional(Schema.String),
   why: Schema.optional(Schema.String),
+  /** The checks that failed in the queue, where the forge says. */
+  failedChecks: Schema.optional(Schema.Array(Schema.String)),
   readAt: Schema.optional(Schema.String)
 }) {}
+
+/** The removal `queue` tells of, unless it is of an earlier entry: GitHub dates one in whole seconds. */
+const removalOf = ({ removed }: MergeQueue, enteredAt: string | undefined) =>
+  removed === undefined || (enteredAt !== undefined && Date.parse(removed.at) + 1000 <= Date.parse(enteredAt))
+    ? undefined
+    : removed
+
+const isFreshEntry = (enteredAt: string | undefined, now: string | undefined) =>
+  enteredAt === undefined || now === undefined || Date.parse(now) - Date.parse(enteredAt) < freshEntryMillis
+
+const evictedFor = (reason: string | undefined, failedChecks: readonly string[] = []) =>
+  new QueueLooked({
+    status: 'evicted',
+    why: [
+      `The forge's merge queue took it out${reason === undefined ? ', and did not say why' : `: ${reason}`}`,
+      ...(failedChecks.length === 0 ? [] : [`failed there: ${failedChecks.join(', ')}`])
+    ].join('; '),
+    ...(failedChecks.length === 0 ? undefined : { failedChecks })
+  })
 
 const closedFrom = (event: LoopEvent) =>
   event.payload.merged === true
@@ -2886,18 +3142,25 @@ const closedFrom = (event: LoopEvent) =>
       })
     : new QueueLooked({ status: 'closed' })
 
-/** Waits one look for the forge's merge queue to land the ChangeRequest or throw it out, since `since`. */
+/**
+ * Waits one look for the forge's merge queue to land the ChangeRequest or throw it out, since `since`. An Event may
+ * arrive late and tell of an entry before the one of `enteredAt`, so what the queue says itself goes before it.
+ */
 export const queueLooked = step('queueLooked', {
-  payload: { changeRequestId: Schema.String, since: Schema.optional(Schema.String) },
+  payload: {
+    changeRequestId: Schema.String,
+    since: Schema.optional(Schema.String),
+    enteredAt: Schema.optional(Schema.String)
+  },
   success: QueueLooked,
-  run: ({ changeRequestId, since }) =>
+  run: ({ changeRequestId, since, enteredAt = since }) =>
     Effect.gen(function* () {
       const closing = { event: 'change_request.closed', filter: { changeRequestId } }
       const news = { filter: { changeRequestId }, ...(since === undefined ? undefined : { since }) }
 
       const woke = yield* waitFor('moved', {
         ...closing,
-        timeout: queueLook,
+        timeout: isFreshEntry(enteredAt, since) ? freshQueueLook : queueLook,
         or: [
           { event: 'change_request.dequeued', ...news },
           { event: 'change_request.pipeline', ...news },
@@ -2906,15 +3169,18 @@ export const queueLooked = step('queueLooked', {
       }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
 
       if (woke?.type === closing.event) return closedFrom(woke)
-      const reason = woke?.type === 'change_request.dequeued' ? dequeuedFor(woke) : undefined
+      const told = woke?.type === 'change_request.dequeued' ? dequeuedFor(woke) : undefined
 
-      if (reason === 'MANUAL') return new QueueLooked({ status: 'removed' })
+      const queue = yield* mergeQueue('queue', { changeRequestId }).pipe(
+        Effect.catchTag('StepFailed', ({ reason }) => Effect.succeed({ unread: reason }))
+      )
 
-      if (reason === undefined || mergedReasons.includes(reason)) {
-        const queue = yield* mergeQueue('queue', { changeRequestId })
+      if ('queued' in queue && queue.queued) return new QueueLooked({ status: 'queued', readAt: queue.readAt })
 
-        if (queue.queued) return new QueueLooked({ status: 'queued', readAt: queue.readAt })
+      const removed = 'queued' in queue ? removalOf(queue, enteredAt) : undefined
+      const reason = removed?.reason ?? told
 
+      if (removed === undefined || saysMerged(removed.reason)) {
         // It leaves the queue as it merges too, which its closing says a moment later.
         const closed = yield* waitFor('closed', { ...closing, timeout: '2 minutes' }).pipe(
           Effect.catchTag('WaitTimedOut', () => Effect.undefined)
@@ -2923,6 +3189,11 @@ export const queueLooked = step('queueLooked', {
         if (closed !== undefined) return closedFrom(closed)
       }
 
+      if ('unread' in queue && (reason === undefined || saysMerged(reason)))
+        return new QueueLooked({ status: 'unread', why: queue.unread })
+
+      if (reason !== undefined && saysManual(reason)) return new QueueLooked({ status: 'removed' })
+
       if (reason === undefined || isConflictReason(reason)) {
         const { conflicts } = yield* pipelineStatus('taken-out', { changeRequestId })
 
@@ -2930,10 +3201,7 @@ export const queueLooked = step('queueLooked', {
           return new QueueLooked({ status: 'conflicted', withTarget: conflicts === true })
       }
 
-      return new QueueLooked({
-        status: 'evicted',
-        why: `The forge's merge queue took it out${reason === undefined ? ', and did not say why' : `: ${reason}`}`
-      })
+      return evictedFor(reason, removed?.failedChecks)
     })
 })
 
@@ -2946,25 +3214,32 @@ export const queueLanded = step('queueLanded', {
   payload: {
     charge: Charge,
     at: Conducting,
-    head: Schema.String,
+    pipeline: PipelineStatus,
     queued: Schema.Boolean,
     /** The forge says the head needs its target merged in, and no sync took it in yet. */
     needsTarget: Schema.optionalKey(Schema.Boolean),
     readAt: Schema.optional(Schema.String),
     review: Schema.optional(Schema.String)
   },
-  success: Schema.Union([Again, NeedsYou, MergedElsewhere, Landed]),
-  run: ({ charge, at: before, head, queued, needsTarget, readAt, review }) =>
+  success: Schema.Union([Again, Landed, ...Ended]),
+  run: ({ charge, at: before, pipeline, queued, needsTarget, readAt, review }) =>
     Effect.gen(function* () {
       const { changeRequestId, target } = charge
+      const { head } = pipeline
 
       const entered = queued
         ? { status: 'queued' as const }
-        : yield* enqueueChangeRequest('enqueue', { changeRequestId, head })
+        : yield* enqueueChangeRequest('enqueue', { changeRequestId, head }).pipe(
+            Effect.catchIf(isGrantRefusal, refused => Effect.succeed(refused))
+          )
+
+      if (entered instanceof StepFailed) return yield* mergeUngranted(charge, before, pipeline, entered)
 
       const passed = yield* passTurn(before)
 
       if (entered.status === 'moved') return new Again({ at: passed })
+
+      if (entered.status === 'refused' && (yield* isKnownDraft(changeRequestId))) return yield* leftDraft(passed)
 
       if (entered.status === 'refused')
         return needsTarget === true
@@ -2973,14 +3248,26 @@ export const queueLanded = step('queueLanded', {
 
       const { queueRefused: _, ...at } = passed
       let since = readAt
+      let unread = 0
 
       for (let look = 1; look <= queueLooks; look++) {
-        const found = yield* queueLooked({ changeRequestId, since })
+        const found = yield* queueLooked({ changeRequestId, since, enteredAt: readAt })
+        unread = found.status === 'unread' ? unread + 1 : 0
+
+        if (takenOut.includes(found.status) && (yield* isKnownDraft(changeRequestId))) return yield* leftDraft(at)
 
         switch (found.status) {
           case 'queued':
             since = found.readAt
             continue
+
+          case 'unread':
+            if (unread < unreadQueueLooks) continue
+
+            return new NeedsYou({
+              at,
+              reason: `The merge queue of ${target} could not be read ${unread} times in a row: ${found.why}`
+            })
 
           case 'merged':
             return found.revision === undefined
@@ -2988,7 +3275,7 @@ export const queueLanded = step('queueLanded', {
               : new Landed({ at, revision: found.revision, review })
 
           case 'closed':
-            return new NeedsYou({ at, reason: 'The ChangeRequest was closed' })
+            return closedByPerson(at)
 
           case 'removed':
             return new NeedsYou({ at, reason: `Someone took it out of the merge queue of ${target}` })
@@ -2997,10 +3284,20 @@ export const queueLanded = step('queueLanded', {
             return yield* queueConflicted(charge, at, { head, readAt, withTarget: found.withTarget === true })
 
           case 'evicted': {
+            const why = found.why ?? "The forge's merge queue took it out"
+
+            // A Run shows its artifacts' titles, and not what its Steps gave.
+            yield* artifact('evicted', {
+              kind: 'merge_queue_removal',
+              title: why,
+              text: `At ${head}. ${why}.`,
+              data: { head, failedChecks: found.failedChecks ?? [] }
+            }).pipe(Effect.catchTag('StepFailed', () => Effect.void))
+
             // The queue got past any conflict to throw it out for something else.
             const { queueConflicts: _, ...evicted } = at
 
-            return evictedOut(charge, evicted, head, found.why ?? "The forge's merge queue took it out")
+            return evictedOut(charge, evicted, head, why)
           }
         }
       }
@@ -3012,7 +3309,7 @@ export const queueLanded = step('queueLanded', {
 /** Merges the next ChangeRequest of a train that passed, at the head it passed with; the forge may rebase it to do so. */
 export const carLanded = step('carLanded', {
   payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus, review: Schema.optional(Schema.String) },
-  success: Schema.Union([Again, Landed]),
+  success: Schema.Union([Again, Landed, ...Ended]),
   run: ({ charge, at, pipeline, review }) =>
     Effect.gen(function* () {
       const { changeRequestId } = charge
@@ -3024,16 +3321,23 @@ export const carLanded = step('carLanded', {
       // It may have waited in line, and through the train's checks, since its own look read it.
       const read = yield* pipelineStatus('read', { changeRequestId })
 
+      if (read.draft === true) return yield* leftDraft(broken)
+
       if (read.head !== head || (pipeline.approved === head && read.approved !== head))
         return new Again({ at: yield* passTurn(broken) })
 
-      const merged = yield* mergeChangeRequest('merge', { changeRequestId, head, rebase: true })
+      const merged = yield* mergeChangeRequest('merge', { changeRequestId, head, rebase: true }).pipe(
+        Effect.catchIf(isGrantRefusal, refused => Effect.succeed(refused))
+      )
+
+      if (merged instanceof StepFailed) return yield* mergeUngranted(charge, broken, pipeline, merged)
 
       if (merged.status !== 'merged')
         return new Again({ at: { ...(yield* passTurn(broken)), behind: merged.status === 'conflict' } })
 
       const passed = yield* passTurn({
         ...at,
+        unrequired: withTrain(at.unrequired ?? [], baton.unrequired),
         baton: { ...baton, riders: baton.riders.slice(1), targetHead: merged.revision }
       })
 
@@ -3064,8 +3368,11 @@ export const landedInLine = step('landedInLine', {
           )
 
           const others = from.evicted.filter(evicted => evicted.changeRequestId !== changeRequestId)
+          const left = { ...at, baton: { ...from, evicted: others } }
 
-          return evictedOut(charge, yield* passTurn({ ...at, baton: { ...from, evicted: others } }), head, why)
+          if (yield* isKnownDraft(changeRequestId)) return yield* leftDraft(left)
+
+          return evictedOut(charge, yield* passTurn(left), head, why)
         })
 
       if (said !== undefined) return yield* thrownOut(baton, said.why)
@@ -3140,7 +3447,8 @@ export const landedInLine = step('landedInLine', {
           baton: {
             riders: tested.riders,
             targetHead: tested.targetHead,
-            evicted: [...baton.evicted, ...(evicted === undefined ? [] : [evicted])]
+            evicted: [...baton.evicted, ...(evicted === undefined ? [] : [evicted])],
+            ...(tested.unrequired === undefined ? undefined : { unrequired: tested.unrequired })
           }
         },
         pipeline,
@@ -3225,11 +3533,13 @@ export const mergedOnTurn = step('mergedOnTurn', {
       // On the turn, so a person who holds it keeps the forge's merge queue from taking anything either.
       const queue = yield* mergeQueue('queue', { changeRequestId })
 
+      if (queue.draft === true) return yield* leftDraft(turn.at)
+
       if (queue.available)
         return yield* queueLanded({
           charge,
           at: turn.at,
-          head,
+          pipeline,
           queued: queue.queued,
           needsTarget: pipeline.needsRebase === true && !tookTargetIn(turn.at, pipeline),
           ...(queue.readAt === undefined ? undefined : { readAt: queue.readAt }),
@@ -3285,6 +3595,8 @@ export const mergedOnTurn = step('mergedOnTurn', {
       if (against._tag !== 'TargetPassed') return against
       const { at } = against
 
+      if (yield* isDraft(changeRequestId)) return yield* leftDraft(at)
+
       const merged = yield* landed({
         changeRequestId,
         agent: 'implementer',
@@ -3294,7 +3606,12 @@ export const mergedOnTurn = step('mergedOnTurn', {
         read: passedWhenRerun(at.passedOnRerun, pipeline) ? { ...pipeline, status: 'success' } : pipeline,
         catchUp: false,
         ...(at.repository === undefined ? undefined : { repository: at.repository })
-      }).pipe(Effect.catchTag('MergeRefused', refused => Effect.succeed(refused)))
+      }).pipe(
+        Effect.catchTag('MergeRefused', refused => Effect.succeed(refused)),
+        Effect.catchIf(isGrantRefusal, refused => Effect.succeed(refused))
+      )
+
+      if (merged instanceof StepFailed) return yield* mergeUngranted(charge, at, pipeline, merged)
 
       if (merged._tag === 'MergeRefused' && merged.cause === 'turn')
         return new NeedsYou({ at: at, reason: `The turn to merge into ${target} was refused: ${merged.reason}` })
@@ -3336,26 +3653,48 @@ export const looked = step('looked', {
       const pastLimit = cycle > charge.maxCycles
       // A person answers whether to go on, which can take an hour: the next Run takes the turn meanwhile.
       const begun = pastLimit ? yield* passTurn(looking) : looking
+      const waits = pastLimit && (yield* stopLeftToPerson({ charge }))
 
-      const goOn = pastLimit
-        ? yield* ask('continue', {
-            prompt: `Conductor has looked at this ChangeRequest ${looks} times without ${goal}. Keep going?`,
-            options: ['Keep going', 'Stop'],
-            recommended: 'Stop',
-            recommendationReason: `${looks} looks have not ${hold ? 'held it ready' : 'landed it'}, so something needs a person rather than another look.`,
-            default: 'Stop',
-            timeout: '1 hour'
+      if (pastLimit) {
+        const answered = ask('continue', {
+          prompt: `Conductor has looked at this ChangeRequest ${looks} times without ${goal}. Keep going?`,
+          options: ['Keep going', 'Stop'],
+          recommended: 'Stop',
+          recommendationReason: `${looks} looks have not ${hold ? 'held it ready' : 'landed it'}, so something needs a person rather than another look.`,
+          ...(waits ? { default: null } : { default: 'Stop', timeout: '1 hour' })
+        })
+
+        const settled = waits ? yield* answeredOrClosed(charge, begun, answered) : { answer: yield* answered }
+
+        if (!('answer' in settled) && settled._tag !== 'Unanswered') {
+          const ended = { at: settled.at, reason: settled.reason, unread: true as const }
+
+          return settled._tag === 'MergedElsewhere'
+            ? new MergedElsewhere(ended)
+            : new NeedsYou({ ...ended, byPerson: true })
+        }
+
+        if (!('answer' in settled) || settled.answer === 'Stop')
+          return new NeedsYou({
+            at: begun,
+            reason: stoppedReason(charge, looks),
+            unread: true,
+            ...(waits && 'answer' in settled ? { byPerson: true } : undefined)
           })
-        : undefined
-
-      if (goOn === 'Stop') return new NeedsYou({ at: begun, reason: stoppedReason(charge, looks) })
+      }
 
       // The answer can come an hour later, so the look reads again.
-      const carried = goOn === undefined ? read : undefined
-      const pipeline = carried ?? (yield* pipelineStatus('pipeline', { changeRequestId, ...readsBehind(charge) }))
+      const carried = pastLimit ? undefined : read
+      const reported = carried ?? (yield* pipelineStatus('pipeline', { changeRequestId, ...readsBehind(charge) }))
+      const pipeline = asRequired(reported)
 
       const { head } = pipeline
-      const known = { ...begun, repository: pipeline.repository ?? begun.repository }
+
+      const known = {
+        ...begun,
+        repository: pipeline.repository ?? begun.repository,
+        unrequired: unrequiredAt(reported)
+      }
 
       if (known.pushed !== undefined && head !== known.pushed.head)
         return yield* pushShown({ charge, at: known, pipeline, pushed: known.pushed }).pipe(endedOn(charge, known))
@@ -3501,7 +3840,13 @@ export const looked = step('looked', {
       if (pipeline.status === 'none' || pipeline.status === 'running')
         return yield* lookedOnce(charge, shown.at, pipeline).pipe(endedOn(charge, shown.at))
 
-      if (pipelineFailed) return yield* failureWeighed(charge, shown.at, latestPipeline).pipe(endedOn(charge, shown.at))
+      if (pipelineFailed) {
+        const unsigned = signOffWanted(latestPipeline)
+
+        if (unsigned !== undefined) return new NeedsYou({ at: shown.at, reason: unsigned })
+
+        return yield* failureWeighed(charge, shown.at, withoutSignOff(latestPipeline)).pipe(endedOn(charge, shown.at))
+      }
 
       const answering = { ...shown.at, redTarget: undefined }
       const replied = yield* answered({ charge, at: answering }).pipe(endedOn(charge, answering))
@@ -3652,7 +3997,14 @@ export const looked = step('looked', {
       const unapproved = unranOf(at, head)
       const notRun = unapproved?.notRun ?? charge.notRun ?? []
       const unaccepted = charge.notRunAccepted === true ? notRunBeyond(notRun, charge.notRun ?? []) : notRun
-      const mergesUnasked = charge.merge && unaccepted.length === 0
+      const mergesUnasked = at.mergeAgreed === head || (charge.merge && unaccepted.length === 0)
+
+      // Read again, as a person may have changed it since this look began; an unasked merge reads it on its turn.
+      const draft = mergesUnasked
+        ? pipeline.draft === true && (yield* isDraft(changeRequestId))
+        : yield* isKnownDraft(changeRequestId)
+
+      if (draft) return yield* leftDraft(at)
 
       const rerunFailedOnly = notRun.length > 0 && notRun.every(item => item.includes('and the rerun failed'))
 
@@ -3669,18 +4021,21 @@ export const looked = step('looked', {
       // The merge takes the turn again.
       const asking = mergesUnasked ? at : yield* passTurnToAsk(at, notRun.length === 0)
 
+      const unrequired = asking.unrequired?.length ? ` ${unrequiredWords(asking.unrequired, target)}.` : ''
+
       // A head with tests verify never ran merges only on a person's say.
       const merge = mergesUnasked
         ? 'Merge'
         : yield* ask('merge', {
             prompt:
               notRun.length === 0
-                ? 'The ChangeRequest is approved, green and mergeable. Merge now?'
-                : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but ${unrun}:\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge now?`,
+                ? `The ChangeRequest is approved, green and mergeable.${unrequired} Merge now?`
+                : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but ${unrun}:\n${notRun.map(item => `- ${item}`).join('\n')}\n\n${unrequired.trimStart()}${unrequired === '' ? '' : ' '}Merge now?`,
             options: [
               { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
               { value: 'Wait', description: 'Leaves the merge to a person.' }
             ],
+            // pm-mission hands a merge on to a person unless this is `Merge`.
             recommended: notRun.length === 0 ? 'Merge' : 'Wait',
             recommendationReason:
               notRun.length === 0
@@ -3690,9 +4045,11 @@ export const looked = step('looked', {
                   : 'Nobody has seen those tests pass, so run them by hand before it lands.',
             default: 'Wait',
             // A full-auto Team merges what its Review approved and its checks passed.
-            ...(notRun.length === 0
-              ? { auto: 'Merge', evidence: evidenceAt(approvalAt(asking, head) ?? approvalRef(approvedBy), head) }
-              : undefined),
+            ...(notRun.length === 0 ? { auto: 'Merge' } : undefined),
+            evidence: evidenceAt(
+              notRun.length === 0 ? (approvalAt(asking, head) ?? approvalRef(approvedBy)) : undefined,
+              head
+            ),
             timeout: '1 hour'
           })
 
@@ -3747,11 +4104,12 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  * each its `backportTo` names. A Team can turn on starting it when the forge fails the pipeline of a ChangeRequest that
  * delivers a Task. With `hold` it does all of this but merge: it catches up a ChangeRequest that is only behind too,
  * and stops as `ready` once level, green and approved, with no merge Question; a conflict it cannot settle stops it as
- * needs you rather than going back to Build.
+ * needs you rather than going back to Build. When it stops as needs you or handed back, not held or unattended, and no
+ * PM drives its Task, it asks a person, naming why, whether to look afresh or stop there.
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.2.0',
+  version: '3.4.0',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [
@@ -3761,7 +4119,7 @@ export default defineLoop({
   title: 'Conductor',
   description:
     'Takes an open ChangeRequest to merge: catches it up, fixes its pipeline, gets it approved and merges it.',
-  input: Input,
+  input: ConductorInput,
   output: Output,
   agents: { implementer: 'implementer', reviewer: 'reviewer' },
   checkout: 'write',
@@ -3824,7 +4182,27 @@ export default defineLoop({
         at: input.freshMerge === true ? { ...unconducted, freshMergeDue: true } : unconducted
       })
 
-      for (let cycle = 1; next._tag === 'Again'; cycle++) {
+      // What the looks before a person had it try again came to.
+      let roundsBefore = 0
+      let looksBefore = 0
+
+      for (let cycle = 1; ; cycle++) {
+        if (next._tag === 'NeedsYou' || next._tag === 'HandedBack') {
+          next = yield* stopSettled(charge, next)
+
+          if (next._tag === 'Again') {
+            roundsBefore += rounds['ci-fix'] + rounds['head-fix']
+            looksBefore = passes
+            rounds = noRounds
+            limits = roundLimits
+            ciFixRuns = 0
+            recheckedHeads.clear()
+            cycle = 1
+          }
+        }
+
+        if (next._tag !== 'Again') break
+
         const look: Again | Landed | CiFixDue | Wanted | Ended = yield* looked({
           charge,
           at: next.at,
@@ -3832,8 +4210,7 @@ export default defineLoop({
           read: next.read
         })
 
-        // A look a person stopped read nothing.
-        if (look._tag !== 'NeedsYou' || look.reason !== stoppedReason(charge, cycle - 1)) passes = cycle
+        if (!('unread' in look)) passes = looksBefore + cycle
 
         if (look._tag !== 'CiFixDue' && look._tag !== 'Wanted') {
           next = look
@@ -3876,7 +4253,9 @@ export default defineLoop({
 
         const ciFixesSpent: boolean = look._tag === 'CiFixDue' && ciFixRuns >= ciFixRunLimit
 
-        const round: RoundTaken | RoundsSpent = ciFixesSpent
+        const waits: boolean = !ciFixesSpent && rounds[kind] >= limits[kind] && (yield* stopLeftToPerson({ charge }))
+
+        const round: RoundTaken | RoundsSpent | NeedsYou | MergedElsewhere = ciFixesSpent
           ? new RoundsSpent()
           : yield* roundAllowed({
               kind,
@@ -3888,15 +4267,22 @@ export default defineLoop({
                   : look.findings
                       .filter(isBlocking)
                       .map(finding => finding.id)
-                      .join(', ')
+                      .join(', '),
+              ...(waits ? { waits: { charge, at: look.at } } : undefined)
             })
+
+        if (round._tag === 'NeedsYou' || round._tag === 'MergedElsewhere') {
+          next = round
+          continue
+        }
 
         if (round._tag === 'RoundsSpent') {
           next = yield* handedBack({
             charge,
             at: look.at,
             ...look.handBack,
-            reason: `${look.handBack.reason} after ${ciFixesSpent ? ciFixRuns : rounds[kind]} ${kind} rounds`
+            reason: `${look.handBack.reason} after ${ciFixesSpent ? ciFixRuns : rounds[kind]} ${kind} rounds`,
+            ...(round.byPerson === undefined ? undefined : { byPerson: round.byPerson })
           })
           continue
         }
@@ -3973,7 +4359,7 @@ export default defineLoop({
               }).pipe(endedOn(charge, at))
       }
 
-      const fixRounds = rounds['ci-fix'] + rounds['head-fix']
+      const fixRounds = roundsBefore + rounds['ci-fix'] + rounds['head-fix']
 
       const { target } = charge
       const epic = epicOf(input)

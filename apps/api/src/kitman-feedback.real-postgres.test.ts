@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId, feedbackPayloadText, type FeedbackReceipt } from '@kitman/core'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
@@ -84,8 +84,8 @@ const auth = {
   }
 }
 
-const clientOf = (runtime: Runtime) => {
-  const started = Effect.runSync(
+const startedOf = (runtime: Runtime) =>
+  Effect.runSync(
     Effect.cached(
       Effect.promise(() =>
         runtime.runPromise(
@@ -100,21 +100,24 @@ const clientOf = (runtime: Runtime) => {
     )
   )
 
-  return (userId: string) =>
-    new KitmanEffectClient({
-      baseUrl: 'http://kitman.test',
-      headers: { authorization: `Bearer ${userId}` },
-      fetch: Object.assign(
-        (input: RequestInfo | URL, init?: RequestInit) =>
-          Effect.runPromise(started).then(api => api.handle(new Request(input, init))),
-        { preconnect: () => {} }
-      )
-    })
-}
+const started = startedOf(configured)
 
-const as = clientOf(configured)
+const unconfiguredStarted = startedOf(unconfigured)
 
-const asUnconfigured = clientOf(unconfigured)
+const clientOf = (api: typeof started) => (userId: string) =>
+  new KitmanEffectClient({
+    baseUrl: 'http://kitman.test',
+    headers: { authorization: `Bearer ${userId}` },
+    fetch: Object.assign(
+      (input: RequestInfo | URL, init?: RequestInit) =>
+        Effect.runPromise(api).then(app => app.handle(new Request(input, init))),
+      { preconnect: () => {} }
+    )
+  })
+
+const as = clientOf(started)
+
+const asUnconfigured = clientOf(unconfiguredStarted)
 
 const inApp = <A, E>(effect: Effect.Effect<A, E, ManagedRuntime.ManagedRuntime.Services<Runtime>>) =>
   Effect.promise(() => configured.runPromise(effect))
@@ -138,6 +141,8 @@ const tasksIn = (workspaceId: string) => db(d => d.select().from(tasks).where(eq
 const statusOf = <A, E>(effect: Effect.Effect<A, E>) => Effect.map(Effect.flip(effect), error => error)
 
 contract('Kitman Feedback sending on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.all([started, unconfiguredStarted], { discard: true })))
+
   it.effect(
     "files a person's previewed idea and bug as Tasks in Kitman's Workspace only, and refuses what was not previewed",
     () =>

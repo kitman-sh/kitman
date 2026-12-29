@@ -28,6 +28,7 @@ import {
   type RunActionSummary,
   RunActorRef,
   type RunList,
+  type RunContext,
   type RunResourceRef,
   type RunRecovery,
   type RunSteerSent,
@@ -41,6 +42,9 @@ import {
   type TaskRuns
 } from '@kitman/core'
 import { agentRoundOf, refusedRoundOf } from '@kitman/core/agent-round'
+import { stepFailureMessage } from '@kitman/core/program-failure'
+import { effectUnconfirmed, JournalStepFailed } from '@kitman/core/run-journal'
+import { unconfirmedStepOf } from '@kitman/core/unconfirmed-clock'
 import { waitingOnFrom } from '@kitman/core/waiting-on'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -58,6 +62,7 @@ import {
   runClosures,
   runEvents,
   runJournalActivities,
+  runJournalClocks,
   runJournalDeferreds,
   runs,
   runVerifications,
@@ -78,6 +83,7 @@ import {
   type TeamReaderValue
 } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -90,6 +96,7 @@ import { readReviewQueue } from './review-queue'
 import {
   devLoop,
   requireDeployedLoop,
+  resolveChildLoop,
   resolveProgramAgent,
   resolveProgramLoop,
   runManifest,
@@ -107,6 +114,7 @@ import {
   stepNode,
   type Transaction
 } from './program-journal'
+import { failedCheck } from './runs-below'
 import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
@@ -573,6 +581,78 @@ const ledgeredActivities: ReadonlyMap<string, string> = new Map([
   ['release', 'publish_release']
 ])
 
+const decodeStepFailed = Schema.decodeUnknownOption(JournalStepFailed)
+
+type JournaledActivity = Pick<typeof runJournalActivities.$inferSelect, 'name' | 'createdAt'>
+
+const stepOf = (activity: string) => activity.slice(activity.indexOf('/') + 1)
+
+/**
+ * The Steps of `unanswered` that a resumed Run asks the forge again: those that ended it, or that no `kept` entry
+ * follows. Any other the Loop caught, so what it recorded since belongs to the path that failure led to.
+ */
+const askedAgain = (
+  unanswered: readonly JournaledActivity[],
+  kept: readonly JournaledActivity[],
+  failureSummary: string | null
+) => {
+  const lastKept = Math.max(...kept.map(activity => activity.createdAt.getTime()))
+
+  return unanswered.filter(
+    activity =>
+      activity.createdAt.getTime() >= lastKept ||
+      failureSummary?.includes(stepFailureMessage(stepOf(activity.name), '')) === true
+  )
+}
+
+/** Whether a journaled Step failed because the forge confirmed nothing in all its waits. */
+const wentUnconfirmed = (exit: JsonValue) =>
+  Effect.map(
+    Effect.option(decodeJournalExit(exit)),
+    decoded =>
+      Option.isSome(decoded) &&
+      Exit.isFailure(decoded.value) &&
+      Option.exists(decodeStepFailed(Cause.squash(decoded.value.cause)), failed => failed.code === effectUnconfirmed)
+  )
+
+/** Forgets the waits these Steps spent on the forge, so each has them all again. */
+const renewForgeWaits = (tx: Transaction, runId: string, steps: ReadonlySet<string>) =>
+  Effect.gen(function* () {
+    if (steps.size === 0) return
+
+    const clocks = yield* tx
+      .select({ name: runJournalClocks.name, deferredName: runJournalClocks.deferredName })
+      .from(runJournalClocks)
+      .where(eq(runJournalClocks.runId, runId))
+
+    const spent = clocks.filter(clock => {
+      const step = unconfirmedStepOf(clock.name)
+
+      return step !== undefined && steps.has(step)
+    })
+
+    if (spent.length === 0) return
+
+    yield* tx.delete(runJournalClocks).where(
+      and(
+        eq(runJournalClocks.runId, runId),
+        inArray(
+          runJournalClocks.name,
+          spent.map(clock => clock.name)
+        )
+      )
+    )
+    yield* tx.delete(runJournalDeferreds).where(
+      and(
+        eq(runJournalDeferreds.runId, runId),
+        inArray(
+          runJournalDeferreds.name,
+          spent.map(clock => clock.deferredName)
+        )
+      )
+    )
+  })
+
 const day = 24 * 60 * 60 * 1000
 
 /**
@@ -623,7 +703,8 @@ export type RunRetry = {
 /**
  * Puts a stopped or failed Run back to running: its failed or stopped agent Steps get a new attempt from the same
  * base, one whose Output was refused has its last round done again, its stopped Questions open again, its stopped Child
- * Runs resume, and a failed forge write looks its result up again. Finished Steps keep their journal.
+ * Runs resume, a failed forge write looks its result up again, and a Step the forge never answered asks it again unless
+ * the Loop carried on without the answer. Finished Steps keep their journal.
  */
 export const resumeIn = (tx: Transaction, runId: string, retry?: RunRetry) => resumeRunIn(tx, runId, { retry })
 
@@ -639,7 +720,7 @@ const resumeRunIn = (
       .select({
         id: runVerifications.id,
         deferredName: runVerifications.deferredName,
-        runsOnce: sql<boolean>`${runVerifications.commandJson} is not null or ${runVerifications.deployJson} is not null`
+        runsOnce: sql<boolean>`(${runVerifications.commandJson} is not null and ${runVerifications.heldWorkJson} is null) or ${runVerifications.deployJson} is not null`
       })
       .from(runVerifications)
       .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
@@ -733,7 +814,11 @@ const resumeRunIn = (
       }
 
     const activities = yield* tx
-      .select({ name: runJournalActivities.name, exitJson: runJournalActivities.exitJson })
+      .select({
+        name: runJournalActivities.name,
+        exitJson: runJournalActivities.exitJson,
+        createdAt: runJournalActivities.createdAt
+      })
       .from(runJournalActivities)
       .where(eq(runJournalActivities.runId, runId))
 
@@ -837,10 +922,13 @@ const resumeRunIn = (
     }
 
     // A failed verification is offered to a Runner again under its own id, which its Step looks it up by.
+    const offeredAgain: string[] = []
+
     for (const verification of failedVerifications) {
       if (!unfinished(verification.deferredName)) continue
 
-      // A command or deploy runs once for its Step name, so its failure is replayed; its host may be fixed since.
+      // A command or deploy runs once for its Step name, so its failure is replayed; its host may be fixed since. A
+      // command whose finished work is held is only pushed again.
       if (verification.runsOnce) {
         yield* tx
           .update(workUnits)
@@ -850,12 +938,15 @@ const resumeRunIn = (
       }
 
       retried.push(verification.deferredName)
+      offeredAgain.push(verification.id)
 
       yield* tx
         .update(runVerifications)
         .set({
           status: 'waiting',
           rerunFailed: true,
+          attempt: sql`${runVerifications.attempt} + 1`,
+          resumedAt: now,
           failureSummary: null,
           resultJson: null,
           completedAt: null,
@@ -874,6 +965,7 @@ const resumeRunIn = (
           leaseExpiresAt: null,
           lastHeartbeatAt: null,
           claimIdempotencyKey: null,
+          leaseAttempt: 0,
           consecutiveCrashes: 0,
           settledAt: null,
           hostCause: null,
@@ -891,6 +983,7 @@ const resumeRunIn = (
           eq(questions.runId, runId),
           eq(questions.status, 'cancelled'),
           isNotNull(questions.deferredName),
+          or(isNull(questions.heldVerificationId), inArray(questions.heldVerificationId, offeredAgain)),
           stopped.size === 0 ? undefined : notInArray(questions.deferredName, [...stopped])
         )
       )
@@ -938,6 +1031,8 @@ const resumeRunIn = (
 
     const rerun = [...reclaimed]
     const rewritten = new Map<string, string[]>()
+    const renewed = new Set<string>()
+    const unanswered: JournaledActivity[] = []
 
     for (const activity of activities) {
       // A defined Step's visit outcome is written again on replay, from the Steps that ran in it this time.
@@ -956,13 +1051,31 @@ const resumeRunIn = (
       // A forge write that failed runs again: the forge may be back, or a person may have fixed the cause since.
       const slash = activity.name.indexOf('/')
       const family = slash < 0 ? undefined : ledgeredActivities.get(activity.name.slice(0, slash))
+      const unconfirmed = yield* wentUnconfirmed(activity.exitJson)
 
-      if (family === undefined || (yield* succeeded(activity.exitJson))) continue
+      if (family === undefined) {
+        if (unconfirmed) unanswered.push(activity)
+        continue
+      }
+
+      if (yield* succeeded(activity.exitJson)) continue
+      const step = stepOf(activity.name)
       rerun.push(activity.name)
-      rewritten.set(family, [...(rewritten.get(family) ?? []), activity.name.slice(slash + 1)])
+      rewritten.set(family, [...(rewritten.get(family) ?? []), step])
+
+      if (unconfirmed) renewed.add(step)
+    }
+
+    const dropped = new Set([...rerun, ...unanswered.map(activity => activity.name)])
+    const kept = activities.filter(activity => !dropped.has(activity.name) && !isLetGo(activity.name))
+
+    for (const { name } of askedAgain(unanswered, kept, run.failureSummary)) {
+      rerun.push(name)
+      renewed.add(stepOf(name))
     }
 
     for (const [family, steps] of rewritten) yield* renewEffectWindows(tx, runId, family, steps, now)
+    yield* renewForgeWaits(tx, runId, renewed)
 
     // A reclaimed claim's launch too, so the replay asks for the resource again.
     if (rerun.length > 0)
@@ -1001,10 +1114,19 @@ type Reader = KitmanDbValue | Transaction
 
 type KeyResolver = (workspaceId: string, key: string) => Effect.Effect<{ readonly taskId: string }, TaskNotFound>
 
+type LaunchScope = LoopScope & {
+  readonly loop: string
+  /** Set for a rerun of a Child Run of this Run, which resolves as that child did. */
+  readonly parentRunId?: string
+}
+
 /** The manifest of the version a Loop resolves to where it would run. */
-const loopManifest = (db: Reader, where: LoopScope & { readonly loop: string }) =>
+const loopManifest = (db: Reader, { parentRunId, ...where }: LaunchScope) =>
   Effect.gen(function* () {
-    const resolved = yield* resolveProgramLoop(db, where)
+    const resolved =
+      parentRunId === undefined
+        ? yield* resolveProgramLoop(db, where)
+        : yield* resolveChildLoop(db, { ...where, parentRunId })
 
     if (resolved === undefined)
       return yield* new ApplicationError('loop_not_published', `Loop "${where.loop}" is not published`)
@@ -1552,7 +1674,7 @@ export const RunOperationsLive = Layer.effect(
       })
 
     /** A Run's manifest, or the manifest of the version a Loop resolves to where it would run. */
-    const manifestFor = (where: { readonly run: typeof runs.$inferSelect } | (LoopScope & { readonly loop: string })) =>
+    const manifestFor = (where: { readonly run: typeof runs.$inferSelect } | LaunchScope) =>
       Effect.gen(function* () {
         if (!('run' in where)) return yield* loopManifest(db, where)
         const manifest = yield* runManifest(db, where.run)
@@ -1663,6 +1785,7 @@ export const RunOperationsLive = Layer.effect(
       readonly retries?: string
       readonly buildExcept?: readonly string[]
       readonly inputNotTheirs?: boolean
+      readonly releaseNowByHuman?: boolean
     }) =>
       store.admit({
         workspaceId: input.workspaceId,
@@ -1684,7 +1807,8 @@ export const RunOperationsLive = Layer.effect(
         ...(input.overrideBlockers === true ? { overrideBlockers: true } : undefined),
         ...(input.buildExcept === undefined ? undefined : { buildExcept: input.buildExcept }),
         ...(input.retries === undefined ? undefined : { retries: input.retries }),
-        ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined)
+        ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined),
+        ...(input.releaseNowByHuman === true ? { releaseNowByHuman: true } : undefined)
       })
 
     /** The Task an id, or any key it has had, names in the Workspace, with its Type's Outcome and default Loop. */
@@ -1875,6 +1999,10 @@ export const RunOperationsLive = Layer.effect(
 
       return missionId === undefined ? { missionId, visionId: input.visionId } : { missionId, visionId: undefined }
     }
+
+    /** The Mission, else the Vision, a Run with no Task was started for. */
+    const subjectOf = (context: RunContext | null) =>
+      context?.mission === undefined ? { visionId: context?.vision?.id } : { missionId: context.mission.id }
 
     /** A Run started for a Mission or Vision needs a requester who can see it. */
     const requireSubjectSeen = (input: {
@@ -2346,6 +2474,7 @@ export const RunOperationsLive = Layer.effect(
             journaled,
             verified,
             failedChecks,
+            stalls,
             closures,
             events,
             artifacts,
@@ -2390,8 +2519,12 @@ export const RunOperationsLive = Layer.effect(
               failedChecks: db
                 .select({ step: runVerifications.step })
                 .from(runVerifications)
-                .where(and(eq(runVerifications.runId, runId), eq(runVerifications.status, 'failed')))
+                .where(and(eq(runVerifications.runId, runId), failedCheck))
                 .orderBy(asc(runVerifications.createdAt)),
+              stalls: db
+                .select({ step: runVerifications.step, stalls: runVerifications.stallsJson })
+                .from(runVerifications)
+                .where(and(eq(runVerifications.runId, runId), sql`${runVerifications.stallsJson} <> '[]'::jsonb`)),
               closures: db
                 .select()
                 .from(runClosures)
@@ -2497,6 +2630,10 @@ export const RunOperationsLive = Layer.effect(
           const runTokens = tokensSpent(shown.steps.map(step => step.tokens))
           const tokensWithChildRuns = tokenTotal([runTokens, descendants.tokens])
 
+          const stalledChecks = stalls
+            .flatMap(verification => verification.stalls.map(stall => ({ step: verification.step, ...stall })))
+            .toSorted((left, right) => Date.parse(left.stalledAt) - Date.parse(right.stalledAt))
+
           const asksBelow = below.get(runId) ?? []
           const slotWait = slotWaitOf(runId)
 
@@ -2525,6 +2662,7 @@ export const RunOperationsLive = Layer.effect(
               occurredAt: event.occurredAt.toISOString()
             })),
             evidence: evidence.flat(),
+            ...(stalledChecks.length === 0 ? undefined : { stalledChecks }),
             steers: [...steers],
             ...(runTokens === undefined ? undefined : { tokens: runTokens }),
             ...(tokensWithChildRuns === undefined ? undefined : { tokensWithChildRuns }),
@@ -2758,7 +2896,15 @@ export const RunOperationsLive = Layer.effect(
               const task = from.taskId === null ? undefined : yield* namedTask(from.workspaceId, from.taskId)
               const loop = action.loop ?? action.id
               const teamId = (loop === buildLoopId && task !== undefined ? task.teamId : from.teamId) ?? undefined
-              const manifest = yield* manifestFor({ loop, workspaceId: from.workspaceId, teamId })
+              const rerun = loop === from.loopId
+
+              const manifest = yield* manifestFor({
+                loop,
+                workspaceId: from.workspaceId,
+                teamId,
+                ...(rerun && from.parentRunId !== null ? { parentRunId: from.parentRunId } : undefined)
+              })
+
               const declared = launchInputSchema(manifest.input).properties
 
               // A field this Run took from an Input Default is the offered Run's to resolve, not its own Input.
@@ -2823,11 +2969,21 @@ export const RunOperationsLive = Layer.effect(
               if (missing.length > 0) return yield* inputMissing(loop, missing)
 
               const taskId = from.taskId
-              const rerun = loop === from.loopId
 
               // A Child Run's rerun is its parent's to take, not a second top-level Build.
               const reuses =
                 taskId !== null && loop === buildLoopId && from.parentRunId === null && input.fresh !== true
+
+              // Without its Mission, a rerun would be held to none of the Mission's rules, such as its delivery grant.
+              const subject =
+                rerun && taskId === null && from.parentRunId === null ? subjectOf(from.contextJson) : undefined
+
+              if (subject !== undefined)
+                yield* requireSubjectSeen({
+                  workspaceId: from.workspaceId,
+                  requestedByUserId: input.requestedByUserId,
+                  ...subject
+                })
 
               return yield* db.transaction(() =>
                 Effect.gen(function* () {
@@ -2851,11 +3007,17 @@ export const RunOperationsLive = Layer.effect(
                       loop,
                       input: launch.input,
                       ...(taskId === null ? undefined : { taskId }),
+                      ...subject,
                       actor: input.actor,
                       requestedByUserId: input.requestedByUserId,
                       overrideBlockers: input.overrideBlockers,
                       inputNotTheirs:
                         built !== undefined || !RuntimeType.isString(from.triggerJson.metadata?.['inputGivenBy']),
+                      releaseNowByHuman:
+                        rerun &&
+                        built === undefined &&
+                        input.actor.actorType === 'human' &&
+                        from.triggerJson.metadata?.['releaseNowByHuman'] === true,
                       // A rerun of a failed Child Run is its parent's Child Run when that parent awaits it with `childRetried`.
                       ...(rerun ? { retries: from.id } : undefined)
                     })

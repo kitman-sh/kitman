@@ -17,25 +17,38 @@ import { freePort } from './user-unit'
 
 export const systemctl = (...args: readonly string[]) => runCommand('systemctl', ['--user', ...args])
 
+// Units here are gone after a reboot.
+const unitsDirectory = Effect.map(Config.String('XDG_RUNTIME_DIR'), runtime => `${runtime}/systemd/user`)
+
+const ownerOf = (unit: string) => unit.replace(/\.service$/u, '-owner.service')
+
 /**
- * Runs `definition` as the user unit `unit` until the scope closes or this process ends, however it ends. An owner unit
- * waits for this process, so systemd itself then stops `unit`, kills what its `KillMode` spares and removes it.
+ * A temporary directory, in `within` if given, for the files of the user unit `unit`. Both last until the scope closes
+ * or this process ends, however it ends: an owner unit waits for this process, so systemd itself then stops `unit`,
+ * kills what its `KillMode` spares, and removes it and the directory.
  */
-const unitOfThisProcess = Effect.fnUntraced(function* (unit: string, definition: string) {
+const directoryOfThisProcess = Effect.fnUntraced(function* (
+  unit: string,
+  { prefix, within }: { readonly prefix: string; readonly within: string | undefined }
+) {
   const fs = yield* FileSystem.FileSystem
-  // Units here are gone after a reboot.
-  const units = `${yield* Config.String('XDG_RUNTIME_DIR')}/systemd/user`
-  const unitFile = `${units}/${unit}`
-  const owner = unit.replace(/\.service$/u, '-owner.service')
+  const owner = ownerOf(unit)
+  const unitFile = `${yield* unitsDirectory}/${unit}`
+
+  const directory = yield* fs.makeTempDirectoryScoped({
+    prefix,
+    ...(within === undefined ? undefined : { directory: within })
+  })
 
   const cleanup = [
     ['/usr/bin/systemctl', '--user', 'stop', unit],
     // With nothing left in the unit, systemd refuses this.
     ['/usr/bin/systemctl', '--user', 'kill', '--signal=SIGKILL', unit],
-    ['/usr/bin/rm', '--force', unitFile]
-  ].map(command => `--property=ExecStopPost=-${command.join(' ')}`)
+    ['/usr/bin/rm', '--force', unitFile],
+    ['/usr/bin/rm', '--recursive', '--force', `"${directory.replace(/["\\]/gu, String.raw`\$&`)}"`]
+    // Without the colon, a `$` means something else once systemd has reloaded the owner.
+  ].map(command => `--property=ExecStopPost=:-${command.join(' ')}`)
 
-  yield* fs.makeDirectory(units, { recursive: true })
   yield* Effect.acquireRelease(
     runCommand('systemd-run', [
       '--user',
@@ -54,8 +67,18 @@ const unitOfThisProcess = Effect.fnUntraced(function* (unit: string, definition:
     () => Effect.ignore(systemctl('stop', owner))
   )
 
+  return directory
+})
+
+/** Runs `definition` as the user unit `unit` for as long as its `directoryOfThisProcess` lasts. */
+const startOwnedUnit = Effect.fnUntraced(function* (unit: string, definition: string) {
+  const fs = yield* FileSystem.FileSystem
+  const units = yield* unitsDirectory
+  const owner = ownerOf(unit)
+
+  yield* fs.makeDirectory(units, { recursive: true })
   yield* fs.writeFileString(
-    unitFile,
+    `${units}/${unit}`,
     [definition, '[Unit]', `BindsTo=${owner}`, `After=${owner}`, '[Service]', 'TimeoutStopSec=20', ''].join('\n')
   )
   yield* systemctl('daemon-reload')
@@ -78,16 +101,13 @@ export const engineService = Effect.fnUntraced(function* ({
 } = {}) {
   const fs = yield* FileSystem.FileSystem
 
-  const directory = yield* fs.makeTempDirectoryScoped({
-    prefix: 'kenv-',
-    ...(within === undefined ? undefined : { directory: within })
-  })
-
-  const files = yield* engineFilesWithKeptDownload(directory)
-
   const runnerId = `test-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
 
   const unit = `kitman-engine-${runnerId}.service`
+
+  const directory = yield* directoryOfThisProcess(unit, { prefix: 'kenv-', within })
+
+  const files = yield* engineFilesWithKeptDownload(directory)
 
   yield* installEngineVersion(files)
   yield* fs.makeDirectory(files.images)
@@ -97,7 +117,7 @@ export const engineService = Effect.fnUntraced(function* ({
 
   const port = yield* freePort(runnerId)
 
-  yield* unitOfThisProcess(
+  yield* startOwnedUnit(
     unit,
     engineUnit({ runnerId, files, version: pinnedEngine.version, port }).replace('ExecStart=', prefix =>
       [...(cpus === undefined ? [] : [`CPUAffinity=${cpus}\n`]), prefix, ...starter.map(word => `${word} `)].join('')
@@ -122,23 +142,15 @@ export const egressService = Effect.fnUntraced(function* (
     within
   }: { readonly program?: readonly string[]; readonly within?: string } = {}
 ) {
-  const fs = yield* FileSystem.FileSystem
-
-  const files = egressFilesIn(
-    yield* fs.makeTempDirectoryScoped({
-      prefix: 'kegr-',
-      ...(within === undefined ? undefined : { directory: within })
-    })
-  )
-
   const unit = `kitman-egress-${runnerId}.service`
+  const files = egressFilesIn(yield* directoryOfThisProcess(unit, { prefix: 'kegr-', within }))
   const control = egressControl(files.socket)
 
   const answers = control.binding.pipe(Effect.retry(Schedule.spaced('100 millis')), Effect.timeout('30 seconds'))
 
   const port = yield* freePort(`egress-${runnerId}`)
 
-  yield* unitOfThisProcess(unit, egressUnit({ runnerId, files, program, port }))
+  yield* startOwnedUnit(unit, egressUnit({ runnerId, files, program, port }))
   yield* answers
 
   return {

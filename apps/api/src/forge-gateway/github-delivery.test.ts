@@ -11,11 +11,14 @@ import {
   checksRequiredOn,
   enqueueOn,
   mergeOn,
-  mergeQueueOn
+  mergeQueueOn,
+  pipelineOn,
+  requiredChecksOn
 } from '../services/forge-writes.service'
 import { ForgeClient } from './client'
 import { DeliveryForge } from './forge'
 import { forgeProvider } from './provider'
+import { recordedRefusal } from './replay.test-support'
 
 const A = 'a'.repeat(40)
 
@@ -692,7 +695,7 @@ describe('DeliveryForge on GitHub', () => {
 
       if (query.includes('mergeQueue(branch')) return { data: { repository: { mergeQueue: state.queue } } }
 
-      return { data: { node: { id: 'PR_node_7', mergeQueueEntry: state.entry } } }
+      return { data: { node: { id: 'PR_node_7', mergeQueueEntry: state.entry, timelineItems: { nodes: [] } } } }
     })
 
   const enqueues = (sent: readonly Sent[]) =>
@@ -702,11 +705,83 @@ describe('DeliveryForge on GitHub', () => {
     Effect.gen(function* () {
       const { forge, sent } = queueing({ queue: { id: 'MQ_1' }, entry: null })
 
-      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: true, queued: false })
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: true, queued: false, draft: false })
       expect(yield* enqueueOn(forge, '7', B)).toEqual({ status: 'queued' })
       expect(yield* enqueueOn(forge, '7', B)).toEqual({ status: 'queued' })
       expect(enqueues(sent)).toBe(1)
-      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: true, queued: true })
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: true, queued: true, draft: false })
+    })
+  )
+
+  const thrownOut = (checks: Answer) => {
+    const queueCommit = 'c'.repeat(40)
+
+    return github(request => {
+      if (ends(request, '/pulls/7')) return pullRequest({ node_id: 'PR_node_7' })
+
+      if (request.url.pathname.endsWith(`/commits/${queueCommit}/check-runs`)) return checks
+
+      if (!ends(request, '/graphql')) return undefined
+      const query = text(request.body.query)
+
+      if (query.includes('mergeQueue(branch')) return { data: { repository: { mergeQueue: { id: 'MQ_1' } } } }
+
+      return {
+        data: {
+          node: {
+            id: 'PR_node_7',
+            mergeQueueEntry: null,
+            timelineItems: {
+              nodes: [
+                { createdAt: '2026-12-25T16:10:41Z', reason: 'failed_checks', beforeCommit: { oid: queueCommit } }
+              ]
+            }
+          }
+        }
+      }
+    })
+  }
+
+  it.effect('says why the queue took a pull request out, and which checks failed on the commit it tested', () =>
+    Effect.gen(function* () {
+      const run = (id: number, name: string, conclusion: string) => ({
+        id,
+        name,
+        status: 'completed',
+        conclusion,
+        head_sha: 'c'.repeat(40)
+      })
+
+      const { forge } = thrownOut({
+        total_count: 5,
+        check_runs: [
+          run(1, 'platform', 'failure'),
+          run(2, 'desktop', 'success'),
+          run(3, 'platform', 'failure'),
+          run(4, 'private-terms', 'skipped'),
+          run(5, 'images', 'cancelled')
+        ]
+      })
+
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({
+        available: true,
+        queued: false,
+        draft: false,
+        removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
+      })
+    })
+  )
+
+  it.effect('still says why the queue took it out when its checks cannot be read', () =>
+    Effect.gen(function* () {
+      const { forge } = thrownOut(new Response('{"message":"Not Found"}', { status: 404 }))
+
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({
+        available: true,
+        queued: false,
+        draft: false,
+        removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z' }
+      })
     })
   )
 
@@ -714,21 +789,63 @@ describe('DeliveryForge on GitHub', () => {
     Effect.gen(function* () {
       const { forge, sent } = queueing({ queue: null, entry: null })
 
-      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: false, queued: false })
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: false, queued: false, draft: false })
       expect(yield* enqueueOn(forge, '7', 'f'.repeat(40))).toEqual({ status: 'moved', head: B })
       expect(enqueues(sent)).toBe(0)
     })
   )
 
-  it.effect('says the merge queue refused a pull request GitHub would not take', () =>
+  it.effect('says a pull request is a draft, with its merge queue and its pipeline, until it is closed', () =>
+    Effect.gen(function* () {
+      const draftIn = (state: string) =>
+        github(request => {
+          if (ends(request, '/pulls/7')) return pullRequest({ node_id: 'PR_node_7', draft: true, state })
+
+          return ends(request, '/graphql') ? { data: { repository: { mergeQueue: null } } } : undefined
+        })
+
+      expect(yield* mergeQueueOn(draftIn('open').forge, '7')).toMatchObject({ draft: true })
+      expect(yield* pipelineOn(draftIn('open').forge.client, { number: '7' })).toMatchObject({ draft: true })
+      expect(yield* mergeQueueOn(draftIn('closed').forge, '7')).toMatchObject({ draft: false })
+    })
+  )
+
+  it.effect("gives GitHub's own words for a pull request its merge queue would not take", () =>
     Effect.gen(function* () {
       const { forge } = queueing({
         queue: { id: 'MQ_1' },
         entry: null,
-        enqueue: () => ({ data: null, errors: [{ type: 'UNPROCESSABLE', message: 'Required checks are pending' }] })
+        enqueue: () => recordedRefusal('enqueue-refused').response.body
       })
 
-      expect(yield* enqueueOn(forge, '7', B)).toMatchObject({ status: 'refused' })
+      expect(yield* enqueueOn(forge, '7', B)).toEqual({
+        status: 'refused',
+        reason:
+          "GITHUB_HTTP_200: GitHub rejected the delivery operation (200): Could not resolve to a node with the global id of 'PR_doesnotexist'"
+      })
+    })
+  )
+
+  it.effect('gives every reason GitHub lists, without a credential in it, cut to a bounded length', () =>
+    Effect.gen(function* () {
+      const refusedFor = (...messages: readonly string[]) =>
+        enqueueOn(
+          queueing({
+            queue: { id: 'MQ_1' },
+            entry: null,
+            enqueue: () => ({ data: null, errors: messages.map(message => ({ type: 'UNPROCESSABLE', message })) })
+          }).forge,
+          '7',
+          B
+        ).pipe(Effect.map(outcome => (outcome.status === 'refused' ? outcome.reason : outcome.status)))
+
+      const token = 'ghs_16C7e42F292c6912E7710c838347Ae178B4a'
+      const listed = yield* refusedFor('Required checks are pending', `Not accessible by ${token} at present`)
+
+      expect(listed).toContain('Required checks are pending; Not accessible by')
+      expect(listed).toContain('[REDACTED:credential] at present')
+      expect(listed).not.toContain(token)
+      expect((yield* refusedFor('long '.repeat(1000))).length).toBeLessThan(600)
     })
   )
 
@@ -893,6 +1010,112 @@ describe('DeliveryForge on GitHub', () => {
         expect(yield* requires({}, [{ type: 'deletion' }])).toBe(false)
         expect(yield* requires(classic([]), [])).toBeUndefined()
       })
+  )
+
+  it.effect('names the checks a branch requires, though its classic protection hides its approvals', () =>
+    Effect.gen(function* () {
+      const required = (contexts: readonly string[], rules: readonly JsonValue[] = []) =>
+        requiredChecksOn(
+          github(request =>
+            ends(request, '/rules/branches/main')
+              ? rules
+              : ends(request, '/branches/main')
+                ? {
+                    name: 'main',
+                    commit: { sha: A },
+                    protected: true,
+                    protection: {
+                      enabled: true,
+                      required_status_checks: { enforcement_level: 'everyone', contexts, checks: [] }
+                    }
+                  }
+                : ends(request, '/branches/main/protection')
+                  ? new Response('{"message":"Resource not accessible by integration"}', { status: 403 })
+                  : undefined
+          ).client,
+          'main'
+        )
+
+      expect(yield* required(['platform', 'desktop'])).toEqual(['platform', 'desktop'])
+      expect(yield* required([])).toBeUndefined()
+      expect(yield* required(['platform'], [{ type: 'deletion' }, { type: 'pull_request' }])).toEqual(['platform'])
+
+      for (const type of ['workflows', 'code_scanning', 'code_quality', 'required_deployments'])
+        expect(yield* required(['platform'], [{ type }])).toBeUndefined()
+    })
+  )
+
+  it.effect('finds the commits without a sign-off by their author or committer, leaving merges out', () =>
+    Effect.gen(function* () {
+      const ada = { name: 'Ada', email: 'ada@example.test' }
+      const kitman = { name: 'Kitman', email: 'runner@kitman.invalid' }
+
+      const commit = (sha: string, message: string, parents: readonly string[] = [D], committer = ada) => ({
+        sha,
+        commit: { message, author: ada, committer },
+        parents: parents.map(parent => ({ sha: parent }))
+      })
+
+      const unsigned = '1'.repeat(40)
+      const bySomeoneElse = '2'.repeat(40)
+
+      const { client } = github(request =>
+        request.url.pathname.includes('/compare/')
+          ? {
+              behind_by: 0,
+              ahead_by: 6,
+              merge_base_commit: { sha: A },
+              files: [],
+              commits: [
+                commit(unsigned, 'Fix the cache\n\nSays Signed-off-by in passing'),
+                commit('3'.repeat(40), 'Fix it\n\nSigned-off-by: Ada <ADA@example.test>'),
+                commit(bySomeoneElse, 'Fix it again\n\nSigned-off-by: Bob <bob@example.test>'),
+                commit('4'.repeat(40), 'Step\n\nsigned-off-by: Kitman <runner@kitman.invalid>\r\n', [D], kitman),
+                commit('5'.repeat(40), 'Merge main', [C, D])
+              ]
+            }
+          : undefined
+      )
+
+      expect(yield* client.unsignedCommits('main', B)).toEqual([unsigned, bySomeoneElse])
+    })
+  )
+
+  it.effect('reads past the first page for a sign-off, and tells none missing only from every commit', () =>
+    Effect.gen(function* () {
+      const ada = { name: 'Ada', email: 'ada@example.test' }
+      const sha = (index: number) => `${index}`.padStart(40, '0')
+
+      /** `total` commits, oldest first, signed off but for the one at `unsigned`. */
+      const unsignedOf = (total: number, unsigned: number) =>
+        github(request => {
+          if (!request.url.pathname.includes('/compare/')) return undefined
+          const perPage = Number(request.url.searchParams.get('per_page') ?? 250)
+          const start = (Number(request.url.searchParams.get('page') ?? 1) - 1) * perPage
+
+          return {
+            behind_by: 0,
+            ahead_by: total,
+            total_commits: total,
+            merge_base_commit: { sha: A },
+            files: [],
+            commits: Array.from({ length: Math.max(0, Math.min(perPage, total - start)) }, (_, index) => ({
+              sha: sha(start + index),
+              commit: {
+                message: start + index === unsigned ? 'Fix it' : 'Fix it\n\nSigned-off-by: Ada <ada@example.test>',
+                author: ada,
+                committer: ada
+              },
+              parents: [{ sha: D }]
+            }))
+          }
+        }).client.unsignedCommits('main', B)
+
+      expect(yield* unsignedOf(300, 299)).toEqual([sha(299)])
+      expect(yield* unsignedOf(300, -1)).toEqual([])
+      expect(yield* unsignedOf(1200, 1199)).toEqual([sha(1199)])
+      expect(yield* unsignedOf(1200, 0)).toBeUndefined()
+    })
   )
 
   const rulesets = (body: readonly JsonValue[]) => (request: Sent) => (ends(request, '/rulesets') ? body : undefined)

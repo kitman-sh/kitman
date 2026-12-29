@@ -14,6 +14,7 @@ import {
   type RunResourceRef,
   ReleaseTriggerProjectValue,
   releasesOn,
+  SettingLayerProjectValue,
   runActorId,
   safeFailureSummary,
   windowsRunRefusal
@@ -48,8 +49,8 @@ import { linked } from '../change-request-tasks'
 import { actsForOf } from '../cited-proposals'
 import { attachedWork } from '../runner-eligibility'
 import { runContextIn } from '../run-context'
-import { landsEpic, reverts, withDelivery } from '../delivery-target'
-import { branchDeliversInto, taskBranchLayers } from '../target-branch'
+import { declares, landsEpic, reverts, withDelivery } from '../delivery-target'
+import { branchDeliversInto, missionTargetBranch, taskBranchLayers } from '../target-branch'
 import { withPlanReviewed } from '../plan-reviewed'
 import { withTaskCriteria } from '../task-criteria'
 import { withTaskOutOfScope } from '../task-out-of-scope'
@@ -57,7 +58,7 @@ import { withTaskSplit } from '../task-split'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { refuseUnreadyGateIn } from '../gate-standing'
 import { notifyIfNoRunner, resolveTakenOn, resolveTask } from '../notifications'
-import { declaredSecrets, devLoop, kitPins, resolveProgramLoop } from '../loop-catalog'
+import { declaredSecrets, devLoop, kitPins, resolveChildLoop, resolveProgramLoop } from '../loop-catalog'
 import { refuseNewRunIn } from '../admission-hold'
 import { insertOrchestration, type Transaction } from '../program-journal'
 import { requireRunnableLoop } from '../kit-compatibility'
@@ -118,6 +119,8 @@ export interface AdmissionStore {
     readonly buildExcept?: readonly string[]
     /** Its Input is one an agent or a program gave another Run, so a person who starts it did not choose what it says. */
     readonly inputNotTheirs?: boolean
+    /** It retries a Run a person started with Release now, for a person. */
+    readonly releaseNowByHuman?: boolean
   }) => Effect.Effect<Run, Error>
   /** Admits a Child Run whose result resolves `deferredName`; a replay gets back the child it already admitted. */
   readonly admitChild: (
@@ -469,6 +472,8 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
   readonly startedBy?: { readonly runId: string; readonly startKey: string; readonly granted: readonly string[] }
   /** The person who chose the Input; absent when an agent, a program or an Event gave it. */
   readonly inputGivenBy?: string
+  /** A person pressed Release now, which the Event that then starts the Run does not say. */
+  readonly releaseNowByHuman?: boolean
   /** The Loop as the caller already resolved it in this transaction. */
   readonly resolved?: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
 }
@@ -903,9 +908,15 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const scoped = yield* withTaskTeam(tx, requested)
 
+    const releaseNow =
+      scoped.releaseNowByHuman === true && scoped.parent === undefined && scoped.startedBy === undefined
+        ? { releaseNowByHuman: true }
+        : undefined
+
     const requester = {
       requestedByUserId: scoped.requestedByUserId,
       ...(scoped.inputGivenBy === undefined ? undefined : { inputGivenBy: scoped.inputGivenBy }),
+      ...releaseNow,
       ...(overridden.length === 0
         ? undefined
         : {
@@ -920,14 +931,21 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     const resolved =
       scoped.resolved ??
       (scoped.devVersionId === undefined
-        ? yield* resolveProgramLoop(tx, scoped)
+        ? scoped.parent === undefined
+          ? yield* resolveProgramLoop(tx, scoped)
+          : yield* resolveChildLoop(tx, { ...scoped, parentRunId: scoped.parent.runId })
         : {
             layer: yield* devSecretLayer(tx, scoped.workspaceId, scoped.requestedByUserId),
             entry: yield* devLoop(tx, { ...scoped, versionId: scoped.devVersionId, userId: scoped.requestedByUserId })
           })
 
     if (resolved === undefined)
-      return yield* new ApplicationError('loop_not_published', `Loop "${scoped.loop}" is not published`)
+      return yield* new ApplicationError(
+        'loop_not_published',
+        scoped.parent === undefined
+          ? `Loop "${scoped.loop}" is not published`
+          : `Loop "${scoped.loop}" is not published. Install or deploy a Kit that has it to start it`
+      )
     const bundle = resolved.entry
 
     const manifest = manifestOf(bundle.manifest)
@@ -1058,13 +1076,27 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         .for('no key update')
 
     // Kitman cannot make a branch on a plain git remote; a Run's own `default_branch` is a hotfix to the default branch.
-    const layers =
-      repoBinding === undefined ||
-      repoBinding.provider === 'generic_git' ||
-      shipsHotfix(input.input) ||
-      input.taskId === undefined
+    const takesLayers = repoBinding !== undefined && repoBinding.provider !== 'generic_git' && !shipsHotfix(input.input)
+
+    const ofTask =
+      takesLayers && input.taskId !== undefined
+        ? yield* taskBranchLayers(tx, input.workspaceId, input.taskId)
+        : undefined
+
+    const plannedFor =
+      manifest.checkout === 'write' && declares(bundle.manifest, 'missionId')
+        ? (missionOf(input.input) ?? input.missionId)
+        : undefined
+
+    const missionBranch =
+      plannedFor === undefined
         ? undefined
-        : yield* taskBranchLayers(tx, input.workspaceId, input.taskId)
+        : yield* missionTargetBranch(tx, input.workspaceId, plannedFor, input.requestedByUserId)
+
+    const layers =
+      takesLayers && missionBranch !== undefined && layeredTarget(ofTask ?? {}) === undefined
+        ? { [SettingLayerProjectValue.literal]: missionBranch }
+        : ofTask
 
     const layered = layeredTarget(layers ?? {})
 
@@ -1196,7 +1228,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
                 event: input.automatic.event.eventType,
                 eventId: input.automatic.event.id,
                 occurredAt: input.automatic.event.occurredAt,
-                metadata: { requestedByUserId: input.requestedByUserId }
+                metadata: { requestedByUserId: input.requestedByUserId, ...releaseNow }
               },
         stateJson: { stepStates: [], resultMetadata: {} },
         kitVersionId: bundle.kitVersion.id,
@@ -1218,7 +1250,12 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
               : undefined,
             delivering === undefined || repoBinding === undefined
               ? undefined
-              : yield* branchDeliversInto(tx, input.workspaceId, repoBinding, delivering, layers)
+              : yield* branchDeliversInto(tx, input.workspaceId, repoBinding, delivering, layers),
+            missionBranch === undefined ||
+              repoBinding === undefined ||
+              missionBranch === (base.baseBranch ?? repoBinding.defaultTargetBranch)
+              ? undefined
+              : { branch: missionBranch, layer: base.layer }
           ),
           {
             declared: retiredInputFields(bundle.manifest),
@@ -1510,6 +1547,12 @@ const baseBranchOf = (input: JsonValue) => {
   return RuntimeType.isString(branch) && branch.trim() !== '' ? { baseBranch: branch.trim() } : undefined
 }
 
+const missionOf = (input: JsonValue) => {
+  const missionId = RuntimeType.isJsonObject(input) ? input.missionId : undefined
+
+  return RuntimeType.isString(missionId) ? missionId : undefined
+}
+
 const sourceBranchOf = (input: JsonValue) => {
   const source = RuntimeType.isJsonObject(input) ? input.source : undefined
 
@@ -1603,11 +1646,11 @@ type RunBase = { readonly baseBranch: string | undefined; readonly layer: BaseBr
 const shipsHotfix = (input: JsonValue | undefined) =>
   RuntimeType.isJsonObject(input) && input.deliveryTarget === 'default_branch'
 
-/** Kitman sets `targetBranch` and `deliversInto`; a caller's own never stands. */
+/** Kitman sets `targetBranch`, `deliversInto` and `missionBranchUnused`; a caller's own never stands. */
 const withoutKitmanBranches = (input: JsonValue | undefined) => {
   if (!RuntimeType.isJsonObject(input)) return input
 
-  const { targetBranch: _target, deliversInto: _into, ...rest } = input
+  const { targetBranch: _target, deliversInto: _into, missionBranchUnused: _unused, ...rest } = input
 
   return rest
 }
@@ -1615,19 +1658,21 @@ const withoutKitmanBranches = (input: JsonValue | undefined) => {
 /**
  * A Run that starts from its Task's, Milestone's or Project's target branch is told it, so Kitman makes the branch
  * before its first Step; one given a Milestone's or Project's branch as `branch`, or as the `source` it lands, is told
- * where that branch delivers.
+ * where that branch delivers. One planned for a Mission is told its target branch when another layer's took its place.
  */
 const withTargetBranch = (
   input: JsonValue | undefined,
   targetBranch: string | undefined,
-  deliversInto: string | undefined
+  deliversInto: string | undefined,
+  missionBranchUnused: { readonly branch: string; readonly layer: BaseBranchLayer } | undefined
 ) =>
   !RuntimeType.isJsonObject(input)
     ? input
     : {
         ...input,
         ...(targetBranch === undefined ? undefined : { targetBranch }),
-        ...(deliversInto === undefined ? undefined : { deliversInto })
+        ...(deliversInto === undefined ? undefined : { deliversInto }),
+        ...(missionBranchUnused === undefined ? undefined : { missionBranchUnused })
       }
 
 /** The first Run Kitman gave `branch` as its own; a Run on a ChangeRequest takes its source, which can be long-lived. */

@@ -294,6 +294,18 @@
         "_tag": "Success",
         "value": {}
       },
+      "pm_standing/pm-standing/1": {
+        "_tag": "Success",
+        "value": {
+          "driven": false
+        }
+      },
+      "blockers_in_base/blockers/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "none"
+        }
+      },
       "proposal/proposal/1": {
         "_tag": "Success",
         "value": {
@@ -893,6 +905,12 @@
       "acceptanceCriteria": []
     },
     "split": {},
+    "pmStood": {
+      "driven": false
+    },
+    "blockers": {
+      "status": "none"
+    },
     "missionProposal": {
       "proposalId": "proposal-1",
       "visionId": "vision",
@@ -1553,6 +1571,22 @@
       "kind": "task_split",
       "status": "succeeded",
       "result": {}
+    },
+    {
+      "name": "pm-standing",
+      "kind": "pm_standing",
+      "status": "succeeded",
+      "result": {
+        "driven": false
+      }
+    },
+    {
+      "name": "blockers",
+      "kind": "blockers_in_base",
+      "status": "succeeded",
+      "result": {
+        "status": "none"
+      }
     },
     {
       "name": "proposal",

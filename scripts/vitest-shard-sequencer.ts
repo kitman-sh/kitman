@@ -58,6 +58,7 @@ export const FILE_DURATION_SECONDS = {
   'apps/cli/src/runner-start.herdr-core-systemd.test.ts': 14.1,
   'apps/cli/src/runner-update.test.ts': 14,
   'apps/mcp/src/code-mode.test.ts': 12.4,
+  'packages/application/src/mission-delivery-grant-merge.contract.test.ts': 11.8,
   'packages/application/src/program-events.contract.test.ts': 11.6,
   'apps/api/src/index.test.ts': 11,
   'packages/agent-runtime/src/verification-executor.shared-runner.test.ts': 11,
@@ -343,7 +344,27 @@ export const sortByWeight = <T>(
     .toSorted(compareByWeightThenPath)
     .map(({ item }) => item)
 
-/** Vitest sequencer that balances `--shard=index/count` by measured CI duration and starts heaviest files first. */
+/** The variable that names, one a line, the test files to start before all others, in that order. */
+export const RUN_FIRST = 'VITEST_RUN_FIRST'
+
+const runFirst = (env: NodeJS.ProcessEnv = process.env) => env[RUN_FIRST]?.split('\n') ?? []
+
+/** The order to start test files in: those of `first` as it has them, then the others, the longest first. */
+export const compareToRun = (
+  first: readonly string[],
+  weights: Readonly<Record<string, number>> = FILE_DURATION_SECONDS
+) => {
+  const at = (path: string) => ({ path, weight: weightOf(path, weights) })
+  const places = new Map(first.map((path, place) => [path, place]))
+  const place = (path: string) => places.get(path) ?? first.length
+
+  return (left: string, right: string) => place(left) - place(right) || compareByWeightThenPath(at(left), at(right))
+}
+
+/**
+ * Vitest sequencer that balances `--shard=index/count` by measured CI duration and starts heaviest files first, after
+ * those `VITEST_RUN_FIRST` names.
+ */
 export class WeightedShardSequencer extends BaseSequencer {
   private specPath(spec: TestSpecification): string {
     return toRelativePosixPath(this.ctx.config.root, spec.moduleId)
@@ -361,19 +382,15 @@ export class WeightedShardSequencer extends BaseSequencer {
   }
 
   override sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+    const compare = compareToRun(runFirst())
+
     return Promise.resolve(
       [...files].toSorted((left, right) => {
         const groupDiff = left.project.config.sequence.groupOrder - right.project.config.sequence.groupOrder
 
         if (groupDiff !== 0) return groupDiff
 
-        const leftPath = this.specPath(left)
-        const rightPath = this.specPath(right)
-
-        return compareByWeightThenPath(
-          { path: leftPath, weight: weightOf(leftPath) },
-          { path: rightPath, weight: weightOf(rightPath) }
-        )
+        return compare(this.specPath(left), this.specPath(right))
       })
     )
   }

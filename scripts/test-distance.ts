@@ -1,5 +1,5 @@
 // How far each Vitest test file is from a change, by the imports between them, and which of them a time budget holds.
-import { toRelativePosixPath, weightOf } from './vitest-shard-sequencer'
+import { DEFAULT_FILE_WEIGHT, toRelativePosixPath, weightOf } from './vitest-shard-sequencer'
 
 /** Files that change how every test runs, which no test imports. */
 const everyTestReads = ['bun.lock', 'package.json', 'tsconfig.base.json', 'vitest.config.ts']
@@ -159,38 +159,90 @@ export const distances = (
   return found
 }
 
-/** The recorded seconds of tests one worker is given: a loaded Runner takes longer, and must end within the limit. */
-export const secondsPerWorker = 60
+/**
+ * The seconds in which a run's tests must end by `costOf` and `endsIn`. With about 12 before the first test starts, such
+ * a run ends within 100, and the time limit of 110 stops none.
+ */
+export const runSeconds = 80
+
+/**
+ * Seconds that test files took on a busy Runner, where that is far more than their recorded time gives: most start real
+ * processes. Each is the most seen in the test checks of 29 December 2026, for files that took 30 or more.
+ */
+export const runnerSeconds = new Map([
+  ['packages/agent-runtime/src/verification-executor.checks.test.ts', 129],
+  ['apps/cli/src/runner-start.environments.test.ts', 93],
+  ['packages/agent-runtime/src/agent-step-executor.core.test.ts', 92],
+  ['packages/agent-runtime/src/verification-executor.postgres.test.ts', 90],
+  ['packages/agent-runtime/src/herdr-core-agent-backend.test.ts', 86],
+  ['packages/agent-runtime/src/command-repositories.test.ts', 71],
+  ['apps/cli/src/runner-start.deploys-and-pressure.test.ts', 66],
+  ['packages/agent-runtime/src/verification-executor.runs.test.ts', 66],
+  ['packages/agent-runtime/src/agent-step-executor.profile.test.ts', 46],
+  ['packages/agent-runtime/src/check-environment.lifecycle.test.ts', 46],
+  ['packages/agent-runtime/src/agent-step-executor.opencode.test.ts', 38],
+  ['apps/cli/src/runner-update-busy.test.ts', 34],
+  ['packages/agent-runtime/src/verification-executor.shared-runner.test.ts', 34]
+])
+
+/** What Vitest takes on a busy Runner to start a test file, with its transform and imports. */
+const startSeconds = 3
+
+/** How much longer than recorded the tests of a file take on a busy Runner. */
+const runnerFactor = 1.4
+
+/**
+ * The seconds a test file takes one worker on a busy Runner. Checked with `endsIn` on 19 runs there of 29 December 2026,
+ * of 6 to 117 files on 2 and 5 workers, most of which it was fitted to: it puts each of the 15 that were stopped at 104 s
+ * or more, and of the 4 that ended none took longer than it says.
+ */
+export const costOf = (file: string, weights?: Readonly<Record<string, number>>) =>
+  startSeconds +
+  ((weights === undefined ? runnerSeconds.get(file) : undefined) ??
+    runnerFactor * Math.max(0, weightOf(file, weights) - DEFAULT_FILE_WEIGHT))
+
+/** When the last of `costs` ends on `workers` that each take the next one as they get free. */
+export const endsIn = (costs: readonly number[], workers: number) => {
+  const ends = Array.from({ length: workers }, () => 0)
+
+  for (const cost of costs) {
+    const next = ends.indexOf(Math.min(...ends))
+    ends[next] = (ends[next] ?? 0) + cost
+  }
+
+  return Math.max(...ends)
+}
 
 export type Choice = {
-  /** The test files to run, nearest first: the changed ones, then as many others as the budget holds. */
+  /** The test files to run, in the order to start them: the changed ones, then the others, the longest first in each. */
   readonly run: readonly string[]
+  /** The changed test files that do not fit, the shortest first. */
+  readonly changedLeft: readonly string[]
   /** The other files the change may affect, nearest first. */
   readonly left: readonly string[]
-  /** The recorded seconds of the changed test files, which run even when they are more than the budget. */
-  readonly changedSeconds: number
-  /** The recorded seconds the budget holds. */
-  readonly budget: number
 }
 
 /**
- * Chooses among `tests` those the change affects, nearest first, within what `workers` run in time. The same change to
- * the same files always gives the same choice.
+ * Chooses among `tests` those the change affects that `workers` end within `seconds`: the changed ones, the shortest
+ * first so that most of them run; then the nearest others. One that alone takes longer than that never runs, as it would
+ * be stopped each time. The same change to the same files always gives the same choice.
  */
 export const chooseTests = (options: {
   readonly tests: readonly string[]
   readonly distanceOf: ReadonlyMap<string, number>
   readonly changed: readonly string[]
   readonly workers: number
+  readonly seconds?: number
   readonly weights?: Readonly<Record<string, number>>
 }): Choice => {
-  const { tests, distanceOf, changed, workers, weights } = options
-  const budget = secondsPerWorker * workers
+  const { tests, distanceOf, changed, workers, seconds = runSeconds, weights } = options
   const changedPackages = new Set(changed.map(packageOf))
+  const isChanged = new Set(changed)
   const any = affectsEveryTest(changed)
   const ofPackage = new Map<string, number>()
+  const cost = (file: string) => costOf(file, weights)
 
-  const ranked = tests
+  const nearest = tests
     .toSorted()
     .flatMap(file => {
       const home = packageOf(file)
@@ -205,24 +257,30 @@ export const chooseTests = (options: {
       return any ? [{ file, rank: [Number.MAX_SAFE_INTEGER, earlier, elsewhere] }] : []
     })
     .toSorted((one, other) => one.rank.map((rank, at) => rank - (other.rank[at] ?? 0)).find(by => by !== 0) ?? 0)
+    .map(({ file }) => file)
 
-  const run: string[] = []
+  const own: string[] = []
+  const others: string[] = []
+  const changedLeft: string[] = []
   const left: string[] = []
-  let seconds = 0
-  let changedSeconds = 0
+  const longestFirst = (files: readonly string[]) => files.toSorted((one, other) => cost(other) - cost(one))
+  const inOrder = () => [...longestFirst(own), ...longestFirst(others)]
 
-  for (const { file, rank } of ranked) {
-    const weight = weightOf(file, weights)
+  /** Adds `file` to `to` when all still end in time. */
+  const fits = (file: string, to: string[]) => {
+    to.push(file)
 
-    if (rank[0] === 0) changedSeconds += weight
-    else if (weight > secondsPerWorker || seconds + weight > budget) {
-      left.push(file)
-      continue
-    }
+    if (endsIn(inOrder().map(cost), workers) <= seconds) return true
+    to.pop()
 
-    run.push(file)
-    seconds += weight
+    return false
   }
 
-  return { run, left, changedSeconds, budget }
+  const changedTests = nearest.filter(file => isChanged.has(file)).toSorted((one, other) => cost(one) - cost(other))
+
+  for (const file of changedTests) if (!fits(file, own)) changedLeft.push(file)
+
+  for (const file of nearest) if (!isChanged.has(file) && !fits(file, others)) left.push(file)
+
+  return { run: inOrder(), changedLeft, left }
 }

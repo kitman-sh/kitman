@@ -1,7 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
-import { pausableEngine } from '@kitman/agent-runtime/environment/engine-pause'
+import { type PausableEngine, pausableEngine } from '@kitman/agent-runtime/environment/engine-pause'
 import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
+import { programEngine } from '@kitman/agent-runtime/program-environments.test-support'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
 import { RunnerProblemReport } from '@kitman/core'
 import { TestFailure } from '@kitman/core/test-failure'
@@ -77,6 +78,20 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
     )
   )
 
+  it.live('take their new versions when only the spare is left, which is deleted first and made again after', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const { keepSpare, spares, update, updater, engineVersion } = yield* setup(home, runnerId)
+        yield* keepSpare
+        yield* update.pipe(Effect.timeout('20 seconds'))
+
+        expect(yield* engineVersion).toBe('2.0.0')
+        expect(spares).toEqual(['1.0.0', '2.0.0'])
+        expect(updater.problems()).toEqual([])
+      })
+    )
+  )
+
   it.live('keep their old versions while an Environment runs or is paused, and take the new ones after it ends', () =>
     cliTest(home =>
       Effect.gen(function* () {
@@ -129,6 +144,18 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
         expect(services.pid(engineUnit)).toBe(pid)
 
         yield* setMachines([])
+        yield* install
+
+        expect(yield* engineVersion).toBe('2.0.0')
+      })
+    )
+  )
+
+  it.live('take their new versions when a person installs the Engine again and only the spare is there', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const { keepSpare, install, engineVersion } = yield* setup(home, runnerId)
+        yield* keepSpare
         yield* install
 
         expect(yield* engineVersion).toBe('2.0.0')
@@ -264,7 +291,7 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
         yield* setMachines([])
         yield* Fiber.join(updating).pipe(Effect.timeout('20 seconds'))
 
-        expect(yield* control.version).toEqual({ control: 2 })
+        expect(yield* control.version).toEqual({ control: 2, swapsSecrets: true })
       })
     )
   )
@@ -299,7 +326,7 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
         yield* setMachines([])
         yield* Fiber.join(updating).pipe(Effect.timeout('20 seconds'))
 
-        expect(yield* control.version).toEqual({ control: 2 })
+        expect(yield* control.version).toEqual({ control: 2, swapsSecrets: true })
         expect(yield* egressProblem).toBeUndefined()
         expect(updater.claiming()).toBe(true)
       })
@@ -409,6 +436,73 @@ describe('an update of the services that waits', () => {
           expect(claimingWhenSwitched).toBe(true)
         })
       )
+  )
+
+  it.effect('leaves the Runner its spare while other Environments run, until it stops claiming to switch', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        let pausable: PausableEngine | undefined
+
+        const { engine, process } = yield* programEngine({
+          directory: `${home}/engine`,
+          on: real => (pausable = pausableEngine(real)).engine
+        })
+
+        const { programs } = yield* process
+
+        if (pausable === undefined) return yield* Effect.die('no Engine')
+        const { update } = yield* waiting(home)
+        const kinds = Effect.map(engine.list({}), found => found.map(({ work }) => work.kind))
+        const whenTaken: (readonly string[])[] = []
+
+        /** Moves the clock until the Engine lists `expected`. */
+        const lists = (...expected: readonly string[]) =>
+          Effect.gen(function* () {
+            for (let seconds = 0; seconds < 200; seconds += 1) {
+              if ((yield* kinds).toSorted().join() === expected.join()) return
+              yield* pass('1 second')
+            }
+
+            return yield* Effect.die(`the Engine never listed ${expected.join()}`)
+          })
+
+        const updater = servicesUpdater({
+          runnerId,
+          engine: pausable,
+          vmsRun: Effect.succeed(true),
+          waitFile: `${home}/waits`,
+          withheldSpare: programs.withheld
+        })
+
+        yield* Effect.forkScoped(programs.keepSpare({ isWanted: () => updater.claiming(), fits: Effect.succeed(true) }))
+        yield* lists('spare')
+
+        const { id } = yield* engine.create(spec)
+
+        const updating = yield* Effect.forkChild(
+          updater.update(
+            [
+              {
+                ...update,
+                take: Effect.flatMap(Effect.orDie(kinds), found => Effect.sync(() => void whenTaken.push(found)))
+              }
+            ],
+            Effect.void
+          )
+        )
+
+        while (updater.report() === undefined) yield* pass('1 second')
+        yield* pass('23 hours')
+        expect((yield* kinds).toSorted()).toEqual(['check', 'spare'])
+        yield* pass('2 hours')
+        yield* lists('check')
+
+        yield* engine.remove(id)
+        yield* lists('spare')
+        yield* Fiber.join(updating)
+        expect(whenTaken).toEqual([[]])
+      })
+    )
   )
 
   it.effect.each([false, true])('waits for another worker of its Runner to finish, cut off: %s', cutOff =>

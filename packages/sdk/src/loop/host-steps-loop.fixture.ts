@@ -20,6 +20,7 @@ import {
   pageSections,
   integrationBranch,
   claimOffers,
+  blockersInBase,
   liveBranches,
   branchPipeline,
   mergeQueue,
@@ -88,6 +89,7 @@ import {
   proposal,
   taskCriteria,
   taskSplit,
+  pmStanding,
   transcripts,
   writeBack
 } from './index'
@@ -197,6 +199,8 @@ export const hostStepsLoop = defineLoop({
         reverted: yield* recordRevert('reverted', { changeRequestId: 'merged', revertedBy: opened.id }),
         criteria: yield* taskCriteria('criteria'),
         split: yield* taskSplit('split'),
+        pmStood: yield* pmStanding('pm-standing'),
+        blockers: yield* blockersInBase('blockers', {}),
         missionProposal: yield* proposal('proposal', 'proposal-1', 1),
         events: yield* nextEvents('events', { types: ['task.state_changed'], after: 0 }),
         missions: yield* listMissions('missions', { visionId: 'vision' }),

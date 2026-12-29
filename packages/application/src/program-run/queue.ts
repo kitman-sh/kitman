@@ -17,7 +17,9 @@ import {
   reasonWithSlotsHeld,
   slotsHeld,
   diskLowWords,
+  givenBackWords,
   hostPressureWords,
+  keepsBeingGivenBack,
   type HeldUnderPressure,
   updateDrainWords,
   unseenWorkWords,
@@ -62,6 +64,7 @@ import {
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 import { awaitsDeployApproval } from '../named-deploys'
+import { awaitsRefusedPush } from './refused-push'
 import { attachedWork, unpausedRun } from '../runner-eligibility'
 import {
   ableRunners,
@@ -146,6 +149,7 @@ const workNeed = (
     readonly kind: WorkUnitKind
     readonly sandbox: string | null
     readonly appliesChange: boolean
+    readonly finishedWork: boolean
     readonly inRepository: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean
@@ -157,7 +161,8 @@ const workNeed = (
     readonly compare: boolean
     readonly command: boolean
     readonly profile: boolean
-    readonly namesSecrets: boolean
+    readonly heldWork: boolean
+    readonly profileOnly: boolean
     readonly resourceClass: ResourceClass
     readonly requestedByUserId: string | null
     readonly stepPlatform: ProjectPlatform | null
@@ -167,7 +172,7 @@ const workNeed = (
 ): WorkNeed => {
   switch (row.kind) {
     case 'orchestration':
-      return { kind: 'orchestration', openNetwork: row.openNetwork }
+      return { kind: 'orchestration', openNetwork: row.openNetwork, environment: 'programs' }
     case 'agent_step':
       return {
         kind: 'agent_step',
@@ -243,6 +248,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           devIn: kitVersions.workspaceId,
           devStatus: kitVersions.status,
           kind: workUnits.kind,
+          claims: workUnits.leaseAttempt,
           claimRank: workUnits.claimRank,
           ships: claimShips,
           priority: claimPriority,
@@ -290,7 +296,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
                 notExists(parkedOnQuestion(db))
               )
             ),
-            not(awaitsDeployApproval(workUnits.id))
+            not(awaitsDeployApproval(workUnits.id)),
+            not(awaitsRefusedPush(workUnits.id))
           )
         )
 
@@ -686,7 +693,11 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         ...(movesUpAt === undefined ? undefined : { movesUpAt: movesUpAt.toISOString() }),
         ...(slotByAgingAt === undefined ? undefined : { slotByAgingAt: slotByAgingAt.toISOString() }),
         ...unrunnableOf(row),
-        ...(quotaUntil === undefined ? undefined : { quotaUntil })
+        ...(quotaUntil === undefined ? undefined : { quotaUntil }),
+        // Only a check: other work gives its slot back as it waits, such as on a Question.
+        ...(row.kind === 'verification' && keepsBeingGivenBack(row.claims)
+          ? { givenBack: givenBackWords(row.claims) }
+          : undefined)
       }
 
       const need = workNeed(row)

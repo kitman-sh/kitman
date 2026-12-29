@@ -285,6 +285,174 @@ describe('build', () => {
       })
     ))
 
+  describe('a Task whose blocker another plan delivered', () => {
+    const read = (state: 'landed' | 'missing') => ({
+      status: 'read',
+      repoBindingId: 'repo-a',
+      base: { branch: 'main', revision: 'main-1' },
+      blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state }],
+      readAt: '2026-12-28T10:00:00.000Z'
+    })
+
+    const tasked = (input: { readonly revision?: string }, script: Partial<TestLoopScript>) => {
+      const hosted = host()
+
+      return Effect.map(
+        testLoop(build, {
+          context: buildContext,
+          input: { ...words, taskId: 'task-1', ...input },
+          outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: hosted.activities,
+          ...script
+        }),
+        run => ({ ...hosted, run })
+      )
+    }
+
+    const merge = {
+      type: 'change_request.closed',
+      payload: { merged: true, targetBranch: 'main', repository: 'repo-a' }
+    } as const
+
+    it('starts nothing until the change landed on its base, and says both', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* tasked(
+            {},
+            {
+              hostSteps: {
+                'blockersAwaited/baseLooked/read': read('missing'),
+                'blockersAwaited/baseLooked#2/read': read('missing'),
+                'blockersAwaited/baseLooked#3/read': read('landed')
+              },
+              // Another change merged first; then nobody told the Run of the one it waits for.
+              events: { 'blockersAwaited/baseLooked/landed': merge }
+            }
+          )
+
+          expect(run.steps.map(({ name }) => name).slice(0, 8)).toEqual([
+            'blockersAwaited/baseLooked/read',
+            'blockersAwaited/baseLooked/waiting',
+            'blockersAwaited/baseLooked/landed',
+            'blockersAwaited/baseLooked#2/read',
+            'blockersAwaited/baseLooked#2/landed',
+            'blockersAwaited/baseLooked#3/read',
+            'blockersAwaited/baseLooked#3/held',
+            'write-back:started'
+          ])
+          expect(run.hostRequests.filter(({ kind }) => kind === 'artifact')).toMatchObject([
+            { request: { title: 'Waiting for KIT-7', text: expect.stringContaining('kitman/OTHER-1/integration') } },
+            { request: { title: 'main has KIT-7', text: expect.stringContaining('landed on `main`') } }
+          ])
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+
+    it("waits on another plan's branch it is given until that branch has the change, not the one it is made from", () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const onPlan = (state: 'behind' | 'merged_in') => ({
+            status: 'read',
+            repoBindingId: 'repo-a',
+            base: { branch: 'kitman/PLAN-1/integration', revision: 'head-1' },
+            madeFrom: { branch: 'main', revision: 'main-1' },
+            blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state }],
+            readAt: '2026-12-28T10:00:00.000Z'
+          })
+
+          const { run } = yield* tasked(
+            {},
+            {
+              hostSteps: {
+                'blockersAwaited/baseLooked/read': onPlan('behind'),
+                'blockersAwaited/baseLooked#2/read': onPlan('merged_in')
+              }
+            }
+          )
+
+          expect(run.waits).toHaveLength(1)
+          expect(run.hostRequests.find(({ kind }) => kind === 'artifact')?.request).toMatchObject({
+            text: expect.stringContaining('This starts once `kitman/PLAN-1/integration` has it.')
+          })
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+
+    const from = (start: 'own_work' | 'awaited', state: 'behind' | 'missing') => ({
+      ...read('missing'),
+      base: { branch: 'main', revision: 'c'.repeat(40) },
+      madeFrom: { branch: 'main', revision: 'main-2' },
+      start,
+      blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state }]
+    })
+
+    const revision = 'c'.repeat(40)
+    const reading = 'blockersAwaited/baseLooked/read'
+
+    it('does not wait again on a commit its plan chose, and says what that lacks', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* tasked({ revision }, { hostSteps: { [reading]: from('awaited', 'missing') } })
+
+          expect(run.waits).toEqual([])
+          expect(run.hostRequests.find(({ kind }) => kind === 'artifact')?.request).toMatchObject({
+            title: expect.stringContaining('Started without KIT-7'),
+            text: expect.stringContaining('kitman/OTHER-1/integration')
+          })
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+
+    it('waits on a commit a person chose, then merges in the branch the change landed on', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* tasked(
+            { revision },
+            {
+              outputs: {
+                ...synced,
+                'blockers-sync': { status: 'merged', settled: [] },
+                'implemented/implement': { ...implemented, criteria: [] }
+              },
+              hostSteps: {
+                [reading]: from('own_work', 'missing'),
+                'blockersAwaited/baseLooked#2/read': from('own_work', 'behind')
+              }
+            }
+          )
+
+          const names = run.steps.map(({ name }) => name)
+
+          expect(run.waits).toHaveLength(1)
+          expect(names.indexOf('blockers-sync')).toBeGreaterThan(names.indexOf('blockersAwaited/baseLooked#2/read'))
+          expect(names.indexOf('blockers-sync')).toBeLessThan(names.indexOf('implemented/implement'))
+          expect(run.hostRequests.find(({ step }) => step === 'blockers-synced')?.request).toMatchObject({
+            title: 'main, which has KIT-7, is merged in',
+            text: expect.stringContaining('main at cccccccccccc')
+          })
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+
+    it('fails, building nothing, when that branch cannot be merged in', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* tasked(
+            { revision },
+            {
+              outputs: { 'blockers-sync': { status: 'conflict', files: ['src/a.ts'], reason: 'Both rewrote it' } },
+              hostSteps: { [reading]: from('own_work', 'behind') }
+            }
+          )
+
+          expect(run.steps.map(({ name }) => name)).not.toContain('implemented/implement')
+          expect(Exit.isFailure(run.result) && Cause.pretty(run.result.cause)).toContain('conflicts on src/a.ts')
+        })
+      ))
+  })
+
   it('makes its epic branch first under epic delivery, and reviews the sub-task against it', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -1090,7 +1258,7 @@ describe('build', () => {
             settled: true,
             stopped: 'settled'
           })
-          expect(opened[0]?.body).toContain('| lint | `bun run lint` | failed (also fails on the base branch) |')
+          expect(opened[0]?.body).toContain('| lint | `bun run lint` | failed (also fails where the branch began) |')
         })
       ))
 
@@ -1123,7 +1291,7 @@ describe('build', () => {
           expect(Exit.isSuccess(run.result) && run.result.value && changed(run.result.value).unsettled).not.toContain(
             'lint fails on the head tree tree-main'
           )
-          expect(opened[0]?.body).toContain('| lint | `bun run lint` | failed (also fails on the base branch) |')
+          expect(opened[0]?.body).toContain('| lint | `bun run lint` | failed (also fails where the branch began) |')
         })
       ))
 
@@ -2690,7 +2858,8 @@ describe('build', () => {
           activities
         })
 
-        expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 6)).toEqual([
+          'blockersAwaited/baseLooked/read',
           'write-back:started',
           'criteria:start',
           'implemented/implement',
@@ -4142,6 +4311,107 @@ describe('build', () => {
         expect(run.childLaunches.find(child => child.step === 'landed/land')).toMatchObject({ loop: 'conductor' })
       })
     ))
+
+  describe('whose Conductor Kitman cannot find', () => {
+    const notPublished = {
+      code: 'loop_not_published',
+      reason: 'Loop "conductor" is not published. Install or deploy a Kit that has it to start it'
+    }
+
+    const { land: _, ...unsaid } = words
+
+    const landing = (script: Pick<TestLoopScript, 'answers' | 'fullAuto' | 'refusedChildren'>, landed?: Schema.Json) =>
+      testLoop(build, {
+        context: buildContext,
+        input: unsaid,
+        outputs: { ...synced, 'implemented/implement': implemented },
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: {
+          'rallied/reviewed/review': review([]),
+          ...(landed === undefined ? undefined : { 'landed/relanded/land': landed })
+        },
+        activities: host().activities,
+        ...script
+      })
+
+    it('asks what to do, and lands the ChangeRequest once a Kit that has it is published', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const landed = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+
+          const run = yield* landing(
+            {
+              answers: { 'landed/relanded/unpublished': 'Try again' },
+              refusedChildren: { 'landed/land': notPublished }
+            },
+            landed
+          )
+
+          expect(run.questions.map(question => question.step)).toEqual(['landed/relanded/unpublished'])
+          expect(run.questions[0]?.prompt).toContain(notPublished.reason)
+          expect(Exit.isSuccess(run.result) && changed(run.result.value).landed).toEqual(landed)
+        })
+      ))
+
+    it('asks again while it is still missing, and ends with the merge left to the person who takes it over', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* landing({
+            answers: { 'landed/relanded/unpublished': 'Try again', 'landed/relanded#2/unpublished': 'Taken over' },
+            refusedChildren: { 'landed/land': notPublished, 'landed/relanded/land': notPublished }
+          })
+
+          // Kitman reads the Run as partial from the Output's own `unsettled`, as no Conductor ran to report one.
+          expect(Exit.isSuccess(run.result) && changed(run.result.value)).toMatchObject({
+            unsettled: [expect.stringContaining('is open for a person to merge')],
+            landed: { status: 'needs_you', notStarted: notPublished.reason }
+          })
+        })
+      ))
+
+    it('leaves what a Conductor that ran reports to its own Run', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const landed = { status: 'needs_you', reason: 'Conflicts', fixRounds: 0, replies: 0, unsettled: ['src/a.ts'] }
+
+          const run = yield* landing(
+            {
+              answers: { 'landed/relanded/unpublished': 'Try again' },
+              refusedChildren: { 'landed/land': notPublished }
+            },
+            landed
+          )
+
+          expect(Exit.isSuccess(run.result) && changed(run.result.value)).toMatchObject({ unsettled: [], landed })
+        })
+      ))
+
+    it('waits for the PM or a person to answer, in an unattended full-auto Run too', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const refusedChildren = { 'landed/land': notPublished }
+
+          for (const fullAuto of [false, true]) {
+            const run = yield* landing({ refusedChildren, fullAuto })
+
+            expect(run.questions).toMatchObject([{ step: 'landed/relanded/unpublished' }])
+            expect(run.answers).toEqual([])
+          }
+        })
+      ))
+
+    it('fails as before when Kitman refuses Conductor for another reason', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* landing({
+            refusedChildren: { 'landed/land': { code: 'task_branch_busy', reason: 'Another Run works the branch' } }
+          })
+
+          expect(Exit.isFailure(run.result)).toBe(true)
+          expect(run.questions).toEqual([])
+        })
+      ))
+  })
 
   it('does not land a ChangeRequest whose last Review is blocking, and leaves its findings unsettled', () =>
     Effect.runPromise(
@@ -6503,7 +6773,7 @@ describe('build, of a Task whose criteria serve more than one promise', () => {
           }
         })
 
-        expect(run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'Reproduced' })
+        expect(run.visits.find(({ name }) => name === 'reproduced')).toMatchObject({ outcome: 'Reproduced' })
         expect(promptOf(run)).toContain(asks)
         expect(requests).toEqual([{ criteria: [movedText], body: entry.body, outcome: 'bug' }])
         expect(output(run)).toMatchObject({

@@ -134,6 +134,7 @@ export const EnvironmentDefaultHosts: readonly EnvironmentDefaultHostGroup[] = [
       { host: 'registry-1.docker.io', takesUploads: 'Docker pulls the services of a Compose project from it' },
       { host: 'auth.docker.io' },
       { host: 'production.cloudfront.docker.com' },
+      { host: 'docker-images-prod.s3.dualstack.us-east-1.amazonaws.com' },
       { host: 'mcr.microsoft.com' },
       { host: '*.data.mcr.microsoft.com' }
     ]
@@ -177,21 +178,26 @@ export const kitmanHosts = (input: { readonly apiUrl: string; readonly storageOr
   ...(input.storageOrigin === undefined ? [] : [new URL(input.storageOrigin).host])
 ]
 
+/** `origin`'s host with its port, also the one its scheme implies. */
+const hostAndPort = (origin: string) => {
+  const { hostname, port, protocol } = new URL(origin)
+
+  return `${hostname}:${port === '' ? (protocol === 'http:' ? 80 : 443) : port}`
+}
+
+/** `kitmanHosts`, each with its port, as an IP address has to be listed to be reached on a private network. */
+export const kitmanHostsWithPorts = (input: { readonly apiUrl: string; readonly storageOrigin?: string | undefined }) =>
+  [input.apiUrl, ...(input.storageOrigin === undefined ? [] : [input.storageOrigin])].map(hostAndPort)
+
 /** What an open network still reaches where it runs on the Runner's own machine: Kitman and the Step's git host. */
 export const openNetworkRunnerHosts = (input: {
   readonly apiUrl: string
   readonly storageOrigin?: string | undefined
   readonly repoBindingHost?: string | undefined
-}) =>
-  [
-    input.apiUrl,
-    ...(input.storageOrigin === undefined ? [] : [input.storageOrigin]),
-    ...(input.repoBindingHost === undefined ? [] : [`https://${input.repoBindingHost}`])
-  ].map(origin => {
-    const { hostname, port, protocol } = new URL(origin)
-
-    return `${hostname}:${port === '' ? (protocol === 'http:' ? 80 : 443) : port}`
-  })
+}) => [
+  ...kitmanHostsWithPorts(input),
+  ...(input.repoBindingHost === undefined ? [] : [hostAndPort(`https://${input.repoBindingHost}`)])
+]
 
 type AllowlistInput = {
   readonly apiUrl: string

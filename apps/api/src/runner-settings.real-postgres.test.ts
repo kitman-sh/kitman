@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import {
   createId,
@@ -209,6 +209,8 @@ const applied = {
 } as const
 
 contract('Runner settings on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.effect(
     'a Runner without settings shows the defaults, and its first report of its environment is adopted once',
     () =>
@@ -634,6 +636,18 @@ contract('Runner settings on real PostgreSQL', () => {
         expect((yield* as(person).getRunner(runner)).settings).toMatchObject({ sandbox: 'vm', checkSandbox: 'vm' })
       }
     })
+  )
+
+  it.effect(
+    'keeps where programs run for claims, and shows it to none, as a Runner from before it could not read it',
+    () =>
+      Effect.gen(function* () {
+        const { admin, shared } = yield* seedWorkspace
+        const report = { appliedSettings: { ...applied, programsInVm: true } }
+
+        expect((yield* asRunner(shared).heartbeatRunner(shared, report)).appliedSettings).toEqual(applied)
+        expect((yield* as(admin).getRunner(shared)).appliedSettings).toEqual(applied)
+      })
   )
 
   it.effect('memory and processor are set, read back with what the Runner may use now, and each change recorded', () =>

@@ -1,5 +1,14 @@
 import { Approved, ApprovalRefused, approved, ChangesWanted, LeftToPerson } from './approved'
 import backport from './backport'
+import {
+  BaseBehind,
+  baseLooked,
+  blockersAwaited,
+  BlockersConflict,
+  BlockersHeld,
+  NoneElsewhere,
+  StillMissing
+} from './blockers'
 import build from './build'
 import deploy, {
   claimed,
@@ -52,9 +61,10 @@ import firewatch, {
   Placed
 } from './firewatch'
 import { Implemented, implemented } from './implemented'
-import { landed } from './landed'
+import { ConductorUnpublished, landed, relanded } from './landed'
 import { Opened, opened } from './opened'
 import plan, {
+  Based,
   BranchBroken,
   branchChecked,
   BranchFailing,
@@ -87,11 +97,14 @@ import plan, {
   Refine,
   refined,
   retried,
+  RetryBehind,
   SkipIt,
   Skipped,
   Steer,
   StopHere,
   Stopped,
+  integrationCaughtUp,
+  ticketBased,
   ticketBuilt,
   ticketCaughtUp
 } from './plan'
@@ -124,6 +137,9 @@ import release, {
   cut,
   Deployed,
   DeployFailed,
+  DeployNotReady,
+  DeployReady,
+  deployReady,
   deployStep,
   Drafted as ReleaseDrafted,
   Edit,
@@ -192,6 +208,11 @@ import conductor, {
   ForgePolled,
   forgeRechecked,
   handedBack,
+  stopAsked,
+  LeftStopped,
+  stopLeftToPerson,
+  TryAgain,
+  Unanswered,
   HandedBack,
   headFixed,
   headReviewed,
@@ -305,6 +326,8 @@ export const loops = {
 /** The Steps the Kit defines, by name, for a Loop of your own to call or a fork to replace with a Layer. */
 export const steps = {
   approved,
+  baseLooked,
+  blockersAwaited,
   branchChecked,
   branchRepaired,
   branchVerified,
@@ -317,6 +340,7 @@ export const steps = {
   filed,
   implemented,
   landed,
+  relanded,
   mergeTried,
   opened,
   planReviewed,
@@ -327,6 +351,8 @@ export const steps = {
   reproduced,
   retried,
   standing,
+  integrationCaughtUp,
+  ticketBased,
   ticketBuilt,
   ticketCaughtUp,
   listed,
@@ -370,6 +396,8 @@ export const steps = {
   headReviewed,
   headFixed,
   handedBack,
+  stopLeftToPerson,
+  stopAsked,
   targetVerified,
   targetLooked,
   targetWatched,
@@ -402,6 +430,7 @@ export const steps = {
   notes,
   approve,
   land: landStep,
+  ready: deployReady,
   publish,
   adopt,
   deploy: deployStep,
@@ -434,6 +463,8 @@ export { Opened, opened }
 
 export { BuildBlocked, RebuildUnchanged, Rebuilt, standing, TakenOver }
 
+export { ConductorUnpublished, relanded }
+
 export { ChangeBuilt, isNothingToDo, NothingToDo }
 
 export { landed }
@@ -445,6 +476,8 @@ export {
   Cut,
   Deployed,
   DeployFailed,
+  DeployNotReady,
+  DeployReady,
   ReleaseDrafted,
   Edit,
   Gated,
@@ -532,7 +565,10 @@ export { found, improved, proposed }
 
 export { posted, written }
 
+export { BaseBehind, baseLooked, blockersAwaited, BlockersConflict, BlockersHeld, NoneElsewhere, StillMissing }
+
 export {
+  Based,
   BranchBroken,
   branchChecked,
   BranchFailing,
@@ -565,11 +601,14 @@ export {
   Refine,
   refined,
   retried,
+  RetryBehind,
   SkipIt,
   Skipped,
   Steer,
   StopHere,
   Stopped,
+  integrationCaughtUp,
+  ticketBased,
   ticketBuilt,
   ticketCaughtUp
 }
@@ -604,6 +643,9 @@ export {
   Passed,
   Ready,
   StillAhead,
+  LeftStopped,
+  TryAgain,
+  Unanswered,
   RoundsSpent,
   RoundTaken,
   ConductorCharge,

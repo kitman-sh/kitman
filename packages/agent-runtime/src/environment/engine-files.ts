@@ -13,6 +13,8 @@ export type EngineFiles = {
   readonly snapshots: string
   /** The Harnesses mounted in its Environments, a directory per version, and the `kitman` program. */
   readonly harnesses: string
+  /** The Loop bundles mounted in its programs' Environments, a directory for each. */
+  readonly programs: string
   /** The Unix socket the Engine's API answers on. */
   readonly socket: string
 }
@@ -25,6 +27,7 @@ export const engineFilesIn = (directory: string): EngineFiles => ({
   images: `${directory}/images`,
   snapshots: `${directory}/snapshots`,
   harnesses: `${directory}/harnesses`,
+  programs: `${directory}/programs`,
   socket: `${directory}/engine.sock`
 })
 

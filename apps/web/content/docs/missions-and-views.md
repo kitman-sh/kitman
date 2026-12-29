@@ -97,7 +97,25 @@ Whether the PM decides a release Question it does get follows the settings of th
 | `auto`               | `manual`                     | A person decides                                                                                             |
 | `gated`              | any                          | A person decides                                                                                             |
 
-A Question about a deploy that would take live work away from its target is always a person's to decide, as is every Question of a rollback. So is a release whose settings Kitman cannot read. A release that ships the work of several Teams, in one repository or several together, is the PM's only when it is for all of those Teams, also one whose Tasks the release does not show. The reason the PM records names the setting that decided. Merging into the default branch stays a person's to decide.
+A Question about a deploy that would take live work away from its target is always a person's to decide, as is every Question of a rollback. So is a release whose settings Kitman cannot read. A release that ships the work of several Teams, in one repository or several together, is the PM's only when it is for all of those Teams, also one whose Tasks the release does not show. The reason the PM records names the setting that decided. Merging into the default branch stays a person's to decide, unless the Mission has a delivery grant.
+
+Where a person decides by these settings, the Mission's delivery grant lets the PM decide up to its ceiling:
+
+| Grant up to | What the PM decides                                                                                         |
+| ----------- | ----------------------------------------------------------------------------------------------------------- |
+| `merge`     | Merging a ChangeRequest, into the default branch too                                                        |
+| `tag`       | That, approving a release and releasing a merge                                                             |
+| `deploy`    | That, and going on to the next Deploy Target when the grant names it; for any other target a person decides |
+
+Under a `manual` release trigger nothing else starts a release, so with a grant up to `tag` or `deploy` the PM starts one itself each time a Conductor merges the Mission's work into the default branch, at that merge and once for each. It starts none for a merge a release already holds, and records `release_started`, or `release_not_started` with why when Kitman refuses it. How far that release deploys follows the grant and the order of the repository's Deploy Targets:
+
+- Up to `tag`, it publishes and deploys nothing.
+- Up to `deploy`, it deploys through the targets in order, as far as the grant names each one. With no order set, it deploys to the one target the grant names.
+- When the grant leaves out the first target, or names several and the repository sets no order, or Kitman cannot tell the PM the repository's order, it publishes and deploys nothing, and the PM records why. Start the deploy yourself.
+
+The grant ends with the Mission. A merge that itself completes the Mission, such as its gate Task's, can come too late for the PM to release it. Start that release yourself.
+
+The PM reads the grant again right before it answers, so a Question goes to a person when the grant was ended or expired meanwhile. No grant covers a deploy that would take live work away, what follows a failed deploy, or a rollback. A merge of work with tests Kitman never ran is a person's to decide, with a grant or without.
 
 #### When a Task does not converge
 
@@ -284,7 +302,7 @@ A Run starts from, and its ChangeRequest targets, the first branch named in this
 
 Layers 4 to 6 do not apply when the Run's own delivery target is the default branch, as for a hotfix, or when the repository is a plain git remote, where Kitman cannot make branches.
 
-When the target branch does not exist yet, Kitman makes it from the next layer's before the Run's first Step, making that one first when it is missing too. An epic branch is made from its epic Task's target branch. Conductor merges each ChangeRequest into its own target, so a Build on a Milestone's Task opens its ChangeRequest against the Milestone's branch and Conductor merges it there. Plan's integration branch starts from the target branch and delivers to it, in each repository its tickets work in. A Milestone's Release gates and tags the Milestone's branch when it names one; `release.due` carries it as `branch`, and the branch it delivers into as `base`. A Mission's Release, including the one its last Milestone's close cuts, gates and tags the Mission's branch. A Task whose own target branch is neither the branch a Release tags nor its Milestone's ships there, and is left out of that Release. When the last Milestone's Tasks in a repository all ship elsewhere, the Mission's close still releases there from its earlier Milestones' work. Every Run's page, and `kitman run show`, names its base branch and which of these layers it came from.
+When the target branch does not exist yet, Kitman makes it from the next layer's before the Run's first Step, making that one first when it is missing too. An epic branch is made from its epic Task's target branch. Conductor merges each ChangeRequest into its own target, so a Build on a Milestone's Task opens its ChangeRequest against the Milestone's branch and Conductor merges it there. Plan's integration branch starts from the target branch and delivers to it, in each repository its tickets work in. A Plan started for a Mission uses the Mission's, also with no Task; when something above it in this list wins, or the repository is a plain git remote, where Kitman makes no branches, the Run page says why. A Milestone's Release gates and tags the Milestone's branch when it names one; `release.due` carries it as `branch`, and the branch it delivers into as `base`. A Mission's Release, including the one its last Milestone's close cuts, gates and tags the Mission's branch. A Task whose own target branch is neither the branch a Release tags nor its Milestone's ships there, and is left out of that Release. When the last Milestone's Tasks in a repository all ship elsewhere, the Mission's close still releases there from its earlier Milestones' work. Every Run's page, and `kitman run show`, names its base branch and which of these layers it came from.
 
 A Run given a Milestone's or a Mission's branch as its `branch` is told where that branch delivers, as the Input's `deliversInto`: a Milestone's branch into its Mission's, and a Mission's into the default branch. It is the field a landing Loop reads when it is given no `target`.
 
@@ -339,6 +357,8 @@ A deploy runs on the personal Runner of whoever started its Run, beside that Run
 - Before its first deploy, and whenever its deploy script, `kitman.config.ts` or a file listed under `commands.deploy.files` changed, a Question on the Run names the target, the tag, the tag that supplies the script, and each changed file with links to both versions on the forge. A Workspace owner or admin answers it, in a full-auto Team too; anyone else who sees the Run can read it. Approving starts the deploy; refusing ends it with nothing deployed.
 - `kitman secret set <name> --deploy-target <target>` sets a Secret that only its deploys get, once those files are approved.
 - While none of them is online, the deploy waits and the Workspace's owners and admins get a notification that names them. One who may not read the Run is told only the target and its Runners.
+
+If the deploy script reaches something over SSH with a key from the Runner's SSH agent, set `sshAgent: true` on `commands.deploy` in `kitman.config.ts`, once every Runner and CLI that reads it is up to date. A Release then ends `deploy_not_ready`, before it tags, while a Runner that may take the deploy has an agent that holds no keys or does not answer, and says which Runner and what to do. `kitman runner doctor` shows the state of each Runner's agent.
 
 A machine that should only deploy is registered with `kitman runner register <name> --backend herdr --role deploy`. It takes no agent Steps, checks or Loop programs, needs no coding agent or virtualization, and runs the deploy command on the machine itself, outside any sandbox. If its user can reach the Docker socket, it is root on that machine, and joining says so.
 

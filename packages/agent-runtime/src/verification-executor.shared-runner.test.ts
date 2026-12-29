@@ -79,9 +79,10 @@ describe('verificationExecutor', () => {
       const script = `${dir}/srt`
 
       // Builtins only: a host's tool shims can wrap coreutils and write warnings into the check output.
+      // `set -C` claims each number once, as checks run at the same time.
       yield* fs.writeFileString(
         script,
-        `n=0; for f in ${dir}/settings-*; do [ -e "$f" ] && n=$((n + 1)); done; while IFS= read -r line || [ -n "$line" ]; do printf '%s\\n' "$line"; done < "$2" > ${dir}/settings-$n.json; shift 3; exec "$@"\n`
+        `n=0; until (set -C; : > ${dir}/settings-$n.json) 2>/dev/null; do n=$((n + 1)); done; while IFS= read -r line || [ -n "$line" ]; do printf '%s\\n' "$line"; done < "$2" > ${dir}/settings-$n.json; shift 3; exec "$@"\n`
       )
 
       const settings = Effect.gen(function* () {
@@ -309,6 +310,52 @@ describe('verificationExecutor', () => {
         expect((yield* srt.settings).at(-1)).toMatchObject({
           network: { allowedDomains: expect.arrayContaining(['listed.example', 'repository.example']) }
         })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live("tells Kitman of a deploy's need of an SSH agent when it comes and when it goes, and not in between", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const host = yield* forge
+        const { rootDir } = yield* runnerState
+        const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-elsewhere-' })
+        const told: ProfileConstraints[] = []
+
+        const git = (...args: string[]) =>
+          runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
+
+        const declaring = (deploy: string) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(
+              `${elsewhere}/kitman.config.ts`,
+              `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ checks: { greet: 'printf hi' }, commands: { deploy: ${deploy} } })\n`
+            )
+            yield* git('add', '--all')
+            yield* git('commit', '--quiet', '-m', 'config')
+            yield* git('push', '--quiet', 'origin', 'main')
+          })
+
+        const verifying = (id: string, known: { readonly deployNeedsSshAgent?: true }) =>
+          verificationExecutor({
+            rootDir,
+            known: () => Effect.succeed([]),
+            resolveChecks: (_work, profile) => Effect.succeed({ checks: profile?.checks ?? [] }),
+            holdConstraints: (_work, profile) => Effect.sync(() => (told.push(profile), { added: [] }))
+          })({ ...work(host.origin, host.revision), id, baseline: 'origin/main', projectPlatform: 'linux', ...known })
+
+        yield* runCommand('git', ['clone', '--quiet', host.origin, elsewhere])
+        yield* declaring("{ command: '.kitman/deploy', sshAgent: true }")
+        yield* verifying('new', {})
+        yield* verifying('known', { deployNeedsSshAgent: true })
+        expect(told).toEqual([
+          { file: 'kitman.config.ts', constraints: [], platform: 'linux', branch: 'main', deployNeedsSshAgent: true }
+        ])
+
+        yield* declaring("{ command: '.kitman/deploy' }")
+        yield* verifying('gone', { deployNeedsSshAgent: true })
+        expect(told.slice(1)).toEqual([
+          { file: 'kitman.config.ts', constraints: [], platform: 'linux', branch: 'main' }
+        ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 

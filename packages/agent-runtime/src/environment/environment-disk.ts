@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
+import type * as Scope from 'effect/Scope'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from '../command'
 import { assessDiskSpace, clampDiskMessage, describeDisks, type DiskSpace, shownGib } from '../step-containers'
@@ -167,6 +168,8 @@ export const makeEnvironmentDisk = (options: {
   readonly mayDelete: () => boolean
   /** The version of the Engine its service runs beside the pinned one; undefined when unknown, which keeps them all. */
   readonly versionInUse: Effect.Effect<string | undefined>
+  /** Deletes the spare Environment, whose disk may build on what is to be deleted, and has none made until the scope closes. */
+  readonly withheldSpare: Effect.Effect<void, never, Scope.Scope>
 }) =>
   Effect.gen(function* () {
     const { files, engine, host } = options
@@ -435,7 +438,12 @@ export const makeEnvironmentDisk = (options: {
       let couldLook = options.mayDelete()
       let now = yield* measure(false)
 
-      while (couldLook && options.mayDelete() && now !== undefined && (now.isNearlyFull || now.isOverBudget)) {
+      const makesRoom = () =>
+        couldLook && options.mayDelete() && now !== undefined && (now.isNearlyFull || now.isOverBudget)
+
+      if (makesRoom()) yield* options.withheldSpare
+
+      while (makesRoom()) {
         const unused = yield* nextUnused(tried).pipe(
           Effect.catch(({ message }) =>
             Effect.gen(function* () {
@@ -477,6 +485,7 @@ export const makeEnvironmentDisk = (options: {
 
       if (!now.isNearlyFull) deleted.clear()
     }).pipe(
+      Effect.scoped,
       Effect.catchCause(cause => Effect.logWarning('environment_disk_not_looked_at', cause)),
       Effect.provideService(FileSystem.FileSystem, fs)
     )
