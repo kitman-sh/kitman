@@ -637,6 +637,10 @@
             "type": "string",
             "minLength": 1
           },
+          "leavesConflicts": {
+            "type": "boolean",
+            "enum": [true]
+          },
           "outputSchema": {},
           "secrets": {
             "type": "array",

@@ -142,6 +142,9 @@ const heldRefusedPushesMigration = await Effect.runPromise(migrationNamed('held_
 /** Adds the Release column the Mission's delivery reads. */
 const missionDeliveryGrantsMigration = await Effect.runPromise(migrationNamed('mission_delivery_grants'))
 
+/** Adds the branch syncs the Mission's delivery reads. */
+const branchSyncsMigration = await Effect.runPromise(migrationNamed('branch_syncs'))
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -210,8 +213,9 @@ contract('the Mission rename migration', () => {
     Effect.gen(function* () {
       yield* run(
         Effect.flatMap(Migrations, migrations =>
-          Effect.forEach([runIntegrationBranchesMigration, missionDeliveryGrantsMigration], name =>
-            migrations.apply(name)
+          Effect.forEach(
+            [runIntegrationBranchesMigration, missionDeliveryGrantsMigration, branchSyncsMigration],
+            name => migrations.apply(name)
           )
         )
       )

@@ -21,4 +21,5 @@ CREATE TABLE "branch_syncs" (
 CREATE INDEX "branch_syncs_run_idx" ON "branch_syncs" ("run_id");--> statement-breakpoint
 ALTER TABLE "branch_syncs" ADD CONSTRAINT "branch_syncs_repo_binding_id_repo_bindings_id_fkey" FOREIGN KEY ("repo_binding_id") REFERENCES "repo_bindings"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "branch_syncs" ADD CONSTRAINT "branch_syncs_epic_task_id_tasks_id_fkey" FOREIGN KEY ("epic_task_id") REFERENCES "tasks"("id") ON DELETE SET NULL;--> statement-breakpoint
-ALTER TABLE "branch_syncs" ADD CONSTRAINT "branch_syncs_run_id_runs_id_fkey" FOREIGN KEY ("run_id") REFERENCES "runs"("id") ON DELETE SET NULL;
+ALTER TABLE "branch_syncs" ADD CONSTRAINT "branch_syncs_run_id_runs_id_fkey" FOREIGN KEY ("run_id") REFERENCES "runs"("id") ON DELETE SET NULL;--> statement-breakpoint
+CREATE TRIGGER "branch_syncs_workspace_fence" BEFORE INSERT ON "branch_syncs" FOR EACH ROW EXECUTE FUNCTION kitman_fence_erased_workspace();
