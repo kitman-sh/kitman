@@ -818,11 +818,14 @@ starts with `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_
 on `host`, `srt` and `docker` alike:
 
 ```text
-budget = max(2, floor(effective cores / compute concurrency))
+agent:        max(2, floor(effective cores / (io concurrency + compute concurrency)))
+Verification: max(1, floor(0.85 * effective cores / compute concurrency))
 ```
 
-A Runner with 24 cores that runs 8 `compute` Work Units at once gives each attempt 3 threads; one with 4 cores gives 2. The budget is read from
-the compute concurrency in effect as the attempt starts, and stays for that attempt. Kitman's value replaces any the Runner's own environment
+A Runner with 24 cores, an io concurrency of 4 and a compute concurrency of 2 gives each agent 4 threads and each
+Verification 10. An agent's share counts both, as the agents in `io` slots run beside the checks and start builds and
+tests of their own. Checks a Verification runs side by side split its budget. The budget is read from the concurrency in effect as the attempt starts, and stays
+for that attempt. Kitman's value replaces any the Runner's own environment
 sets. A Step whose Secrets, or a `command` Step whose `env`, name one of these variables fails before it starts.
 
 ### Package cache

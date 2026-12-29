@@ -10,6 +10,7 @@ import { budget, failing, none, passing, reportedBy, sandboxed } from './check-e
 import { makeCheckEnvironments } from './check-environments'
 import { CheckStalled, makeCheckHistory } from './check-stall'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
+import { processAlive } from './detached-process.test-support'
 import { HarnessAdapters, harnessNetworkHosts, modelHosts } from './harness-adapters'
 import { lfsObject, withLfsObject } from './git-lfs.test-support'
 import { type EngineValue, type EnvironmentNetwork } from './environment/engine'
@@ -364,13 +365,71 @@ export default defineRepository({ network: ${encodeUnknownJsonStringSync(['plain
             command: `echo '${report}' >"$KITMAN_RUN_FILES_DIR/junit.xml"; ln -s /etc/passwd "$KITMAN_RUN_FILES_DIR/a.txt"
 setsid sleep 300 >/dev/null 2>&1 & echo $! >/tmp/${repository.feature}`
           },
-          { name: 'after', command: `p=$(cat /tmp/${repository.feature}); rm /tmp/${repository.feature}; ! kill -0 $p` }
+          {
+            name: 'after',
+            // A stopped process stays a zombie until its parent reaps it, which a busy machine delays.
+            command: `p=$(cat /tmp/${repository.feature}); rm /tmp/${repository.feature}
+case $(sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null) in '' | [ZX]*) ;; *) exit 1 ;; esac`
+          }
         ])
       )
 
       expect(outcome.evidence?.head.checks).toMatchObject([
         { status: 'passed', tests: { ranDigests: [expect.any(String)] } },
         { status: 'passed' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  // Linux shows no environment while a process starts a program, and its many arguments make each start last longer.
+  it.live(
+    'stop what they leave running while it starts another program',
+    () =>
+      Effect.gen(function* () {
+        const repository = yield* checkedOrigin(none)
+        const here = yield* engineRunningHere()
+
+        const leaving = Array.from({ length: 20 }, (_, index) => ({
+          name: `leaves-${index}`,
+          command: `set -- $(yes | head -n 100000)
+setsid ${'/usr/bin/env '.repeat(80)} /bin/sh -c 'exec /bin/sleep 300' "$@" >/dev/null 2>&1 & echo $!`
+        }))
+
+        const outcome = yield* verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, leaving))
+        const checks = outcome.evidence?.head.checks ?? []
+        const left = checks.map(({ outputTail }) => Number(outputTail))
+
+        expect(checks.map(({ status }) => status)).toEqual(leaving.map(() => 'passed'))
+        expect(left.every(pid => Number.isInteger(pid) && pid > 0)).toBe(true)
+        expect(left.filter(processAlive)).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    120_000
+  )
+
+  it.live('let what they leave running finish its cleanup when stopped', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      const here = yield* engineRunningHere()
+      const cleaned = `/tmp/${repository.feature}-cleaned`
+      const ready = `/tmp/${repository.feature}-ready`
+
+      const outcome = yield* verifying(
+        { sandbox: inVm(here.engine) },
+        checkedWork(repository, [
+          {
+            name: 'leaves',
+            command: `setsid sh -c 'trap "sh -c \\"sleep 1; echo cleaned >${cleaned}\\"; exit" TERM
+: >${ready}
+while :; do sleep 0.1; done' >/dev/null 2>&1 &
+until [ -e ${ready} ]; do sleep 0.1; done`
+          },
+          { name: 'after', command: `rm ${ready}; cat ${cleaned} && rm ${cleaned}` }
+        ])
+      )
+
+      expect(outcome.evidence?.head.checks.map(({ status, outputTail }) => [status, outputTail?.trim()])).toEqual([
+        ['passed', ''],
+        ['passed', 'cleaned']
       ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

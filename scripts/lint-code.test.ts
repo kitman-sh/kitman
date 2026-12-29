@@ -1,6 +1,8 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect, test } from 'bun:test'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -266,16 +268,6 @@ test("with-threads lowers a caller's --threads above GOMAXPROCS to it", () =>
 test('with-threads runs the command unchanged without GOMAXPROCS', () =>
   runWithThreads({}).then(result => expect(result).toEqual({ exitCode: 0, args: ['--check', 'apps'] })))
 
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0)
-
-    return true
-  } catch {
-    return false
-  }
-}
-
 test(
   'killing the process group of with-threads also stops the command it runs',
   () =>
@@ -283,21 +275,24 @@ test(
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
       // The spawner starts the wrapper in a process group of its own, as benchmark-checks does.
-      const wrapper = yield* spawner.spawn(withThreadsCommand(['sh', '-c', 'echo $$; exec sleep 30'], {}))
+      const wrapper = yield* spawner.spawn(withThreadsCommand(['sh', '-c', 'echo started; exec sleep 30'], {}))
+      const started = yield* Deferred.make<string>()
 
-      const child = Number(
-        yield* Stream.runHead(Stream.splitLines(Stream.decodeText(wrapper.stdout))).pipe(
-          Effect.map(Option.getOrElse(() => ''))
-        )
+      const output = yield* wrapper.stdout.pipe(
+        Stream.decodeText,
+        Stream.splitLines,
+        Stream.runForEach(line => Deferred.succeed(started, line)),
+        Effect.forkScoped
       )
 
-      expect(alive(child)).toBe(true)
+      expect(yield* Deferred.await(started)).toBe('started')
 
       yield* Effect.sync(() => process.kill(-Number(wrapper.pid), 'SIGKILL'))
-      yield* Effect.exit(wrapper.exitCode)
-      yield* Effect.sleep('200 millis')
 
-      expect(alive(child)).toBe(false)
+      // The command holds the output open until it stops. Its pid would stay until its new parent reaps it.
+      const closed = yield* Fiber.join(output).pipe(Effect.timeoutOption('10 seconds'))
+
+      expect(Option.isSome(closed)).toBe(true)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise),
   20_000
 )
