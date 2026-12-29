@@ -4,7 +4,7 @@ export default defineRepository({
   checks: {
     lint: 'bun run lint',
     typecheck: 'bun run typecheck',
-    test: { command: 'bun run test', affected: 'bun run test:affected' },
+    test: { command: 'bun run test:proven', affected: 'bun run test:affected' },
     'migration-history': { command: 'bun run test:vitest packages/db/src/migration-history.test.ts', readsTarget: true }
   },
   commands: {
@@ -13,6 +13,6 @@ export default defineRepository({
   },
   constraints: ['Regenerate generated files with their generator, as AGENTS.md says; never edit them by hand.'],
   signOff: true,
-  network: ['deb.debian.org', 'github.com', 'releases.herdr.dev', 'security.debian.org'],
+  network: ['api.github.com', 'deb.debian.org', 'github.com', 'releases.herdr.dev', 'security.debian.org'],
   sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }
 })

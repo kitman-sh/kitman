@@ -28,7 +28,7 @@ import {
 import type { StallBound } from './check-stall'
 import { applyPatch, type Git, gitAlone, gitAt, gitIn, lfsObjectsOf, packCommits } from './checkout-git'
 import { preparing } from './checks-under-way'
-import { type OutputSink, type ProcessResult, timedOut, withNotes } from './command'
+import { type OutputSink, type ProcessResult, timedOut, timedOutAfter, withNotes } from './command'
 import { refusedHostLine, refusedHostsSummary } from './egress/refusal'
 import {
   CheckEnvironmentLost,
@@ -560,12 +560,52 @@ const markedProcesses = `marked() {
   grep -lzE "^${workUnitVariable}=(.*:)?$1(:.*)?$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3
 }`
 
-/** Stops what `$1` left running: with SIGTERM, then after 10 seconds with SIGKILL. */
-const reap = `${markedProcesses}
+/**
+ * Looks in `/proc` at the processes `$2`: prints `left <pid>` for one that `$1` started, and `hidden <pid>` for one that
+ * showed no environment though it may have one, as while it starts a program or ends. What marks a process and whether
+ * it showed anything come from one read of its environment, as it may start another program before a second.
+ * One that wrote its title over its environment, as Postgres does, shows empty lines and is not hidden.
+ * In its `stat`, `start_code` ($24) is 0 until its environment, from $48 to $49, is in place; 0x200000 in $7 is a kernel
+ * thread. Each entry becomes one line, as a process's name and its variables may hold newlines, and `uniq` leaves one
+ * of the thousands of empty lines a title can make.
+ */
+const lookAtProcesses = `look() {
+  LC_ALL=C grep -azH '' $(printf '%s/environ ' $2) $(printf '%s/stat ' $2) 2>/dev/null | tr '\\0\\n' '\\n ' | LC_ALL=C uniq |
+    LC_ALL=C awk -v mark="^[0-9]+/environ:${workUnitVariable}=(.*:)?$1(:.*)?$" '
+    { pid = $0 + 0 }
+    /^[0-9]+[/]environ:/ {
+      shown[pid] = 1
+      if ($0 ~ mark) print "left", pid
+      next
+    }
+    {
+      sub(/^.*[)] /, "")
+      ended = $1 ~ /[ZX]/
+      kernel = int($7 / 2097152) % 2
+      bare = $24 != 0 && $48 == $49
+      if (!(pid in shown) && !ended && !kernel && !bare) print "hidden", pid
+    }'
+}`
+
+/**
+ * Stops what `$1` left running: with SIGTERM, then after 10 seconds with SIGKILL. Only what ran at the first look gets
+ * SIGTERM, as what starts later may be the cleanup of a process that got it.
+ */
+const reap = `${lookAtProcesses}
+cd /proc || exit 1
 i=0
-while left=$(marked "$1") && [ -n "$left" ]; do
-  if [ $i -eq 0 ]; then kill -TERM $left 2>/dev/null; fi
-  if [ $i -ge 100 ]; then kill -KILL $left 2>/dev/null; fi
+while :; do
+  seen=$(look "$1" "$(echo [0-9]*)")
+  left=$(echo "$seen" | sed -n 's/^left //p')
+  hidden=$(echo "$seen" | sed -n 's/^hidden //p')
+  [ -n "$left$hidden" ] || break
+  [ $i -gt 0 ] || unasked=" $(echo $left $hidden) "
+  for pid in $left; do
+    case $unasked in *" $pid "*) ;; *) continue ;; esac
+    kill -TERM "$pid" 2>/dev/null
+    unasked="\${unasked%% $pid *} \${unasked#* $pid }"
+  done
+  if [ $i -ge 100 ] && [ -n "$left" ]; then kill -KILL $left 2>/dev/null; fi
   [ $i -lt 120 ] || break
   i=$((i + 1))
   sleep 0.1
@@ -1545,25 +1585,23 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                       Effect.map(Number),
                       Effect.orElseSucceed(() => undefined)
                     )
-                  }
+                  },
+            timeout
           }).pipe(
-            Effect.timeoutOrElse({
-              duration: timeout,
-              orElse: () =>
-                Effect.as(
-                  lost(
+            Effect.tap(ran =>
+              ran.exitCode === undefined && !('stalled' in ran)
+                ? lost(
                     engine.run(environment, { command: ['true'], note: signedNote(environment, { timedOut: number }) })
-                  ),
-                  timedOut
-                )
-            })
+                  )
+                : Effect.void
+            )
           )
 
           const stoppedBefore = Effect.gen(function* () {
             yield* own(environment, reap, processesId)
-            yield* observed(command, { onOutput: call.onOutput }).pipe(Effect.timeoutOption(transferTimeout))
+            const printed = yield* observed(command, { onOutput: call.onOutput, timeout: transferTimeout })
 
-            return timedOut
+            return printed.exitCode === undefined ? printed : timedOutAfter(printed.output)
           })
 
           const over = yield* ranTooLong ? stoppedBefore : followed

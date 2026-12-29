@@ -12,7 +12,7 @@ import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import { checkedWork, defaultBudget, verifications } from './environment-checks.test-support'
-import { EgressUnderTest, dockerObstacle, realEngineTests, required } from './environments.test-support'
+import { EgressUnderTest, dockerObstacle, realEngineTests } from './environments.test-support'
 
 const ResearchedProject = Schema.fromJsonString(
   Schema.Struct({
@@ -110,42 +110,41 @@ realEngineTests(it => {
     { timeout: 300_000 }
   )
 
-  // It installs Kitman's dependencies four times, which takes minutes, so only `test:environments` runs it.
-  if (required)
-    it.effect(
-      "lints Kitman's own repository with oxlint in an Environment of the default size, with the result srt gives",
-      ({ skip }) =>
-        Effect.gen(function* () {
-          skip(dockerObstacle !== undefined, dockerObstacle)
-          const { verify } = yield* verifications
-          const origin = yield* kitmanOrigin
+  // It installs Kitman's dependencies four times.
+  it.effect(
+    "lints Kitman's own repository with oxlint in an Environment of the default size, with the result srt gives",
+    ({ skip }) =>
+      Effect.gen(function* () {
+        skip(dockerObstacle !== undefined, dockerObstacle)
+        const { verify } = yield* verifications
+        const origin = yield* kitmanOrigin
 
-          const work = {
-            ...checkedWork(origin, [{ name: 'lint', command: 'bun run lint:code' }]),
-            // Another suite on this machine stops the processes of a Work Unit with the id it shares.
-            id: `lint-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
-          }
+        const work = {
+          ...checkedWork(origin, [{ name: 'lint', command: 'bun run lint:code' }]),
+          // Another suite on this machine stops the processes of a Work Unit with the id it shares.
+          id: `lint-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+        }
 
-          const options = { budget: defaultBudget, resolveChecks: () => Effect.succeed({ checks: work.checks }) }
-          const inVm = yield* verify(work, options)
+        const options = { budget: defaultBudget, resolveChecks: () => Effect.succeed({ checks: work.checks }) }
+        const inVm = yield* verify(work, options)
 
-          expect(inVm.failureSummary).toBeUndefined()
-          expect(inVm.evidence).toMatchObject({
-            head: {
-              checks: [
-                {
-                  status: 'failed',
-                  exitCode: 1,
-                  outputTail: expect.stringContaining('packages/core/src/planted.ts:1:')
-                }
-              ]
-            },
-            baseline: { checks: [{ status: 'passed', exitCode: 0 }] }
-          })
-          expect(untimed(inVm)).toEqual(untimed(yield* verify(work, { ...options, in: 'srt' })))
-        }).pipe(Effect.provide(BunServices.layer)),
-      { timeout: 1_200_000 }
-    )
+        expect(inVm.failureSummary).toBeUndefined()
+        expect(inVm.evidence).toMatchObject({
+          head: {
+            checks: [
+              {
+                status: 'failed',
+                exitCode: 1,
+                outputTail: expect.stringContaining('packages/core/src/planted.ts:1:')
+              }
+            ]
+          },
+          baseline: { checks: [{ status: 'passed', exitCode: 0 }] }
+        })
+        expect(untimed(inVm)).toEqual(untimed(yield* verify(work, { ...options, in: 'srt' })))
+      }).pipe(Effect.provide(BunServices.layer)),
+    { timeout: 1_200_000 }
+  )
 
   it.effect(
     "gives a check in an Environment the tools only version files name and a clean checkout, and nothing of this machine's home directory",
