@@ -11,12 +11,10 @@ import {
   testsOnEngine
 } from '@kitman/agent-runtime/environment/engine-suite.test-support'
 import { environmentObstacle } from '@kitman/agent-runtime/environment/environment-obstacle.test-support'
-import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
-import * as Option from 'effect/Option'
 import { inject } from 'vitest'
 import { egressDecider } from './egress-decider.test-support'
 import { egressService, engineService, systemctl } from './engine-service.test-support'
@@ -175,10 +173,6 @@ export const environmentWith = Effect.fnUntraced(function* (
   return (script: string) =>
     Effect.flatMap(engine.run(id, { command: ['sh', '-c', script] }), command => readCommandOutput(command))
 })
-
-export const required = Effect.runSync(Config.option(Config.String('KITMAN_TEST_ENVIRONMENTS'))).pipe(
-  Option.contains('required')
-)
 
 export const noParent = '0'.repeat(32)
 
