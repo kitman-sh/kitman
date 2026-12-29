@@ -39,6 +39,7 @@ import {
   type CheckRun,
   type ProjectHook,
   type DraftTarget,
+  type QueueRemoval,
   type QueueTarget
 } from './raw'
 import { isSignedOff } from './sign-off'
@@ -905,6 +906,11 @@ export class ForgeClient {
 
   isQueued(target: QueueTarget) {
     return this.raw().isQueued(this.repo, target)
+  }
+
+  /** The last time the forge's merge queue let the ChangeRequest go; undefined on a forge that does not say. */
+  queueRemoval(target: QueueTarget): Effect.Effect<QueueRemoval | undefined, ForgeCallError> {
+    return rawSupported(this.provider, 'queueRemoval') ? this.raw().queueRemoval(this.repo, target) : Effect.undefined
   }
 
   /** Whether ChangeRequests into `branch` land through the forge's own merge queue; false on a forge that has none. */

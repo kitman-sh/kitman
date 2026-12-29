@@ -13,6 +13,7 @@ import {
   changedFiles,
   choiceAt,
   choiceLines,
+  chooseSuites,
   commandArgv,
   endedEarly,
   isDocOnlyChange,
@@ -42,7 +43,21 @@ describe('affectedCommands', () => {
 
       const commands = commandsOf('test:suites').flatMap(run => (run === 'bun run test:rest' ? restCommands : [run]))
 
-      expect(suites.map(suite => suite.run).toSorted()).toEqual(commands.toSorted())
+      const kit = 'kits/software-engineering/package.json'
+      const parts = (yield* decodePackageScripts(yield* fs.readFileString(`${root}/${kit}`))).scripts
+      const whole = 'bun run --filter @kitman-sh/software-engineering test'
+
+      const expected = commands.flatMap(run =>
+        run === 'bun run test:vitest'
+          ? []
+          : run === whole
+            ? Object.keys(parts).flatMap(name =>
+                name.startsWith('test:') ? [`${whole}${name.slice('test'.length)}`] : []
+              )
+            : [run]
+      )
+
+      expect(suites.map(suite => suite.run).toSorted()).toEqual(expected.toSorted())
     }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 
   test('narrows each runner to the imports of what changed, batches script tests, and runs a suite whole for a file it only reads', () => {
@@ -55,7 +70,7 @@ describe('affectedCommands', () => {
     expect(commands).toContain(
       'bun run test:vitest --passWithNoTests packages/core/src/a.test.ts packages/core/src/b.test.ts'
     )
-    expect(commands).toContain('bun run --filter @kitman-sh/software-engineering test')
+    expect(commands).toContain('bun run --filter @kitman-sh/software-engineering test:unit')
     expect(commands).not.toContain('bun packages/agent-runtime/scripts/generate-kitman-skill.ts --check')
 
     const batched = commands.filter(command => command.startsWith('bun test --timeout=60000 '))
@@ -179,7 +194,7 @@ describe('affectedCommands', () => {
     for (const file of ['bun.lock', 'package.json', 'packages/core/package.json']) {
       const commands = affectedCommands('abc', [file], [])
 
-      expect(commands).toContain('bun run --filter @kitman-sh/software-engineering test')
+      expect(commands).toContain('bun run --filter @kitman-sh/software-engineering test:unit')
       expect(commands.join(' ')).toContain('./scripts/test-affected.test.ts')
       expect(commands.join(' ')).not.toContain('--changed')
     }
@@ -191,7 +206,12 @@ describe('affectedCommands', () => {
 })
 
 test('chooses among the files Vitest runs', () => {
-  const run = ['apps/web/app/a.nuxt.test.ts', 'packages/core/src/a.test.ts', 'scripts/vitest-shard-sequencer.test.ts']
+  const run = [
+    'apps/web/app/a.nuxt.test.ts',
+    'packages/core/src/a.test.ts',
+    'scripts/test-proven.test.ts',
+    'scripts/vitest-shard-sequencer.test.ts'
+  ]
 
   const others = [
     'apps/cli/src/environments-engine.test.ts',
@@ -223,7 +243,7 @@ describe('chooseTests', () => {
         ['packages/a/near.test.ts', 1]
       ]),
       changed: ['packages/a/a.ts'],
-      weights: { 'packages/b/far.test.ts': 30, 'packages/b/near.test.ts': 30, 'packages/a/near.test.ts': 30 }
+      weights: { 'packages/b/far.test.ts': 20, 'packages/b/near.test.ts': 20, 'packages/a/near.test.ts': 20 }
     })
 
     expect(run).toEqual(['packages/a/near.test.ts', 'packages/b/near.test.ts'])
@@ -247,16 +267,68 @@ describe('chooseTests', () => {
 
     expect(choice.run).toEqual([own])
     expect(choice.left).toEqual([long])
-    expect(choiceLines([own], choice).join('\n')).toContain('The changed test files alone take 900 s')
+    expect(choiceLines([own], choice, { run: [], left: [], seconds: 0 }).join('\n')).toContain(
+      'The changed test files alone take 900 s'
+    )
+  })
+
+  test('takes what the other suites take of the same workers off its time', () => {
+    const tests = ['packages/a/a.test.ts', 'packages/a/b.test.ts']
+    const distanceOf = new Map(tests.map(file => [file, 1]))
+    const weights = Object.fromEntries(tests.map(file => [file, 20]))
+
+    expect(chosen({ tests, distanceOf, weights }).run).toEqual(tests)
+    expect(chosen({ tests, distanceOf, weights, taken: 15 }).run).toEqual(['packages/a/a.test.ts'])
   })
 
   test('chooses among all tests, some of each package, for a change to the dependencies', () => {
     const tests = ['a1', 'a2', 'b1', 'b2'].map(name => `packages/${name[0]}/${name}.test.ts`)
-    const weights = Object.fromEntries(tests.map(file => [file, 30]))
+    const weights = Object.fromEntries(tests.map(file => [file, 20]))
     const { run } = chosen({ tests, changed: ['bun.lock'], weights })
 
     expect(run).toEqual(['packages/a/a1.test.ts', 'packages/b/b1.test.ts'])
     expect(chosen({ tests: tests.toReversed(), changed: ['bun.lock'], weights }).run).toEqual(run)
+  })
+})
+
+describe('chooseSuites', () => {
+  const kit = 'bun run --filter @kitman-sh/software-engineering'
+  const runs = (some: readonly { readonly run: string }[]) => some.map(({ run }) => run)
+
+  test('takes the shortest that a change affects, within half of the time, and leaves the others to CI', () => {
+    const { run, left, seconds } = chooseSuites(['bun.lock'], new Map(), 2)
+
+    expect([...run, ...left].toSorted((one, other) => one.run.localeCompare(other.run))).toEqual(
+      suites.toSorted((one, other) => one.run.localeCompare(other.run))
+    )
+    expect(seconds).toBeLessThanOrEqual(40)
+    expect(run.map(suite => suite.seconds)).toEqual(run.map(suite => suite.seconds).toSorted((a, b) => a - b))
+    expect(runs(left)).toContain(`${kit} test:unit`)
+    expect(affectedCommands('abc', ['bun.lock'], [], { run, left }).join(' ')).not.toContain('test:unit')
+  })
+
+  test('takes one whose own test file changed whatever it takes, first', () => {
+    const { run } = chooseSuites(['kits/software-engineering/src/plan.test.ts', 'bun.lock'], new Map(), 1)
+
+    expect(runs(run)[0]).toBe(`${kit} test:unit`)
+  })
+
+  test('starts a changed script test before the longer suites', () => {
+    const changed = ['scripts/lint-code.test.ts', 'kits/software-engineering/kitman.config.ts']
+    const commands = affectedCommands('abc', changed, ['packages/a/a.test.ts'], chooseSuites(changed, new Map(), 2))
+
+    expect(commands[0]).toContain('test:vitest')
+    expect(commands[1]).toContain('./scripts/lint-code.test.ts')
+    expect(commands.at(-1)).not.toContain('./scripts/')
+  })
+
+  test('takes one whose tests import what changed, and no other', () => {
+    const reached = new Map([['kits/software-engineering/src/kit.contract.test.ts', 2]])
+
+    expect(runs(chooseSuites(['packages/sdk/src/a.ts'], reached, 2).run)).toEqual([
+      'bun apps/api/scripts/generate-code-mode-contracts.ts --check',
+      `${kit} test:kit-contract`
+    ])
   })
 })
 
@@ -270,12 +342,15 @@ describe('a run its time limit ended', () => {
       files: ['packages/a/a.test.ts', 'packages/a/b.test.ts'],
       changed: ['packages/a/a.ts'],
       results,
-      suites: []
+      failed: [],
+      suites: [],
+      chosen: []
     })
 
     expect(passed).toBe(true)
     expect(lines.join('\n')).toContain('packages/a/a.test.ts (12 s)')
-    expect(lines.join('\n')).toContain('the merge: packages/a/b.test.ts')
+    expect(lines.join('\n')).toContain('left to CI, as they did not finish: packages/a/b.test.ts')
+    expect(lines.join('\n')).not.toContain('CHANGED')
   })
 
   test('fails when no test file finished', () => {
@@ -283,7 +358,9 @@ describe('a run its time limit ended', () => {
       files: ['packages/a/a.test.ts'],
       changed: ['packages/a/a.ts'],
       results: [],
-      suites: []
+      failed: [],
+      suites: [],
+      chosen: []
     })
 
     expect(passed).toBe(false)
@@ -316,16 +393,81 @@ describe('a run its time limit ended', () => {
         expect(Bun.spawnSync(['ps', '-o', 'stat=', '-p', pid]).stdout.toString()).not.toMatch(/^[^Z\s]/u)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise))
 
-  test('fails when a changed test or another suite did not finish, or a finished one failed', () => {
-    const given = { files: ['packages/a/a.test.ts'], changed: ['packages/a/a.test.ts'], results, suites: [] }
+  test('passes, and names it as left to CI, when a changed test file did not finish', () => {
+    const { passed, lines } = endedEarly({
+      files: ['packages/a/a.test.ts', 'packages/a/own.test.ts', 'packages/a/b.test.ts'],
+      changed: ['packages/a/own.test.ts'],
+      results,
+      failed: [],
+      suites: [],
+      chosen: []
+    })
+
+    expect(passed).toBe(true)
+    expect(lines).toContainEqual(
+      expect.stringMatching(/^CHANGED TEST FILES LEFT TO CI, .*: packages\/a\/own\.test\.ts\. That is no failure/u)
+    )
+    expect(lines).toContain('Also left to CI, as they did not finish: packages/a/b.test.ts')
+  })
+
+  test('fails when no file finished or a test failed, also in a file that did not finish', () => {
+    const given = {
+      files: ['packages/a/a.test.ts', 'packages/a/own.test.ts'],
+      changed: ['packages/a/own.test.ts'],
+      results,
+      failed: [],
+      suites: [],
+      chosen: []
+    }
 
     expect(endedEarly(given).passed).toBe(true)
     expect(endedEarly({ ...given, results: [] }).passed).toBe(false)
-    expect(endedEarly({ ...given, suites: ['bun run test:lint-code'] }).passed).toBe(false)
 
     const failed = resultsIn('<testsuite name="packages/a/a.test.ts" tests="2" failures="1" errors="0" time="1">')
 
     expect(endedEarly({ ...given, results: failed }).passed).toBe(false)
+
+    const inside = endedEarly({ ...given, failed: ['packages/a/own.test.ts > breaks'] })
+
+    expect(inside.passed).toBe(false)
+    expect(inside.lines).toContain('This fails, because these tests failed: packages/a/own.test.ts > breaks')
+  })
+})
+
+describe('another suite that did not finish', () => {
+  /** A run without Vitest's tests that was stopped while the commands that `left` picks still ran. */
+  const ended = (changed: readonly string[], reached: readonly string[], left: (command: string) => boolean) => {
+    const { run, left: toCi } = chooseSuites(changed, new Map(reached.map(file => [file, 1])), 4)
+    const commands = affectedCommands('abc', changed, [], { run, left: toCi })
+
+    return endedEarly({ files: [], changed, results: [], failed: [], suites: commands.filter(left), chosen: run })
+  }
+
+  const kitTests = ['kits/software-engineering/src/kit.contract.test.ts', 'kits/software-engineering/src/plan.test.ts']
+
+  test('is left to CI and named', () => {
+    const { passed, lines } = ended(['kits/software-engineering/src/build.ts'], kitTests, run => run.includes(':unit'))
+
+    expect(passed).toBe(true)
+    expect(lines.at(-1)).toBe(
+      'Other suites left to CI, as they did not finish: bun run --filter @kitman-sh/software-engineering test:unit'
+    )
+  })
+
+  test('fails the run when a test file of its own changed', () => {
+    const { passed, lines } = ended(['scripts/lint-code.test.ts'], kitTests, run => run.includes('lint-code'))
+
+    expect(passed).toBe(false)
+    expect(lines.at(-1)).toMatch(/^This fails, because these did not finish .*lint-code\.test\.ts/u)
+  })
+
+  test('fails the run when no other affected one finished, though the commands without a test to run did', () => {
+    const { passed, lines } = ended(['kits/software-engineering/src/build.ts'], kitTests, run =>
+      /software-engineering|loop-docs/u.test(run)
+    )
+
+    expect(passed).toBe(false)
+    expect(lines.at(-1)).toBe('This fails, because no test file finished.')
   })
 })
 
@@ -382,9 +524,9 @@ const fixture = Effect.gen(function* () {
   /** The Vitest test files chosen for what changed. */
   const ran = Effect.gen(function* () {
     const base = Option.getOrThrow(yield* mergeBase(repo, Option.none()))
-    const { run } = yield* choiceAt(repo, yield* changedFiles(repo, base), 1)
+    const { vitest } = yield* choiceAt(repo, yield* changedFiles(repo, base), 1)
 
-    return run
+    return vitest.run
   })
 
   return { repo, git, write, ran }

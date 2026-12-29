@@ -344,7 +344,26 @@ export const sortByWeight = <T>(
     .toSorted(compareByWeightThenPath)
     .map(({ item }) => item)
 
-/** Vitest sequencer that balances `--shard=index/count` by measured CI duration and starts heaviest files first. */
+/** The variable that names, one a line, the test files to start before all others. */
+export const RUN_FIRST = 'VITEST_RUN_FIRST'
+
+const runFirst = (env: NodeJS.ProcessEnv = process.env) => new Set(env[RUN_FIRST]?.split('\n'))
+
+/** The order to start test files in: those of `first`, then the others, the longest first in each. */
+export const compareToRun = (
+  first: ReadonlySet<string>,
+  weights: Readonly<Record<string, number>> = FILE_DURATION_SECONDS
+) => {
+  const at = (path: string) => ({ path, weight: weightOf(path, weights) })
+
+  return (left: string, right: string) =>
+    Number(first.has(right)) - Number(first.has(left)) || compareByWeightThenPath(at(left), at(right))
+}
+
+/**
+ * Vitest sequencer that balances `--shard=index/count` by measured CI duration and starts heaviest files first, after
+ * those `VITEST_RUN_FIRST` names.
+ */
 export class WeightedShardSequencer extends BaseSequencer {
   private specPath(spec: TestSpecification): string {
     return toRelativePosixPath(this.ctx.config.root, spec.moduleId)
@@ -362,19 +381,15 @@ export class WeightedShardSequencer extends BaseSequencer {
   }
 
   override sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+    const compare = compareToRun(runFirst())
+
     return Promise.resolve(
       [...files].toSorted((left, right) => {
         const groupDiff = left.project.config.sequence.groupOrder - right.project.config.sequence.groupOrder
 
         if (groupDiff !== 0) return groupDiff
 
-        const leftPath = this.specPath(left)
-        const rightPath = this.specPath(right)
-
-        return compareByWeightThenPath(
-          { path: leftPath, weight: weightOf(leftPath) },
-          { path: rightPath, weight: weightOf(rightPath) }
-        )
+        return compare(this.specPath(left), this.specPath(right))
       })
     )
   }
