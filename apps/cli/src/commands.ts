@@ -3596,6 +3596,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       deployProjectPlatforms,
       alwaysInSrt,
       stepSandbox,
+      agentThreadBudget,
       computeThreadBudget,
       effectiveCores,
       effectiveMemoryBytes,
@@ -4420,7 +4421,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const root = herdrCoreAgentBackendLayer({
       sandboxBackends: host.backends,
       srtBinaries,
-      threadBudget: Effect.sync(() => computeThreadBudget(currentPools().compute, hostResources().cores)),
+      threadBudget: Effect.sync(() => agentThreadBudget(currentPools(), hostResources().cores)),
       verificationQueue: Effect.sync(() => verifyQueue),
       ...(docker === undefined ? undefined : { docker: { ...docker, runnerId: input.runnerId } })
     }).pipe(

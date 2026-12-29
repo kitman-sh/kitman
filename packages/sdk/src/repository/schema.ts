@@ -84,7 +84,7 @@ export const RepositoryCheck = Schema.Union([
     readsTarget: Schema.optionalKey(Schema.Boolean),
     /**
      * When it runs. `inner`, the default: in every round of a Build, before each review. `gate`: once, before the change
-     * lands. A check with `pipeline` or `readsTarget` is a `gate` when this is left out.
+     * lands, and by `kitman verify run --changed` only when named. A check with `pipeline` or `readsTarget` is a `gate` when this is left out.
      */
     tier: Schema.optionalKey(Schema.Literals(['inner', 'gate'])),
     /**
