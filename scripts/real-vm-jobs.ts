@@ -27,7 +27,7 @@ const arranged: readonly (readonly string[])[] = [
   ['project-types', 'engine-machine engine-service-apart', 'programs'],
   ['engine certificate', 'image project-image-lacks', 'image-pushes'],
   ['lint-in-srt project-image-refusals', 'cpu-shares terminals engine-service check-pushes'],
-  ['mediated-machines docker-builds project-images harnesses', 'egress refused-host']
+  ['mediated-machines project-images harnesses', 'docker-builds', 'egress refused-host']
 ]
 
 /** The steps the workflow has for a job's commands. */
