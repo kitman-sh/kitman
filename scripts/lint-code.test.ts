@@ -145,33 +145,52 @@ test('lint:code under a budget of 3 keeps every oxlint and its type-aware helper
       return threads ?? Number.POSITIVE_INFINITY
     })
 
-    expect(concurrency).not.toBe('unbounded')
-    expect(Math.min(Number(concurrency), runs.length) * Math.max(...perRun)).toBeLessThanOrEqual(3)
+    expect(Math.min(concurrency, runs.length) * Math.max(...perRun)).toBeLessThanOrEqual(3)
   }
 
   for (const budget of [1, 2, 4, 5, 8, 24]) {
     const { concurrency, runs } = lintPlan([], budget)
 
     expect(
-      Math.min(Number(concurrency), runs.length) * Math.max(...runs.map(run => threadsOf(run.args) ?? 0))
+      Math.min(concurrency, runs.length) * Math.max(...runs.map(run => threadsOf(run.args) ?? 0))
     ).toBeLessThanOrEqual(budget)
   }
 })
 
 // oxlint's JS plugin host thread runs beside its own threads, so a shard given 1 or 2 threads uses more cores.
-test('lint:code gives each shard it runs at once at least 3 threads of the budget', () => {
+test('lint:code gives each shard it runs at once 2 of the budget, one of them for the JS plugin host, and runs 3 at most', () => {
   const at = (budget: number) => {
     const { concurrency, runs } = lintPlan([], budget)
 
-    return { concurrency, threads: runs.map(run => threadsOf(run.args)) }
+    const of = (values: readonly (number | string | undefined)[]) => [...new Set(values)]
+
+    return {
+      concurrency,
+      threads: of(runs.map(run => threadsOf(run.args))),
+      helper: of(runs.map(run => run.env.GOMAXPROCS))
+    }
   }
 
-  expect(at(3)).toEqual({ concurrency: 1, threads: [3, 3, 3] })
-  expect(at(4)).toEqual({ concurrency: 1, threads: [4, 4, 4] })
-  expect(at(6)).toEqual({ concurrency: 2, threads: [3, 3, 3] })
-  expect(at(9)).toEqual({ concurrency: 3, threads: [3, 3, 3] })
-  expect(at(24)).toEqual({ concurrency: 3, threads: [8, 8, 8] })
-  expect(at(1)).toEqual({ concurrency: 1, threads: [1, 1, 1] })
+  expect(at(1)).toEqual({ concurrency: 1, threads: [1], helper: ['1'] })
+  expect(at(2)).toEqual({ concurrency: 1, threads: [1], helper: ['2'] })
+  expect(at(3)).toEqual({ concurrency: 1, threads: [3], helper: ['3'] })
+  expect(at(4)).toEqual({ concurrency: 2, threads: [1], helper: ['1'] })
+  expect(at(5)).toEqual({ concurrency: 2, threads: [1], helper: ['1'] })
+  expect(at(6)).toEqual({ concurrency: 3, threads: [1], helper: ['1'] })
+  expect(at(9)).toEqual({ concurrency: 3, threads: [3], helper: ['3'] })
+  expect(at(24)).toEqual({ concurrency: 3, threads: [8], helper: ['8'] })
+})
+
+test('lint:code lints each workspace in one shard, and what no other shard has in the one for the rest', () => {
+  const shards = lintPlan([], undefined).runs.map(({ shard }) => shard)
+  const rest = shards.filter(shard => shard.some(arg => arg.startsWith('--ignore-pattern=')))
+  const named = shards.filter(shard => !rest.includes(shard)).flat()
+
+  expect(rest).toHaveLength(1)
+  expect(new Set(named).size).toBe(named.length)
+  expect(rest[0]?.filter(arg => arg.startsWith('--')).toSorted()).toEqual(
+    named.map(dir => `--ignore-pattern=${dir}`).toSorted()
+  )
 })
 
 test('lint:code under a budget of 2 leaves oxlint a thread for its JS plugin host and its helper both', () => {
@@ -185,11 +204,11 @@ test('lint:code under a budget of 2 leaves oxlint a thread for its JS plugin hos
   }
 })
 
-test('lint:code without a budget runs its shards unbounded with no thread option or variables', () => {
+test('lint:code without a budget runs three shards at once with no thread option or variables', () => {
   const { concurrency, runs } = lintPlan([], undefined)
 
-  expect(concurrency).toBe('unbounded')
-  expect(runs).toHaveLength(3)
+  expect(concurrency).toBe(3)
+  expect(runs).toHaveLength(6)
 
   for (const { shard, args, env } of runs) {
     expect(args).toEqual([
