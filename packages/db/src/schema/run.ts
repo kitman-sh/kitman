@@ -19,6 +19,7 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 import { sql } from 'drizzle-orm'
 import type {
   AgentEvent,
+  CheckStall,
   CheckTests,
   RepositoryCheck,
   SelectedCheck,
@@ -630,6 +631,8 @@ export const runFiles = pgTable(
     step: text('step').notNull(),
     stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, { onDelete: 'cascade' }),
     verificationId: text('verification_id').references(() => runVerifications.id, { onDelete: 'cascade' }),
+    /** The verification's try that kept it, each of which names its files alike. */
+    verificationAttempt: integer('verification_attempt'),
     madeBy: text('made_by').$type<RunFileMaker>().notNull(),
     purpose: text('purpose').$type<RunFilePurpose>().default('evidence').notNull(),
     name: text('name').notNull(),
@@ -655,7 +658,13 @@ export const runFiles = pgTable(
   },
   table => [
     uniqueIndex('run_files_name_uidx')
-      .on(table.runId, table.step, sql`coalesce(${table.stepAttemptId}, ${table.verificationId}, '')`, table.name)
+      .on(
+        table.runId,
+        table.step,
+        sql`coalesce(${table.stepAttemptId}, ${table.verificationId}, '')`,
+        sql`coalesce(${table.verificationAttempt}, 1)`,
+        table.name
+      )
       .where(sql`${table.status} NOT IN ('refused', 'rejected')`),
     index('run_files_workspace_run_idx').on(table.workspaceId, table.runId, table.createdAt),
     index('run_files_workspace_team_idx').on(table.workspaceId, table.teamId),
@@ -873,6 +882,10 @@ export const runVerifications = pgTable(
     rerunFailed: boolean('rerun_failed').default(false).notNull(),
     status: text('status').$type<'waiting' | 'completed' | 'failed' | 'canceled'>().default('waiting').notNull(),
     attempt: integer('attempt').default(1).notNull(),
+    /** Each check its Runner ended as stalled, oldest first. */
+    stallsJson: jsonb('stalls_json').$type<readonly CheckStall[]>().default([]).notNull(),
+    /** When its Run last resumed it after it failed: its earlier stalls and results no longer count. */
+    resumedAt: timestamp('resumed_at'),
     treeFingerprint: text('tree_fingerprint'),
     baselineTreeFingerprint: text('baseline_tree_fingerprint'),
     /** The target branch's head when its Runner checked it out, which its checks that read the target ran against. */

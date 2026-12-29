@@ -271,6 +271,21 @@ describe('KIT-351: Run pages are consistent across Stopped, Partial, Failed, Que
     wrapper.unmount()
   })
 
+  test('a queued Run says which check was ended as stalled, for how long it was silent and on which try', async () => {
+    const wrapper = await mountRun(
+      runIn('queued', 'running', {
+        stalledChecks: [{ step: 'verify', check: 'integration', silentMs: 600_000, attempt: 2, stalledAt: at }]
+      }),
+      [stop]
+    )
+
+    expect(visibleText(wrapper.element)).toContain(
+      'verify integration: ended as stalled on try 2, after 10m with no output and no CPU time'
+    )
+
+    wrapper.unmount()
+  })
+
   test('a Stopped Run with no Steps says neither "0 Steps so far" nor "The Run stopped here."', async () => {
     const wrapper = await mountRun(runIn('stopped', 'canceled'), [resume])
     const steps = visibleText(wrapper.get('[aria-label="Steps"]').element)

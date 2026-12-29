@@ -28,6 +28,7 @@ import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
 import { repositoryClone, runCheckouts, type ForgeAccess } from './agent-step-executor'
 import { settleCheckout } from './checkout-git'
+import { CheckStalled, makeCheckHistory } from './check-stall'
 import { runCommand } from './command'
 import { contendedReference } from './contended-reference.test-support'
 import { type StartCheckDocker } from './check-docker'
@@ -988,6 +989,30 @@ const runFileCapability = (refuse: readonly string[] = []) => {
 
   return { runFiles, created, body, storage }
 }
+
+describe('a check that stalls', () => {
+  it.live('keeps its log, which says what it waited for', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const capability = runFileCapability()
+
+      const failure = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        checkHistory: makeCheckHistory({ floor: '1 second' }),
+        runFiles: { client: capability.runFiles, storage: capability.storage }
+      })({
+        ...work(host.origin, host.revision),
+        checks: [{ name: 'hangs', command: 'echo waits for a lock; sleep 60' }]
+      }).pipe(Effect.flip)
+
+      expect(failure).toBeInstanceOf(CheckStalled)
+      expect(capability.body('hangs.log')).toContain('waits for a lock')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
 
 /** The PATH this process started with, which stand-in tools go before. */
 const inheritedPath = await Effect.runPromise(

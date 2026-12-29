@@ -1,0 +1,182 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "34a0e6e7-0a08-42f9-a8d9-e6becbcadf59",
+  "prevIds": [
+    "09061c44-d9cb-49d2-9f87-2e6c0972fbde"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_files",
+        "verification_attempt"
+      ],
+      "writes": [
+        "s|col|public.run_files.verification_attempt",
+        "n|col|public.run_files.verification_attempt",
+        "e|col|public.run_files.verification_attempt"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "stalls_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.stalls_json",
+        "n|col|public.run_verifications.stalls_json",
+        "e|col|public.run_verifications.stalls_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "resumed_at"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.resumed_at",
+        "n|col|public.run_verifications.resumed_at",
+        "e|col|public.run_verifications.resumed_at"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run_files",
+        "run_files_name_uidx"
+      ],
+      "writes": [
+        "s|idx|public.run_files_name_uidx",
+        "n|idx|public.run_files_name_uidx",
+        "e|idx|public.run_files_name_uidx",
+        "n|rel|public.run_files_name_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.run_files",
+        "n|sch|public",
+        "n|col|public.run_files.run_id",
+        "n|col|public.run_files.step",
+        "n|col|public.run_files.name"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "7b6b5b589fd555cd"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_files",
+        "name": "verification_attempt",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "stalls_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "resumed_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"run_files_name_uidx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "step",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "coalesce(\"step_attempt_id\", \"verification_id\", '')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "coalesce(\"verification_attempt\", 1)",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    }
+  ]
+}

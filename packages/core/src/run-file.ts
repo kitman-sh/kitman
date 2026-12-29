@@ -30,6 +30,10 @@ export const runFileRefusalWords = (refusal: {
   }
 }
 
+/** The try a check's file is from, when its verification was tried more than once: each try names its files alike. */
+export const runFileTryWords = ({ verificationAttempt = 1 }: Pick<RunFileView, 'verificationAttempt'>) =>
+  verificationAttempt > 1 ? [`try ${verificationAttempt}`] : []
+
 /** A file Kitman would not keep, with the limit it hit and the number that hit it. */
 export class RunFileRefused extends Schema.TaggedError<RunFileRefused>()('RunFileRefused', {
   reason: Schema.Literals(RunFileRefusalReasons),
@@ -143,6 +147,8 @@ export const RunFileView = Schema.Struct({
   step: Schema.String,
   stepAttemptId: Schema.optionalKey(Schema.String),
   verificationId: Schema.optionalKey(Schema.String),
+  /** The verification's try that kept it, from 1. */
+  verificationAttempt: Schema.optionalKey(Schema.Int),
   madeBy: Schema.Literals(RunFileMakers),
   name: Schema.String,
   caption: Schema.optionalKey(Schema.String),

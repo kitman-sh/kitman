@@ -10,6 +10,7 @@ import {
   type RunnerSettingName,
   RunnerSettingsUpdate
 } from '@kitman/core'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import { agentCredentialForApi, readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
@@ -27,7 +28,7 @@ import {
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Layer from 'effect/Layer'
-import { herdrRunnerCapabilities } from '@kitman/agent-runtime'
+import { CheckStalled, herdrRunnerCapabilities } from '@kitman/agent-runtime'
 import { Engine, EngineRefused, type EngineValue } from '@kitman/agent-runtime/environment/engine'
 import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
 import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
@@ -5056,14 +5057,23 @@ describe('deferredUnfetchedVerification', () => {
 })
 
 describe('deferredStalledVerification', () => {
-  test('gives the verification back unrun with the CheckStalled failure class and bounded reason', () => {
-    const longMessage = `check stalled: ${'x'.repeat(600)}`
+  test('gives the verification back unrun with the stalled check, its silence and the checks that finished', () => {
+    const finished = [
+      {
+        revision: 'abc123',
+        tree: 'tree-1',
+        checks: [{ name: 'lint', command: 'bun run lint', status: 'passed' as const, durationMs: 12, outputTail: 'ok' }]
+      }
+    ]
 
-    expect(deferredStalledVerification({ message: longMessage })).toEqual({
+    const stalled = new CheckStalled({ check: 'x'.repeat(600), after: Duration.minutes(10), finished })
+
+    expect(deferredStalledVerification(stalled)).toEqual({
       status: 'deferred',
       crashed: {
-        reason: longMessage.slice(0, 500),
-        failureClass: 'CheckStalled'
+        reason: stalled.message.slice(0, 500),
+        failureClass: 'CheckStalled',
+        stalled: { check: stalled.check, silentMs: 600_000, finished }
       }
     })
   })

@@ -51,6 +51,7 @@ import {
   type CompareSpec,
   type Train,
   type TrainSpec,
+  type TreeEvidence,
   type VerificationEvidence,
   type WorkUnitOutcome,
   missingDirectoryOutput
@@ -1584,14 +1585,19 @@ const runCheck = <E, R>(
 
     const durationMs = ranUnredacted.ranMillis ?? (yield* Clock.currentTimeMillis) - startedAt
 
-    if ('stalled' in ranUnredacted) return yield* new CheckStalled({ check: check.name, after: ranUnredacted.stalled })
+    const exposed = 'exposed' in held ? held.exposed : []
+
+    if (exposed.length > 0) yield* redactCheckFiles(output, filesDir, exposed)
+
+    if ('stalled' in ranUnredacted) {
+      yield* keeper?.keep({ check: check.name, prefix: keeper.prefix, output, filesDir }) ?? Effect.void
+
+      return yield* new CheckStalled({ check: check.name, after: ranUnredacted.stalled })
+    }
 
     if (history !== undefined && ranUnredacted.exitCode !== undefined)
       yield* history.of.ran(historic, Duration.millis(durationMs))
-    const exposed = 'exposed' in held ? held.exposed : []
     const ran = { ...ranUnredacted, output: replacingSecrets(exposed)(ranUnredacted.output) }
-
-    if (exposed.length > 0) yield* redactCheckFiles(output, filesDir, exposed)
 
     const printed = ran.exitCode === 0 ? [] : yield* printedFailures(output)
     const failedInParallel = ran.exitCode === 0 ? [] : yield* parallelFailures(output)
@@ -1718,6 +1724,23 @@ type WarmBaseSource = {
   ) => Effect.Effect<string | undefined, Error, Effect.Services<ReturnType<RunCheckouts['checkout']>>>
 }
 
+/** What a verification's checks have come to, by tree, for a stalled one to give back with it. */
+const finishedChecks = () => {
+  const trees: { readonly at: Omit<TreeEvidence, 'checks'>; readonly checks: Map<string, CheckEvidence> }[] = []
+
+  return {
+    /** Notes each result at a tree; a later one of the same check takes the place of the one before. */
+    noting: (at: Omit<TreeEvidence, 'checks'>) => {
+      const checks = new Map<string, CheckEvidence>()
+      trees.push({ at, checks })
+
+      return (evidence: CheckEvidence) =>
+        Effect.sync(() => void checks.set(`${evidence.name}\u0000${evidence.command}`, evidence))
+    },
+    found: () => trees.flatMap(({ at, checks }) => (checks.size === 0 ? [] : [{ ...at, checks: [...checks.values()] }]))
+  }
+}
+
 const runChecks = <E, R>(
   worktree: string,
   checks: VerificationWorkUnit['checks'],
@@ -1728,7 +1751,8 @@ const runChecks = <E, R>(
   services: CheckServices,
   setup: SetupStep | undefined,
   warmBase?: WarmBaseSource,
-  concurrency = 1
+  concurrency = 1,
+  finished: (ran: RanCheck) => Effect.Effect<void> = () => Effect.void
 ) =>
   Effect.gen(function* () {
     const due = checks.filter(
@@ -1801,7 +1825,7 @@ const runChecks = <E, R>(
                 done: Deferred.succeed(ownGate, undefined)
               }
 
-        return runCheck(worktree, check, run, keeper, services, postgres, keepGate)
+        return Effect.tap(runCheck(worktree, check, run, keeper, services, postgres, keepGate), finished)
       },
       { concurrency: checkConcurrency }
     )
@@ -3815,6 +3839,7 @@ export const verificationExecutor =
 
       // Only a Verification that runs a command, a measure or checks is watched: the modes above run no check process.
       const watched = input.checksUnderWay?.watching(work.id) ?? (execution => execution)
+      const finished = finishedChecks()
 
       return yield* watched(
         Effect.scoped(
@@ -4346,8 +4371,16 @@ export const verificationExecutor =
               )
 
             const comparable = headTree !== baselineTree
+            const headRevision = yield* commitOf(head)
+            const noteAtHead = finished.noting({ revision: headRevision, tree: headTree, setup })
 
-            const baselineRevision = comparable ? (yield* gitAt(baseline)('rev-parse', 'HEAD')).trim() : undefined
+            const baselineRevision = comparable ? yield* commitOf(baseline) : undefined
+
+            const noteAtBaseline = finished.noting({
+              revision: baselineRevision ?? headRevision,
+              tree: baselineTree,
+              setup
+            })
 
             // A failure stored before a fresh service could judge it, as a baseline's is, runs again at the head.
             const headKnown = known.filter(
@@ -4417,7 +4450,8 @@ export const verificationExecutor =
               services(work.id),
               atBase.setup,
               warmBaseContext,
-              headConcurrency
+              headConcurrency,
+              ran => noteAtHead(ran.evidence)
             ).pipe(Effect.scoped)
 
             const failedOnPostgres = firstHead.filter(
@@ -4562,6 +4596,10 @@ export const verificationExecutor =
 
             if (comparable) yield* ownRepositoryFor(baseline, baselineDue)
 
+            /** Whether a run of some tests' files alone says too little of them, so the whole check runs instead. */
+            const isUntoldRun = (ran: RanCheck) =>
+              narrowed.some(ask => sameCheck(ask.check)(ran.evidence) && !ask.toldBy(ran))
+
             const runAtBaseline = (due: readonly SelectedCheck[], name: string, stored = baselineKnown) => {
               const dueCount = due.filter(
                 check =>
@@ -4584,15 +4622,14 @@ export const verificationExecutor =
                 services(`${work.id}-${name}`),
                 atBase.setup,
                 warmBaseContext,
-                baselineConcurrency
+                baselineConcurrency,
+                ran => (isUntoldRun(ran) ? Effect.void : noteAtBaseline(ran.evidence))
               ).pipe(Effect.scoped)
             }
 
             const firstAtBaseline = comparable ? yield* runAtBaseline(atBaselineToo, 'baseline') : []
 
-            const untold = firstAtBaseline.filter(ran =>
-              narrowed.some(ask => sameCheck(ask.check)(ran.evidence) && !ask.toldBy(ran))
-            )
+            const untold = firstAtBaseline.filter(isUntoldRun)
 
             const isUntold = (ask: BaselineAsk) =>
               ask.asks === 'files' && untold.some(ran => sameCheck(ask.check)(ran.evidence))
@@ -4623,8 +4660,6 @@ export const verificationExecutor =
               yield* Effect.ignore(
                 checkouts.removeWorktree({ runId: work.runId, id: `${work.id}-baseline` }, work.repoBinding)
               )
-
-            const headRevision = (yield* gitAt(head)('rev-parse', 'HEAD')).trim()
 
             /** The check run once more at the head's revision, in a clean checkout with a fresh install and service. */
             const onFreshService = (
@@ -4872,17 +4907,25 @@ export const verificationExecutor =
 
             const ranHeadChecks = yield* Effect.forEach(
               firstHead,
-              (ran, index) => Effect.map(settledHead(ran, index + 1), settled => withComparison(ran, settled)),
+              (ran, index) =>
+                settledHead(ran, index + 1).pipe(
+                  Effect.map(settled => withComparison(ran, settled)),
+                  Effect.tap(noteAtHead)
+                ),
               { concurrency: checkConcurrency }
             )
 
             const recheckedHeadChecks = yield* Effect.forEach(
               heldHead,
               (held, index) =>
-                Effect.map(settledHead(held, firstHead.length + index + 1), settled => {
-                  const evidence = withComparison(held, settled)
+                Effect.gen(function* () {
+                  const evidence = withComparison(held, yield* settledHead(held, firstHead.length + index + 1))
 
-                  return evidence === held.evidence ? [] : [{ ...evidence, rechecked: true }]
+                  if (evidence === held.evidence) return []
+                  const rechecked = { ...evidence, rechecked: true }
+                  yield* noteAtHead(rechecked)
+
+                  return [rechecked]
                 }),
               { concurrency: checkConcurrency }
             )
@@ -4941,6 +4984,10 @@ export const verificationExecutor =
               }
             } satisfies WorkUnitOutcome
           })
+        )
+      ).pipe(
+        Effect.catchTag('CheckStalled', ({ check, after }) =>
+          Effect.fail(new CheckStalled({ check, after, finished: finished.found() }))
         )
       )
     }).pipe(

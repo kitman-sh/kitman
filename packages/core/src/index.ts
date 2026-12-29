@@ -84,6 +84,8 @@ export * from './test-report'
 
 export * from './check-log'
 
+export * from './check-stall'
+
 export * from './parallel-output'
 
 export * from './external-effect'

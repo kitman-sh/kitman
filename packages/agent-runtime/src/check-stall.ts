@@ -4,6 +4,7 @@ import * as Data from 'effect/Data'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import type { ChildProcessSpawner } from 'effect/process'
+import type { TreeEvidence } from '@kitman/core'
 import { runCommand, totalCpuTime, type CpuTime, type StallWatch } from './command'
 
 /** How long any check may go without output or CPU time before it is taken as stalled. */
@@ -44,6 +45,8 @@ export const makeCheckHistory = (options?: { readonly floor?: Duration.Input }):
 export class CheckStalled extends Data.TaggedError('CheckStalled')<{
   readonly check: string
   readonly after: Duration.Duration
+  /** What the verification's other checks came to before it, by tree. */
+  readonly finished?: readonly TreeEvidence[]
 }> {
   override get message() {
     return `${this.check} made no progress, with no output and no CPU time, for ${Duration.format(this.after)}. The Runner ended it as an infrastructure failure.`

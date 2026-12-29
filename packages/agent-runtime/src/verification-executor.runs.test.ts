@@ -299,6 +299,31 @@ describe('verificationExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('fails a stalled check with what the checks before it came to', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const failure = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        checkHistory: makeCheckHistory({ floor: '1 second' })
+      })({
+        ...work(host.origin, host.revision),
+        checks: [
+          { name: 'passes', command: 'echo fine' },
+          { name: 'hangs', command: 'echo waits for a lock; sleep 60' }
+        ]
+      }).pipe(Effect.flip)
+
+      expect(failure).toMatchObject({
+        check: 'hangs',
+        finished: [{ revision: host.revision, checks: [{ name: 'passes', status: 'passed', outputTail: 'fine\n' }] }]
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('watches a Verification while it runs, with a check under way only while a check process runs', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

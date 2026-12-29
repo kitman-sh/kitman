@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { alignCheckLogColumns, formatBytes, runFileContentBytes } from '@kitman/core/browser'
+import { alignCheckLogColumns, formatBytes, runFileContentBytes, runFileTryWords } from '@kitman/core/browser'
 import type { RunFileLinks } from '~/utils/run-file-links'
 import { runFileMakers, type ShownFile } from '~/utils/run-files'
 
@@ -568,7 +568,7 @@ watch(confirming, async isConfirming => {
           </div>
           <dl class="kitman-viewer-facts">
             <dt>Step</dt>
-            <dd>{{ file.step }}</dd>
+            <dd>{{ [file.step, ...runFileTryWords(file)].join(', ') }}</dd>
             <dt>Kept</dt>
             <dd><CommonTimestamp :at="file.createdAt" /></dd>
             <dt>Size</dt>
