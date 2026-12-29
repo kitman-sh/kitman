@@ -661,8 +661,9 @@ slots, so agents waiting on a model never take a slot from checks, and checks ne
 A Loop, a defined Step or a single Step can declare another class with `resourceClass`. The one nearest the Step applies.
 
 Both settings cap each Runner process, not the Runner: a Runner with several replicas runs up to that many on each
-replica. With `auto`, `computeConcurrency` is one Work Unit per 3 effective cores, rounded up, and no more than one per 4
-GiB of 80% of its memory. The Runner reports the number it applies, so its page shows `auto` with that number. A Runner's
+replica. With `auto`, `computeConcurrency` is as many Work Units as fit in 85% of its effective cores and 80% of its
+memory when each takes the 3 cores and 6 GiB a full check was measured to need, and at least one: 4 on 24 cores and 31
+GiB. The Runner reports the number it applies, so its page shows `auto` with that number. A Runner's
 effective cores are those its affinity allows, lowered to the lowest `cpu.max` quota of its own cgroup and those above
 it. A Runner running as its service is in its slice (below), so a CPU limit set on the slice counts too.
 
@@ -670,7 +671,7 @@ it. A Runner running as its service is in its slice (below), so a CPU limit set 
 new `compute` work while it waits or runs, and starts it once the `compute` work the process was running ends. `io` work
 keeps running and is claimed as usual. Each wait ends at once when its lease is lost, its Run is stopped or the Runner
 stops. Other replicas, and other Runners on the same machine, are not held back. Each Verification's result holds the
-`environment` it ran in: the machine's cores, memory and load averages, and the other Work Units its process ran, with how
+`environment` it ran in: the cores it may use, the machine's cores, memory and load averages, and the other Work Units its process ran, with how
 many of them were `compute`, as they were when it started and when it finished.
 
 A check an agent runs with `kitman verify` waits for a free `compute` slot of its Runner too, unless its own Step is
