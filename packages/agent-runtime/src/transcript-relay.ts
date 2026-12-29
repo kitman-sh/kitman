@@ -1066,6 +1066,9 @@ export const transcriptRelay = (input: {
   /** How far the session had got when last looked at without being read. */
   let lastSeen: number | undefined
   const asking = new Set<string>()
+  let calledTool = false
+  /** When the last look that found no tool call began, or the attempt before any look. */
+  let uncalledAt = input.startedAt
   const refusedHosts = new Set<string>()
   /** OpenCode's scripts still running, which may wait on a person inside; only Kitman knows whether one does. */
   const scripts = new Set<string>()
@@ -1114,6 +1117,8 @@ export const transcriptRelay = (input: {
 
       for (const event of events)
         if (event.kind === 'tool_call') {
+          calledTool = true
+
           if (waitsOnPerson(event.name)) remembered(asking, event.callId)
 
           if (input.harness === 'opencode' && event.name === opencodeScriptTool) remembered(scripts, event.callId)
@@ -1565,6 +1570,14 @@ export const transcriptRelay = (input: {
       )
     )
 
+  const lookedForCalls = <E, R>(look: Effect.Effect<void, E, R>) =>
+    Effect.gen(function* () {
+      const began = yield* Clock.currentTimeMillis
+      yield* look
+
+      if (!calledTool) uncalledAt = began
+    })
+
   return {
     record,
     recordRefusedHosts,
@@ -1575,6 +1588,8 @@ export const transcriptRelay = (input: {
         now => asking.size === 0 && progressAt !== undefined && now - progressAt >= millis
       ),
     asking: Effect.sync(() => asking.size > 0),
+    /** A time before the agent's first tool call in this attempt, by which its Harness had started; undefined without one. */
+    beforeFirstCall: Effect.sync(() => (calledTool ? uncalledAt : undefined)),
     scriptRunning: Effect.sync(() => scripts.size > 0),
     /** What the Harness said, once the session has shown the API refused its login. */
     loginLost: Effect.sync(() => loginLost),
@@ -1614,10 +1629,12 @@ export const transcriptRelay = (input: {
     /**
      * Records what the session gained since the last read and sends what is unsent: a file's whole lines, or
      * OpenCode's parts as each runs or settles. 2.2 keeps parts in their messages, so its cursor is a message and an
-     * ordinal in it.
+     * ordinal in it. `undefined` is a session not there yet.
      */
-    read: (source: TranscriptSource) =>
+    read: (source: TranscriptSource | undefined) =>
       Effect.gen(function* () {
+        if (source === undefined) return
+
         if (sandboxed(source)) return yield* lookAt(source)
 
         if (source.kind === 'opencode_v2') {
@@ -1675,6 +1692,7 @@ export const transcriptRelay = (input: {
 
         yield* drain
       }).pipe(
+        lookedForCalls,
         Effect.catch(error => Effect.logWarning('runner_transcript_unread', error.message)),
         Effect.andThen(flush)
       ),
