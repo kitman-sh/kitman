@@ -111,9 +111,9 @@ const renameToTrash = (admin: pg.Client, database: string) =>
   ).pipe(Effect.retry({ schedule: Schedule.spaced('50 millis'), times: 10 }), Effect.ignore)
 
 /**
- * Drops a scratch database at once where the server does not fsync, as a check's Postgres in memory, which would fill up
- * before a next run dropped the trash. Elsewhere a drop waits on a checkpoint of every dirty buffer on the server, seconds
- * while other suites write, so `dropTrash` drops the trash together before the next run.
+ * Drops a scratch database at once where the server does not fsync, as a check's Postgres in memory, which trash would
+ * fill up. Elsewhere a drop waits on a checkpoint of every dirty buffer on the server, seconds while other suites write;
+ * a rename does not, and `dropTrash` drops the trash beside the tests.
  */
 const discard = (admin: pg.Client, database: string) =>
   Effect.gen(function* () {

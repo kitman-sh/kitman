@@ -29,7 +29,7 @@ import { tmpdir } from 'node:os'
 import { repositoryClone, runCheckouts, type ForgeAccess } from './agent-step-executor'
 import { settleCheckout } from './checkout-git'
 import { runCommand } from './command'
-import { contendedReference } from './contended-reference.test-support'
+import { contendedReference, withoutRetryWaits } from './contended-reference.test-support'
 import { type StartCheckDocker } from './check-docker'
 import type { StartCheckPostgres } from './check-postgres'
 import { processAlive, startsDetachedSleep, stopProcess } from './detached-process.test-support'
@@ -317,7 +317,7 @@ describe('a fetch another git process keeps a reference from', () => {
           message: expect.stringContaining("feature.lock': File exists")
         })
         expect(yield* contended.reads).toBe(5)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(withoutRetryWaits, Effect.scoped, Effect.provide(BunServices.layer)),
     90_000
   )
 })
@@ -2634,7 +2634,7 @@ describe('running a command', () => {
         expect(yield* inOrigin('merge-base', '--is-ancestor', pushedMeanwhile, branch)).toBe('')
         expect(yield* fs.readFileString(`${rootDir}/ran`)).toBe('ran\n')
         expect(yield* contended.reads).toBe(readsBeforeItRuns + triesOfOneFetch + 1)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(withoutRetryWaits, Effect.scoped, Effect.provide(BunServices.layer)),
     90_000
   )
 

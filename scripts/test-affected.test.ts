@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
@@ -10,24 +11,24 @@ import { restCommands } from './test-rest'
 import {
   affectedCommands,
   changedFiles,
+  choiceAt,
+  choiceLines,
   commandArgv,
+  endedEarly,
   isDocOnlyChange,
   mergeBase,
   needsDbMigrate,
-  suites
+  resultsIn,
+  runWithin,
+  suites,
+  vitestFilesOf
 } from './test-affected'
-
-// Each fixture starts Vitest, which is slow on a busy machine.
-setDefaultTimeout(60_000)
+import { chooseTests } from './test-distance'
 
 const root = `${import.meta.dir}/..`
 
 const decodePackageScripts = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Struct({ scripts: Schema.Record(Schema.String, Schema.String) }))
-)
-
-const decodeReport = Schema.decodeEffect(
-  Schema.fromJsonString(Schema.Struct({ testResults: Schema.Array(Schema.Struct({ name: Schema.String })) }))
 )
 
 describe('affectedCommands', () => {
@@ -45,11 +46,15 @@ describe('affectedCommands', () => {
     }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 
   test('narrows each runner to the imports of what changed, batches script tests, and runs a suite whole for a file it only reads', () => {
-    const commands = affectedCommands('abc', ['kits/software-engineering/agents/reviewer.md'])
+    const commands = affectedCommands(
+      'abc',
+      ['kits/software-engineering/agents/reviewer.md'],
+      ['packages/core/src/a.test.ts', 'packages/core/src/b.test.ts']
+    )
 
-    if (commands === 'all') throw new Error('A Kit agent runs every test')
-
-    expect(commands).toContain('bun run test:vitest --changed=abc')
+    expect(commands).toContain(
+      'bun run test:vitest --passWithNoTests packages/core/src/a.test.ts packages/core/src/b.test.ts'
+    )
     expect(commands).toContain('bun run --filter @kitman-sh/software-engineering test')
     expect(commands).not.toContain('bun packages/agent-runtime/scripts/generate-kitman-skill.ts --check')
 
@@ -63,9 +68,9 @@ describe('affectedCommands', () => {
   })
 
   test('batches script tests matched by reads separately from --changed script tests', () => {
-    const commands = affectedCommands('abc', ['scripts/lint-code.ts'])
+    const commands = affectedCommands('abc', ['scripts/lint-code.ts'], [])
 
-    if (commands === 'all') throw new Error('A script change runs every test')
+    expect(commands.filter(command => command.includes('vitest'))).toEqual([])
 
     const batched = commands.filter(command => command.startsWith('bun test --timeout=60000 '))
 
@@ -142,7 +147,7 @@ describe('affectedCommands', () => {
   test('skips all suites for unreferenced docs, while keeping docs that tests or generators read', () => {
     expect(isDocOnlyChange(['docs/adr/0001-a.md', 'docs/adr/0002-b.md'])).toBe(true)
     expect(isDocOnlyChange(['docs/agents/development.md'])).toBe(true)
-    expect(affectedCommands('abc', ['docs/adr/0001-a.md', 'docs/adr/0002-b.md'])).toEqual([])
+    expect(affectedCommands('abc', ['docs/adr/0001-a.md', 'docs/adr/0002-b.md'], [])).toEqual([])
 
     expect(isDocOnlyChange(['docs/loops/authoring.md'])).toBe(false)
     expect(isDocOnlyChange(['docs/operations/deploy.md'])).toBe(false)
@@ -170,14 +175,161 @@ describe('affectedCommands', () => {
     expect(needsDbMigrate(['apps/web/app/pages/index.vue'])).toBe(true)
   })
 
-  test('runs every test for a change to the workspaces or the test setup, and none for no change', () => {
-    expect(affectedCommands('abc', ['packages/core/package.json'])).toBe('all')
-    expect(affectedCommands('abc', ['docs/a.md', 'bun.lock'])).toBe('all')
-    expect(affectedCommands('abc', [])).toEqual([])
+  test('runs each other suite whole for a change to the dependencies or a manifest, which `bun test` cannot follow', () => {
+    for (const file of ['bun.lock', 'package.json', 'packages/core/package.json']) {
+      const commands = affectedCommands('abc', [file], [])
+
+      expect(commands).toContain('bun run --filter @kitman-sh/software-engineering test')
+      expect(commands.join(' ')).toContain('./scripts/test-affected.test.ts')
+      expect(commands.join(' ')).not.toContain('--changed')
+    }
+  })
+
+  test('runs nothing for no change', () => {
+    expect(affectedCommands('abc', [], [])).toEqual([])
   })
 })
 
-/** A repository of two workspaces, `core` and `web`, whose `main` is pushed to an origin, with this one's packages. */
+test('chooses among the files Vitest runs', () => {
+  const run = ['apps/web/app/a.nuxt.test.ts', 'packages/core/src/a.test.ts', 'scripts/vitest-shard-sequencer.test.ts']
+
+  const others = [
+    'apps/cli/src/environments-engine.test.ts',
+    'apps/cli/src/environments.test-support.ts',
+    'kits/software-engineering/src/plan.test.ts',
+    'packages/loop-docs/src/a.test.ts',
+    'packages/npm-release/src/a.test.ts',
+    'scripts/test-rest.test.ts'
+  ]
+
+  expect(vitestFilesOf([...run, ...others])).toEqual(run)
+})
+
+describe('chooseTests', () => {
+  const chosen = (options: Partial<Parameters<typeof chooseTests>[0]>) =>
+    chooseTests({ tests: [], distanceOf: new Map(), changed: [], workers: 1, weights: {}, ...options })
+
+  test('takes the nearest first, in the packages of the change before others, while the workers have time', () => {
+    const { run, left } = chosen({
+      tests: [
+        'packages/b/far.test.ts',
+        'packages/b/near.test.ts',
+        'packages/a/near.test.ts',
+        'packages/a/none.test.ts'
+      ],
+      distanceOf: new Map([
+        ['packages/b/far.test.ts', 2],
+        ['packages/b/near.test.ts', 1],
+        ['packages/a/near.test.ts', 1]
+      ]),
+      changed: ['packages/a/a.ts'],
+      weights: { 'packages/b/far.test.ts': 30, 'packages/b/near.test.ts': 30, 'packages/a/near.test.ts': 30 }
+    })
+
+    expect(run).toEqual(['packages/a/near.test.ts', 'packages/b/near.test.ts'])
+    expect(left).toEqual(['packages/b/far.test.ts'])
+  })
+
+  test('takes a changed test whatever it takes, and leaves out another that one worker cannot finish', () => {
+    const own = 'packages/a/own.test.ts'
+    const long = 'packages/a/long.test.ts'
+
+    const choice = chosen({
+      tests: [own, long],
+      distanceOf: new Map([
+        [own, 0],
+        [long, 1]
+      ]),
+      changed: [own],
+      workers: 8,
+      weights: { [own]: 900, [long]: 90 }
+    })
+
+    expect(choice.run).toEqual([own])
+    expect(choice.left).toEqual([long])
+    expect(choiceLines([own], choice).join('\n')).toContain('The changed test files alone take 900 s')
+  })
+
+  test('chooses among all tests, some of each package, for a change to the dependencies', () => {
+    const tests = ['a1', 'a2', 'b1', 'b2'].map(name => `packages/${name[0]}/${name}.test.ts`)
+    const weights = Object.fromEntries(tests.map(file => [file, 30]))
+    const { run } = chosen({ tests, changed: ['bun.lock'], weights })
+
+    expect(run).toEqual(['packages/a/a1.test.ts', 'packages/b/b1.test.ts'])
+    expect(chosen({ tests: tests.toReversed(), changed: ['bun.lock'], weights }).run).toEqual(run)
+  })
+})
+
+describe('a run its time limit ended', () => {
+  const results = resultsIn(
+    '<testsuite name="packages/a/a.test.ts" timestamp="t" tests="2" failures="0" errors="0" skipped="0" time="12.4">'
+  )
+
+  test('passes with the results so far, and says what is left to CI and what was slow', () => {
+    const { passed, lines } = endedEarly({
+      files: ['packages/a/a.test.ts', 'packages/a/b.test.ts'],
+      changed: ['packages/a/a.ts'],
+      results,
+      suites: []
+    })
+
+    expect(passed).toBe(true)
+    expect(lines.join('\n')).toContain('packages/a/a.test.ts (12 s)')
+    expect(lines.join('\n')).toContain('the merge: packages/a/b.test.ts')
+  })
+
+  test('fails when no test file finished', () => {
+    const { passed, lines } = endedEarly({
+      files: ['packages/a/a.test.ts'],
+      changed: ['packages/a/a.ts'],
+      results: [],
+      suites: []
+    })
+
+    expect(passed).toBe(false)
+    expect(lines.join('\n')).toContain('no test file finished')
+  })
+
+  test('ends with all it started, and says which commands had not ended', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-test-affected-' })
+      const script = `${directory}/long.sh`
+      yield* fs.writeFileString(
+        script,
+        `echo $$ >>"${directory}/pids"\nsleep 60 &\necho $! >>"${directory}/pids"\nwait\n`
+      )
+
+      const running = yield* runWithin(['true', `sh ${script}`], {
+        limit: Duration.seconds(2),
+        runFiles: directory,
+        budget: undefined
+      })
+
+      expect(running).toEqual([`sh ${script}`])
+
+      const pids = (yield* fs.readFileString(`${directory}/pids`)).trim().split('\n')
+      expect(pids).toHaveLength(2)
+
+      // One killed may stay a zombie until its new parent collects it.
+      for (const pid of pids)
+        expect(Bun.spawnSync(['ps', '-o', 'stat=', '-p', pid]).stdout.toString()).not.toMatch(/^[^Z\s]/u)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise))
+
+  test('fails when a changed test or another suite did not finish, or a finished one failed', () => {
+    const given = { files: ['packages/a/a.test.ts'], changed: ['packages/a/a.test.ts'], results, suites: [] }
+
+    expect(endedEarly(given).passed).toBe(true)
+    expect(endedEarly({ ...given, results: [] }).passed).toBe(false)
+    expect(endedEarly({ ...given, suites: ['bun run test:lint-code'] }).passed).toBe(false)
+
+    const failed = resultsIn('<testsuite name="packages/a/a.test.ts" tests="2" failures="1" errors="0" time="1">')
+
+    expect(endedEarly({ ...given, results: failed }).passed).toBe(false)
+  })
+})
+
+/** A repository of two workspaces, `packages/core` and `apps/web`, whose `main` is pushed to an origin. */
 const fixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -200,22 +352,22 @@ const fixture = Effect.gen(function* () {
   const testing = (module: string) =>
     `import { expect, it } from 'vitest'\nimport { value } from '${module}'\nit('has a value', () => expect(value).toBeGreaterThan(0))\n`
 
-  yield* fs.symlink(path.join(root, 'node_modules'), path.join(repo, 'node_modules'))
-
   yield* write({
-    '.gitignore': 'node_modules\n.vitest-cache\n',
-    // Its own module cache: the one in the shared node_modules is cleared by any other Vitest that starts meanwhile.
-    'vitest.config.js':
-      "export default { test: { projects: ['core', 'web'], fsModuleCachePath: `${import.meta.dirname}/.vitest-cache` } }\n",
-    'core/package.json': '{ "name": "core", "type": "module" }',
-    'web/package.json': '{ "name": "web", "type": "module" }',
-    'core/a.ts': 'export const value = 1\n',
-    'core/b.ts': 'export const value = 2\n',
-    'web/page.ts': "export { value } from '../core/a'\n",
-    'core/a.test.ts': testing('./a'),
-    'core/b.test.ts': testing('./b'),
-    'web/page.test.ts': testing('./page'),
-    'web/other.test.ts': testing('../core/b'),
+    'packages/core/package.json': '{ "name": "core", "type": "module" }',
+    'packages/core/a.ts': 'export const value = 1\n',
+    'packages/core/b.ts': 'export const value = 2\n',
+    'packages/core/start.fixture.ts': 'export {}\n',
+    'packages/core/a.test.ts': testing('./a'),
+    'packages/core/b.test.ts': testing('./b'),
+    'packages/core/start.test.ts': "import 'vitest'\nBun.spawn(['bun', `${import.meta.dirname}/start.fixture.ts`])\n",
+    'apps/web/page.ts': "export { value } from '../../packages/core/a'\n",
+    'apps/web/page.test.ts': testing('./page'),
+    'apps/web/other.test.ts': testing('../../packages/core/b'),
+    'apps/web/app/components/tasks/TaskPage.vue':
+      '<script setup lang="ts">\nimport { value } from \'~/value\'\n</script>\n',
+    'apps/web/app/value.ts': 'export const value = 5\n',
+    'apps/web/app/pages/task.vue': '<template><TasksTaskPage /></template>\n',
+    'apps/web/app/pages/task.nuxt.test.ts': testing('./task.vue'),
     'README.md': 'read me\n'
   })
 
@@ -227,30 +379,12 @@ const fixture = Effect.gen(function* () {
   yield* git('push', '--quiet', 'origin', 'main')
   yield* git('switch', '--quiet', '-c', 'feature')
 
-  /** The test files Vitest runs for what changed. */
+  /** The Vitest test files chosen for what changed. */
   const ran = Effect.gen(function* () {
     const base = Option.getOrThrow(yield* mergeBase(repo, Option.none()))
-    const report = path.join(origin, 'report.json')
+    const { run } = yield* choiceAt(repo, yield* changedFiles(repo, base), 1)
 
-    const vitest = Bun.spawnSync(
-      [
-        'bun',
-        '--bun',
-        'vitest',
-        'run',
-        `--changed=${base}`,
-        '--reporter=default',
-        '--reporter=json',
-        `--outputFile.json=${report}`
-      ],
-      { cwd: repo }
-    )
-
-    expect(vitest.exitCode, `${vitest.stdout.toString()}${vitest.stderr.toString()}`).toBe(0)
-
-    const { testResults } = yield* decodeReport(yield* fs.readFileString(report))
-
-    return testResults.map(result => path.relative(repo, result.name)).toSorted()
+    return run
   })
 
   return { repo, git, write, ran }
@@ -263,15 +397,51 @@ describe('a change on a branch', () => {
   test('runs the tests that import a changed module, directly or through another workspace, and no others', () =>
     inFixture(({ git, write, ran }) =>
       Effect.gen(function* () {
-        yield* write({ 'core/a.ts': 'export const value = 3\n' })
-        expect(yield* ran).toEqual(['core/a.test.ts', 'web/page.test.ts'])
+        yield* write({ 'packages/core/a.ts': 'export const value = 3\n' })
+        expect(yield* ran).toEqual(['packages/core/a.test.ts', 'apps/web/page.test.ts'])
 
         yield* git('commit', '--quiet', '--all', '-m', 'change a')
-        expect(yield* ran).toEqual(['core/a.test.ts', 'web/page.test.ts'])
+        expect(yield* ran).toEqual(['packages/core/a.test.ts', 'apps/web/page.test.ts'])
       })
     ))
 
-  test('runs no test and passes when nothing imports what changed', () =>
+  test('runs the tests of a program they start, and of a component Nuxt imports by its name', () =>
+    inFixture(({ write, ran }) =>
+      Effect.gen(function* () {
+        yield* write({ 'packages/core/start.fixture.ts': 'export const other = 1\n' })
+        expect(yield* ran).toEqual(['packages/core/start.test.ts'])
+
+        yield* write({ 'apps/web/app/value.ts': 'export const value = 6\n' })
+        expect(yield* ran).toEqual(['packages/core/start.test.ts', 'apps/web/app/pages/task.nuxt.test.ts'])
+      })
+    ))
+
+  test('runs, for a workspace manifest, the tests of that workspace and those that depend on it, and no others', () =>
+    inFixture(({ write, ran }) =>
+      Effect.gen(function* () {
+        yield* write({ 'packages/core/package.json': '{ "name": "core", "type": "module", "version": "2.0.0" }' })
+
+        expect(yield* ran).toEqual([
+          'packages/core/a.test.ts',
+          'packages/core/b.test.ts',
+          'packages/core/start.test.ts',
+          'apps/web/other.test.ts',
+          'apps/web/page.test.ts'
+        ])
+      })
+    ))
+
+  test('leaves out a test deleted since the last commit', () =>
+    inFixture(({ repo, write, ran }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        yield* write({ 'packages/core/a.ts': 'export const value = 3\n' })
+        yield* fs.remove(`${repo}/packages/core/a.test.ts`)
+        expect(yield* ran).toEqual(['apps/web/page.test.ts'])
+      })
+    ))
+
+  test('runs no test when nothing imports what changed', () =>
     inFixture(({ write, ran }) =>
       Effect.gen(function* () {
         yield* write({ 'README.md': 'changed\n' })
@@ -285,16 +455,16 @@ describe('a change on a branch', () => {
         const forked = yield* git('rev-parse', 'main')
 
         yield* git('switch', '--quiet', 'main')
-        yield* write({ 'core/b.ts': 'export const value = 9\n' })
+        yield* write({ 'packages/core/b.ts': 'export const value = 9\n' })
         yield* git('commit', '--quiet', '--all', '-m', 'target moved')
         const target = yield* git('rev-parse', 'HEAD')
         yield* git('switch', '--quiet', 'feature')
-        yield* write({ 'web/new file.ts': 'export {}\n', 'core/a.ts': 'export const value = 4\n' })
+        yield* write({ 'apps/web/new file.ts': 'export {}\n', 'packages/core/a.ts': 'export const value = 4\n' })
 
         const base = yield* mergeBase(repo, Option.some(target))
 
         expect(base).toEqual(Option.some(forked))
-        expect(yield* changedFiles(repo, forked)).toEqual(['core/a.ts', 'web/new file.ts'])
+        expect(yield* changedFiles(repo, forked)).toEqual(['packages/core/a.ts', 'apps/web/new file.ts'])
         expect(yield* mergeBase(repo, Option.some('no-such-commit'))).toEqual(Option.none())
       })
     ))
