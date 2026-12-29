@@ -1,4 +1,12 @@
-import { repoBindings, runFiles, runs, stepAttemptCheckpoints, stepAttempts, workUnits } from '@kitman/db'
+import {
+  repoBindings,
+  runFiles,
+  runs,
+  runVerifications,
+  stepAttemptCheckpoints,
+  stepAttempts,
+  workUnits
+} from '@kitman/db'
 import { and, desc, eq, exists, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from 'drizzle-orm'
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { conversationSessionName } from '@kitman/core/harness-session'
@@ -233,10 +241,21 @@ const settledFor = (runnerId: string) =>
     )
   )
 
-/** The `settledFor` checkpoints, with the repository each ref is on. */
+/** The finished work verifications held for a person, of the Runs `settledFor` lists. */
+const settledHeldWorkFor = (runnerId: string) =>
+  Effect.map(doneWithCheckpoints, done =>
+    and(
+      runnerServesTeamRun(runnerId, { workspaceId: runs.workspaceId, teamId: runs.teamId, runId: runs.id }),
+      done,
+      isNotNull(runVerifications.heldWorkJson),
+      inArray(runVerifications.status, [...settled])
+    )
+  )
+
+/** The `settledFor` checkpoints, and the refs of verifications' held work under their ids, with the repository each is on. */
 export const settledCheckpoints = (db: KitmanDbValue, runnerId: string, limit: number) =>
-  Effect.flatMap(settledFor(runnerId), forRunner =>
-    db
+  Effect.gen(function* () {
+    const ofSteps = yield* db
       .select({
         stepAttemptId: stepAttemptCheckpoints.stepAttemptId,
         ref: stepAttemptCheckpoints.ref,
@@ -246,9 +265,25 @@ export const settledCheckpoints = (db: KitmanDbValue, runnerId: string, limit: n
       .innerJoin(runs, eq(runs.id, stepAttemptCheckpoints.runId))
       .innerJoin(stepAttempts, eq(stepAttempts.id, stepAttemptCheckpoints.stepAttemptId))
       .leftJoin(repoBindings, eq(repoBindings.id, stepAttemptCheckpoints.repoBindingId))
-      .where(forRunner)
+      .where(yield* settledFor(runnerId))
       .limit(limit)
-  )
+
+    if (ofSteps.length === limit) return ofSteps
+
+    const ofVerifications = yield* db
+      .select({
+        stepAttemptId: runVerifications.id,
+        ref: sql<string>`${runVerifications.heldWorkJson}->>'ref'`,
+        repoBinding: repoBindings
+      })
+      .from(runVerifications)
+      .innerJoin(runs, eq(runs.id, runVerifications.runId))
+      .innerJoin(repoBindings, eq(repoBindings.id, runVerifications.repoBindingId))
+      .where(yield* settledHeldWorkFor(runnerId))
+      .limit(limit - ofSteps.length)
+
+    return [...ofSteps, ...ofVerifications]
+  })
 
 /**
  * RepoBinding `repoBindingId` when Runner `runnerId` may serve it, and whether any of the `settledFor` checkpoints has
@@ -269,8 +304,17 @@ export const servedRepository = (db: KitmanDbValue, runnerId: string, repoBindin
         )
       )
 
+    const settledHeldWork = db
+      .select({ id: runVerifications.id })
+      .from(runVerifications)
+      .innerJoin(runs, eq(runs.id, runVerifications.runId))
+      .where(and(yield* settledHeldWorkFor(runnerId), eq(runVerifications.repoBindingId, repoBindingId)))
+
     const [served] = yield* db
-      .select({ repoBinding: repoBindings, hasSettledCheckpointRef: sql<boolean>`${exists(settledRef)}` })
+      .select({
+        repoBinding: repoBindings,
+        hasSettledCheckpointRef: sql<boolean>`(${exists(settledRef)} OR ${exists(settledHeldWork)})`
+      })
       .from(repoBindings)
       .where(and(eq(repoBindings.id, repoBindingId), runnerServesRepository(runnerId, repoBindings)))
       .limit(1)
@@ -280,11 +324,19 @@ export const servedRepository = (db: KitmanDbValue, runnerId: string, repoBindin
 
 /** Holds while a checkpoint of any Run, settled or not, has its ref in the repository. */
 export const hasCheckpointRef = (db: Pick<KitmanDbValue, 'select'>, repoBindingId: AnyPgColumn) =>
-  exists(
-    db
-      .select({ stepAttemptId: stepAttemptCheckpoints.stepAttemptId })
-      .from(stepAttemptCheckpoints)
-      .where(and(eq(stepAttemptCheckpoints.repoBindingId, repoBindingId), isNotNull(stepAttemptCheckpoints.ref)))
+  or(
+    exists(
+      db
+        .select({ stepAttemptId: stepAttemptCheckpoints.stepAttemptId })
+        .from(stepAttemptCheckpoints)
+        .where(and(eq(stepAttemptCheckpoints.repoBindingId, repoBindingId), isNotNull(stepAttemptCheckpoints.ref)))
+    ),
+    exists(
+      db
+        .select({ id: runVerifications.id })
+        .from(runVerifications)
+        .where(and(eq(runVerifications.repoBindingId, repoBindingId), isNotNull(runVerifications.heldWorkJson)))
+    )
   )
 
 /** Deletes settled Runs' checkpoints whose refs are gone, and marks their sessions' files for disposal. */
@@ -293,6 +345,20 @@ export const forgetCheckpoints = (db: KitmanDbValue, runnerId: string, stepAttem
     ? Effect.void
     : db.transaction(tx =>
         Effect.gen(function* () {
+          yield* tx
+            .update(runVerifications)
+            .set({ heldWorkJson: null })
+            .where(
+              inArray(
+                runVerifications.id,
+                tx
+                  .select({ id: runVerifications.id })
+                  .from(runVerifications)
+                  .innerJoin(runs, eq(runs.id, runVerifications.runId))
+                  .where(and(yield* settledHeldWorkFor(runnerId), inArray(runVerifications.id, [...stepAttemptIds])))
+              )
+            )
+
           const rows = yield* tx
             .select({
               stepAttemptId: stepAttemptCheckpoints.stepAttemptId,

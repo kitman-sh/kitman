@@ -13,7 +13,8 @@ import {
   runTicketsPayload,
   type PushEvent,
   type PushMessage,
-  type RunDisplayState
+  type RunDisplayState,
+  type RunnerVmWork
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
@@ -643,7 +644,7 @@ contract('ProgramRunStore journal against Postgres', () => {
   )
 
   it.live(
-    "offers an open Loop's program only to a shared Runner with docker, or a personal Runner, and carries the network",
+    "offers an open Loop's program only to a shared Runner that runs programs in docker, or a personal Runner, and carries the network",
     () =>
       Effect.gen(function* () {
         const shared = yield* run(admit(browserSlug))
@@ -651,6 +652,11 @@ contract('ProgramRunStore journal against Postgres', () => {
         expect(yield* run(Effect.flip(claimOnly(shared.id, browserDigest, undefined, ['host', 'srt'])))).toBeInstanceOf(
           TestFailure
         )
+        expect(
+          yield* run(
+            Effect.flip(claimOnly(shared.id, browserDigest, undefined, ['host', 'srt', 'docker'], ['programs']))
+          )
+        ).toBeInstanceOf(TestFailure)
         expect(yield* run(claimOnly(shared.id, browserDigest, undefined, ['host', 'srt', 'docker']))).toMatchObject({
           runId: shared.id,
           network: 'open'
@@ -1139,7 +1145,13 @@ contract('ProgramRunStore journal against Postgres', () => {
   )
 
   /** Claims this Run's orchestration, or fails when this Runner is not offered it. */
-  const claimOnly = (runId: string, loopDigest: string, owner?: string, sandboxBackends?: readonly string[]) =>
+  const claimOnly = (
+    runId: string,
+    loopDigest: string,
+    owner?: string,
+    sandboxBackends?: readonly string[],
+    inEnvironments?: readonly RunnerVmWork[]
+  ) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
 
@@ -1153,7 +1165,8 @@ contract('ProgramRunStore journal against Postgres', () => {
           idempotencyKey: createId(),
           leaseDurationSeconds: 60,
           ...(owner === undefined ? undefined : { personalOwnerUserId: owner }),
-          ...(sandboxBackends === undefined ? undefined : { sandboxBackends })
+          ...(sandboxBackends === undefined ? undefined : { sandboxBackends }),
+          ...(inEnvironments === undefined ? undefined : { inEnvironments })
         })
 
         if (claimed === undefined) break
@@ -3968,7 +3981,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       ])
 
       // A Run's manifest alone is its Loop's, picked out of a version that declares others around it.
-      let picked: readonly unknown[] = []
+      let picked: readonly (JsonValue | undefined)[] = []
 
       yield* run(
         withDb(db =>
@@ -3991,8 +4004,10 @@ contract('ProgramRunStore journal against Postgres', () => {
         ).pipe(Effect.flip)
       )
 
-      expect(picked[0]).toEqual(picked[1])
-      expect(picked[0]).toMatchObject({ id: taskReaderSlug, checkout: 'read' })
+      // Read for many Runs at once, it leaves out the outline, which is most of it.
+      expect(picked[0]).toMatchObject({ id: taskReaderSlug, checkout: 'read', outline: expect.any(Array) })
+      expect(picked[0]).toEqual({ ...Object(picked[1]), outline: expect.any(Array) })
+      expect(picked[1]).not.toHaveProperty('outline')
 
       expect(
         yield* run(
@@ -5926,6 +5941,127 @@ contract('ProgramRunStore journal against Postgres', () => {
         expect(shown.events.filter(event => event.type === 'run.recovered')).toEqual([])
       })
     )
+
+    describe('claimed again and again', () => {
+      const askProceed = (lease: ProgramLease) =>
+        withStore(store =>
+          store.putQuestion(lease, {
+            step: 'proceed',
+            prompt: 'Proceed?',
+            options: ['yes'],
+            deferredName: 'ask/proceed'
+          })
+        )
+
+      const recordStep = (lease: ProgramLease, name: string) =>
+        withStore(store => store.recordActivity(lease, { name, attempt: 1, exit: journalSuccess('done') }))
+
+      const claimLease = (runId: string) => Effect.map(claimRun(runId), leaseOf)
+
+      const giveBack = (lease: ProgramLease) => withStore(store => store.release(lease))
+
+      const claimAndGiveBack = (runId: string, times: number) =>
+        Effect.forEach(Array.from({ length: times }), () => Effect.flatMap(claimLease(runId), giveBack), {
+          discard: true
+        })
+
+      /** A Run an open Question occupies, whose program gave back its first lease without recording anything. */
+      const askingRun = Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = yield* run(claimLease(admitted.id))
+        yield* run(askProceed(lease))
+        yield* run(giveBack(lease))
+
+        return admitted
+      })
+
+      it.live('is reported once at its tenth claim with nothing recorded, and recovered under a live lease', () =>
+        Effect.gen(function* () {
+          const admitted = yield* askingRun
+          yield* run(claimAndGiveBack(admitted.id, 8))
+
+          expect(yield* run(idleReports(admitted.id))).toEqual([])
+          expect(yield* run(recover(admitted.id))).toMatchObject({ outcome: 'not_idle' })
+
+          const tenth = yield* run(claimLease(admitted.id))
+          const reports = yield* run(idleReports(admitted.id))
+
+          expect(reports).toEqual([{ runId: admitted.id, idleSince: expect.any(String) }])
+
+          yield* run(giveBack(tenth))
+          yield* run(claimAndGiveBack(admitted.id, 2))
+          expect(yield* run(idleReports(admitted.id))).toEqual(reports)
+
+          const stuck = yield* run(claimLease(admitted.id))
+
+          expect(yield* run(recover(admitted.id))).toMatchObject({ outcome: 'recovered' })
+          expect(yield* run(activeWorkUnits(admitted.id))).toBe(1)
+          // Its holder is told to stop, and can record nothing beside the program offered afresh.
+          expect(yield* run(withStore(store => store.heartbeat(stuck)))).toEqual({ settled: true })
+          expect(yield* failure(recordStep(stuck, 'step/late'))).toBe('stale_lease')
+
+          yield* run(claimAndGiveBack(admitted.id, 9))
+          expect(yield* run(idleReports(admitted.id))).toHaveLength(1)
+          yield* run(claimLease(admitted.id))
+          expect(yield* run(idleReports(admitted.id))).toHaveLength(2)
+        })
+      )
+
+      it.live(
+        'is no longer recovered once its program records something, and is reported anew if it stalls again',
+        () =>
+          Effect.gen(function* () {
+            const admitted = yield* askingRun
+            yield* run(claimAndGiveBack(admitted.id, 8))
+            const tenth = yield* run(claimLease(admitted.id))
+            yield* run(recordStep(tenth, 'step/moved'))
+
+            expect(yield* run(recover(admitted.id))).toMatchObject({ outcome: 'not_idle' })
+
+            yield* run(giveBack(tenth))
+            yield* run(claimAndGiveBack(admitted.id, 9))
+            expect(yield* run(idleReports(admitted.id))).toHaveLength(1)
+            yield* run(claimLease(admitted.id))
+            expect(yield* run(idleReports(admitted.id))).toHaveLength(2)
+            expect(yield* run(recover(admitted.id))).toMatchObject({ outcome: 'recovered' })
+          })
+      )
+
+      it.live('is not reported while each claim records something, or while its program waits on purpose', () =>
+        Effect.gen(function* () {
+          const recording = yield* askingRun
+
+          for (let round = 1; round <= 12; round++)
+            yield* run(
+              Effect.flatMap(claimLease(recording.id), lease =>
+                Effect.andThen(recordStep(lease, `step/${round}`), giveBack(lease))
+              )
+            )
+
+          expect(yield* run(idleReports(recording.id))).toEqual([])
+
+          const waiting = yield* run(admit())
+          yield* run(
+            Effect.flatMap(claimLease(waiting.id), lease =>
+              Effect.andThen(
+                askProceed(lease),
+                withStore(store => store.suspend(lease))
+              )
+            )
+          )
+
+          for (let woken = 1; woken <= 12; woken++) {
+            yield* run(
+              withDb(db => db.transaction(tx => Effect.flatMap(currentDate, now => offerResume(tx, waiting.id, now))))
+            )
+            yield* run(Effect.flatMap(claimLease(waiting.id), lease => withStore(store => store.suspend(lease))))
+          }
+
+          expect(yield* run(idleReports(waiting.id))).toEqual([])
+          expect(yield* run(recover(waiting.id))).toMatchObject({ outcome: 'not_idle' })
+        })
+      )
+    })
 
     it.live('refuses to recover a Run for an actor who may not resume it, and a paused Run', () =>
       Effect.gen(function* () {

@@ -13,6 +13,7 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { moveTargetDateOption } from '@kitman/core/target-date-answer'
 import { currentDate, toDate, wallClockMillis } from '@kitman/core/time'
 import {
+  missionDeliveryGrants,
   missions,
   members,
   notifications,
@@ -1051,6 +1052,70 @@ contract('ProgramRunStore journal against Postgres', () => {
                   answer: { value: 'Narrow', answeredByAgent: 'pm' }
                 })
                 expect(yield* waiting(work.id)).toEqual([])
+              })
+          )
+
+          it.live(
+            'tells a Run whether a PM drives its Mission as it stands now, and drives none a paused, ended or absent PM would',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const lease = yield* pmLease(work.id)
+                const standing = run(withStore(store => store.pmStanding(lease)))
+
+                const pausing = (runId: string, pausedAt: Date | null) =>
+                  run(withDb(db => db.update(runs).set({ pausedAt }).where(eq(runs.id, runId))))
+
+                expect(yield* standing).toEqual({ driven: true })
+
+                for (const runId of [driven.pm.id, driven.child.id]) {
+                  yield* pausing(runId, toDate(wallClockMillis()))
+                  expect(yield* standing).toEqual({ driven: false })
+                  yield* pausing(runId, null)
+                  expect(yield* standing).toEqual({ driven: true })
+                }
+
+                // A Child Run, as the Conductor a Build calls, works for its parent's Mission.
+                const called = yield* run(admitWith({}))
+                yield* run(withDb(db => db.update(runs).set({ parentRunId: work.id }).where(eq(runs.id, called.id))))
+                const calledLease = yield* pmLease(called.id)
+
+                expect(yield* run(withStore(store => store.pmStanding(calledLease)))).toEqual({ driven: true })
+
+                // The PM's Delivery Owner is no member of the private Team, so cannot read how its Run ends.
+                const hiddenTeam = `${id}-standing-hidden-${createId()}`
+                const hidden = yield* run(admitWith({ missionId: driven.missionId }))
+                const hiddenLease = yield* pmLease(hidden.id)
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* seedTeam(db, { workspaceId, teamId: hiddenTeam, key: 'SHT' })
+                      yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, hiddenTeam))
+                      yield* db.update(runs).set({ teamId: hiddenTeam }).where(eq(runs.id, hidden.id))
+                    })
+                  )
+                )
+
+                const hiddenStanding = run(withStore(store => store.pmStanding(hiddenLease)))
+
+                expect(yield* hiddenStanding).toEqual({ driven: false })
+
+                yield* run(
+                  withDb(db => db.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: 'user-1' }))
+                )
+                expect(yield* hiddenStanding).toEqual({ driven: true })
+
+                yield* run(failChild(driven.childLease))
+                expect(yield* standing).toEqual({ driven: false })
+
+                const alone = yield* run(admitWith({}))
+                const aloneLease = yield* pmLease(alone.id)
+
+                expect(yield* run(withStore(store => store.pmStanding(aloneLease)))).toEqual({ driven: false })
               })
           )
 
@@ -2579,6 +2644,119 @@ contract('ProgramRunStore journal against Postgres', () => {
                 expect(yield* rollback).toBeUndefined()
                 yield* giveInput(work.id, { tag: 'v1.3.0', rollback: true })
                 expect(yield* rollback).toBe(true)
+              })
+            )
+          })
+
+          describe("the Mission's delivery grant the PM delivers under", () => {
+            const expiresAt = '2099-01-01T00:00:00.000Z'
+
+            const granted = (grant: Partial<typeof missionDeliveryGrants.$inferInsert> = {}) =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const { question } = yield* run(workQuestion(driven.missionId))
+                const grantId = createId()
+
+                yield* run(
+                  withDb(db =>
+                    db.insert(missionDeliveryGrants).values({
+                      id: grantId,
+                      workspaceId,
+                      missionId: driven.missionId,
+                      ceiling: 'deploy',
+                      deployTargetsJson: ['staging', 'eu/production'],
+                      grantedByUserId: lead,
+                      grantedAt: toDate(wallClockMillis() - 60_000),
+                      ...grant
+                    })
+                  )
+                )
+
+                const read = run(
+                  withStore(store => store.pmQuestionGrounds(driven.childLease, { questionId: question.id }))
+                )
+
+                return { missionId: driven.missionId, grantId, read }
+              })
+
+            it.live('is in the grounds while it is live, and gone once it is revoked', () =>
+              Effect.gen(function* () {
+                const { grantId, read } = yield* granted({ expiresAt: toDate(expiresAt) })
+
+                expect((yield* read).deliveryGrant).toEqual({
+                  id: grantId,
+                  ceiling: 'deploy',
+                  deployTargets: ['staging', 'eu/production'],
+                  grantedBy: lead,
+                  expiresAt
+                })
+
+                yield* run(
+                  withDb(db =>
+                    db
+                      .update(missionDeliveryGrants)
+                      .set({ revokedAt: toDate(wallClockMillis()), revokedReason: 'Changed my mind' })
+                      .where(eq(missionDeliveryGrants.id, grantId))
+                  )
+                )
+
+                expect(yield* read).not.toHaveProperty('deliveryGrant')
+              })
+            )
+
+            it.live('has no expiresAt when it does not expire', () =>
+              Effect.gen(function* () {
+                const { grantId, read } = yield* granted({ ceiling: 'merge', deployTargetsJson: [] })
+
+                expect((yield* read).deliveryGrant).toEqual({
+                  id: grantId,
+                  ceiling: 'merge',
+                  deployTargets: [],
+                  grantedBy: lead
+                })
+              })
+            )
+
+            it.live('is left out once it expired', () =>
+              Effect.gen(function* () {
+                const { read } = yield* granted({ expiresAt: toDate(wallClockMillis() - 1_000) })
+
+                expect(yield* read).not.toHaveProperty('deliveryGrant')
+              })
+            )
+
+            it.live.each(['completed', 'canceled'] as const)('is left out once the Mission is %s', status =>
+              Effect.gen(function* () {
+                const { missionId: ended, read } = yield* granted()
+
+                yield* run(withDb(db => db.update(missions).set({ status }).where(eq(missions.id, ended))))
+
+                expect(yield* read).not.toHaveProperty('deliveryGrant')
+              })
+            )
+
+            it.live('is read without waiting for a change to it under way', () =>
+              Effect.gen(function* () {
+                const { grantId, read } = yield* granted()
+
+                const during = yield* run(
+                  withDb(db =>
+                    db.transaction(tx =>
+                      Effect.gen(function* () {
+                        yield* tx
+                          .update(missionDeliveryGrants)
+                          .set({ revokedAt: toDate(wallClockMillis()) })
+                          .where(eq(missionDeliveryGrants.id, grantId))
+
+                        return yield* read.pipe(Effect.timeout('5 seconds'))
+                      })
+                    )
+                  )
+                )
+
+                expect(during.deliveryGrant?.id).toBe(grantId)
               })
             )
           })

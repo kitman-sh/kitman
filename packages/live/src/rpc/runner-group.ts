@@ -20,6 +20,7 @@ import {
   reportedEnvironmentEndsMax,
   ReportedSize,
   reportedSizesMax,
+  ProfileSpec,
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
@@ -39,6 +40,8 @@ import {
   ResolvedChecks,
   TranscriptAppendEntry,
   WorkDomain,
+  HeldVerification,
+  RefusedPush,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
   WorkUnitCompletion,
@@ -315,6 +318,30 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   Rpc.make('ResumeCheckpoint', {
     payload: { lease: ProgramLease },
     success: Schema.UndefinedOr(ResumedCheckpoint),
+    error: RunnerRpcError
+  }),
+  /** Asks a person about a push of the Step the forge refused; `commit` is its finished work, held at its checkpoint. */
+  Rpc.make('AskAboutRefusedPush', {
+    payload: {
+      lease: ProgramLease,
+      ...RefusedPush.fields,
+      commit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)))
+    },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * Keeps the commit of a finished `command` or train whose push the forge refused for a workflow file, and asks a person
+   * about it: once released, the verification is offered again when the Question closes, to push that commit.
+   */
+  Rpc.make('HoldRefusedPush', {
+    payload: {
+      lease: ProgramLease,
+      ...RefusedPush.fields,
+      ...HeldVerification.fields,
+      commit: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/))
+    },
+    success: Schema.Void,
     error: RunnerRpcError
   }),
   /** Checkpoint refs of settled Runs still on their forges, for the replica to delete. */
@@ -594,6 +621,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
           calibrate: Schema.Boolean
         })
       ),
+      /** Only reads the Repository Profile at the head of a branch, in place of checks. */
+      profile: Schema.optionalKey(ProfileSpec),
       /** Revisions to resolve to commits in place of checks. */
       resolve: Schema.optionalKey(ResolveSpec),
       /** A release tag to deploy with the repository's `deploy` command, in place of checks. */

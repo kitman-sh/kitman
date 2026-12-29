@@ -97,7 +97,25 @@ Whether the PM decides a release Question it does get follows the settings of th
 | `auto`               | `manual`                     | A person decides                                                                                             |
 | `gated`              | any                          | A person decides                                                                                             |
 
-A Question about a deploy that would take live work away from its target is always a person's to decide, as is every Question of a rollback. So is a release whose settings Kitman cannot read. A release that ships the work of several Teams, in one repository or several together, is the PM's only when it is for all of those Teams, also one whose Tasks the release does not show. The reason the PM records names the setting that decided. Merging into the default branch stays a person's to decide.
+A Question about a deploy that would take live work away from its target is always a person's to decide, as is every Question of a rollback. So is a release whose settings Kitman cannot read. A release that ships the work of several Teams, in one repository or several together, is the PM's only when it is for all of those Teams, also one whose Tasks the release does not show. The reason the PM records names the setting that decided. Merging into the default branch stays a person's to decide, unless the Mission has a delivery grant.
+
+Where a person decides by these settings, the Mission's delivery grant lets the PM decide up to its ceiling:
+
+| Grant up to | What the PM decides                                                                                         |
+| ----------- | ----------------------------------------------------------------------------------------------------------- |
+| `merge`     | Merging a ChangeRequest, into the default branch too                                                        |
+| `tag`       | That, approving a release and releasing a merge                                                             |
+| `deploy`    | That, and going on to the next Deploy Target when the grant names it; for any other target a person decides |
+
+Under a `manual` release trigger nothing else starts a release, so with a grant up to `tag` or `deploy` the PM starts one itself each time a Conductor merges the Mission's work into the default branch, at that merge and once for each. It starts none for a merge a release already holds, and records `release_started`, or `release_not_started` with why when Kitman refuses it. How far that release deploys follows the grant and the order of the repository's Deploy Targets:
+
+- Up to `tag`, it publishes and deploys nothing.
+- Up to `deploy`, it deploys through the targets in order, as far as the grant names each one. With no order set, it deploys to the one target the grant names.
+- When the grant leaves out the first target, or names several and the repository sets no order, or Kitman cannot tell the PM the repository's order, it publishes and deploys nothing, and the PM records why. Start the deploy yourself.
+
+The grant ends with the Mission. A merge that itself completes the Mission, such as its gate Task's, can come too late for the PM to release it. Start that release yourself.
+
+The PM reads the grant again right before it answers, so a Question goes to a person when the grant was ended or expired meanwhile. No grant covers a deploy that would take live work away, what follows a failed deploy, or a rollback. A merge of work with tests Kitman never ran is a person's to decide, with a grant or without.
 
 #### When a Task does not converge
 

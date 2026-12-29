@@ -2,11 +2,11 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
-import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import { realVmTests } from '../apps/cli/real-vm-tests'
-import { runCommand } from './script'
-import { coveredByRealVmTests, isAffected, workersFor } from './test-environments'
+import { coveredByRealVmTests, realVmJobs, realVmTestFile } from './real-vm-jobs'
+import { allSuites, workersFor } from './test-environments'
 
 // Each case starts Vitest, which is slow on a busy machine.
 setDefaultTimeout(60_000)
@@ -119,7 +119,19 @@ const root = import.meta.dir.slice(0, -'/scripts'.length)
 
 const filesOf = (pattern: string) => [...new Bun.Glob(pattern).scanSync(root)]
 
-/** The repository's files that `file` imports, or starts by a path from it, by one from the root or by a name beside it. */
+/** What `file` names in its `../fixtures`: a file, or all of a directory. */
+const fixturesNamedBy = Effect.fnUntraced(function* (file: string, text: string) {
+  if (!text.includes("'../fixtures'")) return []
+  const path = yield* Path.Path
+  const fixtures = path.join(path.dirname(file), '../fixtures')
+  const names = [...text.matchAll(/'(\w[\w./-]*)'/gu)].map(([, name]) => `${fixtures}/${name}`)
+
+  return filesOf(`${fixtures}/**`).filter(fixture =>
+    names.some(name => fixture === name || fixture.startsWith(`${name}/`))
+  )
+})
+
+/** The repository's files that `file` imports, or names by a path from it or the root, beside it or in its fixtures. */
 const namedBy = Effect.fnUntraced(function* (file: string) {
   const fs = yield* FileSystem.FileSystem
   const text = yield* fs.readFileString(`${root}/${file}`)
@@ -129,7 +141,7 @@ const namedBy = Effect.fnUntraced(function* (file: string) {
   const imported = new Bun.Transpiler({ loader: 'ts' }).scanImports(text).map(({ path }) => path)
   const directory = `${root}/${file}`.replace(/\/[^/]*$/u, '')
 
-  return [...imported, ...beside, ...fromRoot, ...neighbours].flatMap(path => {
+  const named = [...imported, ...beside, ...fromRoot, ...neighbours].flatMap(path => {
     try {
       const found = Bun.resolveSync(path, directory)
 
@@ -138,6 +150,8 @@ const namedBy = Effect.fnUntraced(function* (file: string) {
       return []
     }
   })
+
+  return [...named, ...(yield* fixturesNamedBy(file, text))]
 })
 
 const isOnlyForTests = (file: string) => /(?:\.test|\.test-support|\.fixture|-for-tests)\.ts$/u.test(file)
@@ -166,13 +180,14 @@ const notCovered = [
 const isLeft = (file: string) => notCovered.some(pattern => pattern.test(file))
 
 /** They bring together every part of the Runner. Of what only they name, the list has what they run VMs with. */
-const executors = /^packages\/agent-runtime\/src\/(?:agent-step|verification)-executor\.ts$/u
+const gathering =
+  /^packages\/agent-runtime\/src\/(?:agent-step-executor|herdr-executor|runner-host-cause|verification-executor)\.ts$/u
 
 describe('the real-VM tests', () => {
   test('are run by a change to any code of the CLI and the Runner they reach', () =>
     Effect.gen(function* () {
       const tests = filesOf(`apps/cli/${realVmTests}`)
-      const reached = yield* reachedFrom(tests, file => !isLeft(file) && !executors.test(file))
+      const reached = yield* reachedFrom(tests, file => !isLeft(file) && !gathering.test(file))
 
       expect(tests.length).toBeGreaterThan(5)
       expect(reached).toContain('packages/agent-runtime/src/certificate-trust.ts')
@@ -181,7 +196,9 @@ describe('the real-VM tests', () => {
           'scripts/platform-images.sh',
           'scripts/compile-kitman.ts',
           'packages/agent-runtime/src/tcp-forwarder.ts',
-          'packages/agent-runtime/src/unresolved-dependencies.ts'
+          'packages/agent-runtime/src/unresolved-dependencies.ts',
+          'packages/agent-runtime/fixtures/program-rpc-server.ts',
+          'packages/agent-runtime/fixtures/packages/relay/loops/prober.ts'
         ])
       )
       expect(reached.filter(file => !isLeft(file) && coveredByRealVmTests([file]).length === 0)).toEqual([])
@@ -204,47 +221,59 @@ describe('the real-VM tests', () => {
     ])
   })
 
-  test('run for a change on a branch that touches what they cover, or that has nothing to compare with', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const repo = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-vm-tests-affected-' })
+  test('each run in exactly one job of CI', () => {
+    const inJobs = realVmJobs.flat().flatMap(files => files.split(' ').map(realVmTestFile))
 
-      const git = (...args: readonly string[]) =>
-        runCommand('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args])
+    expect(inJobs.toSorted()).toEqual(filesOf(`apps/cli/${realVmTests}`).toSorted())
+  })
 
-      const commit = (file: string) =>
-        Effect.gen(function* () {
-          yield* fs.makeDirectory(`${repo}/${file}`.replace(/\/[^/]*$/u, ''), { recursive: true })
-          yield* fs.writeFileString(`${repo}/${file}`, 'changed\n')
-          yield* git('add', '.')
-          yield* git('commit', '--quiet', '-m', file)
+  test('run in CI for a change that touches what they cover, and all when it cannot tell what changed', () => {
+    // In a directory without the repository's packages, as CI runs it before it installs them.
+    const jobs = (changed: string, ...args: readonly string[]) =>
+      Bun.spawnSync(['bun', '--no-install', `${root}/scripts/real-vm-jobs.ts`, ...args], {
+        cwd: '/',
+        stdin: new TextEncoder().encode(changed)
+      }).stdout.toString()
 
-          return yield* git('rev-parse', 'HEAD')
-        })
+    expect(jobs('packages/db/src/schema/run.ts\n')).toBe('[]\n')
+    expect(JSON.parse(jobs('README.md\ndocker/environment/Dockerfile\n'))).toEqual(realVmJobs)
+    expect(JSON.parse(jobs('', '--all'))).toEqual(realVmJobs)
 
-      yield* git('init', '--quiet', '--initial-branch', 'main')
-      const base = yield* commit('README.md')
+    // Of these, a pull request starts VMs only for the tests themselves and the workflow.
+    expect(jobs('docker/environment/Dockerfile\napps/cli/src/shared-images.test-support.ts\n', '--pull-request')).toBe(
+      '[]\n'
+    )
+    expect(JSON.parse(jobs('apps/cli/src/environments-egress.test.ts\n', '--pull-request'))).toEqual(realVmJobs)
+    expect(JSON.parse(jobs('.github/workflows/ci.yml\n', '--pull-request'))).toEqual(realVmJobs)
+  })
 
-      yield* commit('packages/db/src/schema/run.ts')
+  test('refuse a job with no file or one there is not, and a mode that is none', () => {
+    for (const args of [
+      ['--job'],
+      ['--job', ''],
+      ['--job', 'engine  egress'],
+      ['--job', 'none'],
+      ['--chek'],
+      ['--check', 'engine']
+    ])
+      expect(Bun.spawnSync(['bun', `${root}/scripts/test-environments.ts`, ...args]).exitCode).not.toBe(0)
+  })
 
-      const script = (...args: readonly string[]) =>
-        Bun.spawnSync(['bun', `${root}/scripts/test-environments.ts`, ...args], {
-          cwd: repo,
-          env: { ...Bun.env, KITMAN_BASE_REVISION: base }
-        })
+  test('each run once when all do, with those that measure alone and last', () => {
+    const inPackage = filesOf(`apps/cli/${realVmTests}`).map(file => file.replace('apps/cli/', ''))
+    const [[given, ...exclusions] = [], ...alone] = allSuites
+    const excluded = exclusions.filter(word => word !== '--exclude').map(glob => new Bun.Glob(glob))
+    const together = inPackage.filter(file => !excluded.some(glob => glob.match(file)))
 
-      const unaffected = script('--affected')
-
-      expect(unaffected.exitCode).toBe(0)
-      expect(unaffected.stdout.toString()).toContain('Not run: the real-VM tests. None of the 1 files changed')
-      expect(script('--afected').exitCode).not.toBe(0)
-
-      const before = yield* git('rev-parse', 'HEAD')
-
-      yield* commit('docker/environment/Dockerfile')
-      expect(yield* isAffected(repo, Option.some(before))).toBe(true)
-      expect(yield* isAffected(repo, Option.none())).toBe(true)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise))
+    expect(given).toBe('apps/cli/src/environments-')
+    expect(alone).toEqual([
+      ['apps/cli/src/environments-measurements.test.ts'],
+      ['apps/cli/src/environments-snapshot-starts.test.ts']
+    ])
+    expect([...together, ...alone.flat().map(file => file.replace('apps/cli/', ''))].toSorted()).toEqual(
+      inPackage.toSorted()
+    )
+  })
 
   test('run at most two files at once in a check, and one on a budget of one', () => {
     expect([undefined, 1, 6].map(workersFor)).toEqual([2, 1, 2])

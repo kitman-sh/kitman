@@ -125,21 +125,22 @@ export const withManifest = (files: Readonly<Record<string, string>>) =>
 
     yield* runCommand('git', ['clone', host.origin, clone])
 
-    for (const branch of ['main', 'feature']) {
-      yield* git('checkout', branch)
+    const gitAsKitman = (...args: string[]) =>
+      git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', ...args)
 
-      yield* fs.makeDirectory(`${clone}/pkg`, { recursive: true })
-      yield* fs.makeDirectory(`${clone}/.kitman`, { recursive: true })
+    yield* fs.makeDirectory(`${clone}/pkg`, { recursive: true })
+    yield* fs.makeDirectory(`${clone}/.kitman`, { recursive: true })
 
-      for (const [name, content] of Object.entries(files)) {
-        yield* fs.makeDirectory(path.dirname(`${clone}/${name}`), { recursive: true })
-        yield* fs.writeFileString(`${clone}/${name}`, content)
-      }
-
-      yield* git('add', '--all')
-      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', 'manifest')
-      yield* git('push', 'origin', branch)
+    for (const [name, content] of Object.entries(files)) {
+      yield* fs.makeDirectory(path.dirname(`${clone}/${name}`), { recursive: true })
+      yield* fs.writeFileString(`${clone}/${name}`, content)
     }
+
+    yield* git('add', '--all')
+    yield* gitAsKitman('commit', '-m', 'manifest')
+    yield* git('checkout', 'feature')
+    yield* gitAsKitman('merge', '--no-edit', 'main')
+    yield* git('push', 'origin', 'main', 'feature')
 
     return {
       origin: host.origin,

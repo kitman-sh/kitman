@@ -14,6 +14,7 @@ import { NetworkHost } from './network-host'
 import { PinnedImage } from './pinned-image'
 import { ProjectPlatform } from './project-platform'
 import type { ResourcePool } from './resource-class'
+import { defaultSizes } from './runner-size'
 import { TaskKey } from './task-key'
 import { RunnerRepoBindingCapability } from './repo-binding'
 import {
@@ -508,24 +509,30 @@ export const RunnerCapabilities = Schema.Struct({
    */
   isolate: Schema.optionalKey(Schema.Boolean),
   /** It cherry-picks or reverts a merged change for an `applyChange` Step; a Runner without it is offered none. */
-  applyChange: Schema.optionalKey(Schema.Boolean)
+  applyChange: Schema.optionalKey(Schema.Boolean),
+  /**
+   * It pushes finished work held for a person without running the Step's agent again; a Runner without it is offered
+   * none, since it would do the work over and complete the Step with the earlier Output.
+   */
+  finishedWork: Schema.optionalKey(Schema.Boolean)
 })
 
-const gibBytes = 1024 ** 3
+const mibBytes = 1024 ** 2
 
 /** How many `io` Work Units a Runner runs at once with `auto`: they mostly wait, so its machine's size does not matter. */
 export const autoIoConcurrency = 12
 
 /**
- * How many `compute` Work Units a Runner runs at once with `auto`. About 3 cores for each kept 24 cores busy without
- * flooding them, faster than no cap (KIT-597). When host RAM is known, also caps by ~4 GiB for each, of 80% of it.
+ * How many `compute` Work Units a Runner runs at once with `auto`: as many as the checks measured on one Runner
+ * (`defaultSizes.check`) fit in 85% of its machine's cores and, when known, 80% of its RAM, at least one.
  */
 export const autoComputeConcurrency = (cores: number, totalMemoryBytes?: number) => {
-  const byCores = Math.max(1, Math.ceil(cores / 3))
+  const check = defaultSizes.check
+  const byCores = Math.max(1, Math.floor((cores * 0.85) / check.cores))
 
   if (totalMemoryBytes === undefined || !Number.isFinite(totalMemoryBytes) || totalMemoryBytes <= 0) return byCores
 
-  const byMemory = Math.max(1, Math.floor((totalMemoryBytes * 0.8) / (4 * gibBytes)))
+  const byMemory = Math.max(1, Math.floor((totalMemoryBytes * 0.8) / (check.memoryMib * mibBytes)))
 
   return Math.max(1, Math.min(byCores, byMemory))
 }
@@ -758,10 +765,17 @@ export type RunnerAppliedSettings = (typeof RunnerAppliedSettings)['Type']
 /** What one replica reports it applies: its own container report, which the control plane keeps beside its other live replicas'. */
 export const RunnerAppliedSettingsReport = Schema.Struct({
   ...RunnerAppliedSettings.fields,
+  /** Its Loop programs run in Environments; a personal Runner's never do. */
+  programsInVm: Schema.optionalKey(Schema.Boolean),
   containersOutsideSlice: Schema.optionalKey(
     Schema.Array(RunnerReplicaContainersOutsideSlice).check(Schema.isMaxLength(1))
   )
 })
+
+export type RunnerAppliedSettingsReport = (typeof RunnerAppliedSettingsReport)['Type']
+
+/** What the control plane keeps of the reports of a Runner's replicas; `programsInVm` is for its claims alone. */
+export type StoredRunnerAppliedSettings = RunnerAppliedSettings & Pick<RunnerAppliedSettingsReport, 'programsInVm'>
 
 /** The settings of a Runner nobody has set any of: srt for a personal Runner, docker for a shared one. */
 export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
@@ -782,9 +796,9 @@ export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
 })
 
 /** The kinds of work a Runner can run in VMs. */
-export type RunnerVmWork = 'agents' | 'checks'
+export type RunnerVmWork = 'agents' | 'checks' | 'programs'
 
-/** The work a Runner's settings run in VMs. */
+/** The agents and checks a Runner's settings run in VMs. */
 export const vmWorkOf = (settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbox'>): readonly RunnerVmWork[] => [
   ...(settings.sandbox === 'vm' ? ['agents' as const] : []),
   ...((settings.checkSandbox ?? settings.sandbox) === 'vm' ? ['checks' as const] : [])
@@ -793,15 +807,18 @@ export const vmWorkOf = (settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbo
 /** The work a Runner runs in Environments now, by what it last reported it applies and, for its checks, else its settings. */
 export const environmentWorkOf = (runner: {
   readonly settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbox'>
-  readonly appliedSettings?: Pick<RunnerAppliedSettings, 'sandbox' | 'checkSandbox'> | undefined
+  readonly appliedSettings?: Pick<StoredRunnerAppliedSettings, 'sandbox' | 'checkSandbox' | 'programsInVm'> | undefined
 }): readonly RunnerVmWork[] => {
   const { settings, appliedSettings: applied } = runner
 
-  return vmWorkOf({
-    // Agents run elsewhere until the Runner says otherwise: its kitman may run only checks in `vm`.
-    sandbox: applied?.sandbox ?? 'srt',
-    checkSandbox: applied?.checkSandbox ?? settings.checkSandbox ?? settings.sandbox
-  })
+  return [
+    ...vmWorkOf({
+      // Agents run elsewhere until the Runner says otherwise: its kitman may run only checks in `vm`.
+      sandbox: applied?.sandbox ?? 'srt',
+      checkSandbox: applied?.checkSandbox ?? settings.checkSandbox ?? settings.sandbox
+    }),
+    ...(applied?.programsInVm === true ? ['programs' as const] : [])
+  ]
 }
 
 const RunnerSettingValue = Schema.Union([Schema.Finite, Schema.String, Schema.Array(Schema.String), Schema.Null])
@@ -926,7 +943,7 @@ export const Runner = Schema.Struct({
 })
 
 /** `applied` without what the Runner may use of its machine and what others use, which it measures at each heartbeat. */
-export const withoutMeasuredRoom = (applied: RunnerAppliedSettings): RunnerAppliedSettings => {
+export const withoutMeasuredRoom = (applied: StoredRunnerAppliedSettings): StoredRunnerAppliedSettings => {
   const { memoryGib: _memory, cpuCores: _cores, othersUse: _others, ...rest } = applied
 
   return rest

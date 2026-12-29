@@ -24,6 +24,8 @@ import { SessionService, type SessionServiceValue } from '../services/session.se
 import { WorkspaceAccessService } from '../services/workspace-access.service'
 import { KitmanLiveRoot } from './live-root'
 import { createLiveWebSocketHandlers, liveRpcLayer } from './live-websocket'
+import { namingWork } from '../main-thread-watch'
+import { blockUntilLogged, messages, watched } from '../main-thread-watch.fixture'
 import { inProcessRpcSockets } from './rpc-websocket.fixture'
 
 const taskScope: LiveScope = { kind: 'task', workspaceId: 'ws_1', teamId: 'team-1', taskId: 'task-1' }
@@ -129,6 +131,7 @@ function liveHarness(overrides: Partial<LiveEventServiceValue> = {}) {
   const run = Effect.runPromiseWith(context)
 
   return {
+    context,
     disposed,
     subscribers: () => sinks.size,
     run,
@@ -275,6 +278,62 @@ describe('live RPC group', () => {
       root[Symbol.dispose]()
       yield* waitUntil(() => harness.subscribers() === 0)
     })
+  )
+
+  it.live('has the log name the procedure whose handler blocks the API', () =>
+    Effect.gen(function* () {
+      const logged = yield* watched
+      const run = Effect.runPromiseWith(Context.merge(yield* Effect.context<never>(), liveHarness().context))
+      let blocks = false
+
+      const handlers = createLiveWebSocketHandlers((program, options) => {
+        // Before the work it is given has a fiber of its own, so in the handler's.
+        if (blocks) blockUntilLogged(logged)
+
+        return run(program, options)
+      })
+
+      const root = connectKitmanLiveRoot(
+        inProcessRpcSockets(handlers, () => {
+          // The server has started by the time a socket opens.
+          queueMicrotask(() => (blocks = true))
+
+          return new Request('http://kitman.test/v1/live')
+        }).protocol
+      )
+
+      yield* Effect.promise(() => root.authenticate({ token: 'human-token', workspaceId: 'ws_1', clientKind: 'tui' }))
+      root[Symbol.dispose]()
+
+      expect(messages(logged())[0]).toEqual(['api.blocked', 'live RPC Session'])
+    }).pipe(Effect.scoped, namingWork)
+  )
+
+  it.live('has the log name the live operation that blocks the API', () =>
+    Effect.gen(function* () {
+      const logged = yield* watched
+
+      const { context } = liveHarness({
+        replay: () => Effect.sync(() => (blockUntilLogged(logged), []))
+      })
+
+      const handlers = createLiveWebSocketHandlers(
+        Effect.runPromiseWith(Context.merge(yield* Effect.context<never>(), context))
+      )
+
+      const root = connectKitmanLiveRoot(
+        inProcessRpcSockets(handlers, () => new Request('http://kitman.test/v1/live')).protocol
+      )
+
+      const session = yield* Effect.promise(() =>
+        root.authenticate({ token: 'human-token', workspaceId: 'ws_1', clientKind: 'tui' })
+      )
+
+      yield* Effect.promise(() => session.replay({ scope: taskScope }))
+      root[Symbol.dispose]()
+
+      expect(messages(logged())[0]).toEqual(['api.blocked', 'live.replay'])
+    }).pipe(Effect.scoped, namingWork)
   )
 })
 

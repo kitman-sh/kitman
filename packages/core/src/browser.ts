@@ -93,7 +93,13 @@ export { formatBytes, maxRunFileRetentionDays, runFileStorageWords, storageLimit
 
 export { alignCheckLogColumns } from './check-log'
 
-export { isRunFileRefusalReason, RunFileSearchModes, runFileContentBytes, runFileRefusalWords } from './run-file'
+export {
+  isRunFileRefusalReason,
+  RunFileSearchModes,
+  runFileContentBytes,
+  runFileRefusalWords,
+  runFileTryWords
+} from './run-file'
 
 export type {
   CheckTestFailureSample,

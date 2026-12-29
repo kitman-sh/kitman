@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -338,6 +338,7 @@ type FileList = {
 type Urls = { readonly urls: readonly { readonly id: string; readonly url: string; readonly expiresAt: string }[] }
 
 contract('Run Files read through the API', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(seeded)))
   afterAll(() => runtime.dispose())
 
   it.live(

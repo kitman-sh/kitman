@@ -266,8 +266,8 @@ export const hostStepHandlersFor = ({
       withHostEffects(options, lease, effects => effects.branchPipeline(lease, request)),
     mergeQueue: ({ changeRequestId }, { lease, options }) =>
       withHostEffects(options, lease, effects => effects.mergeQueue(lease, { changeRequestId })),
-    enqueueChangeRequest: (request, { lease, options }) =>
-      withHostEffects(options, lease, effects => effects.enqueue(lease, request)),
+    enqueueChangeRequest: (request, { lease, step, options }) =>
+      withHostEffects(options, lease, effects => effects.enqueue(lease, { step, ...request })),
     approveChangeRequest: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.approveChangeRequest(lease, { step, ...request })),
     closeChangeRequest: (request, { lease, step, options }) =>
@@ -422,6 +422,7 @@ export const hostStepHandlersFor = ({
     taskCriteria: (_request, { lease, options }) =>
       journal(options.clientId, lease, store => store.taskCriteria(lease)),
     taskSplit: (_request, { lease, options }) => journal(options.clientId, lease, store => store.taskSplit(lease)),
+    pmStanding: (_request, { lease, options }) => journal(options.clientId, lease, store => store.pmStanding(lease)),
     listMissions: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.listMissions(lease, request)),
     getMission: (request, { lease, options }) =>

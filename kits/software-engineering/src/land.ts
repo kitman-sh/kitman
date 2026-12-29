@@ -1,5 +1,4 @@
 import {
-  call,
   type CalledLoop,
   changeRequest,
   ChangeRequestResult,
@@ -16,7 +15,8 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import conductor from './conductor'
-import { ConductorOutput } from './conductor-output'
+import { ConductorOutput, unlandedOutput } from './conductor-output'
+import { conducted as conductedAs } from './landed'
 
 export const LandInput = Schema.Struct({
   source: Schema.String.annotate({ description: 'The branch to deliver, such as release/next.' }),
@@ -74,7 +74,7 @@ export const LandOutput = Schema.Struct({
   conductor: Schema.optional(ConductorOutput).annotate({ description: 'What Conductor did with the ChangeRequest.' }),
   unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
-      'What still stands because another Run held the branch, or with `waitForBranch` another Team the ChangeRequest, so the Run reads partial.'
+      'What still stands because another Run held the branch, or with `waitForBranch` another Team the ChangeRequest, or because no Conductor could start, so the Run reads partial.'
   })
 })
 
@@ -192,7 +192,7 @@ const delivering = (changeRequestId: string, source: string, target: string) =>
  */
 const land = defineLoop({
   id: 'land',
-  version: '1.3.0',
+  version: '1.4.0',
   intent: {
     goal: 'Deliver one branch into another through a ChangeRequest, or say why nothing merged.',
     doneWhen: [
@@ -214,7 +214,7 @@ const land = defineLoop({
       values: { hold: true }
     }
   ],
-  capabilities: ['change_request', 'read_change_request', 'verify', 'call'],
+  capabilities: ['change_request', 'read_change_request', 'verify', 'ask', 'call'],
   calls: (): readonly CalledLoop[] => [conductor],
   run: input =>
     Effect.gen(function* () {
@@ -255,7 +255,7 @@ const land = defineLoop({
       }
 
       const conductorIn = (step: string) =>
-        call(step, conductor, {
+        conductedAs(step, {
           changeRequestId,
           ...(hold ? { hold: true } : input.merge === true ? { merge: true, level: true } : undefined),
           ...(approvedHead === undefined ? undefined : { head: approvedHead }),
@@ -319,7 +319,8 @@ const land = defineLoop({
         ...(revision === undefined ? undefined : { revision }),
         ...(conducted.conflicts === undefined ? undefined : { conflicts: conducted.conflicts }),
         ...changeRequestOutput,
-        conductor: conducted
+        conductor: conducted,
+        ...unlandedOutput(conducted)
       } satisfies Output
     })
 })

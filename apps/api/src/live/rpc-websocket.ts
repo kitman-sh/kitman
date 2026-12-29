@@ -12,6 +12,7 @@ import type * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
 import { RpcSerialization, RpcServer } from 'effect/rpc'
 import type { FromClientEncoded, FromServerEncoded, RequestEncoded } from 'effect/rpc/RpcMessage'
+import { turnTo } from '../main-thread-watch'
 
 /** Periodic WebSocket control-frame ping interval, well below Cloudflare Tunnel's 100 s idle timeout. */
 export const DefaultWebSocketPingIntervalMs = 25_000
@@ -256,6 +257,7 @@ export function createRpcWebSocketHandlers<E, R>(input: {
       Effect.runSync(bridge.open(ws))
     },
     message<Data>(ws: ElysiaWebSocket, data: Data) {
+      turnTo('reading an RPC message')
       Effect.runFork(bridge.message(ws, data))
     },
     close(ws: ElysiaWebSocket) {

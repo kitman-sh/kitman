@@ -10,7 +10,7 @@ export const EvidenceCheck = Schema.Struct({
   name: Schema.String,
   command: Schema.String,
   status: Schema.Literals(['passed', 'failed']),
-  /** It also fails on the head of the baseline, so the Run did not cause it. */
+  /** It also fails on the baseline, so the Run did not cause it. */
   preExisting: Schema.Boolean,
   /** Its result at the baseline tree, or its failed tests' when only they ran there; left out when neither is known. */
   baseline: Schema.optionalKey(Schema.Literals(['passed', 'failed'])),
@@ -20,6 +20,8 @@ export const EvidenceCheck = Schema.Struct({
   outputTail: Schema.optionalKey(Schema.String),
   /** The failed tests a failed check's reports and output name, the first 50; left out when they name none. */
   failedTests: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Every failed test, or a hook of it, ran past its time limit, and nothing else in the check was seen to fail. */
+  timedOut: Schema.optionalKey(Schema.Literal(true)),
   /** An agent suggested it because the repository resolves no checks; a person should check it. */
   suggested: Schema.optionalKey(Schema.Boolean),
   /** An agent named it and it ran no test on this tree: its command could not start, or its runner found no test. */

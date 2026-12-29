@@ -1,5 +1,4 @@
 import {
-  call,
   type CalledLoop,
   changeRequest,
   ChangeRequestResult,
@@ -13,7 +12,8 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { DeliveryFields, deliveryLayerWords, epicOf, ownDeliveryTarget } from './delivery'
 import conductor from './conductor'
-import { ConductorOutput } from './conductor-output'
+import { ConductorOutput, unlandedOutput, UnlandedFields } from './conductor-output'
+import { conducted } from './landed'
 
 export const LandEpicInput = Schema.Struct({
   taskId: Schema.String.annotate({ description: 'The epic: a Task with sub-tasks.' }),
@@ -50,6 +50,7 @@ export const LandEpicOutput = Schema.Struct({
   landed: Schema.optional(ConductorOutput).annotate({
     description: "What Conductor did with the epic's ChangeRequest."
   }),
+  ...UnlandedFields,
   deliversTo: Schema.optional(ResolvedDeliveryTarget).annotate({
     description: "Where the Run's delivery landed and the layer it came from."
   })
@@ -65,7 +66,7 @@ type Output = typeof LandEpicOutput.Type
  */
 const landEpic = defineLoop({
   id: 'land-epic',
-  version: '1.3.0',
+  version: '1.4.0',
   intent: {
     goal: "Keep the epic's branch up to date and merge it to the default branch once every sub-task is done.",
     doneWhen: [
@@ -78,7 +79,7 @@ const landEpic = defineLoop({
   output: LandEpicOutput,
   agents: { implementer: 'implementer' },
   checkout: 'write',
-  capabilities: ['agent_work', 'change_request', 'write_back', 'call'],
+  capabilities: ['agent_work', 'change_request', 'write_back', 'ask', 'call'],
   calls: (): readonly CalledLoop[] => [conductor],
   when: [{ event: 'epic.ready', input: { taskId: 'taskId' } }],
   run: input =>
@@ -136,7 +137,7 @@ const landEpic = defineLoop({
       if (continuing === undefined)
         yield* writeBack('write-back', { milestone: 'change_request_opened', changeRequestUrl: opened.url })
 
-      const landed = yield* call('conductor', conductor, {
+      const landed = yield* conducted('conductor', {
         changeRequestId: opened.id,
         taskId: epic.taskId,
         ...(input.merge === undefined ? undefined : { merge: input.merge }),
@@ -148,6 +149,7 @@ const landEpic = defineLoop({
         reason: `${opened.url} lands ${epic.key}; Conductor ended ${landed.status}: ${landed.reason}`,
         changeRequest: opened,
         landed,
+        ...unlandedOutput(landed),
         ...recorded
       } satisfies Output
     })

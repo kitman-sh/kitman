@@ -14,6 +14,7 @@ import {
 } from '@kitman/core'
 import { describe, expect, it, vi } from '@effect/vitest'
 import * as Config from 'effect/Config'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
@@ -21,7 +22,9 @@ import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 import { tmpdir } from 'node:os'
 import { repositoryClone, runCheckouts, type ForgeAccess } from './agent-step-executor'
+import { afterRetries, forgeRefusing } from './agent-step-executor.test-support'
 import { settleCheckout } from './checkout-git'
+import { CheckStalled, makeCheckHistory } from './check-stall'
 import { runCommand } from './command'
 import { contendedReference, withoutRetryWaits } from './contended-reference.test-support'
 import { type StartCheckDocker } from './check-docker'
@@ -35,7 +38,9 @@ import {
   redactingSecrets,
   runLocalChecks,
   sampleMetrics,
-  verificationExecutor
+  verificationExecutor,
+  type CheckRunFiles,
+  type HeldBack
 } from './verification-executor'
 import { noRepositoryNetwork } from './repository-profile'
 import { runFileCapability } from './run-file-capability.test-support'
@@ -45,6 +50,7 @@ import {
   junitOf,
   repositoryConfig,
   vitestJunitOf,
+  withManifest,
   withRunnerEnv,
   work
 } from './verification-executor.test-support'
@@ -103,8 +109,12 @@ describe('building a train', () => {
         return (yield* git('rev-parse', 'HEAD')).trim()
       })
 
-    const build = (heads: readonly string[]) =>
-      verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up') })({
+    const build = (heads: readonly string[], forgeAccess: ForgeAccess = () => Effect.undefined) =>
+      verificationExecutor({
+        rootDir,
+        forgeAccess,
+        known: () => Effect.die('no checks to look up')
+      })({
         ...work(host.origin, 'origin/main'),
         checks: [],
         resourceClass: 'io',
@@ -114,7 +124,7 @@ describe('building a train', () => {
     const atOrigin = (...args: readonly string[]) =>
       Effect.map(runCommand('git', ['-C', host.origin, ...args]), text => text.trim())
 
-    return { pushed, build, atOrigin, main: yield* atOrigin('rev-parse', 'main') }
+    return { origin: host.origin, pushed, build, atOrigin, main: yield* atOrigin('rev-parse', 'main') }
   })
 
   it.effect('merges the heads in order onto the target, leaves the one that conflicts, and pushes the rest', () =>
@@ -163,6 +173,23 @@ describe('building a train', () => {
 
       expect(nothing.evidence?.train).toMatchObject({ target: main, revision: main, cars: [] })
       expect(yield* atOrigin('rev-parse', 'kitman/train/main')).toBe(tip)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect("fails with the forge's refusal of Kitman's access, rather than leave the head it refused as missing", () =>
+    Effect.gen(function* () {
+      const { origin, pushed, build, atOrigin } = yield* trained
+      const one = yield* pushed('one', 'one.txt', 'one')
+      const refused = 'd'.repeat(40)
+      const { asked, layer } = yield* forgeRefusing(origin, Number.POSITIVE_INFINITY, args => args.includes(refused))
+
+      const building = yield* build([one, refused], () =>
+        Effect.succeed({ username: 'oauth2', password: 'secret-token' })
+      ).pipe(Effect.flip, Effect.provide(layer), Effect.forkChild)
+
+      expect((yield* afterRetries(building)).message).toContain("github.com refused Kitman's access to kitman/demo")
+      expect(asked()).toBe(5)
+      expect(yield* atOrigin('for-each-ref', 'refs/heads/kitman')).toBe('')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
@@ -701,14 +728,14 @@ describe('deploying from the released tag', () => {
     rootDir: string,
     step: keyof typeof deploySteps,
     released: Released
-  ): Effect.Effect<WorkUnitOutcome, Error, BunServices.BunServices> =>
+  ): Effect.Effect<WorkUnitOutcome | HeldBack, Error, BunServices.BunServices> =>
     verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up'), runsDeployScripts: true })({
       ...work(origin, 'origin/main'),
       checks: [],
       ...deploySteps[step](released)
     })
 
-  const said = ({ evidence }: WorkUnitOutcome) =>
+  const said = ({ evidence }: Pick<WorkUnitOutcome, 'evidence'>) =>
     evidence?.deployed?.detail ??
     (evidence?.commanded?.status === 'exited'
       ? evidence.commanded.lastLine.replace('kitman-deploy: deployed ', '')
@@ -918,6 +945,133 @@ describe('measuring', () => {
 
       expect(outcome).toMatchObject({ status: 'failed' })
       expect(outcome.failureSummary).toMatch(/^A base sample failed/)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('a check that stalls', () => {
+  it.live('keeps its log, which says what it waited for', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const capability = runFileCapability()
+
+      const failure = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        checkHistory: makeCheckHistory({ floor: '1 second' }),
+        runFiles: { client: capability.runFiles, storage: capability.storage }
+      })({
+        ...work(host.origin, host.revision),
+        checks: [{ name: 'hangs', command: 'echo waits for a lock; sleep 60' }]
+      }).pipe(Effect.flip)
+
+      expect(failure).toBeInstanceOf(CheckStalled)
+      expect(capability.body('hangs.log')).toContain('waits for a lock')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives back every check that finished beside it, with their logs, when it is listed first (KIT-1244)', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const capability = runFileCapability()
+
+      const failure = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        checkHistory: makeCheckHistory({ floor: '2 seconds' }),
+        runFiles: { client: capability.runFiles, storage: capability.storage }
+      })({
+        ...work(host.origin, host.revision),
+        checks: [
+          { name: 'hangs', command: 'sleep 60' },
+          { name: 'passes', command: 'echo fine' },
+          { name: 'fails', command: 'echo broken; exit 1' }
+        ]
+      }).pipe(Effect.flip)
+
+      expect(failure).toMatchObject({
+        check: 'hangs',
+        finished: [
+          {
+            revision: host.revision,
+            checks: [
+              { name: 'passes', status: 'passed', fileIds: [expect.any(String)] },
+              { name: 'fails', status: 'failed', fileIds: [expect.any(String)] }
+            ]
+          }
+        ]
+      })
+      expect(capability.body('passes.log')).toContain('fine')
+      expect(capability.body('fails.log')).toContain('broken')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives back a check that ended but still keeps its log (KIT-1244)', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const capability = runFileCapability()
+      const stalledLogKept = yield* Deferred.make<void>()
+
+      const client: CheckRunFiles = {
+        ...capability.runFiles,
+        createRunFile: input =>
+          input.name === 'passes.log'
+            ? Deferred.await(stalledLogKept).pipe(
+                Effect.andThen(Effect.sleep('500 millis')),
+                Effect.andThen(capability.runFiles.createRunFile(input))
+              )
+            : capability.runFiles.createRunFile(input),
+        completeRunFile: input =>
+          Effect.tap(capability.runFiles.completeRunFile(input), file =>
+            file.name === 'hangs.log' ? Deferred.succeed(stalledLogKept, undefined) : Effect.void
+          )
+      }
+
+      const failure = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        checkHistory: makeCheckHistory({ floor: '1 second' }),
+        runFiles: { client, storage: capability.storage }
+      })({
+        ...work(host.origin, host.revision),
+        checks: [
+          { name: 'hangs', command: 'sleep 60' },
+          { name: 'passes', command: 'echo fine' }
+        ]
+      }).pipe(Effect.flip)
+
+      expect(failure).toMatchObject({ check: 'hangs', finished: [{ checks: [{ name: 'passes', status: 'passed' }] }] })
+      expect(capability.body('passes.log')).toContain('fine')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('ends a check still under way beside it without a result, and starts no other (KIT-1244)', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const failure = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        checkHistory: makeCheckHistory({ floor: '1 second' })
+      })({
+        ...work(host.origin, host.revision),
+        checks: [
+          { name: 'hangs', command: 'sleep 60' },
+          { name: 'busy', command: 'for second in $(seq 60); do echo "$second"; sleep 0.2; done' },
+          { name: 'later', command: `touch ${rootDir}/later-ran` }
+        ]
+      }).pipe(Effect.timeout('10 seconds'), Effect.flip)
+
+      expect(failure).toMatchObject({ check: 'hangs', finished: [] })
+      expect(yield* fs.exists(`${rootDir}/later-ran`)).toBe(false)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
@@ -1202,10 +1356,14 @@ describe("the base branch's Repository Profile", () => {
 
       yield* tools({ cargo: 'printf cargo > installed', uv: 'printf uv > installed' })
 
-      const host = yield* configured({
-        main: { 'Cargo.lock': '' },
-        feature: { 'uv.lock': '' }
-      })
+      const host = yield* withManifest({ 'Cargo.lock': '' })
+      const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-clone-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', clone, ...args])
+
+      yield* runCommand('git', ['clone', '--branch', 'feature', host.origin, clone])
+      yield* git('mv', 'Cargo.lock', 'uv.lock')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '-m', 'move to uv')
+      yield* git('push', 'origin', 'feature')
 
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
 
@@ -1213,7 +1371,7 @@ describe("the base branch's Repository Profile", () => {
         rootDir,
         known: () => Effect.succeed([]),
         resolveChecks: selectingAll().resolveChecks
-      })({ ...work(host.origin, host.revision), checks: [{ name: 'installed', command: 'cat installed' }] })
+      })({ ...work(host.origin, 'origin/feature'), checks: [{ name: 'installed', command: 'cat installed' }] })
 
       expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'installed', outputTail: 'uv' }])
       expect(outcome.evidence?.baseline?.checks).toMatchObject([{ name: 'installed', outputTail: 'cargo' }])
@@ -1370,6 +1528,41 @@ describe("the base branch's Repository Profile", () => {
       expect(check).toMatchObject({ name: 'token', status: 'failed' })
       expect(check?.tests?.failedTests).toHaveLength(1)
       expect([check?.outputTail, ...(check?.tests?.failedTests ?? [])].join('\n')).not.toContain('sekrit-value-123')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('says a check only timed out when nothing it printed shows another failure', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const timingOut = [
+        `printf '<testsuite><testcase classname="a.test.ts" name="waits"><failure message="Test timed out in 30000ms."/></testcase></testsuite>' > "$KITMAN_RUN_FILES_DIR/junit.xml"`,
+        "echo ' FAIL  a.test.ts > waits'"
+      ].join('; ')
+
+      const failing = 'error: script "test" exited with code 1'
+
+      const checks = {
+        slow: `${timingOut}; echo '${failing}'; exit 1`,
+        mistyped: `echo 'src/a.ts(3,5): error TS2322: No.'; ${timingOut}; echo '${failing}'; exit 1`
+      }
+
+      const host = yield* configured({
+        main: { 'kitman.config.ts': config(`{ checks: ${encodeJsonStringSync(checks)} }`) },
+        feature: {}
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        resolveChecks: selectingAll({}).resolveChecks
+      })(work(host.origin, host.revision))
+
+      const timedOut = (outcome.evidence?.head.checks ?? []).map(({ name, tests }) => [name, tests?.timedOut])
+
+      expect(Object.fromEntries(timedOut)).toEqual({ slow: true, mistyped: undefined })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -2975,6 +3168,22 @@ describe('a failed check run again on a fresh service', () => {
     })
     expect(settled).not.toHaveProperty('exitCode')
     expect(settled.tests.failedTests).toBeUndefined()
+  })
+
+  it('says every failure ran past its time limit only when that holds of both runs', () => {
+    const late = (check: ReturnType<typeof ran>) => ({
+      ...check,
+      evidence: { ...check.evidence, tests: { ...check.evidence.tests, timedOut: true as const } }
+    })
+
+    const both = ran({ a: 'failed', b: 'failed' })
+    const one = ran({ a: 'passed', b: 'failed' })
+
+    expect(afterFreshService(late(both), late(both)).tests.timedOut).toBe(true)
+    expect(afterFreshService(late(both), late(one)).tests.timedOut).toBe(true)
+    expect(afterFreshService(late(both), both).tests).not.toHaveProperty('timedOut')
+    expect(afterFreshService(both, late(one)).tests).not.toHaveProperty('timedOut')
+    expect(afterFreshService(late(both), ran({ a: 'passed', b: 'passed' })).tests).not.toHaveProperty('timedOut')
   })
 
   it('clears no test the run again skipped, though it passed', () => {

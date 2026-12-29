@@ -71,7 +71,7 @@ const passedAt = (tx: Transaction, changeRequest: typeof changeRequests.$inferSe
  * The branches a Run lands, as Release's `land` does: its base branch, else its Input's `branch`, into the branch `land`
  * names, or for `true` into the one it delivers into, else the repository's default branch.
  */
-const landingOf = (
+export const landingOf = (
   run: { readonly input: JsonValue | undefined; readonly baseBranch: string | null },
   defaultBranch: string
 ) => {

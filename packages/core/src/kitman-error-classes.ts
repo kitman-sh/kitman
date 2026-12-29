@@ -68,6 +68,7 @@ export const kitmanErrorClasses = [
   'DeclarationsInvalid',
   'DeliveryAttemptConflictError',
   'DeliveryGrantNotAllowed',
+  'DeliveryGrantRequired',
   'DeliveryPolicyInvariantError',
   'DependencyInstallFailed',
   'DeployFailed',
@@ -99,6 +100,7 @@ export const kitmanErrorClasses = [
   'FeedbackIntakeRefused',
   'FeedbackRefused',
   'ForgeAccessRefused',
+  'ForgeCredentialRefused',
   'ForgeProviderError',
   'ForgeUnreachable',
   'FreeTextCompared',
@@ -296,6 +298,7 @@ export const kitmanErrorClasses = [
   'WaitTimedOut',
   'WorkHeldBack',
   'WorkflowChangeRefused',
+  'WorkflowPushRefused',
   'WorkspaceGone',
   'WorkspaceUnderHold'
 ] as const
