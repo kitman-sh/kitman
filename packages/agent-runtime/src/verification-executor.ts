@@ -30,6 +30,7 @@ import {
   type ParallelFailure,
   type ParallelFailureOutput,
   type MeasureSpec,
+  commandTimedOutSummary,
   commandTimeoutMillisDefault,
   commandTextLimit,
   deployCommandName,
@@ -3404,7 +3405,7 @@ const runApprovedCommand = <E, R>(
 
     if (ran.exitCode === undefined)
       return commandRan({
-        failed: `${command.run} did not exit within ${Duration.format(Duration.millis(timeoutMillis))}`
+        failed: commandTimedOutSummary(command.run, Duration.format(Duration.millis(timeoutMillis)))
       })
 
     const redacted = redactedWith(hidden)

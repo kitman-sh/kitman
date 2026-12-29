@@ -1,3 +1,4 @@
+import { MissionDeliveryCeiling } from '@kitman/core/mission-delivery-ceiling'
 import * as Schema from 'effect/Schema'
 import type { TaskDeliveryStatus } from './delivery'
 import { MissionId, MissionUpdateId, MilestoneId, TaskId, UserId } from './ids'
@@ -81,10 +82,7 @@ export class MissionPmPostGrant extends Schema.Class<MissionPmPostGrant>('Missio
   grantedAt: Schema.Date
 }) {}
 
-/** How far a delivery grant lets the PM go; each includes those before it. */
-export const MissionDeliveryCeiling = Schema.Literals(['merge', 'tag', 'deploy'])
-
-export type MissionDeliveryCeiling = typeof MissionDeliveryCeiling.Type
+export { MissionDeliveryCeiling }
 
 /** A person's leave for a Mission's PM to deliver its work without asking, up to `ceiling`. */
 export class MissionDeliveryGrant extends Schema.Class<MissionDeliveryGrant>('MissionDeliveryGrant')({

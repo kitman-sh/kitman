@@ -86,6 +86,7 @@ import {
   unsettledStatuses
 } from './shared'
 import { maxUnrecordedClaims } from './unrecorded-claims'
+import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { endRunIn, readJournal } from './journal'
 import { cancelOpenQuestionsIn } from './questions'
 import { queuedWork } from './queue'
@@ -904,6 +905,7 @@ export const stopIn = (
       yield* notifySettled(tx, stopped, byUserId)
       yield* readyAfterRunIn(tx, stopped, now)
       yield* buildEndedIn(tx, stopped)
+      yield* settleDeploysOfEndedRunIn(tx, stopped)
       yield* deployFinishedIn(tx, stopped)
       yield* releaseFinishedIn(tx, stopped)
       yield* runSettledEventIn(tx, stopped)

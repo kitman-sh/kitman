@@ -266,4 +266,6 @@ export * from './callable-loop'
 
 export * from './mission-delivery'
 
+export * from './mission-delivery-ceiling'
+
 export * from './model-routing'
