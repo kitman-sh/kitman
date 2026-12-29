@@ -55,7 +55,7 @@ FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS build
 WORKDIR /app
 ENV BUN_CONFIG_NO_UPDATE_NOTIFIER=1 BUN_INSTALL_CACHE_DIR=/tmp/bun-cache CI=1
 COPY --from=manifests /app ./
-RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts
+RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts --filter @kitman/web
 COPY --from=source /app ./
 ENV NODE_ENV=production
 RUN bun --filter @kitman/web build
