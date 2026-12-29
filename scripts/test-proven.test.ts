@@ -2,6 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as HttpClient from 'effect/http/HttpClient'
+import * as HttpClientError from 'effect/http/HttpClientError'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as TestClock from 'effect/testing/TestClock'
 import { ScriptError } from './script'
@@ -122,6 +123,24 @@ describe('test:proven', () => {
     Effect.gen(function* () {
       expect(yield* checked({ answer, suite: 0 })).toMatchObject({ exitCode: 0, ranWhole: true })
       expect(yield* checked({ answer, suite: 1 })).toMatchObject({ exitCode: 1, ranWhole: true })
+    })
+  )
+
+  it.effect('passes on the suite alone when GitHub cannot be reached', () =>
+    Effect.gen(function* () {
+      const unreachable = HttpClient.make(request =>
+        Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({ request, cause: 'refused' })
+          })
+        )
+      )
+
+      const exitCode = yield* testProven({ git: () => Effect.succeed(''), runWhole: Effect.succeed(5) }).pipe(
+        Effect.provideService(HttpClient.HttpClient, unreachable)
+      )
+
+      expect(exitCode).toBe(5)
     })
   )
 

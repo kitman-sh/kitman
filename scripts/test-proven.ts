@@ -102,7 +102,7 @@ const proofHere = ({ git }: Pick<Checkout, 'git'>) =>
       duration: '20 seconds',
       orElse: () => Effect.succeed({ because: 'GitHub did not answer in 20 seconds' })
     }),
-    Effect.catch(error => Effect.succeed({ because: `GitHub could not be asked: ${error.message}` }))
+    Effect.catch(error => Effect.succeed({ because: `no proof could be looked up: ${error.message}` }))
   )
 
 /** Gives the exit code of the whole suite, or 0 where the merge queue passed it on this very commit. */
