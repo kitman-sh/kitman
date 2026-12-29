@@ -71,7 +71,7 @@ describe('the shipped Loops read for their outlines', () => {
       research: 8,
       review: 20,
       revert: 13,
-      conductor: 181,
+      conductor: 188,
       sweep: 28,
       'talk-to-pm': 2,
       tidy: 18
@@ -608,10 +608,10 @@ describe("a Run's journal laid over the shipped Loops", () => {
     expect(reviewed.taken).toContain(
       '!reviewedHere && kitmanApproval === undefined && latestPipeline.approved !== head'
     )
-    expect(looksOf(reviewed)).toEqual(["repeat for (let cycle = 1; next._tag === 'Again'; cycle++) 1"])
+    expect(looksOf(reviewed)).toEqual(['repeat for (let cycle = 1; ; cycle++) 1'])
     expect(asked.taken).toEqual([...reviewed.taken, 'else'])
-    expect(looksOf(asked)).toEqual(["repeat for (let cycle = 1; next._tag === 'Again'; cycle++) 1"])
-    expect(looksOf(next)).toEqual(["repeat for (let cycle = 1; next._tag === 'Again'; cycle++) 2"])
+    expect(looksOf(asked)).toEqual(['repeat for (let cycle = 1; ; cycle++) 1'])
+    expect(looksOf(next)).toEqual(['repeat for (let cycle = 1; ; cycle++) 2'])
   })
 
   it("shows Conductor's looks, rounds, hand-back, merge and release as Steps before it starts, and every end", async () => {
@@ -623,8 +623,11 @@ describe("a Run's journal laid over the shipped Loops", () => {
       )
 
     expect(defined(outline)).toEqual([
+      'stopLeftToPerson',
+      'stopAsked',
       'looked',
       'failureRechecked',
+      'stopLeftToPerson',
       'roundAllowed',
       'handedBack',
       'headFixed',
@@ -638,7 +641,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
       'released'
     ])
     expect(outline.filter(node => node.kind === 'repeat').map(node => node.label)).toEqual([
-      "for (let cycle = 1; next._tag === 'Again'; cycle++)"
+      'for (let cycle = 1; ; cycle++)'
     ])
 
     const looked = nodesIn(outline).find(node => node.kind === 'step' && node.step === 'looked')
@@ -646,6 +649,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
 
     expect(new Set(defined(inLook))).toEqual(
       new Set([
+        'stopLeftToPerson',
         'pushShown',
         'pushSeen',
         'reviewReused',

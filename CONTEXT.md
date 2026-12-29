@@ -466,7 +466,7 @@ _Avoid_: Engineering Loop
 
 ## Conductor
 
-The software-engineering Kit's Loop (`conductor`) that sees one open ChangeRequest through to merge: it fixes its pipeline, settles its conflicts, answers its review threads, gets it approved and lands it. Every ChangeRequest has a Conductor Run of its own, and the claim on its target's merge turn is the line they land from: only the Run holding it lands anything, through the forge's own merge queue where the branch has one, else in a [Train](#train) or alone ([ADR-0130](docs/adr/0130-land-changerequests-from-a-line-with-conductor.md)).
+The software-engineering Kit's Loop (`conductor`) that sees one open ChangeRequest through to merge: it fixes its pipeline, settles its conflicts, answers its review threads, gets it approved and lands it. Every ChangeRequest has a Conductor Run of its own, and the claim on its target's merge turn is the line they land from: only the Run holding it lands anything, through the forge's own merge queue where the branch has one, else in a [Train](#train) or alone ([ADR-0130](docs/adr/0130-land-changerequests-from-a-line-with-conductor.md)). When it stops for good and no [PM](#pm) drives its Task, it asks a person, naming why, unless it is held or a Loop runs it unattended.
 
 _Avoid_: Shepherd, merge bot
 
