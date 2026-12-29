@@ -312,6 +312,14 @@ test('the page is the one its files give, and has every type', () =>
 /** Hosts that serve only the image layers of a registry, by that registry: of no use without it. */
 const layerHosts = new Map([['pkg-containers.githubusercontent.com', 'ghcr.io']])
 
+/**
+ * Hosts that a download names in place of another, by that other, depending on where it is asked. The types ran in one
+ * place and never met them: Docker Hub sent GitHub's runners to this one for some layers.
+ */
+const standIns = new Map([
+  ['docker-images-prod.s3.dualstack.us-east-1.amazonaws.com', 'production.cloudfront.docker.com']
+])
+
 test('EnvironmentDefaultHosts has what the types need, in the groups of the page, and nothing else', () =>
   Effect.gen(function* () {
     const results = yield* readResults(projectTypesDirectory)
@@ -343,10 +351,11 @@ test('EnvironmentDefaultHosts has what the types need, in the groups of the page
     expect(neededByChanges).not.toEqual([])
     expect(required.filter(host => !names.includes(host))).toEqual([])
     expect(names.filter(isOfNoUse)).toEqual([])
+    expect([...standIns.keys()].filter(host => !names.includes(host))).toEqual([])
     expect(names).toEqual([...new Set(names)])
 
     for (const { host, group, takesUploads } of listed) {
-      const facts = needed.find(({ address }) => address === host)
+      const facts = needed.find(({ address }) => address === (standIns.get(host) ?? host))
 
       if (facts === undefined) expect(neededByChanges).toContain(host)
       else expect({ host, group }).toEqual({ host, group: facts.class })

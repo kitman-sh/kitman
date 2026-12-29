@@ -14,8 +14,10 @@ import {
   runBranch
 } from './agent-step-executor.apply-change.test-support'
 import {
+  afterRetries,
   agentStepExecutor,
   committed,
+  forgeRefusing,
   KitmanAnswer,
   repositoryConfig,
   services,
@@ -140,6 +142,28 @@ describe('agentStepExecutor', () => {
         })(applyStep(origin, { revision, head })).pipe(Effect.flip)
 
         expect(failure).toMatchObject({ name: 'ForgeAccessRefused', code: 'stale_lease', message: 'Not held' })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect("fails when the forge refuses Kitman the change's head, rather than call the head unreadable", () =>
+      Effect.gen(function* () {
+        const { origin, rootDir, revision, head } = yield* mergedChange('squash')
+
+        yield* runCommand('git', ['-C', origin, 'update-ref', 'refs/pull/1/head', head])
+        yield* runCommand('git', ['-C', origin, 'branch', '--quiet', '-D', 'feature'])
+
+        const { layer } = yield* forgeRefusing(`file://${origin}`, Number.POSITIVE_INFINITY, args =>
+          args.includes(head)
+        )
+
+        const applying = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          forgeAccess: () => Effect.succeed({ username: 'oauth2', password: 'secret-token' }),
+          runAgent: noAgent
+        })(applyStep(origin, { revision, head })).pipe(Effect.flip, Effect.provide(layer), Effect.forkChild)
+
+        expect((yield* afterRetries(applying)).message).toContain("github.com refused Kitman's access to kitman/demo")
       }).pipe(Effect.scoped, Effect.provide(services))
     )
 

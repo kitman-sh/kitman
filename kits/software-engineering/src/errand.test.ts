@@ -257,6 +257,36 @@ describe('errand', () => {
       })
     ))
 
+  it('starts nothing for its Task until the base has what another plan delivered of its blocker', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const blocker = { key: 'KIT-7', integration: 'kitman/OTHER-1/integration' }
+
+        const read = (state: 'landed' | 'missing') => ({
+          status: 'read',
+          repoBindingId: 'repo-a',
+          base: { branch: 'main', revision: 'main-1' },
+          blockers: [{ ...blocker, state }],
+          readAt: '2026-12-28T10:00:00.000Z'
+        })
+
+        const run = yield* testLoop(errand, {
+          context: { continuing: undefined },
+          input: { ...words, taskId: 'task-1' },
+          outputs: { 'done/errand': { status: 'done', summary: 'Nothing to change', changed: false } },
+          hostSteps: {
+            'blockersAwaited/baseLooked/read': read('missing'),
+            'blockersAwaited/baseLooked#2/read': read('landed')
+          }
+        })
+
+        const names = run.steps.map(step => step.name)
+
+        expect(run.waits).toHaveLength(1)
+        expect(names.indexOf('blockersAwaited/baseLooked#2/held')).toBe(names.indexOf('done/errand') - 1)
+      })
+    ))
+
   it('ends blocked with what stopped the agent', () =>
     Effect.runPromise(
       Effect.gen(function* () {

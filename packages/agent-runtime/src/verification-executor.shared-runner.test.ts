@@ -312,6 +312,52 @@ describe('verificationExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.live("tells Kitman of a deploy's need of an SSH agent when it comes and when it goes, and not in between", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const host = yield* forge
+        const { rootDir } = yield* runnerState
+        const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-elsewhere-' })
+        const told: ProfileConstraints[] = []
+
+        const git = (...args: string[]) =>
+          runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
+
+        const declaring = (deploy: string) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(
+              `${elsewhere}/kitman.config.ts`,
+              `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ checks: { greet: 'printf hi' }, commands: { deploy: ${deploy} } })\n`
+            )
+            yield* git('add', '--all')
+            yield* git('commit', '--quiet', '-m', 'config')
+            yield* git('push', '--quiet', 'origin', 'main')
+          })
+
+        const verifying = (id: string, known: { readonly deployNeedsSshAgent?: true }) =>
+          verificationExecutor({
+            rootDir,
+            known: () => Effect.succeed([]),
+            resolveChecks: (_work, profile) => Effect.succeed({ checks: profile?.checks ?? [] }),
+            holdConstraints: (_work, profile) => Effect.sync(() => (told.push(profile), { added: [] }))
+          })({ ...work(host.origin, host.revision), id, baseline: 'origin/main', projectPlatform: 'linux', ...known })
+
+        yield* runCommand('git', ['clone', '--quiet', host.origin, elsewhere])
+        yield* declaring("{ command: '.kitman/deploy', sshAgent: true }")
+        yield* verifying('new', {})
+        yield* verifying('known', { deployNeedsSshAgent: true })
+        expect(told).toEqual([
+          { file: 'kitman.config.ts', constraints: [], platform: 'linux', branch: 'main', deployNeedsSshAgent: true }
+        ])
+
+        yield* declaring("{ command: '.kitman/deploy' }")
+        yield* verifying('gone', { deployNeedsSshAgent: true })
+        expect(told.slice(1)).toEqual([
+          { file: 'kitman.config.ts', constraints: [], platform: 'linux', branch: 'main' }
+        ])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     it.live(
       "lets a check, a command and a measure in srt reach the hosts the base branch's kitman.config.ts names, holding the Run to its constraints",
       () =>

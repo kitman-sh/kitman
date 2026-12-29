@@ -9,7 +9,7 @@ import {
   checkPostgresSandboxPort,
   CheckPostgresUnavailable
 } from './check-postgres-container'
-import { runCommand } from './command'
+import { holdCommand, runCommand } from './command'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
 import { type MachineProcess, MachineProcesses } from './machine-processes'
 import { processIdentity, processState } from './process-identity'
@@ -255,9 +255,9 @@ export const checkPostgresSocketUrl = (postgres: CheckPostgres, dir: string) =>
   `postgres://${postgres.user}:${postgres.password}@localhost/kitman?host=${encodeURIComponent(dir)}`
 
 /**
- * The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service, run in `cgroupParent`. Each
- * start also removes what killed processes left unless `sweepAbandonedOnStart` is `false` (for daemons that already
- * sweep at startup and periodically).
+ * The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service, run in `cgroupParent`. It ends
+ * with this process, however this process ends. Each start also removes what killed processes left unless
+ * `sweepAbandonedOnStart` is `false` (for daemons that already sweep at startup and periodically).
  */
 export const dockerCheckPostgres =
   (
@@ -270,15 +270,13 @@ export const dockerCheckPostgres =
       const cgroupParent = options.cgroupParent === undefined ? undefined : yield* options.cgroupParent
       const owner = yield* processIdentity(process.pid)
 
-      const docker = (args: readonly string[], timeout: Duration.Input) =>
-        runCommand('docker', args, { timeout }).pipe(
-          Effect.mapError(error => new CheckPostgresUnavailable({ reason: error.message }))
-        )
+      const unavailable = (error: Error) => new CheckPostgresUnavailable({ reason: error.message })
 
       if (options.sweepAbandonedOnStart !== false) yield* removeAbandonedCheckPostgres
 
       return yield* checkPostgresContainer({
-        docker,
+        docker: (args, timeout) => runCommand('docker', args, { timeout }).pipe(Effect.mapError(unavailable)),
+        hold: (args, timeout) => holdCommand('docker', args, { timeout }).pipe(Effect.mapError(unavailable)),
         id,
         runArguments: [
           ...cgroupParentArgs(cgroupParent),

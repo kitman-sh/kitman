@@ -53,6 +53,7 @@ import type { BetterAuthService } from '../auth/auth'
 import { databaseFailureKind } from '../database-failure'
 import { errorStatus, isDeliberate } from '../error-status'
 import { loggedFailure } from '../logged-failure'
+import { CurrentWork } from '../main-thread-watch'
 import { invalidateAgentSessionCache, resolveActor } from '../plugins/actor'
 import { isRefused, presigned, runFileRecord, uploadRecord } from '../services/run-file-records'
 import { RunnerService, type ProgramCaller } from '../services/runner.service'
@@ -313,7 +314,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
     )
 
   const authentication = Layer.succeed(RunnerAuthentication)(
-    RunnerAuthentication.of((effect, { client, headers }) =>
+    RunnerAuthentication.of((effect, { client, headers, rpc }) =>
       Effect.gen(function* () {
         if (!callers.has(client.id)) callers.set(client.id, yield* Effect.cached(authenticate(headers)))
 
@@ -332,7 +333,8 @@ export const runnerRpcLayer = Effect.gen(function* () {
             Effect.logError('runner_rpc_defect', loggedFailure(defect)),
             Effect.fail(maskedReply(defect, internalFailure))
           )
-        )
+        ),
+        Effect.provideService(CurrentWork, `Runner RPC ${rpc._tag}`)
       )
     )
   )
@@ -352,7 +354,10 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         const stopped = (held: HeldWorkUnit, signal: RunnerSignal) =>
           Effect.andThen(
-            Effect.sync(() => runner.held.delete(held.workUnitId)),
+            // The connection may have claimed the Work Unit again while its lease was read.
+            Effect.sync(() => {
+              if (runner.held.get(held.workUnitId) === held) runner.held.delete(held.workUnitId)
+            }),
             offer(signal)
           )
 
@@ -369,15 +374,14 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         const check = (held: HeldWorkUnit, notification: WorkSignalFanoutNotification) =>
           Effect.gen(function* () {
+            const lease = { workUnitId: held.workUnitId, leaseId: held.lease.leaseId }
+
             if (notification.workUnitId === held.workUnitId) {
-              const state = yield* leaseState(runner.actor, runner.runnerId, {
-                workUnitId: held.workUnitId,
-                leaseId: held.lease.leaseId
-              })
+              const state = yield* leaseState(runner.actor, runner.runnerId, lease)
 
-              if (state === 'revoked') return yield* stopped(held, LeaseRevoked.make({ workUnitId: held.workUnitId }))
+              if (state === 'revoked') return yield* stopped(held, LeaseRevoked.make(lease))
 
-              if (state === 'settled') return yield* stopped(held, Settled.make({ workUnitId: held.workUnitId }))
+              if (state === 'settled') return yield* stopped(held, Settled.make(lease))
 
               if (held.kind === 'agent_step' && notification.sessionUpdated === true)
                 yield* offer(SessionUpdated.make({ workUnitId: held.workUnitId }))
@@ -390,7 +394,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
               })
 
               if (commands.items.some(command => command.kind === 'cancel' && command.status === 'accepted'))
-                yield* offer(Canceled.make({ workUnitId: held.workUnitId }))
+                yield* offer(Canceled.make(lease))
             }
           }).pipe(Effect.catch(error => Effect.logWarning('runner_signal_check_failed', loggedFailure(error))))
 

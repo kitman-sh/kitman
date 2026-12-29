@@ -312,6 +312,14 @@ describe('runWaitingReasons', () => {
     )
   })
 
+  test('says a Step waits for a forge that did not answer, and when it asks again', () => {
+    const waiting = { kind: 'clock', name: 'looked#7/unconfirmed/1', firesAt: at(30) } as const
+    const words = `The forge did not answer looked#7, asking again at ${at(30)}`
+
+    expect(runWaitingReasons({ ...shown, waiting: [waiting] })).toEqual([words])
+    expect(runWaitingLine(waiting)).toBe(words)
+  })
+
   test('says queued work waits for disk space on its Runner when paused on disk_low', () => {
     const waiting = {
       kind: 'queue',
@@ -327,6 +335,25 @@ describe('runWaitingReasons', () => {
       'Free disk space on a Runner for program: Runner "build-box" paused claiming work because its disk is low'
     ])
     expect(runWaitingLine(waiting)).toBe('waiting: Runner "build-box" paused claiming work because its disk is low')
+  })
+
+  test('says that Runners keep giving a check back instead of its place in the queue', () => {
+    const waiting = {
+      kind: 'queue',
+      name: 'verify',
+      workUnitId: 'unit-1',
+      rank: 'in_progress',
+      position: 1,
+      reason: 'next in line for a free Runner slot',
+      givenBack: 'Runners claimed it 9 times in a row and gave it back unfinished each time'
+    } as const
+
+    expect(runWaitingReasons({ ...shown, waiting: [waiting] })).toEqual([
+      'A Runner that finishes verify: Runners claimed it 9 times in a row and gave it back unfinished each time'
+    ])
+    expect(runWaitingLine(waiting)).toBe(
+      'waiting: Runners claimed it 9 times in a row and gave it back unfinished each time'
+    )
   })
 })
 

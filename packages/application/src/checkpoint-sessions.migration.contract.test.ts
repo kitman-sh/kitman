@@ -1,12 +1,12 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { PgClient } from '@effect/sql-pg'
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { Compression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { agentHosts, agents, organizations } from '@kitman/db'
-import { databaseBefore, Migrations } from '@kitman/db/migration-test-support'
+import { databaseBefore, migrationNamed, Migrations } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import * as Effect from 'effect/Effect'
@@ -36,6 +36,10 @@ const runnerReplicaClaimTurn = '20261223130909_runner_replica_claim_turn'
 const resourceClasses = '20261224093630_resource_classes'
 
 const workUnitHostCause = '20261225175131_work_unit_host_cause'
+
+const unrecordedLeases = await Effect.runPromise(migrationNamed('unrecorded_leases'))
+
+const unrecordedClaims = await Effect.runPromise(migrationNamed('unrecorded_claims'))
 
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
@@ -71,6 +75,7 @@ contract('keeping checkpoint sessions as Run Files', () => {
   const scratch = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provideMerge(databaseBefore(migration)))
   const runtime = ManagedRuntime.make(Layer.provideMerge(ProgramRunStoreLive, Layer.merge(scratch, objects)))
 
+  beforeAll(() => runtime.context())
   afterAll(() => runtime.dispose())
 
   it.live(
@@ -186,7 +191,15 @@ contract('keeping checkpoint sessions as Run Files', () => {
 
             const migrations = yield* Migrations
             yield* Effect.forEach(
-              [workUnitsOverdueSince, verifyRequest, runnerReplicaClaimTurn, resourceClasses, workUnitHostCause],
+              [
+                workUnitsOverdueSince,
+                verifyRequest,
+                runnerReplicaClaimTurn,
+                resourceClasses,
+                workUnitHostCause,
+                unrecordedLeases,
+                unrecordedClaims
+              ],
               name => migrations.apply(name)
             )
 

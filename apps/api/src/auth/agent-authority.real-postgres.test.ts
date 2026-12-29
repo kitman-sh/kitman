@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb, ProgramRunStore } from '@kitman/application'
 import { deployedLoop } from '@kitman/application/deployed-loop'
 import { createId, PersonalDevelopmentProfileName, type Runner, type RunnerCapabilities } from '@kitman/core'
@@ -400,6 +400,8 @@ const shownRunner = (workspace: Workspace, runnerId: string) =>
 
     return items.find(runner => runner.id === runnerId)
   })
+
+beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
 
 contract('Each Runner signs in as its own identity', () => {
   it.live(

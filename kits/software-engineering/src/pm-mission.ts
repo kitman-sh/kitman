@@ -49,7 +49,7 @@ import {
   pmTakeoverPurpose
 } from './pm-nonconvergence'
 import { clipped, Reason, reasonChars } from './pm-reason'
-import { releaseDecisionOf } from './pm-reserved'
+import { grantWords, type Leave, releaseDecisionOf } from './pm-reserved'
 import {
   answerReleaseQuestion,
   askAboutFailedRelease,
@@ -205,6 +205,16 @@ type Asked = DiagnosisQuestions & { readonly stalled: Map<string, Stalled> }
 
 const stalledSubject = ({ runId, taskId }: Stalled) =>
   taskId === undefined ? { type: 'run' as const, id: runId } : { type: 'task' as const, id: taskId }
+
+/** Leaves the stalled work to the unsettled Run its Task has, for which Kitman refused a new Conductor. */
+const leftToUnsettledRun = (step: string, stalled: Stalled, refused: StepFailed) =>
+  action(step, {
+    v: 1,
+    at: stalled.at,
+    kind: 'not_needed',
+    subject: stalledSubject(stalled),
+    reason: clipped(`Conductor not started: ${refused.reason}: ${stalled.why}`)
+  })
 
 /**
  * Asks a person how a Run's stalled work goes on, remembering the Question in `asked`, and journals `asked`, or
@@ -463,7 +473,10 @@ const followFailedRun = (
     ).pipe(
       Effect.map(started => started.runId),
       Effect.catchTag('StepFailed', refused =>
-        goOn(`Kitman refused a new Conductor for it: ${refused.reason}`, again).pipe(Effect.as(undefined))
+        (refused.code === 'task_run_unsettled'
+          ? leftToUnsettledRun(`not_needed:${key}`, stalled, refused)
+          : goOn(`Kitman refused a new Conductor for it: ${refused.reason}`, again)
+        ).pipe(Effect.as(undefined))
       )
     )
 
@@ -631,11 +644,18 @@ const PmReleaseDecision = Schema.Struct({ decision: PmAnswer })
 const mergeQuestionName = /(^|\/)merge$/
 
 /**
- * Why a merge is a person's to decide, or undefined when the PM may decide it: a merge into the default branch, into a
- * branch Kitman could not name, or, under a manual release, into any branch but the Mission's integration branch.
+ * Why a merge is a person's to decide, or undefined when the PM may decide it: a merge into a branch Kitman could not
+ * name, or that its Run does not recommend; and, unless the Mission has a delivery grant, one into the default branch
+ * or, under a manual release, into any branch but the Mission's integration branch.
  */
-export const mergeReservedBecause = ({ changeRequest, mission }: PmQuestionGrounds) => {
+export const mergeReservedBecause = ({ question, changeRequest, mission, deliveryGrant }: PmQuestionGrounds) => {
   if (changeRequest === undefined) return 'Kitman could not say which branch it merges into'
+
+  // Conductor recommends `Wait` only on a head with tests verify never ran.
+  if (question.recommended !== 'Merge')
+    return 'its Run does not recommend it, as when verify never ran some of its tests'
+
+  if (deliveryGrant !== undefined) return undefined
 
   const { targetBranch, defaultBranch } = changeRequest
 
@@ -661,6 +681,56 @@ const releaseHandOff = (grounds: PmQuestionGrounds, because: string) => ({
   reason: clipped(`Handed on: ${because}.`)
 })
 
+type DeliveryDecision =
+  | { readonly by: 'person'; readonly handOff: ReturnType<typeof releaseHandOff> }
+  /** `leave` is left out for a merge that needs none. */
+  | { readonly by: 'pm'; readonly act: 'merge' | 'release'; readonly leave?: Leave }
+
+/** Who decides the Question `name` when it merges, tags or deploys; undefined for any other. */
+const deliveryDecisionOf = (grounds: PmQuestionGrounds, name: string): DeliveryDecision | undefined => {
+  if (mergeQuestionName.test(name)) {
+    const because = mergeReservedBecause(grounds)
+
+    if (because !== undefined) return { by: 'person', handOff: mergeHandOff(grounds, because) }
+
+    return grounds.deliveryGrant === undefined
+      ? { by: 'pm', act: 'merge' }
+      : { by: 'pm', act: 'merge', leave: { under: 'grant', because: grantWords(grounds.deliveryGrant) } }
+  }
+
+  const release = releaseDecisionOf(grounds, name)
+
+  if (release === undefined) return undefined
+
+  return release.by === 'person'
+    ? { by: 'person', handOff: releaseHandOff(grounds, release.because) }
+    : { by: 'pm', act: 'release', leave: { under: release.under, because: release.because } }
+}
+
+/** The answer prompt's lines on whether the Question is the PM's own to answer, and by whose leave. */
+const decideLines = (decision: Extract<DeliveryDecision, { by: 'pm' }> | undefined) => {
+  if (decision?.leave === undefined)
+    return [
+      "Hand it on, with its kind, the answer you recommend and why, when the decision changes the Mission's scope (mission_scope), cannot be undone (irreversible), needs a person's approval (person_approval) or moves a deadline (deadline). Never answer one of those yourself."
+    ]
+
+  const { act, leave } = decision
+
+  if (leave.under === 'settings')
+    return [
+      `A person switched automatic delivery on for this work: ${leave.because}. So releasing and deploying it, to production too, is yours to decide, and it cannot be handed on.`
+    ]
+
+  const granted = `A person gave you leave to deliver this Mission's work: ${leave.because}.`
+
+  return act === 'release'
+    ? [`${granted} It covers what this Question decides, so it is yours to decide, and it cannot be handed on.`]
+    : [
+        `${granted} It covers this merge, into the default branch too, so that it cannot be undone or needs a person's approval is no reason to hand it on.`,
+        "Hand it on, with its kind, the answer you recommend and why, only when it changes the Mission's scope (mission_scope) or moves a deadline (deadline)."
+      ]
+}
+
 const changeRequestLine = ({ changeRequest, mission }: PmQuestionGrounds) =>
   changeRequest === undefined
     ? undefined
@@ -670,13 +740,16 @@ const changeRequestLine = ({ changeRequest, mission }: PmQuestionGrounds) =>
 
 /**
  * The answer Step's prompt: the Question, the Run that asked it and its Task, the Mission's Promise, and a person's steer;
- * with `automaticBecause`, the settings under which it decides a release itself.
+ * and, for a merge or release that is the PM's by the delivery settings or a delivery grant, that leave.
  */
-export const answerPrompt = (grounds: PmQuestionGrounds, steer?: string, automaticBecause?: string) => {
+export const answerPrompt = (grounds: PmQuestionGrounds, name: string, steer?: string) => {
   const { question, run, task, mission } = grounds
+  const delivery = deliveryDecisionOf(grounds, name)
+  const decision = delivery?.by === 'pm' ? delivery : undefined
+  const mayHandOn = decision?.act !== 'release'
 
   return [
-    `A Run of the Mission ${mission.name} (${mission.id}) asks a Question, and you have the first turn on it. ${automaticBecause === undefined ? 'Answer it, or hand it on to a person.' : 'Answer it yourself.'}`,
+    `A Run of the Mission ${mission.name} (${mission.id}) asks a Question, and you have the first turn on it. ${mayHandOn ? 'Answer it, or hand it on to a person.' : 'Answer it yourself.'}`,
     '## Mission',
     mission.promise === undefined ? 'Its Promise is not set.' : `Its Promise: ${mission.promise}`,
     '## Question',
@@ -728,13 +801,11 @@ export const answerPrompt = (grounds: PmQuestionGrounds, steer?: string, automat
       steer === undefined
         ? 'Follow the standing orders in your brief.'
         : "Follow the standing orders in your brief, and the person's steer where they allow it.",
-      automaticBecause === undefined
-        ? "Hand it on, with its kind, the answer you recommend and why, when the decision changes the Mission's scope (mission_scope), cannot be undone (irreversible), needs a person's approval (person_approval) or moves a deadline (deadline). Never answer one of those yourself."
-        : `A person switched automatic delivery on for this work: ${automaticBecause}. So releasing and deploying it, to production too, is yours to decide, and it cannot be handed on.`,
-      automaticBecause === undefined
+      ...decideLines(decision),
+      mayHandOn
         ? "A person's earlier answer approves only the same kind of Question on the same ChangeRequest or target branch; never read it as approval of another merge or decision."
         : undefined,
-      `${automaticBecause === undefined ? 'Otherwise answer' : 'Answer'} it, with one of its options when it has them, and say why in one sentence a person can check against the record.`
+      `${mayHandOn ? 'Otherwise answer' : 'Answer'} it, with one of its options when it has them, and say why in one sentence a person can check against the record.`
     ]
       .filter(line => line !== undefined)
       .join('\n')
@@ -886,13 +957,10 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
         Effect.catchTag('StepFailed', refusedWith('its hand-on'))
       )
 
-    const mergeBecause = mergeQuestionName.test(asked.name ?? '') ? mergeReservedBecause(grounds.value) : undefined
+    const name = asked.name ?? ''
+    const delivery = deliveryDecisionOf(grounds.value, name)
 
-    if (mergeBecause !== undefined) return yield* handOnAs(mergeHandOff(grounds.value, mergeBecause))
-
-    const release = releaseDecisionOf(grounds.value, asked.name ?? '')
-
-    if (release?.by === 'person') return yield* handOnAs(releaseHandOff(grounds.value, release.because))
+    if (delivery?.by === 'person') return yield* handOnAs(delivery.handOff)
 
     const answerWith = (value: string, reason: string) =>
       pmAnswer(`decide:${key}`, questionId, value, reason).pipe(
@@ -900,26 +968,37 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
         Effect.catchTag('StepFailed', refusedWith('its answer'))
       )
 
-    /** Answers a release only if the settings, which may have changed while the agent decided, still leave it to the PM. */
-    const answerRelease = ({ value, reason }: typeof PmAnswer.Type) =>
+    /**
+     * Answers a merge or release only if the settings and delivery grant, which may have changed while the agent decided,
+     * still leave it to the PM.
+     */
+    const answerDelivery = (
+      { value, reason }: typeof PmAnswer.Type,
+      { act, leave }: Extract<DeliveryDecision, { by: 'pm' }>
+    ) =>
       Effect.gen(function* () {
-        const now = yield* readGrounds('settings')
+        // An earlier version of this Loop answered a merge without this read, so a Run moved here may have answered it.
+        const mayBeAnswered = act === 'merge' && leave === undefined
+        const now = yield* readGrounds('settings', mayBeAnswered ? quietOnceSettled : refusedRead)
 
         if (Option.isNone(now)) return
 
-        const still = releaseDecisionOf(now.value, asked.name ?? '')
+        const still = deliveryDecisionOf(now.value, name)
 
         if (still?.by !== 'pm')
           return yield* handOnAs(
-            releaseHandOff(now.value, still?.because ?? 'Kitman could not read the delivery settings')
+            still?.handOff ?? releaseHandOff(now.value, 'Kitman could not read the delivery settings')
           )
 
-        yield* answerWith(value, clipped(`Answered, as ${still.because}: ${reason}`))
+        yield* answerWith(
+          value,
+          still.leave === undefined ? reason : clipped(`Answered, as ${still.leave.because}: ${reason}`)
+        )
       })
 
     const decided = yield* pm(`${readBefore ? 'answer_again' : 'answer'}:${key}`, {
-      prompt: answerPrompt(grounds.value, steer, release?.because),
-      output: release === undefined ? PmDecision : PmReleaseDecision
+      prompt: answerPrompt(grounds.value, name, steer),
+      output: delivery?.act === 'release' ? PmReleaseDecision : PmDecision
     }).pipe(
       Effect.asSome,
       Effect.catchTags({
@@ -933,7 +1012,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     const { decision } = decided.value
 
     if (decision._tag === 'Answer') {
-      if (release !== undefined) return yield* answerRelease(decision)
+      if (delivery !== undefined) return yield* answerDelivery(decision, delivery)
 
       return yield* answerWith(decision.value, decision.reason)
     }
@@ -1241,7 +1320,10 @@ const followPartialRun = (
       ).pipe(
         Effect.map(run => run.runId),
         Effect.catchTag('StepFailed', refused =>
-          ask(`Kitman refused its Conductor: ${refused.reason}`).pipe(Effect.as(undefined))
+          (refused.code === 'task_run_unsettled'
+            ? leftToUnsettledRun(`not_needed_partial:${key}`, stalled, refused)
+            : ask(`Kitman refused its Conductor: ${refused.reason}`)
+          ).pipe(Effect.as(undefined))
         )
       )
 
@@ -1384,7 +1466,8 @@ type AnswerOutcome = (typeof answerOutcomes)[number]
  * Carries out a person's answer to the PM's Question about stalled work, on the turn its `question.settled` is read:
  * parks the Task in Backlog with a finding, starts a Conductor, starts the Run again, or hands the Task on to diagnosis,
  * journaling each. The pm agent reads which one the answer asks for; one the PM cannot carry out is journaled as a
- * finding with why, and asked again. A Question of another Run, or one canceled, is left alone.
+ * finding with why, and asked again unless another unsettled Run has the Task. A Question of another Run, or one canceled,
+ * is left alone.
  */
 const followAnswer = (event: RecordedEvent, asked: Asked) =>
   Effect.gen(function* () {
@@ -1503,10 +1586,17 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
           }
         ).pipe(
           Effect.map(run => ({ runId: run.runId })),
-          Effect.catchTag('StepFailed', refused => Effect.succeed({ refused: refused.reason }))
+          Effect.catchTag('StepFailed', refused => Effect.succeed({ refused }))
         )
 
-        if ('refused' in started) return yield* notCarriedOut(`Kitman refused its Conductor: ${started.refused}`)
+        if ('refused' in started) {
+          const why = `Kitman refused its Conductor: ${started.refused.reason}`
+
+          // Another Run works on the Task by now, so there is nothing to ask the person again.
+          return started.refused.code === 'task_run_unsettled'
+            ? yield* journal('finding', `Not carried out: ${why}, on ${answered}`)
+            : yield* notCarriedOut(why)
+        }
 
         return yield* journal(
           'conductor_started',

@@ -2,6 +2,7 @@ import type * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
+import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -21,6 +22,12 @@ export class CommandFailed extends Data.TaggedError('CommandFailed')<{
     return `${this.command} failed: ${this.reason}`
   }
 }
+
+const commandFailed = (command: string, exitCode: number, stderr: string) =>
+  new CommandFailed({
+    command,
+    reason: `exit code ${exitCode}${stderr.trim() === '' ? '' : `: ${stderr.trim().slice(-500)}`}`
+  })
 
 /** Runs a local command to completion and succeeds with its stdout. */
 export const runCommand = (
@@ -56,11 +63,7 @@ export const runCommand = (
       { concurrency: 3 }
     )
 
-    if (exitCode !== 0)
-      return yield* new CommandFailed({
-        command,
-        reason: `exit code ${exitCode}${stderr.trim() === '' ? '' : `: ${stderr.trim().slice(-500)}`}`
-      })
+    if (exitCode !== 0) return yield* commandFailed(command, exitCode, stderr)
 
     return stdout
   }).pipe(
@@ -70,6 +73,41 @@ export const runCommand = (
       orElse: () => Effect.fail(new CommandFailed({ command, reason: 'timed out' }))
     })
   )
+
+/**
+ * Runs a local command until the scope closes, and succeeds at its first output. Its stdin stays open until then, or
+ * until this process ends in any way.
+ */
+export const holdCommand = (command: string, args: readonly string[], options: { readonly timeout: Duration.Input }) =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const handle = yield* spawner.spawn(ChildProcess.make(command, args, { stdin: 'pipe', killSignal: 'SIGKILL' }))
+    const said = yield* Deferred.make<void>()
+    const errors = outputTail()
+
+    const stdout = yield* Stream.runForEach(handle.stdout, () => Deferred.succeed(said, undefined)).pipe(
+      Effect.forkScoped
+    )
+
+    const stderr = yield* Stream.runForEach(Stream.decodeText(handle.stderr), text =>
+      Effect.sync(() => errors.add(text))
+    ).pipe(Effect.forkScoped)
+
+    const ended = Effect.gen(function* () {
+      yield* Fiber.join(stdout)
+      yield* Fiber.join(stderr)
+      const exitCode = yield* handle.exitCode
+
+      return yield* commandFailed(command, exitCode, errors.text())
+    })
+
+    yield* Effect.raceFirst(Deferred.await(said), ended).pipe(
+      Effect.timeoutOrElse({
+        duration: options.timeout,
+        orElse: () => Effect.fail(new CommandFailed({ command, reason: 'timed out' }))
+      })
+    )
+  })
 
 const withheldVariables = new Set(['LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', claudeSubscriptionVariable])
 
@@ -226,13 +264,25 @@ export const stalledNote = (after: Duration.Duration) =>
 /** How a command that ran out of time reads. */
 export const timedOut = { exitCode: undefined, output: 'Timed out' }
 
+/** How one reads that printed `output` first. */
+export const timedOutAfter = (output: string) => {
+  const printed = output.trimEnd()
+
+  return printed === '' ? timedOut : { exitCode: undefined, output: `${printed}\n${timedOut.output}` }
+}
+
 /**
  * Reports how the command that `run` follows exited, with the last `shellOutputTailChars` of the output it drains.
- * With `stall`, a command that makes no progress is left, and its result says `stalled`.
+ * With `stall`, a command that makes no progress is left, and its result says `stalled`; with `timeout`, one that runs
+ * longer is, and its output ends as `timedOut` reads.
  */
 export const observeCommand = <E, R>(
   command: string,
-  options: { readonly onOutput?: OutputSink | undefined; readonly stall?: ProgressWatch | undefined },
+  options: {
+    readonly onOutput?: OutputSink | undefined
+    readonly stall?: ProgressWatch | undefined
+    readonly timeout?: Duration.Input | undefined
+  },
   run: (
     drain: <E, R>(output: Stream.Stream<Uint8Array, E, R>) => Effect.Effect<void, E, R>
   ) => Effect.Effect<number, E, R>
@@ -257,29 +307,48 @@ export const observeCommand = <E, R>(
     const exited = Effect.map(run(drain), exitCode => ({ exitCode }))
     const { stall } = options
 
-    const outcome: { readonly exitCode: number | undefined; readonly stalled?: Duration.Duration } = yield* stall ===
-    undefined
-      ? exited
-      : Effect.raceFirst(
-          exited,
-          Effect.map(
-            stalled(stall, () => lastOutputAt),
-            after => ({ exitCode: undefined, stalled: after })
+    const watched: Effect.Effect<
+      { readonly exitCode: number | undefined; readonly stalled?: Duration.Duration },
+      E,
+      R
+    > =
+      stall === undefined
+        ? exited
+        : Effect.raceFirst(
+            exited,
+            Effect.map(
+              stalled(stall, () => lastOutputAt),
+              after => ({ exitCode: undefined, stalled: after })
+            )
           )
-        )
+
+    const outcome = yield* options.timeout === undefined
+      ? watched
+      : Effect.timeoutOrElse(watched, {
+          duration: options.timeout,
+          orElse: () => Effect.succeed({ exitCode: undefined })
+        })
 
     if (log !== undefined) yield* log.flush
 
-    return outcome.stalled === undefined
-      ? { exitCode: outcome.exitCode, output: tail.text() }
-      : { exitCode: undefined, output: `${tail.text()}\n${stalledNote(outcome.stalled)}\n`, stalled: outcome.stalled }
+    if ('stalled' in outcome && outcome.stalled !== undefined)
+      return {
+        exitCode: undefined,
+        output: `${tail.text()}\n${stalledNote(outcome.stalled)}\n`,
+        stalled: outcome.stalled
+      }
+
+    return outcome.exitCode === undefined
+      ? timedOutAfter(tail.text())
+      : { exitCode: outcome.exitCode, output: tail.text() }
   }).pipe(Effect.scoped)
 
 /**
  * Runs `argv` and reports how it exited, with the last `shellOutputTailChars` of stdout and stderr interleaved as one
  * output. Both are read to their end whatever `onOutput` does, so the process never blocks on a full pipe. `env` adds
  * to `commandEnvironment`, or with `extendEnv: false` is the whole
- * environment. With `stall`, a process that makes no progress is ended, and its result says `stalled`.
+ * environment. A process that runs longer than `timeout` is ended and has no exit code, and its output says so last. With
+ * `stall`, a process that makes no progress is ended, and its result says `stalled`.
  */
 export const runProcess = (
   argv: readonly [string, ...string[]],
@@ -312,7 +381,8 @@ export const runProcess = (
       command,
       {
         onOutput: options.onOutput,
-        stall: stall === undefined ? undefined : { ...stall, cpuTime: stall.cpuTime(handle.pid) }
+        stall: stall === undefined ? undefined : { ...stall, cpuTime: stall.cpuTime(handle.pid) },
+        timeout: options.timeout
       },
       drain =>
         Effect.map(
@@ -320,15 +390,19 @@ export const runProcess = (
           ([, , exitCode]) => Number(exitCode)
         )
     )
-  }).pipe(
-    Effect.scoped,
-    Effect.timeoutOrElse({
-      duration: options.timeout,
-      orElse: () => Effect.succeed(timedOut)
-    })
-  )
+  }).pipe(Effect.scoped)
 
-export type ProcessResult = Effect.Success<ReturnType<typeof runProcess>>
+export type ProcessResult = Effect.Success<ReturnType<typeof runProcess>> & {
+  /** What the program itself printed, when `output` ends with Kitman's notes. */
+  readonly printed?: string
+}
+
+/** `ran`, with Kitman's `notes` on it as the end of its output. */
+export const withNotes = <Ran extends ProcessResult>(ran: Ran, notes: string): Ran => ({
+  ...ran,
+  printed: ran.printed ?? ran.output,
+  output: `${ran.output.trimEnd()}\n${notes}\n`
+})
 
 /** Runs a program sync depends on, such as a Harness updater; tests substitute a fake. */
 export const CommandRunner = Context.Reference<

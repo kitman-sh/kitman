@@ -30,6 +30,7 @@ import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core/errors'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as DateTime from 'effect/DateTime'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
@@ -56,6 +57,7 @@ import { AgentBindings } from '../auth/agent-actor'
 import { HeldWorkProtocols } from '../auth/client-protocol'
 import { BetterAuthService } from '../auth/auth'
 import { toApiError } from '../http-error'
+import { CurrentWork } from '../main-thread-watch'
 import { AgentSessionCacheTtlMs } from '../plugins/actor'
 import { RunnerService, type RunnerServiceValue } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
@@ -326,6 +328,23 @@ const missionDiff = {
 }
 
 describe('Runner RPC group', () => {
+  it.effect('names the procedure a call is of as the work it does', () =>
+    Effect.gen(function* () {
+      const works: string[] = []
+
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+        claimWorkUnit: () => Effect.map(CurrentWork, current => (works.push(current), {}))
+      })
+
+      const client = yield* harness.client
+      yield* authorized(
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+      )
+
+      expect(works).toEqual(['Runner RPC Claim'])
+    }).pipe(Effect.scoped)
+  )
+
   it.effect('refuses a call without the Runner credential', () =>
     Effect.gen(function* () {
       const harness = runnerHarness({ leaseState: 'held', canceled: false })
@@ -817,20 +836,38 @@ describe('Runner RPC group', () => {
             result: { closed: true }
           },
           branchPipeline: {
-            request: { branch: 'main' },
-            reaches: ['branchPipeline', { branch: 'main' }],
-            answer: { head: 'abc', status: 'success', jobs: [{ name: 'test', status: 'success' }] },
-            result: { head: 'abc', status: 'success', jobs: [{ name: 'test', status: 'success' }] }
+            request: { branch: 'kitman/train/main', requiredBy: 'main' },
+            reaches: ['branchPipeline', { branch: 'kitman/train/main', requiredBy: 'main' }],
+            answer: {
+              head: 'abc',
+              status: 'failed',
+              jobs: [{ name: 'e2e', status: 'failed' }],
+              unrequired: { checks: ['e2e'], status: 'success' }
+            },
+            result: {
+              head: 'abc',
+              status: 'failed',
+              jobs: [{ name: 'e2e', status: 'failed' }],
+              unrequired: { checks: ['e2e'], status: 'success' }
+            }
           },
           mergeQueue: {
             request: { changeRequestId: 'cr-1' },
             reaches: ['mergeQueue', { changeRequestId: 'cr-1' }],
-            answer: { available: true, queued: false },
-            result: { available: true, queued: false }
+            answer: {
+              available: true,
+              queued: false,
+              removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
+            },
+            result: {
+              available: true,
+              queued: false,
+              removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
+            }
           },
           enqueueChangeRequest: {
             request: { changeRequestId: 'cr-1', head: 'abc' },
-            reaches: ['enqueue', { changeRequestId: 'cr-1', head: 'abc' }],
+            reaches: ['enqueue', { step: 's', changeRequestId: 'cr-1', head: 'abc' }],
             answer: { status: 'queued' },
             result: { status: 'queued' }
           },
@@ -1012,6 +1049,12 @@ describe('Runner RPC group', () => {
               taskSplit: [{ criteria: ['Emails totals'], taskId: 'task-2', taskKey: 'KIT-2' }],
               taskSplitAsked: []
             }
+          },
+          blockersInBase: {
+            request: { ticket: { taskId: 'task-1', repoBindingId: 'repo-2' } },
+            reaches: ['blockersInBase', { ticket: { taskId: 'task-1', repoBindingId: 'repo-2' } }],
+            answer: { status: 'none' },
+            result: { status: 'none' }
           },
           proposal: {
             request: { proposalId: 'proposal-1', revision: 2 },
@@ -1571,6 +1614,8 @@ describe('Runner RPC group', () => {
     { hostStep: 'passTurn', code: 'pm_reason_required', status: 400 },
     { hostStep: 'passTurn', code: 'pm_turn_not_open', status: 400 },
     { hostStep: 'passTurn', code: 'question_not_open', status: 409 },
+    { hostStep: 'startRun', code: 'task_run_unsettled', status: 423 },
+    { hostStep: 'startChild', code: 'task_run_unsettled', status: 423 },
     { hostStep: 'pageSections', code: 'run_file_not_found', status: 404 },
     { hostStep: 'pageSections', code: 'run_file_unavailable', status: 409 },
     { hostStep: 'pageSections', code: 'run_file_page_too_large', status: 400 },
@@ -1599,6 +1644,8 @@ describe('Runner RPC group', () => {
           | 'pmAnswer'
           | 'handOn'
           | 'passTurn'
+          | 'startRun'
+          | 'admitChild'
         > = {
           claimMissionPm: () => Effect.fail(refusal),
           releaseMissionPm: () => Effect.fail(refusal),
@@ -1615,13 +1662,15 @@ describe('Runner RPC group', () => {
           releaseBacklog: () => Effect.fail(refusal),
           pmAnswer: () => Effect.fail(refusal),
           handOn: () => Effect.fail(refusal),
-          passTurn: () => Effect.fail(refusal)
+          passTurn: () => Effect.fail(refusal),
+          startRun: () => Effect.fail(refusal),
+          admitChild: () => Effect.fail(refusal)
         }
 
         const files: Pick<RunFileStoreValue, 'pageSections'> = { pageSections: () => Effect.fail(refusal) }
 
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
-          // SAFETY: a store double; this call reaches only the Mission PM methods, the PM's turn, and its Task and gate Steps.
+          // SAFETY: a store double; this call reaches only the methods it gives.
           authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue),
           // SAFETY: a store double; this call reaches only pageSections.
           runFiles: () => Effect.succeed({ store: files, scope: {} } as never)
@@ -1637,6 +1686,8 @@ describe('Runner RPC group', () => {
               hostStep,
               request: {
                 file: { runFile: 'file-1' },
+                loop: 'conductor',
+                input: { changeRequestId: 'cr-1' },
                 missionId: 'mission-1',
                 taskId: 'task-1',
                 childRunId: 'run-2',
@@ -1664,6 +1715,47 @@ describe('Runner RPC group', () => {
           refused: refusedStep(refused)
         }).toEqual({ code, message: 'refused', status, refused: true })
       }).pipe(Effect.scoped)
+  )
+
+  it.effect.each([
+    { hostStep: 'startRun', code: 'task_branch_busy' },
+    { hostStep: 'startRun', code: 'epic_landing' },
+    { hostStep: 'startChild', code: 'task_branch_busy' },
+    { hostStep: 'startChild', code: 'epic_landing' }
+  ] as const)('replays $hostStep refused with $code until the branch is free', ({ hostStep, code }) =>
+    Effect.gen(function* () {
+      const refusal = new ApplicationError(code, 'refused')
+
+      const store: Pick<ProgramRunStoreValue, 'startRun' | 'admitChild'> = {
+        startRun: () => Effect.fail(refusal),
+        admitChild: () => Effect.fail(refusal)
+      }
+
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+        // SAFETY: a store double; this call reaches only startRun and admitChild.
+        authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
+      })
+
+      const client = yield* harness.client
+
+      const failed = yield* RpcClient.withHeaders(
+        Effect.flip(
+          client.RunHostStep({
+            lease: { workUnitId: 'work-1', ...lease },
+            step: 's',
+            hostStep,
+            request: { loop: 'conductor', input: { changeRequestId: 'cr-1' } }
+          })
+        ),
+        programHeaders
+      )
+
+      expect({ code: failed.code, status: failed.status, refused: refusedStep(failed) }).toEqual({
+        code,
+        status: 500,
+        refused: false
+      })
+    }).pipe(Effect.scoped)
   )
 
   it.effect.each(['next week', 'Tue, 01 Dec 2026 10:00:00 PST'])(
@@ -2476,9 +2568,54 @@ describe('Runner RPC group', () => {
         expect(yield* Fiber.join(signals)).toEqual([
           WorkAvailable.make({}),
           WorkAvailable.make({}),
-          LeaseRevoked.make({ workUnitId: 'work-1' })
+          LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-1' })
         ])
       }).pipe(Effect.scoped)
+  )
+
+  it.effect('names the lost lease, and keeps watching the newer one the replica claimed while that was read', () =>
+    Effect.gen(function* () {
+      const leases = ['lease-1', 'lease-2']
+      const reading = yield* Deferred.make<void>()
+      const read = yield* Deferred.make<void>()
+
+      const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+        claimWorkUnit: () =>
+          Effect.sync(() => ({ workUnit: { ...work, lease: { ...work.lease, leaseId: leases.shift() ?? '' } } })),
+        workUnitLeaseState: (_actor, _runnerId, { leaseId }) =>
+          leaseId === 'lease-1'
+            ? Effect.andThen(Deferred.succeed(reading, undefined), Effect.as(Deferred.await(read), 'revoked' as const))
+            : Effect.succeed('revoked' as const)
+      })
+
+      const client = yield* harness.client
+
+      const claim = authorized(
+        client.Claim({ runnerReplicaId: 'replica-1', capacitySlot: 'slot-1', pool: 'io', idempotencyKey: 'k' })
+      )
+
+      yield* claim
+
+      const signals = yield* authorized(
+        Stream.runCollect(Stream.take(client.Signals({ runnerReplicaId: 'replica-1' }), 3))
+      ).pipe(Effect.forkChild)
+
+      const changed = harness.push({ workspaceId: 'ws-1', workUnitId: 'work-1', claimable: false })
+
+      yield* Effect.yieldNow
+      const first = yield* Effect.forkChild(changed)
+      yield* Deferred.await(reading)
+      yield* claim
+      yield* Deferred.succeed(read, undefined)
+      yield* Fiber.join(first)
+      yield* changed
+
+      expect(yield* Fiber.join(signals)).toEqual([
+        WorkAvailable.make({}),
+        LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-1' }),
+        LeaseRevoked.make({ workUnitId: 'work-1', leaseId: 'lease-2' })
+      ])
+    }).pipe(Effect.scoped)
   )
 
   it.effect('wakes an idle slot when a Run settles, since its leases stop counting against the replica', () =>
@@ -2527,9 +2664,9 @@ describe('Runner RPC group', () => {
       expect(yield* Fiber.join(signals)).toEqual([
         WorkAvailable.make({}),
         WorkAvailable.make({}),
-        Canceled.make({ workUnitId: 'work-1' }),
+        Canceled.make({ workUnitId: 'work-1', leaseId: 'lease-1' }),
         WorkAvailable.make({}),
-        Settled.make({ workUnitId: 'work-1' })
+        Settled.make({ workUnitId: 'work-1', leaseId: 'lease-1' })
       ])
     }).pipe(Effect.scoped)
   )
