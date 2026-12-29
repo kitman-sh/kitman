@@ -992,10 +992,10 @@ const waitingOnForge =
       )
     )
 
-/** A forge answer that left out what Kitman reads. */
-const unreadableForgeCode = /^MALFORMED_PROVIDER_RESPONSE$|_CHECKS_INCOMPLETE$/u
+/** Forge answers to a rerun that pass on their own: one that left out what Kitman reads, or a CI run not over yet. */
+const passingRerunCode = /^MALFORMED_PROVIDER_RESPONSE$|_(?:CHECKS_INCOMPLETE|RUN_IN_PROGRESS)$/u
 
-/** Settles a rerun of `what` the forge did not make: refused when it said no, and asked for again when it did not say. */
+/** Settles a rerun of `what` the forge did not make: refused when it said no for good, and asked for again otherwise. */
 const rerunSettled =
   (what: string) =>
   <A, E extends Error, R>(rerun: Effect.Effect<A, E, R>) =>
@@ -1003,10 +1003,10 @@ const rerunSettled =
       Effect.catch((error): Effect.Effect<never, E | ApplicationError> => {
         if (error instanceof ApplicationError) return Effect.fail(error)
 
-        const unanswered =
-          uncertainForgeAnswer(error) || (error instanceof ForgeProviderError && unreadableForgeCode.test(error.code))
+        const passing =
+          uncertainForgeAnswer(error) || (error instanceof ForgeProviderError && passingRerunCode.test(error.code))
 
-        if (unanswered) {
+        if (passing) {
           const message = `Kitman could not confirm that the forge ran ${what} again: ${messageOf(error)}`
 
           return Effect.fail(new EffectUnconfirmedError(message, { recordedUnknown: false }))

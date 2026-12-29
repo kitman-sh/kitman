@@ -679,7 +679,7 @@ describe('GitHub raw calls the forges gateway makes', () => {
 
       const running = yield* Effect.flip(rerunAnswered('This workflow is already running', needsActions))
 
-      expect(running).toMatchObject({ code: 'GITHUB_HTTP_403' })
+      expect(running).toMatchObject({ code: 'GITHUB_RUN_IN_PROGRESS' })
       expect(running.message).not.toContain('permission')
 
       // GitHub answers a used-up budget with 403 too, which passes on its own.

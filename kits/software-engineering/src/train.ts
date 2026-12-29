@@ -101,10 +101,14 @@ export class TrainFailing extends Schema.TaggedClass<TrainFailing>()('TrainFaili
   checks: Schema.Array(FailedCheck)
 }) {}
 
-/** The train could not be checked, for `reason`; `single` when no train on this target can be. */
+/**
+ * The train could not be checked, for `reason`; `single` when no train on this target can be, and `rerunRefused` when
+ * the forge did not run its failed checks again, which a person is told.
+ */
 export class TrainOff extends Schema.TaggedClass<TrainOff>()('TrainOff', {
   reason: Schema.String,
-  single: Schema.optional(Schema.Boolean)
+  single: Schema.optional(Schema.Boolean),
+  rerunRefused: Schema.optional(Schema.Boolean)
 }) {}
 
 /** The checks failing on the train fail at the target's own head too, so no ChangeRequest in it is to blame. */
@@ -264,7 +268,12 @@ export const trainRechecked = step('trainRechecked', {
 
       const reran = yield* rerunPipeline('rerun', { ref: branch }).pipe(
         Effect.catchTag('StepFailed', error =>
-          Effect.succeed(new TrainOff({ reason: `The train's failed checks could not run again: ${error.reason}` }))
+          Effect.succeed(
+            new TrainOff({
+              reason: `The train's failed checks could not run again: ${error.reason}`,
+              rerunRefused: true
+            })
+          )
         )
       )
 

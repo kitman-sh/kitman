@@ -4920,6 +4920,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         'GITHUB_HTTP_429',
         'GITHUB_HTTP_502',
         'GITHUB_CHECKS_INCOMPLETE',
+        'GITHUB_RUN_IN_PROGRESS',
         'MALFORMED_PROVIDER_RESPONSE'
       ])
         expect(yield* rerun(new ForgeProviderError(code, 'No answer'), { changeRequestId })).toMatchObject({

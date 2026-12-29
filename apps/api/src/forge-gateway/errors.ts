@@ -64,6 +64,9 @@ function missingGrant(cause: ForgeApiError) {
     : undefined
 }
 
+/** GitHub refuses to run a CI run again, with a 403, until the run has ended. */
+const runInProgress = (cause: ForgeApiError) => cause.status === 403 && /already running/iu.test(cause.body)
+
 function translate(forge: string, operation: string, write: boolean, cause: unknown): ForgeCallError {
   const label = forgeLabel(forge)
 
@@ -83,6 +86,9 @@ function translate(forge: string, operation: string, write: boolean, cause: unkn
     if (cause.status === 409) return new ForgeConflictError(label, operation)
 
     if (write && cause.status >= 500) return new ForgeLostResponseError(label, operation)
+
+    if (runInProgress(cause))
+      return new ForgeProviderError(`${forge.toUpperCase()}_RUN_IN_PROGRESS`, `${label}'s CI run is still running`)
 
     // GitHub answers a rate limit with 403 or 200 too, which would read as a refusal.
     const status = cause instanceof RateLimitedError ? 429 : cause.status

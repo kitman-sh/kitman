@@ -56,8 +56,20 @@ const programHeaders = {
   [RunnerHeaders.protocolVersion]: '1'
 }
 
-/** GitHub as a GitHub App without the Actions permission finds it: every read answers, and a rerun is refused. */
-const githubWithoutActions = () => {
+const withoutActions = () =>
+  Response.json(
+    { message: 'Resource not accessible by integration', status: '403' },
+    { status: 403, headers: { 'x-accepted-github-permissions': 'actions=write' } }
+  )
+
+const stillRunning = () =>
+  Response.json(
+    { message: 'This workflow is already running', status: '403' },
+    { status: 403, headers: { 'x-accepted-github-permissions': 'actions=write' } }
+  )
+
+/** GitHub with one failed job on the pull request, where every read answers and `rerun` answers a rerun. */
+const githubAnswering = (rerun: () => Response) => {
   const answers = new Map([
     [`GET ${repository}/pulls/136`, () => Response.json(recorded('github', 'pull-update')[0]?.response.body)],
     [`GET ${repository}/branches/main`, () => Response.json({ name: 'main', commit: { sha: target } })],
@@ -79,14 +91,7 @@ const githubWithoutActions = () => {
         })
     ],
     [`GET ${repository}/commits/${head}/status`, () => Response.json({ state: 'pending', statuses: [] })],
-    [
-      `POST ${repository}/actions/runs/901/rerun-failed-jobs`,
-      () =>
-        Response.json(
-          { message: 'Resource not accessible by integration', status: '403' },
-          { status: 403, headers: { 'x-accepted-github-permissions': 'actions=write' } }
-        )
-    ]
+    [`POST ${repository}/actions/runs/901/rerun-failed-jobs`, rerun]
   ])
 
   return withFakeFetch((url, init) => {
@@ -172,7 +177,7 @@ const rerunOverRpc = Effect.gen(function* () {
 
 describe('a rerun of failed jobs the forge refuses', () => {
   it.effect('tells a person which pull request and permission it needs when GitHub answers a rerun with 403', () => {
-    const github = githubWithoutActions()
+    const github = githubAnswering(withoutActions)
 
     return Effect.gen(function* () {
       const rerun = yield* rerunOverRpc
@@ -199,5 +204,21 @@ describe('a rerun of failed jobs the forge refuses', () => {
       expect(told).toMatch(/\b136\b/)
       expect(told).toMatch(/\bactions\b.*\bpermission|\bpermission.*\bactions\b/is)
     }).pipe(github.provide, Effect.scoped)
+  })
+
+  it.effect('asks again, rather than give up, while GitHub refuses because the run still goes', () => {
+    const answers = [stillRunning, () => Response.json({}, { status: 201 })]
+    const github = githubAnswering(() => (answers.shift() ?? withoutActions)())
+
+    return Effect.gen(function* () {
+      const effects = yield* HostEffects
+      const rerun = effects.rerunPipeline(lease, { step: 'rerun', changeRequestId: 'cr-1' })
+
+      expect(yield* Effect.flip(rerun)).toMatchObject({
+        code: 'effect_unconfirmed',
+        message: expect.stringContaining('still running')
+      })
+      expect(yield* rerun).toMatchObject({ pipelines: 1 })
+    }).pipe(Effect.provide(hostEffects), github.provide)
   })
 })

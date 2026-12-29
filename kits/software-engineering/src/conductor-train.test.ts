@@ -340,7 +340,8 @@ describe('a train', () => {
 
     expect(run.tested).toMatchObject({
       _tag: 'TrainOff',
-      reason: expect.stringContaining('No permission actions=write')
+      reason: expect.stringContaining('No permission actions=write'),
+      rerunRefused: true
     })
   })
 
@@ -498,6 +499,36 @@ describe('Conductor in line for its target', () => {
     expect(run.output).toMatchObject({ status: 'merged', revision: sha('a') })
     expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: one.head, rebase: true }])
     expect(run.hands).toEqual([{ riders: [two, three], targetHead: sha('a'), evicted: [] }])
+  })
+
+  it('says on the Task, else the ChangeRequest, that the forge refused to run a train again, and lands alone', async () => {
+    const at = `${inLine}/trainTested`
+    const refusal = 'No permission actions=write'
+    const { runnerChecks: _, ...onForgeAt } = readyAt(one.head)
+
+    const onTrain = {
+      line: [two],
+      reads: [{ ...onForgeAt, source: 'forge' as const, jobs: jobs('success') }],
+      trains: { [`${at}/build`]: built([one, two]) },
+      hostSteps: {
+        [`${at}/trainChecked/trainWatched/read:1`]: { head: upTo(2), status: 'failed', jobs: jobs('failed') },
+        [`${at}/trainRechecked/rerun`]: scriptedFailure(refusal, 'step_refused')
+      }
+    }
+
+    const told = await conducting(one, onTrain)
+
+    expect(told.output).toMatchObject({ status: 'merged' })
+    expect(names(told)).toContain(`${inLine}/train-rerun-refused`)
+    expect(told.comments).toEqual([])
+
+    const withoutTask = await conducting(one, {
+      ...onTrain,
+      hostSteps: { ...onTrain.hostSteps, [`${inLine}/train-rerun-refused`]: scriptedFailure('The Run has no Task') }
+    })
+
+    expect(withoutTask.output).toMatchObject({ status: 'merged' })
+    expect(withoutTask.comments).toEqual([expect.stringContaining(refusal)])
   })
 
   it('takes at most eight, in line order', async () => {

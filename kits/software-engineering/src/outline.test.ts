@@ -71,7 +71,7 @@ describe('the shipped Loops read for their outlines', () => {
       research: 8,
       review: 19,
       revert: 10,
-      conductor: 174,
+      conductor: 175,
       sweep: 26,
       'talk-to-pm': 2,
       tidy: 18
