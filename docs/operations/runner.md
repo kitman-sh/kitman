@@ -163,6 +163,18 @@ began after it.
 - `machine_restarted`: the VM was gone after a restart of the machine.
 - `unknown`: anything else, such as its Docker or Egress failing under the work.
 
+No claim asks for the Environment of an `after-merge`, nor for those of a preparation,
+which makes a snapshot or a project's image. The Runner tells Kitman when it wants each
+one, before it waits for memory, when it started, and when it ended or was given up. The
+work never waits for this. One the Engine did not delete is reported ended once it is
+gone. What Kitman does not take stays in
+`environment-reports/<runner-id>/` of the data directory and is sent again in order, with
+its own time. A Runner that starts reports the end of those that a killed process left.
+Kitman keeps them for 30 days. `kitman runner show <runner>`, or `unclaimedEnvironments`
+in the API's answer for a Runner, lists those that are wanted or running, with the kind,
+the repository and since when, and only counts those in repositories you may not see. A
+Runner from before this reports none.
+
 An Environment that later work carries on in after a restart of the Runner or the
 Engine is not lost, and neither is one the Runner deletes itself. One that was never
 created is not counted.
@@ -926,9 +938,9 @@ Verification: max(1, floor(0.85 * effective cores / compute concurrency))
 
 A Runner with 24 cores, an io concurrency of 4 and a compute concurrency of 2 gives each agent 4 threads and each
 Verification 10. An agent's share counts both, as the agents in `io` slots run beside the checks and start builds and
-tests of their own. Checks a Verification runs side by side split its budget. The budget is read from the concurrency in effect as the attempt starts, and stays
-for that attempt. Kitman's value replaces any the Runner's own environment
-sets. A Step whose Secrets, or a `command` Step whose `env`, name one of these variables fails before it starts.
+tests of their own. A Verification runs its checks one at a time, each with its whole budget. The budget is read from the
+concurrency in effect as the attempt starts, and stays for that attempt. Kitman's value replaces any the Runner's own
+environment sets. A Step whose Secrets, or a `command` Step whose `env`, name one of these variables fails before it starts.
 
 ### Package cache
 

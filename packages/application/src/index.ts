@@ -8,6 +8,8 @@ export * from './event.service'
 
 export * from './environment-ends'
 
+export * from './unclaimed-environments'
+
 export * from './expected-size'
 
 export { ProgramEvents, ProgramEventsLive, type ProgramStart } from './program-events'

@@ -25,6 +25,7 @@ import {
   startedMachine,
   unusedBinding
 } from './environments.test-support'
+import { pullImage } from './shared-images.test-support'
 
 const lookupObstacle =
   dockerObstacle ?? (await Effect.runPromise(ownNetworkObstacle.pipe(Effect.provide(BunServices.layer))))
@@ -128,7 +129,7 @@ const engineInOwnNetwork = Effect.gen(function* () {
   })
 
   const image = `${files.images}/alpine.tar`
-  yield* runCommand('docker', ['pull', '--quiet', images.alpine])
+  yield* pullImage(images.alpine)
   yield* runCommand('docker', ['save', '--output', image, images.alpine])
 
   return {

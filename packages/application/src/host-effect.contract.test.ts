@@ -153,6 +153,8 @@ interface ForgeBehaviour {
   unreadRevision: string | undefined
   /** The branch rules read fails, as when the forge does not answer. */
   unreadRules: boolean
+  /** What the forge answers a call to run jobs again with. */
+  refuseRerun: Error | undefined
   /** What every read and write of a ChangeRequest or branch fails with, as while GitLab or its sign-in is down. */
   down: Error | undefined
 }
@@ -194,6 +196,7 @@ const forge = () => {
     racedOpen: false,
     unreadRevision: undefined,
     unreadRules: false,
+    refuseRerun: undefined,
     down: undefined
   }
 
@@ -391,10 +394,11 @@ const forge = () => {
         return { status: 'queued' }
       }),
     rerunFailed: input =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        if (behaviour.refuseRerun !== undefined) return Effect.fail(behaviour.refuseRerun)
         reran.push(input.number)
 
-        return { head: 'head', pipelines: 1 }
+        return Effect.succeed({ head: 'head', pipelines: 1 })
       }),
     changedFiles: input => Effect.sync(() => ({ paths: changedPaths.get(input.head) ?? [] })),
     filesAt: input =>
@@ -406,10 +410,11 @@ const forge = () => {
     textAt: input => Effect.sync(() => texts.get(`${input.ref}:${input.path}`)),
     describe: input => Effect.succeed(`Description of !${input.number}`),
     rerunAt: input =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        if (behaviour.refuseRerun !== undefined) return Effect.fail(behaviour.refuseRerun)
         reran.push(input.all === true ? `${input.ref} in full` : input.ref)
 
-        return { head: 'tagged', pipelines: 1 }
+        return Effect.succeed({ head: 'tagged', pipelines: 1 })
       }),
     close: input =>
       Effect.sync(() => {
@@ -5628,6 +5633,58 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       for (const refused of [yield* run(Effect.flip(rerun(reviewing))), yield* run(Effect.flip(rerunTag(reviewing)))])
         expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+    })
+  )
+
+  it.effect('refuses a rerun the forge refused, naming what did not run, and waits on one it did not answer', () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(planner))
+
+      const rerun = (
+        answer: Error,
+        request: { readonly changeRequestId: string } | { readonly ref: string; readonly all?: boolean }
+      ) =>
+        Effect.suspend(() => {
+          host.behaviour.refuseRerun = answer
+
+          return run(
+            Effect.flip(
+              Effect.flatMap(HostEffects, effects => effects.rerunPipeline(lease, { step: 'rerun', ...request }))
+            )
+          )
+        }).pipe(Effect.ensuring(Effect.sync(() => (host.behaviour.refuseRerun = undefined))))
+
+      const forbidden = new ForgeProviderError('GITHUB_HTTP_403', 'lacks the permission actions=write')
+      const ofChangeRequest = yield* rerun(forbidden, { changeRequestId })
+
+      expect(ofChangeRequest).toMatchObject({ code: 'step_refused' })
+      expect(ofChangeRequest.message).toMatch(/failed jobs of ChangeRequest 123 of .*actions=write/)
+      expect(yield* rerun(forbidden, { ref: 'v1.4.0' })).toMatchObject({
+        code: 'step_refused',
+        message: expect.stringContaining('the failed jobs of v1.4.0')
+      })
+      expect(yield* rerun(forbidden, { ref: 'v1.3.2', all: true })).toMatchObject({
+        code: 'step_refused',
+        message: expect.stringContaining('the pipeline of v1.3.2')
+      })
+      // An API refusal for want of support has a status, which a program would take for a lost lease.
+      expect(
+        yield* rerun(Object.assign(new Error('Gitea does not support it'), { status: 403 }), { changeRequestId })
+      ).toMatchObject({ code: 'step_refused' })
+
+      for (const code of [
+        'EXTERNAL_EFFECT_UNKNOWN',
+        'PROVIDER_UNAVAILABLE',
+        'GITHUB_HTTP_429',
+        'GITHUB_HTTP_502',
+        'GITHUB_CHECKS_INCOMPLETE',
+        'GITHUB_RUN_IN_PROGRESS',
+        'MALFORMED_PROVIDER_RESPONSE'
+      ])
+        expect(yield* rerun(new ForgeProviderError(code, 'No answer'), { changeRequestId })).toMatchObject({
+          code: 'effect_unconfirmed',
+          recordedUnknown: false
+        })
     })
   )
 

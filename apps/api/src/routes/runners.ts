@@ -363,9 +363,13 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
         Effect.gen(function* () {
           const service = yield* RunnerService
 
-          if (service.get === undefined) return yield* new InternalError({ message: 'Reading a Runner is unavailable' })
+          if (service.get === undefined || service.unclaimedEnvironments === undefined)
+            return yield* new InternalError({ message: 'Reading a Runner is unavailable' })
 
-          return yield* service.get(actor, params.runnerId)
+          return {
+            ...(yield* service.get(actor, params.runnerId)),
+            unclaimedEnvironments: yield* service.unclaimedEnvironments(actor, params.runnerId)
+          }
         })
       )
     },

@@ -13,6 +13,7 @@ import { checkedOrigin, checkedWork } from './checked-origin.test-support'
 import { runCommand } from './command'
 import { type EngineValue, EngineRefused, type EnvironmentNetwork, type ImageProblem } from './environment/engine'
 import { engineFiles } from './environment/engine-files'
+import { reportsHere } from './environment-reports.test-support'
 import { withLfsObject } from './git-lfs.test-support'
 import type { ListedHosts } from './network-host-watch'
 
@@ -225,6 +226,25 @@ describe.skipIf(process.platform !== 'linux')("a project's own image", () => {
       expect((yield* here.contexts).trim().split('\n')).toEqual(['app', 'docker', 'kitman.config.ts'])
       expect(repository.main).not.toBe(repository.feature)
       expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('has Kitman told of the Environment it is built in, and of none once it is kept', () =>
+    Effect.gen(function* () {
+      const { here, sandbox, verify } = yield* project({ main: built('FROM base\n'), feature: {} }, {})
+      const { told, toldOf, start } = yield* reportsHere(here.engine)
+      const reporting = { sandbox: { ...sandbox, reports: yield* start } }
+
+      yield* verify([tool], reporting)
+      yield* verify([tool], reporting)
+      yield* toldOf(3)
+
+      const of = { id: told[0]?.id, kind: 'preparation', repoBindingId: 'repo-1', at: expect.any(String) }
+      expect(told).toEqual([
+        { ...of, state: 'wanted' },
+        { ...of, state: 'started', environment: here.removed[0] },
+        { ...of, state: 'ended' }
+      ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
