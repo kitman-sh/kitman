@@ -14,10 +14,11 @@ import {
   affectsEveryTest,
   chooseTests,
   distances,
+  endsIn,
   importsIn,
   isCode,
   isTest,
-  secondsPerWorker,
+  runSeconds,
   type Choice
 } from './test-distance'
 import { threadBudget } from './thread-budget'
@@ -28,8 +29,8 @@ type Suite = {
   /** One command of `test:suites`, or of the `test:rest` it runs, or a part of one. */
   readonly run: string
   /**
-   * Processor seconds it took alone, whole, on GitHub's runners (CI run 52545896398), rounded up. A busy Runner took 1.1
-   * to 2.4 times as long.
+   * Seconds it takes whole on a busy Runner: the most seen in 18 test checks there on 29 December 2026. One those did not
+   * show alone has its processor seconds on GitHub's runners (CI run 52545896398), or more.
    */
   readonly seconds: number
   /** Its test files, whose imports say whether a change affects it. A script test is its own. */
@@ -52,7 +53,7 @@ const softwareEngineering = ['kits/software-engineering/**/*.md', 'kits/software
 export const suites: readonly Suite[] = [
   {
     run: 'bun apps/api/scripts/generate-code-mode-contracts.ts --check',
-    seconds: 3,
+    seconds: 5,
     reads: ['apps/api/**', 'packages/**'],
     whole: true
   },
@@ -65,31 +66,31 @@ export const suites: readonly Suite[] = [
   // The parts of its `test`, which passes no `--changed` on to them.
   {
     run: 'bun run --filter @kitman-sh/software-engineering test:kit-contract',
-    seconds: 8,
+    seconds: 18,
     tests: 'kits/software-engineering/src/kit.contract.test.ts',
     reads: softwareEngineering
   },
   {
     run: 'bun run --filter @kitman-sh/software-engineering test:release-flows-contract',
-    seconds: 10,
+    seconds: 30,
     tests: 'kits/software-engineering/src/release-flows.contract.test.ts',
     reads: softwareEngineering
   },
   {
     run: 'bun run --filter @kitman-sh/software-engineering test:unit',
-    seconds: 29,
+    seconds: 49,
     tests: 'kits/software-engineering/**/*.test.ts',
     reads: softwareEngineering
   },
   {
     run: 'bun run --filter @kitman/npm-release test',
-    seconds: 37,
+    seconds: 66,
     tests: 'packages/npm-release/**/*.test.ts',
     reads: ['packages/npm-release/**', 'kits/*/kitman.config.ts']
   },
   {
     run: 'bun run --filter @kitman/loop-docs test',
-    seconds: 9,
+    seconds: 17,
     tests: 'packages/loop-docs/**/*.test.ts',
     reads: [
       'docs/loops/**',
@@ -100,15 +101,15 @@ export const suites: readonly Suite[] = [
       'packages/sdk/src/loop/**'
     ]
   },
-  { run: 'bun run --filter @kitman/api test:bun', seconds: 2, tests: 'apps/api/**/*.bun_test.ts', reads: [] },
+  { run: 'bun run --filter @kitman/api test:bun', seconds: 5, tests: 'apps/api/**/*.bun_test.ts', reads: [] },
   {
     run: 'bun run test:lint-code',
-    seconds: 4,
+    seconds: 6,
     reads: ['scripts/lint-*.ts', 'scripts/*thread*.ts', '.oxlintrc.json'],
     scriptTest: './scripts/lint-code.test.ts'
   },
   { run: 'bun run test:token-report', seconds: 1, reads: [], scriptTest: './scripts/token-report.test.ts' },
-  { run: 'bun run test:test-affected', seconds: 3, reads: [], scriptTest: './scripts/test-affected.test.ts' },
+  { run: 'bun run test:test-affected', seconds: 5, reads: [], scriptTest: './scripts/test-affected.test.ts' },
   {
     run: 'bun run test:test-rest',
     seconds: 1,
@@ -124,7 +125,7 @@ export const suites: readonly Suite[] = [
   },
   {
     run: 'bun run test:platform-images',
-    seconds: 2,
+    seconds: 3,
     reads: [
       'scripts/platform-images.sh',
       'scripts/platform-release.ts',
@@ -158,7 +159,7 @@ export const suites: readonly Suite[] = [
   },
   {
     run: 'bun run test:test-environments',
-    seconds: 8,
+    seconds: 32,
     reads: [
       'scripts/test-environments.ts',
       'scripts/script.ts',
@@ -216,9 +217,11 @@ const bunTestPrefix = 'bun test --timeout=60000 '
 export type SuiteChoice = {
   /** Those the change affects that run, the changed ones first, then the shortest. */
   readonly run: readonly Suite[]
-  /** Those it affects that are left to CI. */
+  /** Those with a changed test file of their own that are left to CI. */
+  readonly changedLeft: readonly Suite[]
+  /** The others it affects that are left to CI. */
   readonly left: readonly Suite[]
-  /** The recorded seconds of those that run. */
+  /** When the last of those that run ends. */
   readonly seconds: number
 }
 
@@ -244,8 +247,8 @@ const runsChanged = (command: string, changed: readonly string[]) =>
   [...suitesOf(changed)].some(suite => runsSuite(command, suite))
 
 /**
- * Chooses among the suites beside Vitest's those `changed` affects, within half of what `workers` run in time: each
- * whose own tests changed, whatever it takes, then the shortest others.
+ * Chooses among the suites beside Vitest's those `changed` affects that end in time beside it, or, on one worker, in
+ * half of the time: those whose own tests changed, and one of them always, then the others, the shortest first in each.
  */
 export const chooseSuites = (
   changed: readonly string[],
@@ -255,23 +258,28 @@ export const chooseSuites = (
   const everySuite = anyMatches(changed, everySuiteReads)
   const own = suitesOf(changed)
   const reached = suitesOf([...distanceOf.keys()])
-  const budget = Math.min(lanes(workers), workers / 2) * secondsPerWorker
+  const limit = workers === 1 ? runSeconds / 2 : runSeconds
+
+  const ending = (some: readonly Suite[]) =>
+    endsIn(
+      some.map(({ seconds }) => seconds),
+      lanes(workers)
+    )
 
   const affected = suites
     .filter(suite => everySuite || own.has(suite) || reached.has(suite) || anyMatches(changed, suite.reads))
     .toSorted((one, other) => Number(own.has(other)) - Number(own.has(one)) || one.seconds - other.seconds)
 
   const run: Suite[] = []
+  const changedLeft: Suite[] = []
   const left: Suite[] = []
-  let seconds = 0
 
   for (const suite of affected)
-    if (own.has(suite) || seconds + suite.seconds <= budget) {
-      run.push(suite)
-      seconds += suite.seconds
-    } else left.push(suite)
+    if ((own.has(suite) && run.length === 0) || ending([...run, suite]) <= limit) run.push(suite)
+    else if (own.has(suite)) changedLeft.push(suite)
+    else left.push(suite)
 
-  return { run, left, seconds }
+  return { run, changedLeft, left, seconds: ending(run) }
 }
 
 /**
@@ -282,7 +290,7 @@ export const affectedCommands = (
   base: string,
   changed: readonly string[],
   vitestFiles: readonly string[],
-  chosen: Pick<SuiteChoice, 'run' | 'left'> = { run: [], left: [] }
+  chosen: Pick<SuiteChoice, 'run' | 'changedLeft' | 'left'> = { run: [], changedLeft: [], left: [] }
 ): readonly string[] => {
   if (changed.length === 0 || isDocOnlyChange(changed)) return []
 
@@ -291,7 +299,8 @@ export const affectedCommands = (
   const commands: string[] = []
   const wholeScriptTests: string[] = []
   const changedScriptTests: string[] = []
-  const ordered = [...new Set([...chosen.run, ...suites])].filter(suite => !chosen.left.includes(suite))
+  const toCi = new Set([...chosen.changedLeft, ...chosen.left])
+  const ordered = [...new Set([...chosen.run, ...suites])].filter(suite => !toCi.has(suite))
 
   for (const { run, reads, whole, scriptTest } of ordered) {
     const matchesReads = everySuite || anyMatches(changed, reads)
@@ -393,7 +402,7 @@ export const choiceLines = (changed: readonly string[], choice: Choice, others: 
   const own = choice.run.filter(file => isChanged.has(file)).length
 
   return [
-    `Of Vitest's test files, ${choice.run.length + choice.left.length} may be affected by the ${changed.length} changed files. Running ${choice.run.length}: ${own} changed, and the ${choice.run.length - own} nearest by imports.`,
+    `Of Vitest's test files, ${choice.run.length + choice.changedLeft.length + choice.left.length} may be affected by the ${changed.length} changed files. Running ${choice.run.length}: ${own} changed, and the ${choice.run.length - own} nearest by imports.`,
     ...(affectsEveryTest(changed)
       ? ['A change to the dependencies or the test setup can affect any test, so this is a choice among all of them.']
       : []),
@@ -407,11 +416,16 @@ export const choiceLines = (changed: readonly string[], choice: Choice, others: 
       : [
           `Other suites the change may affect, left to CI for the same reason: ${others.left.map(({ run }) => run).join(', ')}`
         ]),
-    ...(choice.changedSeconds > choice.budget
-      ? [
-          `The changed test files alone take ${Math.round(choice.changedSeconds)} s of one worker, more than this run has time for. They run first, and what the limit cuts off is left to CI.`
-        ]
-      : [])
+    ...(choice.changedLeft.length === 0
+      ? []
+      : [
+          `CHANGED TEST FILES LEFT TO CI, as they take longer than this run has: ${choice.changedLeft.join(', ')}. CI runs them before the merge. Run each one you worked on yourself, with \`bun run test:vitest <path>\`.`
+        ]),
+    ...(others.changedLeft.length === 0
+      ? []
+      : [
+          `CHANGED SUITES LEFT TO CI, as they take longer than this run has. CI runs them before the merge. Run each one you worked on yourself: ${others.changedLeft.map(({ run }) => `\`${run}\``).join(', ')}`
+        ])
   ]
 }
 
@@ -523,7 +537,7 @@ export const runWithin = Effect.fnUntraced(function* (
     readonly limit: Duration.Duration
     readonly runFiles: string
     readonly budget: number | undefined
-    /** The Vitest files to start before all others. */
+    /** The Vitest files in the order to start them. */
     readonly first?: readonly string[]
   }
 ) {
@@ -577,7 +591,14 @@ export const choiceAt = Effect.fnUntraced(function* (root: string, changed: read
   const others = chooseSuites(changed, distanceOf, workers)
 
   return {
-    vitest: chooseTests({ tests: vitestFilesOf(files), distanceOf, changed, workers, taken: others.seconds }),
+    vitest: chooseTests({
+      tests: vitestFilesOf(files),
+      distanceOf,
+      changed,
+      workers,
+      // One worker runs them after the suites.
+      seconds: workers === 1 ? runSeconds - others.seconds : runSeconds
+    }),
     others
   }
 })
@@ -633,7 +654,7 @@ const main = Effect.gen(function* () {
     limit: Duration.subtract(timeLimit, Duration.millis(performance.now())),
     runFiles,
     budget,
-    first: changed.filter(isTest)
+    first: choice.run
   })
 
   if (running.length > 0) {
