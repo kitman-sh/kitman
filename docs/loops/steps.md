@@ -359,6 +359,20 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | `NothingToLand` | result | `revision` |
 | `NotLanded` | error | `reason`, `changeRequest?` |
 
+### `ready`
+
+`steps.ready` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `target` | `string` | yes |  |
+| `promote` | `boolean` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `DeployReady` | result |  |
+| `DeployNotReady` | error | `reason` |
+
 ### `publish`
 
 `steps.publish` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.

@@ -61,6 +61,7 @@ export const RunnerProblemCodes = [
   'processes_uncontained',
   'full_access_refused',
   'cli_session_expired',
+  'ssh_agent_unusable',
   'disk_nearly_full',
   'disk_low',
   'service_outside_slice',
@@ -71,6 +72,13 @@ export const RunnerProblemCodes = [
   'no_kvm',
   'egress_down'
 ] as const
+
+export const SshAgentStates = ['not_set', 'ready', 'empty', 'unreachable'] as const
+
+/** What the SSH agent a Runner's `SSH_AUTH_SOCK` names can do: `empty` holds no keys, and `unreachable` does not answer. */
+export const SshAgentState = Schema.Literals(SshAgentStates)
+
+export type SshAgentState = (typeof SshAgentState)['Type']
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
 
@@ -443,6 +451,8 @@ export const RunnerCapabilities = Schema.Struct({
   projectPlatforms: Schema.optionalKey(Schema.Array(ProjectPlatform).check(Schema.isMaxLength(10))),
   /** Which Harnesses start in `srt`, reported by a Runner of macOS projects, whose Steps always run there. */
   harnessesInSrt: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(20))),
+  /** The state of its machine's SSH agent; a Runner from before it checked reports none. */
+  sshAgent: Schema.optionalKey(SshAgentState),
   /** Namespaced native extension identities (id@version) the runner supports. */
   nativeExtensions: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(128))).check(Schema.isMaxLength(50))
