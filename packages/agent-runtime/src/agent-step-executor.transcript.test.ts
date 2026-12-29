@@ -1,6 +1,7 @@
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { type AgentStepWorkUnit, type TranscriptAppendEntry } from '@kitman/core'
 import { describe, expect, it } from '@effect/vitest'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
@@ -356,6 +357,123 @@ describe('agent Step Transcript', () => {
       expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('no progress') })
     }).pipe(Effect.scoped, Effect.provide(services))
   )
+
+  describe('while a command its agent started still runs', () => {
+    const codexCall = {
+      type: 'response_item',
+      payload: { type: 'function_call', name: 'exec_command', call_id: 'call-1', arguments: '{"cmd":"./measure"}' }
+    }
+
+    const finished = { status: 'finished', summary: '' } as const
+
+    it.live('leaves an agent that waits for it running past the stall limit', () =>
+      Effect.gen(function* () {
+        const outcome = yield* attemptThatSaid({
+          harness: 'codex',
+          lines: [codexCall],
+          stallAfter: '2500 millis',
+          endsAfter: '7 seconds',
+          ended: finished,
+          outputSubmitted: true,
+          watchCommands: () => () => Effect.succeed(true)
+        })
+
+        expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live('gives the agent the stall limit again once it ends, and then stops it', () =>
+      Effect.gen(function* () {
+        const checks: number[] = []
+
+        const outcome = yield* attemptThatSaid({
+          harness: 'codex',
+          lines: [codexCall],
+          stallAfter: '2500 millis',
+          // The first look, at the agent's first tool call, only remembers what its Harness runs.
+          watchCommands: () => () => Effect.map(Clock.currentTimeMillis, now => checks.push(now) <= 2)
+        })
+
+        expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('no progress') })
+        expect(checks.length).toBeGreaterThan(2)
+        expect((yield* Clock.currentTimeMillis) - (checks[1] ?? 0)).toBeGreaterThanOrEqual(2500)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live('looks only for what started since the agent’s first tool call, and past its Harness’s own daemons', () =>
+      Effect.gen(function* () {
+        const sought: { readonly startedAfter: number; readonly harnessDaemons: readonly string[] }[] = []
+        const before = yield* Clock.currentTimeMillis
+
+        yield* attemptThatSaid({
+          harness: 'codex',
+          lines: [codexCall],
+          stallAfter: '2500 millis',
+          watchCommands: (_work, harnessDaemons) => startedAfter =>
+            Effect.sync(() => {
+              sought.push({ startedAfter, harnessDaemons })
+
+              return false
+            })
+        })
+
+        expect(sought.length).toBeGreaterThan(0)
+        expect(sought[0]?.startedAfter).toBeGreaterThanOrEqual(before)
+        expect(sought[0]?.harnessDaemons).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live('stops an agent that called no tool, whatever its Harness runs', () =>
+      Effect.gen(function* () {
+        const outcome = yield* attemptThatSaid({
+          harness: 'codex',
+          lines: [],
+          stallAfter: '200 millis',
+          watchCommands: () => () => Effect.succeed(true)
+        })
+
+        expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('no progress') })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live('looks at what its Harness runs once the agent calls a tool, before the session goes quiet', () =>
+      Effect.gen(function* () {
+        let looks = 0
+
+        yield* attemptThatSaid({
+          harness: 'codex',
+          lines: [codexCall],
+          stallAfter: '1 minute',
+          endsAfter: '5 seconds',
+          ended: finished,
+          outputSubmitted: true,
+          watchCommands: () => () => Effect.sync(() => (looks += 1) > 0)
+        })
+
+        expect(looks).toBe(1)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.live('keeps looking for it while Kitman cannot be reached', () =>
+      Effect.gen(function* () {
+        let looks = 0
+
+        yield* Effect.exit(
+          attemptThatSaid({
+            harness: 'codex',
+            lines: [codexCall],
+            stallAfter: '2500 millis',
+            endsAfter: '8 seconds',
+            ended: finished,
+            unreachable: true,
+            watchCommands: () => () => Effect.sync(() => (looks += 1) > 0)
+          })
+        )
+
+        expect(looks).toBeGreaterThan(1)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+  })
 
   it.live('stops a Claude Code out of quota and reports it held until its limit resets', () =>
     Effect.gen(function* () {

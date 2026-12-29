@@ -30,7 +30,23 @@ import {
   type WorkUnitKind
 } from '@kitman/db'
 import { runContextNotPrivate, runReadByEveryReaderOf, runTeamNotPrivate } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  not,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -398,6 +414,7 @@ export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSele
         lastHeartbeatAt: now,
         claimIdempotencyKey: claim.idempotencyKey,
         leaseAttempt: unit.leaseAttempt + 1,
+        unrecordedLeases: unit.kind === 'orchestration' ? unit.unrecordedLeases + 1 : 0,
         claimRank: 0,
         updatedAt: now
       })
@@ -453,6 +470,18 @@ export const heartbeatLease = (
 /** Crashes in a row after which a program's Run fails rather than being offered again. */
 export const maxProgramCrashes = 5
 
+/** Leases in a row that ran out with nothing recorded after which a program's Run fails rather than being offered again. */
+export const maxUnrecordedLeases = 5
+
+/** Whether the Work Unit's lease, once it runs out, is the last its program is given. */
+export const onLastLease = gte(workUnits.unrecordedLeases, maxUnrecordedLeases)
+
+/** Starts the count of leases with nothing recorded again, as the program recorded something under this one. */
+export const madeProgress = (tx: Transaction, unit: Pick<typeof workUnits.$inferSelect, 'id' | 'unrecordedLeases'>) =>
+  unit.unrecordedLeases === 0
+    ? Effect.void
+    : Effect.asVoid(tx.update(workUnits).set({ unrecordedLeases: 0 }).where(eq(workUnits.id, unit.id)))
+
 /** Why Kitman refuses the Run's program whatever it does: its Kit was built for a Runner protocol no longer served. */
 const programRefusal = (tx: Transaction, runId: string) =>
   Effect.gen(function* () {
@@ -489,7 +518,7 @@ export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkU
       const exhausted = refused !== undefined || consecutiveCrashes >= maxProgramCrashes
       yield* tx
         .update(workUnits)
-        .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, updatedAt: now })
+        .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, unrecordedLeases: 0, updatedAt: now })
         .where(eq(workUnits.id, lease.workUnitId))
 
       return { exhausted, refused, runId: unit.runId }
@@ -513,7 +542,7 @@ export const releaseUnstartedLease = (tx: Transaction, lease: ProgramLease, kind
 
     yield* tx
       .update(workUnits)
-      .set({ ...noLease, updatedAt: yield* currentDate })
+      .set({ ...noLease, unrecordedLeases: 0, updatedAt: yield* currentDate })
       .where(eq(workUnits.id, lease.workUnitId))
 
     return unit
@@ -889,9 +918,18 @@ export const reachedWorkUnit = (
   )
 }
 
+const ranOut = (now: Date) => lte(workUnits.leaseExpiresAt, now)
+
 /** A held lease to take back: it ran out, or its Runner no longer serves the Work Unit. */
 export const lapsedLease = (now: Date) =>
-  and(isNotNull(workUnits.leaseId), or(lte(workUnits.leaseExpiresAt, now), not(leaseHolderServes(workUnits))))
+  and(isNotNull(workUnits.leaseId), or(ranOut(now), not(leaseHolderServes(workUnits))))
+
+/** A held lease that ran out and was the last its program is given. */
+export const lastLeaseRanOut = (now: Date) => and(isNotNull(workUnits.leaseId), ranOut(now), onLastLease)
+
+/** The count of leases with nothing recorded once a lapsed one is taken back: one cut short starts it again. */
+export const unrecordedLeasesTakenBack = (now: Date) =>
+  sql<number>`CASE WHEN ${ranOut(now)} THEN ${workUnits.unrecordedLeases} ELSE 0 END`
 
 /** A Work Unit's lease, held by `runnerId` under `idempotencyKey`, that its Runner still serves. */
 export const heldByClaim = (input: { readonly runnerId: string; readonly idempotencyKey: string }, now: Date) =>
