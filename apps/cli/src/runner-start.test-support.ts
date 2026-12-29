@@ -139,6 +139,7 @@ export const idleRunnerRpc: RunnerRpcClient = {
   workUnitHolds: () => Effect.succeed([]),
   reportSteer: () => Effect.void,
   reportSizes: () => Effect.void,
+  expectedSize: unexpected('expectedSize'),
   reportEnvironments: () => Effect.void,
   appendTranscript: () => Effect.void,
   createCheckpointFile: unexpected('createCheckpointFile'),

@@ -48,13 +48,25 @@ type WrittenFrom = Schema.Struct<typeof WrittenFrom>['Type']
 const day = (iso: string) =>
   new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
 
+const counted = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`
+
+/** What the read left out, which the writer has to know it did not see. */
+const leftOut = ({ omitted }: ProjectActivityResult) =>
+  omitted === undefined
+    ? []
+    : [
+        `There was more than fits here. Left out, all older: ${counted(omitted.runs, 'Run')}, ${counted(omitted.taskChanges, 'Task change')} and ${counted(omitted.entries, 'Transcript entry', 'Transcript entries')} of the Runs above. Do not write as if this were everything.`
+      ]
+
 const prompt = ({ read, health, healthReason, occasion }: WrittenFrom) =>
   [
     `Write a Mission Update for ${read.mission.name} from what happened ${read.since === undefined ? 'so far' : `since its last Update on ${day(read.since)}`}.`,
     ...(occasion === undefined ? [] : [occasion]),
+    "Its Runs, each Run's Transcript entries and its Task changes, the newest first:",
     '```json',
     JSON.stringify({ runs: read.runs, taskChanges: read.taskChanges }, null, 2),
     '```',
+    ...leftOut(read),
     'Say in a few short paragraphs what moved, what is stuck and what comes next, naming Tasks by key.',
     `Kitman computed its health, which the Update carries beside your note: ${healthWords[health]}, as ${healthReason}. Do not give another.`,
     'A person reviews and posts it, so claim nothing the Runs and Task changes do not show.'

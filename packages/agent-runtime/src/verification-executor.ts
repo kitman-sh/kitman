@@ -169,6 +169,7 @@ import {
   snapshotKey,
   SnapshotNotMade
 } from './environment-snapshots'
+import type { EnvironmentRoom } from './environment-room'
 import { blockedHostNames, runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -286,6 +287,8 @@ export type EnvironmentSandbox = {
   readonly certificate: RunnerCertificate
   /** The Runner's own. Without them every Environment starts from its image. */
   readonly snapshots?: EnvironmentSnapshots
+  /** The Runner's own. Without it, an Environment that no claim is for starts whatever memory is free. */
+  readonly room?: Pick<EnvironmentRoom, 'reserve' | 'startsNone'>
   /** How long the Environment's Docker may take to answer; 60 seconds by default. */
   readonly dockerReadyWithin?: Duration.Input
   readonly otherwise: VerificationSandbox | undefined
@@ -300,6 +303,16 @@ const environmentFor = (
   sandbox: VerificationSandbox | EnvironmentSandbox | undefined,
   secrets: readonly string[]
 ): EnvironmentSandbox | undefined => (sandbox?.backend === 'vm' && secrets.length === 0 ? sandbox : undefined)
+
+/** Gives back the memory the claim of `workUnitId` was given when it has no Environment after all. */
+const givingRoomBack = (
+  workUnitId: string,
+  sandbox: VerificationSandbox | EnvironmentSandbox | undefined,
+  inEnvironment: EnvironmentSandbox | undefined
+) =>
+  sandbox?.backend === 'vm' && inEnvironment === undefined
+    ? (sandbox.room?.startsNone(workUnitId) ?? Effect.void)
+    : Effect.void
 
 /** A sandbox checks can run in. Who holds a `VerificationSandbox` with no backend has to refuse, never run on the host. */
 export type RunnableSandbox = Exclude<VerificationSandbox, { readonly backend: undefined }>
@@ -645,7 +658,7 @@ const offeredSnapshots = (
   kind: 'check' | 'measure' | 'command'
 ) =>
   Effect.gen(function* () {
-    const { snapshots, engine, environments, runnerId } = sandbox
+    const { snapshots, engine, environments, runnerId, room } = sandbox
     const { read, at, network } = source
     const { revision } = at
 
@@ -710,7 +723,13 @@ const offeredSnapshots = (
 
     const built = (key: string, image: EnvironmentImage) =>
       builds
-        ? snapshots.build(owner, key, revision, file => Effect.tap(prepare(image, file), () => tried(file)))
+        ? snapshots.build(owner, key, revision, file =>
+            (room?.reserve({ kind: 'preparation', repoBindingId }) ?? Effect.void).pipe(
+              Effect.andThen(prepare(image, file)),
+              Effect.tap(() => tried(file)),
+              Effect.scoped
+            )
+          )
         : Effect.void
 
     const keyOf = ({ image, cpus, memory }: EnvironmentLike) =>
@@ -1505,6 +1524,21 @@ const startedCheckPostgres = <E, R>(
     return started === undefined ? undefined : yield* reachCheckPostgres(started, services, worktree, run)
   })
 
+/** `output` of a check that ran out of time, and last how many tests its reports show had finished by then. */
+const withFinished = (output: string, { passed, failed, skipped }: Omit<CheckTests, 'failedTests'>) => {
+  const finished = passed + failed + skipped
+
+  return finished === 0
+    ? output
+    : `${output.trimEnd()}\nTests finished by then: ${finished} (${passed} passed, ${failed} failed, ${skipped} skipped)`
+}
+
+/**
+ * Whether a check ran out of time: only then does it end with no exit code. How it ends elsewhere says nothing of the
+ * tests it never reached, and would cost the whole of that time again.
+ */
+const ranOutOfTime = ({ evidence }: RanCheck) => evidence.status === 'failed' && evidence.exitCode === undefined
+
 const runCheck = <E, R>(
   worktree: string,
   check: VerificationWorkUnit['checks'][number],
@@ -1586,6 +1620,8 @@ const runCheck = <E, R>(
         ? undefined
         : yield* keeper.keep({ check: check.name, prefix: keeper.prefix, output, filesDir })
 
+    const saidLast = ran.exitCode === undefined ? withFinished(ran.output, tests) : ran.output
+
     return {
       evidence: {
         name: check.name,
@@ -1593,7 +1629,7 @@ const runCheck = <E, R>(
         status: ran.exitCode === 0 ? 'passed' : 'failed',
         ...(ran.exitCode === undefined ? undefined : { exitCode: ran.exitCode }),
         durationMs,
-        outputTail: outputTailWithParallelFailures(failedInParallel, ran.output),
+        outputTail: outputTailWithParallelFailures(failedInParallel, saidLast),
         ...(fileIds === undefined ? undefined : { fileIds }),
         tests: { ...tests, ...(ran.exitCode === 0 || failedTests === undefined ? undefined : { failedTests }) }
       },
@@ -2134,18 +2170,19 @@ const skippedIn = (ran: RanCheck) =>
   ran.statuses.size > 0 ? withStatus(ran.statuses, 'skipped') : ran.evidence.tests.skippedTests
 
 /** What the baseline is asked of a check: all it covers, only the tests the head failed or skipped, or nothing. */
-type BaselineAsk =
-  | { readonly asks: 'whole' | 'nothing' }
-  | {
-      readonly asks: 'files'
-      /** The files that hold those tests at the baseline; none when each is new. */
-      readonly files: readonly string[]
-      /** As the evidence names it: its command is a key of its own, as it answers for these files alone. */
-      readonly check: SelectedCheck
-      readonly runs: string
-      /** Whether that run told of each of the tests: by its own outcome, or by its file's others when it is new there. */
-      readonly toldBy: (ran: RanCheck) => boolean
-    }
+type BaselineAsk = { readonly asks: 'whole' | 'nothing' } | FilesAsk
+
+/** A check asked of only the files that hold some tests. */
+type FilesAsk = {
+  readonly asks: 'files'
+  /** The files that hold those tests in the checkout it runs in; none when each is new. */
+  readonly files: readonly string[]
+  /** As the evidence names it: its command is a key of its own, as it answers for these files alone. */
+  readonly check: SelectedCheck
+  readonly runs: string
+  /** Whether that run told of each of the tests: by its own outcome, or by its file's others when it is new there. */
+  readonly toldBy: (ran: RanCheck) => boolean
+}
 
 /** The most a command that names the files takes, well below what a shell accepts as one argument. */
 const longestFileList = 64_000
@@ -2155,7 +2192,7 @@ const askedOfFiles = (
   check: SelectedCheck,
   tests: readonly string[],
   tracked: { readonly baseline: readonly string[]; readonly head: readonly string[] }
-): BaselineAsk | undefined => {
+): FilesAsk | undefined => {
   const atBaseline = testFilesAmong(tracked.baseline)
   const atHead = testFilesAmong(tracked.head)
   const found = tests.map(id => ({ id, files: atBaseline(id) }))
@@ -2949,6 +2986,14 @@ export const afterMergeRunner =
         ...(privateHosts === undefined ? undefined : { privateHosts }),
         ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
       }
+
+      yield* (
+        inEnvironment?.room?.reserve({
+          kind: 'after_merge',
+          workUnitId: work.id,
+          repoBindingId: repoBinding.id
+        }) ?? Effect.void
+      )
 
       const opened =
         inEnvironment === undefined
@@ -3820,6 +3865,8 @@ export const verificationExecutor =
                       ...Object.keys(work.command.secretValues ?? {})
                     ])
 
+              yield* givingRoomBack(work.id, chosen, inEnvironment)
+
               const checkedOut = yield* checkouts
                 .checkout(
                   { runId: work.runId, id: work.id, baseRevision: declared.revision },
@@ -4079,6 +4126,8 @@ export const verificationExecutor =
               chosen,
               given.flatMap(check => check.secrets ?? [])
             )
+
+            yield* givingRoomBack(work.id, chosen, inEnvironment)
 
             const sandbox = inEnvironment === undefined ? yield* runnableSandbox(outsideEnvironment(chosen)) : undefined
 
@@ -4390,7 +4439,8 @@ export const verificationExecutor =
             ).pipe(Effect.scoped)
 
             const failedOnPostgres = firstHead.filter(
-              ran => ran.evidence.status === 'failed' && ran.onPostgres && usesServices(ran.evidence)
+              ran =>
+                ran.evidence.status === 'failed' && !ranOutOfTime(ran) && ran.onPostgres && usesServices(ran.evidence)
             )
 
             const heldAtHead = (check: { readonly name: string; readonly command: string }) =>
@@ -4416,8 +4466,10 @@ export const verificationExecutor =
             const trackedIn = (worktree: string) =>
               Effect.map(gitAt(worktree)('ls-files', '-z'), listed => listed.split('\0').filter(file => file !== ''))
 
+            const trackedAtHead = yield* Effect.cached(trackedIn(head))
+
             const trackedFiles = yield* Effect.cached(
-              Effect.all({ baseline: trackedIn(baseline), head: trackedIn(head) })
+              Effect.all({ baseline: trackedIn(baseline), head: trackedAtHead })
             )
 
             const askOfBaseline = (
@@ -4425,6 +4477,9 @@ export const verificationExecutor =
             ): Effect.Effect<BaselineAsk, Effect.Error<typeof trackedFiles>, Effect.Services<typeof trackedFiles>> =>
               Effect.gen(function* () {
                 const ran = [...firstHead, ...heldHead].find(entry => sameCheck(entry.evidence)(check))
+
+                // What Kitman holds of the whole check there still tells whether it passed.
+                if (ran !== undefined && ranOutOfTime(ran)) return { asks: 'nothing' }
 
                 // A pipeline check runs there only where it failed at the head, to tell a failure the baseline shares.
                 if (check.pipeline === true) return { asks: ran?.evidence.status === 'failed' ? 'whole' : 'nothing' }
@@ -4493,6 +4548,30 @@ export const verificationExecutor =
               knownTests(entry) === undefined &&
               narrowed.some(ask => sameCheck(ask.check)(entry))
 
+            /** Runs the check `ask` is of in `worktree`, with the files it names as the only ones changed. */
+            const runFilesIn =
+              (worktree: string, run: ReturnType<typeof runChecksIn>, ask: FilesAsk) => (call: CheckCall) =>
+                Effect.gen(function* () {
+                  const within = (command: string) => run({ command, cwd: worktree, filesDir: call.filesDir })
+                  const revision = (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
+
+                  const before = yield* environment === undefined
+                    ? addFilesLast(worktree, ask.files)
+                    : addFilesLastWithin(within, ask.files)
+
+                  const ran = yield* run({
+                    ...call,
+                    command: ask.runs,
+                    env: { ...call.env, KITMAN_BASE_REVISION: before }
+                  })
+
+                  yield* environment === undefined
+                    ? restoreHistory(worktree, revision)
+                    : restoreHistoryWithin(within, revision)
+
+                  return ran
+                })
+
             const runBaselineChecks =
               (runner = runChecksIn) =>
               (call: CheckCall) =>
@@ -4501,26 +4580,7 @@ export const verificationExecutor =
 
                   const ask = narrowed.find(({ check }) => check.name === call.name && check.command === call.command)
 
-                  if (ask === undefined) return yield* run(call)
-
-                  const within = (command: string) => run({ command, cwd: baseline, filesDir: call.filesDir })
-                  const revision = (yield* gitAt(baseline)('rev-parse', 'HEAD')).trim()
-
-                  const before = yield* environment === undefined
-                    ? addFilesLast(baseline, ask.files)
-                    : addFilesLastWithin(within, ask.files)
-
-                  const ran = yield* run({
-                    ...call,
-                    command: ask.runs,
-                    env: { KITMAN_BASE_REVISION: before, ...call.env }
-                  })
-
-                  yield* environment === undefined
-                    ? restoreHistory(baseline, revision)
-                    : restoreHistoryWithin(within, revision)
-
-                  return ran
+                  return yield* ask === undefined ? run(call) : runFilesIn(baseline, run, ask)(call)
                 })
 
             const baselineKnown = known.filter(entry => !rejudged(entry) && !saysNothing(entry))
@@ -4598,8 +4658,9 @@ export const verificationExecutor =
             /** The check run once more at the head's revision, in a clean checkout with a fresh install and service. */
             const onFreshService = (
               check: VerificationWorkUnit['checks'][number],
-              attempt: number,
-              onPostgres: boolean
+              attempt: string,
+              onPostgres: boolean,
+              files?: FilesAsk
             ) =>
               Effect.gen(function* () {
                 const worktree = yield* checkoutOnce(
@@ -4629,10 +4690,43 @@ export const verificationExecutor =
 
                 const postgres = yield* startedCheckPostgres(worktree, fresh, run, [check])
 
-                return postgres === undefined && onPostgres
-                  ? undefined
-                  : yield* runCheck(worktree, check, run, keeper('rerun-'), fresh, postgres)
+                if (postgres === undefined && onPostgres) return undefined
+
+                if (files === undefined) return yield* runCheck(worktree, check, run, keeper('rerun-'), fresh, postgres)
+
+                const ran = yield* runCheck(
+                  worktree,
+                  files.check,
+                  runFilesIn(worktree, run, files),
+                  keeper('rerun-'),
+                  fresh,
+                  postgres
+                )
+
+                return { ...ran, evidence: { ...ran.evidence, name: check.name, command: check.command } }
               }).pipe(Effect.scoped)
+
+            /**
+             * The files at the head that hold the tests a fresh service judges. Undefined when only the whole check can
+             * tell: it takes no files, was not run just now, or did not name each test that failed.
+             */
+            const filesToRejudge = (check: SelectedCheck, ran: RanCheck, skipped: readonly string[]) =>
+              Effect.gen(function* () {
+                if (check.fullCommand === undefined || check.pipeline === true || heldHead.includes(ran))
+                  return undefined
+                const failures = failuresOf(ran)
+
+                const isFailed = ran.evidence.status === 'failed'
+
+                if (isFailed && (hasNone(failures) || named(failures).length >= maxFailedTests)) return undefined
+                const failed = isFailed ? [...failures.reported, ...failures.printed] : []
+
+                // The baseline's checkout may be gone by now.
+                const atHead = yield* trackedAtHead
+                const ask = askedOfFiles(check, [...failed, ...skipped], { baseline: atHead, head: atHead })
+
+                return ask === undefined || ask.files.length === 0 ? undefined : ask
+              })
 
             const baselineKnownPassed = (check: { readonly name: string; readonly command: string }) =>
               comparable &&
@@ -4651,7 +4745,7 @@ export const verificationExecutor =
                   entry => entry.tree === baselineTree && sameCheck(atBaselineOf(ran.evidence))(entry)
                 )
 
-                if (check === undefined) return ran.evidence
+                if (check === undefined || ranOutOfTime(ran)) return ran.evidence
 
                 const postgresJudgesFailure =
                   atBaseline !== undefined &&
@@ -4732,7 +4826,17 @@ export const verificationExecutor =
 
                 const skippedOnlyRerun = !judgesFailure && setupFailed.length === 0
 
-                const rerun = onFreshService(check, attempt, ran.onPostgres || atBaseline?.onPostgres === true)
+                const onPostgres = ran.onPostgres || atBaseline?.onPostgres === true
+                const files = yield* filesToRejudge(check, ran, skippedOnHead)
+
+                const rerun = Effect.gen(function* () {
+                  if (files === undefined) return yield* onFreshService(check, `${attempt}`, onPostgres)
+                  const some = yield* onFreshService(check, `${attempt}`, onPostgres, files)
+
+                  return some === undefined || ranOutOfTime(some) || files.toldBy(some)
+                    ? some
+                    : yield* onFreshService(check, `${attempt}-whole`, onPostgres)
+                })
 
                 const again = yield* skippedOnlyRerun ? rerun.pipe(Effect.orElseSucceed(() => undefined)) : rerun
 
@@ -4867,6 +4971,7 @@ export const verificationExecutor =
                 headChecks.some(
                   evidence =>
                     evidence.status === 'failed' &&
+                    evidence.exitCode !== undefined &&
                     sameCheck(check)(evidence) &&
                     evidence.tests.failuresSince?.baselineTree !== baselineTree
                 )

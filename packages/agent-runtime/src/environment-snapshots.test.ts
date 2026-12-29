@@ -1,7 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import type { VerificationWorkUnit } from '@kitman/core'
-import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
@@ -11,6 +11,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
 import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
 import * as Schedule from 'effect/Schedule'
 import * as TestClock from 'effect/testing/TestClock'
 import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
@@ -18,7 +19,14 @@ import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
 import { EngineRefused, type EngineValue, EnvironmentImage } from './environment/engine'
 import { CheckPostgresUnavailable } from './check-postgres-container'
-import { makeEnvironmentSnapshots, snapshotKey, SnapshotNotMade, snapshotRetryTime } from './environment-snapshots'
+import {
+  makeEnvironmentSnapshots,
+  snapshotAboutFile,
+  snapshotKey,
+  SnapshotNotMade,
+  snapshotRetryTime
+} from './environment-snapshots'
+import type { EnvironmentSandbox } from './verification-executor'
 
 const declaring = (profile: RepositoryProfile) => ({
   'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
@@ -87,6 +95,7 @@ const notBuiltSaid = (said: string[]) =>
 /** A Runner that keeps snapshots, and verifies one Work Unit after another. */
 const runner = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
   const here = yield* engineRunningHere()
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-snapshots-' })
   const snapshots = yield* makeEnvironmentSnapshots({ directory })
@@ -103,7 +112,18 @@ const runner = Effect.gen(function* () {
     kept,
     /** Waits until the Runner has built `count` in all, and the last can be started from. */
     built: (count: number) =>
-      Effect.map(kept, names => here.saved.length === count && names.length > 0).pipe(
+      Effect.gen(function* () {
+        const last = here.saved.at(-1)
+
+        if (here.saved.length !== count || last === undefined) return false
+
+        const about = yield* fs
+          .readFileString(path.join(path.dirname(last), snapshotAboutFile))
+          .pipe(Effect.orElseSucceed(() => ''))
+
+        // A file still being written does not decode.
+        return Option.isSome(decodeJsonStringOption(about))
+      }).pipe(
         Effect.repeat({ until: ready => ready, schedule: Schedule.spaced('20 millis') }),
         Effect.timeout('20 seconds')
       ),
@@ -141,6 +161,38 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
       expect(second.evidence?.baseline?.checks).toMatchObject([{ outputTail: 'lock of main\n' }])
       expect(here.saved).toHaveLength(1)
       expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('build one only once the Runner has room for its preparation', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, snapshots, built } = yield* runner
+      const asked = yield* Deferred.make<unknown>()
+      const fits = yield* Deferred.make<void>()
+
+      const room: EnvironmentSandbox['room'] = {
+        reserve: work => Effect.andThen(Deferred.succeed(asked, work), Deferred.await(fits)),
+        startsNone: () => Effect.void
+      }
+
+      yield* verifying(
+        {
+          sandbox: inVm(here.engine, undefined, { snapshots, room }),
+          resolveChecks: ({ checks }) => Effect.succeed({ checks })
+        },
+        checkedWork(repository, [installed])
+      )
+
+      expect(yield* Deferred.await(asked)).toEqual({
+        kind: 'preparation',
+        repoBindingId: checkedWork(repository, []).repoBinding.id
+      })
+      expect(yield* here.engine.list({ kind: 'preparation' })).toEqual([])
+      expect(here.saved).toEqual([])
+
+      yield* Deferred.succeed(fits, undefined)
+      yield* built(1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
