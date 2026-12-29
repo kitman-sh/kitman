@@ -61,6 +61,7 @@ export const suites: readonly Suite[] = [
     reads: ['scripts/test-rest.ts', 'scripts/thread-budget.ts'],
     scriptTest: './scripts/test-rest.test.ts'
   },
+  { run: 'bun run test:guard-tsc', reads: [], scriptTest: './scripts/guard-tsc.test.ts' },
   { run: 'bun run test:kitman-deploy', reads: ['.kitman/deploy'], scriptTest: './scripts/kitman-deploy.test.ts' },
   {
     run: 'bun run test:platform-images',
