@@ -20,6 +20,7 @@ export const kitmanErrorClasses = [
   'ArchiveUnavailable',
   'AutoPostNotAllowed',
   'BaseUnpinned',
+  'BlockersConflict',
   'BlockingCycle',
   'BranchConflict',
   'BugEvidenceRefused',

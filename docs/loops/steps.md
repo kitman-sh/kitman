@@ -1366,6 +1366,36 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `BaseVerified` | result | `base` |
 | `NotNeeded` | result |  |
 
+### `baseLooked`
+
+`steps.baseLooked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/blockers.ts`](../../kits/software-engineering/src/blockers.ts). Called by Build, Errand, Hillclimb, Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ticket` | `{ taskId, repoBindingId? }` | no | A ticket of this plan; the Run's own Task when left out. |
+| `told` | `string` | yes | The blockers the Run said last that it waits for. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `NoneElsewhere` | result |  |
+| `BlockersHeld` | result | `base`, `blockers` |
+| `BaseBehind` | result | `base`, `from`, `blockers` |
+| `StillMissing` | result | `told` |
+
+### `blockersAwaited`
+
+`steps.blockersAwaited` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/blockers.ts`](../../kits/software-engineering/src/blockers.ts). Called by Build, Errand, Hillclimb, Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ticket` | `{ taskId, repoBindingId? }` | no | A ticket of this plan; the Run's own Task when left out. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `NoneElsewhere` | result |  |
+| `BlockersHeld` | result | `base`, `blockers` |
+| `BaseBehind` | result | `base`, `from`, `blockers` |
+
 ### `standing`
 
 `steps.standing` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/standing.ts`](../../kits/software-engineering/src/standing.ts). Called by Build.
@@ -1795,6 +1825,35 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Merged` | result | `repoBindingId`, `changeRequest?`, `reason?`, `caughtUp?` |
+| `NotCaughtUp` | result | `reason` |
+
+### `ticketBased`
+
+`steps.ticketBased` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ticketKey` | `string` | yes |  |
+| `head` | `{ repoBindingId, branch, revision, created? }` | yes |  |
+| `taskId` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Based` | result | `head` |
+| `BaseBehind` | result | `base`, `from`, `blockers` |
+
+### `integrationCaughtUp`
+
+`steps.integrationCaughtUp` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `head` | `{ repoBindingId, branch, revision, created? }` | yes |  |
+| `from` | `{ branch, revision }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Based` | result | `head` |
 | `NotCaughtUp` | result | `reason` |
 
 ### `mergeTried`

@@ -50,6 +50,7 @@ import { reproduced } from './reproduced'
 import review from './review'
 import type { ReviewedScope } from './reviewed-scope'
 import conductor from './conductor'
+import { taskBased } from './blockers'
 import { BuildBlocked, standing } from './standing'
 import { SuggestedCheck } from './suggested-check'
 import { movedCriteria, splitOffTo, splitRefusals, TaskSplitEntry } from './task-split'
@@ -596,7 +597,7 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.9.0',
+  version: '4.10.0',
   title: 'Build',
   intent: 'task',
   reviewsScope: true,
@@ -645,6 +646,8 @@ const build = defineLoop({
       }
 
       const { words, taskId, outcome, domain } = input
+
+      yield* taskBased(input)
 
       const [, criteriaStart, { continuing, target }, splitTold] = yield* Effect.all(
         [
