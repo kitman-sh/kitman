@@ -114,6 +114,7 @@ import type {
   QuestionEvidence,
   QuestionSplit,
   ReportedEnvironmentEnd,
+  UnclaimedEnvironmentKind,
   DeployFilesQuestion,
   AgentSandboxNetwork,
   LoopLayer,
@@ -1874,6 +1875,32 @@ export const runnerEnvironments = pgTable(
     primaryKey({ columns: [table.runnerId, table.environment] }),
     index('runner_environments_runner_run_idx').on(table.runnerId, table.runId),
     index('runner_environments_run_idx').on(table.runId)
+  ]
+)
+
+/** Each Environment a Runner made without a claim, by the id it gave it, and when it came to each state it reported. */
+export const runnerUnclaimedEnvironments = pgTable(
+  'runner_unclaimed_environments',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    id: text('id').notNull(),
+    kind: text('kind').$type<UnclaimedEnvironmentKind>().notNull(),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    /** No reference: it outlives its Work Unit. */
+    workUnitId: text('work_unit_id'),
+    /** The one `runner_sizes` names, once it started. */
+    environment: text('environment'),
+    wantedAt: timestamp('wanted_at'),
+    startedAt: timestamp('started_at'),
+    endedAt: timestamp('ended_at')
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.id] }),
+    index('runner_unclaimed_environments_repo_binding_idx').on(table.repoBindingId)
   ]
 )
 

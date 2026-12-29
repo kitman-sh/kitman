@@ -27,6 +27,7 @@ import {
   SecretStore,
   environmentsOf,
   sizesOf,
+  unclaimedEnvironmentsOf,
   type StepQuestion,
   TranscriptStoreLive,
   WorkspaceStorage
@@ -45,6 +46,7 @@ import {
   type HarnessProviders,
   type ProgramCrash,
   type ReportedSize,
+  type ReportedUnclaimedEnvironment,
   type RunnerCapabilities,
   type RunnerHeartbeatInput
 } from '@kitman/core'
@@ -1517,6 +1519,50 @@ contract('Runner RPC group against Postgres', () => {
       const stored = yield* inRuntime(Effect.flatMap(Db, db => sizesOf(db, { runnerId, workspaceIds: [workspaceId] })))
 
       expect(stored.items).toMatchObject([{ repository: { repoBindingId }, work: { kind: 'agent' }, sizes: 2 }])
+    }).pipe(Effect.scoped)
+  )
+
+  it.live('takes each state of an Environment made without a claim once', () =>
+    Effect.gen(function* () {
+      const repoBindingId = `${id}-unclaimed`
+      const now = toDate(wallClockMillis())
+
+      yield* inRuntime(
+        Effect.flatMap(Db, db =>
+          db.insert(repoBindings).values({
+            id: repoBindingId,
+            workspaceId,
+            provider: 'github',
+            host: 'github.com',
+            owner: 'acme',
+            name: repoBindingId,
+            defaultTargetBranch: 'main',
+            createdAt: now,
+            updatedAt: now
+          })
+        )
+      )
+
+      const rpc = yield* rpcClient
+      const made = { id: `${id}-made`, kind: 'preparation', repoBindingId } as const
+      const [first, second] = [toDate(now.getTime() - 2000).toISOString(), toDate(now.getTime() - 1000).toISOString()]
+
+      const report = (reported: ReportedUnclaimedEnvironment) =>
+        RpcClient.withHeaders(rpc.ReportUnclaimedEnvironment(reported), headers)
+
+      const listed = inRuntime(
+        Effect.flatMap(Db, db => unclaimedEnvironmentsOf(db, { runnerId, workspaceIds: [workspaceId] }))
+      )
+
+      yield* report({ ...made, state: 'wanted', at: first })
+      yield* report({ ...made, state: 'wanted', at: second })
+      expect((yield* listed).items).toMatchObject([{ state: 'wanted', since: first }])
+
+      yield* report({ ...made, state: 'started', environment: 'vm-1', at: second })
+      expect((yield* listed).items).toMatchObject([{ state: 'running', since: second }])
+
+      yield* report({ ...made, state: 'ended', at: second })
+      expect(yield* listed).toEqual({ items: [], hidden: 0 })
     }).pipe(Effect.scoped)
   )
 

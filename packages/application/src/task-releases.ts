@@ -77,6 +77,21 @@ const makingReleases = (tx: Transaction, taskIds: readonly string[]) =>
     )
   })
 
+/** When the forge says the Release each of these records names was published, by Release id. */
+const publishedTimes = (tx: Transaction, rows: readonly { readonly releaseId: string | null }[]) =>
+  Effect.gen(function* () {
+    const ids = rows.flatMap(row => (row.releaseId === null ? [] : [row.releaseId]))
+
+    if (ids.length === 0) return new Map<string, Date>()
+
+    const found = yield* tx
+      .select({ id: releases.id, publishedAt: releases.publishedAt })
+      .from(releases)
+      .where(inArray(releases.id, ids))
+
+    return new Map(found.map(release => [release.id, release.publishedAt]))
+  })
+
 /**
  * Brings the release records of `taskIds` in line with their delivery status: a Task that left `released` has its
  * record marked, and one that became `released` gets a record of the full Release that made it so, in the Mission and
@@ -114,6 +129,10 @@ export const settleTaskReleasesIn = (tx: Transaction, taskIds: readonly string[]
       )
     }
 
+    // The forge's clock can run ahead of Kitman's, and a value counts only what was released by its own time.
+    const releasedAtOf = (release: MakingRelease) => (release.publishedAt > now ? now : release.publishedAt)
+    const publishedAtOf = yield* publishedTimes(tx, open)
+
     // A Release read later can show an earlier one made the Task released.
     for (const row of open) {
       const release = making.get(row.taskId)
@@ -122,7 +141,7 @@ export const settleTaskReleasesIn = (tx: Transaction, taskIds: readonly string[]
         id: row.releaseId ?? '',
         runId: row.releaseRunId,
         tag: row.releaseTag,
-        publishedAt: row.releasedAt
+        publishedAt: publishedAtOf.get(row.releaseId ?? '') ?? row.releasedAt
       }
 
       if (release !== undefined && release.id !== row.releaseId && newer(recorded, release)) {
@@ -132,7 +151,7 @@ export const settleTaskReleasesIn = (tx: Transaction, taskIds: readonly string[]
             releaseId: release.id,
             releaseRunId: release.runId,
             releaseTag: release.tag,
-            releasedAt: release.publishedAt
+            releasedAt: releasedAtOf(release)
           })
           .where(eq(taskReleases.id, row.id))
         yield* taskReleaseChangedIn(
@@ -185,7 +204,7 @@ export const settleTaskReleasesIn = (tx: Transaction, taskIds: readonly string[]
                   releaseId: release.id,
                   releaseRunId: release.runId,
                   releaseTag: release.tag,
-                  releasedAt: release.publishedAt,
+                  releasedAt: releasedAtOf(release),
                   createdAt: now
                 }
               ]

@@ -36,6 +36,8 @@ export * from './check-environment'
 
 export * from './check-environments'
 
+export * from './environment-reports'
+
 export * from './environment-room'
 
 export * from './environment-snapshots'
