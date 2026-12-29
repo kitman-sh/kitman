@@ -240,7 +240,7 @@ describe('a train', () => {
   const infrastructure = {
     _tag: 'TrainOff',
     reason:
-      'The failing job could not run on the Runner, an infrastructure failure: Docker failed to start or keep the job container running'
+      'The Runner kept the failing job from judging the code, an infrastructure failure: Docker failed to start or keep the job container running'
   }
 
   const quality = 'trainTested/trainChecked/trainVerified/verify'
@@ -274,9 +274,37 @@ describe('a train', () => {
     expect(run.tested).toMatchObject({
       _tag: 'TrainOff',
       reason:
-        'The failing job could not run on the Runner, an infrastructure failure: its tests only ran past their time limits, likely because the Runner was overloaded, at a load of 60 on 24 cores'
+        'The Runner kept the failing job from judging the code, an infrastructure failure: its tests only ran past their time limits, likely because the Runner was overloaded, at a load of 60 on 24 cores'
     })
     expect(run.verifyLaunches).toHaveLength(2)
+  })
+
+  it('blames a ChangeRequest that times out alone, whatever load the work before it left', async () => {
+    const recheck = 'trainTested/trainRechecked/trainVerified/verify'
+    const slowAlone = timedOutAt(60, verified(upTo(2), ['quality']), { aloneAt: 12 })
+
+    const run = await testing(eight.slice(0, 2), onRunner, {
+      verifications: {
+        [quality]: timedOutAt(60, verified(upTo(2), ['quality'])),
+        [`${quality}-alone`]: slowAlone,
+        [recheck]: slowAlone,
+        'trainTested/trainTargetChecked/trainVerified/verify': verified(targetHead, []),
+        'trainTested/prefixChecked/trainVerified/verify': verified(upTo(1), [])
+      }
+    })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainTested', evicted: car('2') })
+  })
+
+  it('checks a train again alone when the target times out there too, as that fails a train as well', async () => {
+    const slow = timedOutAt(60, verified(upTo(8), ['quality']))
+    const shared = { ...slow, passed: true, checks: slow.checks.map(check => ({ ...check, preExisting: true })) }
+
+    const run = await testing(eight, onRunner, {
+      verifications: { [quality]: shared, [`${quality}-alone`]: verified(upTo(8), []) }
+    })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainTested', riders: eight })
   })
 
   it('takes a time-out for the change where the Runner had cores to spare, or another check failed too', async () => {
@@ -291,7 +319,9 @@ describe('a train', () => {
       )
     }
 
-    for (const result of [idle, lintFails]) {
+    const onBusyHost = timedOutAt(60, verified(upTo(8), ['quality']), { machineCores: 64 })
+
+    for (const result of [idle, lintFails, onBusyHost]) {
       const run = await testing(eight, onRunner, { verifications: { [quality]: result } })
 
       expect(run.verifyLaunches.map(({ step }) => step)).not.toContain(`${quality}-alone`)

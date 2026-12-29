@@ -198,14 +198,18 @@ export const trainVerified = step('trainVerified', {
   success: Schema.Union([TrainGreen, TrainFailing, TrainOff]),
   run: ({ revision, checks, tier, again }) =>
     Effect.gen(function* () {
-      const result = yield* verifyPastOverload('verify', {
-        revision,
-        checks,
-        ...(tier === undefined ? undefined : { tier }),
-        ...(again === true ? { rerunFailed: true } : undefined)
-      })
-
       // A failure the baseline shares still fails the train; whether the target is to blame is asked at its own head.
+      const result = yield* verifyPastOverload(
+        'verify',
+        {
+          revision,
+          checks,
+          ...(tier === undefined ? undefined : { tier }),
+          ...(again === true ? { rerunFailed: true } : undefined)
+        },
+        'every'
+      )
+
       const failed = result.checks.filter(check => check.status === 'failed')
       const { stopped, summary } = yield* failuresJudged(result, failed)
 

@@ -723,7 +723,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Onward` | result | `at`, `stale?` |
+| `Onward` | result | `at`, `stale?`, `passedIn?` |
 | `FailedAgain` | result | `checks`, `stopped?` |
 | `NeedsYou` | result | `at`, `reason`, `conflicts?` |
 

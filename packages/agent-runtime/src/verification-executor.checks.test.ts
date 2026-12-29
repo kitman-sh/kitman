@@ -1440,6 +1440,41 @@ describe("the base branch's Repository Profile", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('says a check only timed out when nothing it printed shows another failure', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const timingOut = [
+        `printf '<testsuite><testcase classname="a.test.ts" name="waits"><failure message="Test timed out in 30000ms."/></testcase></testsuite>' > "$KITMAN_RUN_FILES_DIR/junit.xml"`,
+        "echo ' FAIL  a.test.ts > waits'"
+      ].join('; ')
+
+      const failing = 'error: script "test" exited with code 1'
+
+      const checks = {
+        slow: `${timingOut}; echo '${failing}'; exit 1`,
+        mistyped: `echo 'src/a.ts(3,5): error TS2322: No.'; ${timingOut}; echo '${failing}'; exit 1`
+      }
+
+      const host = yield* configured({
+        main: { 'kitman.config.ts': config(`{ checks: ${encodeJsonStringSync(checks)} }`) },
+        feature: {}
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        resolveChecks: selectingAll({}).resolveChecks
+      })(work(host.origin, host.revision))
+
+      const timedOut = (outcome.evidence?.head.checks ?? []).map(({ name, tests }) => [name, tests?.timedOut])
+
+      expect(Object.fromEntries(timedOut)).toEqual({ slow: true, mistyped: undefined })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('fails, naming kitman.config.ts, a check Kitman cannot carry', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

@@ -148,7 +148,11 @@ describe('rallied', () => {
             60,
             verified('r1', [check('lint', 'passed'), check('test', 'failed'), suggested('failed')])
           ),
-          'rallied/reviewed/verify-alone': verified('r1', [check('test', 'passed'), suggested('passed')])
+          'rallied/reviewed/verify-alone': verified('r1', [
+            check('lint', 'passed'),
+            check('test', 'passed'),
+            suggested('passed')
+          ])
         },
         children: { 'rallied/reviewed/review': reviewed() }
       }
@@ -160,14 +164,31 @@ describe('rallied', () => {
       head: { passed: true, checks: [{ name: 'lint' }, { name: 'test', status: 'passed' }, { name: 'regression' }] }
     })
     expect(run.verifyLaunches[1]).toEqual({
+      ...run.verifyLaunches[0],
       step: 'rallied/reviewed/verify-alone',
-      tier: 'inner',
       revision: 'r1',
-      checks: ['test'],
-      extra: [regression],
       rerunFailed: true,
       resourceClass: 'exclusive'
     })
+  })
+
+  it('runs nothing again when the checks that only timed out do so on the baseline too', async () => {
+    const run = await rallyOn(
+      {},
+      {
+        outputs: synced,
+        verifications: {
+          'rallied/reviewed/verify': timedOutAt(60, {
+            ...verified('r1', [check('test', 'failed', { preExisting: true })]),
+            passed: true
+          })
+        },
+        children: { 'rallied/reviewed/review': reviewed() }
+      }
+    )
+
+    expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 1 })
+    expect(run.verifyLaunches).toHaveLength(1)
   })
 
   it("reviews an earlier review's findings as a fix, against the base, target, Outcome and extra checks it is given", async () => {

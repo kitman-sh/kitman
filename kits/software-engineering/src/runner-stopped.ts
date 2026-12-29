@@ -2,7 +2,7 @@ import { step, verify, type VerifyResult } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { reviewer } from './agents'
-import { OneSentence } from './text-limits'
+import { OneSentence, withinOneSentence } from './text-limits'
 
 /** A failed check and the end of what it printed. */
 const FailedLog = Schema.Struct({ name: Schema.String, log: Schema.String })
@@ -16,8 +16,9 @@ export type RunnerStopped = typeof RunnerStopped.Type
 
 const noneStopped: RunnerStopped = { stopped: [], summary: '' }
 
+/** Why a failure says nothing of the code, whether the Runner stopped the job or was too slow for it. */
 export const infrastructureReason = (why: string) =>
-  `The failing job could not run on the Runner, an infrastructure failure: ${why}`
+  `The Runner kept the failing job from judging the code, an infrastructure failure: ${why}`
 
 const runnerStoppedPrompt = (revision: string, logs: readonly FailedLog[]) =>
   [
@@ -113,8 +114,11 @@ const overloadPerCore = 1.5
 const overloadOf = ({ environment }: Verified) => {
   if (environment === undefined) return undefined
 
-  const { cores, started, finished } = environment
-  const load = Math.max(...[started, finished].map(({ loadAverage }) => loadAverage[0] ?? 0))
+  const { isolated, started, finished } = environment
+  const cores = Math.max(environment.cores, environment.machineCores ?? 0)
+  // An isolated run starts as the Runner's other work ends, whose load its first sample still holds.
+  const samples = isolated ? [finished] : [started, finished]
+  const load = Math.max(...samples.map(({ loadAverage }) => loadAverage[0] ?? 0))
 
   return load < cores * overloadPerCore
     ? undefined
@@ -125,41 +129,39 @@ const overloadOf = ({ environment }: Verified) => {
 const slowedByOverload = (verified: Verified, failed: VerifyResult['checks']) =>
   overloadOf(verified) === undefined ? [] : failed.filter(check => check.timedOut === true)
 
+/** Which failures count against what `verify` checked: those the baseline lacks, or `every` one. */
+type Counted = 'new' | 'every'
+
 /**
- * `verify`, which runs checks again that did nothing but time out on an overloaded Runner: once, with no other compute
- * work beside them, and only when no other check failed on the change. The result holds what they showed then.
+ * `verify`, which verifies again when all that counts against the change is checks that did nothing but time out on an
+ * overloaded Runner: once, as `<name>-alone`, with no other compute work beside it. Kitman reuses there what passed
+ * and runs what failed. Gives the result that stands and the Step that found it, which holds every check.
  */
-export const verifyPastOverload = (name: string, request: Parameters<typeof verify>[1]) =>
+export const settledPastOverload = (name: string, request: Parameters<typeof verify>[1], counted: Counted = 'new') =>
   Effect.gen(function* () {
-    const first = yield* verify(name, request)
-    const failed = first.checks.filter(check => check.status === 'failed')
-    const slowed = slowedByOverload(first, failed)
+    const first = { step: name, result: yield* verify(name, request) }
 
-    if (slowed.length === 0 || failed.some(check => !check.preExisting && !slowed.includes(check))) return first
+    const failed = first.result.checks.filter(
+      check => check.status === 'failed' && (counted === 'every' || !check.preExisting)
+    )
 
-    const { suggested = [], extra = [], ...asked } = request
-    const given = [...suggested, ...extra].filter(check => slowed.some(({ name }) => name === check.name))
+    if (failed.length === 0 || slowedByOverload(first.result, failed).length < failed.length) return first
+    const step = `${name}-alone`
 
-    const alone = yield* verify(`${name}-alone`, {
-      ...asked,
-      revision: first.revision,
-      checks: slowed.flatMap(check => (check.suggested === true ? [] : [check.name])),
-      extra: given,
+    return yield* verify(step, {
+      ...request,
+      revision: first.result.revision,
       rerunFailed: true,
       isolated: true
-    }).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
-
-    if (alone === undefined) return first
-
-    const checks = first.checks.map(check => alone.checks.find(({ name }) => name === check.name) ?? check)
-
-    return {
-      ...first,
-      ...(alone.environment === undefined ? undefined : { environment: alone.environment }),
-      checks,
-      passed: checks.every(check => check.status === 'passed' || check.preExisting)
-    } satisfies VerifyResult
+    }).pipe(
+      Effect.map(result => ({ step, result })),
+      Effect.catchTag('StepFailed', () => Effect.succeed(first))
+    )
   })
+
+/** The result of `settledPastOverload`. */
+export const verifyPastOverload = (...asked: Parameters<typeof settledPastOverload>) =>
+  Effect.map(settledPastOverload(...asked), ({ result }) => result)
 
 /**
  * Tells the checks of `failed`, run on the Runner as `verified` says, that it stopped or was too overloaded to judge
@@ -182,7 +184,9 @@ export const failuresJudged = (verified: Verified, failed: VerifyResult['checks'
       return {
         own: failed.filter(({ name }) => !stopped.includes(name)),
         stopped: failed.flatMap(({ name }) => (stopped.includes(name) ? [name] : [])),
-        summary: [judged.summary, overload].filter(reason => reason !== undefined && reason !== '').join('; ')
+        summary: withinOneSentence(
+          [overload, judged.summary].filter(reason => reason !== undefined && reason !== '').join('; ')
+        )
       }
     }
   )

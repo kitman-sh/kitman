@@ -119,6 +119,7 @@ If this is a long-running hook, pass a timeout value as the last argument." type
     expect(timedOut([testcase('waits', '<failure/>')])).toBeUndefined()
     expect(timedOut([testcase('adds', '')])).toBeUndefined()
     expect(timedOut([], ['src/a.test.ts > waits'])).toBeUndefined()
+    expect(checkTests([testcase('waits', vitestTimeout)], [], true).timedOut).toBeUndefined()
   })
 })
 

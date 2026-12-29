@@ -614,7 +614,7 @@ it. A Runner running as its service is in its slice (below), so a CPU limit set 
 new `compute` work while it waits or runs, and starts it once the `compute` work the process was running ends. `io` work
 keeps running and is claimed as usual. Each wait ends at once when its lease is lost, its Run is stopped or the Runner
 stops. Other replicas, and other Runners on the same machine, are not held back. Each Verification's result holds the
-`environment` it ran in: the machine's cores, memory and load averages, and the other Work Units its process ran, with how
+`environment` it ran in: the cores it may use, the machine's cores, memory and load averages, and the other Work Units its process ran, with how
 many of them were `compute`, as they were when it started and when it finished.
 
 A check an agent runs with `kitman verify` waits for a free `compute` slot of its Runner too, unless its own Step is

@@ -283,7 +283,6 @@ const conductorOn = (
   )
 }
 
-/** Kitman's run of a pipeline's failing Runner checks at `head` before a ci-fix, which fails them again. */
 const passedAgainOn = (head: string): VerifyResult => ({
   revision: head,
   tree: head,
@@ -300,6 +299,7 @@ const passedAgainOn = (head: string): VerifyResult => ({
   ]
 })
 
+/** Kitman's run of a pipeline's failing Runner checks at `head` before a ci-fix, which fails them again. */
 const failsAgainAt = (head: string, ...names: readonly string[]) => ({
   revision: head,
   tree: head,
@@ -1705,7 +1705,7 @@ describe('conductor', () => {
       expect(output(run.result)).toMatchObject({
         status: 'needs_you',
         reason:
-          'The failing job could not run on the Runner, an infrastructure failure: Docker failed to start or keep the job container running'
+          'The Runner kept the failing job from judging the code, an infrastructure failure: Docker failed to start or keep the job container running'
       })
       expect(run.agentLaunches.map(launch => launch.step)).toEqual([])
     })
@@ -4975,7 +4975,7 @@ describe('conductor', () => {
       expect(output(run.result)).toMatchObject({
         status: 'needs_you',
         reason:
-          "The failing job could not run on the Runner, an infrastructure failure: The Runner's Docker removed the job's containers before its tests",
+          "The Runner kept the failing job from judging the code, an infrastructure failure: The Runner's Docker removed the job's containers before its tests",
         fixRounds: 0
       })
     })
@@ -4993,7 +4993,7 @@ describe('conductor', () => {
       summary: "The Runner's Docker removed the job's containers before its tests"
     }
 
-    const infrastructureReason = `The failing job could not run on the Runner, an infrastructure failure: ${stoppedByRunner.summary}`
+    const infrastructureReason = `The Runner kept the failing job from judging the code, an infrastructure failure: ${stoppedByRunner.summary}`
 
     it('stops for a person when the Runner stopped the check, rather than calling the target red', async () => {
       const run = await Effect.runPromise(
@@ -6530,6 +6530,7 @@ describe('conductor', () => {
       expect(run.verifyLaunches).toContainEqual(
         expect.objectContaining({ step: `${failingAgain}-alone`, revision: 'h1', resourceClass: 'exclusive' })
       )
+      expect(run.reports).toEqual([{ changeRequestId: 'cr-1', verification: `${failingAgain}-alone` }])
       expect(run.agentLaunches).toEqual([])
       expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
     })

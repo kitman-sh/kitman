@@ -70,7 +70,14 @@ import release, { approvalRef } from './release'
 import review from './review'
 import { ReviewedScope } from './reviewed-scope'
 import { BackportOffer, BackportStarted, HandBack, ConductorOutput } from './conductor-output'
-import { failuresJudged, infrastructureReason, RunnerStopped, stoppedAmong, verifyPastOverload } from './runner-stopped'
+import {
+  failuresJudged,
+  infrastructureReason,
+  RunnerStopped,
+  settledPastOverload,
+  stoppedAmong,
+  verifyPastOverload
+} from './runner-stopped'
 import { OneSentence } from './text-limits'
 import {
   Baton,
@@ -1597,6 +1604,8 @@ const recorded = (name: string, changeRequestId: string, text: string) =>
  * there now, so the failure was stale, `NeedsYou` when the Runner stopped every one that failed, or `FailedAgain` with
  * what still fails.
  */
+const failingAgain = 'failing-again'
+
 /** What `failureRechecked` found when it ran failing checks again at the head: `Onward` when stale. */
 export const failureRechecked = step('failureRechecked', {
   payload: {
@@ -1606,7 +1615,12 @@ export const failureRechecked = step('failureRechecked', {
     recordStale: Schema.optional(Schema.Boolean)
   },
   success: Schema.Union([
-    Schema.TaggedStruct('Onward', { at: Conducting, stale: Schema.optionalKey(Schema.Boolean) }),
+    Schema.TaggedStruct('Onward', {
+      at: Conducting,
+      stale: Schema.optionalKey(Schema.Boolean),
+      /** The verify Step they passed in, when that is not `failing-again`. */
+      passedIn: Schema.optionalKey(Schema.String)
+    }),
     FailedAgain,
     NeedsYou
   ]),
@@ -1614,11 +1628,14 @@ export const failureRechecked = step('failureRechecked', {
     Effect.gen(function* () {
       const failing = failingJobs(pipeline)
 
-      const again = yield* verifyPastOverload('failing-again', {
-        revision: pipeline.head,
-        checks: pipeline.runnerChecks ?? [],
-        rerunFailed: true
-      }).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
+      const settled = yield* settledPastOverload(
+        failingAgain,
+        { revision: pipeline.head, checks: pipeline.runnerChecks ?? [], rerunFailed: true },
+        'every'
+      ).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
+
+      const again = settled?.result
+      const passedIn = settled?.step ?? failingAgain
 
       const failedAgain = (again?.checks ?? []).filter(
         check => failing.includes(check.name) && check.status === 'failed'
@@ -1637,7 +1654,7 @@ export const failureRechecked = step('failureRechecked', {
       if (recordStale) {
         yield* reportPipeline('failing-again-report', {
           changeRequestId: charge.changeRequestId,
-          verification: 'failing-again'
+          verification: passedIn
         })
         yield* recorded(
           'ci-fix-stale',
@@ -1646,7 +1663,11 @@ export const failureRechecked = step('failureRechecked', {
         )
       }
 
-      return { _tag: 'Onward' as const, at, ...(recordStale ? undefined : { stale: true }) }
+      return {
+        _tag: 'Onward' as const,
+        at,
+        ...(recordStale ? undefined : { stale: true, ...(passedIn === failingAgain ? undefined : { passedIn }) })
+      }
     })
 })
 
@@ -2530,7 +2551,7 @@ const failureWeighed = (charge: Charge, at: Conducting, pipeline: PipelineStatus
       if (rechecked.stale === true) {
         yield* reportPipeline('failing-again-report', {
           changeRequestId: charge.changeRequestId,
-          verification: 'looked/failureRechecked/failing-again'
+          verification: `looked/failureRechecked/${rechecked.passedIn ?? failingAgain}`
         })
         yield* recorded(
           'ci-fix-stale',

@@ -89,7 +89,7 @@ export const CheckTests = Schema.Struct({
   ranDigests: Schema.Array(Schema.String.check(Schema.isMaxLength(16))).check(Schema.isMaxLength(maxRanDigests)),
   /** The failed tests its reports and its output name, the first `maxFailedTests`; left out when they name none. */
   failedTests: Schema.optionalKey(FailedTests),
-  /** Every failed test, or a hook of it, ran past its time limit, and none failed another way. */
+  /** Every failed test, or a hook of it, ran past its time limit, and nothing else in the check was seen to fail. */
   timedOut: Schema.optionalKey(Schema.Literal(true)),
   environmentFailure: Schema.optionalKey(EnvironmentFailure),
   /** What a rerun found for tests that skipped on the head after running on the baseline. */
@@ -257,13 +257,18 @@ const maxLineLength = 1_000
 // oxlint-disable-next-line no-control-regex -- terminal colours start with ESC
 const ansiColours = /\u001B\[[\d;]*m/gu
 
+/** `line` trimmed, as printed and without the one or two prefixes task runners may have put before it. */
+export const unprefixedForms = (line: string): readonly string[] => {
+  const unprefixed = line.replace(scriptPrefix, '')
+
+  return [line, unprefixed, unprefixed.replace(scriptPrefix, '')].map(text => text.trim())
+}
+
 /** The failed test a line of a check's output names, as vitest, bun, jest, pytest, go, cargo and TAP print it. */
 export const failedTestOfLine = (line: string): string | undefined => {
   const printed = line.slice(0, maxLineLength).replaceAll(ansiColours, '')
-  const unprefixed = printed.replace(scriptPrefix, '')
 
-  return [printed, unprefixed, unprefixed.replace(scriptPrefix, '')]
-    .map(text => text.trim())
+  return unprefixedForms(printed)
     .flatMap(text => [failedFileTest(text), ...failedTestLines.map(pattern => pattern.exec(text)?.[1]?.trim())])
     .find(name => name !== undefined && name !== '')
 }
@@ -419,9 +424,13 @@ export const testOutcomes = (reports: readonly string[]): ReadonlyMap<string, Te
 
 /**
  * A check's tests from the JUnit reports it left; a test reported twice counts once, failed over skipped over passed.
- * `printed` are the failed tests its output names.
+ * `printed` are the failed tests its output names, and `failedBesidesTests` says it shows something else failing.
  */
-export const checkTests = (reports: readonly string[], printed: readonly string[] = []): CheckTests => {
+export const checkTests = (
+  reports: readonly string[],
+  printed: readonly string[] = [],
+  failedBesidesTests = false
+): CheckTests => {
   const tests = testOutcomes(reports)
   const of = (status: TestCase['status']) => [...tests].flatMap(([id, is]) => (is === status ? [id] : []))
   const skipped = of('skipped').sort()
@@ -429,7 +438,10 @@ export const checkTests = (reports: readonly string[], printed: readonly string[
   const failedTests = failedTestsOf(failed, printed)
 
   const timedOut =
-    failed.length > 0 && reports.every(failsOnlyOnTime) && printedNotReported(failed, printed).length === 0
+    !failedBesidesTests &&
+    failed.length > 0 &&
+    reports.every(failsOnlyOnTime) &&
+    printedNotReported(failed, printed).length === 0
 
   return {
     reports: reports.length,
