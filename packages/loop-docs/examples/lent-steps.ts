@@ -23,6 +23,7 @@ import {
   runDeploy,
   StepFailed,
   surface,
+  surfaceAddress,
   surfaces,
   type RunFile
 } from '@kitman-sh/sdk/loop'
@@ -246,4 +247,15 @@ export const shots = (described: DescribedSurfaces, head: string) =>
     // #endregion
 
     return { taken, summary }
+  })
+
+export const deployed = (described: DescribedSurfaces) =>
+  Effect.gen(function* () {
+    // #region address
+    const live = yield* capture('live', surfaceAddress(described, 'web', { url: 'https://app.example.com' }), {
+      targets: [{ id: 'inbox', locator: { path: '/inbox' } }]
+    })
+    // #endregion
+
+    return live
   })

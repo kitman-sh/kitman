@@ -88,6 +88,51 @@ export const SurfaceRef = Schema.Struct({
 
 export type SurfaceRef = (typeof SurfaceRef)['Type']
 
+const addressForm = /^https?:\/\/[^\s/?#@\\]+(?:\/[^\s?#\\]*)?$/iu
+
+/** Where a deployed Surface answers: an http or https origin with an optional path, and nothing that can hold a credential. */
+export const AddressUrl = Schema.String.check(
+  Schema.isMaxLength(2_048),
+  Schema.makeFilter(url =>
+    addressForm.test(url) && URL.canParse(url)
+      ? undefined
+      : 'an address is an http or https origin with an optional path, and no query or credentials'
+  )
+)
+
+/** A Surface already deployed at `url`, captured with the hook and definition approved at `baseCommit`. */
+export const AddressRef = Schema.Struct({
+  kind: Schema.Literal('address'),
+  name: SurfaceName,
+  ...SurfaceBinding.fields,
+  definitionDigest: Digest,
+  url: AddressUrl
+})
+
+export type AddressRef = (typeof AddressRef)['Type']
+
+/** What a `capture` Step captures: a Surface its Runner brings up, or one deployed at an address. */
+export const CapturedRef = Schema.Union([AddressRef, SurfaceRef])
+
+export type CapturedRef = (typeof CapturedRef)['Type']
+
+export const isAddressRef = (ref: CapturedRef): ref is AddressRef => 'kind' in ref
+
+/** The Surface at the commit its Runner checks out: an address's is `baseCommit`, where its definition was approved. */
+export const checkedOutSurface = (ref: CapturedRef): SurfaceRef =>
+  isAddressRef(ref)
+    ? {
+        name: ref.name,
+        repoBindingId: ref.repoBindingId,
+        baseCommit: ref.baseCommit,
+        definitionDigest: ref.definitionDigest,
+        commit: ref.baseCommit
+      }
+    : ref
+
+/** The code of a Step's failure when it was given an address where only a Surface Kitman brings up will do. */
+export const surfaceAddressRefused = 'SurfaceAddressRefused'
+
 /** The most Surfaces an agent Step is brought up. */
 export const surfacesPerStep = 10
 
@@ -207,7 +252,7 @@ const CaptureBaseline = Schema.Struct({
 
 /** What a `capture` or `captureBaseline` Step captures of a Surface; every declared variant when it names none. */
 export const CaptureRequest = Schema.Struct({
-  surface: SurfaceRef,
+  surface: CapturedRef,
   targets: Schema.Array(SurfaceCaptureTarget).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(captureLimits.targets),

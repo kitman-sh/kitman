@@ -2,6 +2,7 @@ import type { WorkDomain } from '@kitman/core'
 import { matchesAnyPath } from '@kitman/core/check-paths'
 import {
   captureCaption,
+  checkedOutSurface,
   type CaptureMissingCause,
   type CaptureProblem,
   type DescribedSurfaces,
@@ -714,7 +715,8 @@ const scriptedCapture = (
   script: TestLoopScript,
   { token: _token, step, variants: asked, ...launch }: CaptureLaunch
 ): { readonly result: CaptureResult; readonly files: readonly CapturedFile[] } | ScriptedFailure => {
-  const { surface: ref, targets, baseline } = launch
+  const { surface, targets, baseline } = launch
+  const ref = checkedOutSurface(surface)
   const atBase = baseline === undefined ? undefined : script.baselines?.[ref.name]
 
   const came = baseline === undefined ? script.broughtUp?.[ref.name] : Predicate.isFunction(atBase) ? undefined : atBase
@@ -731,7 +733,7 @@ const scriptedCapture = (
     return scriptedFailure(`Surface ${ref.name} cannot be captured: ${chosen.refused}`, 'SurfaceCaptureRefused')
 
   const { variants } = chosen
-  const request = { surface: ref, targets, variants }
+  const request = { surface, targets, variants }
 
   const missing = (variant: string, target: string, cause: CaptureMissingCause) =>
     ({ target, variant, status: 'missing', cause }) as const

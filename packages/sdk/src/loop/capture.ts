@@ -1,10 +1,13 @@
 import {
+  CapturedRef,
   CaptureProblem,
   CaptureRequest,
+  isAddressRef,
   MissingCapture,
+  surfaceAddressRefused,
   SurfaceBringUp,
-  SurfaceRef,
-  type CaptureReport
+  type CaptureReport,
+  type SurfaceRef
 } from '@kitman/core/surface'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -20,7 +23,7 @@ import { launch, StepFailed, takeStep } from './steps'
  */
 export const CaptureResult = Schema.Struct({
   request: Schema.Struct({
-    surface: SurfaceRef,
+    surface: CapturedRef,
     targets: CaptureRequest.fields.targets,
     variants: Schema.Array(Schema.String)
   }),
@@ -69,10 +72,14 @@ const taken = (name: string, asked: CaptureRequest) =>
  * A Surface that does not come up, a target that could not be captured and a file Kitman refused to keep are in the
  * result, and do not fail the Step. A variant the Surface does not declare, a Surface with no capture hook, and one
  * whose approved definition no longer matches fail it. It needs the `surfaces` capability.
+ *
+ * For a `surfaceAddress` it brings nothing up: it checks `baseCommit` out, runs `setup` and then only the capture hook,
+ * with the ref's `url` as its `address` and an empty state directory, and no Secret is read. Its `surface` is `up` once
+ * `setup` succeeded, and otherwise `not_up` at `checkout` or `setup`.
  */
 export const capture = (
   name: string,
-  ref: SurfaceRef,
+  ref: CapturedRef,
   options: {
     readonly targets: readonly { readonly id: string; readonly locator: Schema.Json }[]
     readonly variants?: readonly string[]
@@ -94,21 +101,30 @@ export const capture = (
  *
  * It gives what `capture` does. A target the base lacks is missing, a base that does not come up is in `surface`, and
  * a Surface the base does not declare leaves every target missing with one problem; none of them fails the Step. A
- * Runner that captured the same baseline of the same repository before keeps those files, and brings nothing up. It
- * needs the `surfaces` capability.
+ * Runner that captured the same baseline of the same repository before keeps those files, and brings nothing up. Shots of
+ * a `surfaceAddress` have no base, and fail the Step with the code `SurfaceAddressRefused`. It needs the `surfaces`
+ * capability.
  */
 export const captureBaseline = (
   name: string,
   shots: Pick<CaptureResult, 'request'>,
   options: { readonly at: 'base'; readonly commit: string; readonly remove?: readonly string[] }
 ) =>
-  takeStep(name, 'capture', 'surfaces', name =>
-    taken(name, {
-      ...shots.request,
-      surface: { ...shots.request.surface, baseCommit: options.commit, commit: options.commit },
-      baseline: { remove: [...new Set(options.remove)] }
-    })
-  )
+  takeStep(name, 'capture', 'surfaces', name => {
+    const { surface } = shots.request
+
+    return isAddressRef(surface)
+      ? new StepFailed({
+          step: name,
+          code: surfaceAddressRefused,
+          reason: `Surface ${surface.name} at ${surface.url} has no baseline: Kitman does not bring up what is deployed at an address. Give it the shots of a surface().`
+        })
+      : taken(name, {
+          ...shots.request,
+          surface: { ...surface, baseCommit: options.commit, commit: options.commit },
+          baseline: { remove: [...new Set(options.remove)] }
+        })
+  })
 
 /** What a baseline comes to when its commit does not declare the Surface: each target missing, and one problem. */
 export const undeclaredBaseline = (

@@ -7,9 +7,12 @@ import {
   changedSurfaces,
   defineLoop,
   DescribedSurfaces,
+  InvalidSurfaceAddress,
   scriptedFailure,
   surface,
+  surfaceAddress,
   surfaces,
+  SurfaceWithoutCapture,
   testLoop,
   UnknownSurface,
   UnpinnedSurface
@@ -168,8 +171,94 @@ describe('surface', () => {
   })
 })
 
+describe('surfaceAddress', () => {
+  it.each(['https://kitman.example', 'http://localhost:3000/', 'https://kitman.example/app/@me'])(
+    'refers to a described Surface deployed at %s, at the commit its definition was approved at',
+    url => {
+      expect(surfaceAddress(described, 'web', { url })).toEqual({
+        kind: 'address',
+        name: 'web',
+        repoBindingId: 'repo-1',
+        baseCommit: base,
+        definitionDigest: digest,
+        url
+      })
+    }
+  )
+
+  it.each([
+    'ftp://kitman.example/',
+    'file:///etc/passwd',
+    'javascript:alert(1)',
+    'kitman.example',
+    '',
+    'http:kitman.example',
+    'https://',
+    'https://kitman.example:99999/',
+    ' https://kitman.example/',
+    'https://kitman.example/a b',
+    'https:\\\\kitman.example'
+  ])('throws for "%s", naming it', url => {
+    expect(() => surfaceAddress(described, 'web', { url })).toThrow(InvalidSurfaceAddress)
+    expect(() => surfaceAddress(described, 'web', { url })).toThrow(`cannot be captured at "${url}"`)
+  })
+
+  it.each([
+    ['https://ann:hunter2@kitman.example/app', 'https://[credentials]@kitman.example/app'],
+    ['https://ann@kitman.example', 'https://[credentials]@kitman.example'],
+    ['https://kitman.example/app?token=hunter2', 'https://kitman.example/app?[left out]'],
+    ['https://kitman.example/app?', 'https://kitman.example/app?[left out]'],
+    ['https://kitman.example/#hunter2', 'https://kitman.example/#[left out]']
+  ])('throws for %s, naming it without what may be secret', (url, shown) => {
+    const refused = () => surfaceAddress(described, 'web', { url })
+
+    expect(refused).toThrow(new InvalidSurfaceAddress({ surface: 'web', url: shown }))
+    expect(refused).toThrow(`Surface "web" cannot be captured at "${shown}"`)
+  })
+
+  it('throws for a Surface with no capture hook, and for a name the repository does not declare, naming it', () => {
+    const url = 'https://kitman.example'
+    const hookless = { ...described, surfaces: [{ ...web, hasCapture: false }] }
+
+    expect(() => surfaceAddress(hookless, 'web', { url })).toThrow(SurfaceWithoutCapture)
+    expect(() => surfaceAddress(hookless, 'web', { url })).toThrow('Surface "web" cannot be captured at an address')
+    expect(() => surfaceAddress(described, 'desktop', { url })).toThrow(UnknownSurface)
+  })
+})
+
 describe('an agent given a Surface', () => {
   const script = { input: { head }, surfaces: { surfaces: described }, outputs: { look: 'fine' } }
+
+  it.effect('fails its Step before the agent starts when it is given an address, naming it', () =>
+    Effect.gen(function* () {
+      const visiting = defineLoop({
+        ...looking,
+        run: () =>
+          Effect.gen(function* () {
+            const address = surfaceAddress(yield* surfaces('surfaces'), 'web', { url: 'https://kitman.example' })
+
+            return yield* agent('looker')('look', {
+              prompt: 'Look at the page.',
+              output: Schema.String,
+              // @ts-expect-error -- an address is no Surface an agent can be given
+              surfaces: [address]
+            })
+          })
+      })
+
+      const run = yield* testLoop(visiting, script)
+
+      expect(run.agentLaunches).toEqual([])
+      expect(run.steps.at(-1)).toMatchObject({
+        name: 'look',
+        status: 'failed',
+        error: {
+          code: 'SurfaceAddressRefused',
+          reason: expect.stringContaining('Surface web at https://kitman.example cannot be given to an agent')
+        }
+      })
+    })
+  )
 
   it.effect('takes its Step with the Surface brought up at the scripted address', () =>
     Effect.gen(function* () {

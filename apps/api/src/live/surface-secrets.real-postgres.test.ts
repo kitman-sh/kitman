@@ -33,6 +33,9 @@ import {
   type ProgramLease,
   runFileStoreLayer,
   RunServiceLive,
+  ScheduleDispatcherLive,
+  ScheduleHost,
+  ScheduleHostLive,
   secretKeyringFrom,
   SecretStore,
   SecretStoreLive,
@@ -42,7 +45,9 @@ import {
 import { deployedLoop } from '@kitman/application/deployed-loop'
 import { newTestKey } from '@kitman/application/secret-keyring-fixture'
 import {
+  canonicalSha256,
   createId,
+  DescribedSurfaces,
   journalSuccess,
   RunJournal,
   surfaceDefinitionDigest,
@@ -68,6 +73,7 @@ import {
   runnerReplicas,
   runners,
   runs,
+  scheduleVersions,
   stepAttempts,
   teams,
   users,
@@ -92,6 +98,8 @@ import * as Predicate from 'effect/Predicate'
 import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import { RpcClient, RpcTest } from 'effect/rpc'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a real server a capture hook's own process fetches
+import { createServer } from 'node:http'
 import { type AgentBindings, AgentBindingsLive } from '../auth/agent-actor'
 import { BetterAuthService } from '../auth/auth'
 import { Db, DbLive } from '../infra/db'
@@ -155,11 +163,12 @@ const git = (directory: string, ...args: string[]) =>
 const serve = `Bun.serve({ port: Number(process.env.PORT), fetch: () => new Response('ok') })
 `
 
-/** Writes one PNG for each target, which its locator can have it leave out. */
-const shoot = `const { outDir, targets, variant } = JSON.parse(await Bun.stdin.text())
+/** Writes one PNG for each target, which its locator can have it leave out, or tell the address the commit it runs at. */
+const shoot = `const { address, outDir, targets, variant } = JSON.parse(await Bun.stdin.text())
 const captures = await Promise.all(
   targets.map(async ({ id, locator }) => {
     if (locator.absent) return { target: id, variant, status: 'missing', cause: 'not_found' }
+    if (locator.tellsCommit) await fetch(address + (await Bun.$\`git rev-parse HEAD\`.text()).trim())
     await Bun.write(outDir + '/' + id + '.png', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]))
     return { target: id, variant, status: 'captured', file: id + '.png', mediaType: 'image/png' }
   })
@@ -242,6 +251,30 @@ const decodeObserved = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.S
 
 const decodeJournal = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ journal: RunJournal })))
 
+const decodeDescribed = Schema.decodeUnknownEffect(Schema.Struct({ value: DescribedSurfaces }))
+
+const decodeListening = Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Int }))
+
+/** A deployed page on this machine, and the paths it was asked for. */
+const deployedPage = Effect.gen(function* () {
+  const visited: string[] = []
+
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      createServer((request, response) => {
+        visited.push(request.url ?? '')
+        response.end('deployed')
+      })
+    ),
+    listening => Effect.sync(() => void listening.close())
+  )
+
+  yield* Effect.callback<void>(resume => void server.listen(0, '127.0.0.1', () => resume(Effect.void)))
+  const { port } = yield* decodeListening(server.address())
+
+  return { url: `http://127.0.0.1:${port}/`, visited }
+})
+
 const isRunnerRpcError = Schema.is(RunnerRpcError)
 
 contract("a Surface's prepare Secrets against Postgres", () => {
@@ -303,15 +336,16 @@ contract("a Surface's prepare Secrets against Postgres", () => {
       })
   } as never)
 
+  const events = EventServiceLive.pipe(
+    Layer.provide(Layer.merge(ProgramEventsLive.pipe(Layer.provide(database)), database))
+  )
+
+  const schedules = ScheduleHostLive.pipe(
+    Layer.provide(Layer.mergeAll(database, ScheduleDispatcherLive.pipe(Layer.provide(database)), events))
+  )
+
   const hostEffects = HostEffectsLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        programs,
-        ExternalEffectLedgerLive.pipe(Layer.provide(database)),
-        forge,
-        EventServiceLive.pipe(Layer.provide(Layer.merge(ProgramEventsLive.pipe(Layer.provide(database)), database)))
-      )
-    )
+    Layer.provide(Layer.mergeAll(programs, ExternalEffectLedgerLive.pipe(Layer.provide(database)), forge, events))
   )
 
   const runnerService = RunnerServiceLive.pipe(
@@ -361,6 +395,7 @@ contract("a Surface's prepare Secrets against Postgres", () => {
       kitmanDb,
       secrets,
       programs,
+      schedules,
       storage,
       runnerService,
       AgentBindingsLive.pipe(Layer.provide(db)),
@@ -382,6 +417,7 @@ contract("a Surface's prepare Secrets against Postgres", () => {
       | ObjectStorage
       | ProgramRunStore
       | RunnerService
+      | ScheduleHost
       | SecretStore
     >
   ) => Effect.promise(() => runtime.runPromise(effect))
@@ -471,13 +507,60 @@ contract("a Surface's prepare Secrets against Postgres", () => {
       return { workspaceId, teamId, userId, runnerId, agentId, replicaId, repoBindingId }
     })
 
+  /** The Run that a Schedule of the `looker` Loop starts at its time, for no Task. */
+  const firedBySchedule = (runner: Effect.Success<ReturnType<typeof seeded>>) =>
+    Effect.gen(function* () {
+      const database = yield* Db
+      const { workspaceId, teamId, repoBindingId, userId } = runner
+      const now = '2026-07-12T10:01:00.000Z'
+      const publishedAt = toDate('2026-07-12T09:00:00.000Z')
+
+      yield* database.insert(scheduleVersions).values({
+        id: `${workspaceId}-schedule-1`,
+        scheduleId: `${workspaceId}-schedule`,
+        workspaceId,
+        teamId,
+        repoBindingId,
+        loopId: 'looker',
+        version: 1,
+        status: 'published',
+        timezone: 'UTC',
+        ruleJson: { frequency: 'daily', hour: 10, minute: 0 },
+        misfirePolicy: 'fire_once',
+        overlapPolicy: 'skip',
+        maxCatchUp: 5,
+        misfireGraceSeconds: 300,
+        inputJson: {},
+        definitionDigest: canonicalSha256({ workspaceId, kind: 'patrol' }),
+        createdByActorType: 'human',
+        createdByActorId: userId,
+        createdAt: publishedAt,
+        publishedAt
+      })
+      yield* (yield* ScheduleHost).tick({ now, receivedAt: now, workspaceId })
+
+      const [run] = yield* database
+        .select({ id: runs.id, taskId: runs.taskId })
+        .from(runs)
+        .where(eq(runs.workspaceId, workspaceId))
+
+      if (run === undefined) return yield* new TestFailure({ message: 'the Schedule started no Run' })
+
+      return run
+    })
+
   /**
    * A Run whose program read the Surfaces at `main` and gave its agent Step `web` at the head of `change`, up to the
    * Runner's claim of that Step.
    */
   const looking = (
     name: string,
-    options: { readonly secrets: readonly string[]; readonly prepare?: string; readonly shared?: boolean }
+    options: {
+      readonly secrets: readonly string[]
+      readonly prepare?: string
+      readonly shared?: boolean
+      readonly scheduled?: boolean
+    }
   ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -515,8 +598,11 @@ contract("a Surface's prepare Secrets against Postgres", () => {
             digest: digestSha256(`${runner.workspaceId}:loop`, 'hex'),
             loopSlug: 'looker',
             manifest: { id: 'looker', capabilities: ['agent_work', 'verify', 'surfaces'], checkout: 'read' },
-            bundle: 'fixture'
+            bundle: 'fixture',
+            deployedForUserId: runner.userId
           })
+
+          if (options.scheduled === true) return yield* firedBySchedule(runner)
 
           return yield* (yield* ProgramRunStore).admit({
             workspaceId: runner.workspaceId,
@@ -593,7 +679,8 @@ contract("a Surface's prepare Secrets against Postgres", () => {
         commit: head
       }
 
-      const giving = leaseOf(yield* claimProgram).lease
+      const program = yield* claimProgram
+      const giving = leaseOf(program).lease
 
       const startLooking = inStore(store =>
         store.startAgentStep(giving, {
@@ -635,6 +722,38 @@ contract("a Surface's prepare Secrets against Postgres", () => {
 
         return work
       })
+
+      /** Has the program capture `web` where it is deployed, as it reads its Surfaces from its journal. */
+      const claimAddress = (url: string) =>
+        Effect.gen(function* () {
+          const {
+            value: {
+              binding,
+              surfaces: [web]
+            }
+          } = yield* decodeDescribed(program.journal.deferreds['surfaces/surfaces'])
+
+          if (web === undefined) return yield* new TestFailure({ message: 'the Run read no Surface' })
+
+          const { name: surfaceName, definitionDigest } = web
+
+          yield* as(
+            rpc.StartCapture({
+              lease: giving,
+              step: 'shots',
+              deferredName: 'capture/shots',
+              surface: { kind: 'address', name: surfaceName, ...binding, definitionDigest, url },
+              targets: [{ id: 'home', locator: { tellsCommit: true } }]
+            })
+          )
+          yield* inStore(store => store.suspend(giving))
+
+          const work = yield* claim
+
+          if (work.kind !== 'capture') return yield* new TestFailure({ message: `claimed a ${work.kind}` })
+
+          return work
+        })
 
       /** Has the program capture the Surface as `commit` has it, up to the Runner's claim of that Step. */
       const claimBaseline = (commit: string) =>
@@ -779,6 +898,7 @@ contract("a Surface's prepare Secrets against Postgres", () => {
         ref,
         definition,
         claimLook,
+        claimAddress,
         claimCapture,
         claimBaseline,
         checkBaseline,
@@ -1198,5 +1318,37 @@ contract("a Surface's prepare Secrets against Postgres", () => {
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     60_000
+  )
+
+  it.live(
+    'captures a deployed address for a scheduled Run with no Task, from the commit surfaces() pinned, giving no Secret',
+    () =>
+      Effect.gen(function* () {
+        const { claimAddress, executeCapture, ref, refusal, run } = yield* looking('scheduled', {
+          secrets: ['QA_PASSWORD'],
+          scheduled: true
+        })
+
+        const page = yield* deployedPage
+
+        yield* inOrigin(`${id}-scheduled`, 'update-ref', 'refs/heads/main', ref.commit)
+        const work = yield* claimAddress(page.url)
+
+        expect(run).toMatchObject({ taskId: null })
+        expect(work.capture.surface).toMatchObject({ kind: 'address', baseCommit: ref.baseCommit, url: page.url })
+        expect(yield* refusal(leaseOf(work).lease, ['QA_PASSWORD'])).toBe('SurfaceSecretNotApproved')
+        expect(yield* executeCapture(work)).toMatchObject({
+          status: 'completed',
+          capture: {
+            surface: { status: 'up' },
+            captures: [{ target: 'home', variant: 'default', status: 'captured' }],
+            problems: []
+          }
+        })
+        expect(page.visited).toEqual([`/${ref.baseCommit}`])
+        expect(ref.baseCommit).not.toBe(ref.commit)
+        expect(yield* stepOf(work.id)).toMatchObject({ status: 'completed' })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    90_000
   )
 })
