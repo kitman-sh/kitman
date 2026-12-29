@@ -88,7 +88,9 @@ export const keptDownloads = (directory: string) =>
 
         yield* fs.makeDirectory(directory, { recursive: true })
         const partial = `${yield* fs.makeTempDirectoryScoped({ directory, prefix: '.download-' })}/download`
-        yield* runCommand('curl', ['-fsSL', '--retry', '3', '-o', partial, url], { timeout: '10 minutes' })
+        yield* runCommand('curl', ['-fsSL', '--retry', '5', '--retry-all-errors', '-o', partial, url], {
+          timeout: '10 minutes'
+        })
         yield* fs.rename(partial, file)
 
         return file
