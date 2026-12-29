@@ -282,7 +282,7 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
         yield* setMachines([])
         yield* Fiber.join(updating).pipe(Effect.timeout('20 seconds'))
 
-        expect(yield* control.version).toEqual({ control: 2 })
+        expect(yield* control.version).toEqual({ control: 2, swapsSecrets: true })
       })
     )
   )
@@ -317,7 +317,7 @@ describe.skipIf(!unixSocketsAllowed)('the services beside a Runner that updated 
         yield* setMachines([])
         yield* Fiber.join(updating).pipe(Effect.timeout('20 seconds'))
 
-        expect(yield* control.version).toEqual({ control: 2 })
+        expect(yield* control.version).toEqual({ control: 2, swapsSecrets: true })
         expect(yield* egressProblem).toBeUndefined()
         expect(updater.claiming()).toBe(true)
       })

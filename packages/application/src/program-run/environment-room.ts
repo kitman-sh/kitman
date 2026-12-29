@@ -1,6 +1,5 @@
 import type { HeldBackWork, RunnerVmWork, SizedWork, VerificationToSize, WorkSize } from '@kitman/core'
-import { runVerifications } from '@kitman/db'
-import { sql } from 'drizzle-orm'
+import type { runVerifications } from '@kitman/db'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import { expectedSize } from '../expected-size'
@@ -54,9 +53,6 @@ export const holdUnlessItFits = (
     : Effect.fail(new WorkHeldBack({ heldBack: { ...unit, neededMemoryMib: expected.memoryMib, freeMemoryMib } }))
 
 type Verification = typeof runVerifications.$inferSelect
-
-/** Runners run what names Secrets outside Environments. A check's are known once a Runner selected it. */
-export const namesSecrets = sql<boolean>`coalesce(jsonb_path_exists(${runVerifications.commandJson}, '$.secrets[*]') OR jsonb_path_exists(${runVerifications.checksJson}, '$[*].secrets[*]'), false)`
 
 /** The names of a Verification's checks, once its Runner selected them or where whoever launched it named them. */
 const checksKnown = ({ checksJson, requestJson }: Pick<Verification, 'checksJson' | 'requestJson'>) => {

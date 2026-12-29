@@ -148,7 +148,6 @@ import {
   type EnvironmentClaim,
   holdUnlessItFits,
   leavesOut,
-  namesSecrets,
   sizeInEnvironment,
   verificationSized
 } from './environment-room'
@@ -558,7 +557,7 @@ const needsNoEnvironment = or(
   isNotNull(runVerifications.trainJson)
 )
 
-/** Neither `needsNoEnvironment` nor `namesSecrets`, of a verification that was read. */
+/** Not `needsNoEnvironment`, of a verification that was read. */
 const runsInEnvironment = (verification: Verification) =>
   verification.heldWorkJson === null &&
   !isDeployCommandJson(verification) &&
@@ -567,9 +566,7 @@ const runsInEnvironment = (verification: Verification) =>
   verification.resolveJson === null &&
   verification.versionsJson === null &&
   verification.compareJson === null &&
-  verification.trainJson === null &&
-  (verification.commandJson?.secrets ?? []).length === 0 &&
-  verification.checksJson.every(({ secrets = [] }) => secrets.length === 0)
+  verification.trainJson === null
 
 /** The Work Unit's verification is one `where` holds for. */
 const isVerification = (where: SQL | undefined) =>
@@ -687,7 +684,7 @@ export const offeredVerification = (
     input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
     input.withoutChecks === true || leavesOut(input, 'checks')
       ? or(
-          isVerification(input.withoutChecks === true ? needsNoEnvironment : or(needsNoEnvironment, namesSecrets)),
+          isVerification(needsNoEnvironment),
           inArray(workUnits.id, [...(input.carriesOn ?? [])]),
           input.withoutChecks === true ? undefined : lostCommand
         )
