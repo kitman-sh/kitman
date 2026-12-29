@@ -72,6 +72,8 @@ export * from './runner'
 
 export * from './projected-status'
 
+export * from './row-subject'
+
 export * from './runner-status'
 
 export * from './release-status'
