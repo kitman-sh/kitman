@@ -2860,8 +2860,13 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         )
       )
 
-    /** Merges a ChangeRequest that delivers `task` into `target`, as `revision` on top of the branch's head. */
-    const deliver = (task: string, target: string, revision: string, squashes = false) =>
+    /** Merges a ChangeRequest that names `task` into `target`, as `revision` on top of the branch's head. */
+    const deliver = (
+      task: string,
+      target: string,
+      revision: string,
+      { source, squashes = false }: { readonly source?: string; readonly squashes?: boolean } = {}
+    ) =>
       run(
         Effect.gen(function* () {
           const db = yield* KitmanDb
@@ -2885,7 +2890,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
             url: `https://gitlab.com/acme/platform/-/merge_requests/${changeRequest}`,
             externalId: changeRequest,
             title: 'Deliver the blocker',
-            sourceBranch: `kitman/${changeRequest}`,
+            sourceBranch: source ?? `kitman/${changeRequest}`,
             targetBranch: target,
             status: 'merged',
             mergeRevision: revision,
@@ -2962,15 +2967,143 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
     it.effect('finds a change the other plan’s delivery squashed, by the ChangeRequest that delivered it on', () =>
       Effect.gen(function* () {
+        const { blocker, task, integration } = yield* deliveredElsewhere()
+        const { lease } = yield* builderOn(task)
+        const before = host.branches.get('develop') ?? ''
+        const milestone = `milestone-${createId()}`
+
+        yield* deliver(blocker, milestone, `squashed-${createId()}`, { source: integration, squashes: true })
+
+        expect(yield* read(lease)).toMatchObject({ blockers: [{ state: 'missing' }] })
+
+        yield* deliver(blocker, 'develop', `squashed-${createId()}`, { source: milestone, squashes: true })
+
+        expect(yield* read(lease)).toMatchObject({ blockers: [{ integration, state: 'landed' }] })
+
+        host.branches.set('develop', before)
+      })
+    )
+
+    it.effect('takes no other ChangeRequest of the blocker, as for its docs, for the change it waits for', () =>
+      Effect.gen(function* () {
         const { blocker, task } = yield* deliveredElsewhere()
         const { lease } = yield* builderOn(task)
         const before = host.branches.get('develop') ?? ''
 
-        yield* deliver(blocker, 'develop', `squashed-${createId()}`, true)
+        yield* deliver(blocker, 'develop', `docs-${createId()}`)
 
-        expect(yield* read(lease)).toMatchObject({ blockers: [{ state: 'landed' }] })
+        expect(yield* read(lease)).toMatchObject({ blockers: [{ state: 'missing' }] })
 
         host.branches.set('develop', before)
+      })
+    )
+
+    it.effect('misses a blocker until the base has each part that other plans delivered', () =>
+      Effect.gen(function* () {
+        const { blocker, task, integration, revision } = yield* deliveredElsewhere()
+        const second = yield* integrationOf((yield* planOn(yield* newTask())).lease)
+        const secondPart = `second-${createId()}`
+        const { lease } = yield* builderOn(task)
+        const before = host.branches.get('develop') ?? ''
+
+        yield* deliver(blocker, second.branch, secondPart)
+        host.parents.set('develop-second', [before, secondPart])
+        host.branches.set('develop', 'develop-second')
+
+        expect(yield* read(lease)).toMatchObject({
+          blockers: [
+            { integration, state: 'missing' },
+            { integration: second.branch, state: 'landed' }
+          ]
+        })
+
+        host.parents.set('develop-both', ['develop-second', revision])
+        host.branches.set('develop', 'develop-both')
+
+        expect(yield* read(lease)).toMatchObject({ blockers: [{ state: 'landed' }, { state: 'landed' }] })
+
+        host.branches.set('develop', before)
+      })
+    )
+
+    it.effect("reads the earlier Run's branch, or the commit, a Run starts from, not the branch it merges into", () =>
+      Effect.gen(function* () {
+        const { task, revision } = yield* deliveredElsewhere()
+        const { runId, lease } = yield* builderOn(task)
+        const before = host.branches.get('develop') ?? ''
+        const pinned = 'c'.repeat(40)
+
+        const startedAt = (headRevision: string) =>
+          run(Effect.flatMap(KitmanDb, db => db.update(runs).set({ headRevision }).where(eq(runs.id, runId))))
+
+        host.parents.set('develop-has-it', [before, revision])
+        host.branches.set('develop', 'develop-has-it')
+        host.branches.set('kitman/earlier', before)
+        yield* startedAt('origin/kitman/earlier')
+
+        expect(yield* read(lease)).toMatchObject({
+          base: { branch: 'kitman/earlier', revision: before },
+          madeFrom: { branch: 'develop', revision: 'develop-has-it' },
+          start: 'own_work',
+          blockers: [{ state: 'behind' }]
+        })
+
+        host.parents.set(pinned, [before])
+        yield* startedAt(pinned)
+
+        expect(yield* read(lease)).toMatchObject({
+          base: { branch: 'develop', revision: pinned },
+          madeFrom: { branch: 'develop', revision: 'develop-has-it' },
+          start: 'own_work',
+          blockers: [{ state: 'behind' }]
+        })
+
+        host.branches.set('develop', before)
+      })
+    )
+
+    it.effect('says a plan waited for the commit it gave a Run it called, and only that plan', () =>
+      Effect.gen(function* () {
+        const { task } = yield* deliveredElsewhere()
+        const plan = yield* planOn(yield* newTask())
+        const own = yield* integrationOf(plan.lease)
+        const { runId, lease } = yield* builderOn(task)
+        const pinned = 'd'.repeat(40)
+
+        const calledBy = (parentRunId: string | null) =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .update(runs)
+                .set({ parentRunId, baseBranch: own.branch, headRevision: pinned })
+                .where(eq(runs.id, runId))
+            )
+          )
+
+        yield* calledBy(plan.runId)
+        expect(yield* read(lease)).toMatchObject({ start: 'awaited', blockers: [{ state: 'missing' }] })
+
+        yield* calledBy(null)
+        expect(yield* read(lease)).toMatchObject({ start: 'own_work', blockers: [{ state: 'missing' }] })
+      })
+    )
+
+    it.effect('reads the branch an epic branch is made from while no Build has made that yet', () =>
+      Effect.gen(function* () {
+        const { task } = yield* deliveredElsewhere()
+        const { runId, lease } = yield* builderOn(task)
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(runs).set({ baseBranch: 'feature/EPIC-1', baseBranchLayer: 'epic' }).where(eq(runs.id, runId))
+          )
+        )
+
+        expect(yield* read(lease)).toMatchObject({ base: { branch: 'main' }, blockers: [{ state: 'missing' }] })
+
+        host.branches.set('feature/EPIC-1', 'epic-1')
+
+        expect(yield* read(lease)).toMatchObject({ base: { branch: 'feature/EPIC-1', revision: 'epic-1' } })
       })
     )
 
@@ -3022,13 +3155,16 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       })
     )
 
-    it.effect('waits for nothing a revert took out, nor for a blocker built again where the base has it', () =>
+    it.effect('counts a merge that took the change on until a revert takes it out', () =>
       Effect.gen(function* () {
-        const { blocker, task } = yield* deliveredElsewhere()
+        const { blocker, task, integration } = yield* deliveredElsewhere()
         const { lease } = yield* planOn(yield* newTask())
         const own = yield* integrationOf(lease)
 
-        const again = yield* deliver(blocker, own.branch, `again-${createId()}`)
+        const again = yield* deliver(blocker, own.branch, `again-${createId()}`, {
+          source: integration,
+          squashes: true
+        })
 
         expect(yield* read(lease, { taskId: task })).toMatchObject({ blockers: [{ state: 'merged_in' }] })
 

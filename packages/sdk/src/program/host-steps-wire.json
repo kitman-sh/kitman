@@ -7346,6 +7346,10 @@
                 "required": ["branch", "revision"],
                 "additionalProperties": true
               },
+              "start": {
+                "type": "string",
+                "enum": ["own_work", "awaited"]
+              },
               "blockers": {
                 "type": "array",
                 "items": {

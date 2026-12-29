@@ -380,16 +380,75 @@ describe('build', () => {
         })
       ))
 
-    it('does not wait on a revision its plan chose', () =>
+    const from = (start: 'own_work' | 'awaited', state: 'behind' | 'missing') => ({
+      ...read('missing'),
+      base: { branch: 'main', revision: 'c'.repeat(40) },
+      madeFrom: { branch: 'main', revision: 'main-2' },
+      start,
+      blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state }]
+    })
+
+    const revision = 'c'.repeat(40)
+    const reading = 'blockersAwaited/baseLooked/read'
+
+    it('does not wait again on a commit its plan chose, and says what that lacks', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* tasked({ revision }, { hostSteps: { [reading]: from('awaited', 'missing') } })
+
+          expect(run.waits).toEqual([])
+          expect(run.hostRequests.find(({ kind }) => kind === 'artifact')?.request).toMatchObject({
+            title: expect.stringContaining('Started without KIT-7'),
+            text: expect.stringContaining('kitman/OTHER-1/integration')
+          })
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+
+    it('waits on a commit a person chose, then merges in the branch the change landed on', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const { run } = yield* tasked(
-            { revision: 'c'.repeat(40) },
-            { hostSteps: { 'blockersAwaited/baseLooked/read': read('missing') } }
+            { revision },
+            {
+              outputs: {
+                ...synced,
+                'blockers-sync': { status: 'merged', settled: [] },
+                'implemented/implement': { ...implemented, criteria: [] }
+              },
+              hostSteps: {
+                [reading]: from('own_work', 'missing'),
+                'blockersAwaited/baseLooked#2/read': from('own_work', 'behind')
+              }
+            }
           )
 
-          expect(run.waits).toEqual([])
+          const names = run.steps.map(({ name }) => name)
+
+          expect(run.waits).toHaveLength(1)
+          expect(names.indexOf('blockers-sync')).toBeGreaterThan(names.indexOf('blockersAwaited/baseLooked#2/read'))
+          expect(names.indexOf('blockers-sync')).toBeLessThan(names.indexOf('implemented/implement'))
+          expect(run.hostRequests.find(({ step }) => step === 'blockers-synced')?.request).toMatchObject({
+            title: 'main, which has KIT-7, is merged in',
+            text: expect.stringContaining('main at cccccccccccc')
+          })
           expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+
+    it('fails, building nothing, when that branch cannot be merged in', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* tasked(
+            { revision },
+            {
+              outputs: { 'blockers-sync': { status: 'conflict', files: ['src/a.ts'], reason: 'Both rewrote it' } },
+              hostSteps: { [reading]: from('own_work', 'behind') }
+            }
+          )
+
+          expect(run.steps.map(({ name }) => name)).not.toContain('implemented/implement')
+          expect(Exit.isFailure(run.result) && Cause.pretty(run.result.cause)).toContain('conflicts on src/a.ts')
         })
       ))
   })

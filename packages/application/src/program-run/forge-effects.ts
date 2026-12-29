@@ -1929,7 +1929,7 @@ const epicTaskOf = (input: JsonValue | null) =>
  * The Run's base branch: a target branch made from the next layer's, a Milestone's from its Project's and that from the
  * default branch, or an epic's made from its epic Task's target branch; refused when it is the default branch.
  */
-const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
+export const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
   Effect.gen(function* () {
     const { row, target } = yield* runRepository(tx, run)
 

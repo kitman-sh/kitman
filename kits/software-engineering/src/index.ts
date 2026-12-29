@@ -1,6 +1,14 @@
 import { Approved, ApprovalRefused, approved, ChangesWanted, LeftToPerson } from './approved'
 import backport from './backport'
-import { BaseBehind, baseLooked, blockersAwaited, BlockersHeld, NoneElsewhere, StillMissing } from './blockers'
+import {
+  BaseBehind,
+  baseLooked,
+  blockersAwaited,
+  BlockersConflict,
+  BlockersHeld,
+  NoneElsewhere,
+  StillMissing
+} from './blockers'
 import build from './build'
 import deploy, {
   claimed,
@@ -94,6 +102,7 @@ import plan, {
   Steer,
   StopHere,
   Stopped,
+  integrationCaughtUp,
   ticketBased,
   ticketBuilt,
   ticketCaughtUp
@@ -330,6 +339,7 @@ export const steps = {
   reproduced,
   retried,
   standing,
+  integrationCaughtUp,
   ticketBased,
   ticketBuilt,
   ticketCaughtUp,
@@ -535,7 +545,7 @@ export { found, improved, proposed }
 
 export { posted, written }
 
-export { BaseBehind, baseLooked, blockersAwaited, BlockersHeld, NoneElsewhere, StillMissing }
+export { BaseBehind, baseLooked, blockersAwaited, BlockersConflict, BlockersHeld, NoneElsewhere, StillMissing }
 
 export {
   Based,
@@ -576,6 +586,7 @@ export {
   Steer,
   StopHere,
   Stopped,
+  integrationCaughtUp,
   ticketBased,
   ticketBuilt,
   ticketCaughtUp

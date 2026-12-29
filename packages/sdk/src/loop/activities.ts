@@ -1089,8 +1089,14 @@ export const BlockersInBase = Schema.Union([
     status: Schema.Literal('read'),
     repoBindingId: Schema.String,
     base: BranchHead,
-    /** The branch the base, an integration branch, is made from. */
+    /** The branch the base is made from, for an integration branch, or merges into, for the Run's own work. */
     madeFrom: Schema.optionalKey(BranchHead),
+    /**
+     * Where the Run's work starts, when not at the head of its base branch: `own_work` for an earlier Run's branch or a
+     * commit, which it may bring up to date with `madeFrom`; `awaited` for a commit of the integration branch of the
+     * plan that called it, which waited for the blockers itself.
+     */
+    start: Schema.optionalKey(Schema.Literals(['own_work', 'awaited'])),
     blockers: Schema.Array(DeliveredBlocker),
     /** When Kitman read it, for a later `waitFor`'s `since`. */
     readAt: Schema.String

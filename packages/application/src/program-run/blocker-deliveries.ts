@@ -12,23 +12,46 @@ import * as Effect from 'effect/Effect'
 import { linked } from '../change-request-tasks'
 import type { Transaction } from '../program-journal'
 import { blockersOverridden } from '../task-blocked-builds'
-import { type ChangeRequestRepository, fullRevision, integrationTargetIn, runRepository } from './forge-effects'
+import {
+  baseTargetIn,
+  type ChangeRequestRepository,
+  fullRevision,
+  integrationTargetIn,
+  runRepository
+} from './forge-effects'
 import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
 
-/** A blocker whose change another plan's integration branch took. */
+/** What another plan's integration branch took of a blocker. */
 export type BlockerDelivery = {
   /** Absent for a Task the Run cannot see. */
   readonly key?: string
   readonly integration: string
-  /** The commits that carry its change, that delivery's and each later one's: a squash keeps none of the ones before it. */
-  readonly revisions: readonly string[]
+  /**
+   * Each change that branch took, as the commits that carry it: that merge's, and those of each later merge that took it
+   * on, since a squash keeps none of the ones before it. A base with any one of them has that change.
+   */
+  readonly changes: readonly (readonly string[])[]
 }
+
+type BaseBranch = {
+  readonly branch: string
+  /** What Kitman makes the branch from while the forge lacks it, the next to try after each. */
+  readonly else?: readonly string[]
+}
+
+/**
+ * Where the Run's work starts when not at the head of its base branch: `own_work` is an earlier Run's branch or a commit,
+ * which may lack what the branch it merges into has; `awaited` is a commit the plan that called the Run chose after it
+ * waited for the blockers itself.
+ */
+type RunStart = 'own_work' | 'awaited'
 
 export type BlockerDeliveries = {
   readonly repository: ChangeRequestRepository
-  readonly base: { readonly branch: string; /** The commit the Run is pinned to. */ readonly revision?: string }
-  /** The branch the base, an integration branch, is made from. */
-  readonly madeFrom?: string
+  readonly base: BaseBranch & { /** The commit the Run is pinned to. */ readonly revision?: string }
+  /** The branch the base, an integration branch or the Run's own work, is made from. */
+  readonly madeFrom?: BaseBranch
+  readonly start?: RunStart
   readonly blockers: readonly BlockerDelivery[]
 }
 
@@ -45,6 +68,7 @@ export type BlockersInBase =
       readonly repoBindingId: string
       readonly base: BranchHead
       readonly madeFrom?: BranchHead
+      readonly start?: RunStart
       readonly blockers: readonly (Pick<BlockerDelivery, 'key' | 'integration'> & {
         readonly state: 'landed' | 'merged_in' | 'behind' | 'missing'
       })[]
@@ -88,6 +112,7 @@ const blockerMerges = (tx: Transaction, run: RunRow, taskId: string, repoBinding
       blockerId: tasks.id,
       key: tasks.taskKey,
       visible: sql<boolean>`${visibleTo(run)}`,
+      source: changeRequests.sourceBranch,
       target: changeRequests.targetBranch,
       revision: changeRequests.mergeRevision
     })
@@ -125,32 +150,91 @@ const otherPlansBranches = (tx: Transaction, repoBindingId: string, branches: re
         rows => new Set(rows.map(row => row.branch))
       )
 
-/** The base a Run's own Task is built on: a commit of a plan's integration branch when a plan pinned one. */
+type BlockerMerge = Effect.Success<ReturnType<typeof blockerMerges>>[number]
+
+/**
+ * Each change of one blocker that a branch in `others` took, with the merges that carry it. A later merge carries it only
+ * from a branch that has it, so another ChangeRequest of the same Task, as for its docs, does not stand in for it.
+ */
+const changesElsewhere = (merges: readonly BlockerMerge[], others: ReadonlySet<string>) => {
+  const carriers = new Set<BlockerMerge>()
+
+  return merges.flatMap((delivery, index) => {
+    if (!others.has(delivery.target) || carriers.has(delivery)) return []
+
+    const having = new Set([delivery.target])
+    const carrying = [delivery]
+
+    for (const later of merges.slice(index + 1))
+      if (having.has(later.source)) {
+        having.add(later.target)
+        carriers.add(later)
+        carrying.push(later)
+      }
+
+    return [{ delivery, revisions: carrying.flatMap(({ revision }) => revision ?? []) }]
+  })
+}
+
+const workBranch = /^origin\/(.+)$/
+
+/** The Run's base branch, which only the first Build of an epic makes, after it has waited. */
+const baseBranchIn = (tx: Transaction, run: RunRow, branch: string) =>
+  run.baseBranchLayer !== 'epic'
+    ? Effect.succeed<BaseBranch>({ branch })
+    : Effect.map(baseTargetIn(tx, run), ({ targetBranch, madeFirst = [] }): BaseBranch => ({
+        branch,
+        else: [targetBranch, ...madeFirst.toReversed().map(({ from }) => from)]
+      }))
+
+/** The base a Run's own Task is built on: where its work starts, and the branch that merges into. */
 const ownBase = (tx: Transaction, run: RunRow) =>
   Effect.gen(function* () {
     const { row, target } = yield* runRepository(tx, run)
     const branch = run.baseBranch ?? row.defaultTargetBranch
+    const base = yield* baseBranchIn(tx, run, branch)
 
     const [integration] = yield* tx
-      .select({ madeFrom: runIntegrationBranches.baseBranch })
+      .select({ madeFrom: runIntegrationBranches.baseBranch, runId: runIntegrationBranches.runId })
       .from(runIntegrationBranches)
       .where(and(eq(runIntegrationBranches.repoBindingId, row.id), eq(runIntegrationBranches.branch, branch)))
       .limit(1)
 
     const pinned = run.headRevision !== null && fullRevision.test(run.headRevision) ? run.headRevision : undefined
 
-    return {
-      repository: target,
-      base: { branch, ...(pinned === undefined ? undefined : { revision: pinned }) },
-      ...(integration === undefined ? undefined : { madeFrom: integration.madeFrom })
-    }
+    const madeFrom = integration === undefined ? undefined : { madeFrom: { branch: integration.madeFrom } }
+
+    if (pinned !== undefined)
+      return run.parentRunId !== null && integration?.runId === run.parentRunId
+        ? {
+            repository: target,
+            into: branch,
+            base: { branch, revision: pinned },
+            ...madeFrom,
+            start: 'awaited' as const
+          }
+        : {
+            repository: target,
+            into: branch,
+            base: { branch, revision: pinned },
+            madeFrom: base,
+            start: 'own_work' as const
+          }
+
+    const work = run.headRevision === null ? undefined : workBranch.exec(run.headRevision)?.[1]
+
+    if (work !== undefined && work !== branch)
+      return { repository: target, into: branch, base: { branch: work }, madeFrom: base, start: 'own_work' as const }
+
+    return { repository: target, into: branch, base, ...madeFrom }
   })
 
 const integrationBase = (tx: Transaction, run: RunRow, repoBindingId: string) =>
   Effect.map(integrationTargetIn(tx, run, repoBindingId), target => ({
     repository: target.repository,
+    into: target.sourceBranch,
     base: { branch: target.sourceBranch },
-    madeFrom: target.targetBranch
+    madeFrom: { branch: target.targetBranch }
   }))
 
 export const blockerDeliveriesStore = ({ db }: StoreContext): BlockerDeliveriesStore => ({
@@ -171,29 +255,30 @@ export const blockerDeliveriesStore = ({ db }: StoreContext): BlockerDeliveriesS
 
         if (merges.length === 0) return undefined
 
-        const on = yield* ticket === undefined ? ownBase(tx, run) : integrationBase(tx, run, repoBindingId)
+        const { into, ...on } = yield* ticket === undefined ? ownBase(tx, run) : integrationBase(tx, run, repoBindingId)
 
         const others = yield* otherPlansBranches(
           tx,
           repoBindingId,
           [...new Set(merges.map(merge => merge.target))],
-          on.base.branch
+          into
         )
 
         const blockers = [...new Set(merges.map(merge => merge.blockerId))].flatMap((blockerId): BlockerDelivery[] => {
-          const own = merges.filter(merge => merge.blockerId === blockerId)
-          const elsewhere = own.findLastIndex(merge => others.has(merge.target))
-          const delivery = own[elsewhere]
+          const changes = changesElsewhere(
+            merges.filter(merge => merge.blockerId === blockerId),
+            others
+          )
 
-          return delivery === undefined
-            ? []
-            : [
-                {
-                  ...(delivery.visible ? { key: delivery.key } : undefined),
-                  integration: delivery.target,
-                  revisions: own.slice(elsewhere).flatMap(merge => merge.revision ?? [])
-                }
-              ]
+          return [...new Set(changes.map(({ delivery }) => delivery.target))].map(integration => {
+            const taken = changes.filter(({ delivery }) => delivery.target === integration)
+
+            return {
+              ...(taken[0]?.delivery.visible === true ? { key: taken[0].delivery.key } : undefined),
+              integration,
+              changes: taken.map(({ revisions }) => revisions)
+            }
+          })
         })
 
         return blockers.length === 0 ? undefined : { ...on, blockers }

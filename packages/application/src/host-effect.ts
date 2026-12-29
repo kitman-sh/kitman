@@ -1635,16 +1635,20 @@ export const HostEffectsLive = Layer.effect(
           const readAt = (yield* currentDate).toISOString()
           const writer = yield* forges.changeRequests(found.repository)
 
-          const headOf = (branch: string) =>
-            Effect.flatMap(writer.branchHead({ branch }), revision =>
-              revision === null
-                ? Effect.fail(new ApplicationError('step_refused', `The forge has no branch "${branch}"`))
-                : Effect.succeed({ branch, revision })
-            )
+          const headOf = (given: NonNullable<typeof found.madeFrom>) =>
+            Effect.gen(function* () {
+              for (const branch of [given.branch, ...(given.else ?? [])]) {
+                const revision = yield* writer.branchHead({ branch })
+
+                if (revision !== null) return { branch, revision }
+              }
+
+              return yield* new ApplicationError('step_refused', `The forge has no branch "${given.branch}"`)
+            })
 
           const base =
             found.base.revision === undefined
-              ? yield* headOf(found.base.branch)
+              ? yield* headOf(found.base)
               : { branch: found.base.branch, revision: found.base.revision }
 
           const madeFrom = found.madeFrom === undefined ? undefined : yield* headOf(found.madeFrom)
@@ -1657,14 +1661,25 @@ export const HostEffectsLive = Layer.effect(
               return false
             })
 
-          const blockers = yield* Effect.forEach(found.blockers, ({ revisions, ...blocker }) =>
+          const blockers = yield* Effect.forEach(found.blockers, ({ changes, ...blocker }) =>
             Effect.gen(function* () {
-              const inBase = yield* holds(base, revisions)
-              const beneath = madeFrom === undefined ? inBase : yield* holds(madeFrom, revisions)
+              const held = yield* Effect.forEach(changes, revisions =>
+                Effect.gen(function* () {
+                  const inBase = yield* holds(base, revisions)
+
+                  return { inBase, beneath: madeFrom === undefined ? inBase : yield* holds(madeFrom, revisions) }
+                })
+              )
 
               return {
                 ...blocker,
-                state: inBase ? (beneath ? 'landed' : 'merged_in') : beneath ? 'behind' : 'missing'
+                state: held.every(({ inBase }) => inBase)
+                  ? held.every(({ beneath }) => beneath)
+                    ? 'landed'
+                    : 'merged_in'
+                  : held.every(({ inBase, beneath }) => inBase || beneath)
+                    ? 'behind'
+                    : 'missing'
               } as const
             })
           )
@@ -1674,6 +1689,7 @@ export const HostEffectsLive = Layer.effect(
             repoBindingId: found.repository.repoBindingId,
             base,
             ...(madeFrom === undefined ? undefined : { madeFrom }),
+            ...(found.start === undefined ? undefined : { start: found.start }),
             blockers,
             readAt
           }

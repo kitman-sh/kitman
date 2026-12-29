@@ -224,6 +224,16 @@
   ],
   "plan": [
     {
+      "name": "blockersAwaited",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.blockersAwaited"
+    },
+    {
+      "name": "baseLooked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.baseLooked"
+    },
+    {
       "name": "keptPlanRead",
       "from": "@kitman-sh/software-engineering"
     },
@@ -267,26 +277,6 @@
       "exported": "steps.ticketBuilt"
     },
     {
-      "name": "ticketBased",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.ticketBased"
-    },
-    {
-      "name": "blockersAwaited",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.blockersAwaited"
-    },
-    {
-      "name": "baseLooked",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.baseLooked"
-    },
-    {
-      "name": "ticketCaughtUp",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.ticketCaughtUp"
-    },
-    {
       "name": "buildTried",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.buildTried"
@@ -295,6 +285,21 @@
       "name": "mergeTried",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.mergeTried"
+    },
+    {
+      "name": "ticketCaughtUp",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ticketCaughtUp"
+    },
+    {
+      "name": "ticketBased",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ticketBased"
+    },
+    {
+      "name": "integrationCaughtUp",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.integrationCaughtUp"
     },
     {
       "name": "branchVerified",
