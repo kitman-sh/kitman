@@ -155,14 +155,33 @@ export const leakAndLook = (certificate: string) =>
     'look leaks'
   ].join('\n')
 
+const printingBuildx = `#!/bin/sh
+[ "$1" != docker-cli-plugin-metadata ] || exec ${imageBuildx} "$@"
+echo own "$@"`
+
 /** Puts a buildx of the user's own before the image's, which prints what it is given. */
 export const ownBuildx = [
   'set -e',
-  writeFile(
-    '~/.docker/cli-plugins/docker-buildx',
-    `#!/bin/sh
-[ "$1" != docker-cli-plugin-metadata ] || exec ${imageBuildx} "$@"
-echo own "$@"`
-  ),
+  writeFile('~/.docker/cli-plugins/docker-buildx', printingBuildx),
   'chmod +x ~/.docker/cli-plugins/docker-buildx'
 ].join('\n')
+
+const pluginPlaces = {
+  user: '~kitman/.docker/cli-plugins/docker-buildx',
+  shared: '/usr/local/lib/docker/cli-plugins/docker-buildx'
+}
+
+/** Has the image, as before Kitman's plugin, keep the buildx that prints in `place`, and a link to it in the other. */
+export const linkedBuildx = (place: keyof typeof pluginPlaces) => {
+  const kept = pluginPlaces[place]
+  const link = pluginPlaces[place === 'user' ? 'shared' : 'user']
+
+  return [
+    'set -e',
+    `rm -rf /etc/kitman/buildx /etc/kitman/image-buildx ${kept} ${link}`,
+    writeFile(kept, printingBuildx),
+    `chmod +x ${kept}`,
+    `mkdir -p "$(dirname ${link})"`,
+    `ln -s ${kept} ${link}`
+  ].join('\n')
+}

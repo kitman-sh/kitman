@@ -168,9 +168,13 @@ Environment's own files, so the builds need no registry.
   search has to find the host's answer in a layer, and both in an image that leaks them.
 - Without the mount, curl ends with error 60, the host gets nothing, and the output names the mount.
 - A build argument with a reference is refused by name from the command line, a variable, a bake file and a Compose file.
-- The plugin comes before a buildx of the user's own, and is found with another `DOCKER_CONFIG` or `HOME`.
+- The plugin comes before a buildx of the user's own, and is found with another `DOCKER_CONFIG` or `HOME`. It also starts
+  the image's buildx where one plugin directory only links to the other.
 
-They need KVM and Docker, and are skipped without them. A Task's checks skip them, and CI runs them
+buildx reads `secrets+=` from 0.22.0 on: 0.13.1, 0.17.1 and 0.21.3 refused it as an `unknown key`, and 0.22.0 and 0.30.1
+took it. The plugin leaves a bake without the secret where the image's buildx refuses it, which a unit test covers.
+
+The tests in an Environment need KVM and Docker, and are skipped without them. A Task's checks skip them, and CI runs them
 before a merge. The clients other than curl, public hosts and what goes past the plugin have no case.
 
 ## Not tested

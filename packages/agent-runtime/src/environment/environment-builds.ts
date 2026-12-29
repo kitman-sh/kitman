@@ -41,27 +41,39 @@ heldInDefinition() {
       print $0, reference
     }' | sort -u
 }
-printDefinition() {
-  added=
+# Starts the image's buildx with the words of $1 after the subcommand. Ends the shell it runs in.
+start() {
+  added=$1; shift
+  at=0
   for word do
     shift; set -- "$@" "$word"
-    if [ -z "$added" ] && [ "$word" = '*.secrets+=${secret}' ]; then added=1; set -- "$@" --print; fi
+    at=$((at + 1))
+    if [ "$at" = "$commandAt" ]; then set -f; set -- "$@" $added; set +f; fi
   done
-  "$real" "$@" 2>&1
+  exec "$real" "$@"
+}
+printDefinition() {
+  added="$1 --print"; shift
+  if [ -n "$fromInput" ]; then
+    printf '%s\\n' "$input" | start "$added" "$@"
+  else
+    start "$added" "$@" </dev/null
+  fi 2>&1
 }
 
-# The subcommand is the first word that is neither a flag, a flag's value nor buildx itself.
-command= skip= last= refused= fromInput= isList=
+# The subcommand is the first word that is neither a flag, a flag's value, buildx itself nor a debugger of builds.
+command= commandAt=0 skip= last= refused= fromInput= isList=
 for word do
-  shift; set -- "$@" "$word"
+  [ -n "$command" ] || commandAt=$((commandAt + 1))
   if [ -n "$skip" ]; then skip=; continue; fi
   case $command in
     '')
       case $word in
         --config|--context|-c|--host|-H|--log-level|-l|--tlscacert|--tlscert|--tlskey|--builder) skip=1 ;;
-        -*|buildx) ;;
-        build|b) command=build; set -- "$@" --secret '${secret}' ;;
-        bake|f) command=bake; set -- "$@" --set '*.secrets+=${secret}' ;;
+        --invoke|--on|--progress|--root|--server-config) skip=1 ;;
+        -*|buildx|debug|dap) ;;
+        build|b) command=build ;;
+        bake|f) command=bake ;;
         *) command=other ;;
       esac ;;
     build)
@@ -72,20 +84,25 @@ for word do
     bake)
       case $last/$word in
         -f/-|--file/-|*/-f-|*/-f=-|*/--file=-) fromInput=1 ;;
-        */--list|*/--list=*) isList=1 ;;
+        */--list|*/--list=*|*/--list-*) isList=1 ;;
       esac ;;
   esac
   last=$word
 done
-case $command in build|bake) ;; *) exec "$real" "$@" ;; esac
+case $command$isList in
+  build) offer='--secret ${secret}' ;;
+  bake) offer='--set *.secrets+=${secret}' ;;
+  *) exec "$real" "$@" ;;
+esac
 
-if [ "$command" = bake ] && [ -z "$isList" ]; then
-  if [ -n "$fromInput" ]; then
-    input=$(cat)
-    definition=$(printf '%s\\n' "$input" | printDefinition "$@")
-  else
-    definition=$(printDefinition "$@" </dev/null)
-  fi || { code=$?; printf '%s\\n' "$definition" >&2; exit "$code"; }
+if [ "$command" = bake ]; then
+  [ -z "$fromInput" ] || input=$(cat)
+  # A buildx before 0.22.0 has no +=, and without it the secret would take the place of the project's own.
+  definition=$(printDefinition "$offer" "$@") || {
+    definition=$(printDefinition '' "$@") || { code=$?; printf '%s\\n' "$definition" >&2; exit "$code"; }
+    offer=
+    echo "Kitman: this image's buildx cannot offer a bake the secret ${certificateSecret}, which takes buildx 0.22.0 or later. A step whose host needs a reference fails on its certificate." >&2
+  }
   refused=$(printf '%s\\n' "$definition" | heldInDefinition)
 fi
 
@@ -100,16 +117,16 @@ esac
 
 exec 3<&0
 if [ -n "$fromInput" ]; then
-  printf '%s\\n' "$input" | "$real" "$@" 3<&- &
+  printf '%s\\n' "$input" | start "$offer" "$@" 3<&- &
 else
-  "$real" "$@" <&3 3<&- &
+  start "$offer" "$@" <&3 3<&- &
 fi
 build=$! ended=
 trap 'ended=1; kill "$build" 2>/dev/null' HUP INT TERM
 code=0
 wait "$build" || code=$?
 while kill -0 "$build" 2>/dev/null; do wait "$build"; code=$?; done
-[ "$code" = 0 ] || [ -n "$ended" ] || cat >&2 <<'EOF'
+[ "$code" = 0 ] || [ -n "$ended" ] || [ -z "$offer" ] || cat >&2 <<'EOF'
 Kitman: if a step failed on a certificate, its host needs the certificate of this Environment. Add this mount to that step of the Dockerfile:
   RUN ${certificateMount} <command>
 EOF
@@ -135,14 +152,15 @@ for found in "$own" "$shared" ${imageBuildx} /usr/local/libexec/docker/cli-plugi
   if [ -x "$found" ] && ! head -n 2 "$found" | grep -aq "^# Kitman's"; then real=$found; break; fi
 done
 [ -n "$real" ] || exit 0
-mkdir -p /etc/kitman/image-buildx
-case $real in "$own"|"$shared")
-  if [ ! -L "$real" ]; then
+real=$(readlink -f "$real")
+for plugin in "$own" "$shared"; do
+  if [ "$real" = "$(readlink -f "\${plugin%/*}")/docker-buildx" ]; then
+    mkdir -p /etc/kitman/image-buildx
     mv -f "$real" /etc/kitman/image-buildx/docker-buildx
     real=/etc/kitman/image-buildx/docker-buildx
-  fi ;;
-esac
-ln -sfn "$(readlink -f "$real")" ${imageBuildx}
+  fi
+done
+ln -sfn "$real" ${imageBuildx}
 for directory in "$2" "\${own%/*}"; do
   [ -d "$directory" ] || { mkdir -p "$directory"; chown "$1" "$directory"; }
 done

@@ -445,7 +445,8 @@ command runs, the Runner gives Egress its references, values and hosts with the 
   to trust the certificate, the Runner puts a `docker-buildx` of its own into `cli-plugins` of the user's Docker
   settings and into `/usr/local/lib/docker/cli-plugins`, for a script that sets `DOCKER_CONFIG` or `HOME`.
   It starts the image's own buildx, to which `/etc/kitman/buildx` leads, and refuses a build argument with a
-  reference. An image without Docker or buildx gets none, and neither does the Environment a snapshot or a
+  reference. A buildx before 0.22.0 cannot add a secret to those of a bake, so its bakes run without `kitman_ca`,
+  and say so. An image without Docker or buildx gets none, and neither does the Environment a snapshot or a
   project's image is made in. [The guide](../../apps/web/content/docs/runner-operations.md#docker-builds-that-need-a-secret)
   says what a Dockerfile adds and what goes past it.
 - An Egress from before it could swap Secrets takes none. Work that names one is given back until

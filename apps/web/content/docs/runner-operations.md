@@ -186,7 +186,7 @@ docker build --secret id=token,env=NPM_TOKEN .
 
 The first mount is the one line to add. Outside a virtual machine nobody offers `kitman_ca`, and the mount is skipped. The image keeps neither the certificates nor the reference, unless the step itself copies them.
 
-- It works with `docker build`, `docker buildx build`, `docker buildx bake` for every target, `docker compose build` and `docker compose up --build`, in the default image and in a project's own image that has Docker with buildx.
+- It works with `docker build`, `docker buildx build`, `docker buildx bake` for every target, `docker compose build` and `docker compose up --build`, in the default image and in a project's own image that has Docker with buildx. There, a bake takes buildx 0.22.0 or later, and Compose builds take that and Compose 2.37.0 or later.
 - **Without the mount** the step fails on the certificate. When a build fails, its output ends with the mount to add.
 - **A reference in a build argument is refused**, and the build does not start: it would stay in the image's history. The output names the argument, whether it came from the command line, a variable, a bake file or a Compose file. Use a build secret, as above.
 - curl, cargo, Go, apt and pip from 24.2 need only that mount. npm in the `node` images reads its own certificates, so name the file too: `NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt npm ci`.
@@ -198,6 +198,9 @@ What goes past Kitman gets no `kitman_ca`, so its steps fail at such a host. Its
 - `DOCKER_BUILDKIT=0`, the legacy builder. It also refuses any `RUN --mount`.
 - Programs that call Docker's API themselves instead of running `docker`.
 - A buildx that a script calls by its path, or installs in `~/.docker/cli-plugins` itself.
+- Compose that builds without buildx: before 2.37.0, unless `COMPOSE_BAKE=true` is set, and before 5.0.0 with `COMPOSE_BAKE=false`.
+
+A bake or Compose build through a buildx before 0.22.0 runs as it would without Kitman, and gets no `kitman_ca` either. Its output says so, though Compose shows that only when the build fails. Its build arguments are still checked. Update buildx in the image, or use `docker build`, which works with older ones too.
 
 #### Switch web search off
 

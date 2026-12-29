@@ -11,10 +11,11 @@ import {
   buildAndLook,
   buildCommands,
   leakAndLook,
+  linkedBuildx,
   ownBuildx,
   prepareBuilds
 } from './docker-build.test-support'
-import { kitmanImage, Machines, realEngineTests } from './environments.test-support'
+import { dockerObstacle, kitmanImage, Machines, realEngineTests } from './environments.test-support'
 import { planted, reference, token, verificationsWithSecrets } from './secret-hosts.test-support'
 
 /** Runs checks with a Secret for a host behind a certificate its Environment does not know, after a check that makes projects. */
@@ -45,11 +46,38 @@ const building = Effect.gen(function* () {
   }
 })
 
+/** A started Environment of Kitman's image, and what has it trust the authority of a Runner. */
+const started = Effect.gen(function* () {
+  const engine = yield* Engine
+  const machines = yield* Machines
+
+  const { id } = yield* Effect.acquireRelease(
+    engine.create({
+      runnerId: 'runner-1',
+      work: { kind: 'other' },
+      image: yield* kitmanImage,
+      cpus: 2,
+      memory: GiB.make(2)
+    }),
+    environment => Effect.orDie(engine.remove(environment.id))
+  )
+
+  yield* engine.start(id)
+
+  return {
+    shell: (script: string, user?: string) => machines.shell(id, script, user),
+    trust: engine.trust(id, testAuthority('Authority of a Runner').certPem)
+  }
+})
+
+const offered = 'own buildx build --secret id=kitman_ca,src=/etc/kitman/trust.pem .\n'
+
 realEngineTests(it => {
   it.effect(
     'reaches a host that needs a reference from a step of each Docker build command, and keeps neither certificate nor reference in the image',
-    () =>
+    ({ skip }) =>
       Effect.gen(function* () {
+        skip(dockerObstacle !== undefined, dockerObstacle)
         const { certificate, received, said } = yield* building
 
         expect(
@@ -84,8 +112,9 @@ realEngineTests(it => {
 
   it.effect(
     'says which line to add to a step that does not ask for the certificate, with each Docker build command',
-    () =>
+    ({ skip }) =>
       Effect.gen(function* () {
+        skip(dockerObstacle !== undefined, dockerObstacle)
         const { received, said } = yield* building
 
         expect(
@@ -105,8 +134,9 @@ realEngineTests(it => {
 
   it.effect(
     'refuses a build argument with a reference by name from the command line, a variable, a bake file and a Compose file',
-    () =>
+    ({ skip }) =>
       Effect.gen(function* () {
+        skip(dockerObstacle !== undefined, dockerObstacle)
         const { said } = yield* building
         const refusal = `The build argument TOKEN holds the reference ${reference}`
 
@@ -132,40 +162,40 @@ realEngineTests(it => {
 
   it.effect(
     "offers the certificate before a buildx of the user's own, and to a build with other Docker settings",
-    () =>
+    ({ skip }) =>
       Effect.gen(function* () {
-        const engine = yield* Engine
-        const machines = yield* Machines
+        skip(dockerObstacle !== undefined, dockerObstacle)
+        const { shell, trust } = yield* started
 
-        const { id } = yield* Effect.acquireRelease(
-          engine.create({
-            runnerId: 'runner-1',
-            work: { kind: 'other' },
-            image: yield* kitmanImage,
-            cpus: 2,
-            memory: GiB.make(2)
-          }),
-          environment => Effect.orDie(engine.remove(environment.id))
-        )
-
-        yield* engine.start(id)
-        yield* machines.shell(id, ownBuildx)
-        const { certPem } = testAuthority('Authority of a Runner')
+        yield* shell(ownBuildx)
         // Work that is taken up again has it installed twice.
-        yield* engine.trust(id, certPem)
-        yield* engine.trust(id, certPem)
-
-        const offered = 'own buildx build --secret id=kitman_ca,src=/etc/kitman/trust.pem .\n'
+        yield* trust
+        yield* trust
 
         for (const settings of ['', 'DOCKER_CONFIG=/tmp/other', 'HOME=/tmp'])
-          expect([settings, yield* machines.shell(id, `${settings} docker buildx build .`)]).toEqual([
-            settings,
-            offered
-          ])
+          expect([settings, yield* shell(`${settings} docker buildx build .`)]).toEqual([settings, offered])
 
-        expect(yield* machines.shell(id, 'docker buildx build .', '0')).toBe(offered)
+        expect(yield* shell('docker buildx build .', '0')).toBe(offered)
 
-        expect(yield* machines.shell(id, 'stat -c %U ~/.docker/cli-plugins/docker-buildx')).toBe('kitman\n')
+        expect(yield* shell('stat -c %U ~/.docker/cli-plugins/docker-buildx')).toBe('kitman\n')
+      }).pipe(Effect.provide(BunServices.layer)),
+    { timeout: 600_000 }
+  )
+
+  it.effect(
+    'starts the buildx of an image whose plugin directories link to each other',
+    ({ skip }) =>
+      Effect.gen(function* () {
+        skip(dockerObstacle !== undefined, dockerObstacle)
+        const { shell, trust } = yield* started
+
+        for (const place of ['user', 'shared'] as const) {
+          yield* shell(linkedBuildx(place), '0')
+          yield* trust
+          yield* trust
+
+          expect([place, yield* shell('timeout 20 docker buildx build .')]).toEqual([place, offered])
+        }
       }).pipe(Effect.provide(BunServices.layer)),
     { timeout: 600_000 }
   )
