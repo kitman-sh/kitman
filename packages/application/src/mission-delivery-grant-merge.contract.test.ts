@@ -181,6 +181,8 @@ type ForgeBehaviour = {
   loseResponse: boolean
   /** The connection closes before the write reaches the forge. */
   unreached: boolean
+  /** What happens once the forge took an entry into its merge queue, before it answers. */
+  onceQueued: Effect.Effect<void>
 }
 
 /** A forge that merges and enqueues what it is told to, looking at Kitman's acts as each write reaches it. */
@@ -193,7 +195,8 @@ const forge = (seen: Effect.Effect<void, Error>) => {
     merge: undefined,
     enqueue: { status: 'queued' },
     loseResponse: false,
-    unreached: false
+    unreached: false,
+    onceQueued: Effect.void
   }
 
   const lost = new TestFailure({ message: 'The connection closed before the forge answered' })
@@ -229,6 +232,7 @@ const forge = (seen: Effect.Effect<void, Error>) => {
         writes.push(`enqueue ${number}`)
 
         if (behaviour.enqueue.status === 'queued') queued.add(number)
+        yield* behaviour.onceQueued
 
         return behaviour.loseResponse ? yield* lost : behaviour.enqueue
       }),
@@ -726,6 +730,24 @@ contract("a merge in a Mission, held to the Mission's delivery grant", () => {
       })
     )
 
+    it.effect('settles a merge whose answer was lost when a person approved its retry', () =>
+      Effect.gen(function* () {
+        const missionId = yield* missionOf()
+        const grantId = yield* grantOf(missionId)
+        const { changeRequestId, number } = yield* changeRequestOf()
+        const { runId, lease } = yield* leased({ missionId, input: { changeRequestId } })
+
+        host.behaviour.loseResponse = true
+        yield* mergeWith(lease, { changeRequestId })
+        host.behaviour.loseResponse = false
+        yield* revoke(grantId)
+        yield* answered(runId, { step: 'merge', value: 'Merge', head })
+
+        expect(yield* mergeWith(lease, { changeRequestId })).toMatchObject({ success: { status: 'merged' } })
+        expect(yield* actsOf(missionId)).toMatchObject([{ outcome: 'merged', grantId, revision: `merged-${number}` }])
+      })
+    )
+
     it.effect('refuses the retry of a merge that never reached the forge once the grant is gone', () =>
       Effect.gen(function* () {
         const missionId = yield* missionOf()
@@ -938,6 +960,7 @@ contract("a merge in a Mission, held to the Mission's delivery grant", () => {
     const chains: readonly (readonly [string, readonly string[], string])[] = [
       ['Conductor', [], 'main'],
       ['Land, then Conductor', ['land'], 'main'],
+      ['Land epic, then Conductor', ['land-epic'], 'main'],
       ['Backport, then Conductor', ['backport'], 'live/1.x'],
       ['Conductor, then Backport, then Conductor', ['backport', 'conductor'], 'live/1.x'],
       ['Land, then Conductor, then Backport, then Conductor', ['backport', 'conductor', 'land'], 'live/1.x']
@@ -1266,9 +1289,21 @@ contract("a merge in a Mission, held to the Mission's delivery grant", () => {
       return { missionId, changeRequestId, runId, lease }
     })
 
+    const actor = { actorType: 'human' as const, actorId: person }
+
+    /** What the forge's webhook delivery says of a ChangeRequest. */
     const occurrence = (eventType: string, data: JsonObject, at = wallClockMillis()): TriggerIngress => {
       const time = toDate(at).toISOString()
-      const actor = { actorType: 'human' as const, actorId: person }
+      const bodyDigest = canonicalSha256(createId())
+
+      const signature = {
+        scheme: 'provider_verified' as const,
+        keyRef: `integration:${id}:webhook`,
+        verified: true as const,
+        verifiedAt: time,
+        bodyDigest,
+        replayWindowSeconds: 300
+      }
 
       return {
         event: {
@@ -1276,10 +1311,18 @@ contract("a merge in a Mission, held to the Mission's delivery grant", () => {
           id: createId(),
           workspaceId,
           teamId: gatedTeam,
-          sourceKind: 'manual',
+          sourceKind: 'webhook',
           eventType,
-          source: { kind: 'manual', actor, requestId: createId(), requestIdempotencyKey: createId() },
-          auth: { mode: 'actor', actor },
+          source: {
+            kind: 'webhook',
+            integrationId: id,
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            normalizedEventName: eventType,
+            bodyDigest,
+            signature
+          },
+          auth: { mode: 'verified_signature', signature },
           correlation: {},
           occurredAt: time,
           receivedAt: time,
@@ -1289,28 +1332,113 @@ contract("a merge in a Mission, held to the Mission's delivery grant", () => {
             data,
             digest: canonicalSha256(data)
           },
-          deduplication: { scope: 'manual', keyDigest: canonicalSha256(createId()), basis: 'actor_idempotency' },
+          deduplication: { scope: id, keyDigest: canonicalSha256(createId()), basis: 'provider_delivery' },
           createdAt: time
+        }
+      }
+    }
+
+    /** The same news as a person posts it, who may say anything. */
+    const posted = (eventType: string, data: JsonObject, at?: number): TriggerIngress => {
+      const { event } = occurrence(eventType, data, at)
+
+      return {
+        event: {
+          ...event,
+          sourceKind: 'manual',
+          source: { kind: 'manual', actor, requestId: createId(), requestIdempotencyKey: createId() },
+          auth: { mode: 'actor', actor },
+          deduplication: { ...event.deduplication, basis: 'actor_idempotency' }
         }
       }
     }
 
     const ingest = (eventType: string, data: JsonObject) =>
       run(
-        Effect.flatMap(EventService, service => {
-          const ingress = occurrence(eventType, data)
-
-          return service.ingest({
-            ingress,
-            authorization: {
-              workspaceId,
-              teamId: gatedTeam,
-              actor: { actorType: 'human', actorId: person },
-              canWrite: true
-            }
+        Effect.flatMap(EventService, service =>
+          service.ingest({
+            ingress: occurrence(eventType, data),
+            authorization: { workspaceId, teamId: gatedTeam, trustedSource: true, canWrite: true }
           })
-        })
+        )
       )
+
+    it.effect.each([
+      ['change_request.closed', { merged: true, revision: 'made-up' }],
+      ['change_request.closed', { merged: false }],
+      ['change_request.dequeued', { reason: 'Made up' }]
+    ] as const)('settles by a %s with %o from the forge alone, not one a person posts', ([eventType, data]) =>
+      Effect.gen(function* () {
+        const { missionId, changeRequestId, lease } = yield* enqueued
+        const later = wallClockMillis() + 60_000
+        const ingress = posted(eventType, { changeRequestId, ...data }, later)
+
+        yield* run(
+          Effect.flatMap(EventService, service =>
+            service.ingest({ ingress, authorization: { workspaceId, teamId: gatedTeam, actor, canWrite: true } })
+          )
+        )
+        expect(yield* actsOf(missionId)).toMatchObject([{ outcome: 'enqueued', revision: null, detail: null }])
+
+        // A repeat reads what arrived since the first.
+        yield* enqueueWith(lease, { changeRequestId })
+        expect(yield* actsOf(missionId)).toMatchObject([{ outcome: 'enqueued', revision: null, detail: null }])
+
+        yield* ingest('change_request.closed', { changeRequestId, merged: true, revision: 'queue-merged' })
+        expect(yield* actsOf(missionId)).toMatchObject([{ outcome: 'merged', revision: 'queue-merged' }])
+      })
+    )
+
+    it.effect.each([
+      [
+        'change_request.closed',
+        { merged: true, revision: 'queue-merged' },
+        { outcome: 'merged', revision: 'queue-merged' }
+      ],
+      ['change_request.dequeued', { reason: 'CI_FAILURE' }, { outcome: 'evicted', detail: 'CI_FAILURE' }]
+    ] as const)('settles by a %s that arrives before the enqueue is recorded', ([eventType, data, act]) =>
+      Effect.gen(function* () {
+        const missionId = yield* missionOf()
+
+        yield* grantOf(missionId)
+
+        const { changeRequestId } = yield* changeRequestOf()
+        const { lease } = yield* leased({ missionId })
+
+        host.behaviour.onceQueued = Effect.asVoid(ingest(eventType, { changeRequestId, ...data }))
+        yield* enqueueWith(lease, { changeRequestId })
+        host.behaviour.onceQueued = Effect.void
+
+        expect(yield* actsOf(missionId)).toMatchObject([act])
+      })
+    )
+
+    it.effect('settles by the closing of one whose Event and enqueue are recorded at the same time', () =>
+      Effect.gen(function* () {
+        const missionId = yield* missionOf()
+
+        yield* grantOf(missionId)
+
+        const { changeRequestId } = yield* changeRequestOf()
+        const { runId, lease } = yield* leased({ missionId })
+
+        host.behaviour.loseResponse = true
+        yield* enqueueWith(lease, { changeRequestId })
+        host.behaviour.loseResponse = false
+        expect(yield* actsOf(missionId)).toMatchObject([{ outcome: 'started' }])
+
+        const closing = ingest('change_request.closed', { changeRequestId, merged: true, revision: 'queue-merged' })
+
+        const recording = run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.settleMerge({ runId, stepKey: 'queued/enqueue', outcome: 'enqueued' })
+          )
+        )
+
+        yield* Effect.all([closing, recording], { concurrency: 'unbounded' })
+        expect(yield* actsOf(missionId)).toMatchObject([{ outcome: 'merged', revision: 'queue-merged' }])
+      })
+    )
 
     it.effect.each(['MERGE', 'ALREADY_MERGED'])('waits for the closing after it left as %s', reason =>
       Effect.gen(function* () {

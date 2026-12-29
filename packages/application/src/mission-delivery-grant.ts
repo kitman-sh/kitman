@@ -4,6 +4,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
+  events,
   missionDeliveryGrantActs,
   missionDeliveryGrants,
   missions,
@@ -12,7 +13,7 @@ import {
   runs,
   stepAttempts
 } from '@kitman/db'
-import { and, desc, eq, inArray, lte, notInArray, type SQL, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, lte, notInArray, type SQL, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -248,7 +249,7 @@ const landsBeforeDefaultIn = (
     return integration !== undefined
   })
 
-const landingLoops = new Set(['backport', 'conductor', 'land'])
+const landingLoops = new Set(['backport', 'conductor', 'land', 'land-epic'])
 
 /** Whether a person started the Conductor to merge, itself or through Loops that each passed `merge` on. */
 const toldToMerge = (run: RunRow, ancestors: readonly RunRow[]) => {
@@ -569,7 +570,7 @@ type Settled = {
 
 const settleWhere = (tx: Transaction, where: SQL | undefined, { outcome, revision, detail }: Settled) =>
   Effect.gen(function* () {
-    yield* tx
+    return yield* tx
       .update(missionDeliveryGrantActs)
       .set({
         outcome,
@@ -578,35 +579,16 @@ const settleWhere = (tx: Transaction, where: SQL | undefined, { outcome, revisio
         updatedAt: yield* currentDate
       })
       .where(where)
+      .returning()
   })
 
-/** Settles the act a grant allowed; one that already ended stays as it is. */
-export const settleGrantActIn = (
-  tx: Transaction,
-  {
-    runId,
-    stepKey,
-    act,
-    ...settled
-  }: Settled & { readonly runId: string; readonly stepKey: string; readonly act: DeliveryAct }
-) =>
-  settleWhere(
-    tx,
-    and(
-      eq(missionDeliveryGrantActs.runId, runId),
-      eq(missionDeliveryGrantActs.stepKey, stepKey),
-      eq(missionDeliveryGrantActs.act, act),
-      inArray(missionDeliveryGrantActs.outcome, ['started', 'enqueued'])
-    ),
-    settled
-  )
+const unsettled = inArray(missionDeliveryGrantActs.outcome, ['started', 'enqueued'])
+
+const mergeOf = (changeRequestId: string) =>
+  and(eq(missionDeliveryGrantActs.changeRequestId, changeRequestId), eq(missionDeliveryGrantActs.act, 'merge'))
 
 const enqueuedMerge = (changeRequestId: string) =>
-  and(
-    eq(missionDeliveryGrantActs.changeRequestId, changeRequestId),
-    eq(missionDeliveryGrantActs.act, 'merge'),
-    eq(missionDeliveryGrantActs.outcome, 'enqueued')
-  )
+  and(mergeOf(changeRequestId), eq(missionDeliveryGrantActs.outcome, 'enqueued'))
 
 /** Settles the merge the Run put in the forge's merge queue, once it records the ChangeRequest as merged. */
 export const settleEnqueuedMergeIn = (
@@ -621,7 +603,16 @@ export const settleEnqueuedMergeIn = (
 /** GitHub's reasons for an entry that left its merge queue because it merged, which its closing settles. */
 const mergedReasons = new Set<JsonValue | undefined>(['MERGE', 'ALREADY_MERGED'])
 
-const queueOutcomeOf = ({ eventType, payload: { data } }: Event): Settled | undefined => {
+const queueEvents = ['change_request.dequeued', 'change_request.closed']
+
+type QueueEvent = {
+  readonly workspaceId: string
+  readonly eventType: string
+  readonly receivedAt: Date
+  readonly data: JsonValue
+}
+
+const queueOutcomeOf = ({ eventType, data }: QueueEvent): Settled | undefined => {
   if (!RuntimeType.isJsonObject(data)) return undefined
 
   if (eventType === 'change_request.dequeued')
@@ -639,24 +630,91 @@ const queueOutcomeOf = ({ eventType, payload: { data } }: Event): Settled | unde
     : { outcome: 'failed', detail: 'The ChangeRequest was closed' }
 }
 
-/**
- * Settles the merges the forge's merge queue holds for a ChangeRequest as an Event says it left the queue or closed.
- * One enqueued after Kitman received the Event is left alone, as a queued Event may be dispatched much later.
- */
-export const settleEnqueuedGrantActOfEventIn = (tx: Transaction, event: Event) =>
+const settleQueueEntryIn = (tx: Transaction, event: QueueEvent) =>
   Effect.gen(function* () {
     const settled = queueOutcomeOf(event)
-    const { data } = event.payload
+    const { data } = event
 
     if (settled === undefined || !RuntimeType.isJsonObject(data) || !RuntimeType.isString(data.changeRequestId)) return
 
-    yield* settleWhere(
+    const ofEvent = and(
+      eq(missionDeliveryGrantActs.workspaceId, event.workspaceId),
+      lte(missionDeliveryGrantActs.actedAt, event.receivedAt)
+    )
+
+    // Locked while still `started` too, so the enqueue settling it finds this Event or is waited for.
+    yield* tx
+      .select({ id: missionDeliveryGrantActs.id })
+      .from(missionDeliveryGrantActs)
+      .where(and(ofEvent, mergeOf(data.changeRequestId), unsettled))
+      .orderBy(missionDeliveryGrantActs.id)
+      .for('update')
+
+    yield* settleWhere(tx, and(ofEvent, enqueuedMerge(data.changeRequestId)), settled)
+  })
+
+/**
+ * Settles the merges the forge's merge queue holds for a ChangeRequest as the forge's own Event says it left the queue
+ * or closed; anyone in the Workspace may post the others. One enqueued after Kitman received the Event is left alone, as
+ * a queued Event may be dispatched much later.
+ */
+export const settleEnqueuedGrantActOfEventIn = (tx: Transaction, event: Event) =>
+  event.source.kind === 'webhook'
+    ? settleQueueEntryIn(tx, {
+        workspaceId: event.workspaceId,
+        eventType: event.eventType,
+        receivedAt: toDate(event.receivedAt),
+        data: event.payload.data
+      })
+    : Effect.void
+
+/** Settles an act just recorded as enqueued by the forge's Events that arrived before it was. */
+const settleByEarlierEventsIn = (tx: Transaction, { workspaceId, changeRequestId, actedAt }: ActRow) =>
+  Effect.gen(function* () {
+    const received = yield* tx
+      .select({
+        workspaceId: events.workspaceId,
+        eventType: events.eventType,
+        receivedAt: events.receivedAt,
+        data: events.payloadJson
+      })
+      .from(events)
+      .where(
+        and(
+          eq(events.workspaceId, workspaceId),
+          eq(events.sourceKind, 'webhook'),
+          inArray(events.eventType, queueEvents),
+          gte(events.receivedAt, actedAt),
+          sql`${events.payloadJson}->>'changeRequestId' = ${changeRequestId}`
+        )
+      )
+      .orderBy(asc(events.sequence))
+
+    yield* Effect.forEach(received, event => settleQueueEntryIn(tx, event), { discard: true })
+  })
+
+/** Settles the act a grant allowed; one that already ended stays as it is. */
+export const settleGrantActIn = (
+  tx: Transaction,
+  {
+    runId,
+    stepKey,
+    act,
+    ...settled
+  }: Settled & { readonly runId: string; readonly stepKey: string; readonly act: DeliveryAct }
+) =>
+  Effect.gen(function* () {
+    const acts = yield* settleWhere(
       tx,
       and(
-        eq(missionDeliveryGrantActs.workspaceId, event.workspaceId),
-        enqueuedMerge(data.changeRequestId),
-        lte(missionDeliveryGrantActs.actedAt, toDate(event.receivedAt))
+        eq(missionDeliveryGrantActs.runId, runId),
+        eq(missionDeliveryGrantActs.stepKey, stepKey),
+        eq(missionDeliveryGrantActs.act, act),
+        unsettled
       ),
       settled
     )
+
+    if (settled.outcome === 'enqueued')
+      yield* Effect.forEach(acts, recorded => settleByEarlierEventsIn(tx, recorded), { discard: true })
   })

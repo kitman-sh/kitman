@@ -1444,9 +1444,9 @@ export const HostEffectsLive = Layer.effect(
       )
 
     /**
-     * Holds a merge in a Mission to its delivery grant, and gives how to settle the act the grant allowed, which does
-     * nothing for a merge that needs none. A refused retry of an attempt that may have acted passes when `landed` finds
-     * that it did, since nothing is left to refuse.
+     * Holds a merge in a Mission to its delivery grant, and gives how to settle the act this attempt or an earlier one
+     * recorded, which does nothing when there is none. A refused retry of an attempt that may have acted passes when
+     * `landed` finds that it did, since nothing is left to refuse.
      */
     const mergeAllowed = (
       lease: ProgramLease,
@@ -1458,7 +1458,7 @@ export const HostEffectsLive = Layer.effect(
         programs.settleMerge({ runId, stepKey: request.step, ...settled })
 
       return programs.authorizeMerge(lease, request).pipe(
-        Effect.map(({ kind }): typeof settle => (kind === 'grant' ? settle : () => Effect.void)),
+        Effect.as(settle),
         Effect.catchIf(
           error => error instanceof DeliveryGrantRequired,
           refused =>
