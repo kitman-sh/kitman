@@ -3,7 +3,17 @@ import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
-import { CapabilityDenied, defineLoop, pipelineStatus, reviewThreads, testLoop, waitFor } from './index'
+import {
+  CapabilityDenied,
+  defineLoop,
+  pipelineStatus,
+  reviewThreads,
+  scriptedFailure,
+  testLoop,
+  waitFor,
+  type PipelineStatus,
+  type TestLoopScript
+} from './index'
 
 const conductor = (capabilities: readonly ['read_change_request'] | readonly []) =>
   defineLoop({
@@ -59,6 +69,68 @@ describe('ChangeRequest reads', () => {
       expect(read.steps.map(step => step.kind)).toEqual(['wait_for', 'pipeline_status', 'review_threads'])
     })
   )
+
+  describe('at a target head no Runner has read kitman.config.ts at', () => {
+    const sample = defineLoop({
+      id: 'profile-sample',
+      input: Schema.Struct({}),
+      output: Schema.Struct({ runnerChecks: Schema.Array(Schema.String) }),
+      title: 'Sample',
+      agents: {},
+      checkout: 'none',
+      capabilities: ['read_change_request'],
+      run: () =>
+        Effect.map(pipelineStatus('pipeline', { changeRequestId: 'cr-1' }), ({ runnerChecks = [] }) => ({
+          runnerChecks: [...runnerChecks]
+        }))
+    })
+
+    const readWith = (profiles?: TestLoopScript['profiles']) => {
+      const unread: PipelineStatus = {
+        head: 'h1',
+        status: 'none',
+        source: 'forge',
+        jobs: [],
+        targetBranch: 'main',
+        repository: 'repo-1',
+        runnerChecks: ['older'],
+        profileUnread: 'base2'
+      }
+
+      const { profileUnread: _, ...known } = unread
+
+      return testLoop(sample, {
+        input: {},
+        ...(profiles === undefined ? undefined : { profiles }),
+        activities: {
+          changeRequestRead: {
+            pipeline: (_request, step) =>
+              Effect.succeed(step === 'pipeline' ? unread : { ...known, runnerChecks: ['newer'] })
+          }
+        }
+      })
+    }
+
+    it.effect('has a Runner read it there, then reads the pipeline again', () =>
+      Effect.gen(function* () {
+        const { result, steps, verifyLaunches } = yield* readWith()
+
+        expect(result).toEqual(Exit.succeed({ runnerChecks: ['newer'] }))
+        expect(steps.map(step => step.name)).toEqual(['pipeline', 'pipeline:profile', 'pipeline:again'])
+        expect(verifyLaunches).toEqual([])
+      })
+    )
+
+    it.effect('gives the read it has when the file cannot be read there', () =>
+      Effect.gen(function* () {
+        const { result } = yield* readWith({
+          'pipeline:profile': scriptedFailure('kitman.config.ts does not evaluate')
+        })
+
+        expect(result).toEqual(Exit.succeed({ runnerChecks: ['older'] }))
+      })
+    )
+  })
 
   it.effect('refuses the reads to a Loop that did not declare read_change_request', () =>
     Effect.gen(function* () {

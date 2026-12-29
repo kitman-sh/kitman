@@ -2199,7 +2199,12 @@ export const targetLooked = step('targetLooked', {
       if (woke === undefined && (targetHead === undefined || checkedAgainst(at, pipeline.head, targetHead)))
         return new Watching({ at, since: readSince })
 
-      const ran = yield* targetVerified({ charge, at, pipeline, targetHead })
+      // What moved the target may have changed which checks read it.
+      const { targetChecks = [] } = read
+
+      if (targetChecks.length === 0) return new Watching({ at, since: readSince })
+
+      const ran = yield* targetVerified({ charge, at, pipeline: { ...pipeline, targetChecks }, targetHead })
 
       return ran._tag === 'TargetPassed' ? new Watching({ at: ran.at, since: readSince }) : ran
     })
@@ -3855,6 +3860,7 @@ export const looked = step('looked', {
               { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
               { value: 'Wait', description: 'Leaves the merge to a person.' }
             ],
+            // pm-mission hands a merge on to a person unless this is `Merge`.
             recommended: notRun.length === 0 ? 'Merge' : 'Wait',
             recommendationReason:
               notRun.length === 0
