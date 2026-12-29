@@ -137,6 +137,7 @@ A Workspace or Team can block any host in this list, such as `kitman network-hos
 - `registry-1.docker.io`, which takes uploads: Docker pulls the services of a Compose project from it
 - `auth.docker.io`
 - `production.cloudfront.docker.com`
+- `docker-images-prod.s3.dualstack.us-east-1.amazonaws.com`
 - `mcr.microsoft.com`
 - `*.data.mcr.microsoft.com`
 
