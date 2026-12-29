@@ -1594,11 +1594,20 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         remind
       })
 
+      const timeRunsOut = (withinMs: number) =>
+        Effect.gen(function* () {
+          yield* Effect.sleep(withinMs)
+
+          // Asking that fails says nothing of the clock, so the agent goes on.
+          while (request.outOfTime !== undefined && !(yield* Effect.orElseSucceed(request.outOfTime, () => false)))
+            yield* Effect.sleep(options.outputPollMs)
+        })
+
       // Elapsed time ends a Step only if its Loop says so: a working agent runs until it finishes or stops progressing.
       const stopped = yield* Effect.raceFirst(
         request.executionTimeoutMs === undefined
           ? Effect.asSome(stop)
-          : stop.pipe(Effect.timeoutOption(request.executionTimeoutMs)),
+          : Effect.raceFirst(Effect.asSome(stop), Effect.as(timeRunsOut(request.executionTimeoutMs), Option.none())),
         Effect.as(aborted(request.signal), undefined)
       )
 

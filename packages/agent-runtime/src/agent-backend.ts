@@ -28,6 +28,11 @@ export type AgentBackendRequest = {
   readonly settled: Effect.Effect<boolean, Error>
   readonly signal?: AbortSignal
   readonly executionTimeoutMs?: number
+  /**
+   * Whether the Step is out of time, asked once `executionTimeoutMs` passes and then until it is: a Question only a
+   * person may answer stops its clock. Without it, `executionTimeoutMs` alone ends the Step.
+   */
+  readonly outOfTime?: Effect.Effect<boolean, Error>
   /** Records a request the Step's proxy refused for carrying a reference, such as in its Transcript. */
   readonly recordRefusal?: (refusal: SecretRefusal) => Effect.Effect<void>
   /** Called once the Harness reports its first status. */

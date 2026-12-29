@@ -1232,6 +1232,35 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live("goes on past the Step timeout while the Step's clock stands still, and fails once it is out of time", () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const outOfTime = yield* Ref.make(false)
+      const asked = yield* Ref.make(0)
+
+      const attempt = yield* Effect.forkChild(
+        execute(
+          core,
+          request({
+            settled: Effect.succeed(false),
+            executionTimeoutMs: 20,
+            outOfTime: Effect.andThen(
+              Ref.update(asked, count => count + 1),
+              Ref.get(outOfTime)
+            )
+          })
+        )
+      )
+
+      yield* core.answered('terminal.send')
+      yield* Ref.get(asked).pipe(Effect.repeat({ until: count => count >= 2, schedule: Schedule.spaced('5 millis') }))
+      expect(attempt.pollUnsafe()).toBeUndefined()
+
+      yield* Ref.set(outOfTime, true)
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'timeout' })
+    })
+  )
+
   it.live('launches the harness without web search when a policy blocks it for the Step, and with it otherwise', () =>
     Effect.gen(function* () {
       const argvWith = (launch: Partial<AgentBackendRequest['launch']>) =>

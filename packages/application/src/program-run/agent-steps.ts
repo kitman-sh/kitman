@@ -31,6 +31,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
+import { overranReason } from '@kitman/core/step-time'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
   changeRequests,
@@ -82,6 +83,7 @@ import {
   type StepCheckpoint
 } from '../step-checkpoints'
 import { failedRunner, recordLoss } from './lost-runners'
+import { budgetAtClaim, spentTime } from './step-budget'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
 import { claimableRun, launchesModel, unpausedRun } from '../runner-eligibility'
@@ -257,6 +259,8 @@ export interface AgentStepsStore {
       readonly outputSubmitted: boolean
       readonly outputMerged: boolean
       readonly questionOpen: boolean
+      /** Whether a Step with a time budget has spent it; left out for one with none. */
+      readonly budgetSpent?: boolean
     },
     Error
   >
@@ -703,7 +707,14 @@ export const agentStepsStore = ({
             prompt: agent?.instructions === undefined ? launch.prompt : `${agent.instructions}\n\n${launch.prompt}`,
             ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
             outputSchema: launch.outputSchema,
-            ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
+            ...(launch.timeoutMillis === undefined
+              ? undefined
+              : {
+                  timeoutMillis: launch.timeoutMillis,
+                  ...(earlier?.launchJson?.remainingMillis === undefined
+                    ? undefined
+                    : { remainingMillis: earlier.launchJson.remainingMillis })
+                }),
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
             ...(applyChange === undefined ? undefined : { applyChange })
           },
@@ -849,7 +860,7 @@ export const agentStepsStore = ({
             yield* holdUnlessItFits(input, { workUnitId, runId, step }, yield* sizeOf(offered.attempt))
           }
 
-          const timeoutMillis = launchJson?.timeoutMillis
+          const budgetMillis = budgetAtClaim(launchJson)
 
           const claimed =
             held ??
@@ -862,9 +873,9 @@ export const agentStepsStore = ({
                     : { launchJson: launchedOn(launchJson, offer, placed, runnable.defaultHarness) }),
                   startedAt: candidate.attempt.startedAt ?? now,
                   // The budget is for running: a Step queued behind older Runs has spent none of it.
-                  ...(candidate.attempt.deadlineAt !== null || timeoutMillis === undefined
+                  ...(candidate.attempt.deadlineAt !== null || budgetMillis === undefined
                     ? undefined
-                    : { deadlineAt: toDate(now.getTime() + timeoutMillis) }),
+                    : { deadlineAt: toDate(now.getTime() + budgetMillis) }),
                   updatedAt: now
                 })
                 .where(eq(stepAttempts.id, candidate.attempt.id))
@@ -1006,17 +1017,24 @@ export const agentStepsStore = ({
         .select({
           outputSubmitted: sql<boolean>`${stepAttempts.submittedOutputJson} IS NOT NULL`,
           outputMerged: sql<boolean>`COALESCE(${stepAttempts.submittedOutputJson} ->> 'status' = CASE WHEN ${stepAttempts.launchJson} -> 'applyChange' IS NULL THEN 'merged' ELSE 'applied' END, false)`,
+          deadlineAt: stepAttempts.deadlineAt,
+          hasBudget: sql<boolean>`COALESCE(${stepAttempts.launchJson} ? 'timeoutMillis', false)`,
           questionOpen: sql<boolean>`EXISTS (SELECT 1 FROM ${questions} WHERE ${questions.runId} = ${stepAttempts.runId} AND ${questions.stepAttemptId} = ${stepAttempts.id} AND ${questions.status} = 'open')`
         })
         .from(stepAttempts)
         .where(eq(stepAttempts.id, lease.workUnitId))
         .limit(1)
 
+      const beatAt = yield* currentDate
+
       return {
         settled: false,
         outputSubmitted: attempt?.outputSubmitted ?? false,
         outputMerged: attempt?.outputMerged ?? false,
-        questionOpen: attempt?.questionOpen ?? false
+        questionOpen: attempt?.questionOpen ?? false,
+        ...(attempt?.hasBudget === true
+          ? { budgetSpent: attempt.deadlineAt !== null && attempt.deadlineAt <= beatAt }
+          : undefined)
       }
     }),
   releaseAgentStep: (lease, tokens, ranModel) =>
@@ -1649,11 +1667,12 @@ export const releaseUnstartedStep = (tx: Transaction, lease: ProgramLease) =>
     // Never renewed, the lease still shows when it was granted.
     const claimedAt = unit.lastHeartbeatAt?.getTime()
     const launch = attempt.launchJson
+    const budgetMillis = budgetAtClaim(launch)
 
     const budgeted =
       claimedAt !== undefined &&
-      launch?.timeoutMillis !== undefined &&
-      attempt.deadlineAt?.getTime() === claimedAt + launch.timeoutMillis
+      budgetMillis !== undefined &&
+      attempt.deadlineAt?.getTime() === claimedAt + budgetMillis
 
     const firstClaim = claimedAt !== undefined && attempt.startedAt?.getTime() === claimedAt
 
@@ -1692,7 +1711,15 @@ export const expireOverdueAgentSteps = (tx: Transaction, now: Date) =>
 
     yield* Effect.forEach(
       overdue,
-      attempt => settleAgentStep(tx, attempt, { status: 'failed', reason: 'The Step ran past its time budget' }, now),
+      attempt =>
+        Effect.flatMap(spentTime(tx, attempt, now), time =>
+          settleAgentStep(
+            tx,
+            attempt,
+            { status: 'failed', reason: overranReason(time), ...(time === undefined ? undefined : { time }) },
+            now
+          )
+        ),
       { discard: true }
     )
 

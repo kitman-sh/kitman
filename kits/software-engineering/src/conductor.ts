@@ -50,6 +50,8 @@ import {
   followUp,
   resolveRevisions,
   StepFailed,
+  StepTime,
+  timeWords,
   WaitTimedOut,
   type LoopServices,
   type ReviewThreads,
@@ -863,6 +865,12 @@ export const handedBack = step('handedBack', {
     )
 })
 
+/** How long a Step that ran past its budget had an agent on it, telling the wait on a person apart. */
+const agentTime = (time: StepTime | undefined) =>
+  time === undefined
+    ? stepBudget
+    : `${timeWords(time.workedMillis)} and waiting on a person for ${timeWords(time.waitedMillis)}`
+
 /** An agent Step ran past its budget; an unanswered Question's reason may mention a time budget in the agent's words. */
 const ranPastBudget = (error: unknown): error is StepFailed =>
   error instanceof StepFailed && !isUnansweredQuestion(error.reason) && error.reason.includes('time budget')
@@ -887,7 +895,14 @@ const endedOn =
           })
 
         if (error instanceof StepFailed && error.reason.includes('time budget'))
-          return Effect.succeed(new NeedsYou({ at, reason: `Step "${error.step}" ran past its ${stepBudget} budget` }))
+          return Effect.succeed(
+            new NeedsYou({
+              at,
+              reason: `Step "${error.step}" ran past its ${stepBudget} budget${
+                error.time === undefined ? '' : ` after an agent working on it for ${agentTime(error.time)}`
+              }`
+            })
+          )
 
         if (error instanceof WaitTimedOut)
           return Effect.succeed(
@@ -1679,17 +1694,18 @@ export const ciFixOverran = step('ciFixOverran', {
     at: Conducting,
     pipeline: PipelineStatus,
     failedAgain: Schema.optional(Schema.Array(FailingCheck)),
-    step: Schema.String
+    step: Schema.String,
+    time: Schema.optional(StepTime)
   },
   success: NeedsYou,
-  run: ({ charge, at, pipeline, failedAgain, step: overran }) =>
+  run: ({ charge, at, pipeline, failedAgain, step: overran, time }) =>
     Effect.gen(function* () {
       const rerun =
         failedAgain === undefined
           ? ''
           : `running ${listed(failedAgain.map(check => check.name))} again on the Runner, which failed again, then `
 
-      const tried = `${rerun}an agent fixing it for ${stepBudget}, which pushed nothing`
+      const tried = `${rerun}an agent fixing it for ${agentTime(time)}, which pushed nothing`
       const failing = fixingWords(pipeline, failedAgain)
 
       yield* recorded(
@@ -3593,7 +3609,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.2.0',
+  version: '3.2.1',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [
@@ -3773,7 +3789,9 @@ export default defineLoop({
           failedAgain,
           stoppedAgain
         }).pipe(
-          Effect.catchIf(ranPastBudget, error => ciFixOverran({ charge, at, pipeline, failedAgain, step: error.step })),
+          Effect.catchIf(ranPastBudget, error =>
+            ciFixOverran({ charge, at, pipeline, failedAgain, step: error.step, time: error.time })
+          ),
           endedOn(charge, at)
         )
 

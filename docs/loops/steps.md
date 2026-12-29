@@ -752,6 +752,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, target? }` | yes |  |
 | `failedAgain` | `({ name, failedTests })[]` | no |  |
 | `step` | `string` | yes |  |
+| `time` | `{ workedMillis, waitedMillis }` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |

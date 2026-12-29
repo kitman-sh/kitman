@@ -53,6 +53,7 @@ import { humanOnlyClass } from './human-only'
 import { readerOf, visibleMissions } from './missions'
 import { requireMissionPm } from './park-task'
 import { lockVerification, refuseWaitingDeploy } from './verifications'
+import { startBudgetClock } from './step-budget'
 import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
 import { pmReadsQuestionIn } from './pm-turn-reopen'
@@ -1334,17 +1335,29 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
         runId: questions.runId,
         workspaceId: questions.workspaceId,
         settlesAsEvent: questions.settlesAsEvent,
-        approvesDeployId: questions.approvesDeployId
+        approvesDeployId: questions.approvesDeployId,
+        humanOnly: questions.humanOnly,
+        stepAttemptId: questions.stepAttemptId
       })
       .from(questions)
       .where(eq(questions.id, questionId))
       .limit(1)
+
+    const stopsClockOf = asked?.humanOnly === true ? asked.stepAttemptId : null
 
     // Settling an openQuestion Question records question.settled, which takes Event waits before the Run.
     if (asked?.settlesAsEvent === true) yield* lockEventWaits(tx, asked.workspaceId)
 
     // A deploy a refusal ends is locked before its Run, the order a claim takes them in.
     if (asked !== undefined && asked.approvesDeployId !== null) yield* lockVerification(tx, asked.approvesDeployId)
+
+    // The attempt before its Run, the order settling it takes them in.
+    if (stopsClockOf !== null)
+      yield* tx
+        .select({ id: stepAttempts.id })
+        .from(stepAttempts)
+        .where(eq(stepAttempts.id, stopsClockOf))
+        .for('update')
 
     // The Run before its Question, the order stopping the Run takes them in.
     const [run] =
@@ -1480,6 +1493,8 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
       .returning()
 
     if (answered === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+    if (stopsClockOf !== null) yield* startBudgetClock(tx, stopsClockOf, now, { answered: true })
     yield* resolveRun(question.runId, ['question_waiting'], question.waitId)
     yield* askForRatingIn(tx, answered)
 
