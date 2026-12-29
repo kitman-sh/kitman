@@ -240,7 +240,8 @@ export function createLiveWebSocketHandlers(run: LiveRootRun, options: LiveWebSo
 
   return createRpcWebSocketHandlers({
     server: protocol => RpcServer.make(LiveRpcs).pipe(Effect.provide(Layer.merge(live.layer, protocol))),
-    run: Effect.runPromise,
+    // Its context has the scheduler that names work, which the default one lacks.
+    run,
     onDisconnect: live.disconnect,
     ...(options.scope === undefined ? undefined : { scope: options.scope })
   })

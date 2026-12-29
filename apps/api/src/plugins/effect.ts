@@ -19,15 +19,27 @@ const requestWork = (method: string, route: string, params?: Readonly<Record<str
     )
   ].join(' ')
 
+/** `run`, with what it runs named by the request it is for. */
+export const runForRequest =
+  <R>(
+    run: RunEffect<R>,
+    {
+      request,
+      route,
+      params
+    }: {
+      readonly request: Request
+      readonly route: string
+      readonly params?: Readonly<Record<string, string | undefined>>
+    }
+  ): RunEffect<R> =>
+  (program, options) =>
+    run(Effect.provideService(program, CurrentWork, requestWork(request.method, route, params)), options)
+
 export function effectPlugin<R>(context: Context.Context<R>) {
   const runInContext = Effect.runPromiseWith(context)
 
-  return new Elysia({ name: 'kitman/effect' }).derive({ as: 'global' }, ({ request, route, params }) => {
-    const work = requestWork(request.method, route, params)
-
-    const run: RunEffect<R> = (program, options) =>
-      runInContext(Effect.provideService(program, CurrentWork, work), options)
-
-    return { run }
-  })
+  return new Elysia({ name: 'kitman/effect' }).derive({ as: 'global' }, ({ request, route, params }) => ({
+    run: runForRequest(runInContext, { request, route, params })
+  }))
 }

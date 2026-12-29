@@ -56,7 +56,7 @@ import { installScript } from './pairing/install-script'
 import { createRunnerReleaseRoutes } from './routes/runner-release'
 import { StepAttemptRoutes } from './routes/step-attempts'
 import type { AgentToolService } from './services/agent-tool.service'
-import { AgentToolService as AgentToolServiceTag } from './services/agent-tool.service'
+import { AgentToolService as AgentToolServiceTag, isAgentToolCapabilityName } from './services/agent-tool.service'
 import type { LiveEventService } from './services/live-event.service'
 import type { RunnerService } from './services/runner.service'
 import type { SessionService } from './services/session.service'
@@ -299,18 +299,12 @@ function buildApp<R>(
     }
   }
 
-  const run = Effect.runPromiseWith(
-    // SAFETY: the app context is built from layers that provide these services.
-    Context.add(appContext, CurrentWork, 'authenticating a request') as Context.Context<
-      R | BetterAuthService | AgentBindings
-    >
-  )
+  // SAFETY: the app context is built from layers that provide these services.
+  const run = Effect.runPromiseWith(appContext as Context.Context<R | BetterAuthService | AgentBindings>)
 
   const runAgentTool = Effect.runPromiseWith(
     // SAFETY: the app context is built from layers that provide these services.
-    Context.add(appContext, CurrentWork, 'agent tool call') as Context.Context<
-      R | BetterAuthService | AgentBindings | AgentToolService
-    >
+    appContext as Context.Context<R | BetterAuthService | AgentBindings | AgentToolService>
   )
 
   const runLive = Effect.runPromiseWith(
@@ -331,7 +325,13 @@ function buildApp<R>(
         const service = yield* AgentToolServiceTag
 
         return yield* service.dispatch(actor, capability, args)
-      })
+      }).pipe(
+        Effect.provideService(
+          CurrentWork,
+          // Any other name is the caller's own words.
+          isAgentToolCapabilityName(capability) ? `agent tool call ${capability}` : 'agent tool call'
+        )
+      )
     )
   )
 

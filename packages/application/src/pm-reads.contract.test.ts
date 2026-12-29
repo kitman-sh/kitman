@@ -10,7 +10,7 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { VisionCommands } from '@kitman/tasks/application'
 import { MissionId, UserId } from '@kitman/tasks/domain'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -143,6 +143,47 @@ const seed = Effect.gen(function* () {
   return { subject, runIds: [runId, ...missionPms], movedRunId: yield* missionPm('moved', movedMissionPmJournal) }
 })
 
+/** 98 Runs over 66 versions of a Kit as large as Kitman's own, as a Workspace that deploys often lists them. */
+const manyKitVersions = (runIds: readonly string[]) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const [likeRun] = yield* db.select().from(runs).where(inArray(runs.id, runIds)).limit(1)
+
+    const [likeVersion] = yield* db
+      .select()
+      .from(kitVersions)
+      .where(eq(kitVersions.bundleDigest, digestSha256(`${id}:pm`, 'hex')))
+
+    if (likeRun === undefined || likeVersion === undefined) return yield* Effect.die('No Run to list more of')
+
+    const loops = [...(yield* kitOutlines)].map(([loopId, outline]) => ({
+      id: loopId,
+      title: `Shipped ${loopId}`,
+      outline
+    }))
+
+    const declarationsJson = decodeJsonStringSync(encodeJsonStringSync({ loops, agents: {} }))
+    const versionIds = Array.from({ length: 66 }, () => createId())
+
+    yield* Effect.forEach(versionIds, (versionId, index) =>
+      db
+        .insert(kitVersions)
+        .values({ ...likeVersion, id: versionId, number: index + 100, status: 'superseded', declarationsJson })
+    )
+    yield* db.insert(runs).values(
+      Array.from({ length: 98 }, (_, index) => ({
+        ...likeRun,
+        id: createId(),
+        parentRunId: null,
+        parentDeferredName: null,
+        loopId: 'build',
+        kitVersionId: versionIds[index % versionIds.length] ?? null,
+        startKey: null,
+        status: 'completed' as const
+      }))
+    )
+  })
+
 contract("reading a long-lived Vision's PM, against Postgres", () => {
   const runtime = ManagedRuntime.make(
     Layer.provideMerge(
@@ -226,5 +267,32 @@ contract("reading a long-lived Vision's PM, against Postgres", () => {
         expect(blocked).toBeLessThan(healthLimitMillis)
       }),
     300_000
+  )
+
+  it.live(
+    'leaves the API able to answer its health check while nine lists of Runs over 66 versions of a large Kit are read',
+    () =>
+      Effect.gen(function* () {
+        const { result, blocked } = yield* Effect.promise(() =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              yield* manyKitVersions(seeded.runIds)
+              const { list } = yield* RunOperations
+
+              return yield* blockedMillisDuring(
+                Effect.forEach(Array.from({ length: 9 }), () => list({ workspaceId, limit: 100 }), {
+                  concurrency: 'unbounded'
+                })
+              )
+            })
+          )
+        )
+
+        expect(result.map(({ items }) => items.filter(({ loop }) => loop.title === 'Shipped build').length)).toEqual(
+          Array.from({ length: 9 }, () => 98)
+        )
+        expect(blocked).toBeLessThan(healthLimitMillis)
+      }),
+    120_000
   )
 })
