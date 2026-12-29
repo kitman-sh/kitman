@@ -246,7 +246,7 @@ describe('chooseTests', () => {
         ['packages/a/near.test.ts', 1]
       ]),
       changed: ['packages/a/a.ts'],
-      weights: { 'packages/b/far.test.ts': 20, 'packages/b/near.test.ts': 20, 'packages/a/near.test.ts': 20 }
+      weights: { 'packages/b/far.test.ts': 30, 'packages/b/near.test.ts': 30, 'packages/a/near.test.ts': 30 }
     })
 
     expect(run).toEqual(['packages/a/near.test.ts', 'packages/b/near.test.ts'])
@@ -268,7 +268,7 @@ describe('chooseTests', () => {
   }
 
   test('takes the shortest changed tests that end in time, and names the others before the run', () => {
-    const { choice, lines } = changedTests({ 'a/long.test.ts': 50, 'a/mid.test.ts': 20, 'a/short.test.ts': 5 }, 1)
+    const { choice, lines } = changedTests({ 'a/long.test.ts': 75, 'a/mid.test.ts': 30, 'a/short.test.ts': 8 }, 1)
 
     // The longest of those that run starts first.
     expect(choice.run).toEqual(['a/mid.test.ts', 'a/short.test.ts'])
@@ -357,7 +357,7 @@ describe('chooseTests', () => {
   test('takes no more than ends in the seconds it is given', () => {
     const tests = ['packages/a/a.test.ts', 'packages/a/b.test.ts']
     const distanceOf = new Map(tests.map(file => [file, 1]))
-    const weights = Object.fromEntries(tests.map(file => [file, 20]))
+    const weights = Object.fromEntries(tests.map(file => [file, 30]))
 
     expect(chosen({ tests, distanceOf, weights }).run).toEqual(tests)
     expect(chosen({ tests, distanceOf, weights, seconds: 45 }).run).toEqual(['packages/a/a.test.ts'])
@@ -365,7 +365,7 @@ describe('chooseTests', () => {
 
   test('chooses among all tests, some of each package, for a change to the dependencies', () => {
     const tests = ['a1', 'a2', 'b1', 'b2'].map(name => `packages/${name[0]}/${name}.test.ts`)
-    const weights = Object.fromEntries(tests.map(file => [file, 20]))
+    const weights = Object.fromEntries(tests.map(file => [file, 30]))
     const { run } = chosen({ tests, changed: ['bun.lock'], weights })
 
     expect(run).toEqual(['packages/a/a1.test.ts', 'packages/b/b1.test.ts'])

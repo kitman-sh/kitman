@@ -76,7 +76,7 @@ describe('vitest-shard-sequencer', () => {
     const min = Math.min(...totals)
     const max = Math.max(...totals)
 
-    expect(max - min).toBeLessThan(2)
+    expect(max - min).toBeLessThan(DEFAULT_FILE_WEIGHT * 2)
   })
 
   it('starts the files it is given first in their order, then the others, the longest first', () => {
@@ -92,7 +92,7 @@ describe('vitest-shard-sequencer', () => {
   })
 
   it('starts the files of no recorded time before the short ones, the largest first, as a new one may be long', () => {
-    const weights = { 'long.test.ts': 30, 'middling.test.ts': 5, 'short.test.ts': 4.9, 'shorter.test.ts': 2 }
+    const weights = { 'long.test.ts': 30, 'middling.test.ts': 8, 'short.test.ts': 7.9, 'shorter.test.ts': 2 }
 
     const sizes = new Map([
       ['new-large.test.ts', 40_000],

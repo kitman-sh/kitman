@@ -188,8 +188,8 @@ export const runnerSeconds = new Map([
 /** What Vitest takes on a busy Runner to start a test file, with its transform and imports. */
 const startSeconds = 3
 
-/** How much longer than recorded the tests of a file take on a busy Runner. */
-const runnerFactor = 1.4
+/** How long the tests of a file take on a busy Runner, for each second recorded on GitHub's full processors. */
+const runnerFactor = 0.9
 
 /**
  * The seconds a test file takes one worker on a busy Runner. Checked with `endsIn` on 19 runs there of 29 December 2026,
