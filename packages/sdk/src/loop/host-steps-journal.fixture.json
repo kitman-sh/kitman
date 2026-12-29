@@ -294,6 +294,12 @@
         "_tag": "Success",
         "value": {}
       },
+      "blockers_in_base/blockers/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "none"
+        }
+      },
       "proposal/proposal/1": {
         "_tag": "Success",
         "value": {
@@ -893,6 +899,9 @@
       "acceptanceCriteria": []
     },
     "split": {},
+    "blockers": {
+      "status": "none"
+    },
     "missionProposal": {
       "proposalId": "proposal-1",
       "visionId": "vision",
@@ -1553,6 +1562,14 @@
       "kind": "task_split",
       "status": "succeeded",
       "result": {}
+    },
+    {
+      "name": "blockers",
+      "kind": "blockers_in_base",
+      "status": "succeeded",
+      "result": {
+        "status": "none"
+      }
     },
     {
       "name": "proposal",

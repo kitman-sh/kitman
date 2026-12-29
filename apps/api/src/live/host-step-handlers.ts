@@ -257,6 +257,8 @@ export const hostStepHandlersFor = ({
       withHostEffects(options, lease, effects => effects.integrationBranch(lease, undefined, true)),
     mergeChangeRequest: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.merge(lease, { step, ...request })),
+    blockersInBase: ({ ticket }, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.blockersInBase(lease, ticket === undefined ? {} : { ticket })),
     branchPipeline: (request, { lease, options }) =>
       withHostEffects(options, lease, effects => effects.branchPipeline(lease, request)),
     mergeQueue: ({ changeRequestId }, { lease, options }) =>

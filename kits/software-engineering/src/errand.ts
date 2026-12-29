@@ -11,6 +11,7 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
+import { taskBased } from './blockers'
 import build from './build'
 import { isNothingToDo } from './build-schemas'
 import { evidenceTable } from './change-request-body'
@@ -158,7 +159,7 @@ const unreviewedBody = (summary: string, head: VerifyResult) =>
  */
 export default defineLoop({
   id: 'errand',
-  version: '2.1.0',
+  version: '2.2.0',
   intent: {
     goal: 'Do the small change it was asked for and report how it ended.',
     doneWhen: [
@@ -177,6 +178,8 @@ export default defineLoop({
   calls: () => [build],
   run: input =>
     Effect.gen(function* () {
+      yield* taskBased(input)
+
       const errand = yield* done({ words: input.words })
 
       if (errand._tag === 'TooBig') return { status: 'too_big' as const, summary: errand.summary }
