@@ -124,7 +124,10 @@ It runs as the systemd user unit `kitman-engine-<runner-id>.service`, in the
 Runner's unit, so restarting or updating the Runner leaves it running. systemd
 restarts it on failure, and `KillMode=process` keeps its Environments running
 meanwhile. `Delegate=yes` lets it start again beside them: smolvm gives each VM a
-cgroup below the service's own. smolvm also binds a loopback port for its
+cgroup below the service's own. systemd before version 261, such as Ubuntu 24.04's, also
+needs the service's `ExecStopPost=` for that; without it the Engine does not start again
+until its last VM is gone. An Engine installed before the service had it gets it from
+`kitman runner engine install`. smolvm also binds a loopback port for its
 guests, 10081 unless told otherwise; install picks a free one from 20000 to
 29999, so several Engines fit on one machine.
 
