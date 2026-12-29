@@ -2101,11 +2101,14 @@ const failedIn = (ran: RanCheck, failures: Failures): Failures => {
   }
 }
 
-/** Whether a check's head run's failed tests each passed at the baseline; when it names none, whether the baseline passed. */
+/**
+ * Whether a check's head run's failed tests each passed at the baseline; whether the baseline passed, when the head names
+ * none or the baseline left no report. Such a failure is only run again, so that run still has to show each test passed.
+ */
 const passedAtBaseline = (head: RanCheck, baseline: RanCheck) => {
   const failures = failuresOf(head)
 
-  return hasNone(failures)
+  return hasNone(failures) || baseline.evidence.tests.reports === 0
     ? baseline.evidence.status === 'passed'
     : hasNone(without(failures, passedIn(baseline, failures)))
 }
@@ -4501,10 +4504,16 @@ export const verificationExecutor =
                 } else if (skipped.length === 0 || tests.skipsSince?.baselineTree === baselineTree)
                   return { asks: 'nothing' }
 
-                // What is stored of the whole check there does for any but a failure that needs each test's outcome.
+                // What is stored of the whole check there does for any but a failure that needs each test's outcome, and
+                // for skipped tests when it names those that ran.
                 if (
                   !failedOnPostgres.some(failed => failed === ran) &&
-                  known.some(entry => entry.tree === baselineTree && sameCheck(wholeCheck(check))(entry))
+                  known.some(
+                    entry =>
+                      entry.tree === baselineTree &&
+                      sameCheck(wholeCheck(check))(entry) &&
+                      (status === 'failed' || knownTests(entry) !== undefined)
+                  )
                 )
                   return { asks: 'whole' }
 
