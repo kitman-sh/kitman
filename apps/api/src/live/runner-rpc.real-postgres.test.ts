@@ -634,12 +634,13 @@ contract('Runner RPC group against Postgres', () => {
     skills: []
   }
 
-  // SAFETY: test double; an agent Step's Runner here asks only for the approved definition of a Surface.
+  // SAFETY: test double; the Runners here ask only for the approved definition of a Surface, and whether a forge proved a commit.
   const approvedSurfaces = Layer.succeed(HostEffects, {
     approvedSurface: (_lease: ProgramLease, ref: SurfaceRef) =>
       ref.definitionDigest === surfaceDefinitionDigest(web)
         ? Effect.succeed(web)
-        : Effect.fail(new ApplicationError('SurfaceDefinitionMismatch', 'Surface web is another'))
+        : Effect.fail(new ApplicationError('SurfaceDefinitionMismatch', 'Surface web is another')),
+    greenRevision: () => Effect.undefined
   } as never)
 
   const runnerServiceKeeping = (maxFilesPerRun: number) =>
