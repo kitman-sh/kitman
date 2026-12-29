@@ -60,8 +60,12 @@ const realVmTestProcess = Effect.fnUntraced(function* ([command, ...args]: reado
   return { handle, started }
 })
 
-/** Which of the units and the VM still run. */
-const stillRunning = Effect.fnUntraced(function* ({ runnerId, vm }: typeof Started.Type) {
+const allOf = ({ runnerId, directories }: typeof Started.Type) => [...unitsOf(runnerId), 'VM', ...directories]
+
+/** Which of the units and the VM still run, and which of the directories still exist. */
+const stillThere = Effect.fnUntraced(function* ({ runnerId, vm, directories }: typeof Started.Type) {
+  const fs = yield* FileSystem.FileSystem
+
   const units = yield* Effect.filter(unitsOf(runnerId), unit =>
     Effect.map(
       systemctl('show', unit, '--property=ActiveState', '--value'),
@@ -69,23 +73,23 @@ const stillRunning = Effect.fnUntraced(function* ({ runnerId, vm }: typeof Start
     )
   )
 
-  return [...units, ...(processAlive(vm) ? ['VM'] : [])]
+  return [...units, ...(processAlive(vm) ? ['VM'] : []), ...(yield* Effect.filter(directories, fs.exists))]
 })
 
-/** What still runs once nothing does, or after 60 seconds. */
+/** What is still there once nothing is, or after 60 seconds. */
 const leftAfterAMinute = (started: typeof Started.Type) =>
-  stillRunning(started).pipe(
-    Effect.repeat({ schedule: Schedule.spaced('1 second'), times: 60, until: running => running.length === 0 })
+  stillThere(started).pipe(
+    Effect.repeat({ schedule: Schedule.spaced('1 second'), times: 60, until: left => left.length === 0 })
   )
 
 describe.skipIf(obstacle !== undefined)('the Engine and Egress of a real-VM test', () => {
   it.live(
-    'are gone with their VM within 60 seconds of the test process being killed',
+    'are gone with their VM and folders within 60 seconds of the test process being killed',
     () =>
       Effect.gen(function* () {
         const { handle, started } = yield* realVmTestProcess()
 
-        expect(yield* stillRunning(started)).toEqual([...unitsOf(started.runnerId), 'VM'])
+        expect(yield* stillThere(started)).toEqual(allOf(started))
 
         yield* handle.kill({ killSignal: 'SIGKILL' })
 
@@ -95,14 +99,14 @@ describe.skipIf(obstacle !== undefined)('the Engine and Egress of a real-VM test
   )
 
   it.live(
-    'are gone with their VM within 60 seconds of a Runner ending the Step or check that runs the test',
+    'are gone with their VM and folders within 60 seconds of a Runner ending the Step or check that runs the test',
     () =>
       Effect.gen(function* () {
         const runner = makeStepProcesses(yield* systemProcessTable, { scopes: yield* systemdScopes })
         const [runnerId, attemptId] = [SecureRandom.uuidV4Unsafe(), SecureRandom.uuidV4Unsafe()]
         const { started } = yield* realVmTestProcess(yield* runner.contain(runnerId, attemptId, fixture, 'compute'))
 
-        expect(yield* stillRunning(started)).toEqual([...unitsOf(started.runnerId), 'VM'])
+        expect(yield* stillThere(started)).toEqual(allOf(started))
 
         expect(yield* runner.reapAttempt(runnerId, attemptId)).toEqual([])
 
@@ -112,15 +116,18 @@ describe.skipIf(obstacle !== undefined)('the Engine and Egress of a real-VM test
   )
 
   it.live(
-    'keep running with their VM when another test process is killed',
+    'keep running with their VM and folders when another test process starts beside them and is killed',
     () =>
       Effect.gen(function* () {
-        const [killed, other] = yield* Effect.all([realVmTestProcess(), realVmTestProcess()], { concurrency: 2 })
+        const { started: kept } = yield* realVmTestProcess()
+        const killed = yield* realVmTestProcess()
+
+        expect(yield* stillThere(kept)).toEqual(allOf(kept))
 
         yield* killed.handle.kill({ killSignal: 'SIGKILL' })
 
         expect(yield* leftAfterAMinute(killed.started)).toEqual([])
-        expect(yield* stillRunning(other.started)).toEqual([...unitsOf(other.started.runnerId), 'VM'])
+        expect(yield* stillThere(kept)).toEqual(allOf(kept))
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     300_000
   )

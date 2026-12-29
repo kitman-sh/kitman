@@ -13,6 +13,8 @@ import {
   slotsHeld,
   unrunnableWords,
   diskLowWords,
+  givenBackWords,
+  keepsBeingGivenBack,
   hostPressureWords,
   updateDrainWords,
   type ClaimTurn,
@@ -759,6 +761,19 @@ describe('a place in the queue', () => {
     expect(queueWords({ position: 3, reason: 'behind 2 Runs already in progress' })).toBe(
       '#3 in the queue, behind 2 Runs already in progress'
     )
+  })
+
+  test('says that Runners keep giving a check back instead of its place, beside what else holds it', () => {
+    const place = { position: 1, reason: 'next in line for a free Runner slot', givenBack: givenBackWords(4) }
+
+    expect(queueWords(place)).toBe('Runners claimed it 4 times in a row and gave it back unfinished each time')
+    expect(queueWords({ ...place, diskLow: 'Runner "ci" paused' })).toBe(
+      'Runner "ci" paused; Runners claimed it 4 times in a row and gave it back unfinished each time'
+    )
+  })
+
+  test('counts a check as kept being given back from its third time in a row', () => {
+    expect([0, 1, 2, 3, 9].map(keepsBeingGivenBack)).toEqual([false, false, false, true, true])
   })
 
   test('says a Step waits on quota, and until when, instead of its place', () => {
