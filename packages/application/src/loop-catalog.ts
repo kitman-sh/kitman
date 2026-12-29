@@ -25,7 +25,7 @@ import type { RunKitPin } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { kits, kitVersions, runs } from '@kitman/db'
-import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -278,7 +278,8 @@ export const resolveProgramLoop = (
 
 /**
  * The Loop a Child Run of `parentRunId` runs: as `resolveProgramLoop` finds it, else as the Kit version the parent
- * started on declares it, which a Kit update may have renamed or removed since. A Team's Kit reaches no other Team.
+ * started on declares it, which a Kit update may have renamed or removed since. A Kit removed since starts nothing more,
+ * and a Team's Kit reaches no other Team.
  */
 export const resolveChildLoop = (
   db: Reader,
@@ -301,7 +302,11 @@ export const resolveChildLoop = (
       .from(runs)
       .innerJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
       .where(
-        and(eq(runs.id, input.parentRunId), eq(runs.workspaceId, input.workspaceId), ne(kitVersions.status, 'dev'))
+        and(
+          eq(runs.id, input.parentRunId),
+          eq(runs.workspaceId, input.workspaceId),
+          inArray(kitVersions.status, ['current', 'superseded'])
+        )
       )
       .limit(1)
 

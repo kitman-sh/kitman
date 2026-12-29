@@ -70,7 +70,7 @@ A reference that follows a resource's current version without copying that versi
 
 ## Kit Installation
 
-A Kit installed on an Owner, or by one person for themselves, without being listed in a deployed Kit. Kitman fetches an npm Kit's prebuilt bundle, checks it against npm's integrity hash and stores it by digest; the bundle is built when the Kit is published, never in Kitman. An installation follows the Kit's latest version unless someone pins it: Kitman's worker reads npm's tags about once a minute and moves it, and a Run starts on the version the installation has then. A Child Run starts on the Loop's current version, or, when an update renamed or removed that Loop, on the version its parent Run started on. A Kit that lives only in git is installed by listing it in a deployed Kit.
+A Kit installed on an Owner, or by one person for themselves, without being listed in a deployed Kit. Kitman fetches an npm Kit's prebuilt bundle, checks it against npm's integrity hash and stores it by digest; the bundle is built when the Kit is published, never in Kitman. An installation follows the Kit's latest version unless someone pins it: Kitman's worker reads npm's tags about once a minute and moves it, and a Run starts on the version the installation has then. A Child Run starts on the Loop's current version, or, when an update renamed or removed that Loop, on the version its parent Run started on, unless the Kit itself was removed since. A Kit that lives only in git is installed by listing it in a deployed Kit.
 
 ## SkillSource
 

@@ -42,6 +42,7 @@ import { currentCriteria, reanswered, sameCriteria } from './current-criteria'
 import { deliverable } from './deliverable'
 import { epicOf, ownDeliveryTarget } from './delivery'
 import { implemented, proofsOf, type Implemented } from './implemented'
+import { unlanded } from './conductor-output'
 import { landed } from './landed'
 import { opened } from './opened'
 import { caseOf, inCase, listedCases, outOfScopeLines } from './out-of-scope'
@@ -943,6 +944,7 @@ const build = defineLoop({
         status: 'landed',
         output: {
           ...outputOf(input, changeRequest, built),
+          unsettled: [...built.unsettled, ...unlanded(conducted)],
           landed: conducted,
           ...(showTasks.length === 0 ? undefined : { showTasks })
         }

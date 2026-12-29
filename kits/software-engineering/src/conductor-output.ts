@@ -59,6 +59,10 @@ export const ConductorOutput = Schema.Struct({
     description:
       'What still stands when it stopped without landing (needs_you, handed_back), so the Run and a Build above it read partial.'
   }),
+  notStarted: Schema.optional(Schema.String).annotate({
+    description:
+      'Why Kitman started no Conductor, when the ChangeRequest was taken over from the Loop that asked what to do about it.'
+  }),
   conflicts: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
       'With hold, the files merging the target in conflicted on when it could not settle them; empty when the forge said it conflicts and the merge named none.'
@@ -91,3 +95,24 @@ export const ConductorOutput = Schema.Struct({
       'The Build its offer starts when it hands the ChangeRequest back: that ChangeRequest, and what is still open.'
   })
 })
+
+/**
+ * What the calling Loop's Output reports as `unsettled` when no Conductor started. One that ran reports its own, which
+ * Kitman reads from its Child Run.
+ */
+export const unlanded = ({ notStarted, unsettled = [] }: typeof ConductorOutput.Type): readonly string[] =>
+  notStarted === undefined ? [] : unsettled
+
+/** `unlanded` for an Output that has nothing else `unsettled`. */
+export const unlandedOutput = (landed: typeof ConductorOutput.Type) => {
+  const unsettled = unlanded(landed)
+
+  return unsettled.length === 0 ? undefined : { unsettled }
+}
+
+/** The Output field `unlandedOutput` fills. */
+export const UnlandedFields = {
+  unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'That the ChangeRequest is open with no Conductor to land it, so the Run reads partial.'
+  })
+}

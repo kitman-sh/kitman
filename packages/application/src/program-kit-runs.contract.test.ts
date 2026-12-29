@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { canonicalSha256, createId, type TriggerIngress } from '@kitman/core'
+import { journalSuccess, retriesFollowed } from '@kitman/core/run-journal'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -29,6 +30,7 @@ import { KitStore, KitStoreLive } from './kit.store'
 import { resolveChildLoop } from './loop-catalog'
 import { ProgramEventsLive } from './program-events'
 import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration, type ProgramLease } from './program-run.store'
+import { RunOperations, RunOperationsLive } from './run-operations'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -54,7 +56,13 @@ const conductorSlug = `${id}-conductor`
 
 type KitDeclarations = { readonly loops: readonly ReturnType<typeof loop>[]; readonly agents: {} }
 
-type DeclaredLoop = { readonly capabilities?: readonly string[]; readonly when?: readonly WhenClause[] }
+type DeclaredLoop = {
+  readonly capabilities?: readonly string[]
+  readonly when?: readonly WhenClause[]
+  readonly offers?: readonly Offer[]
+}
+
+type Offer = { readonly id: string; readonly title: string; readonly loop: string }
 
 type WhenClause = { readonly event: string; readonly filter: { readonly labels: string }; readonly input: {} }
 
@@ -84,8 +92,11 @@ const declarations = {
 }
 
 /** A Kit whose Build calls the Loop `landing` to land its ChangeRequest. */
-const landingKit = (landing: string): KitDeclarations => ({
-  loops: [loop(buildSlug, { capabilities: ['call', 'change_request'] }), loop(landing)],
+const landingKit = (landing: string, build = buildSlug): KitDeclarations => ({
+  loops: [
+    loop(build, { capabilities: ['call', 'change_request'] }),
+    loop(landing, { offers: [{ id: 'retry', title: 'Retry', loop: landing }] })
+  ],
   agents: {}
 })
 
@@ -201,13 +212,14 @@ contract('Runs of Loops deployed in Kits against Postgres', () => {
     Layer.mergeAll(
       database,
       events,
-      ProgramRunStoreLive.pipe(Layer.provide(database)),
+      Layer.provideMerge(RunOperationsLive, ProgramRunStoreLive).pipe(Layer.provide(database)),
       KitStoreLive.pipe(Layer.provide(database))
     )
   )
 
-  const run = <A, E>(effect: Effect.Effect<A, E, KitmanDb | ProgramRunStore | KitStore | EventService>) =>
-    Effect.promise(() => runtime.runPromise(effect))
+  const run = <A, E>(
+    effect: Effect.Effect<A, E, KitmanDb | ProgramRunStore | KitStore | EventService | RunOperations>
+  ) => Effect.promise(() => runtime.runPromise(effect))
 
   const deploy = (
     expectedVersion: number | null,
@@ -446,9 +458,73 @@ contract('Runs of Loops deployed in Kits against Postgres', () => {
       expect(yield* pinned(next.id)).toMatchObject({ kitVersionId: after.id })
       expect(refused).toMatchObject({
         code: 'loop_not_published',
-        message: `Loop "${shepherdSlug}" is not published. Install or deploy a Kit that has it, then retry the Run that calls it`
+        message: `Loop "${shepherdSlug}" is not published. Install or deploy a Kit that has it to start it`
       })
       yield* run(ProgramRunStore.use(store => store.finish(nextLease, { status: 'completed', output: {} })))
+    })
+  )
+
+  it.live(
+    'a failed Child Run of a renamed Loop is rerun for the parent that awaits it, on the version it started on',
+    () =>
+      Effect.gen(function* () {
+        const name = `@acme/${id}-rerun`
+        const caller = `${buildSlug}-rerun`
+        const callee = `${shepherdSlug}-rerun`
+        const before = yield* deploy(null, { name, declarations: landingKit(callee, caller) })
+        const build = yield* admit(caller)
+        const lease = yield* claimed(build.id)
+        yield* deploy(1, { name, declarations: landingKit(`${conductorSlug}-rerun`, caller) })
+        const landing = yield* run(callLanding(lease, callee))
+        const landingLease = yield* claimed(landing.runId)
+
+        yield* run(
+          ProgramRunStore.use(store =>
+            store.finish(landingLease, { status: 'failed', failureSummary: 'the Runner lost its workspace' })
+          )
+        )
+
+        const retry = RunOperations.use(operations =>
+          operations.action({
+            runId: landing.runId,
+            actionId: 'retry',
+            actor: { actorType: 'human', actorId: deployerId },
+            requestedByUserId: deployerId
+          })
+        )
+
+        // Of its own, it is a new Run of a Loop no Kit has.
+        expect(yield* run(Effect.flip(retry))).toMatchObject({ code: 'loop_not_published' })
+
+        yield* run(
+          ProgramRunStore.use(store =>
+            store.recordActivity(lease, {
+              name: retriesFollowed('landed/land'),
+              attempt: 1,
+              exit: journalSuccess(null)
+            })
+          )
+        )
+
+        const retried = yield* run(retry)
+
+        expect(yield* pinned(retried.run.id)).toMatchObject({ loop: callee, kitVersionId: before.id })
+        yield* run(ProgramRunStore.use(store => store.stop(build.id)))
+      })
+  )
+
+  it.live('a Run whose Kit was removed starts no more Child Runs from it', () =>
+    Effect.gen(function* () {
+      const name = `@acme/${id}-removed`
+      const caller = `${buildSlug}-removed`
+      const callee = `${shepherdSlug}-removed`
+      yield* deploy(null, { name, declarations: landingKit(callee, caller) })
+      const build = yield* admit(caller)
+      const lease = yield* claimed(build.id)
+      yield* run(KitStore.use(store => store.remove({ workspaceId, teamId, name, actor: deployer })))
+
+      expect(yield* run(Effect.flip(callLanding(lease, callee)))).toMatchObject({ code: 'loop_not_published' })
+      yield* run(ProgramRunStore.use(store => store.finish(lease, { status: 'completed', output: {} })))
     })
   )
 

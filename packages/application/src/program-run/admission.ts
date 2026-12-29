@@ -933,7 +933,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         'loop_not_published',
         scoped.parent === undefined
           ? `Loop "${scoped.loop}" is not published`
-          : `Loop "${scoped.loop}" is not published. Install or deploy a Kit that has it, then retry the Run that calls it`
+          : `Loop "${scoped.loop}" is not published. Install or deploy a Kit that has it to start it`
       )
     const bundle = resolved.entry
 

@@ -1,40 +1,22 @@
-import { ask, call, DeliveryTarget, step } from '@kitman-sh/sdk/loop'
+import { ask, call, step } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import * as Struct from 'effect/Struct'
 import conductor from './conductor'
+import { ConductorInput } from './conductor-input'
 import { ConductorOutput } from './conductor-output'
 
 const tryAgainAnswer = 'Try again'
 
 const takenOverAnswer = 'Taken over'
 
-const Landing = Schema.Struct({
-  changeRequestId: Schema.String.annotate({ description: 'The open ChangeRequest to land.' }),
-  notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
-    description: 'Why each test verify never ran on its head is unverified.'
-  }),
-  taskId: Schema.optional(Schema.String).annotate({ description: 'The Task it delivers.' }),
-  branch: Schema.optional(Schema.String).annotate({
-    description: "The base branch it merges into, when the Run's Input named one."
-  }),
-  deliveryTarget: Schema.optional(DeliveryTarget).annotate({
-    description: "The Run's own delivery target, over its Mission's, Team's and Workspace's."
-  })
-})
-
 /** Kitman found no Conductor to start, for `reason`. */
 export class ConductorUnpublished extends Schema.TaggedClass<ConductorUnpublished>()('ConductorUnpublished', {
   reason: Schema.String
 }) {}
 
-const conducted = ({ changeRequestId, notRun, taskId, branch, deliveryTarget }: typeof Landing.Type) =>
-  call('land', conductor, {
-    changeRequestId,
-    ...(notRun === undefined ? undefined : { notRun }),
-    ...(taskId === undefined ? undefined : { taskId }),
-    ...(branch === undefined ? undefined : { branch }),
-    ...(deliveryTarget === undefined ? undefined : { deliveryTarget })
-  }).pipe(
+const started = (name: string, landing: ConductorInput) =>
+  call(name, conductor, landing).pipe(
     Effect.catchTag('StepFailed', refused =>
       refused.code === 'loop_not_published'
         ? Effect.succeed(new ConductorUnpublished({ reason: refused.reason }))
@@ -48,7 +30,7 @@ const conducted = ({ changeRequestId, notRun, taskId, branch, deliveryTarget }: 
  */
 export const relanded = step('relanded', {
   payload: {
-    landing: Landing.annotate({ description: 'What `landed` was given.' }),
+    landing: ConductorInput.annotate({ description: "Conductor's Input." }),
     reason: Schema.String.annotate({ description: 'Why Kitman started no Conductor.' })
   },
   success: Schema.Union([ConductorUnpublished, ConductorOutput]),
@@ -65,36 +47,50 @@ export const relanded = step('relanded', {
         ],
         recommended: takenOverAnswer,
         recommendationReason: 'The work is done, and Conductor cannot start until someone publishes a Kit that has it.',
-        // No default: an unattended Run would take it at once and end with nobody asked.
-        default: null,
-        unattendedAuto: takenOverAnswer
+        // No default and no full-auto answer: either would leave the ChangeRequest open with nobody told.
+        default: null
       })
 
-      if (answer === tryAgainAnswer) return yield* conducted(landing)
+      if (answer === tryAgainAnswer) return yield* started('land', landing)
 
       return {
         status: 'needs_you',
         reason: `Conductor could not start: ${reason}`,
         fixRounds: 0,
         replies: 0,
+        notStarted: reason,
         unsettled: [`The ChangeRequest is open for a person to merge, as Conductor could not start: ${reason}`]
       } satisfies typeof ConductorOutput.Type
     })
 })
 
 /**
- * Has Conductor see a ChangeRequest through to merge, asking what to do while Kitman finds no Conductor to start. The
- * calling Loop lists Conductor in `calls` and needs `ask`.
+ * Calls Conductor on a finished ChangeRequest as the Step `name`, asking what to do while Kitman finds no Conductor to
+ * start. The calling Loop lists Conductor in `calls`, needs `ask`, and reports `unlanded` in its Output.
  */
+export const conducted = (name: string, landing: ConductorInput) =>
+  Effect.gen(function* () {
+    let outcome = yield* started(name, landing)
+
+    while (outcome instanceof ConductorUnpublished) outcome = yield* relanded({ landing, reason: outcome.reason })
+
+    return outcome
+  })
+
+const Landing = Schema.Struct(
+  Struct.pick(ConductorInput.fields, ['changeRequestId', 'notRun', 'taskId', 'branch', 'deliveryTarget'])
+)
+
+/** Has Conductor see a ChangeRequest through to merge, as `conducted` does. */
 export const landed = step('landed', {
   payload: Landing.fields,
   success: ConductorOutput,
-  run: landing =>
-    Effect.gen(function* () {
-      let outcome = yield* conducted(landing)
-
-      while (outcome instanceof ConductorUnpublished) outcome = yield* relanded({ landing, reason: outcome.reason })
-
-      return outcome
+  run: ({ changeRequestId, notRun, taskId, branch, deliveryTarget }) =>
+    conducted('land', {
+      changeRequestId,
+      ...(notRun === undefined ? undefined : { notRun }),
+      ...(taskId === undefined ? undefined : { taskId }),
+      ...(branch === undefined ? undefined : { branch }),
+      ...(deliveryTarget === undefined ? undefined : { deliveryTarget })
     })
 })

@@ -98,6 +98,7 @@ Mostly for the Loops that start this one.
 | `passes` | The looks it took: each read the ChangeRequest and did what that read said was next. |
 | `reused` | Each passed Review another Run recorded that Conductor used for a head instead of reviewing that head again. |
 | `unsettled` | What still stands when it stopped without landing (needs_you, handed_back), so the Run and a Build above it read partial. |
+| `notStarted` | Why Kitman started no Conductor, when the ChangeRequest was taken over from the Loop that asked what to do about it. |
 | `conflicts` | With hold, the files merging the target in conflicted on when it could not settle them; empty when the forge said it conflicts and the merge named none. |
 | `releaseWhen` | The release trigger the Run used and the layer it came from. |
 | `deliversTo` | Where the Run's delivery landed and the layer it came from. |

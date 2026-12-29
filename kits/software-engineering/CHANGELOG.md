@@ -36,7 +36,7 @@ What changes for a Kit that forks or imports these Loops.
 
 ### Changed
 
-- **Build asks when Kitman finds no Conductor to land its ChangeRequest**, as Build 4.10.0. `landed` asked nothing and failed the Run when the Loop was not published. It now asks in the new Step `relanded` (`landed/relanded/unpublished`) whether a person takes the ChangeRequest over or it starts Conductor again (`landed/relanded/land`). Taken over, and in an unattended full-auto Run, it ends with `landed` as `needs_you` and an `unsettled` line. A Loop that calls `steps.landed` needs `ask`.
+- **A Loop that lands a ChangeRequest asks when Kitman finds no Conductor**, as Build 4.10.0, Backport 1.2.0, Land 1.4.0, Land epic 1.4.0, Revert 1.2.0 and Sweep 2.3.0. Each failed when the Loop was not published, leaving its ChangeRequest open. They now ask in the new Step `relanded` (`relanded/unpublished`, and `landed/relanded/unpublished` in Build) whether a person takes the ChangeRequest over or Conductor is started again (`relanded/land`). The Question has no default and no full-auto answer. Taken over, the Run ends with Conductor's Output as `needs_you`, its new `notStarted` saying why, and an `unsettled` line of its own. A Loop that calls `steps.landed`, and a fork of Backport, Land, Land epic or Sweep, needs `ask`.
 
 - **`projectActivity` gives a Mission's activity newest first and in short.** Runs, their entries and Task changes come newest first, where entries and Task changes came oldest first, and `newestFirst: true` says so. The whole read is at most 64 KiB, with long texts cut, and `omitted` counts the older Runs, entries and Task changes left out. A fork that reads it, or `read` of `mission-update`, no longer relies on the old order or on having all of it.
 

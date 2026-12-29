@@ -4146,7 +4146,7 @@ describe('build', () => {
   describe('whose Conductor Kitman cannot find', () => {
     const notPublished = {
       code: 'loop_not_published',
-      reason: 'Loop "conductor" is not published. Install or deploy a Kit that has it, then retry the Run that calls it'
+      reason: 'Loop "conductor" is not published. Install or deploy a Kit that has it to start it'
     }
 
     const { land: _, ...unsaid } = words
@@ -4192,25 +4192,42 @@ describe('build', () => {
             refusedChildren: { 'landed/land': notPublished, 'landed/relanded/land': notPublished }
           })
 
-          expect(Exit.isSuccess(run.result) && changed(run.result.value).landed).toMatchObject({
-            status: 'needs_you',
-            unsettled: [expect.stringContaining('is open for a person to merge')]
+          // Kitman reads the Run as partial from the Output's own `unsettled`, as no Conductor ran to report one.
+          expect(Exit.isSuccess(run.result) && changed(run.result.value)).toMatchObject({
+            unsettled: [expect.stringContaining('is open for a person to merge')],
+            landed: { status: 'needs_you', notStarted: notPublished.reason }
           })
         })
       ))
 
-    it('waits for an answer in a gated Run, and leaves the merge to a person in an unattended full-auto one', () =>
+    it('leaves what a Conductor that ran reports to its own Run', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const landed = { status: 'needs_you', reason: 'Conflicts', fixRounds: 0, replies: 0, unsettled: ['src/a.ts'] }
+
+          const run = yield* landing(
+            {
+              answers: { 'landed/relanded/unpublished': 'Try again' },
+              refusedChildren: { 'landed/land': notPublished }
+            },
+            landed
+          )
+
+          expect(Exit.isSuccess(run.result) && changed(run.result.value)).toMatchObject({ unsettled: [], landed })
+        })
+      ))
+
+    it('waits for the PM or a person to answer, in an unattended full-auto Run too', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const refusedChildren = { 'landed/land': notPublished }
-          const gated = yield* landing({ refusedChildren })
-          const fullAuto = yield* landing({ refusedChildren, fullAuto: true })
 
-          expect(gated.questions).toMatchObject([{ step: 'landed/relanded/unpublished' }])
-          expect(gated.answers).toEqual([])
-          expect(Exit.isSuccess(fullAuto.result) && changed(fullAuto.result.value).landed).toMatchObject({
-            status: 'needs_you'
-          })
+          for (const fullAuto of [false, true]) {
+            const run = yield* landing({ refusedChildren, fullAuto })
+
+            expect(run.questions).toMatchObject([{ step: 'landed/relanded/unpublished' }])
+            expect(run.answers).toEqual([])
+          }
         })
       ))
 

@@ -1,7 +1,6 @@
 import {
   applyChange,
   ask,
-  call,
   type CalledLoop,
   changeRequest,
   ChangeRequestResult,
@@ -15,7 +14,8 @@ import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
 import { verifyHead } from './change-request-body'
 import conductor from './conductor'
-import { ConductorOutput } from './conductor-output'
+import { ConductorOutput, unlandedOutput, UnlandedFields } from './conductor-output'
+import { conducted } from './landed'
 import { OneSentence } from './text-limits'
 
 const Input = Schema.Struct({
@@ -52,6 +52,7 @@ const Output = Schema.Struct({
   }),
   changeRequest: Schema.optional(ChangeRequestResult).annotate({ description: 'The revert ChangeRequest.' }),
   landed: Schema.optional(ConductorOutput).annotate({ description: 'What Conductor did with the revert.' }),
+  ...UnlandedFields,
   reopened: Schema.optional(
     Schema.Array(Schema.Struct({ key: Schema.String, state: Schema.optional(Schema.String) }))
   ).annotate({ description: "The original's Tasks, with the state each moved back to." })
@@ -169,7 +170,7 @@ const revertBody = (input: {
  */
 const revert = defineLoop({
   id: 'revert',
-  version: '1.1.0',
+  version: '1.2.0',
   intent: {
     goal: "Take the merged ChangeRequest's change back out of its branch and land the revert, or say why it did not.",
     doneWhen: [
@@ -295,7 +296,7 @@ const revert = defineLoop({
         })
       })
 
-      const landed = yield* call('conductor', conductor, {
+      const landed = yield* conducted('conductor', {
         changeRequestId: opened.id,
         branch: original.targetBranch,
         ...(head.notRun.length === 0 ? undefined : { notRun: head.notRun })
@@ -309,6 +310,7 @@ const revert = defineLoop({
           reason: `${opened.url} reverts ${ref}; Conductor ended ${landed.status}: ${landed.reason}`,
           changeRequest: opened,
           landed,
+          ...unlandedOutput(landed),
           ...found,
           ...shippedIn
         } satisfies Output

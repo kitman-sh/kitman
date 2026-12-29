@@ -52,7 +52,7 @@ describe('the shipped Loops read for their outlines', () => {
     const read = await outlines
 
     expect(Object.fromEntries([...read].map(([id, outline]) => [id, stepsOf(outline).size]))).toEqual({
-      backport: 5,
+      backport: 7,
       build: 72,
       deploy: 24,
       errand: 10,
@@ -60,8 +60,8 @@ describe('the shipped Loops read for their outlines', () => {
       firewatch: 11,
       hillclimb: 46,
       hindsight: 8,
-      land: 7,
-      'land-epic': 4,
+      land: 9,
+      'land-epic': 6,
       plan: 67,
       'mission-update': 6,
       pm: 63,
@@ -70,9 +70,9 @@ describe('the shipped Loops read for their outlines', () => {
       'release-set': 6,
       research: 8,
       review: 19,
-      revert: 10,
+      revert: 12,
       conductor: 174,
-      sweep: 26,
+      sweep: 27,
       'talk-to-pm': 2,
       tidy: 18
     })
@@ -167,7 +167,7 @@ describe('the shipped Loops read for their outlines', () => {
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1073' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1016' })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []
