@@ -444,7 +444,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- |
 | `TrainGreen` | result | `ran`, `unrequired?` |
 | `TrainFailing` | result | `checks`, `unrequired?` |
-| `TrainOff` | result | `reason`, `single?` |
+| `TrainOff` | result | `reason`, `single?`, `rerunRefused?` |
 
 ### `trainVerified`
 
@@ -461,7 +461,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- |
 | `TrainGreen` | result | `ran`, `unrequired?` |
 | `TrainFailing` | result | `checks`, `unrequired?` |
-| `TrainOff` | result | `reason`, `single?` |
+| `TrainOff` | result | `reason`, `single?`, `rerunRefused?` |
 
 ### `trainChecked`
 
@@ -479,7 +479,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- |
 | `TrainGreen` | result | `ran`, `unrequired?` |
 | `TrainFailing` | result | `checks`, `unrequired?` |
-| `TrainOff` | result | `reason`, `single?` |
+| `TrainOff` | result | `reason`, `single?`, `rerunRefused?` |
 
 ### `trainRechecked`
 
@@ -497,7 +497,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- |
 | `TrainGreen` | result | `ran`, `unrequired?` |
 | `TrainFailing` | result | `checks`, `unrequired?` |
-| `TrainOff` | result | `reason`, `single?` |
+| `TrainOff` | result | `reason`, `single?`, `rerunRefused?` |
 
 ### `trainTargetChecked`
 
@@ -513,7 +513,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | (untagged) | result | `{ red: string[]; readAt?: string \| null }` |
-| `TrainOff` | result | `reason`, `single?` |
+| `TrainOff` | result | `reason`, `single?`, `rerunRefused?` |
 
 ### `prefixChecked`
 
@@ -533,7 +533,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- |
 | `TrainGreen` | result | `ran`, `unrequired?` |
 | `TrainFailing` | result | `checks`, `unrequired?` |
-| `TrainOff` | result | `reason`, `single?` |
+| `TrainOff` | result | `reason`, `single?`, `rerunRefused?` |
 
 ### `trainTested`
 
@@ -549,7 +549,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- |
 | `TrainTested` | result | `targetHead`, `riders`, `evicted?`, `unrequired?` |
 | `TrainTargetRed` | result | `targetHead`, `checks`, `readAt?` |
-| `TrainOff` | result | `reason`, `single?` |
+| `TrainOff` | result | `reason`, `single?`, `rerunRefused?` |
 
 ### `stopLeftToPerson`
 

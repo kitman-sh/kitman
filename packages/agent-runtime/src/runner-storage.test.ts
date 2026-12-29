@@ -65,6 +65,7 @@ describe('runnerDataLayout', () => {
       engines: '/home/me/.kitman/runner/data/engines',
       egress: '/home/me/.kitman/runner/data/egress',
       sizes: '/home/me/.kitman/runner/data/sizes',
+      environmentReports: '/home/me/.kitman/runner/data/environment-reports',
       authorities: '/home/me/.kitman/runner/data/authorities'
     })
   })

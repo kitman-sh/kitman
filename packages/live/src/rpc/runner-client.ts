@@ -108,6 +108,8 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       expectedSize: (input: Parameters<typeof client.ExpectedSize>[0]) => authorized(client.ExpectedSize(input)),
       reportEnvironments: (input: Parameters<typeof client.ReportEnvironments>[0]) =>
         authorized(client.ReportEnvironments(input)),
+      reportUnclaimedEnvironment: (input: Parameters<typeof client.ReportUnclaimedEnvironment>[0]) =>
+        authorized(client.ReportUnclaimedEnvironment(input)),
       createCheckpointFile: (input: Parameters<typeof client.CreateCheckpointFile>[0]) =>
         authorized(client.CreateCheckpointFile(input)),
       checkpointFileParts: (input: Parameters<typeof client.CheckpointFileParts>[0]) =>

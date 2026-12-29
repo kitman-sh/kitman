@@ -1869,7 +1869,7 @@
           },
           "tier": {
             "type": "string",
-            "enum": ["inner", "gate", "all"]
+            "enum": ["inner", "gate", "all", "landing"]
           },
           "suggested": {
             "type": "array",
@@ -1894,6 +1894,13 @@
                 },
                 "suggested": {
                   "type": "boolean"
+                },
+                "partOf": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "description": "The name of the repository's check this one runs a part of, such as one of its tests. It gets the services that check gets, such as a Postgres, and none of its Secrets."
                 }
               },
               "required": ["name", "command"],
@@ -1923,6 +1930,13 @@
                 },
                 "suggested": {
                   "type": "boolean"
+                },
+                "partOf": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "description": "The name of the repository's check this one runs a part of, such as one of its tests. It gets the services that check gets, such as a Postgres, and none of its Secrets."
                 }
               },
               "required": ["name", "command"],
@@ -2018,6 +2032,18 @@
               }
             },
             "required": ["plan", "samples", "calibrate"],
+            "additionalProperties": true
+          },
+          "profile": {
+            "type": "object",
+            "properties": {
+              "branch": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              }
+            },
+            "required": ["branch"],
             "additionalProperties": true
           },
           "resolve": {
@@ -3949,6 +3975,10 @@
           "behind": {
             "type": "boolean",
             "enum": [true]
+          },
+          "forgeChecksRequired": {
+            "type": "boolean",
+            "enum": [true]
           }
         },
         "required": ["lease", "step", "changeRequestId"],
@@ -4038,6 +4068,9 @@
           "targetBranch": {
             "type": "string"
           },
+          "draft": {
+            "type": "boolean"
+          },
           "conflicts": {
             "type": "boolean"
           },
@@ -4046,6 +4079,45 @@
           },
           "behind": {
             "type": "boolean"
+          },
+          "forgeChecksRequired": {
+            "type": "boolean"
+          },
+          "unrequired": {
+            "type": "object",
+            "properties": {
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "status": {
+                "type": "string",
+                "enum": ["running", "success", "failed"]
+              }
+            },
+            "required": ["checks", "status"],
+            "additionalProperties": true
+          },
+          "missingSignOff": {
+            "type": "object",
+            "properties": {
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "commits": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["checks"],
+            "additionalProperties": true
           },
           "target": {
             "type": "object",
@@ -6698,6 +6770,27 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "promotes": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "unusableSshAgents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "runner": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": ["empty", "unreachable"]
+                }
+              },
+              "required": ["runner", "state"],
+              "additionalProperties": true
             }
           }
         },
