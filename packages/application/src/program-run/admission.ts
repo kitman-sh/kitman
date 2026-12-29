@@ -57,7 +57,7 @@ import { withTaskSplit } from '../task-split'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { refuseUnreadyGateIn } from '../gate-standing'
 import { notifyIfNoRunner, resolveTakenOn, resolveTask } from '../notifications'
-import { declaredSecrets, devLoop, kitPins, resolveProgramLoop } from '../loop-catalog'
+import { declaredSecrets, devLoop, kitPins, resolveChildLoop, resolveProgramLoop } from '../loop-catalog'
 import { refuseNewRunIn } from '../admission-hold'
 import { insertOrchestration, type Transaction } from '../program-journal'
 import { requireRunnableLoop } from '../kit-compatibility'
@@ -920,14 +920,21 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     const resolved =
       scoped.resolved ??
       (scoped.devVersionId === undefined
-        ? yield* resolveProgramLoop(tx, scoped)
+        ? scoped.parent === undefined
+          ? yield* resolveProgramLoop(tx, scoped)
+          : yield* resolveChildLoop(tx, { ...scoped, parentRunId: scoped.parent.runId })
         : {
             layer: yield* devSecretLayer(tx, scoped.workspaceId, scoped.requestedByUserId),
             entry: yield* devLoop(tx, { ...scoped, versionId: scoped.devVersionId, userId: scoped.requestedByUserId })
           })
 
     if (resolved === undefined)
-      return yield* new ApplicationError('loop_not_published', `Loop "${scoped.loop}" is not published`)
+      return yield* new ApplicationError(
+        'loop_not_published',
+        scoped.parent === undefined
+          ? `Loop "${scoped.loop}" is not published`
+          : `Loop "${scoped.loop}" is not published. Install or deploy a Kit that has it, then retry the Run that calls it`
+      )
     const bundle = resolved.entry
 
     const manifest = manifestOf(bundle.manifest)

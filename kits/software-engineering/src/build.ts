@@ -596,7 +596,7 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.9.0',
+  version: '4.10.0',
   title: 'Build',
   intent: 'task',
   reviewsScope: true,

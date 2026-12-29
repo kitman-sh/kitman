@@ -4143,6 +4143,90 @@ describe('build', () => {
       })
     ))
 
+  describe('whose Conductor Kitman cannot find', () => {
+    const notPublished = {
+      code: 'loop_not_published',
+      reason: 'Loop "conductor" is not published. Install or deploy a Kit that has it, then retry the Run that calls it'
+    }
+
+    const { land: _, ...unsaid } = words
+
+    const landing = (script: Pick<TestLoopScript, 'answers' | 'fullAuto' | 'refusedChildren'>, landed?: Schema.Json) =>
+      testLoop(build, {
+        context: buildContext,
+        input: unsaid,
+        outputs: { ...synced, 'implemented/implement': implemented },
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: {
+          'rallied/reviewed/review': review([]),
+          ...(landed === undefined ? undefined : { 'landed/relanded/land': landed })
+        },
+        activities: host().activities,
+        ...script
+      })
+
+    it('asks what to do, and lands the ChangeRequest once a Kit that has it is published', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const landed = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+
+          const run = yield* landing(
+            {
+              answers: { 'landed/relanded/unpublished': 'Try again' },
+              refusedChildren: { 'landed/land': notPublished }
+            },
+            landed
+          )
+
+          expect(run.questions.map(question => question.step)).toEqual(['landed/relanded/unpublished'])
+          expect(run.questions[0]?.prompt).toContain(notPublished.reason)
+          expect(Exit.isSuccess(run.result) && changed(run.result.value).landed).toEqual(landed)
+        })
+      ))
+
+    it('asks again while it is still missing, and ends with the merge left to the person who takes it over', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* landing({
+            answers: { 'landed/relanded/unpublished': 'Try again', 'landed/relanded#2/unpublished': 'Taken over' },
+            refusedChildren: { 'landed/land': notPublished, 'landed/relanded/land': notPublished }
+          })
+
+          expect(Exit.isSuccess(run.result) && changed(run.result.value).landed).toMatchObject({
+            status: 'needs_you',
+            unsettled: [expect.stringContaining('is open for a person to merge')]
+          })
+        })
+      ))
+
+    it('waits for an answer in a gated Run, and leaves the merge to a person in an unattended full-auto one', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const refusedChildren = { 'landed/land': notPublished }
+          const gated = yield* landing({ refusedChildren })
+          const fullAuto = yield* landing({ refusedChildren, fullAuto: true })
+
+          expect(gated.questions).toMatchObject([{ step: 'landed/relanded/unpublished' }])
+          expect(gated.answers).toEqual([])
+          expect(Exit.isSuccess(fullAuto.result) && changed(fullAuto.result.value).landed).toMatchObject({
+            status: 'needs_you'
+          })
+        })
+      ))
+
+    it('fails as before when Kitman refuses Conductor for another reason', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* landing({
+            refusedChildren: { 'landed/land': { code: 'task_branch_busy', reason: 'Another Run works the branch' } }
+          })
+
+          expect(Exit.isFailure(run.result)).toBe(true)
+          expect(run.questions).toEqual([])
+        })
+      ))
+  })
+
   it('does not land a ChangeRequest whose last Review is blocking, and leaves its findings unsettled', () =>
     Effect.runPromise(
       Effect.gen(function* () {

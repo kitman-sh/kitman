@@ -1188,6 +1188,20 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `Unapproved` | error | `head`, `why` |
 | `Conflict` | error | `files`, `reason` |
 
+### `relanded`
+
+`steps.relanded` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/landed.ts`](../../kits/software-engineering/src/landed.ts). Called by Build.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `landing` | `{ changeRequestId, notRun?, taskId?, branch?, deliveryTarget? }` | yes | What `landed` was given. |
+| `reason` | `string` | yes | Why Kitman started no Conductor. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `ConductorUnpublished` | result | `reason` |
+| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
+
 ### `landed`
 
 `steps.landed` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/landed.ts`](../../kits/software-engineering/src/landed.ts). Called by Build.
