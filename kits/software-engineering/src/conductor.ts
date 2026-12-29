@@ -85,6 +85,15 @@ import {
   trainTested,
   withoutTrain
 } from './train'
+import {
+  asRequired,
+  signOffWanted,
+  Unrequired,
+  unrequiredAt,
+  unrequiredWords,
+  withoutSignOff,
+  withTrain
+} from './unrequired'
 
 /** Land epic, by its schemas: it calls this Loop, so its definition may not be ready yet. */
 const landEpicLoop = () => ({ id: 'land-epic', input: LandEpicInput, output: LandEpicOutput })
@@ -505,6 +514,8 @@ export const Conducting = Schema.Struct({
   approvalOf: Schema.Array(Schema.Struct({ head: Schema.String, approval: Schema.String })),
   /** Why an approval of the head is still needed after a catch-up merge, for a person who is left to give it. */
   notCarried: Schema.optional(Schema.String),
+  /** What failed that its target does not require: at the last head read, and on the train it landed with. */
+  unrequired: Schema.optional(Schema.Array(Unrequired)),
   /** The last merge did not go in as the ChangeRequest is: its target moved on, or it conflicts. */
   behind: Schema.Boolean,
   /** It was told to merge its target in first, and has not yet. */
@@ -711,11 +722,12 @@ const done = (
   revision?: string
 ): Output => ({
   status,
-  reason,
+  reason: at.unrequired?.length ? `${reason}. ${unrequiredWords(at.unrequired, charge.target)}` : reason,
   fixRounds,
   replies: at.replies,
   ...(revision === undefined ? undefined : { revision }),
   ...(at.reused.length === 0 ? undefined : { reused: at.reused }),
+  ...(at.unrequired?.length ? { unrequired: at.unrequired } : undefined),
   releaseWhen: charge.releaseWhen,
   ...(charge.deliversTo === undefined ? undefined : { deliversTo: charge.deliversTo }),
   ...(status === 'needs_you' || status === 'handed_back' ? { unsettled: [reason] } : undefined)
@@ -3039,6 +3051,7 @@ export const carLanded = step('carLanded', {
 
       const passed = yield* passTurn({
         ...at,
+        unrequired: withTrain(at.unrequired ?? [], baton.unrequired),
         baton: { ...baton, riders: baton.riders.slice(1), targetHead: merged.revision }
       })
 
@@ -3145,7 +3158,8 @@ export const landedInLine = step('landedInLine', {
           baton: {
             riders: tested.riders,
             targetHead: tested.targetHead,
-            evicted: [...baton.evicted, ...(evicted === undefined ? [] : [evicted])]
+            evicted: [...baton.evicted, ...(evicted === undefined ? [] : [evicted])],
+            ...(tested.unrequired === undefined ? undefined : { unrequired: tested.unrequired })
           }
         },
         pipeline,
@@ -3357,10 +3371,16 @@ export const looked = step('looked', {
 
       // The answer can come an hour later, so the look reads again.
       const carried = goOn === undefined ? read : undefined
-      const pipeline = carried ?? (yield* pipelineStatus('pipeline', { changeRequestId, ...readsBehind(charge) }))
+      const reported = carried ?? (yield* pipelineStatus('pipeline', { changeRequestId, ...readsBehind(charge) }))
+      const pipeline = asRequired(reported)
 
       const { head } = pipeline
-      const known = { ...begun, repository: pipeline.repository ?? begun.repository }
+
+      const known = {
+        ...begun,
+        repository: pipeline.repository ?? begun.repository,
+        unrequired: unrequiredAt(reported)
+      }
 
       if (known.pushed !== undefined && head !== known.pushed.head)
         return yield* pushShown({ charge, at: known, pipeline, pushed: known.pushed }).pipe(endedOn(charge, known))
@@ -3506,7 +3526,13 @@ export const looked = step('looked', {
       if (pipeline.status === 'none' || pipeline.status === 'running')
         return yield* lookedOnce(charge, shown.at, pipeline).pipe(endedOn(charge, shown.at))
 
-      if (pipelineFailed) return yield* failureWeighed(charge, shown.at, latestPipeline).pipe(endedOn(charge, shown.at))
+      if (pipelineFailed) {
+        const unsigned = signOffWanted(latestPipeline)
+
+        if (unsigned !== undefined) return new NeedsYou({ at: shown.at, reason: unsigned })
+
+        return yield* failureWeighed(charge, shown.at, withoutSignOff(latestPipeline)).pipe(endedOn(charge, shown.at))
+      }
 
       const answering = { ...shown.at, redTarget: undefined }
       const replied = yield* answered({ charge, at: answering }).pipe(endedOn(charge, answering))
@@ -3674,14 +3700,16 @@ export const looked = step('looked', {
       // The merge takes the turn again.
       const asking = mergesUnasked ? at : yield* passTurnToAsk(at, notRun.length === 0)
 
+      const unrequired = asking.unrequired?.length ? ` ${unrequiredWords(asking.unrequired, target)}.` : ''
+
       // A head with tests verify never ran merges only on a person's say.
       const merge = mergesUnasked
         ? 'Merge'
         : yield* ask('merge', {
             prompt:
               notRun.length === 0
-                ? 'The ChangeRequest is approved, green and mergeable. Merge now?'
-                : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but ${unrun}:\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge now?`,
+                ? `The ChangeRequest is approved, green and mergeable.${unrequired} Merge now?`
+                : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but ${unrun}:\n${notRun.map(item => `- ${item}`).join('\n')}\n\n${unrequired.trimStart()}${unrequired === '' ? '' : ' '}Merge now?`,
             options: [
               { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
               { value: 'Wait', description: 'Leaves the merge to a person.' }
@@ -3756,7 +3784,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.2.0',
+  version: '3.3.0',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [

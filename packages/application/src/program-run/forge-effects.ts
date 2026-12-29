@@ -371,6 +371,8 @@ export interface ForgeEffectsStore {
       readonly squashed?: boolean
       /** False when recording a tag made outside the Run so an existing forge webhook Release stands. */
       readonly takeOver?: boolean
+      /** The tag was already on the repository; this Run did not publish it, though an earlier one may have. */
+      readonly adopted?: boolean
     }
   ) => Effect.Effect<void, Error>
   /** Checks the lease and `write_back`, and gives the Run's Task the Run's milestone. */
@@ -1198,6 +1200,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             url: release.url,
             runId: run.id,
             ...(release.takeOver === undefined ? undefined : { takeOver: release.takeOver }),
+            ...(release.adopted === undefined ? undefined : { adopted: release.adopted }),
             publishedAt: yield* currentDate
           })
         })
@@ -1901,7 +1904,7 @@ const forgeTarget = (row: typeof repoBindings.$inferSelect): ChangeRequestReposi
 }
 
 /** The Run's repository, as a forge target. */
-const runRepository = (
+export const runRepository = (
   tx: Transaction,
   run: typeof runs.$inferSelect,
   repoBindingId: string | null = run.repoBindingId
@@ -1935,7 +1938,7 @@ const epicTaskOf = (input: JsonValue | null) =>
  * The Run's base branch: a target branch made from the next layer's, a Milestone's from its Project's and that from the
  * default branch, or an epic's made from its epic Task's target branch; refused when it is the default branch.
  */
-const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
+export const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
   Effect.gen(function* () {
     const { row, target } = yield* runRepository(tx, run)
 
@@ -2104,16 +2107,20 @@ const taskKeyOf = (tx: Transaction, run: typeof runs.$inferSelect) =>
  * from its target branch when the Run starts from one, made first from the layers beneath it and that repository's
  * default branch.
  */
-const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, repoBindingId: string | null) =>
+export const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, repoBindingId: string | null) =>
   Effect.gen(function* () {
     const { row, target } = yield* runRepository(tx, run, repoBindingId)
     const onTarget = isTargetLayer(run.baseBranchLayer) ? run.baseBranchLayer : undefined
     const base = runBaseOn(run, row)
 
     const beneath =
-      row.id === run.repoBindingId || onTarget === undefined || run.taskId === null
+      row.id === run.repoBindingId || onTarget === undefined
         ? undefined
-        : madeFrom(yield* taskBranchLayers(tx, run.workspaceId, run.taskId), row.defaultTargetBranch, onTarget)
+        : madeFrom(
+            run.taskId === null ? {} : yield* taskBranchLayers(tx, run.workspaceId, run.taskId),
+            row.defaultTargetBranch,
+            onTarget
+          )
 
     const madeFirst =
       beneath === undefined
