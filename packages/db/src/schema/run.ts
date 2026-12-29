@@ -23,6 +23,7 @@ import type {
   RepositoryCheck,
   SelectedCheck,
   GateProof,
+  HeldVerification,
   VerifyRequest,
   MeasureSpec,
   ResolveSpec,
@@ -877,6 +878,8 @@ export const runVerifications = pgTable(
     trainJson: jsonb('train_json').$type<TrainSpec>(),
     /** A `command` Step's request, which runs one Repository Command in place of checks. */
     commandJson: jsonb('command_json').$type<CommandLaunched>(),
+    /** The finished commit of its command or train the forge refused, kept to be pushed once a person has answered. */
+    heldWorkJson: jsonb('held_work_json').$type<HeldVerification>(),
     /** The further repositories its command may use, as the default branch's Repository Profile lists them. */
     repositoriesJson: jsonb('repositories_json').$type<readonly CommandRepository[]>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */

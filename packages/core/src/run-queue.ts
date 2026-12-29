@@ -294,6 +294,7 @@ export type RunnerCapability =
   | 'profile'
   | 'isolate'
   | 'applyChange'
+  | 'finishedWork'
 
 /** Why an online Runner that reaches a Work Unit cannot run it. */
 export type RunnerLack =
@@ -338,7 +339,8 @@ const capabilityWords: Record<RunnerCapability, string> = {
   command: 'commands',
   profile: 'work that reads kitman.config.ts',
   isolate: 'isolated checks',
-  applyChange: 'applyChange Steps'
+  applyChange: 'applyChange Steps',
+  finishedWork: 'Steps whose finished work waits to be pushed'
 }
 
 const noRunnerWords: Record<NoRunner, string> = {

@@ -190,7 +190,8 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     command: true,
     profile: true,
     isolate: true,
-    applyChange: true
+    applyChange: true,
+    finishedWork: true
   }
 }
 

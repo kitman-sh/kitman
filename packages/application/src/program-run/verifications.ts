@@ -22,6 +22,8 @@ import {
   type ProfileSpec,
   type ResolveSpec,
   type DeploySpec,
+  type HeldVerification,
+  type RefusedPush,
   type FailuresSince,
   type VersionsSpec,
   type CompareSpec,
@@ -54,6 +56,7 @@ import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
 import {
   changeRequests,
   events,
+  questions,
   repoBindings,
   runFiles,
   runs,
@@ -135,6 +138,8 @@ import {
 import { baselineBranchIn, forgeRestartWait, maxForgeRestarts, runBaseRevisionIn, unfetchedAgain } from './agent-steps'
 import { recordLoss } from './lost-runners'
 import { outOfMemoryFailure } from './out-of-memory'
+import { lockMissionEventWaitsIn } from './questions'
+import { askAboutHeldVerificationIn, awaitsRefusedPush } from './refused-push'
 import { comparisonOf, mergedAsIn } from './comparison'
 import { manifestOf } from './admission'
 import {
@@ -274,6 +279,8 @@ export interface VerificationsStore {
       readonly readsProfiles?: boolean
       /** The Runner reports it runs `exclusive` work alone; otherwise it is offered none. */
       readonly isolates?: boolean
+      /** The Runner reports it pushes finished work held for a person; otherwise it is offered none. */
+      readonly pushesFinishedWork?: boolean
       /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
       readonly projectPlatforms?: readonly ProjectPlatform[]
       /** Offered only a `resolveRevisions` Step, however many leases its replica holds. */
@@ -299,11 +306,20 @@ export interface VerificationsStore {
     leaseDurationSeconds?: number
   ) => Effect.Effect<{ readonly settled: boolean }, Error>
   /**
-   * Gives the verification back to be offered again; a command, which may have changed something, ends interrupted. One
+   * Gives the verification back to be offered again; a command, which may have changed something, ends interrupted, save
+   * one whose finished work is held. One
    * its Runner could not run, such as a check that stalled, comes back `crashed`: a lost Runner, and the
    * `maxProgramCrashes`th in a row, or one lost on too many Runners, fails saying why.
    */
   readonly releaseVerification: (lease: ProgramLease, crashed?: ProgramCrash) => Effect.Effect<void, Error>
+  /**
+   * Keeps the commit of a finished command or train the forge refused, with what it reports once pushed, and asks a
+   * person about it. Once released it is offered again when the Question closes, to be pushed rather than run.
+   */
+  readonly holdRefusedPush: (
+    lease: ProgramLease,
+    held: HeldVerification & RefusedPush & { readonly commit: string }
+  ) => Effect.Effect<void, Error>
   /**
    * Checks Kitman already holds evidence for at these trees of the verification's repository, the head's first. A pass
    * at the head older than `gateProofHours` is left out, save in an `inner` verify or for a `landing`'s affected run. One
@@ -531,6 +547,7 @@ const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCo
 
 /** The verifications that never run in an Environment. */
 const needsNoEnvironment = or(
+  isNotNull(runVerifications.heldWorkJson),
   onlyReadsProfile,
   isDeployCommand,
   isNotNull(runVerifications.deployJson),
@@ -542,6 +559,7 @@ const needsNoEnvironment = or(
 
 /** Neither `needsNoEnvironment` nor `namesSecrets`, of a verification that was read. */
 const runsInEnvironment = (verification: Verification) =>
+  verification.heldWorkJson === null &&
   !isDeployCommandJson(verification) &&
   verification.requestJson?.profileOf === undefined &&
   verification.deployJson === null &&
@@ -556,8 +574,15 @@ const runsInEnvironment = (verification: Verification) =>
 const isVerification = (where: SQL | undefined) =>
   existsPerRow(sql`SELECT 1 FROM ${runVerifications} WHERE ${and(eq(runVerifications.id, workUnits.id), where)}`)
 
+/** A command that may have changed something when its Runner stops, so it ends then: one that finished is only pushed. */
+const endsWithItsRunner = (verification: Pick<Verification, 'commandJson' | 'heldWorkJson'>) =>
+  verification.commandJson !== null && verification.heldWorkJson === null
+
 /** A command whose Runner was lost: a claim of it only ends it. */
-const lostCommand = and(isNotNull(workUnits.leaseId), isVerification(isNotNull(runVerifications.commandJson)))
+const lostCommand = and(
+  isNotNull(workUnits.leaseId),
+  isVerification(and(isNotNull(runVerifications.commandJson), isNull(runVerifications.heldWorkJson)))
+)
 
 const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore(now))
 
@@ -594,6 +619,7 @@ export const offeredVerification = (
       readonly runsCommands?: boolean | undefined
       readonly readsProfiles?: boolean | undefined
       readonly isolates?: boolean | undefined
+      readonly pushesFinishedWork?: boolean | undefined
       readonly projectPlatforms?: readonly ProjectPlatform[] | undefined
     },
   now: Date
@@ -607,10 +633,13 @@ export const offeredVerification = (
     sql`${workUnits.status} = 'active'`,
     or(isNull(workUnits.wakeAt), lte(workUnits.wakeAt, now)),
     claimableRun(q, workUnits.runId, input),
-    unpausedRun(workUnits.runId)
+    unpausedRun(workUnits.runId),
+    not(awaitsRefusedPush(workUnits.id))
   )
 
   const supported = and(
+    // An older Runner would run the finished command, or build the finished train, again.
+    input.pushesFinishedWork === true ? undefined : not(isVerification(isNotNull(runVerifications.heldWorkJson))),
     // A Runner from before measures would decode the Work Unit as one with no checks, and fail it.
     input.measures === true ? undefined : not(isVerification(isNotNull(runVerifications.measureJson))),
     // A Runner from before resolves would run it as a verification with no checks, and report no commits.
@@ -1045,7 +1074,7 @@ export const verificationsStore = ({
               const stopsItsRunners = lost ? yield* recordLostRunner(tx, candidate, now) : undefined
 
               // A command may have changed something before its Runner stopped, so it is never run again by itself.
-              if (lost && candidate.verification.commandJson !== null) {
+              if (lost && endsWithItsRunner(candidate.verification)) {
                 yield* settleCommand(tx, candidate.verification, interrupted, now)
 
                 return undefined
@@ -1148,12 +1177,12 @@ export const verificationsStore = ({
   releaseVerification: (lease, crashed) =>
     Effect.gen(function* () {
       const [released] = yield* db
-        .select({ commandJson: runVerifications.commandJson })
+        .select({ commandJson: runVerifications.commandJson, heldWorkJson: runVerifications.heldWorkJson })
         .from(runVerifications)
         .where(eq(runVerifications.id, lease.workUnitId))
         .limit(1)
 
-      if (released?.commandJson === null || released === undefined)
+      if (released === undefined || !endsWithItsRunner(released))
         return yield* crashed === undefined
           ? Effect.asVoid(releaseLease(db, lease, 'verification'))
           : db
@@ -1172,6 +1201,42 @@ export const verificationsStore = ({
         })
       )
     }),
+  holdRefusedPush: (lease, { file, missing, commit, ...reported }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          yield* lockMissionEventWaitsIn(tx, lease)
+          const verification = yield* requireVerificationLease(tx, lease)
+          const branch = verification.trainJson?.branch ?? verification.commandJson?.branch
+
+          if (branch === undefined)
+            return yield* new ApplicationError('capability_denied', 'This Step pushes to no branch')
+          const { commanded, train } = reported.evidence
+
+          if ((verification.trainJson === null ? commanded : train) === undefined)
+            return yield* new ApplicationError('evidence_missing', 'Finished work came to be held without what it did')
+          const redact = yield* redactorFor(verification.runId)
+          const now = yield* currentDate
+
+          const held: HeldVerification = {
+            ...reported,
+            evidence: {
+              ...reported.evidence,
+              ...(commanded === undefined ? undefined : { commanded: redactedCommandResult(redact, commanded) })
+            }
+          }
+
+          // SAFETY: storable keeps every key, array and non-string value, and only drops characters from strings.
+          const heldWorkJson = storable(held) as typeof held
+
+          yield* tx
+            .update(runVerifications)
+            .set({ heldWorkJson, updatedAt: now })
+            .where(eq(runVerifications.id, verification.id))
+          yield* askAboutHeldVerificationIn(tx, verification, { file, missing, commit, branch, ref: reported.ref }, now)
+        })
+      )
+      .pipe(noticed),
   resolveChecks: (lease, profile) =>
     db.transaction(tx =>
       Effect.gen(function* () {
@@ -1423,6 +1488,7 @@ export const verificationsStore = ({
         }
 
         yield* settleWorkUnit(tx, verification.id, outcome.status, now)
+        yield* cancelHeldQuestion(tx, verification.id, now)
 
         if (outcome.status === 'failed' && outcome.hostCause !== undefined)
           yield* recordHostCauseIn(tx, {
@@ -1802,14 +1868,14 @@ const settleCommand = (
 
 /**
  * Offers an expired verification again as its next attempt: a lost Runner never uses up its attempts, but one that keeps
- * losing its Runners fails. An expired command ends interrupted instead.
+ * losing its Runners fails. An expired command ends interrupted instead, unless it finished and is only to be pushed.
  */
 export const expireVerificationLease = (tx: Transaction, leased: LeasedVerification, now: Date) =>
   Effect.gen(function* () {
     const { verification } = leased
     const stopsItsRunners = yield* recordLostRunner(tx, leased, now)
 
-    if (verification.commandJson !== null) return yield* settleCommand(tx, verification, interrupted, now)
+    if (endsWithItsRunner(verification)) return yield* settleCommand(tx, verification, interrupted, now)
 
     if (stopsItsRunners !== undefined) return yield* failUnrun(tx, verification, stopsItsRunners, now)
 
@@ -2046,6 +2112,13 @@ const recordLostRunner = (tx: Transaction, { verification, unit }: LeasedVerific
         lead
       )
 
+/** Withdraws the Question about a settled verification's work, which nothing pushes any more. */
+const cancelHeldQuestion = (tx: Transaction, verificationId: string, now: Date) =>
+  tx
+    .update(questions)
+    .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+    .where(and(eq(questions.heldVerificationId, verificationId), eq(questions.status, 'open')))
+
 /** Fails a verification no Runner holds, such as one whose Runners kept stopping, so it stops taking them down. */
 const failUnrun = (
   tx: Transaction,
@@ -2059,6 +2132,7 @@ const failUnrun = (
       .update(runVerifications)
       .set({ status: 'failed', failureSummary: reason, completedAt: now, updatedAt: now })
       .where(eq(runVerifications.id, verification.id))
+    yield* cancelHeldQuestion(tx, verification.id, now)
     yield* settleWorkUnit(tx, verification.id, 'failed', now)
     yield* settleDeferred(
       tx,

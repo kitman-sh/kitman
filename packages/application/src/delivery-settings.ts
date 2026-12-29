@@ -85,6 +85,21 @@ const releasingRunOf = (tx: Reader, run: RunRow) =>
     return release
   })
 
+/** The Tasks the Run's Release, or the Release Set it works for, says it ships from the repository, by id. */
+export const scopedTaskIdsIn = (tx: Reader, run: RunRow, repoBindingId: string) =>
+  Effect.map(releasingRunOf(tx, run), releasing => {
+    if (releasing === undefined) return []
+
+    const scopes =
+      'scope' in releasing
+        ? [releasing.scope]
+        : releasing.repositories.flatMap(entry =>
+            entry.repoBindingId === repoBindingId && entry.releaseScope !== undefined ? [entry.releaseScope] : []
+          )
+
+    return scopes.flatMap(scope => scope.tasks.map(task => task.id))
+  })
+
 /** The states of a Task none of whose work can have merged. */
 const unshippedCategories: ReadonlySet<string> = new Set(['triage', 'backlog', 'unstarted', 'canceled', 'duplicate'])
 
