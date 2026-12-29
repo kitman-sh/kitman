@@ -15,7 +15,12 @@ import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/envir
 import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { verificationExecutor } from '@kitman/agent-runtime/verification-executor'
-import { type ReportedEnvironmentEnd, type RunnerProblemReport, type WorkUnit } from '@kitman/core'
+import {
+  type ReportedEnvironmentEnd,
+  type ReportedUnclaimedEnvironment,
+  type RunnerProblemReport,
+  type WorkUnit
+} from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { type RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as DateTime from 'effect/DateTime'
@@ -918,8 +923,12 @@ describe('a Runner whose checks run in vm', () => {
 
           const queued = [syncing('kept'), syncing('lost')]
 
-          const { runner, completed, released } = yield* runnerInVm(here.engine, slot =>
-            slot === 'io-1' ? queued.shift() : undefined
+          const told: ReportedUnclaimedEnvironment[] = []
+
+          const { runner, completed, released } = yield* runnerInVm(
+            here.engine,
+            slot => (slot === 'io-1' ? queued.shift() : undefined),
+            { reportUnclaimedEnvironment: reported => Effect.sync(() => void told.push(reported)) }
           )
 
           expect(yield* completed).toMatchObject({ workUnitId: 'kept', outcome: { cleanSync: 'merged' } })
@@ -931,6 +940,9 @@ describe('a Runner whose checks run in vm', () => {
           expect(yield* origin.branches).not.toContain('lost')
 
           yield* Fiber.interrupt(runner)
+          expect(told.map(({ workUnitId, state }) => [workUnitId, state])).toEqual(
+            ['kept', 'lost'].flatMap(id => ['wanted', 'started', 'ended'].map(state => [id, state]))
+          )
         })
       ),
     60_000

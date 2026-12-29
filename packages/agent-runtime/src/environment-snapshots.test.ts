@@ -4,6 +4,7 @@ import type { VerificationWorkUnit } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -16,8 +17,11 @@ import * as TestClock from 'effect/testing/TestClock'
 import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
 import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
-import { EngineRefused, type EngineValue, EnvironmentImage } from './environment/engine'
+import { Engine, EngineRefused, type EngineValue, EnvironmentImage } from './environment/engine'
+import { type EnvironmentSize, SizeReports } from './environment/environment-sizes'
+import { measuredEngine } from './environment/measured-engine'
 import { CheckPostgresUnavailable } from './check-postgres-container'
+import { reportsHere } from './environment-reports.test-support'
 import { makeEnvironmentSnapshots, snapshotKey, SnapshotNotMade, snapshotRetryTime } from './environment-snapshots'
 import type { EnvironmentSandbox } from './verification-executor'
 
@@ -174,6 +178,95 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
 
       yield* Deferred.succeed(fits, undefined)
       yield* built(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('have Kitman told of the Environment each is made in, which its size names, and of its trial', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, snapshots, built } = yield* runner
+      const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: 'kitman-sizes-' })
+      const sizes: EnvironmentSize[] = []
+
+      const engine = Context.get(
+        yield* Layer.build(
+          measuredEngine({ runnerId: 'runner-1', file: `${directory}/sizes.json` }).pipe(
+            Layer.provide(Layer.succeed(Engine, here.engine)),
+            Layer.provide(Layer.succeed(SizeReports, { report: size => Effect.sync(() => void sizes.push(size)) }))
+          )
+        ),
+        Engine
+      )
+
+      const { told, toldOf, start } = yield* reportsHere(engine)
+
+      yield* verifying(
+        {
+          sandbox: inVm(engine, undefined, { snapshots, reports: yield* start }),
+          resolveChecks: ({ checks }) => Effect.succeed({ checks })
+        },
+        checkedWork(repository, [installed])
+      )
+      yield* built(1)
+      yield* toldOf(6)
+
+      const wholeOnes = () => sizes.filter(({ work, name }) => work.kind === 'preparation' && name === undefined)
+      yield* Effect.sleep('100 millis').pipe(
+        Effect.repeat({ until: () => wholeOnes().length >= 1 }),
+        Effect.timeout('20 seconds')
+      )
+
+      const [preparedIn] = wholeOnes().map(({ environment }) => environment)
+      const preparation = { kind: 'preparation', repoBindingId: checkedWork(repository, []).repoBinding.id }
+
+      const statesOf = (reported: typeof told, environment: string | undefined) => {
+        const of = { ...preparation, id: reported[0]?.id, at: expect.any(String) }
+
+        return [
+          { ...of, state: 'wanted' },
+          { ...of, state: 'started', environment },
+          { ...of, state: 'ended' }
+        ]
+      }
+
+      expect(told.slice(0, 3)).toEqual(statesOf(told.slice(0, 3), preparedIn))
+      expect(told.slice(3)).toEqual(statesOf(told.slice(3), here.restored[0]))
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('have Kitman told that the Environment one was made in ended, once a killed Runner starts again', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, snapshots } = yield* runner
+      const saving = yield* Deferred.make<string>()
+
+      const engine: EngineValue = {
+        ...here.engine,
+        save: environment => Effect.andThen(Deferred.succeed(saving, environment), Effect.never)
+      }
+
+      const { told, toldOf, start } = yield* reportsHere(engine)
+
+      // Nothing of this process ends before the test does, as with one that is killed.
+      yield* verifying(
+        {
+          sandbox: inVm(engine, undefined, { snapshots, reports: yield* start }),
+          resolveChecks: ({ checks }) => Effect.succeed({ checks })
+        },
+        checkedWork(repository, [installed])
+      )
+      const environment = yield* Deferred.await(saving)
+      yield* toldOf(2)
+      expect(told).toMatchObject([{ state: 'wanted' }, { state: 'started', environment }])
+
+      const next = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      yield* next.sweep(() => Effect.succeed([]))
+      expect(here.removed).toContain(environment)
+      yield* start
+      yield* toldOf(3)
+
+      expect(told).toHaveLength(3)
+      expect(told[2]).toMatchObject({ id: told[0]?.id, state: 'ended' })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

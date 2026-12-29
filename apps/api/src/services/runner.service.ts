@@ -53,6 +53,7 @@ import {
   type RunnerEnvironmentsQuery,
   type RunnerSizes,
   type ReportedEnvironmentEnd,
+  type ReportedUnclaimedEnvironment,
   type ReportedSize,
   type RunnerSettingChange,
   environmentWorkOf,
@@ -237,6 +238,8 @@ import {
   recordSizes,
   environmentsOf,
   recordEnvironmentEnds,
+  recordUnclaimedEnvironment,
+  unclaimedEnvironmentsOf,
   sizesOf,
   type SecretStoreValue,
   type HostEffect,
@@ -653,6 +656,12 @@ export interface RunnerServiceValue {
     actor: ActorContext,
     runnerId: string,
     ends: readonly ReportedEnvironmentEnd[]
+  ) => Effect.Effect<void, Error>
+  /** Stores when an Environment this Runner made without a claim came to a state, each state once. */
+  readonly reportUnclaimedEnvironment?: (
+    actor: ActorContext,
+    runnerId: string,
+    reported: ReportedUnclaimedEnvironment
   ) => Effect.Effect<void, Error>
   /** Replaces an agent Step's checkpoint under its lease; its session names the attempt's checkpoint file. */
   readonly saveCheckpoint?: (
@@ -2178,6 +2187,24 @@ export const RunnerServiceLive = Layer.effect(
           return yield* new ForbiddenError('Only the personal runner owner or Workspace admin may inspect it')
       })
 
+    /** The Workspaces a Runner works in that `actor` may read. */
+    const servedWorkspacesReadBy = (actor: ActorContext, runner: RunnerRow) =>
+      Effect.gen(function* () {
+        const served = yield* workspaceIdsOf(runner)
+
+        return isRunnerItself(actor, runner)
+          ? served
+          : yield* Effect.filter(served, workspaceId =>
+              workspaceAccess.requireWorkspaceMember(actor, workspaceId).pipe(
+                Effect.as(true),
+                Effect.catchIf(
+                  error => error instanceof ForbiddenError,
+                  () => Effect.succeed(false)
+                )
+              )
+            )
+      })
+
     const requireRunnerCredential = (actor: ActorContext, runner: RunnerRow) =>
       Effect.try({
         try: () => {
@@ -3661,7 +3688,10 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireOperatorOrRunner(actor, runner)
 
-          return yield* runnerView(db, runner, yield* teamGrantIdsForRunner(runner.id, runner.workspaceId))
+          const view = yield* runnerView(db, runner, yield* teamGrantIdsForRunner(runner.id, runner.workspaceId))
+          const workspaceIds = yield* servedWorkspacesReadBy(actor, runner)
+
+          return { ...view, unclaimedEnvironments: yield* unclaimedEnvironmentsOf(db, { runnerId, workspaceIds }) }
         }),
       requestUpdate: (actor, runnerId) =>
         Effect.gen(function* () {
@@ -3902,21 +3932,7 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireOperatorOrRunner(actor, runner)
 
-          const served = yield* workspaceIdsOf(runner)
-
-          const workspaceIds = isRunnerItself(actor, runner)
-            ? served
-            : yield* Effect.filter(served, workspaceId =>
-                workspaceAccess.requireWorkspaceMember(actor, workspaceId).pipe(
-                  Effect.as(true),
-                  Effect.catchIf(
-                    error => error instanceof ForbiddenError,
-                    () => Effect.succeed(false)
-                  )
-                )
-              )
-
-          return yield* sizesOf(db, { runnerId, workspaceIds })
+          return yield* sizesOf(db, { runnerId, workspaceIds: yield* servedWorkspacesReadBy(actor, runner) })
         }),
       environments: (actor, runnerId, query) =>
         Effect.gen(function* () {
@@ -5580,6 +5596,12 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runner)
           yield* recordEnvironmentEnds(db, { runnerId, workspaceIds: yield* workspaceIdsOf(runner), ends })
+        }),
+      reportUnclaimedEnvironment: (actor, runnerId, reported) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireRunnerCredential(actor, runner)
+          yield* recordUnclaimedEnvironment(db, { runnerId, workspaceIds: yield* workspaceIdsOf(runner), reported })
         }),
       saveCheckpoint: (actor, runnerId, { lease, checkpoint }) =>
         Effect.gen(function* () {

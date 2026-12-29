@@ -16,6 +16,7 @@ import { ProjectPlatform } from './project-platform'
 import type { ResourcePool } from './resource-class'
 import { TaskKey } from './task-key'
 import { RunnerRepoBindingCapability } from './repo-binding'
+import { UnclaimedEnvironments } from './runner-environment'
 import {
   HarnessHoldReasons,
   LoopStep,
@@ -909,6 +910,8 @@ export const Runner = Schema.Struct({
   explicitSettings: Schema.optionalKey(Schema.Array(Schema.Literals(RunnerSettingNames))),
   /** What the Runner last reported it applies. */
   appliedSettings: Schema.optionalKey(RunnerAppliedSettings),
+  /** Only in the answer for one Runner. */
+  unclaimedEnvironments: Schema.optionalKey(UnclaimedEnvironments),
   lastHeartbeatAt: Schema.optionalKey(Timestamp),
   createdByUserId: Schema.optionalKey(Id),
   createdAt: Timestamp,

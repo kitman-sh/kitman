@@ -1,5 +1,12 @@
 import { TestFailure } from '@kitman/core/test-failure'
-import type { ResourcePool, VerificationWorkUnit, WorkUnit, WorkUnitClaimResult } from '@kitman/core'
+import type {
+  ReportedUnclaimedEnvironment,
+  ResourcePool,
+  VerificationWorkUnit,
+  WorkUnit,
+  WorkUnitClaimResult
+} from '@kitman/core'
+import { toEpochMillis } from '@kitman/core/time'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Clock from 'effect/Clock'
@@ -8,6 +15,7 @@ import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
+import * as FileSystem from 'effect/FileSystem'
 import * as Scope from 'effect/Scope'
 import { TestClock } from 'effect/testing'
 import { describe, expect, it } from '@effect/vitest'
@@ -35,6 +43,7 @@ import { AgentStepFailure } from './agent-step-attempt'
 import { checksRunningOf, makeChecksUnderWay } from './checks-under-way'
 import { claimWatch } from './claim-watch'
 import { runProcess } from './command'
+import { makeEnvironmentReports } from './environment-reports'
 import { makeLocalVerificationQueue } from './local-verification-queue'
 import { processAlive, stopProcess } from './detached-process.test-support'
 import { workProcessesByEnvironment, workUnitProcessEnvironment } from './step-processes'
@@ -95,6 +104,70 @@ describe('runReplica', () => {
       expect(result).toEqual({ status: 'completed', workUnitId: 'work-1' })
       expect(calls).toEqual(['claim', 'execute', 'complete', 'finished'])
     })
+  )
+
+  it.live(
+    'completes work while Kitman takes no report of its Environment, and has each taken once afterwards',
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: 'kitman-reports-' })
+        const taken: ReportedUnclaimedEnvironment[] = []
+        const refused = yield* Deferred.make<void>()
+        let isCutOff = true
+        let completed = false
+
+        const { want } = yield* makeEnvironmentReports({
+          directory,
+          isAlone: () => true,
+          running: Effect.succeed([]),
+          report: reported =>
+            Effect.suspend(() => {
+              if (isCutOff)
+                return Effect.andThen(
+                  Deferred.succeed(refused, undefined),
+                  Effect.fail(new ControlFault({ message: 'socket closed' }))
+                )
+              taken.push(reported)
+
+              return Effect.void
+            })
+        })
+
+        const control: RunnerReplicaControl = {
+          heartbeatReplica: () => Effect.void,
+          claim: () => Effect.succeed({ workUnit: work }),
+          heartbeatWork: () => Effect.void,
+          complete: () => Effect.sync(() => void (completed = true)),
+          releaseUnstarted: () => Effect.void,
+          release: () => Effect.void
+        }
+
+        yield* runReplica(control, {
+          execute: () =>
+            Effect.gen(function* () {
+              const wanted = yield* want({ kind: 'after_merge', repoBindingId: 'repo-1', workUnitId: work.id })
+              yield* Effect.sleep('10 millis')
+              yield* wanted.started('vm-1')
+              yield* Effect.sleep('10 millis')
+
+              return { status: 'completed' as const }
+            }).pipe(Effect.scoped)
+        })
+        expect(completed).toBe(true)
+        yield* Deferred.await(refused)
+        expect(taken).toEqual([])
+
+        const backAt = yield* Clock.currentTimeMillis
+        isCutOff = false
+        yield* Effect.sleep('20 millis').pipe(Effect.repeat({ until: () => taken.length >= 3 }))
+
+        expect(taken.map(({ state }) => state)).toEqual(['wanted', 'started', 'ended'])
+        const times = taken.map(({ at }) => toEpochMillis(at))
+        expect(new Set(times).size).toBe(3)
+        expect(times).toEqual(times.toSorted((a, b) => a - b))
+        expect(Math.max(...times)).toBeLessThanOrEqual(backAt)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    30_000
   )
 
   it.effect('reaps the processes of work that completed before it reports the outcome', () =>

@@ -1,0 +1,329 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "32bb1ce3-a312-4ca2-aec2-eecb71be09c2",
+  "prevIds": [
+    "09061c44-d9cb-49d2-9f87-2e6c0972fbde"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_unclaimed_environments"
+      ],
+      "writes": [
+        "s|tbl|public.runner_unclaimed_environments",
+        "n|tbl|public.runner_unclaimed_environments",
+        "e|tbl|public.runner_unclaimed_environments",
+        "n|rel|public.runner_unclaimed_environments",
+        "n|type|public.runner_unclaimed_environments",
+        "n|rel|public.runner_unclaimed_environments_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "runner_unclaimed_environments",
+        "runner_unclaimed_environments_repo_binding_idx"
+      ],
+      "writes": [
+        "s|idx|public.runner_unclaimed_environments_repo_binding_idx",
+        "n|idx|public.runner_unclaimed_environments_repo_binding_idx",
+        "e|idx|public.runner_unclaimed_environments_repo_binding_idx",
+        "n|rel|public.runner_unclaimed_environments_repo_binding_idx"
+      ],
+      "reads": [
+        "n|tbl|public.runner_unclaimed_environments",
+        "n|sch|public",
+        "n|col|public.runner_unclaimed_environments.repo_binding_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_unclaimed_environments"
+      ],
+      "writes": [
+        "s|fk|public.runner_unclaimed_environments.runner_unclaimed_environments_runner_id_runners_id_fkey",
+        "n|fk|public.runner_unclaimed_environments.runner_unclaimed_environments_runner_id_runners_id_fkey",
+        "e|fk|public.runner_unclaimed_environments.runner_unclaimed_environments_runner_id_runners_id_fkey",
+        "n|con|public.runner_unclaimed_environments.runner_unclaimed_environments_runner_id_runners_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_unclaimed_environments",
+        "n|sch|public",
+        "n|tbl|public.runners",
+        "n|sch|public",
+        "n|col|public.runner_unclaimed_environments.runner_id",
+        "n|col|public.runners.id",
+        "e|uniqueness|public.runners.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "runner_unclaimed_environments"
+      ],
+      "writes": [
+        "s|fk|public.runner_unclaimed_environments.runner_unclaimed_environments_0w5167zNcnJf_fkey",
+        "n|fk|public.runner_unclaimed_environments.runner_unclaimed_environments_0w5167zNcnJf_fkey",
+        "e|fk|public.runner_unclaimed_environments.runner_unclaimed_environments_0w5167zNcnJf_fkey",
+        "n|con|public.runner_unclaimed_environments.runner_unclaimed_environments_0w5167zNcnJf_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.runner_unclaimed_environments",
+        "n|sch|public",
+        "n|tbl|public.repo_bindings",
+        "n|sch|public",
+        "n|col|public.runner_unclaimed_environments.repo_binding_id",
+        "n|col|public.repo_bindings.id",
+        "e|uniqueness|public.repo_bindings.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "runner_unclaimed_environments",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "runner_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "repo_binding_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "work_unit_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "environment",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "wanted_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "started_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "ended_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "runner_unclaimed_environments_repo_binding_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "repo_binding_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "runner_unclaimed_environments_runner_id_runners_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "runner_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runners",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "runner_unclaimed_environments_0w5167zNcnJf_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_binding_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repo_bindings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runner_unclaimed_environments",
+        "name": "runner_unclaimed_environments_pkey",
+        "columns": [
+          "runner_id",
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

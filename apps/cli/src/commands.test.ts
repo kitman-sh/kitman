@@ -3214,6 +3214,52 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner show lists the Environments a Runner wants or runs without a claim, once Kitman says them', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let unclaimedEnvironments: object | undefined
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          return pathname === '/v1/runners/runner-1/state'
+            ? Response.json({ ...runner(), unclaimedEnvironments })
+            : new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const show = run(['runner', 'show', 'runner-1', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        const since = '2026-12-28T10:00:00.000Z'
+        const repository = { repoBindingId: 'repo-1', host: 'github.com', owner: 'acme', name: 'platform' }
+
+        yield* show
+        unclaimedEnvironments = {
+          items: [
+            { kind: 'after_merge', repository: { ...repository, pathPrefix: 'web' }, state: 'wanted', since },
+            { kind: 'preparation', repository, state: 'running', since }
+          ],
+          hidden: 2
+        }
+        yield* show
+
+        const [before, listed] = yield* loggedLines
+
+        expect(before).not.toContain('unclaimedEnvironments')
+        expect(decodeJsonStringSync(listed ?? '')).toMatchObject({
+          items: [
+            {
+              unclaimedEnvironments: `after-merge for acme/platform/web wanted since ${since}, preparation for acme/platform running since ${since}, 2 in repositories you may not see`
+            }
+          ]
+        })
+      })
+    )
+  )
+
   it.live('runner settings sets memory and processor, says they start nothing yet, and reads them back', () =>
     cliTest(() =>
       Effect.gen(function* () {
