@@ -1,5 +1,7 @@
 import { createId } from '@kitman/core/id'
-import { narratePmFacts, pmFactDetails } from '@kitman/core/narration'
+import type { EntityRef } from '@kitman/core'
+import { narratedPmFactParts, narratePmFacts, pmFactDetails } from '@kitman/core/narration'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { tokenCountWords } from '@kitman/core/tokens'
 import type { KitmanEffectClient, PmRunStarted, PmShow, PmTokens } from '@kitman-sh/sdk/effect'
 import * as Console from 'effect/Console'
@@ -77,6 +79,36 @@ const detailLines = ({ fact, reason, failure }: PmShow['actions']['items'][numbe
     ? []
     : pmFactDetails(fact, [reason, failure?.summary]).map(detail => `    Details: ${terminalText(detail)}`)
 
+/** The command that opens what an action names; undefined when there is none or its reader may not open it. */
+const openCommand = (ref: EntityRef) => {
+  if (ref.name === null) return undefined
+
+  switch (ref.kind) {
+    case 'task':
+      return `kitman task show ${ref.key}`
+    case 'run':
+      return `kitman run show ${ref.id}`
+    case 'mission':
+      return `kitman mission show ${ref.id}`
+    case 'vision':
+      return `kitman pm show ${ref.id}`
+    case 'runner':
+      return `kitman runner show ${ref.id}`
+    default:
+      return undefined
+  }
+}
+
+const openLines = ({ fact, refs }: PmShow['actions']['items'][number]) => {
+  if (fact === undefined || fact.kind === 'legacy') return []
+
+  const commands = narratedPmFactParts({ fact, refs: refs ?? [] })
+    .map(part => (RuntimeType.isString(part) ? undefined : openCommand(part.ref)))
+    .filter(command => command !== undefined)
+
+  return commands.length === 0 ? [] : [`    Open: ${terminalText([...new Set(commands)].join(', '))}`]
+}
+
 const versionWords = (version: string | undefined) => version ?? 'an unversioned build'
 
 const runVersionLine = (run: NonNullable<PmShow['runs']>[number]) =>
@@ -128,6 +160,7 @@ export const pmShowLines = (subject: { readonly kind: string; readonly name: str
     pm.actions.items.length === 0 ? 'Actions: none' : 'Actions:',
     ...pm.actions.items.flatMap(action => [
       `  ${action.at}  ${action.kind}  ${action.subject.type} ${action.subject.id}: ${actionWords(action)}`,
+      ...openLines(action),
       ...detailLines(action),
       ...failureLines(action.failure)
     ]),

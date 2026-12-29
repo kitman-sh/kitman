@@ -1,5 +1,4 @@
 import {
-  action,
   activateMission,
   capabilitiesOf,
   claimMissionPm,
@@ -23,17 +22,19 @@ import {
   StepFailed,
   stopChild
 } from '@kitman-sh/sdk/loop'
-import type { PmFact } from '@kitman/core'
+import type { PmFact, PmPlanFailure } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import conductor from './conductor'
 import plan from './plan'
+import { action } from './pm-action'
 import { pmAnswerOf, pmAsk } from './pm-ask'
 import { hostFailureOf, hostOutages } from './pm-host-outage'
 import pmMission, { startReadyGate, steeredTurn } from './pm-mission'
 import { proposeMissions } from './pm-proposals'
+import { clipped } from './pm-reason'
 import { standingOf } from './pm-standing'
 
 const Input = Schema.Struct({
@@ -87,7 +88,10 @@ const childChanges = {
 
 type ChildChange = keyof typeof childChanges
 
-type ChildFact = Extract<PmFact, { readonly childRunId: string }>
+type MissionFact = Extract<
+  PmFact,
+  { readonly childRunId: string } | { readonly kind: 'plan_failed' | 'plan_not_asked' | 'mission_activated' }
+>
 
 const text = flow(Schema.decodeUnknownOption(Schema.String), Option.getOrUndefined)
 
@@ -132,6 +136,35 @@ const proposalUnread: Advice = {
 
 /** Activation refusals that leave this PM nothing to ask: the Mission moved on, left it, or is hidden from it. */
 const lostMission: ReadonlySet<string> = new Set(['mission_not_planned', 'not_the_pm', 'not_found'])
+
+const failureWords = (failure: PmPlanFailure) => {
+  const coded = (words: string, code = 'refused') => `${words} (${code})`
+
+  switch (failure.kind) {
+    case 'not-a-plan':
+      return `its Run ${failure.runId} is no Plan Run`
+    case 'run-ended': {
+      const words = `its Plan Run ${failure.runId} ${failure.status}`
+
+      return failure.code === undefined ? words : coded(words, failure.code)
+    }
+
+    case 'run-gone':
+      return `its Plan Run ${failure.runId} is gone`
+    case 'no-gate':
+      return `its Plan Run ${failure.runId} filed no gate Task`
+    case 'no-tasks':
+      return `its Plan Run ${failure.runId} filed no Tasks besides its gate Task`
+    case 'activation-refused':
+      return coded('Kitman refused to set it active', failure.code)
+    case 'proposal-unread':
+      return coded('Kitman could not read its accepted Proposal', failure.code)
+    case 'start-refused':
+      return coded('Kitman refused to start its Plan Run', failure.code)
+  }
+}
+
+const codeOf = ({ code }: StepFailed) => (code === undefined ? undefined : { code })
 
 type Accepted = { readonly missionId: string; readonly proposalId: string; readonly revision: number }
 
@@ -190,18 +223,14 @@ export default defineLoop({
         }
       )
 
-      const journal = (name: string, fact: ChildFact, at?: string) =>
+      const journal = (name: string, fact: MissionFact, at?: string, kind: string = fact.kind) =>
         action(name, {
           v: 1,
-          kind: fact.kind,
+          kind,
           subject: { type: 'mission', id: fact.missionId },
           fact,
           ...(at === undefined ? undefined : { at })
         })
-
-      /** An action no typed fact tells yet, in the words a reader sees in its Details. */
-      const told = (name: string, kind: string, id: string, reason: string) =>
-        action(name, { v: 1, kind, subject: { type: 'mission', id }, reason })
 
       /**
        * Takes in the Mission's Runs that a Runner's host failed before the PM read its Events, such as before it was
@@ -321,15 +350,17 @@ export default defineLoop({
         })
 
       // The failure reaches the Mission's readers and the lead, who may not see the Plan's Team: name codes, never its summary.
-      const planFailed = (accepted: Accepted, attempt: string, failure: string, advice: Advice) =>
+      const planFailed = (accepted: Accepted, attempt: string, failure: PmPlanFailure, advice: Advice) =>
         Effect.gen(function* () {
           if (ended !== undefined) return
 
-          yield* told(`plan_failed:${attempt}`, 'plan_failed', accepted.missionId, failure)
+          const about = { missionId: accepted.missionId, failure }
+
+          yield* journal(`plan_failed:${attempt}`, { kind: 'plan_failed', ...about })
 
           const opened = yield* pmAsk(`plan_again:${attempt}`, {
             kind: 'mission_scope',
-            prompt: `Planning Mission ${accepted.missionId} failed: ${failure}. It stays planned. Plan it again, or will you plan it?`,
+            prompt: `Planning Mission ${accepted.missionId} failed: ${failureWords(failure)}. It stays planned. Plan it again, or will you plan it?`,
             options: [planAgain, planItYourself],
             recommendation: advice.recommendation,
             reason: advice.reason,
@@ -342,11 +373,11 @@ export default defineLoop({
           )
 
           if ('refused' in opened)
-            return yield* told(
+            return yield* journal(
               `not_asked:${attempt}`,
-              'not_asked',
-              accepted.missionId,
-              `Not asked: Kitman refused its Question (${opened.refused}): ${failure}`
+              { kind: 'plan_not_asked', ...about, detail: clipped(opened.refused) },
+              undefined,
+              'not_asked'
             )
 
           asked.set(opened.questionId, accepted)
@@ -356,25 +387,30 @@ export default defineLoop({
         Effect.gen(function* () {
           const { runId } = result
           const attempt = `${accepted.missionId}:${runId}`
-          const failed = (failure: string, advice = retry) => planFailed(accepted, attempt, failure, advice)
+          const failed = (failure: PmPlanFailure, advice = retry) => planFailed(accepted, attempt, failure, advice)
 
           const mission = yield* stillPlanned(accepted.missionId, `planned:${runId}`)
 
           if (mission === undefined) return
 
-          if (result.loop !== plan.id) return yield* failed(`its Run ${runId} is no Plan Run`)
+          if (result.loop !== plan.id) return yield* failed({ kind: 'not-a-plan', runId })
 
           if (result.status !== 'completed') {
             const code = result.failure?.code
 
-            return yield* failed(`its Plan Run ${runId} ${result.status}${code === undefined ? '' : ` (${code})`}`)
+            return yield* failed({
+              kind: 'run-ended',
+              runId,
+              status: result.status,
+              ...(code === undefined ? undefined : { code })
+            })
           }
 
-          if (mission.gateTaskId === undefined) return yield* failed(`its Plan Run ${runId} filed no gate Task`)
+          if (mission.gateTaskId === undefined) return yield* failed({ kind: 'no-gate', runId })
 
           // An Output too large to carry says nothing of what it filed; the gate Task Plan files with its Tasks does.
           if (result.outputTooLarge !== true && !filedBesidesGate(result.output, mission.gateTaskId))
-            return yield* failed(`its Plan Run ${runId} filed no Tasks besides its gate Task`)
+            return yield* failed({ kind: 'no-tasks', runId })
 
           const activated = yield* activateMission(`activate:${accepted.missionId}:${runId}`, accepted.missionId).pipe(
             Effect.catchTag('StepFailed', failure => Effect.succeed(failure))
@@ -384,17 +420,16 @@ export default defineLoop({
             if (activated.code !== undefined && lostMission.has(activated.code)) return
 
             return yield* activated.code === 'mission_has_no_gate'
-              ? failed(`its Plan Run ${runId} filed no gate Task`)
-              : failed(`Kitman refused to set it active (${activated.code ?? 'refused'})`, activationRefused)
+              ? failed({ kind: 'no-gate', runId })
+              : failed({ kind: 'activation-refused', runId, ...codeOf(activated) }, activationRefused)
           }
 
           if (activated.activated)
-            yield* told(
-              `mission_activated:${accepted.missionId}`,
-              'mission_activated',
-              accepted.missionId,
-              `Its Plan Run ${runId} filed its Tasks and gate Task`
-            )
+            yield* journal(`mission_activated:${accepted.missionId}`, {
+              kind: 'mission_activated',
+              missionId: accepted.missionId,
+              runId
+            })
 
           if (!driving.has(accepted.missionId)) yield* start(accepted.missionId, 'mission-active', cursor)
         })
@@ -405,7 +440,7 @@ export default defineLoop({
           const result = yield* read.pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
 
           if (result === undefined && (yield* stillPlanned(accepted.missionId, `gone:${runId}`)) !== undefined)
-            yield* planFailed(accepted, `${accepted.missionId}:${runId}`, `its Plan Run ${runId} is gone`, retry)
+            yield* planFailed(accepted, `${accepted.missionId}:${runId}`, { kind: 'run-gone', runId }, retry)
 
           return result
         })
@@ -433,12 +468,7 @@ export default defineLoop({
           )
 
           if (revision instanceof StepFailed)
-            return yield* planFailed(
-              accepted,
-              name,
-              `Kitman could not read its accepted Proposal (${revision.code ?? 'refused'})`,
-              proposalUnread
-            )
+            return yield* planFailed(accepted, name, { kind: 'proposal-unread', ...codeOf(revision) }, proposalUnread)
 
           const { promise, scope, teamId } = revision.mission
 
@@ -462,12 +492,7 @@ export default defineLoop({
           ).pipe(Effect.catchTag('StepFailed', failure => Effect.succeed(failure)))
 
           if (started instanceof StepFailed)
-            return yield* planFailed(
-              accepted,
-              name,
-              `Kitman refused to start its Plan Run (${started.code ?? 'refused'})`,
-              startRefused
-            )
+            return yield* planFailed(accepted, name, { kind: 'start-refused', ...codeOf(started) }, startRefused)
 
           return yield* follow(accepted, started.runId)
         })
