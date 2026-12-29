@@ -261,6 +261,34 @@ describe('extends', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('merges private hosts once each, apart from a plain host of the same name', () =>
+    Effect.gen(function* () {
+      const { base } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config(
+          "{ extends: ['./shared'], network: ['db.internal', { host: 'db.internal', private: true }] }"
+        ),
+        'shared/kitman.config.ts': config(
+          "{ network: [{ host: 'db.internal', private: true }, { host: '10.0.0.4:5432', private: true }] }"
+        )
+      })
+
+      const { profile, sources } = yield* resolveRepositoryConfig(root, 'kitman.config.ts')
+
+      expect(profile.network).toEqual([
+        'db.internal',
+        { host: 'db.internal', private: true },
+        { host: '10.0.0.4:5432', private: true }
+      ])
+      expect(sources.network).toEqual({
+        'db.internal': 'kitman.config.ts',
+        'db.internal (private)': 'kitman.config.ts',
+        '10.0.0.4:5432 (private)': 'shared/kitman.config.ts'
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('names the config each resolved entry comes from', () =>
     Effect.gen(function* () {
       const { base, cache } = yield* scratch

@@ -300,6 +300,18 @@
         "_tag": "Success",
         "value": {}
       },
+      "pm_standing/pm-standing/1": {
+        "_tag": "Success",
+        "value": {
+          "driven": false
+        }
+      },
+      "blockers_in_base/blockers/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "none"
+        }
+      },
       "proposal/proposal/1": {
         "_tag": "Success",
         "value": {
@@ -573,6 +585,25 @@
           "outcome": "stopped"
         }
       },
+      "landing_grounds/landing/1": {
+        "_tag": "Success",
+        "value": {
+          "readAt": "2026-01-01T00:00:00.000Z",
+          "head": "head-of-change-request",
+          "baseHead": "base-of-change-request",
+          "behind": false,
+          "runnerVersions": {
+            "oldest": "0.1.0",
+            "newest": "0.1.0"
+          },
+          "blocker": {
+            "taskId": "blocker",
+            "done": false,
+            "closed": false,
+            "parked": false
+          }
+        }
+      },
       "propose_lesson/lesson/1": {
         "_tag": "Success",
         "value": {
@@ -591,6 +622,13 @@
         "value": {
           "questionId": "test-question/asked",
           "runId": "test-run"
+        }
+      },
+      "withdraw_question/question-withdrawn/1": {
+        "_tag": "Success",
+        "value": {
+          "questionId": "test-question/asked",
+          "withdrawn": true
         }
       },
       "record_measure/measured/1": {
@@ -667,6 +705,10 @@
           "status": "running",
           "startedByRunId": "test-run"
         }
+      },
+      "run_artifact/run-artifact/1": {
+        "_tag": "Success",
+        "value": {}
       },
       "file_kitman_bug/bug-filed/1": {
         "_tag": "Success",
@@ -872,6 +914,12 @@
       "files": 199
     },
     "split": {},
+    "pmStood": {
+      "driven": false
+    },
+    "blockers": {
+      "status": "none"
+    },
     "missionProposal": {
       "proposalId": "proposal-1",
       "visionId": "vision",
@@ -1055,6 +1103,22 @@
     "idleStopped": {
       "outcome": "stopped"
     },
+    "landing": {
+      "readAt": "2026-01-01T00:00:00.000Z",
+      "head": "head-of-change-request",
+      "baseHead": "base-of-change-request",
+      "behind": false,
+      "runnerVersions": {
+        "oldest": "0.1.0",
+        "newest": "0.1.0"
+      },
+      "blocker": {
+        "taskId": "blocker",
+        "done": false,
+        "closed": false,
+        "parked": false
+      }
+    },
     "lesson": {
       "status": "proposed",
       "memoryId": "memory-lesson-1"
@@ -1065,6 +1129,10 @@
     "asked": {
       "questionId": "test-question/asked",
       "runId": "test-run"
+    },
+    "questionWithdrawn": {
+      "questionId": "test-question/asked",
+      "withdrawn": true
     },
     "measured": {
       "at": "1970-01-01T00:00:00.000Z",
@@ -1115,7 +1183,8 @@
         "loop": "plan",
         "status": "running",
         "startedByRunId": "test-run"
-      }
+      },
+      "artifact": {}
     },
     "bugFiled": {
       "blockerTaskId": "kitman-bug:mission",
@@ -1521,6 +1590,22 @@
       "result": {}
     },
     {
+      "name": "pm-standing",
+      "kind": "pm_standing",
+      "status": "succeeded",
+      "result": {
+        "driven": false
+      }
+    },
+    {
+      "name": "blockers",
+      "kind": "blockers_in_base",
+      "status": "succeeded",
+      "result": {
+        "status": "none"
+      }
+    },
+    {
       "name": "proposal",
       "kind": "proposal",
       "status": "succeeded",
@@ -1853,6 +1938,27 @@
       }
     },
     {
+      "name": "landing",
+      "kind": "landing_grounds",
+      "status": "succeeded",
+      "result": {
+        "readAt": "2026-01-01T00:00:00.000Z",
+        "head": "head-of-change-request",
+        "baseHead": "base-of-change-request",
+        "behind": false,
+        "runnerVersions": {
+          "oldest": "0.1.0",
+          "newest": "0.1.0"
+        },
+        "blocker": {
+          "taskId": "blocker",
+          "done": false,
+          "closed": false,
+          "parked": false
+        }
+      }
+    },
+    {
       "name": "lesson",
       "kind": "propose_lesson",
       "status": "succeeded",
@@ -1924,6 +2030,15 @@
       "result": {
         "questionId": "test-question/asked",
         "runId": "test-run"
+      }
+    },
+    {
+      "name": "question-withdrawn",
+      "kind": "withdraw_question",
+      "status": "succeeded",
+      "result": {
+        "questionId": "test-question/asked",
+        "withdrawn": true
       }
     },
     {
@@ -2016,6 +2131,12 @@
         "status": "running",
         "startedByRunId": "test-run"
       }
+    },
+    {
+      "name": "run-artifact",
+      "kind": "run_artifact",
+      "status": "succeeded",
+      "result": {}
     }
   ]
 }

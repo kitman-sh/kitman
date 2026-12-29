@@ -45,7 +45,7 @@ const bunPassed = /^\s*(\d+) pass$/mu
 
 const vitestPassed = /Tests\s.*?(\d+) passed/u
 
-const vitest = (file: string, tests: string) => ['bun', '--bun', 'vitest', 'run', file, '-t', tests]
+const vitest = (files: readonly string[], tests: string) => ['bun', '--bun', 'vitest', 'run', ...files, '-t', tests]
 
 const shellQuoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
 
@@ -91,7 +91,7 @@ test('the outline tests pass on a core other processes keep busy', () => {
 test("the agent-backend renewal tests pass when the renewal's processes start late", () => {
   expectPasses(
     vitest(
-      'packages/agent-runtime/src/agent-backend.test.ts',
+      ['packages/agent-runtime/src/agent-backend.test.ts'],
       'does not wait past the timeout for a renewal that hangs when the Step ends|renews the login while the Step runs'
     ),
     vitestPassed,
@@ -101,7 +101,12 @@ test("the agent-backend renewal tests pass when the renewal's processes start la
 }, 120_000)
 
 const runnerStart = vitest(
-  'apps/cli/src/runner-start.test.ts',
+  [
+    'apps/cli/src/runner-start.startup.test.ts',
+    'apps/cli/src/runner-start.updates.test.ts',
+    'apps/cli/src/runner-start.herdr-core.test.ts',
+    'apps/cli/src/runner-start.herdr-core-systemd.test.ts'
+  ],
   'gives up on a Runner RPC that never opens within its bound|when the Runner RPC refuses it with 403 as it opens|from a heartbeat at once|signs in with its own credential|reports the version it runs on every heartbeat|starts again 10 minutes later'
 )
 

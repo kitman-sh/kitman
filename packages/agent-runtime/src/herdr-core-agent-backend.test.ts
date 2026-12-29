@@ -37,7 +37,7 @@ import { AgentBackend, type AgentBackendRequest } from './agent-backend'
 import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
 import { harnessAdapter } from './harness-adapters'
 import { herdrCoreAgentBackendLayer, paneSettleMs, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
-import { StepProcesses, stepProcessesLayer } from './step-processes'
+import { StepProcesses, stepProcessEnvironment, stepProcessesLayer } from './step-processes'
 import {
   verifyQueueProxiedVariable,
   verifyQueueSocketVariable,
@@ -50,7 +50,7 @@ import { secretFilter } from './srt-step'
 import { proxiedStatus } from './proxied-request.test-support'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 import { connect } from 'node:net'
-import { processAlive, startDetachedGrandchild } from './detached-process.test-support'
+import { processAlive, startDetachedGrandchild, stopProcess } from './detached-process.test-support'
 import { HerdrCore } from './herdr-core-connection'
 import { expectedKitFiles, instructionsBlock, loadableKitmanSkill, teamKit, workspaceKit } from './kit-setup.fixture'
 import { tomlInline } from './kit-setup-materializer'
@@ -518,9 +518,13 @@ const homeFiles = (home: string) =>
     const fs = yield* FileSystem.FileSystem
     const files: Record<string, Uint8Array> = {}
 
-    // The Step brief is not Kit setup; the launch tests check it.
+    // The Step brief and Claude Code's plugins root are not Kit setup; the launch tests check them.
     for (const entry of yield* fs.readDirectory(home, { recursive: true }))
-      if (entry !== 'kitman-brief.md' && (yield* fs.stat(`${home}/${entry}`)).type === 'File')
+      if (
+        entry !== 'kitman-brief.md' &&
+        !entry.startsWith('claude-plugins/') &&
+        (yield* fs.stat(`${home}/${entry}`)).type === 'File'
+      )
         files[entry] = new Uint8Array(yield* fs.readFile(`${home}/${entry}`))
 
     return files
@@ -634,6 +638,85 @@ describe('herdr-core Agent Backend', () => {
         reason: 'harness_error',
         summary: expect.stringContaining('The Harness stopped in its error state before it submitted its Output.')
       })
+    })
+  )
+
+  /** What the failure summary quotes of `screen` once the Harness stops in its error state on it. */
+  const quotedOnError = (screen: string, launch: Partial<AgentBackendRequest['launch']> = {}) =>
+    Effect.gen(function* () {
+      const core = fakeCore({ quietSend: true, screen })
+      const attempt = yield* Effect.forkChild(execute(core, withLaunch(launch, { settled: Effect.succeed(false) })))
+
+      yield* core.answered('terminal.send')
+      yield* core.report('t1', 'error')
+      const ran = yield* Fiber.join(attempt)
+
+      expect(ran).toMatchObject({ status: 'failed', reason: 'harness_error' })
+
+      return ('summary' in ran ? ran.summary : '').split('Its screen ended: ')[1] ?? ''
+    })
+
+  const divider = '─'.repeat(200)
+
+  it.live('quotes the error a Harness in its error state shows above its prompt, not the frame below it', () =>
+    Effect.gen(function* () {
+      const quota = 'Error: Individual quota reached. Please upgrade your subscription to increase your limits.'
+
+      const screen = ['  Reviewing the change…', `  ${quota}`, '', divider, ' > ', divider, '', '', divider]
+        .map(row => row.padEnd(200))
+        .join('\n')
+
+      expect(yield* quotedOnError(screen)).toBe(`Reviewing the change…\n  ${quota}\n >`)
+    })
+  )
+
+  it.live('quotes the last rows of a long screen in its error state, cutting only the first', () =>
+    Effect.gen(function* () {
+      const rows = Array.from({ length: 12 }, (_, n) => `row ${n} ${'x'.repeat(90)}`)
+      const said = yield* quotedOnError(rows.join('\n'))
+      const [first = '', ...whole] = said.split('\n')
+
+      expect(whole).toEqual(rows.slice(-6))
+      expect(first).toMatch(/^row 5 x*…$/)
+      expect(said).toHaveLength(600)
+    })
+  )
+
+  it.live('quotes the start of an error longer than the summary has room for', () =>
+    Effect.gen(function* () {
+      const error = `Error: ${'{"code":429,"reason":"exhausted"} '.repeat(21)}`
+      const said = yield* quotedOnError([error, divider, ' > ', divider].join('\n'))
+
+      expect(said).toBe(`${error.slice(0, 596)}…\n >`)
+      expect(yield* quotedOnError(error)).toBe(`${error.slice(0, 599)}…`)
+    })
+  )
+
+  it.live('leaves no part of a Secret or of a credential in a URL where it cuts a row', () =>
+    Effect.gen(function* () {
+      const lead = `Error: ${'x'.repeat(570)} `
+      const key = 'correct-horse-battery-staple-planted'
+
+      const launch = {
+        secrets: { DEPLOY_KEY: key },
+        secretDestinations: { DEPLOY_KEY: { scope: 'team' as const, hosts: ['deploy.example.com'], version: 'v1' } }
+      }
+
+      const secret = yield* quotedOnError(`${lead}${key} was refused by the server`, launch)
+      const url = yield* quotedOnError(`${lead}https://planted:hunter2-planted@example.com/repo was refused`)
+
+      expect(secret).toBe(`${lead}[Secret DEPLOY_KEY] w…`)
+      expect(url).toContain('[REDACTED:url]')
+      expect(url).not.toContain('planted')
+    })
+  )
+
+  it.live('spends no room on the gaps in a footer below the error', () =>
+    Effect.gen(function* () {
+      const error = 'Error: Individual quota reached.'
+      const footer = `? for shortcuts${' '.repeat(170)}Gemini 4 Neon`
+
+      expect(yield* quotedOnError([error, footer, footer, footer, footer].join('\n'))).toContain(error)
     })
   )
 
@@ -1151,6 +1234,20 @@ describe('herdr-core Agent Backend', () => {
 
       expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'timeout' })
     })
+  )
+
+  it.live('ends the Step at its timeout though a command its agent started never ends, and stops that command', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const input = request({ settled: Effect.succeed(false), executionTimeoutMs: 1_000 })
+      const pid = yield* startDetachedGrandchild(stepProcessEnvironment(input.runnerId, input.attempt.attempt.id))
+
+      yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(pid)))
+      expect(processAlive(pid)).toBe(true)
+
+      expect(yield* execute(core, input)).toMatchObject({ status: 'failed', reason: 'timeout' })
+      expect(processAlive(pid)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
   it.live('launches the harness without web search when a policy blocks it for the Step, and with it otherwise', () =>
@@ -2116,6 +2213,7 @@ describe('herdr-core Agent Backend', () => {
           reapAttempt: () => Effect.succeed([]),
           reapRunner: () => Effect.succeed([]),
           attemptRunning: () => Effect.succeed(false),
+          watchCommands: () => () => Effect.succeed(false),
           problems: Effect.succeed([])
         })
       )
@@ -2238,6 +2336,7 @@ describe('herdr-core Agent Backend', () => {
               Effect.succeed({ DOCKER_HOST: `unix:///runs/${runnerId}/${attemptId}/docker.sock` }),
             reapAttempt: (runnerId, attemptId) => Effect.sync(() => (reaped.push(`${runnerId} ${attemptId}`), [])),
             attemptRunning: () => Effect.succeed(false),
+            watchCommands: () => () => Effect.succeed(false),
             reapRunner: () => Effect.succeed([]),
             problems: Effect.succeed([])
           })

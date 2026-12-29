@@ -11,12 +11,14 @@ import type { GitCredential, RunCheckouts } from './agent-step-executor'
 import { gitAt } from './checkout-git'
 import {
   configProfile,
+  headRef,
   profileAtHeadOf,
   profileNetwork,
   profileRepositories,
   repositoryCommand,
   type ProfileSource,
-  type RepositoryCommandLine
+  type RepositoryCommandLine,
+  type RepositoryNetwork
 } from './repository-profile'
 import type { SecretRegistry } from './secret-proxy'
 
@@ -60,12 +62,9 @@ const listedNames = (listed: readonly FurtherRepository[]) => listed.map(entry =
 export type ApprovedCommand = {
   readonly line: RepositoryCommandLine
   readonly listed: readonly FurtherRepository[]
-  readonly network: readonly string[]
+  readonly network: RepositoryNetwork
   readonly branch: string
 }
-
-/** The full ref: git takes a tag named `origin/<branch>` before the branch. */
-export const headRef = (branch: string) => `refs/remotes/origin/${branch}`
 
 /**
  * What the default branch approves for the command `name`, for which the Run's base branch lists `listed`: a Run can be

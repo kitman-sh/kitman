@@ -17,7 +17,10 @@ import {
   reasonWithSlotsHeld,
   slotsHeld,
   diskLowWords,
+  givenBackWords,
   hostPressureWords,
+  keepsBeingGivenBack,
+  type HeldUnderPressure,
   updateDrainWords,
   unseenWorkWords,
   type ClaimTurn,
@@ -61,11 +64,14 @@ import {
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 import { awaitsDeployApproval } from '../named-deploys'
+import { awaitsRefusedPush } from './refused-push'
 import { attachedWork, unpausedRun } from '../runner-eligibility'
 import {
   ableRunners,
   acceptingReplicasOf,
+  admitsClaimFor,
   agentStepCapabilities,
+  agentStepEnvironment,
   agentStepNeedColumns,
   captureNeed,
   claimantsOf,
@@ -98,23 +104,13 @@ import {
 
 type QueueEntry = Extract<RunWaiting, { kind: 'queue' }>
 
-/** The Harnesses an agent Step may launch on, as `offeredAttempt` reads its choices; null for the default. */
-export const stepHarnesses = sql<readonly (string | null)[] | null>`CASE
-  WHEN ${stepAttempts.startedAt} IS NOT NULL AND ${workUnits.leaseId} IS NULL
-    THEN jsonb_build_array(${stepAttempts.launchJson}->'harness')
-  ELSE coalesce(
-    (SELECT jsonb_agg(choice.value->'harness') FROM jsonb_array_elements(${stepAttempts.launchJson}->'choices') AS choice(value)),
-    jsonb_build_array(${stepAttempts.launchJson}->'harness')
-  )
-END`
-
 const launchedChoice = sql`jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
   'harness', ${stepAttempts.launchJson}->'harness',
   'model', ${stepAttempts.launchJson}->'model'
 )))`
 
 /** What an agent Step may launch on, as `offeredAttempt` reads its choices. */
-const launchable = sql<readonly AgentChoice[]>`CASE
+export const launchable = sql<readonly AgentChoice[]>`CASE
   WHEN ${stepAttempts.startedAt} IS NOT NULL AND ${workUnits.leaseId} IS NULL THEN ${launchedChoice}
   ELSE coalesce(${stepAttempts.launchJson}->'choices', ${launchedChoice})
 END`
@@ -143,16 +139,27 @@ const needsOf = (row: {
   ...projectNeeds(row.stepPlatform)
 })
 
+const heldUnder = ({
+  takesWork,
+  hostPressure
+}: ReturnType<typeof heldBackByHostPressure>[number]): HeldUnderPressure => {
+  if (!takesWork) return 'new work'
+
+  return hostPressure.some(({ code }) => code === 'memory_short') ? 'work that needs an Environment' : 'compute work'
+}
+
 const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
     readonly kind: WorkUnitKind
     readonly sandbox: string | null
     readonly appliesChange: boolean
     readonly usesSurfaces: boolean
+    readonly finishedWork: boolean
     readonly inRepository: boolean
     readonly captures: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean
+    readonly deployCommand: boolean
     readonly deployScriptFound: boolean
     readonly measure: boolean
     readonly resolve: boolean
@@ -161,6 +168,9 @@ const workNeed = (
     readonly surfaces: boolean
     readonly command: boolean
     readonly profile: boolean
+    readonly heldWork: boolean
+    readonly profileOnly: boolean
+    readonly namesSecrets: boolean
     readonly resourceClass: ResourceClass
     readonly requestedByUserId: string | null
     readonly stepPlatform: ProjectPlatform | null
@@ -170,17 +180,18 @@ const workNeed = (
 ): WorkNeed => {
   switch (row.kind) {
     case 'orchestration':
-      return { kind: 'orchestration', openNetwork: row.openNetwork }
+      return { kind: 'orchestration', openNetwork: row.openNetwork, environment: 'programs' }
     case 'agent_step':
       return row.captures
         ? captureNeed
         : {
             kind: 'agent_step',
             pool: resourcePool(row.resourceClass),
-            harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
+            choices: openChoices(stepLaunch(row)),
             sandbox: row.sandbox,
             capabilities: agentStepCapabilities(row),
-            projectPlatform: row.stepPlatform
+            projectPlatform: row.stepPlatform,
+            ...agentStepEnvironment(row)
           }
     case 'verification':
       return verificationNeed(row)
@@ -250,6 +261,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           devIn: kitVersions.workspaceId,
           devStatus: kitVersions.status,
           kind: workUnits.kind,
+          claims: workUnits.leaseAttempt,
           claimRank: workUnits.claimRank,
           ships: claimShips,
           priority: claimPriority,
@@ -300,7 +312,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
                 notExists(parkedOnQuestion(db))
               )
             ),
-            not(awaitsDeployApproval(workUnits.id))
+            not(awaitsDeployApproval(workUnits.id)),
+            not(awaitsRefusedPush(workUnits.id))
           )
         )
 
@@ -411,8 +424,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     /** Whether `runner`, which reaches the work, would claim it now: it takes work, and a Harness Hold leaves a choice open. */
     const claimsOn = (row: Queued, runner: OnlineRunner) => {
-      if (!runner.takesWork) return false
       const need = workNeed(row)
+
+      if (!admitsClaimFor(runner, need)) return false
 
       if (need.kind !== 'agent_step') return true
       const launch = stepLaunch(row)
@@ -429,7 +443,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
     const needsNoSlot = (row: Queued) => {
       const need = workNeed(row)
 
-      return ableOf(row).some(runner => runner.takesWork && takesBesideSlots(runner, need))
+      return ableOf(row).some(runner => admitsClaimFor(runner, need) && takesBesideSlots(runner, need))
     }
 
     const sameLane = (row: Queued, other: Queued) =>
@@ -439,19 +453,31 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     /** Whether a Runner that would claim `row` would also claim `other` now. */
     const sharesClaimingRunner = (row: Queued, other: Queued) => {
+      const need = workNeed(row)
       const others = ableOf(other)
 
       return ableOf(row).some(runner => {
         const same = others.find(each => each.id === runner.id)
 
-        return runner.takesWork && same !== undefined && claimsOn(other, same)
+        return admitsClaimFor(runner, need) && same !== undefined && claimsOn(other, same)
       })
+    }
+
+    /** Which of a Runner's claims takes `row`: one for a slot of its pool, or one of those beside the slots, whatever its pool. */
+    const claimTaking = (row: Queued) => {
+      const beside = needsNoSlot(row)
+
+      if (row.namedDeploy !== null) return beside ? 'deploy' : 'held-deploy'
+
+      if (!beside) return resourcePool(row.resourceClass)
+      const need = workNeed(row)
+
+      return need.kind === 'verification' && need.unnamedDeploy === true ? 'unnamed-deploy' : 'resolve'
     }
 
     const competes = (row: Queued, other: Queued) =>
       other.id === row.id ||
-      (resourcePool(row.resourceClass) === resourcePool(other.resourceClass) &&
-        needsNoSlot(row) === needsNoSlot(other) &&
+      (claimTaking(row) === claimTaking(other) &&
         ((sameLane(row, other) && quotaUntilOf(other) === undefined) || sharesClaimingRunner(row, other)))
 
     // As a claim names its holder: in another Workspace only to its members, and in a private Team only to its own.
@@ -575,7 +601,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
     const unseenBy = (row: Queued) => [
       ...new Set(
         ableOf(row)
-          .filter(runner => runner.takesWork && servesUnseen(row, runner))
+          .filter(runner => admitsClaimFor(runner, workNeed(row)) && servesUnseen(row, runner))
           .map(runner => runner.name)
       )
     ]
@@ -692,7 +718,11 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         ...(movesUpAt === undefined ? undefined : { movesUpAt: movesUpAt.toISOString() }),
         ...(slotByAgingAt === undefined ? undefined : { slotByAgingAt: slotByAgingAt.toISOString() }),
         ...unrunnableOf(row),
-        ...(quotaUntil === undefined ? undefined : { quotaUntil })
+        ...(quotaUntil === undefined ? undefined : { quotaUntil }),
+        // Only a check: other work gives its slot back as it waits, such as on a Question.
+        ...(row.kind === 'verification' && keepsBeingGivenBack(row.claims)
+          ? { givenBack: givenBackWords(row.claims) }
+          : undefined)
       }
 
       const need = workNeed(row)
@@ -714,7 +744,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
               hostPressure: hostPressureWords(
                 pressuredRunners.map(runner => ({
                   name: runner.name,
-                  holds: runner.takesWork ? 'compute work' : 'new work',
+                  holds: heldUnder(runner),
                   pressure: runner.hostPressure
                 }))
               )

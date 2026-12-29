@@ -1,12 +1,10 @@
-import * as BunServices from '@effect/platform-bun/BunServices'
-import { readOutlines, sdkSteps } from '@kitman-sh/sdk/build'
+import { sdkSteps } from '@kitman-sh/sdk/build'
 import { loopManifest } from '@kitman-sh/sdk/loop'
 import type { RunGraphNode } from '@kitman/core'
 import type { LoopOutline, OutlineNode } from '@kitman/core/loop-outline'
 import { runOutline, type ReturnedRun, type RunOutlineNode } from '@kitman/core/run-outline'
 import { describe, expect, it, setDefaultTimeout } from 'bun:test'
 import * as Effect from 'effect/Effect'
-import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import path from 'node:path'
@@ -15,6 +13,7 @@ import deploy from './deploy'
 import errand from './errand'
 import firewatch from './firewatch'
 import hillclimb from './hillclimb'
+import { readKitOutlines } from './outlines.test-support'
 import release from './release'
 import sweep from './sweep'
 import tidy from './tidy'
@@ -43,13 +42,7 @@ const nodesIn = (outline: LoopOutline, { intoSteps = true } = {}): OutlineNode[]
     }
   })
 
-const outlines = Effect.runPromise(
-  Effect.gen(function* () {
-    const path = yield* Path.Path
-
-    return yield* readOutlines(path.resolve(import.meta.dir, '..'))
-  }).pipe(Effect.provide(BunServices.layer))
-)
+const outlines = readKitOutlines()
 
 /** Where each Step and Child Run its `run` can ask for is written, once each. */
 const stepsOf = (outline: LoopOutline) =>
@@ -60,27 +53,27 @@ describe('the shipped Loops read for their outlines', () => {
     const read = await outlines
 
     expect(Object.fromEntries([...read].map(([id, outline]) => [id, stepsOf(outline).size]))).toEqual({
-      backport: 5,
-      build: 71,
+      backport: 7,
+      build: 82,
       deploy: 24,
-      errand: 10,
+      errand: 19,
       'file-tasks': 2,
       firewatch: 11,
-      hillclimb: 46,
+      hillclimb: 56,
       hindsight: 8,
-      land: 7,
-      'land-epic': 4,
-      plan: 63,
+      land: 9,
+      'land-epic': 6,
+      plan: 87,
       'mission-update': 6,
-      pm: 51,
-      'pm-mission': 104,
-      release: 35,
+      pm: 64,
+      'pm-mission': 115,
+      release: 39,
       'release-set': 6,
       research: 8,
-      review: 18,
-      revert: 10,
-      conductor: 171,
-      sweep: 26,
+      review: 20,
+      revert: 13,
+      conductor: 189,
+      sweep: 28,
       'talk-to-pm': 2,
       tidy: 18
     })
@@ -171,11 +164,14 @@ describe('the shipped Loops read for their outlines', () => {
   })
 
   it("nests the outline of a Step the SDK defines, such as Conductor's level, in its node", async () => {
+    const conductorLines = (await Bun.file(path.resolve(import.meta.dir, 'conductor.ts')).text()).split('\n')
+    const calledAt = conductorLines.findIndex(line => line.includes('yield* level({')) + 1
+
     const level = nodesIn((await outlines).get('conductor') ?? []).find(
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/conductor.ts:1054' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: `src/conductor.ts:${calledAt}` })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []
@@ -191,11 +187,14 @@ describe('the shipped Loops read for their outlines', () => {
     const stepsIn = (nodes: LoopOutline) =>
       nodesIn(nodes, { intoSteps: false }).flatMap(node => (node.kind === 'step' ? [node.step] : []))
 
-    expect(stepsIn(outline)).toEqual(['ranged', 'checked', 'seated', 'judged', 'followedUp'])
+    expect(stepsIn(outline)).toEqual(['ranged', 'checked', 'seated', 'checked', 'seated', 'judged', 'followedUp'])
 
-    const many = outline.flatMap(node => (node.kind === 'many' ? [node] : []))
+    const many = nodesIn(outline, { intoSteps: false }).flatMap(node => (node.kind === 'many' ? [node] : []))
 
-    expect(many.map(node => [node.label, stepsIn(node.nodes)])).toEqual([['Effect.forEach(seats)', ['seated']]])
+    expect(many.map(node => [node.label, stepsIn(node.nodes)])).toEqual([
+      ['Effect.forEach(seats)', ['seated']],
+      ['Effect.forEach(seats)', ['seated']]
+    ])
     expect(nodesIn(outline).filter(node => node.kind === 'runtime')).toEqual([])
 
     const endsOf = (step: string) =>
@@ -208,9 +207,9 @@ describe('the shipped Loops read for their outlines', () => {
       )
 
     expect(endsOf('ranged')).toEqual(['ReviewBaseUnpinned', 'ReviewTargetMissing', 'ReviewDiffEmpty', 'Ranged'])
-    expect(endsOf('checked')).toEqual(['Checked'])
+    expect(endsOf('checked')).toEqual(['Checked', 'Checked'])
     // A seat ends with what its Agent answers, a SeatOutput, known only at run time.
-    expect(endsOf('seated')).toEqual(['run time'])
+    expect(endsOf('seated')).toEqual(['run time', 'run time'])
     expect(endsOf('judged')).toEqual(['Reviewed'])
     expect(endsOf('followedUp')).toEqual(['Posted', 'Posted', 'Done | Fixed', 'Done | Built', 'Done'])
     // A revision range ends with its review, and a ChangeRequest after its follow-up.
@@ -235,8 +234,10 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : []))).toEqual([
       'deliverable',
+      'blockersAwaited',
       'reproduced',
       'reproduced',
+      'implemented',
       'implemented',
       'split-filed',
       'rallied',
@@ -267,6 +268,7 @@ describe('the shipped Loops read for their outlines', () => {
     expect([...new Set(ends.flatMap(end => end.failure ?? []))]).toEqual([
       'BuildTargetMissing',
       'BuildOutcomeRefused',
+      'BlockersConflict',
       'BuildBlocked'
     ])
     expect(ends.filter(end => end.statuses === undefined && end.failure === undefined && end.fails !== true)).toEqual(
@@ -274,13 +276,13 @@ describe('the shipped Loops read for their outlines', () => {
     )
   })
 
-  it('shows Release as its eight Steps and every status it can end with, before a Run starts', async () => {
+  it('shows Release as its nine Steps and every status it can end with, before a Run starts', async () => {
     const outline = (await outlines).get('release') ?? []
     const own = nodesIn(outline, { intoSteps: false })
 
     expect([
       ...new Set(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : [])))
-    ]).toEqual(['deploy', 'gate', 'cut', 'adopt', 'notes', 'approve', 'land', 'publish'])
+    ]).toEqual(['ready', 'deploy', 'gate', 'cut', 'notes', 'adopt', 'approve', 'land', 'publish'])
 
     const statuses = new Set(own.flatMap(node => (node.kind === 'end' ? (node.statuses ?? []) : [])))
 
@@ -288,6 +290,8 @@ describe('the shipped Loops read for their outlines', () => {
       new Set([
         'not_due',
         'gate_failed',
+        'services_not_started',
+        'deploy_not_ready',
         'version_taken',
         'nothing_to_release',
         'drafted',
@@ -409,7 +413,7 @@ describe('the shipped Loops read for their outlines', () => {
     ])
   })
 
-  it("shows Plan's four menu choices, its ticket Step as one node marked as many, and every end", async () => {
+  it("shows Plan's four menu choices, each of its ticket Steps as a node marked as many, and every end", async () => {
     const outline = (await outlines).get('plan') ?? []
     const nodes = nodesIn(outline, { intoSteps: false })
 
@@ -428,9 +432,11 @@ describe('the shipped Loops read for their outlines', () => {
           )
         : undefined
     ).toEqual([1, 0, 0, 1])
-    // File mode's refused Inputs, its NeedsDecision, its ReviewNotConverging, file mode's fields outside it and words
-    // missing; then implemented, finished and out of rounds, and failing once the held Tasks are left for pickup.
+    // File mode's refused Inputs, its NeedsDecision, a Run it cannot go on from, its ReviewNotConverging, file mode's
+    // fields outside it and words missing; then implemented, finished and out of rounds, and failing once the held Tasks
+    // are left for pickup.
     expect(nodes.filter(node => node.kind === 'end').map(node => node.fails === true)).toEqual([
+      false,
       false,
       false,
       true,
@@ -443,12 +449,13 @@ describe('the shipped Loops read for their outlines', () => {
       true
     ])
 
-    const many = nodes.filter(node => node.kind === 'many')
+    const many = nodes
+      .filter(node => node.kind === 'many')
+      .map(({ nodes: each }) => [
+        ...new Set(nodesIn(each, { intoSteps: false }).flatMap(node => (node.kind === 'step' ? [node.step] : [])))
+      ])
 
-    expect(many).toMatchObject([
-      { kind: 'many', nodes: [{ kind: 'step', step: 'ticketBuilt', defined: true }] },
-      { kind: 'many', nodes: [{ kind: 'step', step: 'branchVerified', defined: true }] }
-    ])
+    expect(many).toEqual([['ticketBuilt'], ['ticketBased'], ['integrationCaughtUp'], ['branchVerified']])
   })
 
   it('suffixes no Step of Plan by hand', async () => {
@@ -600,11 +607,13 @@ describe("a Run's journal laid over the shipped Loops", () => {
       )
     )
 
-    expect(reviewed.taken).toContain('!reviewedHere && kitmanApproval === undefined && pipeline.approved !== head')
-    expect(looksOf(reviewed)).toEqual(["repeat for (let cycle = 1; next._tag === 'Again'; cycle++) 1"])
+    expect(reviewed.taken).toContain(
+      '!reviewedHere && kitmanApproval === undefined && latestPipeline.approved !== head'
+    )
+    expect(looksOf(reviewed)).toEqual(['repeat for (let cycle = 1; ; cycle++) 1'])
     expect(asked.taken).toEqual([...reviewed.taken, 'else'])
-    expect(looksOf(asked)).toEqual(["repeat for (let cycle = 1; next._tag === 'Again'; cycle++) 1"])
-    expect(looksOf(next)).toEqual(["repeat for (let cycle = 1; next._tag === 'Again'; cycle++) 2"])
+    expect(looksOf(asked)).toEqual(['repeat for (let cycle = 1; ; cycle++) 1'])
+    expect(looksOf(next)).toEqual(['repeat for (let cycle = 1; ; cycle++) 2'])
   })
 
   it("shows Conductor's looks, rounds, hand-back, merge and release as Steps before it starts, and every end", async () => {
@@ -616,8 +625,11 @@ describe("a Run's journal laid over the shipped Loops", () => {
       )
 
     expect(defined(outline)).toEqual([
+      'stopLeftToPerson',
+      'stopAsked',
       'looked',
       'failureRechecked',
+      'stopLeftToPerson',
       'roundAllowed',
       'handedBack',
       'headFixed',
@@ -631,7 +643,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
       'released'
     ])
     expect(outline.filter(node => node.kind === 'repeat').map(node => node.label)).toEqual([
-      "for (let cycle = 1; next._tag === 'Again'; cycle++)"
+      'for (let cycle = 1; ; cycle++)'
     ])
 
     const looked = nodesIn(outline).find(node => node.kind === 'step' && node.step === 'looked')
@@ -639,6 +651,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
 
     expect(new Set(defined(inLook))).toEqual(
       new Set([
+        'stopLeftToPerson',
         'pushShown',
         'pushSeen',
         'reviewReused',
@@ -649,6 +662,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
         'caughtUp',
         'runnerStopped',
         'targetChecked',
+        'failureRechecked',
         'waitedOut',
         'answered',
         'forgeRechecked',

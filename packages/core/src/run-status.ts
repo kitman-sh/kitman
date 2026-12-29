@@ -153,7 +153,7 @@ const shownAs = (input: RunStatusInput, { state, summary }: RunDisplay, retries:
   }
 }
 
-/** A Run's projected status: the display state `runDisplay` gives it, entered at `since` (ADR-0117). */
+/** A Run's projected status: the display state `runDisplay` gives it, entered at `since` (ADR-0144). */
 export const projectRunStatus = (
   input: RunStatusInput,
   display: RunDisplay,

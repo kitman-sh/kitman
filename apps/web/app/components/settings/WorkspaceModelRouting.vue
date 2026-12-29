@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ModelProvider, ModelTier, RoutingPosture, WorkDomain, WorkspaceModelRoutingPolicy } from '@kitman/core'
+import type { ModelProvider, ModelTier, RoutingPosture, WorkDomain } from '@kitman/core'
 import { BrowserRequestError } from '~/utils/browser-request'
 import {
   addCustomModelToPolicy,
@@ -10,6 +10,7 @@ import {
   groupModelsByHarness,
   harnessLabel,
   livePreviewCells,
+  missingSignInsText,
   normalizeModelRoutingPolicy,
   policiesEqual,
   postureOptions,
@@ -179,16 +180,7 @@ const failure = computed(() => {
 const savePolicy = async () => {
   if (!dirty.value || !editable.value) return
 
-  const payload: WorkspaceModelRoutingPolicy = {
-    posture: draft.value.posture,
-    disabledHarnesses: [...draft.value.disabledHarnesses],
-    disabledModels: [...draft.value.disabledModels],
-    customModels: [...draft.value.customModels],
-    overrides: { ...draft.value.overrides },
-    crossVendorReview: draft.value.crossVendorReview
-  }
-
-  await saveMutation.mutateAsync({ modelRouting: payload }).then(
+  await saveMutation.mutateAsync({ modelRouting: normalizeModelRoutingPolicy(draft.value) }).then(
     () => {
       toast.add({ title: 'Model routing saved', color: 'success', icon: 'i-lucide-check' })
     },
@@ -445,6 +437,9 @@ const savePolicy = async () => {
                     size="sm"
                     :label="availabilityBadge(cell.availability).label"
                   />
+                  <p v-if="missingSignInsText(cell) !== undefined" class="mt-1 text-xs text-muted">
+                    {{ missingSignInsText(cell) }}
+                  </p>
                 </td>
               </tr>
             </tbody>

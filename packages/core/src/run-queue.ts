@@ -1,4 +1,5 @@
 import type { RunsAhead } from './projected-status'
+import type { ProviderSignIn } from './runner-eligibility'
 import { toDate, toIso } from './time'
 import { projectPlatformNames, type ProjectPlatform } from './project-platform'
 import type { ResourcePool } from './resource-class'
@@ -257,6 +258,8 @@ export interface QueuePlace {
   readonly diskLow?: string
   /** Why every Runner that could run it holds it back under host pressure, which its place would hide. */
   readonly hostPressure?: string
+  /** That Runners keep claiming the check and giving it back, which its place would hide. */
+  readonly givenBack?: string
 }
 
 /** A Run a Runner draining for an update waits for, as its Task key and Loop name it. */
@@ -296,6 +299,7 @@ export type RunnerCapability =
   | 'profile'
   | 'isolate'
   | 'applyChange'
+  | 'finishedWork'
 
 /** Why an online Runner that reaches a Work Unit cannot run it. */
 export type RunnerLack =
@@ -304,9 +308,19 @@ export type RunnerLack =
   | { readonly kind: 'agent_steps' }
   /** The platform the project needs. */
   | { readonly kind: 'platform'; readonly platform: ProjectPlatform }
-  /** None of the Harnesses the Step may launch on; an empty list is a Step that launches on the default Harness. */
-  | { readonly kind: 'harness'; readonly harnesses: readonly string[] }
+  /**
+   * None of the choices the Step may launch on, for want of `harnesses`, of the sign-ins `signIns` or of a provider in
+   * the name of `models`; with none of them, it launches on the default Harness.
+   */
+  | {
+      readonly kind: 'harness'
+      readonly harnesses: readonly string[]
+      readonly signIns?: readonly ProviderSignIn[]
+      readonly models?: readonly string[]
+    }
   | { readonly kind: 'sandbox'; readonly sandbox: string }
+  /** The Loop opens the network, and the Runner runs its programs in `vm`. */
+  | { readonly kind: 'open_network_in_vm' }
 
 /** An online Runner that reaches a Work Unit and cannot run it, with the kitman it last reported. */
 export interface LackingRunner {
@@ -331,7 +345,8 @@ const capabilityWords: Record<RunnerCapability, string> = {
   command: 'commands',
   profile: 'work that reads kitman.config.ts',
   isolate: 'isolated checks',
-  applyChange: 'applyChange Steps'
+  applyChange: 'applyChange Steps',
+  finishedWork: 'Steps whose finished work waits to be pushed'
 }
 
 const noRunnerWords: Record<NoRunner, string> = {
@@ -358,6 +373,26 @@ const kitmanOf = (runner: Pick<LackingRunner, 'version'>) =>
 const listed = (words: readonly string[]) =>
   words.length <= 1 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`
 
+/** The sign-ins missing for a choice, each as its provider on its Harness. */
+export const signInWords = (signIns: readonly ProviderSignIn[]) =>
+  listed(signIns.map(({ harness, provider }) => `${provider} on ${harness}`))
+
+const harnessLackWords = ({
+  harnesses,
+  signIns = [],
+  models = []
+}: Extract<RunnerLack, { readonly kind: 'harness' }>) => {
+  const words = [
+    ...(harnesses.length === 0 ? [] : [`has none of its Harnesses (${listed(harnesses)})`]),
+    ...(signIns.length === 0 ? [] : [`is not signed in to ${signInWords(signIns)}`]),
+    ...(models.length === 0
+      ? []
+      : [`cannot launch ${listed(models)}, which ${models.length === 1 ? 'names' : 'name'} no provider`])
+  ]
+
+  return words.length === 0 ? 'has no default Harness' : listed(words)
+}
+
 const lackWords = (runner: LackingRunner) => {
   switch (runner.lack.kind) {
     case 'capability':
@@ -367,11 +402,11 @@ const lackWords = (runner: LackingRunner) => {
     case 'platform':
       return `runs no ${projectPlatformNames[runner.lack.platform]} projects`
     case 'harness':
-      return runner.lack.harnesses.length === 0
-        ? 'has no default Harness'
-        : `has none of its Harnesses (${listed(runner.lack.harnesses)})`
+      return harnessLackWords(runner.lack)
     case 'sandbox':
       return runner.lack.sandbox === 'host' ? 'does not run Steps on its host' : `has no ${runner.lack.sandbox} sandbox`
+    case 'open_network_in_vm':
+      return 'runs Loop programs in vm, where none opens the network'
   }
 }
 
@@ -649,18 +684,19 @@ export const diskLowWords = (paused: readonly { readonly name: string }[]) =>
     : `Runners ${listed(paused.map(runner => `"${runner.name}"`))} paused claiming work because their disks are low`
 
 /** The host pressure a Runner reports as a Runner Problem. */
-export type HostPressure = 'host_overloaded' | 'memory_pressure'
+export type HostPressure = 'host_overloaded' | 'memory_pressure' | 'memory_short'
 
 /** A host pressure a Runner reports, with what it measured, such as `9% RAM free`. */
 export type HostPressureReport = { readonly code: HostPressure; readonly reading?: string | undefined }
 
 const pressureWords: Record<HostPressure, string> = {
   host_overloaded: 'other processes contend for its host CPU',
-  memory_pressure: 'its host is under memory pressure'
+  memory_pressure: 'its host is under memory pressure',
+  memory_short: 'the first in line needs more memory than it has free'
 }
 
-/** What a Runner under host pressure holds back: `compute` work while it takes the rest, or all new work. */
-export type HeldUnderPressure = 'compute work' | 'new work'
+/** What a Runner under host pressure holds back: one kind of work while it takes the rest, or all new work. */
+export type HeldUnderPressure = 'compute work' | 'work that needs an Environment' | 'new work'
 
 /** Why work waits on Runners that hold it back under host pressure, naming each pressure and its reading. */
 export const hostPressureWords = (
@@ -680,6 +716,16 @@ export const hostPressureWords = (
         )}`
     )
     .join('; ')
+
+/** How many times in a row Runners give a check back before its Run says so: a restarted Runner gives it back once. */
+const givenBackOften = 3
+
+/** Whether a check still queued after `claims` claims, each of which ended without it finishing, keeps being given back. */
+export const keepsBeingGivenBack = (claims: number) => claims >= givenBackOften
+
+/** Why a check waits though Runners claim it. */
+export const givenBackWords = (claims: number) =>
+  `Runners claimed it ${claims} times in a row and gave it back unfinished each time`
 
 /** How many `compute` Work Units a Runner runs at once while other processes contend for its host CPU. */
 export const computeSlotsUnderCpuContention = (configured: number) => Math.min(1, configured)
@@ -781,14 +827,18 @@ export const reasonWithSlotsHeld = (reason: string, full: readonly FullRunner[])
   full.length === 0 ? reason : `${reason}; ${slotsHeldWords(full)}`
 
 export const queueWords = (
-  place: Pick<QueuePlace, 'position' | 'reason' | 'unrunnable' | 'quotaUntil' | 'updating' | 'diskLow' | 'hostPressure'>
+  place: Pick<
+    QueuePlace,
+    'position' | 'reason' | 'unrunnable' | 'quotaUntil' | 'updating' | 'diskLow' | 'hostPressure' | 'givenBack'
+  >
 ) => {
   const held = [
     ...(place.quotaUntil === undefined ? [] : [`waiting on quota until ${utcTime(place.quotaUntil)}`]),
     ...(place.unrunnable === undefined ? [] : [`no online Runner can run it: ${place.unrunnable}`]),
     ...(place.updating === undefined ? [] : [place.updating]),
     ...(place.diskLow === undefined ? [] : [place.diskLow]),
-    ...(place.hostPressure === undefined ? [] : [place.hostPressure])
+    ...(place.hostPressure === undefined ? [] : [place.hostPressure]),
+    ...(place.givenBack === undefined ? [] : [place.givenBack])
   ]
 
   return held.length === 0 ? `#${place.position} in the queue, ${place.reason}` : held.join('; ')

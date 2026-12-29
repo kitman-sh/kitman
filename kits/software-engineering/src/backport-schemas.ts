@@ -1,6 +1,6 @@
 import { ChangeRequestResult } from '@kitman-sh/sdk/loop'
 import * as Schema from 'effect/Schema'
-import { ConductorOutput } from './conductor-output'
+import { ConductorOutput, UnlandedFields } from './conductor-output'
 
 export const BackportInput = Schema.Struct({
   mergedChangeRequestId: Schema.String.annotate({
@@ -40,7 +40,8 @@ export const BackportOutput = Schema.Struct({
   changeRequest: Schema.optional(ChangeRequestResult).annotate({ description: "The backport's ChangeRequest." }),
   landed: Schema.optional(ConductorOutput).annotate({
     description: "What Conductor did with the backport's ChangeRequest."
-  })
+  }),
+  ...UnlandedFields
 })
 
 export type BackportOutput = typeof BackportOutput.Type

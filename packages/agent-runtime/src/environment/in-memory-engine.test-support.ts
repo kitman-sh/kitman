@@ -1,9 +1,13 @@
+import type { EnvironmentLoss } from '@kitman/core/runner-environment'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Latch from 'effect/Latch'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
+import { EgressUnavailable } from '../egress/control'
+import type { RefusedHost } from '../egress/refusal'
 import {
   type Command,
   CommandEvent,
@@ -17,6 +21,7 @@ import {
   type EngineValue,
   type Environment,
   EnvironmentFileMissing,
+  EnvironmentFileTooLarge,
   EnvironmentLost,
   type EnvironmentSpec,
   type EnvironmentUsage,
@@ -31,6 +36,9 @@ export type InMemoryCommand = CommandSpec & {
 
 type RunningCommand = {
   output: Uint8Array
+  note: string | undefined
+  readonly startedAt: number
+  endedAt?: number
   exit?: CommandExit
   fiber?: Fiber.Fiber<void>
 }
@@ -38,8 +46,10 @@ type RunningCommand = {
 type Usage = Omit<EnvironmentUsage, 'pausedCpuMillis'>
 
 type Held = {
-  readonly spec: EnvironmentSpec
+  spec: EnvironmentSpec
   environment: Environment
+  /** Why its VM ended, once it has. */
+  loss?: EnvironmentLoss
   usage: Usage
   /** The processor time used when it was last paused. */
   pausedCpuMillis: number
@@ -57,9 +67,15 @@ export const makeInMemoryEngine = (
   options: { readonly run?: (command: InMemoryCommand) => Effect.Effect<CommandExit> } = {}
 ) => {
   const environments = new Map<string, Held>()
+  /** What was saved, by the file it was saved to. */
+  const snapshots = new Map<string, Pick<Held, 'spec' | 'files'>>()
   const ran: InMemoryCommand[] = []
+  const trusted = new Map<string, string>()
+  const refusedHosts = new Map<string, Map<string, RefusedHost>>()
   const answers = Latch.makeUnsafe(true)
   let made = 0
+  let egressRuns = true
+  let egressStarts = 1
 
   const reached = Latch.await(answers).pipe(
     Effect.timeoutOrElse({
@@ -107,6 +123,7 @@ export const makeInMemoryEngine = (
 
       for (const command of unfinished) {
         command.exit = cutOff
+        command.endedAt = yield* Clock.currentTimeMillis
 
         if (command.fiber !== undefined) yield* Fiber.interrupt(command.fiber)
       }
@@ -133,31 +150,50 @@ export const makeInMemoryEngine = (
       })
     )
 
+  const add = (spec: EnvironmentSpec, files: ReadonlyMap<string, Uint8Array> = new Map()) =>
+    Effect.sync(() => {
+      made += 1
+
+      const environment: Environment = {
+        id: `environment-${made}`,
+        runnerId: spec.runnerId,
+        work: spec.work,
+        state: 'created',
+        ...(spec.mounts === undefined || spec.mounts.length === 0 ? undefined : { mounts: spec.mounts })
+      }
+
+      environments.set(environment.id, {
+        spec,
+        environment,
+        usage: { cpuMillis: 1000, memoryMib: 100 },
+        pausedCpuMillis: 0,
+        files: new Map(files),
+        commands: new Map(),
+        changed: Latch.makeUnsafe()
+      })
+
+      return environment
+    })
+
   const engine: EngineValue = {
-    create: spec =>
+    create: spec => Effect.andThen(reached, add(spec)),
+    save: (id, file) =>
+      Effect.map(running(id, 'save an Environment'), ({ spec, files, commands }) => {
+        snapshots.set(file, { spec, files: new Map(files) })
+
+        for (const command of commands.values()) command.note = undefined
+      }),
+    restore: (file, spec) =>
       Effect.gen(function* () {
         yield* reached
-        made += 1
+        const saved = snapshots.get(file)
 
-        const environment: Environment = {
-          id: `environment-${made}`,
-          runnerId: spec.runnerId,
-          work: spec.work,
-          state: 'created',
-          ...(spec.mounts === undefined || spec.mounts.length === 0 ? undefined : { mounts: spec.mounts })
-        }
+        if (saved === undefined)
+          return yield* new EngineRefused({ operation: 'start from a snapshot', reason: `there is no ${file}` })
 
-        environments.set(environment.id, {
-          spec,
-          environment,
-          usage: { cpuMillis: 1000, memoryMib: 100 },
-          pausedCpuMillis: 0,
-          files: new Map(),
-          commands: new Map(),
-          changed: Latch.makeUnsafe()
-        })
+        const { network: _network, mounts: _mounts, ...kept } = saved.spec
 
-        return environment
+        return yield* add({ ...kept, ...spec }, saved.files)
       }),
     start: id =>
       Effect.gen(function* () {
@@ -168,6 +204,7 @@ export const makeInMemoryEngine = (
 
         move(found, 'running')
       }),
+    trust: (id, certificate) => Effect.map(running(id, 'trust a certificate'), () => void trusted.set(id, certificate)),
     pause: id =>
       Effect.gen(function* () {
         const found = yield* live(id)
@@ -204,7 +241,8 @@ export const makeInMemoryEngine = (
       Effect.gen(function* () {
         const of = yield* running(environment, 'run a command')
         const id = `command-${of.commands.size + 1}`
-        const command: RunningCommand = { output: new Uint8Array() }
+        const startedAt = yield* Clock.currentTimeMillis
+        const command: RunningCommand = { output: new Uint8Array(), note: spec.note, startedAt }
         of.commands.set(id, command)
 
         const given: InMemoryCommand = {
@@ -221,22 +259,44 @@ export const makeInMemoryEngine = (
         ran.push(given)
 
         command.fiber = yield* (options.run?.(given) ?? Effect.succeed<CommandExit>({ exitCode: 0 })).pipe(
-          Effect.map(exit => {
-            command.exit = exit
-            announce(of)
-          }),
+          Effect.flatMap(exit =>
+            Effect.map(Clock.currentTimeMillis, now => {
+              command.exit = exit
+              command.endedAt = now
+              announce(of)
+            })
+          ),
           Effect.forkDetach
         )
 
         return { environment, id, ...(spec.name === undefined ? undefined : { name: spec.name }) }
       }),
     follow: (command, { from = 0 } = {}) => follow(command, from),
-    readFile: (environment, path) =>
+    noted: environment =>
+      Effect.gen(function* () {
+        const { commands } = yield* running(environment, 'list the commands of an Environment')
+        const now = yield* Clock.currentTimeMillis
+
+        return [...commands].flatMap(([id, { note, startedAt, endedAt, exit }]) =>
+          note === undefined
+            ? []
+            : [
+                {
+                  command: { environment, id },
+                  note,
+                  ranMillis: (endedAt ?? now) - startedAt,
+                  ...(exit === undefined ? undefined : { exit })
+                }
+              ]
+        )
+      }),
+    readFile: (environment, path, limit) =>
       Effect.gen(function* () {
         const { files } = yield* running(environment, 'read a file')
         const found = files.get(path)
 
-        if (found !== undefined) return found
+        if (found !== undefined)
+          return found.byteLength > limit ? yield* new EnvironmentFileTooLarge({ path, limit }) : found
 
         if ([...files.keys()].some(name => name.startsWith(`${path}/`)))
           return yield* new EngineRefused({ operation: 'read a file', reason: `${path} is a directory` })
@@ -256,27 +316,58 @@ export const makeInMemoryEngine = (
     assign: (id, work) =>
       Effect.map(held(id), found => {
         found.environment = { ...found.environment, work }
-      })
+      }),
+    lossOf: id =>
+      held(id).pipe(
+        Effect.map(({ environment, loss }) => (environment.state === 'stopped' ? (loss ?? 'vm_exited') : undefined)),
+        Effect.catchTag('EnvironmentLost', () => Effect.succeed('unknown' as const))
+      ),
+    setNetwork: (id, network) =>
+      Effect.map(held(id), found => {
+        found.spec = { ...found.spec, network }
+      }),
+    refusedHosts: id => Effect.map(held(id), () => [...(refusedHosts.get(id)?.values() ?? [])]),
+    version: Effect.as(reached, 'in-memory'),
+    egressStart: Effect.suspend(() =>
+      egressRuns
+        ? Effect.succeed(`start-${egressStarts}`)
+        : Effect.fail(new EgressUnavailable({ reason: 'it is stopped' }))
+    ),
+    forgetLeftPolicies: Effect.void
   }
 
   return {
     layer: Layer.succeed(Engine, engine),
     /** Every command run so far. */
     ran,
-    /** What each Environment not yet removed was created with. */
+    /** The certificate each Environment was last given to trust, whether or not it was removed since. */
+    trusted,
+    /** What each Environment not yet removed was created with, and the network it has now. */
     spec: (environment: string) => environments.get(environment)?.spec,
     /** Stops the Engine's service: operations wait for `startService`, then fail with `EngineUnavailable`. */
     stopService: Effect.asVoid(Latch.close(answers)),
     startService: Effect.asVoid(Latch.open(answers)),
     /** Ends an Environment's VM, and what runs in it, without the Engine being asked to. */
-    kill: (environment: string) =>
+    kill: (environment: string, loss: EnvironmentLoss = 'vm_exited') =>
       Effect.gen(function* () {
         const found = environments.get(environment)
 
         if (found === undefined) return
+        found.loss = loss
         move(found, 'stopped')
         yield* endCommands(found)
       }),
+    /** Has Egress refuse an Environment a host, now. */
+    refuseHost: (environment: string, refused: Omit<RefusedHost, 'at'>) =>
+      Effect.map(Clock.currentTimeMillis, at => {
+        const hosts = refusedHosts.get(environment) ?? new Map<string, RefusedHost>()
+        refusedHosts.set(environment, hosts.set(refused.host, { ...refused, at }))
+      }),
+    stopEgress: Effect.sync(() => void (egressRuns = false)),
+    startEgress: Effect.sync(() => {
+      if (!egressRuns) egressStarts += 1
+      egressRuns = true
+    }),
     /** Sets what `sample` answers for a running Environment. */
     setUsage: (environment: string, usage: Usage) =>
       Effect.sync(() => {

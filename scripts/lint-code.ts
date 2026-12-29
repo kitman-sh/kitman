@@ -1,6 +1,7 @@
 // Runs oxlint's shards side by side and prints each one's diagnostics whole, one `file:line:col: error rule: message`
 // line apiece. `bun run --parallel` prefixed every line with the shard's padded command, which pushed the diagnostics
 // out of sight in job logs and out of a Step's output tail. Arguments, when given, are linted as one shard.
+import { availableParallelism } from 'node:os'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
@@ -45,7 +46,10 @@ const requested = process.argv.slice(2)
 
 runScript(
   Effect.gen(function* () {
-    const budget = threadBudget(yield* Config.String('GOMAXPROCS').pipe(Config.withDefault('')))
+    // Without a budget the shards share the machine's cores, rather than each taking all of them.
+    const budget =
+      threadBudget(yield* Config.String('GOMAXPROCS').pipe(Config.withDefault(''))) ?? availableParallelism()
+
     const { concurrency, runs } = lintPlan(requested, budget)
 
     const results = yield* Effect.forEach(runs, lint, { concurrency })

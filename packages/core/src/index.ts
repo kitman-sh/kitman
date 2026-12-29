@@ -18,6 +18,8 @@ export * from './provider-safe-text'
 
 export * from './me'
 
+export * from './persons-decision'
+
 export * from './workspace'
 
 export * from './kitman-feedback'
@@ -76,6 +78,8 @@ export * from './runner-status'
 
 export * from './release-status'
 
+export * from './runner-environment'
+
 export * from './runner-size'
 
 export * from './release-channel'
@@ -94,9 +98,13 @@ export * from './work-unit'
 
 export * from './tokens'
 
+export * from './command-failures'
+
 export * from './test-report'
 
 export * from './check-log'
+
+export * from './check-stall'
 
 export * from './parallel-output'
 
@@ -137,6 +145,8 @@ export * from './delivery-target'
 export * from './target-branch'
 
 export * from './vision-events'
+
+export * from './vision-record'
 
 export * from './run-context'
 
@@ -287,5 +297,7 @@ export * from './kit-install'
 export * from './callable-loop'
 
 export * from './mission-delivery'
+
+export * from './mission-delivery-ceiling'
 
 export * from './model-routing'

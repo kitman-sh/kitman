@@ -3,6 +3,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import {
   ChildSettled,
+  type ScriptedSettlement,
   SteerText,
   type StartedInTest,
   testParentRunId,
@@ -64,7 +65,14 @@ export const RunResult = Schema.Struct({
   publishedHidden: Schema.optionalKey(Schema.Literal(true)),
   output: ChildSettled.fields.output,
   outputTooLarge: ChildSettled.fields.outputTooLarge,
-  failure: ChildSettled.fields.failure
+  failure: ChildSettled.fields.failure,
+  /**
+   * For the calling Run's own Child Run: the Event sequence up to which it had dealt with what it read, so a new one
+   * started `after` it misses none. Left out when it read none.
+   */
+  handledThrough: Schema.optionalKey(Schema.Int),
+  /** For the calling Run's own Child Run: the version a new one would run, when that is not the one it ran. */
+  newerVersion: Schema.optionalKey(Schema.String)
 })
 
 export type RunResult = typeof RunResult.Type
@@ -136,6 +144,14 @@ export const StartRunStep = defineStep({
     })
 })
 
+const settledFieldsOf = (settlement: ScriptedSettlement) => ({
+  ...(settlement.output === undefined ? undefined : { output: settlement.output }),
+  ...(settlement.outputTooLarge === true ? { outputTooLarge: true } : undefined),
+  ...(settlement.failure === undefined ? undefined : { failure: settlement.failure }),
+  ...(settlement.handledThrough === undefined ? undefined : { handledThrough: settlement.handledThrough }),
+  ...(settlement.newerVersion === undefined ? undefined : { newerVersion: settlement.newerVersion })
+})
+
 export const RunResultStep = defineStep({
   id: 'runResult',
   kind: 'run_result',
@@ -144,23 +160,59 @@ export const RunResultStep = defineStep({
   result: RunResult,
   doubleEachRun: shared => (request, step) =>
     Effect.gen(function* () {
-      const started = shared(testRunEvents).started.get(request.runId)
+      const test = shared(testRunEvents)
+      const child = test.children.get(request.runId)
+
+      if (child !== undefined) {
+        const settlement = child.step === undefined ? undefined : test.settlements[child.step]
+
+        return {
+          runId: child.runId,
+          loop: child.loop,
+          status: child.status,
+          parentRunId: testParentRunId,
+          ...(settlement === undefined || settlement.status !== child.status ? undefined : settledFieldsOf(settlement))
+        }
+      }
+
+      const started = test.started.get(request.runId)
 
       if (started === undefined)
         return yield* new StepFailed({ step, code: 'not_found', reason: `Run ${request.runId} not found` })
-
-      const settlement = started.settlement
 
       return {
         runId: started.runId,
         loop: started.loop,
         status: started.status,
         startedByRunId: testParentRunId,
-        ...(settlement?.output === undefined ? undefined : { output: settlement.output }),
-        ...(settlement?.outputTooLarge === true ? { outputTooLarge: true } : undefined),
-        ...(settlement?.failure === undefined ? undefined : { failure: settlement.failure })
+        ...(started.settlement === undefined ? undefined : settledFieldsOf(started.settlement))
       }
     })
+})
+
+export const RunArtifactRequest = Schema.Struct({ runId: Schema.String, kind: Schema.String })
+
+/** The newest artifact of a kind another Run kept; none when it kept none of it. */
+export const RunArtifactRead = Schema.Struct({
+  artifact: Schema.optionalKey(
+    Schema.Struct({
+      artifactId: Schema.String,
+      title: Schema.String,
+      text: Schema.String,
+      data: Schema.optionalKey(Schema.Json)
+    })
+  )
+})
+
+export type RunArtifactRead = typeof RunArtifactRead.Type
+
+export const RunArtifactStep = defineStep({
+  id: 'runArtifact',
+  kind: 'run_artifact',
+  capability: undefined,
+  request: RunArtifactRequest,
+  result: RunArtifactRead,
+  double: () => Effect.succeed({})
 })
 
 export type StartRunOptions = {
@@ -230,3 +282,9 @@ export function startRun<In, Out>(
 
 /** A Run this Run's Delivery Owner may read: its status, and its Output or failure once it settled. */
 export const runResult = (name: string, runId: string) => RunResultStep.step(name, { runId })
+
+/**
+ * The newest artifact of `kind` that a Run kept, for a Run that goes on from its work. The Delivery Owner, and
+ * everyone who may read this Run, must be able to read that Run.
+ */
+export const runArtifact = (name: string, of: typeof RunArtifactRequest.Type) => RunArtifactStep.step(name, of)

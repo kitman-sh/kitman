@@ -1,44 +1,43 @@
 import { MissionProposalDiff } from '@kitman/core/proposal'
+import {
+  VisionRecordMeasure,
+  VisionRecordMission,
+  VisionRecordProposal,
+  VisionRecordTotals
+} from '@kitman/core/vision-record'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { defineStep } from './host-step'
 
-export const GroundsMeasure = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  unit: Schema.String,
-  direction: Schema.Literals(['up', 'down']),
-  target: Schema.Finite,
-  baseline: Schema.optionalKey(Schema.Finite),
-  /** Its newest values, newest first. */
-  values: Schema.Array(Schema.Struct({ value: Schema.Finite, at: Schema.String }))
-})
+export { VisionRecordKinds, type VisionRecordKind } from '@kitman/core/vision-record'
 
-export const GroundsMission = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  status: Schema.String,
-  /** The Promise of the mission Proposal it was made from. */
-  promise: Schema.optionalKey(Schema.String)
-})
+export const GroundsMeasure = VisionRecordMeasure
+
+export const GroundsMission = VisionRecordMission
 
 /** An open mission Proposal for the Vision; `ours` when its Vision's PM filed it, so this PM may revise or withdraw it. */
-export const GroundsProposal = Schema.Struct({
-  proposalId: Schema.String,
-  revision: Schema.Int,
-  status: Schema.String,
-  ours: Schema.Boolean,
-  mission: MissionProposalDiff
-})
+export const GroundsProposal = VisionRecordProposal
 
 /** What a PM shapes its Vision from: the Vision, its measures, Missions, open mission Proposals and the Teams to plan them. */
 export const ProposalGrounds = Schema.Struct({
-  vision: Schema.Struct({ id: Schema.String, name: Schema.String, status: Schema.String }),
+  vision: Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    status: Schema.String,
+    /** What its owner wrote about where it should go. */
+    description: Schema.optionalKey(Schema.String),
+    /** The description is only the start of a longer one. */
+    descriptionCut: Schema.optionalKey(Schema.Literal(true)),
+    /** When it last became active. */
+    activeSince: Schema.optionalKey(Schema.String)
+  }),
   measures: Schema.Array(GroundsMeasure),
   missions: Schema.Array(GroundsMission),
   proposals: Schema.Array(GroundsProposal),
   /** The Teams its PM may name to plan a Mission it proposes: those the PM Run's Delivery Owner can read. */
   teams: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  /** What `vision_record` holds for its agent to read, counted. */
+  record: Schema.optionalKey(VisionRecordTotals),
   /** When the last shape its PM recorded read its grounds, any PM Run of it; none on its first shape. */
   since: Schema.optionalKey(Schema.String),
   /** When this read was; `recordProposalRound` takes it once the shape is done. */
@@ -116,7 +115,8 @@ export const WithdrawMissionProposalStep = defineStep({
 
 /**
  * Reads what the Vision's PM shapes from: `since` is when the last shape its PM recorded read it. Only the Vision's
- * current PM Run may; any other fails with `not_the_pm`.
+ * current PM Run may, while its Delivery Owner is in the Workspace and can see the Vision; any other fails with
+ * `not_the_pm`.
  */
 export const proposalGrounds = (name: string, visionId: string) => ProposalGroundsStep.step(name, { visionId })
 

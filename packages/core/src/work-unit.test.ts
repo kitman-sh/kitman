@@ -1,6 +1,14 @@
 import { guard } from './schema'
 import { describe, expect, test } from 'vitest'
-import { WorkUnit, WorkUnitClaimResult, WorkUnitCompletion, WorkUnitHeartbeatInput } from './work-unit'
+import {
+  isTestFilesCommand,
+  testFilesCheck,
+  wholeCheck,
+  WorkUnit,
+  WorkUnitClaimResult,
+  WorkUnitCompletion,
+  WorkUnitHeartbeatInput
+} from './work-unit'
 
 const workUnit = {
   kind: 'verification',
@@ -31,6 +39,38 @@ const workUnit = {
   revision: 'a'.repeat(40),
   checks: [{ name: 'test', command: 'bun run test' }]
 }
+
+describe('testFilesCheck', () => {
+  const check = {
+    name: 'test',
+    command: 'test:affected',
+    fullCommand: 'test',
+    workingDirectory: 'web',
+    readsTarget: true
+  }
+
+  test('keeps what the check is under a command of its own, which only that check has', () => {
+    const { command, ...rest } = testFilesCheck(check, 'digest')
+
+    expect(rest).toEqual({ name: 'test', workingDirectory: 'web', readsTarget: true })
+    expect([check.command, check.fullCommand]).not.toContain(command)
+    expect(command).toBe('test:affected # on the files of skipped tests, or failed ones, digest')
+    expect(isTestFilesCommand(check, command)).toBe(true)
+    // As Runners before KIT-1614 named it.
+    expect(isTestFilesCommand(check, 'test:affected # on the files of skipped tests, digest')).toBe(true)
+    expect(isTestFilesCommand({ ...check, command: 'test:changed' }, command)).toBe(false)
+    expect(isTestFilesCommand(check, check.command)).toBe(false)
+  })
+
+  test('never answers for a whole check, and stays within what evidence holds', () => {
+    const long = { ...check, command: 'x'.repeat(2_000) }
+    const { command } = testFilesCheck(long, 'f'.repeat(16))
+
+    expect(command.length).toBeLessThanOrEqual(2_000)
+    expect(isTestFilesCommand(long, command)).toBe(true)
+    expect(isTestFilesCommand(wholeCheck({ ...check, fullCommand: check.command }), command)).toBe(false)
+  })
+})
 
 describe('WorkUnit', () => {
   test('requires frozen repository metadata and a complete lease', () => {

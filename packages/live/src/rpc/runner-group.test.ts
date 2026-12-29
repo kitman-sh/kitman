@@ -32,6 +32,7 @@ const protocolOneTags = [
   'PublishRelease',
   'ReportSteer',
   'ReportSizes',
+  'ReportEnvironments',
   'SaveCheckpoint',
   'ResumeCheckpoint',
   'SettledCheckpoints',
@@ -118,6 +119,23 @@ describe('the PipelineStatus Runner RPC', () => {
   it('carries whether the branch is behind its target', () => {
     const success = RunnerRpcs.requests.get('PipelineStatus')?.successSchema ?? Schema.Never
     const status = { head: 'abc', status: 'success', source: 'forge', jobs: [], behind: true }
+
+    expect(Schema.decodeSync(success)(Schema.encodeUnknownSync(success)(status))).toEqual(status)
+  })
+})
+
+describe("the PipelineStatus Runner RPC's failing pipeline", () => {
+  it('carries the checks the target does not require and the commits without a sign-off', () => {
+    const success = RunnerRpcs.requests.get('PipelineStatus')?.successSchema ?? Schema.Never
+
+    const status = {
+      head: 'abc',
+      status: 'failed',
+      source: 'forge',
+      jobs: [{ name: 'DCO', status: 'failed' }],
+      unrequired: { checks: ['DCO'], status: 'success' },
+      missingSignOff: { checks: ['DCO'], commits: ['c0c0f63d5'] }
+    }
 
     expect(Schema.decodeSync(success)(Schema.encodeUnknownSync(success)(status))).toEqual(status)
   })

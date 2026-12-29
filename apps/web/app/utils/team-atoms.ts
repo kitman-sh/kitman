@@ -12,7 +12,7 @@ import type {
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { innerFamily } from './inner-family'
-import { withApi, kitmanRuntime } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { taskKeys } from './task-atoms'
 
 /** The invalidation keys Team reads are tagged with. */
@@ -26,14 +26,14 @@ export const teamKeys = {
 export const teamsAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime
     .atom(workspaceId === '' ? Effect.succeed<TeamList>({ items: [] }) : withApi(api => api.listTeams(workspaceId)))
-    .pipe(Atom.withReactivity([teamKeys.list(workspaceId)]))
+    .pipe(taggedWith([teamKeys.list(workspaceId)]))
 )
 
 /** The Teams page's list, read again when a Task changes so its open Task counts stay current. */
 export const teamDirectoryAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime
     .atom(withApi(api => api.listTeams(workspaceId)))
-    .pipe(Atom.withReactivity([teamKeys.list(workspaceId), taskKeys.anyTask(workspaceId)]))
+    .pipe(taggedWith([teamKeys.list(workspaceId), taskKeys.anyTask(workspaceId)]))
 )
 
 /** A Team; it waits while the id is empty, as before one is chosen. */
@@ -41,7 +41,7 @@ export const teamAtom = Atom.family((workspaceId: string) =>
   innerFamily((teamId: string) =>
     kitmanRuntime
       .atom(teamId === '' ? Effect.never : withApi(api => api.getTeam(workspaceId, teamId)))
-      .pipe(Atom.withReactivity([teamKeys.team(teamId)]))
+      .pipe(taggedWith([teamKeys.team(teamId)]))
   )
 )
 
@@ -132,7 +132,7 @@ export const triageRulesAtom = Atom.family((workspaceId: string) =>
   innerFamily((teamId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listTriageRules(workspaceId, teamId)))
-      .pipe(Atom.withReactivity([teamKeys.triageRules(teamId)]))
+      .pipe(taggedWith([teamKeys.triageRules(teamId)]))
   )
 )
 

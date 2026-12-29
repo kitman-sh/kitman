@@ -133,6 +133,19 @@ describe('folding Transcript entries into rows', () => {
     ])
   })
 
+  test('a host the network refused says who can allow it', () => {
+    expect(
+      transcriptRows([entry(1, { kind: 'network_host_refused', host: 'example.com', reason: 'blocked_by_team' })])
+    ).toEqual([
+      {
+        kind: 'network_host_refused',
+        key: 1,
+        at: entry(1).createdAt,
+        text: "Kitman refused the connection to example.com: the Team blocks it. A person can lift the block in the Team's settings."
+      }
+    ])
+  })
+
   test('web search blocked for a Harness without any says so, with the level that blocks it', () => {
     expect(transcriptRows([entry(1, { kind: 'no_web_search', harness: 'pi', level: 'team' })])).toEqual([
       {
@@ -140,6 +153,21 @@ describe('folding Transcript entries into rows', () => {
         key: 1,
         at: entry(1).createdAt,
         text: 'Web search is blocked by the Team; pi has none of its own to switch off'
+      }
+    ])
+  })
+
+  test('private hosts that a sandbox ignores are named, with the sandbox', () => {
+    expect(
+      transcriptRows([
+        entry(1, { kind: 'private_hosts_ignored', sandbox: 'srt', hosts: ['db.internal', '10.0.0.4:5432'] })
+      ])
+    ).toEqual([
+      {
+        kind: 'private_hosts_ignored',
+        key: 1,
+        at: entry(1).createdAt,
+        text: 'srt ignores the private hosts in kitman.config.ts, which only the vm sandbox reaches: db.internal, 10.0.0.4:5432'
       }
     ])
   })

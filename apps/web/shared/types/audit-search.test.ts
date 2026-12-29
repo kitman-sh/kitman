@@ -4,6 +4,7 @@ import {
   auditActionFilterOptions,
   auditActorPresentation,
   auditEventCountLabel,
+  auditReach,
   auditSafeSummary,
   auditWindowState,
   auditTargetLink,
@@ -35,6 +36,20 @@ describe('audit search presentation', () => {
     expect(auditWindowState(1, true)).toBe('results')
   })
 
+  test('lets a member list a whole Task history, and otherwise only what they did', () => {
+    const everything = { type: '', id: '' }
+    const task = { type: 'task', id: 'task-1' }
+    const person = { actorType: 'human', actorId: 'user-1', userId: 'user-1', credentialType: 'human_session' } as const
+
+    expect(auditReach({ ...person, workspaceRole: 'member' }, task)).toBe('task')
+    expect(auditReach({ ...person, workspaceRole: 'member' }, everything)).toBe('mine')
+    expect(auditReach({ ...person, workspaceRole: 'member' }, { type: 'proposal', id: 'proposal-1' })).toBe('mine')
+    expect(auditReach({ ...person, workspaceRole: 'member' }, { type: 'task', id: '' })).toBe('mine')
+    expect(auditReach({ ...person, workspaceRole: 'admin' }, task)).toBe('everyone')
+    expect(auditReach({ ...person, workspaceRole: 'owner' }, everything)).toBe('everyone')
+    expect(auditReach(undefined, everything)).toBe('mine')
+  })
+
   test('encodes server-controlled audit target ids at the canonical route boundary', () => {
     expect(auditTargetLink(auditEvent({ entityType: 'task', entityId: 'task/part?view#anchor%raw' }))).toBe(
       '/work/tasks/task%2Fpart%3Fview%23anchor%25raw'
@@ -59,6 +74,32 @@ describe('audit search presentation', () => {
       targetLabel: 'MCP tool call',
       targetLink: '/settings/audit?entityType=mcp_approval&entityId=execution-1'
     })
+  })
+
+  test("keeps the person's words and the agent's session with a decision made through their own agent", () => {
+    const decided = auditEvent({
+      actorType: 'delegated_agent',
+      actorId: 'agent-1',
+      delegatedByUserId: 'user-1',
+      action: 'vision.pm_turned_on',
+      entityType: 'vision',
+      entityId: 'vision-1',
+      metadata: {
+        title: 'Growth',
+        agentName: 'Claude Code',
+        agentSession: 'session-1',
+        personsWords: 'Turn the PM on for me'
+      }
+    })
+
+    const presented = presentAuditEvent(decided, undefined, { people: [{ id: 'user-1', name: 'Ana' }] })
+
+    expect(presented).toMatchObject({
+      actorLabel: 'Ana, through Claude Code',
+      safeSummary: 'Growth',
+      throughAgent: { agentName: 'Claude Code', agentSession: 'session-1', personsWords: 'Turn the PM on for me' }
+    })
+    expect(filterAuditEvents([decided], { search: 'on for me' })).toHaveLength(1)
   })
 
   test('distinguishes human, delegated agent, and autonomous agent attribution', () => {

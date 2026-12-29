@@ -1104,22 +1104,25 @@ export class DeliveryForge {
   /**
    * The pin moved to the rebased head, once that head is the pinned head's commits, in order, by the same authors and
    * with the same messages, on top of the target, changing each file as the pinned head does, without line numbers or
-   * context; one with anything else on it is refused as rewritten.
+   * context; one with anything else on it is refused as rewritten. The pinned head's merges are left out, as a rebase
+   * drops them; what one settled still counts among the changes to each file. Where the forge leaves a file's lines
+   * out, its patch ids for the two heads must be the same, and a binary file must have the same content at both.
    */
   private rebasedPin(pin: Pin, rebased: ChangeRequestSnapshot) {
     return Effect.gen({ self: this }, function* () {
       if (sameSha(rebased.sourceSha, pin.sourceSha)) return pin
       const replayed = yield* this.client.changesSince(rebased.targetSha, rebased.sourceSha)
       const pinned = yield* this.client.changesSince(rebased.targetSha, pin.sourceSha)
+      const replayable = pinned.commits.filter(commit => commit.parents.length <= 1)
 
       const sameCommits =
         replayed.commits.length > 0 &&
-        replayed.commits.length === pinned.commits.length &&
+        replayed.commits.length === replayable.length &&
         sameSha(replayed.commits.at(-1)?.sha ?? '', rebased.sourceSha) &&
         replayed.commits.every(
           (commit, index) =>
-            commit.message === pinned.commits[index]?.message &&
-            commit.author === pinned.commits[index]?.author &&
+            commit.message === replayable[index]?.message &&
+            commit.author === replayable[index]?.author &&
             commit.parents.some(parent => sameSha(parent, replayed.commits[index - 1]?.sha ?? rebased.targetSha))
         )
 
@@ -1129,15 +1132,25 @@ export class DeliveryForge {
           const theirs = pinned.files[index]
 
           return (
-            file.lines !== undefined &&
             file.path === theirs?.path &&
             file.previousPath === theirs.previousPath &&
             file.status === theirs.status &&
-            file.lines === theirs.lines
+            file.binary === theirs.binary &&
+            (file.lines === theirs.lines || file.lines === undefined || theirs.lines === undefined)
           )
         })
 
-      if (!sameCommits || !sameChanges)
+      const binaries = replayed.files.filter(file => file.binary && file.status !== 'removed')
+      const linesLeftOut = [...replayed.files, ...pinned.files].some(file => file.lines === undefined)
+
+      if (
+        !sameCommits ||
+        !sameChanges ||
+        (linesLeftOut && !(yield* this.client.samePatch(pin.number, pin.sourceSha, rebased.sourceSha))) ||
+        (yield* Effect.forEach(binaries, file => this.client.sameContent(file.path, pin.sourceSha, rebased.sourceSha), {
+          concurrency: 4
+        })).includes(false)
+      )
         return yield* this.fail('SOURCE_REWRITTEN', 'ChangeRequest source is not the pinned revision rebased')
 
       return { ...pin, sourceSha: rebased.sourceSha, targetSha: rebased.targetSha }

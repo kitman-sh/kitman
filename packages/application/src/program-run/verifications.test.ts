@@ -1,12 +1,25 @@
 import { describe, expect, it } from '@effect/vitest'
-import type { RepositoryCheck, SelectedCheck } from '@kitman/core'
+import {
+  checkTests,
+  testDigest,
+  type CheckTests,
+  type FailuresSince,
+  type RepositoryCheck,
+  type SelectedCheck
+} from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 import { selectChecks, verificationChecks } from './verifications'
 
 const check = { name: 'unit-tests', command: 'bun test' }
 
-const verification = { id: 'verification-1', repoBindingId: 'repo-1', checksJson: [check], targetHead: null }
+const verification = {
+  id: 'verification-1',
+  repoBindingId: 'repo-1',
+  checksJson: [check],
+  targetHead: null,
+  resultJson: null
+}
 
 const row = (tree: string, status: 'passed' | 'failed') => ({
   ...check,
@@ -23,7 +36,10 @@ const row = (tree: string, status: 'passed' | 'failed') => ({
 
 /** A database that holds these evidence rows, as the query for the head and baseline trees returns them. */
 const holding = (
-  rows: readonly (Omit<ReturnType<typeof row>, 'command'> & { readonly command: string })[]
+  rows: readonly (Omit<ReturnType<typeof row>, 'command' | 'testsJson'> & {
+    readonly command: string
+    readonly testsJson: CheckTests | null
+  })[]
 ): KitmanDbValue =>
   // Only `select().from().where()` is read, so the rest of the database is left out.
   Object.assign(Object.create(null), {
@@ -94,6 +110,17 @@ describe('the checks a verify that names none runs (KIT-942)', () => {
   })
 })
 
+describe('an extra check that runs a part of an approved check (KIT-1613)', () => {
+  it("keeps the approved check's name and takes none of its Secrets or settings", () => {
+    const test: RepositoryCheck = { name: 'test', command: 'bun run test', secrets: ['API_TOKEN'], readsTarget: true }
+    const reproducer = { name: 'regression', command: 'bun run test:vitest a.test.ts -t totals', partOf: 'test' }
+
+    expect(selectChecks([test], { checks: [], extra: [reproducer] }, 'kitman.config.ts')).toEqual({
+      checks: [{ ...reproducer, suggested: true }]
+    })
+  })
+})
+
 describe('a verify where the base branch has no checks (KIT-1486)', () => {
   it('is refused as NoChecks, whether it has no file or one that declares none', () => {
     for (const request of [{}, { tier: 'inner' as const }, { tier: 'inner' as const, checks: [] }])
@@ -133,7 +160,26 @@ describe('the tier a verify runs', () => {
     expect(names({})).toHaveLength(repository.length)
   })
 
-  it('runs what the change affects in an inner verify alone, keeping the whole command for the baseline', () => {
+  it('runs both tiers but the pipeline for a landing, each on what the change affects when it says how', () => {
+    const slowAffected = { ...slow, affected: 'bun run e2e:affected' }
+    const named = selected({ tier: 'landing', checks: ['history', 'e2e'] }, [history, slowAffected])
+
+    expect(names({ tier: 'landing' })).toEqual(['test', 'lint', 'e2e', 'history', 'cheap-history'])
+    expect(selected({ tier: 'landing' }, [test, slow, slowAffected])).toEqual({
+      checks: [
+        { name: 'test', command: test.affected, fullCommand: test.command },
+        { name: 'e2e', command: 'bun run e2e' },
+        { name: 'e2e', command: 'bun run e2e:affected', fullCommand: 'bun run e2e' }
+      ]
+    })
+    expect(named).toMatchObject({ checks: [{ command: 'bun run history' }, { command: 'bun run e2e:affected' }] })
+    expect(selected({ tier: 'landing' }, [pipeline])).toEqual({ checks: [] })
+    expect(names({ tier: 'landing', extra: [{ name: 'mine', command: pipeline.command }] }, [lint, pipeline])).toEqual([
+      'lint'
+    ])
+  })
+
+  it('runs what the change affects in an inner verify and not in `all`, keeping the whole command for the baseline', () => {
     const whole = { name: 'test', command: 'bun run test' }
     const affected = { ...whole, command: 'bun run test:affected', fullCommand: 'bun run test' }
 
@@ -181,6 +227,134 @@ describe('the tier a verify runs', () => {
 
       expect(shared).toMatchObject({ head: { command: 'bun test --affected' }, preExisting: true })
       expect(broken).toMatchObject({ baseline: 'passed', preExisting: false })
+    })
+  )
+
+  it.effect('reports an affected test that never ran, new or run by the whole check at the baseline', () =>
+    Effect.gen(function* () {
+      const reported = (skippedTests: readonly string[], ran: readonly string[]) => ({
+        reports: 1,
+        passed: ran.length,
+        failed: 0,
+        skipped: skippedTests.length,
+        skippedTests,
+        ranDigests: ran.map(testDigest)
+      })
+
+      const [entry] = yield* evidenceOf(ranAffected, [
+        {
+          ...affectedRow,
+          ...row('head', 'passed'),
+          command: 'bun test --affected',
+          testsJson: reported(['db > saves', 'db > added'], ['db > loads'])
+        },
+        { ...row('base', 'passed'), testsJson: reported([], ['db > saves', 'db > loads']) }
+      ])
+
+      expect(entry?.notRun).toEqual({ skippedSinceBaseline: ['db > saves'], newNotRun: ['db > added'] })
+    })
+  )
+
+  it.effect(
+    'names the tests it skipped as its Runner compared them with that baseline, without the whole check there',
+    () =>
+      Effect.gen(function* () {
+        const tests: CheckTests = {
+          ...checkTests(['<testcase classname="s.test.ts" name="reads"><skipped/></testcase>']),
+          skipsSince: { baselineTree: 'base', skippedSinceBaseline: ['s.test.ts > reads'], newNotRun: [] }
+        }
+
+        const passed = { ...affectedRow, status: 'passed' as const, testsJson: tests }
+        const [compared] = yield* evidenceOf(ranAffected, [passed])
+
+        expect(compared?.notRun).toEqual({ skippedSinceBaseline: ['s.test.ts > reads'], newNotRun: [] })
+        expect(compared).not.toHaveProperty('baseline')
+
+        const older = {
+          ...tests,
+          skipsSince: { ...tests.skipsSince, baselineTree: 'older', newNotRun: [], skippedSinceBaseline: [] }
+        }
+
+        const [uncompared] = yield* evidenceOf(ranAffected, [{ ...passed, testsJson: older }])
+
+        expect(uncompared?.notRun).toBeUndefined()
+      })
+  )
+
+  it.effect('takes a skipped test its rerun failed as pre-existing where the whole check fails at that baseline', () =>
+    Effect.gen(function* () {
+      const id = 's.test.ts > reads'
+
+      const tests: CheckTests = {
+        ...checkTests(['<testcase classname="s.test.ts" name="reads"><failure/></testcase>']),
+        skippedRerun: { failedTests: [id] },
+        skipsSince: { baselineTree: 'base', skippedSinceBaseline: [], newNotRun: [] }
+      }
+
+      const [shared] = yield* evidenceOf(ranAffected, [{ ...affectedRow, testsJson: tests }, row('base', 'failed')])
+
+      expect(shared).toMatchObject({ baseline: 'failed', preExisting: true })
+    })
+  )
+
+  it.effect('takes a failure as its Runner compared its tests with that baseline, over the whole check there', () =>
+    Effect.gen(function* () {
+      const compared = (atBaseline: FailuresSince['atBaseline'], baselineTree = 'base') => ({
+        ...affectedRow,
+        testsJson: {
+          ...checkTests(['<testcase classname="s.test.ts" name="reads"><failure/></testcase>']),
+          failuresSince: { baselineTree, atBaseline }
+        }
+      })
+
+      const [shared] = yield* evidenceOf(ranAffected, [compared('failed')])
+      const [broken] = yield* evidenceOf(ranAffected, [compared('passed'), row('base', 'failed')])
+      const [older] = yield* evidenceOf(ranAffected, [compared('failed', 'older')])
+
+      expect(shared).toMatchObject({ baseline: 'failed', preExisting: true })
+      expect(broken).toMatchObject({ baseline: 'passed', preExisting: false })
+      expect(older).toMatchObject({ preExisting: false })
+      expect(older).not.toHaveProperty('baseline')
+
+      // Neither says the check passed there; only the whole check's own pass does, when none of the tests failed there.
+      for (const atBaseline of ['someFailed', 'notAllRan'] as const)
+        for (const whole of [[], [row('base', 'failed')], [row('base', 'passed')]]) {
+          const [entry] = yield* evidenceOf(ranAffected, [compared(atBaseline), ...whole])
+
+          expect(entry?.preExisting).toBe(false)
+          expect(entry?.baseline).toBe(
+            atBaseline === 'notAllRan' && whole[0]?.status === 'passed' ? 'passed' : undefined
+          )
+        }
+    })
+  )
+
+  it.effect('keeps what a settled verification found of its failure, whatever its evidence says since', () =>
+    Effect.gen(function* () {
+      const settled = (status: 'passed' | 'failed', found: { readonly baseline?: 'failed' }) => ({
+        ...verification,
+        resultJson: {
+          checks: [{ evidenceId: 'evidence-head', status, preExisting: found.baseline === 'failed', ...found }]
+        }
+      })
+
+      const readAs = (of: ReturnType<typeof settled>, rows: Parameters<typeof holding>[0]) =>
+        Effect.map(verificationChecks(holding(rows), of, 'head', 'base'), ([entry]) => entry)
+
+      const failed = row('head', 'failed')
+
+      expect(yield* readAs(settled('failed', { baseline: 'failed' }), [failed])).toMatchObject({
+        baseline: 'failed',
+        preExisting: true
+      })
+
+      const uncompared = yield* readAs(settled('failed', {}), [failed, row('base', 'failed')])
+
+      expect(uncompared?.preExisting).toBe(false)
+      expect(uncompared).not.toHaveProperty('baseline')
+
+      // It found nothing of a failure recorded over its pass.
+      expect(yield* readAs(settled('passed', {}), [failed, row('base', 'failed')])).toMatchObject({ preExisting: true })
     })
   )
 

@@ -5,6 +5,7 @@ import { redactCredentials } from '@kitman/core/redaction'
 import { currentDate } from '@kitman/core/time'
 import {
   createId,
+  type LiveEventPayload,
   LiveEventTypes,
   type Run,
   type Question,
@@ -31,7 +32,9 @@ import {
   type SkippedChoice,
   safeFailureSummary,
   storableNeedsDecision,
-  shownAnswerSchema
+  shownAnswerSchema,
+  type VisionRecordPage,
+  type VisionRecordQuery
 } from '@kitman/core'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -67,16 +70,22 @@ import { settleAgentStep, type Transaction } from './program-journal'
 import { lockRuns, recordRunDisplays } from './run-display-record'
 import { humanOnlyClass } from './program-run/human-only'
 import { pmTurnLapseReason } from './program-run/pm-turn'
+import { isPmRunIn } from './pm-questions'
+import { stepWaitsOnQuestion } from './program-run/refused-push'
 import { announceQuestionWithPmTurnIn, attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
 import { uncheckedFailureSummary } from './program-run/shared'
 import { leaseHolderServes } from './runner-eligibility'
 import { SecretStore } from './secret.store'
 import { stepFailedCheck, stepFailedChecks, type StepFailedCheckOutput } from './step-checks'
+import { readVisionRecord } from './vision-record'
+import type { ReadableAs } from './vision-record-pages'
 import { Notifications } from '@kitman/tasks/application'
 import { withoutStrayDoneWhen } from '@kitman/oversight'
 
 export type StepQuestion = QuestionRecommendation & {
   readonly prompt: string
+  /** The person may answer in words beside the options. */
+  readonly freeText?: boolean
   readonly split?: readonly SplitEntry[]
   /** Only a person may answer it; Kitman also holds a split, or an ask after a refusal, to a person. */
   readonly humanOnly?: boolean
@@ -138,6 +147,10 @@ export interface RunServiceValue {
   readonly stepFailedCheck?: (
     input: StepCredentialInput & { readonly evidenceId: string }
   ) => Effect.Effect<StepFailedCheckOutput & { readonly workspaceId: string }, Error>
+  /** What a Vision's PM ranks Missions by, for the agent of the Vision's current PM Run. */
+  readonly stepVisionRecord?: (
+    input: StepCredentialInput & { readonly query: VisionRecordQuery; readonly readableAs: ReadableAs }
+  ) => Effect.Effect<VisionRecordPage, Error>
   /** A Question the StepAttempt asked, with its answer once there is one. */
   readonly stepQuestion?: (
     input: StepCredentialInput & { readonly questionId: string }
@@ -339,6 +352,14 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
             reason: redactCredentials(row.pmReason),
             ...(row.askedByRunId === null ? undefined : { askedByRunId: row.askedByRunId }),
             ...(row.handedOnByRunId === null ? undefined : { handedOnByRunId: row.handedOnByRunId }),
+            ...(row.pmRatedMine === null ? undefined : { mine: row.pmRatedMine })
+          }
+        }),
+    ...(row.stepAttemptId === null || row.askedByRunId === null
+      ? undefined
+      : {
+          askedByPm: {
+            runId: row.askedByRunId,
             ...(row.pmRatedMine === null ? undefined : { mine: row.pmRatedMine })
           }
         }),
@@ -559,21 +580,28 @@ export const RunServiceLive = Layer.effect(
         } else {
           // Lock the asking Run before its Questions and any PM Runs, in Row lock order.
           yield* tx.select({ id: runs.id }).from(runs).where(eq(runs.id, run.id)).for('no key update').limit(1)
-
-          // An attempt waits on one Question: asking again, as after a lost reply, replaces the one still open.
-          yield* tx
-            .update(questions)
-            .set({
-              status: 'cancelled',
-              pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
-              resolvedAt: now,
-              updatedAt: now
-            })
-            .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
         }
 
         const defaultAt = defaultValue === undefined ? undefined : yield* defaultDueAt(tx, run, now, undefined)
         const split = input.split === undefined ? undefined : yield* proposedSplit(tx, run, input.split)
+
+        const reachesPerson = !endsStep && (defaultAt === undefined || defaultAt > now)
+        // One that `waitsForPerson` is Kitman's own, not the PM's.
+        const interruptsForPm = reachesPerson && !waitsForPerson && (yield* isPmRunIn(tx, run))
+
+        // An attempt waits on one Question: asking again, as after a lost reply, replaces the one still open.
+        if (!endsStep)
+          yield* tx
+            .update(questions)
+            .set({
+              status: 'cancelled',
+              // A replacement that counts is the one interruption; otherwise the person asked stays counted.
+              ...(interruptsForPm ? { askedByRunId: null } : undefined),
+              pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+              resolvedAt: now,
+              updatedAt: now
+            })
+            .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open'), stepWaitsOnQuestion))
 
         const [stored] = yield* tx
           .insert(questions)
@@ -586,7 +614,7 @@ export const RunServiceLive = Layer.effect(
             prompt: input.prompt,
             stepAttemptId: row.id,
             options: offered === undefined ? null : offered.options,
-            freeText: offered === undefined,
+            freeText: offered === undefined || input.freeText === true,
             ...questionRow({ ...input, ...offered }),
             humanOnly: classed.humanOnly,
             ...(classed.refusedOperation === undefined ? undefined : { refusedOperation: classed.refusedOperation }),
@@ -594,6 +622,7 @@ export const RunServiceLive = Layer.effect(
             ...(defaultValue === undefined ? undefined : { defaultValue }),
             ...(defaultAt === undefined ? undefined : { defaultAt }),
             ...(endsStep ? { status: 'cancelled' as const, resolvedAt: now } : undefined),
+            ...(interruptsForPm ? { askedByRunId: run.id } : undefined),
             responderPolicyJson: {
               eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],
               allowWorkspaceAdmins: true
@@ -768,7 +797,7 @@ export const RunServiceLive = Layer.effect(
               runId: row.runId,
               stepAttemptId: row.id,
               stepKey: row.stepKey
-            },
+            } satisfies LiveEventPayload,
             createdAt
           })
 
@@ -915,6 +944,10 @@ export const RunServiceLive = Layer.effect(
 
           return { ...(yield* stepFailedCheck(db, row, input.evidenceId)), workspaceId: row.workspaceId }
         }),
+      stepVisionRecord: input =>
+        Effect.flatMap(runningAttempt(input), row =>
+          readVisionRecord(db, row.runId, input.query, input.readableAs)
+        ).pipe(noticed),
       askFromStep: input =>
         Effect.gen(function* () {
           const row = yield* runningAttempt(input)
@@ -943,7 +976,8 @@ export const RunServiceLive = Layer.effect(
           if (refused !== undefined)
             return yield* new ApplicationError('question_needs_recommendation', `Question not asked. ${refused}`)
 
-          const splitRefusal = input.split === undefined ? undefined : splitEntriesProblem(input.split, input.options)
+          const splitRefusal =
+            input.split === undefined ? undefined : splitEntriesProblem(input.split, input.options, input.freeText)
 
           if (splitRefusal !== undefined)
             return yield* new ApplicationError('question_split_invalid', `Question not asked. ${splitRefusal}`)

@@ -1,5 +1,6 @@
 import {
   createId,
+  type LiveEventPayload,
   LiveEventTypes,
   type PairingCode,
   type PairingProgress,
@@ -71,7 +72,7 @@ const announceReport = (
             operation: 'step_changed',
             workspaceId: code.workspaceId,
             pairingId: code.id
-          }
+          } satisfies LiveEventPayload
         })
         .returning({ id: liveEvents.id })
 

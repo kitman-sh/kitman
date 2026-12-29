@@ -11,11 +11,13 @@ import { decodeJsonString, encodeUnknownJsonStringSync } from '@kitman/core/json
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Result from 'effect/Result'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the forge real git talks to is a real TLS server
 import { createServer } from 'node:https'
 import { runCheckouts } from './agent-step-executor'
 import { runCommand } from './command'
 import type { CommandRepositories } from './command-repositories'
+import { originLostAfter, withoutRetryWaits } from './contended-reference.test-support'
 import { listening, portOf } from './half-close.test-support'
 import { verificationExecutor } from './verification-executor'
 
@@ -254,7 +256,7 @@ const pushed = (url: string) => git(`push ${url} HEAD:refs/heads/main`)
 
 const read = (url: string) => git(`ls-remote ${url}`)
 
-const outputOf = ({ evidence }: WorkUnitOutcome) =>
+const outputOf = ({ evidence }: Pick<WorkUnitOutcome, 'evidence'>) =>
   evidence?.commanded?.status === 'exited' ? evidence.commanded.outputTail : ''
 
 describe('the further repositories of a command', () => {
@@ -818,4 +820,86 @@ describe('the further repositories of a command', () => {
         expect(yield* fs.exists(`${dir}/ran`)).toBe(false)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
+})
+
+describe('a command or deploy whose repository can no longer be fetched as it is set up', () => {
+  const setUps = [
+    { step: 'command', released: false },
+    { step: 'command', released: true },
+    { step: 'deploy', released: false },
+    { step: 'deploy', released: true }
+  ] as const
+
+  /** Sets up a deploy in replicas that have cloned its origin, each of whose connections drop after some reads. */
+  const settingUp = ({ step, released }: (typeof setUps)[number]) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const ran = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-lost-origin-' })}/ran`
+
+      const origin = yield* originOf({
+        commands: { deploy: `touch ${ran}` },
+        repositories: [pushTo('acme/site', 'deploy')]
+      })
+
+      const at = { tag: 'v1', revision: yield* (yield* aheadOf(origin)).revisionOf('v1') }
+      const releasing = released ? { released: { deployed: at, script: at } } : undefined
+
+      const servedOnly = (served: number) =>
+        Effect.gen(function* () {
+          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-lost-origin-replica-' })
+          const { command: _command, ...unit } = work(origin, 'origin/main')
+          const { reads } = yield* originLostAfter(yield* runCheckouts(rootDir).clone(unit.repoBinding), served)
+
+          const executed = yield* Effect.result(
+            verificationExecutor({
+              rootDir,
+              known: () => Effect.succeed([]),
+              runsDeployScripts: true,
+              commandRepositories: kitmanOf({ host: 'github.com' }).source
+            })({
+              ...unit,
+              ...(step === 'deploy'
+                ? { deploy: { tag: 'v1', runsScript: true as const, ...releasing } }
+                : { command: { run: 'deploy', args: ['v1'], ...releasing } })
+            })
+          )
+
+          return { executed, reads: yield* reads }
+        })
+
+      const whole = yield* servedOnly(Infinity)
+
+      expect(Result.isSuccess(whole.executed) && whole.executed.success.status).toBe('completed')
+      yield* fs.remove(ran)
+
+      // The last fetch of a released deploy may be lost: its checkout starts from the released commit the clone holds.
+      const needed = released ? whole.reads - 1 : whole.reads
+
+      expect(needed).toBeGreaterThan(1)
+
+      const lost = yield* Effect.forEach(
+        Array.from({ length: needed }, (_, served) => served),
+        servedOnly,
+        { concurrency: 'unbounded' }
+      )
+
+      for (const { executed } of lost)
+        expect(Result.isFailure(executed) ? executed.failure : executed.success).toMatchObject({
+          name: 'ForgeUnreachable',
+          message: expect.stringContaining('hung up unexpectedly')
+        })
+
+      expect(yield* fs.exists(ran)).toBe(false)
+    })
+
+  it.live(
+    'is left for Kitman to offer again, having run nothing, whichever of its fetches is lost',
+    () =>
+      Effect.forEach(setUps, settingUp, { concurrency: 'unbounded', discard: true }).pipe(
+        withoutRetryWaits,
+        Effect.scoped,
+        Effect.provide(BunServices.layer)
+      ),
+    120_000
+  )
 })

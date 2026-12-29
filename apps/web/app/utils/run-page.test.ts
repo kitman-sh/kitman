@@ -179,6 +179,14 @@ describe('runHeaderFacts', () => {
     })
   })
 
+  test("names the person's own agent a PM was turned on through", () => {
+    const shown = shownAs('running', {
+      header: { loopTitle: 'PM', startedBy: { kind: 'person', name: 'Ada', through: 'Claude Code' } }
+    })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({ startedBy: 'Started by Ada, through Claude Code' })
+  })
+
   test('says a Release a person started runs under its Team’s manual trigger', () => {
     const shown = shownAs('succeeded', {
       run: { ...run, taskId: undefined, status: 'completed', completedAt: at(36) },
@@ -655,6 +663,28 @@ describe('runBanner', () => {
     })
   })
 
+  test('says of a queued Run that Runners keep giving its check back, not that it is next in line', () => {
+    const shown = shownAs('queued', {
+      waiting: [
+        {
+          kind: 'queue',
+          name: 'verify',
+          workUnitId: 'unit-1',
+          rank: 'in_progress',
+          position: 1,
+          reason: 'next in line for a free Runner slot',
+          givenBack: 'Runners claimed it 9 times in a row and gave it back unfinished each time'
+        }
+      ]
+    })
+
+    expect(runBanner(shown)).toEqual({
+      kind: 'queued',
+      title: 'Runners keep giving its check back',
+      items: ['verify: Runners claimed it 9 times in a row and gave it back unfinished each time']
+    })
+  })
+
   test.each(['queued', 'running'] as const)('says a %s Run waits on quota, and until when', state => {
     const shown = shownAs(state, {
       waiting: [
@@ -715,6 +745,18 @@ describe('runBanner', () => {
       kind: 'turn',
       title: 'Waiting for its turn',
       items: ['Waiting for its turn on merge:repo-1:main, held by Run run-7 of conductor']
+    })
+  })
+
+  test('says a running Run waits for a forge that did not answer, and when it asks again', () => {
+    const firesAt = '2026-12-24T09:16:23.000Z'
+
+    expect(
+      runBanner(shownAs('running', { waiting: [{ kind: 'clock', name: 'looked#7/pipeline/unconfirmed/2', firesAt }] }))
+    ).toEqual({
+      kind: 'queued',
+      title: 'Waiting for the forge',
+      items: [`The forge did not answer looked#7/pipeline, asking again at ${firesAt}`]
     })
   })
 

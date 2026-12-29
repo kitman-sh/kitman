@@ -15,8 +15,10 @@ import type {
   Question,
   StepAttempt,
   TaskMember,
-  TaskThreadEntry
+  TaskThreadEntry,
+  LiveEvent
 } from '@kitman/core'
+import { LiveEventTypes } from '@kitman/core'
 import { ProgramRunStore, RunFileStore, type ProgramRunStoreValue, type TaskEvidenceEntry } from '@kitman/application'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -539,6 +541,7 @@ describe('Task Question routes', () => {
   it.effect('answers an open Question as an eligible Task member', () =>
     Effect.gen(function* () {
       const answers: unknown[] = []
+      const announced: LiveEvent[] = []
 
       const question: Question = {
         id: 'question-1',
@@ -613,8 +616,12 @@ describe('Task Question routes', () => {
         Context.add(
           LiveEventService,
           LiveEventService.of({
-            // SAFETY: test double; only the members this test exercises are provided.
-            append: event => Effect.succeed(event as never),
+            append: event =>
+              Effect.sync(() => {
+                announced.push(event)
+
+                return event
+              }),
             replay: () => Effect.fail(new TestFailure({ message: 'not used' })),
             replayWeb: () => Effect.fail(new TestFailure({ message: 'not used' })),
             validateWebCursor: () => Effect.fail(new TestFailure({ message: 'not used' })),
@@ -645,6 +652,13 @@ describe('Task Question routes', () => {
           value: 'Deploy to staging.',
           idempotencyKey: 'answer-1'
         }
+      ])
+      expect(announced).toEqual([
+        expect.objectContaining({
+          type: LiveEventTypes.TaskAnswerPosted,
+          taskid: 'task-1',
+          data: expect.objectContaining({ kind: 'task_detail', operation: 'created', detailId: 'question-1' })
+        })
       ])
     })
   )

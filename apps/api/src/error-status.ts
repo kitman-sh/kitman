@@ -20,6 +20,8 @@ import {
   type DraftNotFound,
   type NoDraftRecipient,
   type AutoPostNotAllowed,
+  type DeliveryGrantNotAllowed,
+  type InvalidDeliveryGrant,
   type MissionChanged,
   type InvalidPlannedVersion,
   type PlannedVersionNotAllowed,
@@ -164,6 +166,7 @@ const ApplicationBadRequestCodes = new Set([
   'narrow_criteria_mismatch',
   'narrow_takes_all',
   'narrow_not_approved',
+  'narrowed_before',
   'mission_without_vision',
   'vision_seen_more_widely',
   'split_not_approved',
@@ -225,7 +228,9 @@ const OversightStatuses = new Map([
   ['DriftReportNotOpen', 409],
   ['IntentNotAmendable', 409],
   ['IntentChanged', 409],
-  ['AdmissionsHeld', 409]
+  ['AdmissionsHeld', 409],
+  // A 403 would replay the Step rather than end it.
+  ['DeliveryGrantRequired', 400]
 ])
 
 /** The status of one of Oversight's tagged errors, with its tag as the error code. */
@@ -314,6 +319,8 @@ const domainErrorStatuses: Record<
     | DraftNotFound
     | NoDraftRecipient
     | AutoPostNotAllowed
+    | DeliveryGrantNotAllowed
+    | InvalidDeliveryGrant
     | TaskTypeNameTaken
     | TaskTypeReplacementInvalid
     | TaskTypeIsDefault
@@ -325,8 +332,9 @@ const domainErrorStatuses: Record<
     | TriageRuleNotFound
     | TriageRuleInvalid
   )['_tag'],
-  403 | 404 | 409 | 422
+  400 | 403 | 404 | 409 | 422
 > = {
+  InvalidDeliveryGrant: 400,
   PeopleOnly: 403,
   MeasuresNotAllowed: 403,
   VisionOwnerNotAllowed: 403,
@@ -355,6 +363,7 @@ const domainErrorStatuses: Record<
   DraftNotFound: 404,
   NoDraftRecipient: 409,
   AutoPostNotAllowed: 403,
+  DeliveryGrantNotAllowed: 403,
   VisionNotFound: 404,
   TaskTypeNotFound: 404,
   TaskRelationNotFound: 404,

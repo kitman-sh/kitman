@@ -3,7 +3,8 @@
 #   .kitman/deploy <tag> [previous-tag]
 # The Runner user's git config names that repository:
 #   git config --global kitman.deployRepo <url>
-# Its `deploy` script gets the same arguments; its exit code and last line are this script's.
+# Its `deploy` script gets the same arguments; its exit code and last line are this script's. When it cannot be cloned,
+# the last line gives git's reason.
 set -euo pipefail
 
 : "${1:?usage: .kitman/deploy <tag> [previous-tag]}"
@@ -14,7 +15,20 @@ repo="$(git config --get kitman.deployRepo)" || fail "this Runner's git config h
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-git clone --quiet --depth 1 "$repo" "$work/deploy" || fail "could not clone kitman.deployRepo"
+
+# git's words on one line, naming the repository by its config key and leaving out any URL's credentials. git itself
+# prints the repository's URL without them.
+git_reason() {
+  local said bare
+  bare="$(printf '%s' "$repo" | sed -E 's#(://)[^/ ]+@#\1#')"
+  said="$(tr -s '\r\n' '  ' <"$work/clone.log" | sed -E 's/Please make sure you have the correct access rights and the repository exists\. ?//; s/ +$//')"
+  said="${said//"$repo"/kitman.deployRepo}"
+  printf '%s' "${said//"$bare"/kitman.deployRepo}" | sed -E 's#(://)[^/ ]+@#\1#g'
+}
+
+if ! git clone --quiet --depth 1 "$repo" "$work/deploy" 2>"$work/clone.log"; then
+  fail "could not clone kitman.deployRepo: $(git_reason)"
+fi
 
 status=0
 "$work/deploy/deploy" "$@" || status=$?

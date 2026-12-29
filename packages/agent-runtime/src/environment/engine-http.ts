@@ -4,9 +4,13 @@ import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
+import * as Semaphore from 'effect/Semaphore'
 import * as Stream from 'effect/Stream'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import type * as Duration from 'effect/Duration'
+import type { EgressControl } from '../egress/control'
+import { type EnvironmentPolicy, VmId } from '../egress/policy'
+import { certificateId } from '../runner-authority'
 import {
   type Command,
   CommandEvent,
@@ -17,15 +21,29 @@ import {
   type EngineValue,
   type Environment,
   EnvironmentFileMissing,
+  EnvironmentFileTooLarge,
   EnvironmentKind,
   EnvironmentLost,
+  type EnvironmentNetwork,
   type EnvironmentSpec,
   type EnvironmentState,
   type EnvironmentWork,
-  hasLabels
+  hasLabels,
+  type ImageProblem
 } from './engine'
-import { commandProgress, readCommand, startCommand } from './engine-commands'
-import { type EngineAnswer, type EngineRequest, requestEngine } from './engine-request'
+import {
+  commandProgress,
+  forgetNotes,
+  listCommands,
+  listedCommands,
+  readCommand,
+  startCommand
+} from './engine-commands'
+import { EngineHealth } from './engine-health'
+import { type EngineAnswer, type EngineRequest, isSuccess, requestEngine } from './engine-request'
+import { workOf } from './environment-sizes'
+import { trustCertificate } from './environment-trust'
+import { linuxVmHost, type VmHost } from './vm-host'
 
 const label = {
   runner: 'kitman.runner',
@@ -34,7 +52,15 @@ const label = {
   repoBinding: 'kitman.repo-binding',
   kind: 'kitman.kind',
   /** The processor time used before the Environment was last paused: smolvm counts anew from each resume. */
-  cpuMillis: 'kitman.cpu-millis'
+  cpuMillis: 'kitman.cpu-millis',
+  /** The id Egress holds its policy by, for whichever process starts or resumes it: that of its VM, once it had one. */
+  policy: 'kitman.policy',
+  /** Set on an Environment made from a snapshot, whose programs were running before it started. */
+  restored: 'kitman.restored',
+  /** The boot of the machine its VM last started in. */
+  boot: 'kitman.boot',
+  /** The cgroup of the VM it last had: smolvm no longer names the VM once that has ended. */
+  cgroup: 'kitman.cgroup'
 } as const
 
 const Mount = Schema.Struct({ source: Schema.String, target: Schema.TemplateLiteral(['/', Schema.String]) })
@@ -44,11 +70,14 @@ const Machine = Schema.Struct({
   state: Schema.String,
   labels: Schema.Record(Schema.String, Schema.String),
   mounts: Schema.optionalKey(Schema.Array(Mount)),
-  allowedHosts: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
-  workloadError: Schema.optionalKey(Schema.NullOr(Schema.String))
+  mediationMachineId: Schema.optionalKey(Schema.NullOr(VmId)),
+  workloadError: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  pid: Schema.optionalKey(Schema.NullOr(Schema.Int))
 })
 
 type Machine = typeof Machine.Type
+
+const noNetwork: EnvironmentNetwork = { allowed: [], blocked: [] }
 
 const Machines = Schema.Struct({ machines: Schema.Array(Machine) })
 
@@ -71,6 +100,16 @@ const filePath = (environment: string, path: string) =>
 
 const jsonBody = (value: Schema.Json) => ({ type: 'application/json', content: JSON.stringify(value) }) as const
 
+/**
+ * Lets a program reserve more address space than the VM has memory, as oxlint does and Linux refuses by default. The
+ * setting holds for the whole VM, its containers included, until it boots again.
+ */
+const allowLargeReservations = {
+  command: ['sh', '-c', 'echo 1 >/proc/sys/vm/overcommit_memory'],
+  env: {},
+  user: '0'
+} as const
+
 /** Waits until an Environment is ready for work; only an image with something to wait for, such as Docker, has the program. */
 const awaitReady = {
   command: ['sh', '-c', 'if command -v kitman-environment-ready >/dev/null; then exec kitman-environment-ready; fi'],
@@ -87,24 +126,47 @@ export const closedNetwork = {
   egressRules: [{ transport: 'udp', action: 'deny' }]
 } as const
 
-/** As smolvm lists a name: without the `=` it would allow every subdomain too. */
-const allowedHost = (host: string) => (host.startsWith('*.') ? host : `=${host}`)
+/** `closedNetwork` with each TCP connection handed to Egress. */
+const mediatedNetwork = {
+  ...closedNetwork,
+  network: true,
+  egressRules: [...closedNetwork.egressRules, { transport: 'tcp', action: 'redirect' }]
+} as const
 
 /**
- * Sends name lookups to smolvm, which answers those of `allowedHosts`: Kitman's own image has a resolver that gives
- * every name one placeholder address.
+ * Gives the names $@ one placeholder address in an image without Kitman's own resolver, which does so for every name:
+ * smolvm looks none up, and Egress reads the name from the connection.
  */
-const resolveAllowedHosts = {
-  command: [
-    'sh',
-    '-c',
-    `gateway=$(ip route show default | sed -n 's/^default via \\([^ ]*\\).*/\\1/p')
-[ -n "$gateway" ] || { echo 'the VM has no gateway to look names up at' >&2; exit 1; }
-rm -f /etc/resolv.conf && echo "nameserver $gateway" >/etc/resolv.conf`
-  ],
-  env: {},
-  user: '0'
-} as const
+const nameHosts = `[ ! -e /etc/kitman/resolv.conf ] || exit 0
+named=' '
+if [ -e /etc/hosts ]; then
+  while read -r address name _; do
+    if [ "$address" = 198.18.0.2 ]; then named="$named$name "; fi
+  done </etc/hosts
+fi
+for name; do
+  shift
+  case "$named" in *" $name "*) ;; *) set -- "$@" "$name" ;; esac
+done
+[ $# -eq 0 ] || { echo; printf '198.18.0.2 %s\\n' "$@"; } >>/etc/hosts`
+
+/**
+ * Readies a VM to be saved. The files it holds in memory would be saved with it, and read back at each start from there.
+ * An image may let nobody empty them.
+ */
+const beforeSave = `${forgetNotes}
+sync
+{ echo 3 >/proc/sys/vm/drop_caches; } 2>/dev/null || :`
+
+/** The names of `allowed` that a hosts file can hold, which has no wildcards. */
+const exactNames = (allowed: EnvironmentNetwork['allowed']) => [
+  ...new Set(
+    allowed.map(host => host.replace(/:\d+$/u, '')).filter(name => name !== 'localhost' && !name.startsWith('*.'))
+  )
+]
+
+/** smolvm refuses a label with a longer value. */
+const longestLabel = 255
 
 /** Starting an Environment pulls its image first, and a file may be large. */
 const slow: Duration.Input = '30 minutes'
@@ -147,7 +209,9 @@ const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environme
     ...(mounts.length === 0 ? undefined : { mounts })
   }
 
-  if (kind === 'other')
+  if (kind === 'spare') return { ...own, work: { kind } }
+
+  if (kind === 'other' || kind === 'preparation')
     return {
       ...own,
       work: {
@@ -163,7 +227,24 @@ const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environme
     : { ...own, work: { kind, runId, workUnitId, repoBindingId } }
 }
 
-const succeeded = ({ status }: EngineAnswer) => status >= 200 && status < 300
+/** What smolvm says when the image is at fault, rather than the network, the registry's service or the machine. */
+const imageProblems: readonly (readonly [RegExp, ImageProblem])[] = [
+  [/^registry authentication failed: .*\b40[13]\b|^registry returned 40[13]\b/su, 'needs_login'],
+  [/is built for architecture '|: no \S+ build available for this machine/u, 'other_platform'],
+  [/^executable file `sh` not found/u, 'no_shell'],
+  [/^image not found in the registry|^registry host '.*' is a private or loopback address/u, 'unusable']
+]
+
+/** `refused`, with what its image did wrong when that is why. */
+const imageRefusal = (refused: EngineRefused) => {
+  const problem = imageProblems.find(([said]) => said.test(refused.reason))?.[1]
+
+  return problem === undefined
+    ? refused
+    : new EngineRefused({ operation: refused.operation, reason: refused.reason, image: problem })
+}
+
+const succeeded = ({ status }: EngineAnswer) => isSuccess(status)
 
 const refusal = (operation: string, { status, body }: EngineAnswer) =>
   new EngineRefused({
@@ -174,7 +255,42 @@ const refusal = (operation: string, { status, body }: EngineAnswer) =>
     })
   })
 
-const engineOver = (socket: string): EngineValue => {
+/** Waits out a restart of Egress. */
+const whileEgressRestarts = <A, E>(asking: Effect.Effect<A, E>) =>
+  Effect.retry(asking, {
+    while: Predicate.isTagged('EgressUnavailable'),
+    schedule: Schedule.spaced('500 millis').pipe(Schedule.upTo({ duration: engineRetryTime }))
+  })
+
+/** Runs what is given under one key one at a time, in turn. */
+const takingTurns = () => {
+  const queues = new Map<string, { readonly turn: Semaphore.Semaphore; users: number }>()
+
+  return <A, E, R>(key: string, effect: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const queue = queues.get(key) ?? { turn: Semaphore.makeUnsafe(1), users: 0 }
+        queues.set(key, queue)
+        queue.users += 1
+
+        return queue
+      }),
+      ({ turn }) => turn.withPermits(1)(effect),
+      queue =>
+        Effect.sync(() => {
+          queue.users -= 1
+
+          if (queue.users === 0) queues.delete(key)
+        })
+    )
+}
+
+const engineOver = (socket: string, egress: EgressControl, host: VmHost): EngineValue => {
+  /** Held by whatever moves, changes or removes the policy of one Environment. */
+  const holdingPolicyOf = takingTurns()
+  /** The ids that hold the policies of Environments being made, which no machine names yet. */
+  const beingMade = new Set<VmId>()
+
   /** One answer, tried again while nothing answers on the socket. */
   const send = (request: EngineRequest, within: Duration.Input = '2 minutes') =>
     requestEngine(socket, request).pipe(
@@ -206,6 +322,15 @@ const engineOver = (socket: string): EngineValue => {
 
       return yield* decoded(Machine, 'find an Environment', answer)
     })
+
+  const machines = Effect.gen(function* () {
+    const operation = 'list Environments'
+    const answer = yield* send({ method: 'GET', path: machinesPath })
+
+    if (!succeeded(answer)) return yield* refusal(operation, answer)
+
+    return (yield* decoded(Machines, operation, answer)).machines
+  })
 
   /** The machine, unless its VM has ended. */
   const liveMachine = (environment: string) =>
@@ -268,6 +393,147 @@ const engineOver = (socket: string): EngineValue => {
       { find: machineOf }
     )
 
+  const forgetPolicy = (vm: string | null | undefined) =>
+    Option.match(Schema.decodeUnknownOption(VmId)(vm), {
+      onNone: () => Effect.void,
+      // Nothing can use a policy whose VM is gone.
+      onSome: gone =>
+        egress
+          .removePolicy(gone)
+          .pipe(
+            Effect.catch(({ message }) => Effect.logWarning('egress_policy_not_removed', { vm: gone, reason: message }))
+          )
+    })
+
+  const setPolicy = (operation: string, vm: VmId, policy: EnvironmentPolicy) =>
+    egress.setPolicy(vm, policy).pipe(
+      whileEgressRestarts,
+      Effect.catchTag('EgressPolicyRefused', ({ message }) =>
+        Effect.fail(new EngineRefused({ operation, reason: message }))
+      )
+    )
+
+  /** The policy Egress holds for the Environment `machine` is, and the id it holds it by. */
+  const policyOf = (operation: string, machine: Machine) =>
+    Effect.gen(function* () {
+      const heldBy = yield* Schema.decodeUnknownEffect(VmId)(machine.labels[label.policy]).pipe(
+        Effect.mapError(() => new EngineRefused({ operation, reason: 'it names no policy of Egress' }))
+      )
+
+      const policy = yield* whileEgressRestarts(egress.policy(heldBy))
+
+      return policy === undefined
+        ? yield* new EngineRefused({ operation, reason: 'Egress no longer holds its policy' })
+        : { heldBy, policy }
+    })
+
+  /** Changes the policy Egress holds for an Environment, whichever of its VMs or states it is in. */
+  const changePolicy = (
+    environment: string,
+    operation: string,
+    change: (policy: EnvironmentPolicy) => EnvironmentPolicy
+  ) =>
+    Effect.gen(function* () {
+      const { heldBy, policy } = yield* policyOf(operation, yield* machineOf(environment))
+      yield* setPolicy(operation, heldBy, change(policy))
+    })
+
+  /** Holds the VM an Environment has now to its policy, in place of the id that held it. */
+  const movePolicy = (environment: string, operation: string) =>
+    Effect.gen(function* () {
+      // Another start or resume may have moved it since this one was answered.
+      const machine = yield* liveMachine(environment)
+
+      // Paused meanwhile, it has no VM until its next resume, which moves the policy.
+      if (environmentState(machine.state) === 'paused') return
+      const vm = machine.mediationMachineId
+
+      if (vm === undefined || vm === null)
+        return yield* new EngineRefused({ operation, reason: 'it gave no name for the VM to Egress' })
+
+      const { heldBy, policy } = yield* policyOf(operation, machine)
+
+      if (heldBy === vm) return
+      yield* setPolicy(operation, vm, policy)
+      yield* relabel(environment, operation, { [label.policy]: vm })
+      yield* forgetPolicy(heldBy)
+    })
+
+  /** Notes on an Environment what tells later, once its VM has ended, why it did. Work goes on without it. */
+  const noteVm = (environment: string, operation: string, { pid }: Machine) =>
+    Effect.gen(function* () {
+      const cgroup = pid === undefined || pid === null ? undefined : yield* host.cgroupOf(pid)
+
+      yield* relabel(environment, operation, {
+        [label.boot]: (yield* host.bootId) ?? null,
+        [label.cgroup]: cgroup === undefined || cgroup.length > longestLabel ? null : cgroup
+      })
+    }).pipe(
+      Effect.catch(({ message }) => Effect.logWarning('environment_vm_not_noted', { environment, reason: message }))
+    )
+
+  const lossOf = (environment: string) =>
+    Effect.gen(function* () {
+      const { state, labels } = yield* machineOf(environment)
+
+      if (environmentState(state) !== 'stopped') return undefined
+      const boot = labels[label.boot]
+      const cgroup = labels[label.cgroup]
+
+      if (boot !== undefined && boot !== (yield* host.bootId)) return 'machine_restarted' as const
+      const oomKills = cgroup === undefined ? undefined : yield* host.oomKills(cgroup)
+
+      return oomKills !== undefined && oomKills > 0 ? ('out_of_memory' as const) : ('vm_exited' as const)
+    }).pipe(Effect.catchTag('EnvironmentLost', () => Effect.succeed('unknown' as const)))
+
+  /** Starts or resumes a VM whose every connection Egress decides on, by the policy of its Environment. */
+  const launch = (environment: string, operation: string, action: 'start' | 'resume') =>
+    Effect.gen(function* () {
+      const binding = yield* whileEgressRestarts(egress.binding)
+
+      const machine = yield* decoded(
+        Machine,
+        operation,
+        yield* ask(
+          environment,
+          operation,
+          {
+            method: 'POST',
+            path: `${machinePath(environment)}/${action}`,
+            body: jsonBody({ egressInterceptor: { ...binding, mediated: true } })
+          },
+          { within: slow, find: action === 'start' ? machineOf : liveMachine }
+        )
+      )
+
+      if (machine.workloadError !== undefined && machine.workloadError !== null)
+        return yield* new EngineRefused({
+          operation,
+          reason: `its image did not start: ${machine.workloadError}`,
+          image: 'unusable'
+        })
+
+      yield* noteVm(environment, operation, machine)
+      yield* holdingPolicyOf(environment, movePolicy(environment, operation))
+    })
+
+  const nameAllowedHosts = (environment: string, operation: string) =>
+    Effect.gen(function* () {
+      const { policy } = yield* holdingPolicyOf(
+        environment,
+        Effect.flatMap(machineOf(environment), machine => policyOf(operation, machine))
+      )
+
+      const names = exactNames(policy.allowed)
+
+      if (names.length > 0)
+        yield* execute(environment, operation, {
+          command: ['sh', '-c', nameHosts, 'sh', ...names],
+          env: {},
+          user: '0'
+        })
+    })
+
   const sample = (environment: string) =>
     Effect.gen(function* () {
       const { labels } = yield* liveMachine(environment)
@@ -323,74 +589,123 @@ const engineOver = (socket: string): EngineValue => {
 
         return [
           events,
-          Option.some({ from: next, wait: bytes.length > 0 ? 0 : Math.min(Math.max(wait * 2, 100), 2000) })
+          Option.some({ from: next, wait: bytes.length > 0 ? 0 : Math.min(Math.max(wait * 2, 100), 500) })
         ]
       })
     )
 
-  const create = (spec: EnvironmentSpec) =>
+  /** Makes the machine that `body` asks for, as an Environment that has yet to start, with its policy in Egress. */
+  const make = (
+    operation: string,
+    { runnerId, work, network }: Pick<EnvironmentSpec, 'runnerId' | 'work' | 'network'>,
+    body: Readonly<Record<string, Schema.Json>>
+  ) =>
     Effect.gen(function* () {
       const id = `env-${SecureRandom.uuidV4Unsafe()}`
-      const operation = 'create an Environment'
+      // It has no VM yet: until one starts, a random id holds its policy.
+      const heldBy = VmId.make(Buffer.from(SecureRandom.randomBytesUnsafe(16)).toString('hex'))
+      const { allowed, privateHosts, blocked } = network ?? noNetwork
 
-      const answer = yield* send(
+      const policy: EnvironmentPolicy = {
+        allowed,
+        ...(privateHosts === undefined ? undefined : { privateHosts }),
+        blocked,
+        // An Egress from before spares knows none.
+        work: work.kind === 'spare' ? { kind: 'other' } : workOf(work)
+      }
+
+      const asked = send(
         {
           method: 'POST',
           path: machinesPath,
           body: jsonBody({
+            ...body,
             name: id,
-            image: spec.image,
-            cpus: spec.cpus,
-            memoryMb: spec.memory * 1024,
-            // smolvm's default backend breaks Docker's own networks.
-            networkBackend: 'virtio-net',
-            ...closedNetwork,
-            allowedHosts: (spec.hosts ?? []).map(allowedHost),
-            // Docker cannot use overlayfs on the VM's root, which is one.
-            diskVolumes: ['/var/lib/docker'],
-            mounts: (spec.mounts ?? []).map(({ source, target }) => ({ source, target, readonly: true })),
-            env: spec.env ?? {},
-            labels: present({ [label.runner]: spec.runnerId, ...workLabels(spec.work) })
+            labels: present({
+              [label.runner]: runnerId,
+              ...workLabels(work),
+              [label.policy]: heldBy,
+              [label.restored]: 'from' in body ? 'yes' : undefined
+            })
           })
         },
         slow
+      ).pipe(
+        // The name is new, so a conflict is with this very request, made before its answer was lost.
+        Effect.filterOrElse(
+          answered => succeeded(answered) || answered.status === 409,
+          answered => imageRefusal(refusal(operation, answered))
+        )
       )
 
-      // The name is new, so a conflict is with this very request, made before its answer was lost.
-      if (!succeeded(answer) && answer.status !== 409) return yield* refusal(operation, answer)
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => beingMade.add(heldBy)),
+        () =>
+          setPolicy(operation, heldBy, policy).pipe(
+            Effect.andThen(asked),
+            Effect.onError(() => forgetPolicy(heldBy))
+          ),
+        () => Effect.sync(() => beingMade.delete(heldBy))
+      )
 
-      return {
-        id,
-        runnerId: spec.runnerId,
-        work: spec.work,
-        state: 'created',
-        ...(spec.mounts === undefined || spec.mounts.length === 0 ? undefined : { mounts: spec.mounts })
-      } satisfies Environment
+      return { id, runnerId, work, state: 'created' } satisfies Environment
     })
+
+  const create = (spec: EnvironmentSpec) =>
+    make('create an Environment', spec, {
+      image: spec.image,
+      cpus: spec.cpus,
+      memoryMb: spec.memory * 1024,
+      // smolvm's default backend breaks Docker's own networks.
+      networkBackend: 'virtio-net',
+      ...mediatedNetwork,
+      // Docker cannot use overlayfs on the VM's root, which is one.
+      diskVolumes: ['/var/lib/docker'],
+      mounts: (spec.mounts ?? []).map(({ source, target }) => ({ source, target, readonly: true })),
+      env: spec.env ?? {}
+    }).pipe(
+      Effect.map((environment): Environment =>
+        spec.mounts === undefined || spec.mounts.length === 0 ? environment : { ...environment, mounts: spec.mounts }
+      )
+    )
 
   return {
     create,
+    save: (environment, file) =>
+      Effect.gen(function* () {
+        const operation = 'save an Environment'
+        yield* execute(environment, operation, { command: ['sh', '-c', beforeSave], env: {}, user: '0' })
+        yield* ask(
+          environment,
+          operation,
+          { method: 'POST', path: `${machinePath(environment)}/checkpoint`, into: file },
+          { within: slow }
+        )
+      }),
+    restore: (file, spec) => make('start from a snapshot', spec, { from: file }),
     start: environment =>
       Effect.gen(function* () {
         const operation = 'start an Environment'
-
-        const { workloadError, allowedHosts } = yield* decoded(
-          Machine,
-          operation,
-          yield* ask(
-            environment,
-            operation,
-            { method: 'POST', path: `${machinePath(environment)}/start`, body: jsonBody({}) },
-            { within: slow, find: machineOf }
-          )
-        )
-
-        if (workloadError !== undefined && workloadError !== null)
-          return yield* new EngineRefused({ operation, reason: `its image did not start: ${workloadError}` })
-
+        yield* launch(environment, operation, 'start')
+        yield* execute(environment, operation, allowLargeReservations)
         yield* execute(environment, operation, awaitReady)
+        yield* nameAllowedHosts(environment, operation)
+      }).pipe(Effect.catchTag('EngineRefused', refused => Effect.fail(imageRefusal(refused)))),
+    trust: (environment, certificate) =>
+      Effect.gen(function* () {
+        const operation = "have an Environment trust its Runner's certificate"
+        const { labels } = yield* liveMachine(environment)
+        const isRestored = labels[label.restored] !== undefined
+        const { stdoutB64 } = yield* execute(environment, operation, trustCertificate(certificate, { isRestored }))
+        const refused = Buffer.from(stdoutB64, 'base64').toString('utf8').trim()
 
-        if ((allowedHosts ?? []).length > 0) yield* execute(environment, operation, resolveAllowedHosts)
+        if (refused !== '')
+          yield* Effect.logWarning('environment_java_without_certificate', { environment, reason: refused })
+
+        yield* holdingPolicyOf(
+          environment,
+          changePolicy(environment, operation, policy => ({ ...policy, trusts: certificateId(certificate) }))
+        )
       }),
     pause: environment =>
       Effect.gen(function* () {
@@ -405,35 +720,32 @@ const engineOver = (socket: string): EngineValue => {
         )
         yield* relabel(environment, operation, { [label.cpuMillis]: String(cpuMillis) })
       }),
-    resume: environment =>
-      Effect.asVoid(
-        ask(
-          environment,
-          'resume an Environment',
-          { method: 'POST', path: `${machinePath(environment)}/resume` },
-          { within: slow }
-        )
-      ),
+    resume: environment => launch(environment, 'resume an Environment', 'resume'),
     remove: environment =>
       Effect.gen(function* () {
+        const operation = 'remove an Environment'
+        const found = yield* send({ method: 'GET', path: machinePath(environment) })
+
+        if (found.status === 404) return
+
+        if (!succeeded(found)) return yield* refusal(operation, found)
+        const { labels, mediationMachineId } = yield* decoded(Machine, operation, found)
         const answer = yield* send({ method: 'DELETE', path: `${machinePath(environment)}?force=true` })
 
-        if (!succeeded(answer) && answer.status !== 404) return yield* refusal('remove an Environment', answer)
-      }),
+        if (!succeeded(answer) && answer.status !== 404) return yield* refusal(operation, answer)
+        yield* forgetPolicy(labels[label.policy])
+
+        // Its start may have ended before the label named the VM.
+        if (mediationMachineId !== labels[label.policy]) yield* forgetPolicy(mediationMachineId)
+      }).pipe(removing => holdingPolicyOf(environment, removing)),
     list: labels =>
-      Effect.gen(function* () {
-        const operation = 'list Environments'
-        const answer = yield* send({ method: 'GET', path: machinesPath })
-
-        if (!succeeded(answer)) return yield* refusal(operation, answer)
-        const { machines } = yield* decoded(Machines, operation, answer)
-
-        return machines.flatMap(machine => {
+      Effect.map(machines, listed =>
+        listed.flatMap(machine => {
           const environment = environmentOf(machine)
 
           return environment !== undefined && hasLabels(environment, labels) ? [environment] : []
         })
-      }),
+      ),
     run: (environment, spec) =>
       Effect.gen(function* () {
         const id = SecureRandom.uuidV4Unsafe()
@@ -442,11 +754,22 @@ const engineOver = (socket: string): EngineValue => {
         return { environment, id, ...(spec.name === undefined ? undefined : { name: spec.name }) }
       }),
     follow: (command, { from = 0 } = {}) => follow(command, from),
-    readFile: (environment, path) =>
+    noted: environment =>
+      Effect.gen(function* () {
+        const operation = 'list the commands of an Environment'
+        const { stdoutB64 } = yield* execute(environment, operation, listCommands)
+        const said = Buffer.from(stdoutB64, 'base64').toString('utf8')
+
+        return (
+          listedCommands(environment, said) ??
+          (yield* new EngineRefused({ operation, reason: `its answer makes no sense: ${said.slice(0, 400)}` }))
+        )
+      }),
+    readFile: (environment, path, limit) =>
       Effect.gen(function* () {
         const operation = 'read a file'
         yield* requireRunning(environment, operation)
-        const answer = yield* send({ method: 'GET', path: filePath(environment, path) }, slow)
+        const answer = yield* send({ method: 'GET', path: filePath(environment, path), limit }, slow)
 
         if (!succeeded(answer)) {
           yield* liveMachine(environment)
@@ -459,6 +782,8 @@ const engineOver = (socket: string): EngineValue => {
         // A file's own content is always an octet-stream; JSON is a directory's listing.
         if (answer.type?.startsWith('application/json') === true)
           return yield* new EngineRefused({ operation, reason: `${path} is a directory` })
+
+        if (answer.cut) return yield* new EnvironmentFileTooLarge({ path, limit })
 
         return new Uint8Array(answer.body)
       }),
@@ -479,15 +804,60 @@ const engineOver = (socket: string): EngineValue => {
       }),
     sample,
     assign: (environment, work) =>
-      Effect.asVoid(
-        relabel(
+      Effect.gen(function* () {
+        const operation = 'assign an Environment'
+        yield* relabel(
           environment,
-          'assign an Environment',
+          operation,
           Object.fromEntries(Object.entries(workLabels(work)).map(([key, value]) => [key, value ?? null]))
         )
+        yield* changePolicy(environment, operation, policy => ({ ...policy, work: workOf(work) }))
+      }).pipe(assigning => holdingPolicyOf(environment, assigning)),
+    lossOf,
+    setNetwork: (environment, network) =>
+      holdingPolicyOf(
+        environment,
+        changePolicy(environment, "change an Environment's network", ({ work, trusts }) => ({
+          ...network,
+          ...(trusts === undefined ? undefined : { trusts }),
+          work
+        }))
+      ),
+    refusedHosts: environment =>
+      Effect.gen(function* () {
+        const { labels } = yield* machineOf(environment)
+        const vm = Schema.decodeUnknownOption(VmId)(labels[label.policy])
+
+        return Option.isNone(vm) ? [] : yield* egress.refusedHosts(vm.value)
+      }),
+    version: Effect.gen(function* () {
+      const operation = 'say its version'
+      const answer = yield* send({ method: 'GET', path: '/health' })
+
+      return succeeded(answer)
+        ? (yield* decoded(EngineHealth, operation, answer)).version
+        : yield* refusal(operation, answer)
+    }),
+    egressStart: egress.start,
+    forgetLeftPolicies: Effect.gen(function* () {
+      const held = yield* egress.policies
+      // Read between the two lists, so that each policy held then is of one being made or of a machine listed after.
+      const inUse = new Set<string | null | undefined>(beingMade)
+
+      for (const { labels, mediationMachineId } of yield* machines) {
+        inUse.add(labels[label.policy])
+        inUse.add(mediationMachineId)
+      }
+
+      yield* Effect.forEach(
+        held.filter(vm => !inUse.has(vm)),
+        forgetPolicy,
+        { discard: true }
       )
+    })
   }
 }
 
-/** The Engine whose API answers on `socket`. */
-export const engineLayer = (socket: string) => Layer.succeed(Engine, engineOver(socket))
+/** The Engine whose API answers on `socket`, with every connection out of its Environments decided by `egress`. */
+export const engineLayer = (socket: string, egress: EgressControl, host: VmHost = linuxVmHost) =>
+  Layer.succeed(Engine, engineOver(socket, egress, host))

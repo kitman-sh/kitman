@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -98,8 +98,8 @@ const auth = {
   }
 }
 
-const clientOf = (runtime: Runtime) => {
-  const started = Effect.runSync(
+const startedOf = (runtime: Runtime) =>
+  Effect.runSync(
     Effect.cached(
       Effect.promise(() =>
         runtime.runPromise(
@@ -114,21 +114,24 @@ const clientOf = (runtime: Runtime) => {
     )
   )
 
-  return (userId: string) =>
-    new KitmanEffectClient({
-      baseUrl: 'http://kitman.test',
-      headers: { authorization: `Bearer ${userId}` },
-      fetch: Object.assign(
-        (input: RequestInfo | URL, init?: RequestInit) =>
-          Effect.runPromise(started).then(api => api.handle(new Request(input, init))),
-        { preconnect: () => {} }
-      )
-    })
-}
+const started = startedOf(configured)
 
-const as = clientOf(configured)
+const misconfiguredStarted = startedOf(misconfigured)
 
-const asMisconfigured = clientOf(misconfigured)
+const clientOf = (api: typeof started) => (userId: string) =>
+  new KitmanEffectClient({
+    baseUrl: 'http://kitman.test',
+    headers: { authorization: `Bearer ${userId}` },
+    fetch: Object.assign(
+      (input: RequestInfo | URL, init?: RequestInit) =>
+        Effect.runPromise(api).then(app => app.handle(new Request(input, init))),
+      { preconnect: () => {} }
+    )
+  })
+
+const as = clientOf(started)
+
+const asMisconfigured = clientOf(misconfiguredStarted)
 
 const inApp = <A, E>(effect: Effect.Effect<A, E, ManagedRuntime.ManagedRuntime.Services<Runtime>>) =>
   Effect.promise(() => configured.runPromise(effect))
@@ -166,6 +169,8 @@ const taskOf = (feedbackId: string) =>
   )
 
 contract('Kitman Feedback status and resolution on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.all([started, misconfiguredStarted], { discard: true })))
+
   it.effect(
     "shows each sender its own Feedback's mapped status and published resolution, and nothing of the Task, other senders or other Workspaces",
     () =>

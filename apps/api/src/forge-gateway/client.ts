@@ -8,6 +8,7 @@ import * as Stream from 'effect/Stream'
 import type {
   Check,
   CheckState,
+  Comparison,
   ForgeProvider,
   Release,
   ReleaseInput,
@@ -38,8 +39,10 @@ import {
   type CheckRun,
   type ProjectHook,
   type DraftTarget,
+  type QueueRemoval,
   type QueueTarget
 } from './raw'
+import { isSignedOff } from './sign-off'
 
 /** A ChangeRequest as the forge reports it, in Kitman's terms. */
 export interface ChangeRequestRecord {
@@ -207,11 +210,42 @@ function changedLines(patch: string) {
     .join('\n')
 }
 
+/** GitLab says from 18.4 on whether it left a file's changed lines out. */
+const GitLabDiffs = Schema.Struct({
+  diffs: Schema.Array(
+    Schema.Struct({
+      collapsed: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+      too_large: Schema.optionalKey(Schema.NullOr(Schema.Boolean))
+    })
+  )
+})
+
+/** Whether the forge left out the changed lines of each file compared; where it does not say, one with no patch may be. */
+function linesLeftOut({ files, raw }: Pick<Comparison, 'files' | 'raw'>) {
+  const diffs = Option.getOrUndefined(Schema.decodeUnknownOption(GitLabDiffs)(raw))?.diffs
+
+  return files.map((file, index) => {
+    const flags = [diffs?.[index]?.collapsed, diffs?.[index]?.too_large]
+
+    return flags.includes(true) || (!flags.includes(false) && (file.patch ?? '') === '')
+  })
+}
+
+/** Whether a patch only says that a binary file differs, as git words it. */
+const isBinaryPatch = (patch = '') => patch.startsWith('Binary files ')
+
 /** The most files the Review page lists of one ChangeRequest. */
 const fileLimit = 300
 
 /** The most items GitHub and GitLab send on one page of a listing; their defaults are 30 and 20. */
 const listingPage = 100
+
+/** The most commits of a ChangeRequest read for their sign-off. */
+const unsignedLimit = 1000
+
+/** Whether a comparison read with `limit` left no commit out. */
+const hasEveryCommit = ({ aheadBy, commits }: Pick<Comparison, 'aheadBy' | 'commits'>, limit: number) =>
+  aheadBy === undefined ? commits.length < limit : aheadBy <= commits.length
 
 /** One repository on one forge, through `forges`, in Kitman's terms. */
 
@@ -313,27 +347,54 @@ export class ForgeClient {
 
   /**
    * What `head` has from where it forked off `base`: its commits, oldest first, and each file's change, as the lines
-   * it removes and adds. A file the forge sends no patch for has no `lines`.
+   * it removes and adds. A file whose changed lines the forge leaves out, as GitLab does for a large one, has no `lines`;
+   * a `binary` one has none to list.
    */
   changesSince(base: string, head: string) {
     return Effect.andThen(requireVerb(this.provider, 'contents.compare', 'comparing commits'), () =>
       forgeCall(this.provider, 'compare', false, () => this.provider.contents.compare(this.repo, base, head)).pipe(
-        Effect.map(comparison => ({
-          commits: comparison.commits.toReversed().map(commit => ({
-            sha: commit.sha,
-            parents: commit.parents,
-            message: commit.message,
-            author: [commit.author?.name, commit.author?.email, commit.author?.date].join('\n')
-          })),
-          files: comparison.files
-            .map(file => ({
-              path: file.path,
-              previousPath: file.previousPath,
-              status: file.status,
-              lines: file.patch === undefined ? undefined : changedLines(file.patch)
-            }))
-            .toSorted((left, right) => left.path.localeCompare(right.path))
-        }))
+        Effect.map(comparison => {
+          const leftOut = linesLeftOut(comparison)
+
+          return {
+            commits: comparison.commits.toReversed().map(commit => ({
+              sha: commit.sha,
+              parents: commit.parents,
+              message: commit.message,
+              author: [commit.author?.name, commit.author?.email, commit.author?.date].join('\n')
+            })),
+            files: comparison.files
+              .map((file, index) => ({
+                path: file.path,
+                previousPath: file.previousPath,
+                status: file.status,
+                binary: isBinaryPatch(file.patch),
+                lines: leftOut[index] === true ? undefined : changedLines(file.patch ?? '')
+              }))
+              .toSorted((left, right) => left.path.localeCompare(right.path))
+          }
+        })
+      )
+    )
+  }
+
+  /**
+   * The commits `head` has from where it forked off `base`, oldest first, that neither author nor committer signed off;
+   * undefined where it has more than `unsignedLimit` and those read are signed off, as an older one may not be.
+   */
+  unsignedCommits(base: string, head: string) {
+    return Effect.andThen(requireVerb(this.provider, 'contents.compare', 'comparing commits'), () =>
+      forgeCall(this.provider, 'compare', false, () =>
+        this.provider.contents.compare(this.repo, base, head, { commitLimit: unsignedLimit, files: false })
+      ).pipe(
+        Effect.map(comparison => {
+          const unsigned = comparison.commits
+            .filter(commit => !isSignedOff(commit))
+            .map(commit => commit.sha)
+            .toReversed()
+
+          return unsigned.length > 0 || hasEveryCommit(comparison, unsignedLimit) ? unsigned : undefined
+        })
       )
     )
   }
@@ -829,10 +890,7 @@ export class ForgeClient {
       ).pipe(
         Effect.map(comparison => ({
           commits: comparison.commits.map(commit => commit.sha),
-          complete:
-            comparison.aheadBy === undefined
-              ? comparison.commits.length < limit
-              : comparison.aheadBy <= comparison.commits.length
+          complete: hasEveryCommit(comparison, limit)
         }))
       )
     )
@@ -880,6 +938,11 @@ export class ForgeClient {
     return this.raw().isQueued(this.repo, target)
   }
 
+  /** The last time the forge's merge queue let the ChangeRequest go; undefined on a forge that does not say. */
+  queueRemoval(target: QueueTarget): Effect.Effect<QueueRemoval | undefined, ForgeCallError> {
+    return rawSupported(this.provider, 'queueRemoval') ? this.raw().queueRemoval(this.repo, target) : Effect.undefined
+  }
+
   /** Whether ChangeRequests into `branch` land through the forge's own merge queue; false on a forge that has none. */
   hasMergeQueue(branch: string) {
     return this.forge === 'github' || this.forge === 'gitlab'
@@ -907,6 +970,32 @@ export class ForgeClient {
 
   isRebasing(number: string) {
     return this.raw().isRebasing(this.repo, number)
+  }
+
+  /** Whether commits `head` and `other` both hold a file at `path`, with the same content. */
+  sameContent(path: string, head: string, other: string) {
+    const names = path.split('/')
+    const name = names.pop()
+
+    const hashAt = (revision: string) =>
+      Effect.map(
+        this.directoryAt({ revision, path: names.join('/') }),
+        listing => listing?.entries.find(entry => entry.name === name)?.sha
+      )
+
+    return Effect.map(
+      Effect.all([hashAt(head), hashAt(other)], { concurrency: 2 }),
+      ([hash, others]) => hash !== undefined && hash === others
+    )
+  }
+
+  /** Whether the forge gives two heads the ChangeRequest has had the same patch id: the same changes, wherever they sit. */
+  samePatch(number: string, head: string, other: string) {
+    return Effect.map(this.raw().patchIds(this.repo, number), patchIds => {
+      const patchId = patchIds.get(head.toLowerCase())
+
+      return patchId !== undefined && patchId === patchIds.get(other.toLowerCase())
+    })
   }
 
   createBranch(branch: string, sha: string) {

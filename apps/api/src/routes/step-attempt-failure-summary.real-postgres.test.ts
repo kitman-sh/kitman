@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -162,6 +162,7 @@ const listedIds = (text: string) =>
   )
 
 contract('A Run’s StepAttempts whose failure summaries LoopSafeText refuses', () => {
+  beforeAll(() => Effect.runPromise(Effect.all([app, seededRun], { discard: true })))
   afterAll(() => runtime.dispose())
 
   it.live(

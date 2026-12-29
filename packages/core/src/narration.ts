@@ -243,6 +243,11 @@ const eventSentences: Record<ReadableEventTypeName, EventEntry> = {
     many: 'gate Tasks can start',
     read: 'gate Task becoming ready'
   },
+  'mission.land_merged': {
+    one: (data, name) => `work of ${name('mission', data.missionId)} landed on the default branch`,
+    many: 'landings on the default branch',
+    read: 'landing on the default branch'
+  },
   'vision.status_changed': {
     one: (data, name) => `${name('vision', data.visionId)} ${statusWords(data)}`,
     many: 'Visions changed status',
@@ -359,6 +364,12 @@ const causeSentences: CauseSentences = {
   answer: agreeing('a person asked for it', 'a person asked for them'),
   superseded: ({ byRunId }, { many, name }) =>
     `${byRunId === undefined ? 'a later Run' : name('run', byRunId)} took ${many ? 'their' : 'its'} work on`,
+  'child-failed': ({ runId }, { many, name }) =>
+    many ? 'the Runs that drove them failed' : `${name('run', runId)}, which drove it, failed`,
+  'newer-version': agreeing(
+    'the Run that drove it failed, and the PM has a newer version since',
+    'the Runs that drove them failed, and the PM has a newer version since'
+  ),
   'deploy-failed': ({ deployIds }, { many }) => {
     if (many) return 'their deploys failed'
 

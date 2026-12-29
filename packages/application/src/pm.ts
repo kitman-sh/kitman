@@ -1,14 +1,16 @@
 import {
+  auditedThroughAgent,
   createId,
   kitmanActorIds,
   safeFailureSummary,
   proposalsRequestedEvent,
+  type DecisionThroughAgent,
   type Event,
   type Run,
   type RunActorRef
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { members, missions, pmRuns, runs, visions } from '@kitman/db'
+import { auditEvents, members, missions, pmRuns, runs, visions } from '@kitman/db'
 import { readableMission, readableVision, type TeamReaderValue } from '@kitman/db/team-reader'
 import { TaskProgress } from '@kitman/tasks/application'
 import { PmAlreadyOn, PmMissionInVision, PmNotAllowed, PmNotOn, PmSubjectClosed } from '@kitman/tasks/domain'
@@ -22,7 +24,7 @@ import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import { admitIn } from './program-run/admission'
 import { stopIn } from './program-run/lifecycle'
-import { endPmTurnsHeldByIn } from './program-run/pm-turn'
+import { endPmTurnsHeldByIn, pmStoppedReason } from './program-run/pm-turn'
 import { type StoreContext, unsettledStatuses } from './program-run/shared'
 import { showPmIn, type PmShow, type PmShowRequest } from './pm-show'
 import { pauseIn, unpauseIn } from './run-pause'
@@ -35,7 +37,10 @@ export type PmSubject = { readonly kind: 'vision' | 'mission'; readonly id: stri
 
 export type PmRun = { readonly runId: string; readonly status: Run['status'] }
 
-export type PmStart = {
+/** Set when the person decided it through their own agent, which the audit log then names with what they said. */
+type MadeThrough = { readonly through?: DecisionThroughAgent | undefined }
+
+export type PmStart = MadeThrough & {
   readonly workspaceId: string
   readonly subject: PmSubject
   /** The person turning it on, who owns its Run. */
@@ -44,9 +49,17 @@ export type PmStart = {
   readonly idempotencyKey: string
 }
 
-export type PmStop = { readonly workspaceId: string; readonly subject: PmSubject; readonly personId: string }
+export type PmStop = MadeThrough & {
+  readonly workspaceId: string
+  readonly subject: PmSubject
+  readonly personId: string
+}
 
-export type ProposalsRequest = { readonly workspaceId: string; readonly visionId: string; readonly personId: string }
+export type ProposalsRequest = MadeThrough & {
+  readonly workspaceId: string
+  readonly visionId: string
+  readonly personId: string
+}
 
 export interface PmStore {
   /**
@@ -107,7 +120,7 @@ const subjectRow = (
   Effect.gen(function* () {
     if (subject.kind === 'vision') {
       const read = tx
-        .select({ status: visions.status, pmRunId: visions.pmRunId, ownerId: visions.ownerId })
+        .select({ name: visions.name, status: visions.status, pmRunId: visions.pmRunId, ownerId: visions.ownerId })
         .from(visions)
         .where(
           and(
@@ -122,11 +135,18 @@ const subjectRow = (
 
       if (vision === undefined) return yield* new ApplicationNotFoundError('Vision not found')
 
-      return { status: vision.status, pmRunId: vision.pmRunId, people: [vision.ownerId], visionId: null }
+      return {
+        name: vision.name,
+        status: vision.status,
+        pmRunId: vision.pmRunId,
+        people: [vision.ownerId],
+        visionId: null
+      }
     }
 
     const read = tx
       .select({
+        name: missions.name,
         status: missions.status,
         pmRunId: missions.pmRunId,
         leadId: missions.leadId,
@@ -146,7 +166,13 @@ const subjectRow = (
 
     if (mission === undefined) return yield* new ApplicationNotFoundError('Mission not found')
 
-    return { status: mission.status, pmRunId: mission.pmRunId, people: [mission.leadId], visionId: mission.visionId }
+    return {
+      name: mission.name,
+      status: mission.status,
+      pmRunId: mission.pmRunId,
+      people: [mission.leadId],
+      visionId: mission.visionId
+    }
   })
 
 const refuseStranger = (tx: Transaction, workspaceId: string, personId: string, people: readonly (string | null)[]) =>
@@ -188,6 +214,40 @@ const setPm = (tx: Transaction, subject: PmSubject, runId: string) =>
         .where(and(eq(missions.id, subject.id), isNull(missions.pmRunId)))
         .returning({ id: missions.id })
 
+/** Records what a person decided through their own agent; what they do themselves the PM Run already names them for. */
+const recordThroughAgentIn = (
+  tx: Transaction,
+  decided: MadeThrough & {
+    readonly workspaceId: string
+    readonly subject: PmSubject
+    readonly title: string
+    readonly runId?: string
+  },
+  action: 'pm_turned_on' | 'pm_turned_off' | 'shape_requested'
+) =>
+  Effect.gen(function* () {
+    const { through, workspaceId, subject, title, runId } = decided
+
+    if (through === undefined) return
+
+    const { metadata, ...actor } = auditedThroughAgent(through, {
+      title,
+      ...subjectColumns(subject),
+      ...(runId === undefined ? undefined : { runId })
+    })
+
+    yield* tx.insert(auditEvents).values({
+      id: createId(),
+      workspaceId,
+      ...actor,
+      action: `${subject.kind}.${action}`,
+      entityType: subject.kind,
+      entityId: subject.id,
+      metadataJson: metadata,
+      createdAt: yield* currentDate
+    })
+  })
+
 const runStatus = (tx: Transaction, runId: string) =>
   Effect.map(
     tx.select({ status: runs.status }).from(runs).where(eq(runs.id, runId)).limit(1),
@@ -199,7 +259,7 @@ export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
     db
       .transaction(tx =>
         Effect.gen(function* () {
-          const { workspaceId, subject, personId, idempotencyKey } = start
+          const { workspaceId, subject, personId, idempotencyKey, through } = start
           // Locked first, so two turn-ons of one subject, and a retry of one, take turns.
           const row = yield* subjectRow(tx, workspaceId, subject, { reader: { person: personId } })
 
@@ -229,7 +289,10 @@ export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
             workspaceId,
             loop: pmLoop,
             input: scope,
-            actor: { actorType: 'human', actorId: personId },
+            actor:
+              through === undefined
+                ? { actorType: 'human', actorId: personId }
+                : { actorType: 'delegated_agent', actorId: through.agentId },
             requestedByUserId: personId,
             ...scope,
             purpose: 'pm'
@@ -245,6 +308,7 @@ export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
             startedBy: personId,
             idempotencyKey
           })
+          yield* recordThroughAgentIn(tx, { ...start, title: row.name, runId: run.id }, 'pm_turned_on')
 
           return { runId: run.id, status: run.status }
         })
@@ -264,7 +328,15 @@ export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
 
           if (row.pmRunId === null) return yield* new PmNotOn()
 
-          yield* stopIn(tx, row.pmRunId, 'Abandoned: the PM was turned off', stop.personId)
+          yield* stopIn(
+            tx,
+            row.pmRunId,
+            stop.through === undefined
+              ? 'Abandoned: the PM was turned off'
+              : `Abandoned: the PM was turned off through ${stop.through.agentName}`,
+            stop.personId
+          )
+          yield* recordThroughAgentIn(tx, { ...stop, title: row.name, runId: row.pmRunId }, 'pm_turned_off')
 
           return { runId: row.pmRunId, status: yield* runStatus(tx, row.pmRunId) }
         })
@@ -286,6 +358,7 @@ export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
           const asked = proposalsRequestedOf({ ...request, occurrence: createId(), at: yield* currentDate })
 
           yield* intakeIn(tx, yield* storeEventIn(tx, asked))
+          yield* recordThroughAgentIn(tx, { ...request, subject, title: row.name }, 'shape_requested')
 
           return { eventId: asked.id }
         })
@@ -302,7 +375,7 @@ export const pmRunEndedIn = (tx: Transaction, run: { readonly id: string; readon
   Effect.gen(function* () {
     const now = yield* currentDate
 
-    yield* endPmTurnsHeldByIn(tx, run.id, `The PM stopped (${run.status})`)
+    yield* endPmTurnsHeldByIn(tx, run.id, pmStoppedReason(run.status))
     yield* tx.update(visions).set({ pmRunId: null }).where(eq(visions.pmRunId, run.id))
     yield* tx.update(missions).set({ pmRunId: null }).where(eq(missions.pmRunId, run.id))
     yield* tx.update(missions).set({ pmChildRunId: null }).where(eq(missions.pmChildRunId, run.id))

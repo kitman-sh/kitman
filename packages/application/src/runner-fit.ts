@@ -1,6 +1,12 @@
 import {
+  type AgentChoice,
+  type ChoiceLack,
   type RunnerUpdateDrainReport,
+  choiceLack,
   claimCapabilities,
+  defaultRunnerSettings,
+  deployCommandName,
+  environmentWorkOf,
   harnessesThatCanRun,
   projectNeeds,
   projectPlatformsOf,
@@ -8,10 +14,12 @@ import {
   runnerTakesAgentSteps,
   runnerTakesCaptures,
   servesSelectedTeams,
+  stopsNamedDeploys,
   type ProjectPlatform,
   type RunnerCapabilities,
   type RunnerPresence,
-  type RunnerRole
+  type RunnerRole,
+  type RunnerVmWork
 } from '@kitman/core'
 import { resourcePool, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
 import {
@@ -39,6 +47,7 @@ import {
   teams,
   workUnits
 } from '@kitman/db'
+import { onlyReadsProfile } from '@kitman/db/runs-below'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
@@ -47,9 +56,16 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import { namedDeploy, runsBesideSlots } from './named-deploys'
 import type { Transaction } from './program-journal'
+import { namesSecrets } from './program-run/environment-room'
 import { runRequester } from './program-run/shared'
 import { stepPlatform, verificationPlatform } from './project-platform'
-import { attachedToWorkspace, ownerReadsTeam, takesCompute, takesWork } from './runner-eligibility'
+import {
+  attachedToWorkspace,
+  drainsUnderMemoryPressure,
+  ownerReadsTeam,
+  takesCompute,
+  takesWork
+} from './runner-eligibility'
 import { liveReplica, presenceColumns, presenceFrom, presencesOf } from './runner-presence'
 
 /** The work a Runner reaches, as the claim's `reachedWorkUnit` reads it. */
@@ -80,8 +96,12 @@ export interface OnlineRunner {
   readonly takesWork: boolean
   /** A claim of it may take compute work: one under host pressure takes none. */
   readonly takesCompute: boolean
+  /** It makes the claim for deploys to targets that name it, and that claim is admitted. */
+  readonly takesNamedDeploys: boolean
   /** The host pressure it reports, under which it holds work back. */
   readonly hostPressure?: readonly HostPressureReport[]
+  /** The work it runs in Environments. */
+  readonly inEnvironments?: readonly RunnerVmWork[]
   readonly updateDrain?: RunnerUpdateDrainReport
   /** Whether the Runner paused claiming work because its disk is low. */
   readonly diskLow?: boolean
@@ -200,8 +220,10 @@ export const onlineRunnersOf = (
         capabilities: runners.capabilitiesJson,
         preferredHarness: runners.preferredHarness,
         settings: runners.settingsJson,
+        appliedSettings: runners.appliedSettingsJson,
         takesWork: sql<boolean>`bool_or(${takesWork(input.now)})`,
         takesCompute: sql<boolean>`bool_or(${takesCompute(input.now)})`,
+        drainsUnderMemoryPressure: sql<boolean>`bool_or(${drainsUnderMemoryPressure(input.now)})`,
         updateDrain: runners.updateDrainJson,
         problems: runners.problemsJson
       })
@@ -229,9 +251,18 @@ export const onlineRunnersOf = (
           ...(disabledModels && disabledModels.length > 0 ? { disabledModels } : undefined),
           takesWork: runner.takesWork,
           takesCompute: runner.takesCompute,
+          takesNamedDeploys:
+            runner.takesWork ||
+            (runner.capabilities.deployUnderMemoryPressure === true &&
+              runner.drainsUnderMemoryPressure &&
+              !stopsNamedDeploys({ updating: runner.updateDrain !== null, problems: runner.problems })),
           ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain }),
           ...(runner.problems.some(problem => problem.code === 'disk_low') ? { diskLow: true } : undefined),
-          ...hostPressureOf(runner.problems)
+          ...hostPressureOf(runner.problems),
+          inEnvironments: environmentWorkOf({
+            settings: { ...defaultRunnerSettings(reached.personalOwnerUserId !== undefined), ...runner.settings },
+            appliedSettings: runner.appliedSettings ?? undefined
+          })
         }
       })
     )
@@ -239,7 +270,7 @@ export const onlineRunnersOf = (
 
 const hostPressureOf = (problems: readonly { readonly code: string; readonly reading?: string | undefined }[]) => {
   const pressure = problems.flatMap(({ code, reading }): HostPressureReport[] =>
-    code === 'host_overloaded' || code === 'memory_pressure'
+    code === 'host_overloaded' || code === 'memory_pressure' || code === 'memory_short'
       ? [{ code, ...(reading === undefined ? undefined : { reading }) }]
       : []
   )
@@ -451,26 +482,30 @@ export type WorkNeed = {
   readonly capabilities?: readonly RunnerCapability[]
   /** The platform the project it works on needs, null for none or while unknown. */
   readonly projectPlatform?: ProjectPlatform | null
+  /** The setting by which a Runner may run it in an Environment; left out for work that never needs one. */
+  readonly environment?: RunnerVmWork
 } &
-  /** An `open` Loop's orchestration, which a shared Runner runs only in docker. */
+  /** An `open` Loop's orchestration, which a shared Runner runs only in docker, and not while its programs run in `vm`. */
   (
     | { readonly kind: 'orchestration'; readonly openNetwork: boolean }
-    /** The Harnesses the Step may launch on, null for its Runner's default, and the sandbox it requires. */
+    /** The choices the Step may launch on, and the sandbox it requires. */
     | {
         readonly kind: 'agent_step'
-        readonly harnesses: readonly (string | null)[]
+        readonly choices: readonly Pick<AgentChoice, 'harness' | 'model'>[]
         readonly sandbox: string | null
       }
     /** A `capture` Step, which launches no Harness. */
     | { readonly kind: 'capture' }
     /**
      * A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. A
-     * deploy to a target that names Runners runs only on those: `named`.
+     * deploy to a target that names Runners runs only on those: `named`. `unnamedDeploy` is one to a target that names
+     * none.
      */
     | {
         readonly kind: 'verification'
         readonly personalOf?: string | null
         readonly named?: NamedDeploy
+        readonly unnamedDeploy?: true
       }
   )
 
@@ -480,6 +515,7 @@ export const poolOf = (need: WorkNeed): ResourcePool => need.pool ?? 'io'
 export const agentStepNeedColumns = {
   appliesChange: sql<boolean>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
   usesSurfaces: sql<boolean>`${stepAttempts.launchJson}->'surfaces' IS NOT NULL`,
+  finishedWork: sql<boolean>`${stepAttempts.launchJson}->'finishedWork' IS NOT NULL`,
   inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`,
   stepPlatform
 }
@@ -490,16 +526,25 @@ export const captureNeed: WorkNeed & { readonly kind: 'capture' } = { kind: 'cap
 export const agentStepCapabilities = (step: {
   readonly appliesChange: boolean
   readonly usesSurfaces: boolean
+  readonly finishedWork: boolean
   readonly inRepository: boolean
 }): readonly RunnerCapability[] => [
   ...(step.appliesChange ? (['applyChange'] as const) : []),
   ...(step.usesSurfaces ? (['surfaces'] as const) : []),
+  ...(step.finishedWork ? (['finishedWork'] as const) : []),
   ...(step.inRepository ? (['profile'] as const) : [])
 ]
+
+/** As the claim's offer has it: `applyChange` runs no agent, and an Agent that requires a sandbox runs there. */
+export const agentStepEnvironment = (step: {
+  readonly appliesChange: boolean
+  readonly sandbox: string | null
+}): Pick<WorkNeed, 'environment'> => (step.appliesChange || step.sandbox !== null ? {} : { environment: 'agents' })
 
 /** What `verificationNeed` reads of a verification, joined with its Work Unit and Run. */
 export const verificationNeedColumns = {
   deploy: sql<boolean>`${runVerifications.deployJson} IS NOT NULL`,
+  deployCommand: sql<boolean>`${runVerifications.commandJson}->>'run' IS NOT DISTINCT FROM ${deployCommandName}`,
   deployScriptFound: sql<boolean>`${runVerifications.deployScriptFoundAt} IS NOT NULL`,
   measure: sql<boolean>`${runVerifications.measureJson} IS NOT NULL`,
   resolve: sql<boolean>`${runVerifications.resolveJson} IS NOT NULL`,
@@ -508,6 +553,9 @@ export const verificationNeedColumns = {
   surfaces: sql<boolean>`${runVerifications.surfacesJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
+  heldWork: sql<boolean>`${runVerifications.heldWorkJson} IS NOT NULL`,
+  profileOnly: onlyReadsProfile,
+  namesSecrets,
   resourceClass: workUnits.resourceClass,
   requestedByUserId: runRequester,
   verificationPlatform,
@@ -516,6 +564,7 @@ export const verificationNeedColumns = {
 
 type VerificationNeeds = {
   readonly deploy: boolean
+  readonly deployCommand: boolean
   readonly deployScriptFound: boolean
   readonly measure: boolean
   readonly resolve: boolean
@@ -524,6 +573,9 @@ type VerificationNeeds = {
   readonly surfaces: boolean
   readonly command: boolean
   readonly profile: boolean
+  readonly heldWork: boolean
+  readonly profileOnly: boolean
+  readonly namesSecrets: boolean
   readonly resourceClass: ResourceClass
   readonly requestedByUserId: string | null
   readonly verificationPlatform: ProjectPlatform | null
@@ -543,6 +595,7 @@ const verificationCapabilities = (verification: VerificationNeeds): readonly Run
     ['surfaces', surfaces],
     ['command', command],
     ['profile', profile || command || deploy || measure],
+    ['finishedWork', verification.heldWork],
     ['isolate', verification.resourceClass === 'exclusive' && verification.namedDeploy === null],
     ['deployBesideSlots', verification.namedDeploy !== null],
     ['deployFromRelease', verification.namedDeploy !== null],
@@ -558,6 +611,16 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   pool: resourcePool(verification.resourceClass),
   capabilities: verificationCapabilities(verification),
   projectPlatform: verification.verificationPlatform,
+  ...(!verification.namesSecrets &&
+  !verification.heldWork &&
+  ((verification.profile && !verification.profileOnly) ||
+    verification.measure ||
+    (verification.command && !verification.deployCommand))
+    ? { environment: 'checks' }
+    : undefined),
+  ...((verification.deploy || verification.deployCommand) && verification.namedDeploy === null
+    ? { unnamedDeploy: true }
+    : undefined),
   ...(verification.namedDeploy !== null
     ? { named: verification.namedDeploy }
     : verification.deployScriptFound && (verification.deploy || verification.command)
@@ -577,6 +640,25 @@ const isOffered = (runner: OnlineRunner, work: WorkFor, need: WorkNeed) => {
   )
 }
 
+const choicesLack = (lacks: readonly ChoiceLack[]): RunnerLack => {
+  const signIns = new Map(
+    lacks.flatMap(lack =>
+      (lack.kind === 'harness' || lack.kind === 'provider') && lack.signIn !== undefined
+        ? [[`${lack.signIn.harness}/${lack.signIn.provider}`, lack.signIn] as const]
+        : []
+    )
+  )
+
+  const models = new Set(lacks.flatMap(lack => (lack.kind === 'model' ? [lack.model] : [])))
+
+  return {
+    kind: 'harness',
+    harnesses: [...new Set(lacks.flatMap(lack => (lack.kind === 'harness' ? [lack.harness] : [])))],
+    ...(signIns.size === 0 ? undefined : { signIns: [...signIns.values()] }),
+    ...(models.size === 0 ? undefined : { models: [...models] })
+  }
+}
+
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
   const { capabilities } = runner
@@ -588,28 +670,22 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
   switch (need.kind) {
     case 'orchestration':
-      return need.openNetwork &&
-        runner.personalOwnerUserId === undefined &&
-        !capabilities.sandboxBackends.includes('docker')
-        ? { kind: 'sandbox', sandbox: 'docker' }
-        : undefined
+      if (!need.openNetwork || runner.personalOwnerUserId !== undefined) return undefined
+
+      if (!capabilities.sandboxBackends.includes('docker')) return { kind: 'sandbox', sandbox: 'docker' }
+
+      return runner.inEnvironments?.includes('programs') === true ? { kind: 'open_network_in_vm' } : undefined
     case 'agent_step': {
       if (!runnerTakesAgentSteps(capabilities)) return { kind: 'agent_steps' }
 
       if (missing !== undefined) return { kind: 'capability', capability: missing }
 
       const needs = projectNeeds(projectPlatform)
-      const { harnesses, defaultHarness } = harnessesThatCanRun(capabilities, needs)
+      const supply = harnessesThatCanRun(capabilities, needs)
 
-      const launchable = need.harnesses.some(harness =>
-        harness === null ? defaultHarness !== undefined : harnesses.includes(harness)
-      )
+      const lacks = need.choices.map(choice => choiceLack(supply, choice))
 
-      if (!launchable)
-        return {
-          kind: 'harness',
-          harnesses: [...new Set(need.harnesses.flatMap(harness => (harness === null ? [] : [harness])))]
-        }
+      if (!lacks.includes(undefined)) return choicesLack(lacks.filter(lack => lack !== undefined))
 
       return need.sandbox === null || needs.srt === true || capabilities.sandboxBackends.includes(need.sandbox)
         ? undefined
@@ -720,7 +796,8 @@ export const pausedForDiskLow = (
 /**
  * The `online` Runners that could run work that needs `need` and hold it back under host pressure: while none that
  * could run it takes it, those under pressure; while every one that takes it is full, those whose compute slots
- * `cpuThrottled` names as lowered under CPU contention. The work waits for the pressure to subside.
+ * `cpuThrottled` names as lowered under CPU contention. The work waits for the pressure to subside. A
+ * deploy to a target that names its Runners waits only for memory pressure, on those without `deployUnderMemoryPressure`.
  */
 export const heldBackByHostPressure = (
   online: readonly OnlineRunner[],
@@ -730,23 +807,53 @@ export const heldBackByHostPressure = (
 ) => {
   const able = ableRunners(online, work, need)
   const taking = able.filter(runner => takesNeed(runner, need))
-  const pressured = taking.length === 0 ? able : taking.filter(runner => cpuThrottled.has(runner.id))
 
-  return pressured.flatMap(runner =>
-    runner.hostPressure === undefined ? [] : [{ ...runner, hostPressure: runner.hostPressure }]
+  if (isNamedDeployNeed(need)) return taking.length === 0 ? able.flatMap(holdingDeploysForMemory) : []
+
+  const pressured = (taking.length === 0 ? able : taking.filter(runner => cpuThrottled.has(runner.id))).flatMap(
+    runner => underPressure(runner, ({ code }) => code !== 'memory_short')
   )
+
+  if (pressured.length > 0) return pressured
+
+  const short = taking.flatMap(runner =>
+    need.environment !== undefined && runner.inEnvironments?.includes(need.environment) === true
+      ? underPressure(runner, ({ code }) => code === 'memory_short')
+      : []
+  )
+
+  return short.length === taking.length ? short : []
 }
+
+const underPressure = (runner: OnlineRunner, holds: (report: HostPressureReport) => boolean) => {
+  const hostPressure = runner.hostPressure?.filter(holds) ?? []
+
+  return hostPressure.length === 0 ? [] : [{ ...runner, hostPressure }]
+}
+
+const holdingDeploysForMemory = (runner: OnlineRunner) =>
+  runner.capabilities.deployUnderMemoryPressure === true
+    ? []
+    : underPressure(runner, ({ code }) => code === 'memory_pressure')
+
+const isNamedDeployNeed = (need: WorkNeed) => need.kind === 'verification' && need.named !== undefined
+
+/** Whether a claim of the Runner that asks for work that needs `need` is admitted now, whatever its pool has free. */
+export const admitsClaimFor = (runner: OnlineRunner, need: WorkNeed) =>
+  isNamedDeployNeed(need) ? runner.takesNamedDeploys : runner.takesWork
 
 /** Whether the Runner claims work that needs `need` beside its slots, so neither they nor its CPU gate hold it back. */
 export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
   need.kind === 'verification' &&
   (need.named !== undefined
     ? runner.capabilities.deployBesideSlots === true
-    : need.capabilities?.includes('resolve') === true && runner.capabilities.resolveBesideSlots === true)
+    : need.unnamedDeploy === true
+      ? runner.capabilities.unnamedDeployBesideSlots === true
+      : need.capabilities?.includes('resolve') === true && runner.capabilities.resolveBesideSlots === true)
 
-/** Whether a claim of the Runner takes work that needs `need` now; host pressure only ever holds back compute work alone. */
+/** Whether a claim of the Runner takes work that needs `need` now: one under CPU pressure may take no compute work. */
 export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>
-  poolOf(need) === 'compute' && !takesBesideSlots(runner, need) ? runner.takesCompute : runner.takesWork
+  poolOf(need) === 'compute' && !takesBesideSlots(runner, need) ? runner.takesCompute : admitsClaimFor(runner, need)
 
 /**
  * The `online` Runners that reach work that needs `need` and can run it, whether or not they take work now; `heldIn` is
@@ -764,7 +871,10 @@ export const ableRunners = (
       lackOf(runner, need) === undefined
   )
 
-/** The replicas of each of `runnerIds` that take work at `now`, with the Runs whose Work Units hold their slots. */
+/**
+ * The replicas of each of `runnerIds` that take work at `now`, with the Runs whose Work Units, or whose agents' own
+ * checks, hold their slots.
+ */
 export const acceptingReplicasOf = (
   db: Pick<KitmanDb['Service'] | Transaction, 'select'>,
   runnerIds: readonly string[],
@@ -780,6 +890,7 @@ export const acceptingReplicasOf = (
             capacity: runnerReplicas.capacityJson,
             turn: runnerReplicas.claimTurn,
             computeTurn: runnerReplicas.computeClaimTurn,
+            telemetry: runnerReplicas.telemetryJson,
             problems: runners.problemsJson
           })
           .from(runnerReplicas)
@@ -791,6 +902,7 @@ export const acceptingReplicasOf = (
             ? []
             : yield* db
                 .select({
+                  id: workUnits.id,
                   replicaId: workUnits.leaseRunnerReplicaId,
                   runId: workUnits.runId,
                   resourceClass: workUnits.resourceClass
@@ -817,6 +929,11 @@ export const acceptingReplicasOf = (
           const heldIn = (pool: ResourcePool) =>
             held.flatMap(lease => (resourcePool(lease.resourceClass) === pool ? [lease.runId] : []))
 
+          // A report outlives a Step that has ended since, whose checks ended with it.
+          const heldByStepChecks = (replica.telemetry.stepChecks ?? []).flatMap(stepId =>
+            held.flatMap(lease => (lease.id === stepId ? [lease.runId] : []))
+          )
+
           const configured = replica.capacity?.computeConcurrency
           const cpuContended = replica.problems.some(problem => problem.code === 'host_overloaded')
 
@@ -828,7 +945,11 @@ export const acceptingReplicasOf = (
             {
               pools: {
                 io: { slots: replica.capacity?.ioConcurrency, runs: heldIn('io'), turn: replica.turn },
-                compute: { slots: computeSlots, runs: heldIn('compute'), turn: replica.computeTurn }
+                compute: {
+                  slots: computeSlots,
+                  runs: [...heldIn('compute'), ...heldByStepChecks],
+                  turn: replica.computeTurn
+                }
               },
               ...(held.some(lease => lease.resourceClass === 'exclusive') ? { exclusive: true as const } : undefined),
               ...(computeSlots !== configured ? { cpuThrottled: true as const } : undefined)
@@ -848,6 +969,41 @@ export interface HeldRun extends DrainWaitRun {
   readonly readable: boolean
 }
 
+/** What names a Run and decides who may see it, read of `runs` with its Task and Team. */
+const namedRunColumns = Effect.map(TeamReader, reader => ({
+  runId: runs.id,
+  loopId: runs.loopId,
+  taskKey: tasks.taskKey,
+  workspaceId: runs.workspaceId,
+  teamId: runs.teamId,
+  privateTeam: sql<boolean>`coalesce(${teams.visibility} = 'private', false)`,
+  readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`
+}))
+
+const heldRunOf = ({ taskKey, ...run }: Omit<HeldRun, 'taskKey'> & { readonly taskKey: string | null }): HeldRun => ({
+  ...run,
+  ...(taskKey === null || taskKey === '' ? undefined : { taskKey })
+})
+
+/** The Runs of `runIds` that exist, by id, oldest first. */
+export const runsNamed = (
+  db: Pick<KitmanDb['Service'] | Transaction, 'select'>,
+  runIds: readonly string[]
+): Effect.Effect<ReadonlyMap<string, HeldRun>, Error> =>
+  runIds.length === 0
+    ? Effect.succeed(new Map())
+    : Effect.gen(function* () {
+        const rows = yield* db
+          .select(yield* namedRunColumns)
+          .from(runs)
+          .leftJoin(tasks, eq(tasks.id, runs.taskId))
+          .leftJoin(teams, eq(teams.id, runs.teamId))
+          .where(inArray(runs.id, [...runIds]))
+          .orderBy(asc(runs.createdAt), asc(runs.id))
+
+        return new Map(rows.map(row => [row.runId, heldRunOf(row)]))
+      })
+
 /** The Runs whose work each of `runnerIds` holds a live lease on at `now`: what a Runner draining for an update waits for. */
 export const runsHeldBy = (
   db: Pick<KitmanDb['Service'] | Transaction, 'select'>,
@@ -857,19 +1013,8 @@ export const runsHeldBy = (
   runnerIds.length === 0
     ? Effect.succeed(new Map())
     : Effect.gen(function* () {
-        const reader = yield* TeamReader
-
         const rows = yield* db
-          .select({
-            runnerId: runnerReplicas.runnerId,
-            runId: runs.id,
-            loopId: runs.loopId,
-            taskKey: tasks.taskKey,
-            workspaceId: runs.workspaceId,
-            teamId: runs.teamId,
-            privateTeam: sql<boolean>`coalesce(${teams.visibility} = 'private', false)`,
-            readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`
-          })
+          .select({ runnerId: runnerReplicas.runnerId, ...(yield* namedRunColumns) })
           .from(workUnits)
           .innerJoin(runnerReplicas, eq(runnerReplicas.id, workUnits.leaseRunnerReplicaId))
           .innerJoin(runs, eq(runs.id, workUnits.runId))
@@ -887,20 +1032,11 @@ export const runsHeldBy = (
 
         const held = new Map<string, HeldRun[]>()
 
-        for (const row of rows)
-          if (!(held.get(row.runnerId) ?? []).some(run => run.runId === row.runId))
-            held.set(row.runnerId, [
-              ...(held.get(row.runnerId) ?? []),
-              {
-                runId: row.runId,
-                loopId: row.loopId,
-                ...(row.taskKey === null || row.taskKey === '' ? undefined : { taskKey: row.taskKey }),
-                workspaceId: row.workspaceId,
-                teamId: row.teamId,
-                privateTeam: row.privateTeam,
-                readable: row.readable
-              }
-            ])
+        for (const { runnerId, ...row } of rows) {
+          const runsSoFar = held.get(runnerId) ?? []
+
+          if (!runsSoFar.some(run => run.runId === row.runId)) held.set(runnerId, [...runsSoFar, heldRunOf(row)])
+        }
 
         return held
       })

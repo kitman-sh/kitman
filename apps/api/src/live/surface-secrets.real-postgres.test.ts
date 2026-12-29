@@ -26,10 +26,12 @@ import {
   makeLocalObjectStorage,
   makeWorkspaceStorage,
   NetworkHostStoreLive,
+  NeverBlockedHosts,
   ObjectStorage,
   ProgramEventsLive,
   ProgramRunStore,
   ProgramRunStoreLive,
+  ReleaseHistories,
   type ProgramLease,
   runFileStoreLayer,
   RunServiceLive,
@@ -309,6 +311,10 @@ contract("a Surface's prepare Secrets against Postgres", () => {
         programs,
         ExternalEffectLedgerLive.pipe(Layer.provide(database)),
         forge,
+        database,
+        Layer.succeed(ReleaseHistories)({
+          of: () => Effect.fail(new TestFailure({ message: 'No history is read here' }))
+        }),
         EventServiceLive.pipe(Layer.provide(Layer.merge(ProgramEventsLive.pipe(Layer.provide(database)), database)))
       )
     )
@@ -332,7 +338,9 @@ contract("a Surface's prepare Secrets against Postgres", () => {
           )
         ),
         secrets,
-        NetworkHostStoreLive.pipe(Layer.provide(kitmanDb)),
+        NetworkHostStoreLive.pipe(
+          Layer.provide(Layer.merge(kitmanDb, Layer.succeed(NeverBlockedHosts, { kitman: [], modelsOf: () => [] })))
+        ),
         TranscriptStoreLive.pipe(Layer.provide(withSecrets)),
         // SAFETY: test double; the repositories here are on disk and need no git credential.
         Layer.succeed(ForgeConnectionService, {
@@ -767,6 +775,7 @@ contract("a Surface's prepare Secrets against Postgres", () => {
         yield* programProcessExecutor({
           bundles: { file: () => Effect.succeed(loop.bundle) },
           apiUrl: 'http://kitman.test',
+          isSettled: () => Effect.succeed(true),
           bun: 'bun'
         })({ ...work, program })
 

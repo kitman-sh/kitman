@@ -114,6 +114,33 @@ describe('herdr Runner capabilities', () => {
     expect(herdrRunnerCapabilitiesForRepoBinding(none, { harnesses: pi }).repoBindings).toBeUndefined()
   })
 
+  const overSsh = {
+    id: 'rb-ssh',
+    provider: 'gitlab' as const,
+    host: 'gitlab.com',
+    credentialRefs: [{ kind: 'ssh_agent' as const }]
+  }
+
+  test.each([
+    { sshAgent: 'ready' as const, usable: true },
+    { sshAgent: 'empty' as const, usable: false },
+    { sshAgent: 'unreachable' as const, usable: false }
+  ])('offer what needs ssh_agent credentials with a $sshAgent agent: $usable', ({ sshAgent, usable }) => {
+    const input = {
+      harnesses: pi,
+      fullAccess: true,
+      sshAgent,
+      reached: [{ repoBinding: overSsh, reachable: true }]
+    }
+
+    const capabilities = herdrRunnerCapabilitiesForRepoBinding(overSsh, input)
+
+    expect(capabilities.sshAgent).toBe(sshAgent)
+    expect(capabilities.deliveryTools).toEqual([expect.objectContaining({ kind: 'glab', authenticated: usable })])
+    expect(capabilities.repoBindings).toEqual([expect.objectContaining({ authenticated: usable, canPush: usable })])
+    expect(herdrRunnerCapabilities(input).repoBindings).toEqual([expect.objectContaining({ authenticated: usable })])
+  })
+
   test('advertise host execution and no SandboxBackend', () => {
     const repoBinding = { id: 'rb-1', provider: 'gitlab' as const, host: 'gitlab.com', credentialRefs: [] }
 

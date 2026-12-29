@@ -4,6 +4,7 @@ import { TestFailure } from '@kitman/core/test-failure'
 import * as Cause from 'effect/Cause'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { LiveEventTypes, type LiveEvent, type LiveFrame, type LivePresenceMessage } from '@kitman/core'
+import { getProcessTelemetry } from '@kitman/core/observability'
 import { contextPacks, liveEvents, stepAttempts, memories, teams, tasks, workSessions } from '@kitman/db'
 import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
@@ -14,6 +15,7 @@ import * as Layer from 'effect/Layer'
 import * as Scope from 'effect/Scope'
 import { describe, expect, onTestFinished, vi, it } from '@effect/vitest'
 import type { ActorContext } from '../auth/actor-context'
+import { CurrentWork } from '../main-thread-watch'
 import { BadRequestError, ForbiddenError, InternalError, NotFoundError, toApiError } from '../http-error'
 import { Db } from '../infra/db'
 import {
@@ -219,6 +221,9 @@ const webWorkspaceEventRow = (
     createdAt: wallClockDate(),
     ...overrides
   })
+
+const unknownToBrowsers = (position: bigint) =>
+  webWorkspaceEventRow(position, { id: `unknown-${position.toString()}`, type: 'dev.kitman.not_yet_known.v1' })
 
 const liveEvent = (overrides: Partial<LiveEvent> = {}): LiveEvent => ({
   id: 'evt-1',
@@ -1226,13 +1231,14 @@ describe('LiveEventServiceLive', () => {
         )
         rows.push(
           webWorkspaceEventRow(2n, { id: 'legacy-recovered', createdAt: toDate('2026-05-29T12:00:00.000Z') }),
-          webWorkspaceEventRow(3n, { id: 'legacy-recovered-later', createdAt: toDate('2026-05-28T12:00:00.000Z') })
+          unknownToBrowsers(3n),
+          webWorkspaceEventRow(4n, { id: 'legacy-recovered-later', createdAt: toDate('2026-05-28T12:00:00.000Z') })
         )
         const lifecycle = lifecycleHandlers[0]
 
         if (lifecycle === undefined) return yield* new TestFailure({ message: 'Expected lifecycle handler' })
         yield* lifecycle({ kind: 'dispatch_dropped', channel: 'event', eventId: 'legacy-recovered' })
-        expect(delivered).toEqual(['legacy-recovered', 'legacy-recovered-later'])
+        expect(delivered).toEqual(['legacy-recovered', 'unknown-3', 'legacy-recovered-later'])
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
@@ -1622,35 +1628,70 @@ describe('LiveEventServiceLive', () => {
     })
   )
 
-  it.effect('refuses to advance replay past a visible row that violates the strict browser contract', () =>
+  it.effect('passes over an event browsers do not know, logs its type and asks them to read again', () =>
     Effect.gen(function* () {
+      const logged = vi.spyOn(getProcessTelemetry('kitman-api'), 'log')
+      onTestFinished(() => logged.mockRestore())
+
       const service = yield* createService({
-        db: createDb({
-          liveEvents: [
-            webWorkspaceEventRow(1n, {
-              id: 'legacy-invalid-event',
-              dataJson: {
-                kind: 'task_assignment',
-                operation: 'assigned',
-                workspaceId: 'ws_1',
-                taskId: 'task-1',
-                from: null,
-                to: 'user-1'
-              }
-            }),
-            webWorkspaceEventRow(2n)
-          ]
-        }),
+        db: createDb({ liveEvents: [webWorkspaceEventRow(1n), unknownToBrowsers(2n), webWorkspaceEventRow(3n)] }),
         workspaceRole: 'owner'
       })
 
       const replayWeb = requireReplayWeb(service)
       const scope = { kind: 'workspace' as const, workspaceId: 'ws_1' }
+      const page = yield* replayWeb(actor, { scope })
 
-      expect(Cause.squash(yield* Effect.flip(Effect.sandbox(replayWeb(actor, { scope, limit: 2 }))))).toMatchObject({
-        status: 500,
-        code: 'live_event_contract_invalid'
+      expect(page.events.map(event => event.id)).toEqual(['web-evt-1', 'web-evt-3'])
+      expect(page.readAgain).toBe(true)
+      expect(logged).toHaveBeenCalledWith('live.replay.event.invalid', {
+        outcome: 'invalid_contract',
+        event_id: 'unknown-2',
+        event_type: 'dev.kitman.not_yet_known.v1'
       })
+      expect(yield* replayWeb(actor, { scope, afterCursor: page.scannedThrough })).not.toHaveProperty('readAgain')
+    })
+  )
+
+  it.effect('keeps a subscription going past an event browsers do not know', () =>
+    Effect.gen(function* () {
+      const rows = [unknownToBrowsers(1n)]
+
+      const service = yield* createService({
+        db: createDb({ liveEvents: rows, insertedLiveEvents: [] }),
+        workspaceRole: 'owner'
+      })
+
+      const scope = { kind: 'workspace' as const, workspaceId: 'ws_1' }
+      const frames: LiveFrame[] = []
+
+      const subscription = yield* requireSubscribeWeb(service)(
+        actor,
+        { scope, afterCursor: 'v1.MA' },
+        { deliverFrame: frame => void frames.push(frame) }
+      )
+
+      const [replayComplete] = subscription.frames
+
+      if (replayComplete?.kind !== 'replay_complete' || service.ackWeb === undefined)
+        return yield* new TestFailure({ message: 'Expected an acknowledgeable replay_complete frame' })
+      expect(replayComplete.readAgain).toBe(true)
+
+      // One page holds all four, the unknown one in third place.
+      rows.push(webWorkspaceEventRow(10n), unknownToBrowsers(11n), webWorkspaceEventRow(12n))
+      yield* service.append(workspaceLiveEvent('appended'))
+      yield* service.ackWeb(actor, {
+        scope,
+        subscriptionId: subscription.subscriptionId,
+        cursor: replayComplete.scannedThrough,
+        frameSequence: replayComplete.sequence
+      })
+      yield* waitForTest(() => frames.length === 6)
+
+      expect(
+        frames.map(frame => ('event' in frame ? frame.event.id : frame.readAgain === true ? 'read again' : frame.kind))
+      ).toEqual(['appended', 'read again', 'web-evt-10', 'live_watermark', 'web-evt-12', 'live_watermark'])
+      expect(yield* subscription.status()).toEqual({ state: 'active' })
     })
   )
 
@@ -2004,6 +2045,58 @@ describe('LiveEventServiceLive', () => {
 
         expect(drained).toEqual(['own'])
       }).pipe(Effect.ensuring(Effect.sync(restoreHook)))
+    })
+  )
+
+  it.live('names the delivery of events, and catching up on them, as the work it does', () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers()
+
+      const scopeRelease = Deferred.makeUnsafe<void>()
+      const baseDb = createDb({ insertedLiveEvents: [] })
+      const works: (string | undefined)[] = []
+
+      yield* Effect.gen(function* () {
+        const service = yield* createService({
+          db: {
+            ...baseDb,
+            select: (...args: Parameters<typeof baseDb.select>) => {
+              works.push(Fiber.getCurrent()?.getRef(CurrentWork))
+
+              return baseDb.select(...args)
+            }
+          },
+          workspaceRole: 'owner',
+          keepAlive: scopeRelease
+        })
+
+        const scope = { kind: 'workspace' as const, workspaceId: 'ws_1' }
+        const subscription = yield* requireSubscribeWeb(service)(actor, { scope }, { deliverFrame: () => undefined })
+        const replayComplete = subscription.frames.at(-1)
+
+        if (replayComplete?.kind !== 'replay_complete' || service.ackWeb === undefined)
+          return yield* new TestFailure({ message: 'Expected an acknowledgeable replay_complete frame' })
+
+        yield* service.ackWeb(actor, {
+          scope,
+          subscriptionId: subscription.subscriptionId,
+          cursor: replayComplete.scannedThrough,
+          frameSequence: replayComplete.sequence
+        })
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(0))
+        expect(works).toContain('delivering live events to a browser')
+
+        works.length = 0
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(31_000))
+        expect(new Set(works)).toEqual(new Set(['catching up on live events']))
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            Deferred.doneUnsafe(scopeRelease, Exit.void)
+            vi.useRealTimers()
+          })
+        )
+      )
     })
   )
 
@@ -2942,6 +3035,39 @@ describe('LiveEventServiceLive', () => {
         )
       )
     })
+  )
+
+  it.live('names the expiry of presence as the work it does', () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers()
+
+      const removals: string[] = []
+
+      const service = yield* createService({
+        db: createDb({ teams: [teamRow()], tasks: [taskRow()] }),
+        fanout: {
+          presenceHandlers: [
+            message =>
+              Effect.map(CurrentWork, work => {
+                if (message.type === 'remove') removals.push(work)
+              })
+          ]
+        }
+      })
+
+      yield* requirePublishPresence(service)(
+        actor,
+        { clientKind: 'web', clientInstanceId: 'web-client-1' },
+        {
+          scope: { kind: 'task', workspaceId: 'ws_1', teamId: 'team-1', taskId: 'task-1' },
+          state: 'online',
+          ttlSeconds: 5
+        }
+      )
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(6000))
+
+      expect(removals).toEqual(['expiring live presence'])
+    }).pipe(Effect.ensuring(Effect.sync(() => vi.useRealTimers())))
   )
 
   it.effect('clears only the disconnected session presence in the authenticated workspace', () =>

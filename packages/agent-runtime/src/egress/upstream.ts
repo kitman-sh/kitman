@@ -30,7 +30,7 @@ export const addressesOf = (host: string, find: Lookup) => (isIP(host) === 0 ? f
 const connectWithin = '4 seconds'
 
 /** A connection to exactly `address`, destroyed with the scope. */
-const connected = (address: string, port: number) =>
+export const connectedTo = (address: string, port: number) =>
   Effect.gen(function* () {
     const socket = yield* Effect.acquireRelease(
       Effect.sync(() => connect({ host: address, port, allowHalfOpen: true })),
@@ -51,6 +51,8 @@ const connected = (address: string, port: number) =>
     return socket
   })
 
-/** A connection to the first of `addresses` that answers. */
-export const connectedToFirst = (addresses: readonly string[], port: number) =>
-  Effect.firstSuccessOf(addresses.map(address => connected(address, port)))
+export type Connect = typeof connectedTo
+
+/** A connection to the first of `addresses` that answers, and which it is. */
+export const connectedToFirst = (addresses: readonly string[], port: number, connect: Connect) =>
+  Effect.firstSuccessOf(addresses.map(address => Effect.map(connect(address, port), socket => ({ address, socket }))))

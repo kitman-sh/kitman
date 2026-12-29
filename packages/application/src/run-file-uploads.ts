@@ -1,4 +1,4 @@
-import { createId, LiveEventTypes } from '@kitman/core'
+import { createId, type LiveEventPayload, LiveEventTypes } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { liveEventFanoutChannel, liveEvents, liveEventsCommitLock, runFiles } from '@kitman/db'
 import { beforeCommit } from '@kitman/db/pg'
@@ -9,14 +9,14 @@ import { ledgerPurpose, markForDisposal, releaseStorage } from './workspace-stor
 
 type RunFileRow = typeof runFiles.$inferSelect
 
-const announcedStatuses = new Set<RunFileRow['status']>(['uploading', 'available', 'refused', 'rejected', 'removed'])
-
 /** Tells the Run's live subscribers a file changed status; its name and bytes stay in its read. */
 export const announceRunFile = (
   tx: Transaction,
   row: Pick<RunFileRow, 'id' | 'workspaceId' | 'teamId' | 'runId' | 'status' | 'purpose'>
-) =>
-  row.purpose === 'checkpoint' || !announcedStatuses.has(row.status)
+) => {
+  const { status } = row
+
+  return row.purpose === 'checkpoint' || status === 'removing' || status === 'expired'
     ? Effect.void
     : beforeCommit(
         Effect.gen(function* () {
@@ -33,13 +33,13 @@ export const announceRunFile = (
               subject: `run:${row.runId}`,
               dataJson: {
                 kind: 'run_file',
-                operation: row.status === 'uploading' ? 'created' : 'status_changed',
+                operation: status === 'uploading' ? 'created' : 'status_changed',
                 workspaceId: row.workspaceId,
                 ...(row.teamId === null ? undefined : { teamId: row.teamId }),
                 runId: row.runId,
                 runFileId: row.id,
-                status: row.status
-              },
+                status
+              } satisfies LiveEventPayload,
               invalidationKeys: [`run:${row.runId}`]
             })
             .returning({ id: liveEvents.id })
@@ -51,6 +51,7 @@ export const announceRunFile = (
           )
         }).pipe(Effect.orDie)
       )
+}
 
 /** Moves a Run's uploading files to `rejected`, frees their reservations and queues their objects. */
 export const discardUploads = (

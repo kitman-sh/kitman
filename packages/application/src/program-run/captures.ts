@@ -23,6 +23,7 @@ import { requireStepLease, retryIfAbandoned } from './agent-steps'
 import {
   anyRow,
   claimOrderBy,
+  claimOverdueSince,
   heldByClaim,
   heldOrOffered,
   inPool,
@@ -43,6 +44,7 @@ export type CaptureClaim = {
 }
 
 type CaptureClaimant = TeamReach & {
+  readonly workspaceId: string
   readonly runnerId: string
   readonly personalOwnerUserId?: string | undefined
   /** The pool of the slot that claims, of which a capture takes one of `io`; either when left out. */
@@ -220,7 +222,7 @@ export const capturesStore = ({ db, noticed, redactorFor }: StoreContext): Captu
               Effect.map(
                 leased()
                   .where(offeredCapture(tx, input, now))
-                  .orderBy(...claimOrderBy(now, turn))
+                  .orderBy(...claimOrderBy(now, turn, claimOverdueSince(now, input)))
                   .for('update', { skipLocked: true })
                   .limit(1),
                 ([step]) => step

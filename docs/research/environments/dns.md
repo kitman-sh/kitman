@@ -108,7 +108,7 @@ KIT-1352 added that, and a rule that denies UDP.
 ## The repeatable test
 
 `bun run test:environments` has the case "keeps a VM's lookups inside once smolvm's own resolver is closed", in
-[`environments.test.ts`](../../../apps/cli/src/environments.test.ts). It runs the Engine as its service in a network where
+[`environments-mediated-machines.test.ts`](../../../apps/cli/src/environments-mediated-machines.test.ts). It runs the Engine as its service in a network where
 every address is the machine itself, and records each DNS query sent there to port 53. A VM with
 `allowedHosts: []` asks its own resolver, its gateway, `1.1.1.1` and `8.8.8.8` for an unlisted name, over UDP: it gets
 NXDOMAIN each time, and nothing is recorded. A VM without a name list asks the same, and its lookup is recorded.
@@ -116,7 +116,7 @@ NXDOMAIN each time, and nothing is recorded. A VM without a name list asks the s
 The case covers smolvm's closed resolver over UDP; no query over TCP is made. The five clients were measured by hand and are not in the suite. KIT-1352 added
 the case "reaches a listed name through Egress from Kitman's own image and its containers, and no other", with the resolver
 inside, Egress, `curl` and a container. The case needs KVM, Docker and unprivileged user namespaces, and is
-skipped without them, so Kitman's own checks may not run it: a person runs `bun run test:environments` before a merge.
+skipped without them, and Kitman's own checks leave it out: CI runs it before a merge.
 
 ## Not tested
 

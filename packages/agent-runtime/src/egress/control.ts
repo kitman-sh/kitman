@@ -1,14 +1,18 @@
+import { NetworkHostRefusal } from '@kitman/core'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as FiberSet from 'effect/FiberSet'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the Engine's request over a Unix socket has the same reason
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { type EngineRequest, requestEngine } from '../environment/engine-request'
 import { EnvironmentPolicy, VmId } from './policy'
 import type { Policies } from './policy-files'
+import type { RefusedHosts } from './refused-hosts'
 
 /** Egress did not answer on its control socket, so the change may not count. */
 export class EgressUnavailable extends Data.TaggedError('EgressUnavailable')<{ readonly reason: string }> {
@@ -24,30 +28,105 @@ export class EgressPolicyRefused extends Data.TaggedError('EgressPolicyRefused')
   }
 }
 
+/** Where the Engine asks Egress about each connection, and the token it shows there. */
+export const EgressBinding = Schema.Struct({ address: Schema.String, token: Schema.String })
+
+export type EgressBinding = typeof EgressBinding.Type
+
+/** The version of what Egress takes and answers on its control socket. It rises when an earlier Runner could not use it. */
+const controlVersion = 2
+
+/** The version of an Egress from before its control socket named one. */
+const unnamedControlVersion = 1
+
+const readableControlVersions: readonly number[] = [unnamedControlVersion, controlVersion]
+
+/** What an Egress says of itself. Every version answers so. */
+const EgressVersion = Schema.Struct({
+  control: Schema.Int,
+  /** The `kitman` it runs; left out by one from a checkout. */
+  kitman: Schema.optionalKey(Schema.String)
+})
+
+export type EgressVersion = typeof EgressVersion.Type
+
+/** Whether this Runner can tell such an Egress of its Environments. */
+export const isReadableEgress = ({ control }: EgressVersion) => readableControlVersions.includes(control)
+
+const versionPath = '/version'
+
+const bindingPath = '/binding'
+
+const startPath = '/start'
+
+const policiesPath = '/policies'
+
 const PolicyBody = Schema.fromJsonString(EnvironmentPolicy)
+
+const refusedPath = (vm: VmId) => `/refused/${vm}`
+
+const RefusedHostList = Schema.fromJsonString(
+  Schema.Array(Schema.Struct({ host: Schema.String, reason: NetworkHostRefusal, at: Schema.Finite }))
+)
 
 const maxBodyBytes = 1024 * 1024
 
-const policyPath = (vm: VmId) => `/policies/${vm}`
+const EgressStart = Schema.fromJsonString(Schema.String)
+
+const VmIds = Schema.fromJsonString(Schema.Array(VmId))
+
+const policyPath = (vm: VmId) => `${policiesPath}/${vm}`
 
 const answerWithin = '10 seconds'
 
 /** What the Runner tells the Egress whose control socket is `socket`. Every operation is safe to repeat. */
 export const egressControl = (socket: string) => {
-  const send = (request: EngineRequest) =>
+  const ask = (request: EngineRequest) =>
     requestEngine(socket, request).pipe(
       Effect.mapError(({ message }) => new EgressUnavailable({ reason: `${socket}: ${message}` })),
       Effect.timeoutOrElse({
         duration: answerWithin,
         orElse: () => Effect.fail(new EgressUnavailable({ reason: `${socket} took over ${answerWithin}` }))
-      }),
-      Effect.flatMap(({ status, body }) =>
-        status === 204 ? Effect.void : Effect.fail(new EgressPolicyRefused({ reason: body.toString('utf8') }))
-      )
+      })
     )
 
+  const send = (request: EngineRequest) =>
+    Effect.flatMap(ask(request), ({ status, body }) =>
+      status === 204 ? Effect.void : Effect.fail(new EgressPolicyRefused({ reason: body.toString('utf8') }))
+    )
+
+  const decoded = <S extends Schema.Constraint>(schema: S, body: Buffer) =>
+    Schema.decodeEffect(schema)(body.toString('utf8')).pipe(
+      Effect.mapError(({ message }) => new EgressUnavailable({ reason: `its answer makes no sense: ${message}` }))
+    )
+
+  const read = <S extends Schema.Constraint>(schema: S, path: string) =>
+    Effect.flatMap(ask({ method: 'GET', path }), ({ body }) => decoded(schema, body))
+
   return {
-    /** Holds a VM to `policy`, through restarts of Egress. Its open connections that `policy` refuses are closed. */
+    /** An answer also says that Egress runs, also one whose other answers this Runner cannot read. */
+    version: Effect.flatMap(ask({ method: 'GET', path: versionPath }), ({ status, body }) =>
+      status === 404
+        ? Effect.succeed<EgressVersion>({ control: unnamedControlVersion })
+        : decoded(Schema.fromJsonString(EgressVersion), body)
+    ),
+    /** What a VM is started or resumed with. */
+    binding: read(Schema.fromJsonString(EgressBinding), bindingPath),
+    /** Names this run of Egress: every restart, which closes all connections, gives another. */
+    start: read(EgressStart, startPath),
+    /** The VMs it holds a policy for. */
+    policies: read(VmIds, policiesPath),
+    /** The policy a VM is held to, if any. */
+    policy: (vm: VmId) =>
+      Effect.flatMap(ask({ method: 'GET', path: policyPath(vm) }), ({ status, body }) =>
+        status === 404 ? Effect.undefined : decoded(PolicyBody, body)
+      ),
+    /** The hosts a VM was refused since it started, once each; none from an Egress that does not keep them. */
+    refusedHosts: (vm: VmId) =>
+      Effect.flatMap(ask({ method: 'GET', path: refusedPath(vm) }), ({ status, body }) =>
+        status === 404 ? Effect.succeed([]) : decoded(RefusedHostList, body)
+      ),
+    /** Holds a VM to `policy`, through restarts of Egress. Its open connections that `policy` blocks are closed. */
     setPolicy: (vm: VmId, policy: EnvironmentPolicy) =>
       send({
         method: 'PUT',
@@ -58,6 +137,8 @@ export const egressControl = (socket: string) => {
     removePolicy: (vm: VmId) => send({ method: 'DELETE', path: policyPath(vm) })
   }
 }
+
+export type EgressControl = ReturnType<typeof egressControl>
 
 const bodyOf = (request: IncomingMessage) =>
   Effect.callback<string, EgressPolicyRefused>(resume => {
@@ -74,16 +155,56 @@ const bodyOf = (request: IncomingMessage) =>
     request.on('error', ({ message }) => resume(Effect.fail(new EgressPolicyRefused({ reason: message }))))
   })
 
-const answer = (policies: Policies, request: IncomingMessage) =>
+type Served = {
+  readonly policies: Policies
+  readonly refusedHosts: RefusedHosts
+  readonly binding: EgressBinding
+  /** The `kitman` that serves it; undefined from a checkout. */
+  readonly kitman: string | undefined
+}
+
+const vmIn = (path: string | undefined, pattern: RegExp) =>
+  Schema.decodeOption(VmId)(pattern.exec(path ?? '')?.[1] ?? '')
+
+const answer = ({ policies, refusedHosts, binding, kitman }: Served, start: string, request: IncomingMessage) =>
   Effect.gen(function* () {
-    const vm = Schema.decodeOption(VmId)(/^\/policies\/([^/]+)$/u.exec(request.url ?? '')?.[1] ?? '')
+    if (request.method === 'GET' && request.url === versionPath)
+      return {
+        status: 200,
+        body: encodeJsonStringSync({ control: controlVersion, ...(kitman === undefined ? undefined : { kitman }) })
+      }
+
+    if (request.method === 'GET' && request.url === bindingPath)
+      return { status: 200, body: encodeJsonStringSync(binding) }
+
+    if (request.method === 'GET' && request.url === startPath) return { status: 200, body: encodeJsonStringSync(start) }
+
+    if (request.method === 'GET' && request.url === policiesPath)
+      return { status: 200, body: encodeJsonStringSync(policies.vms()) }
+
+    const refusedVm = vmIn(request.url, /^\/refused\/([^/]+)$/u)
+
+    if (request.method === 'GET' && Option.isSome(refusedVm))
+      return { status: 200, body: encodeJsonStringSync(refusedHosts.of(refusedVm.value)) }
+
+    const vm = vmIn(request.url, /^\/policies\/([^/]+)$/u)
 
     if (Option.isNone(vm)) return { status: 404, body: 'there is no such path' }
 
-    if (request.method === 'DELETE') yield* policies.remove(vm.value)
-    else if (request.method === 'PUT')
+    if (request.method === 'GET') {
+      const held = policies.get(vm.value)
+
+      return held === undefined
+        ? { status: 404, body: 'it holds no policy for that VM' }
+        : { status: 200, body: yield* Schema.encodeEffect(PolicyBody)(held) }
+    }
+
+    if (request.method === 'DELETE') {
+      yield* policies.remove(vm.value)
+      refusedHosts.forget(vm.value)
+    } else if (request.method === 'PUT')
       yield* policies.set(vm.value, yield* Schema.decodeEffect(PolicyBody)(yield* bodyOf(request)))
-    else return { status: 405, body: 'a policy is only set and removed' }
+    else return { status: 405, body: 'a policy is only read, set and removed' }
 
     return { status: 204, body: undefined }
   }).pipe(
@@ -93,15 +214,19 @@ const answer = (policies: Policies, request: IncomingMessage) =>
     Effect.catch(({ message }) => Effect.succeed({ status: 500, body: message }))
   )
 
-/** Takes changes of `policies` on the Unix socket `socket`, which only this user can open, until its scope closes. */
-export const serveControl = (socket: string, policies: Policies) =>
+/**
+ * Gives its version and `binding`, and takes changes of `policies`, on the Unix socket `socket`, which only this user can open, until its
+ * scope closes.
+ */
+export const serveControl = (socket: string, served: Served) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const run = yield* FiberSet.makeRuntime()
+    const start = SecureRandom.uuidV4Unsafe()
 
     const server = createServer((request: IncomingMessage, response: ServerResponse) => {
       run(
-        Effect.map(answer(policies, request), ({ status, body }) => {
+        Effect.map(answer(served, start, request), ({ status, body }) => {
           response.writeHead(status, { connection: 'close' }).end(body)
         })
       )

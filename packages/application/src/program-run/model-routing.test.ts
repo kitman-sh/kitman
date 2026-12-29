@@ -7,12 +7,14 @@ import {
   type RunnerHarnessHold,
   type WorkspaceModelRoutingPolicy
 } from '@kitman/core'
+import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import type { ProgramStepLaunch } from '@kitman/db'
 import * as Effect from 'effect/Effect'
 import { describe, expect, test } from 'vitest'
 import { platformJudge } from '../judge-agent'
 import type { OnlineRunner, Reach } from '../runner-fit'
+import { workspaceModelRouting } from '../workspace-preferences'
 import {
   canClaimAttemptAtFleetBest,
   collectChangedPaths,
@@ -76,7 +78,8 @@ const onlineRunner = (
   ...(more.disabledModels === undefined ? undefined : { disabledModels: more.disabledModels }),
   reach: more.reach ?? workspaceReach,
   takesWork: more.takesWork ?? true,
-  takesCompute: true
+  takesCompute: true,
+  takesNamedDeploys: true
 })
 
 describe('dynamic step routing and domain inference', () => {
@@ -560,6 +563,41 @@ describe('a designer Step', () => {
   })
 })
 
+describe('a provider that needs acceptance', () => {
+  const pinned: ResolvedAgent = { id: 'implementer', harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+
+  const routed = (agent: ResolvedAgent, metadata?: JsonObject) =>
+    resolveStepRouting({ policy: workspaceModelRouting(metadata), agent, runId: 'run-1', priorAttempts: [] })
+
+  const acceptedMetadata = { modelRouting: { acceptedProviders: ['opencode/google-ai-plan'] } }
+
+  test('a Kit pin of it runs through the router until the stored policy accepts it', () => {
+    const refused = routed(pinned)
+
+    expect(refused.provenance.source).toBe('auto')
+    expect(refused.choices.map(({ model }) => model)).not.toContain(pinned.model)
+
+    expect(routed(pinned, acceptedMetadata)).toMatchObject({
+      choices: [{ harness: 'opencode', model: pinned.model }],
+      provenance: { source: 'kit-pin' }
+    })
+  })
+
+  test('a Step it leaves with no model fails naming the acceptance it lacks', () => {
+    const none = routed(
+      { ...pinned, id: 'designer' },
+      {
+        modelRouting: { disabledHarnesses: ['antigravity', 'codex', 'pi'], disabledModels: ['claude/opus'] }
+      }
+    )
+
+    const failure = Effect.runSync(Effect.flip(routedThatCanRun('designer', none, {})))
+
+    expect(failure.message).toContain('opencode/google-ai-plan/gemini-4-neon')
+    expect(failure.message).toContain('until a Workspace admin accepts')
+  })
+})
+
 describe('best-available-in-fleet claiming', () => {
   const now = toDate('2026-12-17T18:00:00.000Z')
   const work = { teamId: 'team-1', requestedByUserId: 'user-1', heldFor: null, heldIn: null }
@@ -754,5 +792,34 @@ describe('best-available-in-fleet claiming', () => {
         now
       })
     ).toBe(true)
+  })
+
+  test('waits for a Runner signed in to #0’s provider, and lets another take #1 at once when none is', () => {
+    const google = { harness: 'opencode', model: 'google-ai-plan/gemini-4-neon' }
+    const go = { harness: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' }
+
+    const signedIn = (id: string, ...providers: readonly string[]) =>
+      onlineRunner(id, { capabilities: { harnesses: ['opencode'], harnessProviders: { opencode: providers } } })
+
+    const withGoogle = signedIn('google-1', 'google-ai-plan')
+    const withGo = signedIn('go-1', 'opencode-go')
+    const silent = onlineRunner('silent-1', { capabilities: { harnesses: ['opencode'] } })
+
+    const claims = (runner: OnlineRunner, onlineRunners: readonly OnlineRunner[]) =>
+      canClaimAttemptAtFleetBest({
+        runner: { id: runner.id, capabilities: runner.capabilities, holds: [] },
+        onlineRunners,
+        repoBindingId: null,
+        projectPlatform: null,
+        holdsByRunner: new Map(),
+        work,
+        launch: baseLaunch({ ...google, choices: [google, go] }),
+        now
+      })
+
+    expect(claims(withGoogle, [withGoogle, withGo])).toBe(true)
+    expect(claims(withGo, [withGoogle, withGo])).toBe(false)
+    expect(claims(withGo, [withGo, silent])).toBe(true)
+    expect(claims(silent, [withGo, silent])).toBe(false)
   })
 })

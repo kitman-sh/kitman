@@ -280,6 +280,34 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
 
   if (path.endsWith('/pm')) return Response.json(pmShown)
 
+  if (path.endsWith('/missions/project-1/delivery-grant'))
+    return Response.json({
+      active: true,
+      grantId: 'grant-1',
+      ceiling: 'deploy',
+      deployTargets: ['staging'],
+      grantedBy: 'user-ada',
+      grantedAt: '2026-12-01T10:00:00.000Z'
+    })
+
+  if (path.endsWith('/missions/project-1/delivery-grant/acts'))
+    return Response.json({
+      items: [
+        {
+          id: 'act-1',
+          grantId: 'grant-1',
+          grantedBy: 'user-ada',
+          runId: 'run-tag',
+          stepKey: 'tag',
+          act: 'tag',
+          outcome: 'tagged',
+          tag: 'v0.12.0',
+          actedAt: '2026-12-02T10:00:00.000Z',
+          updatedAt: '2026-12-02T10:00:00.000Z'
+        }
+      ]
+    })
+
   return Response.json({ items: [] })
 }
 
@@ -1045,6 +1073,20 @@ describe('the Mission page header', () => {
     expect(crumbs.classes()).toContain('kitman-crumbs')
     expect(crumbs.get('a').attributes('href')).toBe('/missions')
     expect(crumbs.get('[aria-current="page"]').text()).toBe(project.name)
+  })
+})
+
+describe('the Delivery section of a Mission page', () => {
+  test('shows the active delivery grant and what was done under it', async () => {
+    const wrapper = await mountProject()
+    const section = wrapper.get('section[aria-labelledby="project-delivery"]')
+    const grant = section.get('[data-delivery-grant]').text()
+
+    expect(grant).toContain('Merge, tag, and deploy')
+    expect(grant).toContain('staging')
+    expect(grant).toContain('Ada')
+    expect(section.get('ul[aria-label="Recorded acts"]').text()).toContain('v0.12.0')
+    expect(section.find('a[href="/runs/run-tag"]').exists()).toBe(true)
   })
 })
 

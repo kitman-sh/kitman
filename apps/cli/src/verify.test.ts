@@ -120,6 +120,10 @@ if (verb === 'run') {
   const labels = Object.fromEntries(valuesOf('--label').map(label => [label.split('=')[0], label.split('=').slice(1).join('=')]))
   writeFileSync(containers + '/' + name, JSON.stringify({ id, name, labels }))
   console.log(id)
+  if (args.includes('--interactive')) {
+    for await (const _ of process.stdin);
+    rmSync(containers + '/' + name, { force: true })
+  }
 } else if (verb === 'port') console.log('127.0.0.1:5432')
 else if (verb === 'ps') {
   const found = all().filter(container => valuesOf('--filter', '-f').every(matches(container)))
@@ -506,6 +510,51 @@ describe('kitman verify run --changed', () => {
       })
     )
   )
+
+  it.live('leaves gate checks out and says so, unless one is named', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig(
+            "{ checks: { lint: 'touch lint-ran', suite: { command: 'touch suite-ran', tier: 'gate' } } }"
+          )
+        })
+
+        const line = 'skipped suite (a gate check, which --changed leaves out; `kitman verify run suite` runs it)'
+
+        yield* kitmanIn(repo, ['verify', 'run', '--changed'])
+        expect(yield* logged).toContain(line)
+        expect(yield* exists(`${repo}/lint-ran`)).toBe(true)
+        expect(yield* exists(`${repo}/suite-ran`)).toBe(false)
+
+        yield* kitmanIn(repo, ['verify', 'run', 'suite', '--changed'])
+        expect(yield* exists(`${repo}/suite-ran`)).toBe(true)
+      })
+    )
+  )
+
+  it.live('says why no check ran when a repository has only gate checks', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig("{ checks: { suite: { command: 'exit 1', tier: 'gate' } } }")
+        })
+
+        yield* kitmanIn(repo, ['verify', 'run', '--changed'])
+        const text = yield* logged
+        expect(text).toContain('skipped suite (a gate check')
+        expect(text).toContain('No checks ran: each is a gate check or has no matching changed files')
+        expect(text).not.toContain('No checks affected by changed files')
+
+        yield* kitmanIn(repo, ['verify', 'run', '--changed', '--json'])
+        expect(decodeJsonStringSync((yield* logged).slice(text.length).trim())).toEqual({
+          checks: [],
+          skipped: ['suite'],
+          gates: ['suite']
+        })
+      })
+    )
+  )
 })
 
 describe('kitman verify queued through Runner', () => {
@@ -552,7 +601,8 @@ describe('kitman verify queued through Runner', () => {
                 results: [
                   { name: 'test', command: 'echo ok', status: 'passed', exitCode: 0, durationMs: 10, outputTail: 'ok' }
                 ],
-                skipped: []
+                skipped: ['web', 'suite'],
+                gates: ['suite']
               }
             })
         })
@@ -600,6 +650,8 @@ describe('kitman verify queued through Runner', () => {
         yield* Deferred.succeed(release, undefined)
         yield* withQueue(kitmanIn(repo, ['verify', 'wait', submitted.jobId, '--timeout', '5']))
         expect(yield* logged).toContain('passed test')
+        expect(yield* logged).toContain('skipped web (no matching changed files)')
+        expect(yield* logged).toContain('skipped suite (a gate check')
       })
     )
   )
@@ -645,7 +697,7 @@ describe('kitman verify queued through Runner', () => {
 
 describe('the Postgres container of a kitman verify run', () => {
   it.live(
-    'is removed by a later run once its own run was killed, and kept while its own run is still going',
+    'is removed once its own run was killed, with no later run, and kept while its own run is still going',
     () =>
       cliTest(root =>
         Effect.gen(function* () {
@@ -692,9 +744,6 @@ describe('the Postgres container of a kitman verify run', () => {
           yield* killed.run.kill({ killSignal: 'SIGKILL' })
           yield* fs.remove(`${killed.repo}/hold`)
 
-          const later = yield* verifyRunProcess(root, yield* repository('later'), bin)
-
-          expect(yield* later.exitCode).toBe(0)
           yield* until(
             Effect.map(containers, left => !killed.started.some(container => left.includes(container))),
             50

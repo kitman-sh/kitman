@@ -159,6 +159,145 @@ describe('pm shaping its Vision', () => {
     expect(prompt).toContain('its Runs and Builds so far')
   })
 
+  const promptOf = async (grounds: ProposalGrounds) => {
+    const ran = await run({
+      input: { visionId },
+      recordedEvents: [ended()],
+      hostSteps: { ...listed, 'shape_context:start': grounds },
+      outputs: { 'shape:start': { entries: [] } }
+    })
+
+    return ran.agentLaunches.find(launch => launch.step === 'shape:start')?.prompt ?? ''
+  }
+
+  const activeSince = '2026-12-11T08:59:30.000Z'
+
+  it("carries the Vision's description, when it became active, and why each measure without a value has none", async () => {
+    const valueless = (id: string, noValue: 'no_change' | 'overdue') => ({ ...measure, id, values: [], noValue })
+
+    const prompt = await promptOf({
+      ...groundsOf(),
+      vision: { ...groundsOf().vision, description: 'Kitman builds itself.', activeSince },
+      measures: [valueless('measure-new', 'no_change'), valueless('measure-late', 'overdue')]
+    })
+
+    const line = (id: string) => prompt.split('\n').find(text => text.includes(`(${id})`))
+
+    expect(prompt).toContain('Kitman builds itself.')
+    expect(prompt).toContain(`became active at ${activeSince}`)
+    expect(line('measure-new')).toContain('none yet, as no change it counts has happened; it is not broken')
+    expect(line('measure-late')).toContain('Kitman should have recorded one')
+  })
+
+  it("says what the Vision's record holds, for the agent to choose what to read", async () => {
+    const prompt = await promptOf({
+      ...groundsOf(),
+      record: {
+        runs: {
+          outcomes: { running: 1, succeeded: 4000, partial: 3, failed: 250, stopped: 2 },
+          spend: { tokens: { input: '900', output: '80', cached: '7' }, unreportedAttempts: 1 }
+        },
+        bugTasks: 12,
+        firewatchRuns: 6,
+        releases: 5,
+        unplannedTasks: 40
+      }
+    })
+
+    expect(prompt).toContain('4000 succeeded, 3 partial, 250 failed')
+    expect(prompt).toContain('at least 900 input')
+    expect(prompt).toContain('12 Bug Tasks, 40 Tasks in no Mission')
+  })
+
+  it('stays within a tenth of a 200,000-token context however much the Vision holds, and says how to read the rest', async () => {
+    const many = <Item>(item: (index: number) => Item) => Array.from({ length: 3_000 }, (_, index) => item(index))
+
+    const prompt = await promptOf({
+      ...groundsOf(
+        many(index => ({
+          proposalId: `p-${index}`,
+          revision: 1,
+          status: 'proposed',
+          ours: index === 2_999,
+          mission: { ...mission(`Mission ${index}`, index + 1), rationale: 'because '.repeat(100) }
+        }))
+      ),
+      vision: {
+        id: visionId,
+        name: 'Calm delivery',
+        status: 'active',
+        description: 'd'.repeat(50_000),
+        activeSince
+      },
+      measures: many(index => ({ ...measure, id: `measure-${index}` })),
+      missions: many(index => ({ id: `m-${index}`, name: 'n', status: 'active', promise: 'p'.repeat(10_000) })),
+      teams: many(index => ({ id: `team-${index}`, name: 'Team' }))
+    })
+
+    // At 3 characters a token.
+    expect(prompt.length).toBeLessThanOrEqual(60_000)
+    expect(prompt).toContain('Withdraw one of ours')
+    // The Proposal it may revise comes first.
+    expect(prompt).toContain('"proposalId": "p-2999"')
+
+    for (const read of ['description', 'measures', 'missions', 'proposals', 'teams'])
+      expect(prompt).toContain(`with vision_record, read ${read}.`)
+  })
+
+  it('cuts a long line between whole characters and says how to read that item whole', async () => {
+    // The two Promises start one code unit apart, so one of the cuts would fall inside an emoji.
+    const prompt = await promptOf({
+      ...groundsOf(),
+      missions: ['', 'x'].map((lead, index) => ({
+        id: `m-${index}`,
+        name: 'Long',
+        status: 'active',
+        promise: `${lead}${'😀'.repeat(1_900)}`
+      }))
+    })
+
+    // Half a character, which Postgres refuses in JSON.
+    expect(prompt).not.toMatch(/\p{Surrogate}/u)
+
+    for (const id of ['m-0', 'm-1']) {
+      const line = prompt.split('\n').find(text => text.startsWith(`- Long (${id})`)) ?? ''
+
+      expect(line).toEndWith(`… [cut: read it whole with vision_record, read missions, id ${id}]`)
+      expect(line.length).toBeLessThanOrEqual(2_000)
+    }
+  })
+
+  it('names each open Proposal it has no room to show, and shows the others whole', async () => {
+    const open = (proposalId: string, ours: boolean, scope: readonly string[] = []) => ({
+      proposalId,
+      revision: 1,
+      status: 'proposed',
+      ours,
+      mission: { ...mission(`Mission ${proposalId}`, 1), scope: { in: scope, out: [] } }
+    })
+
+    const prompt = await promptOf(
+      groundsOf([
+        open(
+          'p-huge',
+          true,
+          Array.from({ length: 100 }, () => 's'.repeat(4_000))
+        ),
+        open('p-small', true),
+        open(
+          'p-theirs',
+          false,
+          Array.from({ length: 5 }, () => 't'.repeat(4_000))
+        )
+      ])
+    )
+
+    expect(prompt).toContain('"proposalId": "p-small"')
+    expect(prompt).toContain('- Mission p-huge (p-huge), ours')
+    expect(prompt).toContain('- Mission p-theirs (p-theirs), not ours')
+    expect(prompt).toContain('with vision_record, read proposals')
+  })
+
   it('files a New entry once, and a resumed or replayed PM adds no Proposal', async () => {
     const recordedEvents = [ended()]
 
@@ -287,6 +426,25 @@ describe('pm shaping its Vision', () => {
     expect(ran.steps.filter(step => step.kind === 'record_proposal_round').map(step => step.name)).toEqual([
       'shaped:start'
     ])
+  })
+
+  it('journals a shape Kitman refuses its grounds, asks no agent, and goes on driving its Missions', async () => {
+    const asked = event('vision.shape_requested', { visionId, requestedBy: 'owner' })
+    const refusal = scriptedFailure('Its Delivery Owner cannot see the Vision', 'not_the_pm')
+
+    const ran = await run({
+      input: { visionId },
+      recordedEvents: [asked, ended()],
+      hostSteps: { ...listed, 'shape_context:start': refusal, [`shape_context:${asked.sequence}`]: refusal }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(proposalRounds(ran)).toEqual([])
+    expect(actionsOfJournal(ran.journal.activities).map(({ entry }) => [entry.kind, entry.reason])).toEqual([
+      ['shape_failed', 'Its Delivery Owner cannot see the Vision'],
+      ['shape_failed', 'Its Delivery Owner cannot see the Vision']
+    ])
+    expect(ran.steps.filter(step => step.kind === 'record_proposal_round')).toEqual([])
   })
 
   it('acts once on each Proposal when several entries of one shape name it', async () => {

@@ -1,4 +1,4 @@
-import type { RepositoryCheck } from '@kitman/core'
+import { tierOf, type RepositoryCheck } from '@kitman/core'
 import { checkRunsForChange } from '@kitman/core/check-paths'
 import * as Effect from 'effect/Effect'
 import { gitAt, type Git } from './checkout-git'
@@ -6,19 +6,38 @@ import { gitAt, type Git } from './checkout-git'
 export type ChangedCheckSelection<C extends RepositoryCheck> = {
   /** Checks to run, with `changedCommand`, else `affected`, substituted for `command` when defined. */
   readonly run: readonly C[]
-  /** Checks skipped because their `paths` globs matched no changed files. */
+  /** Checks left out: `gate` checks, and those whose `paths` globs matched no changed files. */
   readonly skipped: readonly C[]
+  /** The names of those left out as `gate` checks. */
+  readonly gates: readonly string[]
 }
 
-/** Filters `checks` to those affected by `changedFiles` and swaps in each check's `changedCommand`, else `affected`, when present. */
+/**
+ * Filters `checks` to those affected by `changedFiles` and swaps in each check's `changedCommand`, else `affected`, when
+ * present. When what changed is unknown, each runs whole. A `gate` check runs once before a change lands, not in each
+ * round of work, so it is left out unless `named` asks for it.
+ */
 export function selectChangedChecks<C extends RepositoryCheck>(
   checks: readonly C[],
-  changedFiles: readonly string[]
+  changedFiles: readonly string[] | undefined,
+  named: readonly string[] = []
 ): ChangedCheckSelection<C> {
   const run: C[] = []
   const skipped: C[] = []
+  const gates: string[] = []
 
   for (const check of checks) {
+    if (tierOf(check) === 'gate' && !named.includes(check.name)) {
+      skipped.push(check)
+      gates.push(check.name)
+      continue
+    }
+
+    if (changedFiles === undefined) {
+      run.push(check)
+      continue
+    }
+
     if (!checkRunsForChange(check, changedFiles)) {
       skipped.push(check)
       continue
@@ -27,7 +46,7 @@ export function selectChangedChecks<C extends RepositoryCheck>(
     run.push({ ...check, command: check.changedCommand ?? check.affected ?? check.command })
   }
 
-  return { run, skipped }
+  return { run, skipped, gates }
 }
 
 const splitLines = (output: string) =>
