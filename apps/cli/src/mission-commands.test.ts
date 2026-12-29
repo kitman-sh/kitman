@@ -5,7 +5,7 @@ import * as Schema from 'effect/Schema'
 import { writeAuthStore } from './auth'
 import { runEffect } from './commands'
 import { writeUserConfig } from './config'
-import { cliTest, failureMessage, fakeFetch, jsonBody, logged, withFetch } from './test-support'
+import { cliTest, failureMessage, fakeFetch, jsonBody, logged, loggedErrors, withFetch } from './test-support'
 
 const apiUrl = 'https://api.kitman.test'
 
@@ -471,6 +471,263 @@ describe('kitman mission', () => {
         expect(
           yield* failureMessage(kitman(['mission', 'release', 'project-1', '--milestone', 'Nope'], api.fetch))
         ).toBe('0.15.0 - Release flows has no Milestone named Nope')
+      })
+    )
+  )
+})
+
+describe('kitman mission delivery-grant', () => {
+  const grantPath = '/v1/workspaces/workspace-1/missions/project-1/delivery-grant'
+
+  const grant = {
+    active: true,
+    grantId: 'grant-1',
+    ceiling: 'deploy',
+    deployTargets: ['staging', 'production'],
+    grantedBy: 'ada',
+    grantedAt: '2026-12-01T10:00:00.000Z',
+    expiresAt: '2027-01-10T23:59:59.999Z'
+  }
+
+  const act = (id: string, extra: JsonObject) => ({
+    id,
+    grantId: 'grant-1',
+    grantedBy: 'ada',
+    stepKey: 'deliver',
+    actedAt: '2026-12-02T10:00:00.000Z',
+    updatedAt: '2026-12-02T10:05:00.000Z',
+    ...extra
+  })
+
+  const acts = {
+    items: [
+      act('act-4', { act: 'deploy', outcome: 'deployed', tag: '0.15.0', deployTarget: 'staging' }),
+      act('act-3', { act: 'tag', outcome: 'tagged', tag: '0.15.0' }),
+      act('act-2', { act: 'merge', outcome: 'merged', changeRequestId: 'cr-2' }),
+      act('act-1', { act: 'merge', outcome: 'refused', changeRequestId: 'cr-gone', detail: 'The grant expired' })
+    ]
+  }
+
+  const grantApi = (overrides: Parameters<typeof fakeApi>[0] = {}) =>
+    fakeApi({
+      ...routes(() => new Response('unused', { status: 500 })),
+      [`GET ${grantPath}`]: () => Response.json(grant),
+      [`GET ${grantPath}/acts`]: () => Response.json(acts),
+      [`PUT ${grantPath}`]: body =>
+        Response.json({
+          active: true,
+          grantId: 'grant-2',
+          deployTargets: [],
+          grantedBy: 'ada',
+          grantedAt: '2026-12-01T10:00:00.000Z',
+          ...body
+        }),
+      [`DELETE ${grantPath}`]: () => Response.json({ active: false }),
+      'GET /v1/change-requests/cr-2': () => Response.json({ id: 'cr-2', provider: 'gitlab', externalId: '42' }),
+      ...overrides
+    })
+
+  const boundary =
+    "Note: the grant bounds Kitman's own merge, tag and deploy steps. It does not bound external CI deploys that a merge or tag push triggers automatically."
+
+  it.live('shows the active grant and its recent acts', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        yield* kitman(['mission', 'delivery-grant', '0.15.0 - Release flows'], grantApi().fetch)
+
+        expect(yield* logged).toBe(
+          [
+            '0.15.0 - Release flows: delivery grant up to deploy',
+            'Deploy Targets: staging, production',
+            'Given by: Ada Lovelace, 2026-12-01T10:00:00.000Z',
+            'Ends: 2027-01-10T23:59:59.999Z',
+            '',
+            'Recent acts, newest first:',
+            '  2026-12-02T10:00:00.000Z  deploy 0.15.0 to staging  deployed',
+            '  2026-12-02T10:00:00.000Z  tag 0.15.0  tagged',
+            '  2026-12-02T10:00:00.000Z  merge !42  merged',
+            '  2026-12-02T10:00:00.000Z  merge cr-gone  refused: The grant expired'
+          ].join('\n')
+        )
+      })
+    )
+  )
+
+  it.live('shows a grant without targets or an end date, and says when older acts are left out', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const { expiresAt: _, ...endless } = grant
+
+        const api = grantApi({
+          [`GET ${grantPath}`]: () => Response.json({ ...endless, ceiling: 'merge', deployTargets: [] }),
+          [`GET ${grantPath}/acts`]: () => Response.json({ ...acts, nextCursor: 'older' })
+        })
+
+        yield* kitman(['mission', 'delivery-grant', 'project-1'], api.fetch)
+
+        const output = yield* logged
+
+        expect(output).toContain('delivery grant up to merge\nGiven by: Ada Lovelace')
+        expect(output).not.toContain('Deploy Targets:')
+        expect(output).not.toContain('Ends:')
+        expect(output).toContain('\n  and older acts')
+      })
+    )
+  )
+
+  it.live('shows that the grant is off, with the acts recorded under past grants', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const off = { [`GET ${grantPath}`]: () => Response.json({ active: false }) }
+        const none = { ...off, [`GET ${grantPath}/acts`]: () => Response.json({ items: [] }) }
+
+        yield* kitman(['mission', 'delivery-grant', 'project-1'], grantApi(off).fetch)
+
+        const withActs = yield* logged
+
+        expect(withActs).toContain('0.15.0 - Release flows: delivery grant off\n\nRecent acts, newest first:')
+        expect(withActs).toContain('tag 0.15.0  tagged')
+
+        yield* kitman(['mission', 'delivery-grant', 'project-1'], grantApi(none).fetch)
+
+        expect((yield* logged).slice(withActs.length)).toBe(
+          '\n0.15.0 - Release flows: delivery grant off\n\nNo acts recorded'
+        )
+      })
+    )
+  )
+
+  it.live('--json prints the grant and its acts as they are', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        yield* kitman(['mission', 'delivery-grant', 'project-1', '--json'], grantApi().fetch)
+
+        expect(yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(yield* logged)).toEqual({
+          grant,
+          acts
+        })
+      })
+    )
+  )
+
+  for (const { args, body, shown } of [
+    { args: ['merge'], body: { ceiling: 'merge' }, shown: ['delivery grant up to merge'] },
+    {
+      args: ['tag', '--expires', '2027-01-10'],
+      body: { ceiling: 'tag', expiresAt: '2027-01-10T23:59:59.999Z' },
+      shown: ['delivery grant up to tag', 'Ends: 2027-01-10T23:59:59.999Z']
+    },
+    {
+      args: ['deploy', '--target', 'staging', '--target', 'production', '--expires', '2027-01-10T12:00:00+02:00'],
+      body: { ceiling: 'deploy', deployTargets: ['staging', 'production'], expiresAt: '2027-01-10T10:00:00.000Z' },
+      shown: ['delivery grant up to deploy', 'Deploy Targets: staging, production', 'Ends: 2027-01-10T10:00:00.000Z']
+    }
+  ])
+    it.live(`set --ceiling ${args.join(' ')} saves the grant and says what it does not bound`, () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          yield* loggedIn
+
+          const api = grantApi()
+
+          yield* kitman(['mission', 'delivery-grant', 'project-1', 'set', '--ceiling', ...args], api.fetch)
+
+          expect(api.requests.filter(request => request.method !== 'GET')).toEqual([
+            { method: 'PUT', path: grantPath, body }
+          ])
+
+          const output = yield* logged
+
+          for (const line of [...shown, 'Given by: Ada Lovelace', boundary]) expect(output).toContain(line)
+        })
+      )
+    )
+
+  it.live('set --json prints only the saved grant to stdout, and the note to stderr', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        yield* kitman(
+          ['mission', 'delivery-grant', 'project-1', 'set', '--ceiling', 'merge', '--json'],
+          grantApi().fetch
+        )
+
+        expect(yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(yield* logged)).toMatchObject({
+          active: true,
+          grantId: 'grant-2',
+          ceiling: 'merge'
+        })
+        expect(yield* loggedErrors).toContain(boundary)
+      })
+    )
+  )
+
+  it.live('refuses arguments that name no valid grant before it asks Kitman anything', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = grantApi()
+
+        for (const [args, message] of [
+          [['set'], 'set takes --ceiling merge, tag or deploy'],
+          [['set', '--ceiling', 'release'], '--ceiling takes merge, tag or deploy, not release'],
+          [['set', '--ceiling', '--json'], '--ceiling requires a value'],
+          [['set', '--ceiling', 'deploy'], '--ceiling deploy takes at least one --target'],
+          [['set', '--ceiling', 'merge', '--target', 'staging'], '--target goes only with --ceiling deploy'],
+          [['set', '--ceiling', 'tag', '--target', 'staging'], '--target goes only with --ceiling deploy'],
+          [['set', '--ceiling', 'deploy', '--target', 'staging', 'production'], 'takes no production'],
+          [['set', '--ceiling', 'merge', '--expires', 'tomorrow'], '--expires takes a date'],
+          [['set', '--ceiling', 'merge', '--expires', '2027-02-30'], '--expires takes a date'],
+          [['give'], 'takes set or end, not give'],
+          [['--ceiling', 'merge'], '--ceiling, --target and --expires go only with set'],
+          [['end', '--target', 'staging'], '--ceiling, --target and --expires go only with set']
+        ] as const)
+          expect(
+            yield* failureMessage(kitman(['mission', 'delivery-grant', 'project-1', ...args], api.fetch))
+          ).toContain(message)
+
+        expect(api.requests).toEqual([])
+      })
+    )
+  )
+
+  it.live('end ends the grant', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = grantApi()
+
+        yield* kitman(['mission', 'delivery-grant', 'project-1', 'end'], api.fetch)
+
+        expect(api.requests.filter(request => request.method !== 'GET')).toEqual([
+          { method: 'DELETE', path: grantPath }
+        ])
+        expect(yield* logged).toBe('0.15.0 - Release flows: its delivery grant has ended')
+      })
+    )
+  )
+
+  it.live('end --json prints the grant as it is now', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        yield* kitman(['mission', 'delivery-grant', 'project-1', 'end', '--json'], grantApi().fetch)
+
+        expect(yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(yield* logged)).toEqual({
+          active: false
+        })
       })
     )
   )

@@ -121,6 +121,8 @@ export const LocalVerificationJobSnapshot = Schema.Struct({
   pausedReason: Schema.optionalKey(Schema.String),
   currentCheck: Schema.optionalKey(Schema.String),
   skipped: Schema.Array(Schema.String),
+  /** Those of `skipped` left out as `gate` checks; the others match no changed file. */
+  gates: Schema.optionalKey(Schema.Array(Schema.String)),
   results: Schema.Array(LocalVerificationCheckResult),
   output: Schema.String,
   outputOffset: Schema.Finite,
@@ -139,6 +141,7 @@ export class LocalVerificationQueueError extends Data.TaggedError('LocalVerifica
 export type LocalVerificationRunOutcome = {
   readonly results: readonly LocalVerificationCheckResult[]
   readonly skipped: readonly string[]
+  readonly gates?: readonly string[] | undefined
 }
 
 export type LocalVerificationRunRequest = {
@@ -191,6 +194,7 @@ type JobRecord = {
   finishedAt?: number | undefined
   currentCheck?: string | undefined
   skipped: readonly string[]
+  gates: readonly string[]
   results: readonly LocalVerificationCheckResult[]
   output: string
   outputBaseOffset: number
@@ -306,6 +310,7 @@ export const makeLocalVerificationQueue = (options: {
       ...(pausedReason === undefined ? undefined : { pausedReason }),
       ...(job.currentCheck === undefined ? undefined : { currentCheck: job.currentCheck }),
       skipped: [...job.skipped],
+      ...(job.gates.length === 0 ? undefined : { gates: [...job.gates] }),
       results: [...job.results],
       output,
       outputOffset,
@@ -326,6 +331,7 @@ export const makeLocalVerificationQueue = (options: {
         createdAt: now,
         status: 'queued',
         skipped: [],
+        gates: [],
         results: [],
         output: '',
         outputBaseOffset: 0,
@@ -372,6 +378,7 @@ export const makeLocalVerificationQueue = (options: {
           } else {
             job.results = outcome.success.results
             job.skipped = outcome.success.skipped
+            job.gates = outcome.success.gates ?? []
             const failed = outcome.success.results.filter(result => result.status === 'failed')
 
             if (failed.length > 0) {
@@ -506,12 +513,15 @@ export const defaultLocalVerificationExecutor =
 
         if (selected.length === 0) return yield* Effect.fail({ message: 'This repository resolves no checks' })
 
-        const changedFiles = input.changed === true ? yield* changedFilesInCheckout(input.checkout) : undefined
+        const {
+          run: checks,
+          skipped,
+          gates
+        } = input.changed === true
+          ? selectChangedChecks(selected, yield* changedFilesInCheckout(input.checkout), requested)
+          : { run: selected, skipped: [], gates: [] }
 
-        const { run: checks, skipped } =
-          changedFiles === undefined ? { run: selected, skipped: [] } : selectChangedChecks(selected, changedFiles)
-
-        if (checks.length === 0) return { results: [], skipped: skipped.map(check => check.name) }
+        if (checks.length === 0) return { results: [], skipped: skipped.map(check => check.name), gates }
 
         const activeSandbox = input.sandbox === true ? options.sandbox?.(input.projectPlatform) : undefined
 
@@ -576,7 +586,7 @@ export const defaultLocalVerificationExecutor =
           }
         })
 
-        return { results, skipped: skipped.map(check => check.name) }
+        return { results, skipped: skipped.map(check => check.name), gates }
       })
     )
 

@@ -1,6 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
-import { PrivateNetworkHost } from './network-host'
+import { NetworkHostRefusal, PrivateNetworkHost } from './network-host'
 import { PolicyLevels } from './policy'
 import type { JsonValue } from './runtime-type'
 import * as RuntimeType from './runtime-type'
@@ -43,6 +43,12 @@ export const AgentEvent = Schema.Union([
     reference: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
     host: Schema.String.check(Schema.isMaxLength(300)),
     reason: Schema.String.check(Schema.isMaxLength(500))
+  }),
+  /** Egress refused connections to `host`; one entry stands for all of them. */
+  Schema.Struct({
+    kind: Schema.Literal('network_host_refused'),
+    host: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
+    reason: NetworkHostRefusal
   }),
   /** Web search is blocked at `level`, and the Harness has none of its own to switch off. */
   Schema.Struct({

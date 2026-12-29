@@ -19,7 +19,6 @@ import {
   questions,
   resourceClaims,
   runnerReplicas,
-  runnerWorkspaceAttachments,
   stepAttempts,
   tasks,
   taskTeams,
@@ -31,13 +30,30 @@ import {
   type WorkUnitKind
 } from '@kitman/db'
 import { runContextNotPrivate, runReadByEveryReaderOf, runTeamNotPrivate } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  not,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import {
   attachedWork,
+  existsPerRow,
   leaseHolderServes,
   resolvesRevisions,
   takesAnyWork,
@@ -398,6 +414,7 @@ export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSele
         lastHeartbeatAt: now,
         claimIdempotencyKey: claim.idempotencyKey,
         leaseAttempt: unit.leaseAttempt + 1,
+        unrecordedLeases: unit.kind === 'orchestration' ? unit.unrecordedLeases + 1 : 0,
         claimRank: 0,
         updatedAt: now
       })
@@ -453,6 +470,18 @@ export const heartbeatLease = (
 /** Crashes in a row after which a program's Run fails rather than being offered again. */
 export const maxProgramCrashes = 5
 
+/** Leases in a row that ran out with nothing recorded after which a program's Run fails rather than being offered again. */
+export const maxUnrecordedLeases = 5
+
+/** Whether the Work Unit's lease, once it runs out, is the last its program is given. */
+export const onLastLease = gte(workUnits.unrecordedLeases, maxUnrecordedLeases)
+
+/** Starts the count of leases with nothing recorded again, as the program recorded something under this one. */
+export const madeProgress = (tx: Transaction, unit: Pick<typeof workUnits.$inferSelect, 'id' | 'unrecordedLeases'>) =>
+  unit.unrecordedLeases === 0
+    ? Effect.void
+    : Effect.asVoid(tx.update(workUnits).set({ unrecordedLeases: 0 }).where(eq(workUnits.id, unit.id)))
+
 /** Why Kitman refuses the Run's program whatever it does: its Kit was built for a Runner protocol no longer served. */
 const programRefusal = (tx: Transaction, runId: string) =>
   Effect.gen(function* () {
@@ -489,7 +518,7 @@ export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkU
       const exhausted = refused !== undefined || consecutiveCrashes >= maxProgramCrashes
       yield* tx
         .update(workUnits)
-        .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, updatedAt: now })
+        .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, unrecordedLeases: 0, updatedAt: now })
         .where(eq(workUnits.id, lease.workUnitId))
 
       return { exhausted, refused, runId: unit.runId }
@@ -513,7 +542,7 @@ export const releaseUnstartedLease = (tx: Transaction, lease: ProgramLease, kind
 
     yield* tx
       .update(workUnits)
-      .set({ ...noLease, updatedAt: yield* currentDate })
+      .set({ ...noLease, unrecordedLeases: 0, updatedAt: yield* currentDate })
       .where(eq(workUnits.id, lease.workUnitId))
 
     return unit
@@ -570,8 +599,8 @@ export type TeamReach = {
   readonly teamIds: readonly string[]
   readonly everyTeam?: boolean | undefined
   readonly wholeWorkspace?: boolean | undefined
-  /** The personal Runner also serves `attachedWork` of its owner, in the Workspaces they attached it to. */
-  readonly attached?: boolean | undefined
+  /** The Workspaces its owner attached the personal Runner to, where it also serves their `attachedWork`. */
+  readonly attachedWorkspaceIds?: readonly string[] | undefined
 }
 
 /**
@@ -619,7 +648,7 @@ export const queuedForSlot = (unit: string, run: string, now: Date) => {
     AND (${queued}.lease_expires_at IS NULL OR ${queued}.lease_expires_at <= ${now.toISOString()}::timestamp)
     AND (
       ${queued}.kind <> 'agent_step'
-      OR EXISTS (
+      OR ${existsPerRow(sql`
         SELECT 1 FROM ${stepAttempts} AS ${attempt}
         WHERE ${attempt}.id = ${queued}.id
           AND ${attempt}.status = 'waiting'
@@ -631,7 +660,7 @@ export const queuedForSlot = (unit: string, run: string, now: Date) => {
               AND ${question}.step_key = ${attempt}.step_key
               AND ${question}.step_attempt_id IS NOT NULL
           )
-      )
+      `)}
     )
   )`
 }
@@ -693,23 +722,18 @@ export const claimLatestOverdue = (now: Date) =>
     AND ${runReadByEveryReaderOf('recorded_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(workUnits.createdAt)
 
-/** The Workspaces whose queues a claim reads: its Runner's own, and with `runnerId` those the Runner is attached to. */
+/** The Workspaces whose queues a claim reads: its Runner's own, and those its owner attached it to. */
 export interface ClaimScope {
   readonly workspaceId: string
-  readonly runnerId?: string
+  readonly attachedWorkspaceIds?: readonly string[] | undefined
 }
 
-/** An array, not an OR with a subquery, so Postgres seeks the indexes of `work_units` that lead with the Workspace. */
-const inScope = (workspaceId: SQL, scope: ClaimScope | undefined) => {
+/** By id, not by a subquery: Postgres then knows how little of a queue they hold and seeks it by index. */
+export const inScope = (workspaceId: SQL, scope: ClaimScope | undefined) => {
   if (scope === undefined)
     return sql`${workspaceId} = ANY(ARRAY(SELECT DISTINCT active.workspace_id FROM ${workUnits} AS active WHERE active.status = 'active'))`
 
-  const attached =
-    scope.runnerId === undefined
-      ? sql``
-      : sql` UNION SELECT attachment.workspace_id FROM ${runnerWorkspaceAttachments} AS attachment WHERE attachment.runner_id = ${scope.runnerId}`
-
-  return sql`${workspaceId} = ANY(ARRAY(SELECT ${scope.workspaceId}::text${attached}))`
+  return inArray(workspaceId, [scope.workspaceId, ...(scope.attachedWorkspaceIds ?? [])])
 }
 
 /**
@@ -742,7 +766,8 @@ export const passedBounds = (now: Date, scope?: ClaimScope) => {
         ${runTeamNotPrivate('work_run')} AS team_shared, ${runContextNotPrivate('work_run')} AS context_shared,
         ${queuedForSlot('work', 'work_run', now)} AS queued, ${resolvesRevisions(sql`work.id`)} AS beside_slots
       FROM ${workUnits} AS work
-      JOIN ${runs} AS work_run ON work_run.id = work.run_id
+      -- Looked up per row, as existsPerRow does: joined plainly, a claim can read the Runs of every Workspace.
+      CROSS JOIN LATERAL (SELECT * FROM ${runs} AS own_run WHERE own_run.id = work.run_id OFFSET 0) AS work_run
       WHERE ${inScope(sql`work.workspace_id`, scope)} AND (work.status = 'active' OR ${servedLately('work', now)})
     ) AS counted
   ), tally AS (
@@ -824,6 +849,8 @@ export const claimOrderBy = (now: Date, turn: ClaimTurn, overdueSince: SQL) =>
 
 export const reachesEveryTeam = (input: TeamReach) => input.everyTeam === true || input.wholeWorkspace === true
 
+export const isAttached = (input: TeamReach) => (input.attachedWorkspaceIds ?? []).length > 0
+
 /**
  * Work in a Team the Runner serves: for a Runner of every Team any of the Workspace's, checked in the claim
  * itself rather than by first reading every Team id of the Workspace.
@@ -865,8 +892,9 @@ export const reaches = (
   )
 
 /**
- * A Work Unit the Runner reaches: in its own Workspace by `reaches`, or `inTeams` without `teamless`; with `attached`,
- * also `attachedWork` of its owner, `teamless` or not. None for a Runner of a role, whose own claims do not read this.
+ * A Work Unit the Runner reaches: in its own Workspace by `reaches`, or `inTeams` without `teamless`; with
+ * `attachedWorkspaceIds`, also `attachedWork` of its owner, `teamless` or not. None for a Runner of a role, whose own
+ * claims do not read this.
  */
 export const reachedWorkUnit = (
   tx: Pick<Transaction, 'select'>,
@@ -881,15 +909,27 @@ export const reachedWorkUnit = (
 
   return and(
     takesAnyWork(input.runnerId),
-    input.attached !== true || input.personalOwnerUserId === undefined
+    !isAttached(input) || input.personalOwnerUserId === undefined
       ? own
-      : or(own, attachedWork(input.runnerId, input.personalOwnerUserId, workUnits))
+      : and(
+          inScope(sql`${workUnits.workspaceId}`, input),
+          or(own, attachedWork(input.runnerId, input.personalOwnerUserId, workUnits))
+        )
   )
 }
 
+const ranOut = (now: Date) => lte(workUnits.leaseExpiresAt, now)
+
 /** A held lease to take back: it ran out, or its Runner no longer serves the Work Unit. */
 export const lapsedLease = (now: Date) =>
-  and(isNotNull(workUnits.leaseId), or(lte(workUnits.leaseExpiresAt, now), not(leaseHolderServes(workUnits))))
+  and(isNotNull(workUnits.leaseId), or(ranOut(now), not(leaseHolderServes(workUnits))))
+
+/** A held lease that ran out and was the last its program is given. */
+export const lastLeaseRanOut = (now: Date) => and(isNotNull(workUnits.leaseId), ranOut(now), onLastLease)
+
+/** The count of leases with nothing recorded once a lapsed one is taken back: one cut short starts it again. */
+export const unrecordedLeasesTakenBack = (now: Date) =>
+  sql<number>`CASE WHEN ${ranOut(now)} THEN ${workUnits.unrecordedLeases} ELSE 0 END`
 
 /** A Work Unit's lease, held by `runnerId` under `idempotencyKey`, that its Runner still serves. */
 export const heldByClaim = (input: { readonly runnerId: string; readonly idempotencyKey: string }, now: Date) =>

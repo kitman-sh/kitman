@@ -3,7 +3,8 @@ import { defineLoop, testLoop } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
-import { matchInfrastructureFailure, stoppedAmong } from './runner-stopped'
+import { timedOutAt } from './overload.test-support'
+import { failuresJudged, matchInfrastructureFailure, RunnerStopped, stoppedAmong } from './runner-stopped'
 
 const judgeLoop = defineLoop({
   id: 'judge-runner-stopped',
@@ -48,6 +49,51 @@ describe('matchInfrastructureFailure', () => {
     'FAIL src/disk.test.ts\nENOSPC: no space left on device'
   ])('ignores non-infra or code failure log: %s', log => {
     expect(matchInfrastructureFailure(log)).toBeUndefined()
+  })
+})
+
+describe('failuresJudged', () => {
+  it('keeps what stopped one check and slowed another within a Step result, the overload first', async () => {
+    const failed = (name: string) => ({
+      name,
+      command: `bun run ${name}`,
+      status: 'failed' as const,
+      preExisting: false,
+      durationMs: 1,
+      evidenceId: name
+    })
+
+    const loop = defineLoop({
+      id: 'judge-failures',
+      version: '1.0.0',
+      title: 'Judge',
+      description: 'Judges failures.',
+      intent: { goal: 'Judge.', doneWhen: ['It says what stopped them.'] },
+      input: Schema.Struct({}),
+      output: RunnerStopped,
+      checkout: 'none',
+      agents: { reviewer: 'reviewer' },
+      capabilities: ['agent_work'],
+      run: () => {
+        const slowed = timedOutAt(60, { revision: 'r1', tree: 'r1', passed: false, checks: [failed('test')] })
+        const checks = [...slowed.checks, { ...failed('e2e'), outputTail: 'It hung' }]
+
+        return Effect.map(failuresJudged(slowed, checks), ({ stopped, summary }) => ({ stopped, summary }))
+      }
+    })
+
+    const run = await Effect.runPromise(
+      testLoop(loop, {
+        input: {},
+        outputs: { 'runnerStopped/runner-stopped': { stopped: ['e2e'], summary: 'x'.repeat(300) } }
+      })
+    )
+
+    expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+      stopped: ['test', 'e2e'],
+      summary: expect.stringMatching(/^its tests only ran past their time limits.+load of 60 on 24 cores; x+…$/u)
+    })
+    expect(Exit.isSuccess(run.result) && run.result.value.summary).toHaveLength(300)
   })
 })
 

@@ -246,11 +246,14 @@ const mountVision = async (vision: Vision = growth) => {
   return Object.assign(wrapper, { registry })
 }
 
-const readAgainAnswering = async (wrapper: Awaited<ReturnType<typeof mountVision>>, status: number) => {
+const shownFor = { 404: 'Vision not read', 503: 'Kitman is having trouble right now' } as const
+
+/** Reads the Vision again and waits until the page shows this answer, not an earlier one. */
+const readAgainAnswering = async (wrapper: Awaited<ReturnType<typeof mountVision>>, status: keyof typeof shownFor) => {
   await forgetUnheld()
   visionStatus = status
   wrapper.registry.refresh(visionAtom('ws-1')('growth'))
-  await flushPromises()
+  await vi.waitFor(() => expect(wrapper.text()).toContain(shownFor[status]), { timeout: 10_000 })
 }
 
 afterEach(() => {
@@ -465,13 +468,11 @@ describe('a Vision page', () => {
 
     expect(wrapper.find('#vision-removed-links').exists()).toBe(true)
 
-    for (const status of [404, 503]) {
+    for (const status of [404, 503] as const) {
       await readAgainAnswering(wrapper, status)
 
-      await vi.waitFor(() => {
-        expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
-        expect(wrapper.text()).toContain('The Vision could not be read')
-      })
+      expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
+      expect(wrapper.text()).toContain('The Vision could not be read')
     }
   })
 

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 
 import {
   affinityCores,
+  agentThreadBudget,
   cgroupCpuQuota,
   computeThreadBudget,
   cpuListSize,
@@ -48,6 +49,12 @@ describe('threadBudget', () => {
     expect(computeThreadBudget(2, 24)).toBe(12)
     expect(computeThreadBudget(32, 24)).toBe(2)
     expect(computeThreadBudget(2, effectiveCores(24, 8))).toBe(4)
+  })
+
+  it('gives each agent the cores split between all the work running at once', () => {
+    expect(agentThreadBudget({ io: 4, compute: 2 }, 24)).toBe(4)
+    expect(agentThreadBudget({ io: 1, compute: 1 }, 24)).toBe(12)
+    expect(agentThreadBudget({ io: 12, compute: 8 }, 24)).toBe(2)
   })
 })
 

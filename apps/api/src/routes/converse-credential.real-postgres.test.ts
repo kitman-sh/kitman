@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { type ConversationGrant, createId, encodeConversationGrant } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -256,6 +256,8 @@ const settledAt = (runId: string) =>
   )
 
 contract('A converse session acts through its lease-bound converse credential', () => {
+  beforeAll(() => Effect.runPromise(Effect.all([app, seeded], { discard: true })))
+
   it.live('submits its Output through submit_output, which completes the Step, until a takeOver revokes it', () =>
     Effect.gen(function* () {
       const runId = yield* conversation('submit', () => [])

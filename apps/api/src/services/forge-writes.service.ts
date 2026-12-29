@@ -12,8 +12,11 @@ import {
 import { canonicalSha256 } from '@kitman/core'
 import { integrations } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
+import type { BranchRules } from 'forges'
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import * as Layer from 'effect/Layer'
 import * as Schedule from 'effect/Schedule'
 import { ForbiddenError } from '../http-error'
@@ -22,6 +25,7 @@ import { ForgeClient, type ChangeRequestRecord, type CheckRecord } from '../forg
 import { forgeLabel, fullySupported } from '../forge-gateway/errors'
 import { DeliveryForge, type ChangeRequestSnapshot } from '../forge-gateway/forge'
 import { forgeProvider } from '../forge-gateway/provider'
+import type { QueueTarget } from '../forge-gateway/raw'
 import { mergeBlockers } from '../forge-gateway/refresh'
 import { deployFilesAt } from './deploy-files'
 import { forgeConnectionSettings, ForgeConnectionService } from './forge-connection.service'
@@ -142,6 +146,38 @@ export const pipelineOn = (
 export const checksRequiredOn = (client: ForgeClient, branch: string) =>
   Effect.map(client.branchRules(branch), ({ requiredChecks, requiresAllChecks, warnings = [] }) =>
     requiredChecks.length > 0 || requiresAllChecks === true ? true : warnings.length > 0 ? undefined : false
+  )
+
+/** A required check's name on Forgejo and Gitea can be a glob, which names no one check. */
+const isGlob = (client: ForgeClient, name: string) =>
+  (client.forge === 'forgejo' || client.forge === 'gitea') && /[*?[{]/u.test(name)
+
+/** The rules of a GitHub ruleset that hold a merge for checks they do not name. */
+const namelessCheckRules: ReadonlySet<string> = new Set([
+  'workflows',
+  'code_scanning',
+  'code_quality',
+  'required_deployments'
+])
+
+const decodeGithubRules = Schema.decodeUnknownOption(
+  Schema.Struct({ rules: Schema.Array(Schema.Struct({ type: Schema.String })) })
+)
+
+/** Whether the branch's required checks are all named; false too where GitHub's rules cannot be read. */
+const namesEveryCheck = (client: ForgeClient, { requiredChecks, requiresAllChecks, raw }: BranchRules) =>
+  requiresAllChecks !== true &&
+  requiredChecks.length > 0 &&
+  !requiredChecks.some(check => isGlob(client, check.name)) &&
+  (client.forge !== 'github' ||
+    Option.exists(decodeGithubRules(raw), ({ rules }) => !rules.some(rule => namelessCheckRules.has(rule.type))))
+
+/**
+ * The checks the forge holds a merge into `branch` for, by name; undefined where it names none, or not all. Names hold even beside a warning: only the approvals are kept from a credential that may read the branch.
+ */
+export const requiredChecksOn = (client: ForgeClient, branch: string) =>
+  Effect.map(client.branchRules(branch), rules =>
+    namesEveryCheck(client, rules) ? rules.requiredChecks.map(check => check.name) : undefined
   )
 
 /** `forges` calls a canceled check a failure; GitHub and GitLab spell the word differently. */
@@ -299,7 +335,31 @@ const openRequest = (forge: DeliveryForge, number: string) =>
       : request
   })
 
-/** Whether the ChangeRequest's target lands through the forge's merge queue, whether it is in it, and if it is a draft. */
+/**
+ * Why the forge's merge queue last let the ChangeRequest go, and the checks that failed there. It only explains what
+ * the queue's own read says, so what cannot be read is left out.
+ */
+const queueRemovalOn = (client: ForgeClient, target: QueueTarget) =>
+  Effect.gen(function* () {
+    const removal = yield* client.queueRemoval(target)
+
+    if (removal === undefined) return undefined
+    const { revision, ...removed } = removal
+
+    if (revision === undefined) return removed
+
+    const failedChecks = yield* checksOn(client, revision).pipe(
+      Effect.map(checks => [...new Set(checks.flatMap(({ name, status }) => (status === 'failed' ? [name] : [])))]),
+      Effect.catch(error => Effect.as(Effect.logWarning('merge_queue_checks_unread', error.message), []))
+    )
+
+    return { ...removed, ...(failedChecks.length === 0 ? undefined : { failedChecks }) }
+  }).pipe(Effect.catch(error => Effect.as(Effect.logWarning('merge_queue_removal_unread', error.message), undefined)))
+
+/**
+ * Whether the ChangeRequest's target lands through the forge's merge queue, whether it is in it, why it last left, and if it
+ * is a draft.
+ */
 export const mergeQueueOn = (forge: DeliveryForge, number: string) =>
   Effect.gen(function* () {
     const request = yield* openRequest(forge, number)
@@ -308,7 +368,13 @@ export const mergeQueueOn = (forge: DeliveryForge, number: string) =>
 
     if (!(yield* forge.client.hasMergeQueue(request.targetBranch))) return { available: false, queued: false, draft }
 
-    return { available: true, queued: open && (yield* forge.client.isQueued(queueTargetOf(request))), draft }
+    if (!open) return { available: true, queued: false, draft }
+    const target = queueTargetOf(request)
+
+    if (yield* forge.client.isQueued(target)) return { available: true, queued: true, draft }
+    const removed = yield* queueRemovalOn(forge.client, target)
+
+    return { available: true, queued: false, draft, ...(removed === undefined ? undefined : { removed }) }
   })
 
 /**
@@ -496,6 +562,8 @@ export const ForgeWritesLive = Layer.effect(
             enqueue: ({ number, head }) => enqueueOn(forge, number, head),
             pipeline: request => pipelineOn(client, request),
             checksRequired: ({ branch }) => checksRequiredOn(client, branch),
+            requiredChecks: ({ branch }) => requiredChecksOn(client, branch),
+            unsignedCommits: ({ branch, head }) => client.unsignedCommits(branch, head),
             checksAt: ({ revision }) => checksOn(client, revision),
             pipelineAt: ({ branch }) =>
               Effect.gen(function* () {

@@ -52,6 +52,7 @@ Some decisions are yours to make, but not yours to click. Tell the agent you sig
 - accept or reject a Mission Proposal
 - turn a PM on or off, and ask a Vision's PM to shape
 - add, change or remove a Vision's measures
+- give, change or end a Mission's delivery grant, which lets its PM merge, tag or deploy without asking
 
 You must have asked for it in that conversation. The agent sends what you said, in your own words, as `personsWords`:
 

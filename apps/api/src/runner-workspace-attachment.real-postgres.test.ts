@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import type { ResourcePool } from '@kitman/core'
 import { agentWorkClaimable, eligibleRunnerOnline, KitmanDb, ProgramRunStore } from '@kitman/application'
 import { deployedLoop } from '@kitman/application/deployed-loop'
@@ -482,6 +482,8 @@ const seed = write(db =>
 )
 
 contract('Attaching a personal Runner to another Workspace on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.effect('only its owner attaches it, to a Workspace they are a member of, and it is then found there', () =>
     Effect.gen(function* () {
       yield* seed
@@ -696,7 +698,7 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
         store.claimAgentStep({
           workspaceId: acme,
           teamIds: [],
-          attached: true,
+          attachedWorkspaceIds: [globex],
           personalOwnerUserId: ada,
           runnerId: laptop,
           runnerReplicaId: replica,

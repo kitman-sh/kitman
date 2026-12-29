@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import {
   createId,
   getProcessTelemetry,
@@ -239,6 +239,7 @@ const credentialOf = (runnerId: string) =>
   )
 
 contract('Pairing Codes', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
   afterAll(() => {
     registerProcessTelemetry(processTelemetry)
   })

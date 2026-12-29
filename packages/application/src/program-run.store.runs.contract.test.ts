@@ -27,6 +27,7 @@ import {
   liveEvents,
   runIntents,
   runJournalActivities,
+  runJournalClocks,
   runJournalDeferreds,
   runJudgements,
   runMessages,
@@ -3967,7 +3968,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       ])
 
       // A Run's manifest alone is its Loop's, picked out of a version that declares others around it.
-      let picked: readonly unknown[] = []
+      let picked: readonly (JsonValue | undefined)[] = []
 
       yield* run(
         withDb(db =>
@@ -3990,8 +3991,10 @@ contract('ProgramRunStore journal against Postgres', () => {
         ).pipe(Effect.flip)
       )
 
-      expect(picked[0]).toEqual(picked[1])
-      expect(picked[0]).toMatchObject({ id: taskReaderSlug, checkout: 'read' })
+      // Read for many Runs at once, it leaves out the outline, which is most of it.
+      expect(picked[0]).toMatchObject({ id: taskReaderSlug, checkout: 'read', outline: expect.any(Array) })
+      expect(picked[0]).toEqual({ ...Object(picked[1]), outline: expect.any(Array) })
+      expect(picked[1]).not.toHaveProperty('outline')
 
       expect(
         yield* run(
@@ -4613,6 +4616,47 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       expect(resumedLease.journal.deferreds).toEqual({ 'agent_work/done': journalSuccess({ ok: true }) })
       expect(yield* failure(withOperations(operations => operations.resume(admitted.id)))).toBe('run_not_resumable')
+    })
+  )
+
+  it.live('counts anew how often Runners give a check back once its Run resumes', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      yield* run(
+        withDb(db =>
+          db
+            .update(runs)
+            .set({ grantedCapabilities: ['verify'] })
+            .where(eq(runs.id, admitted.id))
+        )
+      )
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+      yield* run(
+        withStore(store =>
+          store.startVerification(lease, { step: 'verify', deferredName: 'verify/verify', checks: ['lint'] })
+        )
+      )
+      yield* run(withStore(store => store.suspend(lease)))
+      yield* run(
+        withDb(db =>
+          db
+            .update(workUnits)
+            .set({ leaseAttempt: 4 })
+            .where(and(eq(workUnits.runId, admitted.id), eq(workUnits.kind, 'verification')))
+        )
+      )
+
+      const waiting = Effect.map(run(withOperations(operations => operations.show(admitted.id))), shown =>
+        shown.waiting.find(place => place.kind === 'queue' && place.name === 'verify')
+      )
+
+      expect(yield* waiting).toHaveProperty('givenBack')
+
+      yield* run(withStore(store => store.stop(admitted.id)))
+      yield* run(withOperations(operations => operations.resume(admitted.id)))
+
+      expect(yield* waiting).toMatchObject({ kind: 'queue' })
+      expect(yield* waiting).not.toHaveProperty('givenBack')
     })
   )
 
@@ -6996,6 +7040,112 @@ contract('ProgramRunStore journal against Postgres', () => {
         expect(journal.activities).toHaveProperty(`${opened}/1`)
         expect(journal.activities).not.toHaveProperty(`${visit}/1`)
       })
+  )
+
+  // KIT-1461: a forge read that outlasted its waits asks again on resume, with its waits renewed.
+  it.live('a resumed Run asks the forge again for what it never answered, and replays what it refused', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+      const waits = ['looked/pipeline/unconfirmed/1', 'other/unconfirmed/1']
+
+      const failedWith = (step: string, code: string) =>
+        journalFailure(JournalStepFailed.make({ step, reason: 'GITLAB_HTTP_503', code }))
+
+      for (const [name, exit] of [
+        ['review_threads/refused', failedWith('refused', 'step_refused')],
+        ['pipeline_status/other', journalSuccess(null)],
+        ['pipeline_status/looked/pipeline', failedWith('looked/pipeline', 'effect_unconfirmed')],
+        ['close_change_request/close', failedWith('close', 'effect_unconfirmed')]
+      ] as const)
+        yield* run(withStore(store => store.recordActivity(lease, { name, attempt: 1, exit })))
+
+      for (const name of waits)
+        yield* run(
+          withStore(store =>
+            store.scheduleClock(lease, {
+              name,
+              deferredName: `DurableClock/${name}`,
+              firesAt: toDate(wallClockMillis() - 1000)
+            })
+          )
+        )
+      yield* run(withStore(store => store.fireDueClocks()))
+      yield* run(withStore(store => store.finish(lease, { status: 'failed', failureSummary: 'GITLAB_HTTP_503' })))
+      yield* run(withOperations(operations => operations.resume(admitted.id)))
+
+      const journal = yield* run(withStore(store => store.journal(admitted.id)))
+
+      expect(Object.keys(journal.activities).toSorted()).toEqual([
+        'pipeline_status/other/1',
+        'review_threads/refused/1'
+      ])
+      expect(Object.keys(journal.deferreds)).toEqual(['DurableClock/other/unconfirmed/1'])
+      expect(
+        yield* run(
+          withDb(db =>
+            db
+              .select({ name: runJournalClocks.name })
+              .from(runJournalClocks)
+              .where(eq(runJournalClocks.runId, admitted.id))
+          )
+        )
+      ).toEqual([{ name: 'other/unconfirmed/1' }])
+    })
+  )
+
+  // KIT-1461: entries recorded past a caught failure belong to the path it led to, so the replay must take it again.
+  it.live.each([
+    {
+      title: 'keeps a forge read the Loop caught and carried on from, with its waits',
+      failureSummary: 'StepFailed: Step "merge" failed: conflicts',
+      asksAgain: false
+    },
+    {
+      title: 'asks again the forge read that ended the Run, though a Step beside it was recorded later',
+      failureSummary: 'StepFailed: Step "branches" failed: GITLAB_HTTP_503',
+      asksAgain: true
+    }
+  ])('a resumed Run $title', ({ failureSummary, asksAgain }) =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+      const wait = 'branches/unconfirmed/1'
+
+      const unread = journalFailure(
+        JournalStepFailed.make({ step: 'branches', reason: 'GITLAB_HTTP_503', code: 'effect_unconfirmed' })
+      )
+
+      yield* run(
+        withStore(store =>
+          store.scheduleClock(lease, {
+            name: wait,
+            deferredName: `DurableClock/${wait}`,
+            firesAt: toDate(wallClockMillis() - 1000)
+          })
+        )
+      )
+      yield* run(withStore(store => store.fireDueClocks()))
+
+      for (const [name, exit] of [
+        ['live_branches/branches', unread],
+        ['pipeline_status/later', journalSuccess(null)]
+      ] as const) {
+        yield* run(withStore(store => store.recordActivity(lease, { name, attempt: 1, exit })))
+        yield* Effect.sleep('5 millis')
+      }
+
+      yield* run(withStore(store => store.finish(lease, { status: 'failed', failureSummary })))
+      yield* run(withOperations(operations => operations.resume(admitted.id)))
+
+      const journal = yield* run(withStore(store => store.journal(admitted.id)))
+
+      expect(Object.keys(journal.activities).toSorted()).toEqual([
+        ...(asksAgain ? [] : ['live_branches/branches/1']),
+        'pipeline_status/later/1'
+      ])
+      expect(Object.keys(journal.deferreds)).toEqual(asksAgain ? [] : [`DurableClock/${wait}`])
+    })
   )
 
   // KIT-457: a ChangeRequest the forge could not confirm is looked up again on resume, not failed again from the journal.

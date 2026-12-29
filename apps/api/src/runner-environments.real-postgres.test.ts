@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime'
 import { KitmanDb } from '@kitman/application'
 import { createId, type ReportedEnvironmentEnd } from '@kitman/core'
@@ -225,6 +225,8 @@ const kitman = (origin: string, person: string, workspaceId: string, args: reado
   })
 
 contract("A Runner's lost Environments on real PostgreSQL", () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.live(
     'are read back with their reasons through the API and kitman runner show',
     () =>

@@ -850,7 +850,9 @@ export const RunQueuePlace = Schema.Struct({
   /** Why every Runner that could run it paused claiming because its disk is low. */
   diskLow: Schema.optionalKey(Schema.String),
   /** Why every Runner that could run it holds it back under host pressure, naming the pressure. */
-  hostPressure: Schema.optionalKey(Schema.String)
+  hostPressure: Schema.optionalKey(Schema.String),
+  /** That Runners claimed the check several times in a row and gave it back unfinished each time. */
+  givenBack: Schema.optionalKey(Schema.String)
 })
 
 export type RunQueuePlace = (typeof RunQueuePlace)['Type']
