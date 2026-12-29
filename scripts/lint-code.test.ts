@@ -126,6 +126,10 @@ test('reads a thread budget variable as a positive whole number, and anything el
   expect(threadBudget('9'.repeat(309))).toBeUndefined()
 })
 
+const PackageScripts = Schema.fromJsonString(
+  Schema.Struct({ scripts: Schema.Struct({ format: Schema.String, 'format:check': Schema.String }) })
+)
+
 const threadsOf = (args: readonly string[]) => {
   const joined = args.find(arg => arg.startsWith('--threads='))
 
@@ -145,34 +149,62 @@ test('lint:code under a budget of 3 keeps every oxlint and its type-aware helper
       return threads ?? Number.POSITIVE_INFINITY
     })
 
-    expect(concurrency).not.toBe('unbounded')
-    expect(Math.min(Number(concurrency), runs.length) * Math.max(...perRun)).toBeLessThanOrEqual(3)
+    expect(Math.min(concurrency, runs.length) * Math.max(...perRun)).toBeLessThanOrEqual(3)
   }
 
   for (const budget of [1, 2, 4, 5, 8, 24]) {
     const { concurrency, runs } = lintPlan([], budget)
 
     expect(
-      Math.min(Number(concurrency), runs.length) * Math.max(...runs.map(run => threadsOf(run.args) ?? 0))
+      Math.min(concurrency, runs.length) * Math.max(...runs.map(run => threadsOf(run.args) ?? 0))
     ).toBeLessThanOrEqual(budget)
   }
 })
 
 // oxlint's JS plugin host thread runs beside its own threads, so a shard given 1 or 2 threads uses more cores.
-test('lint:code gives each shard it runs at once at least 3 threads of the budget', () => {
+test('lint:code gives each shard it runs at once 2 of the budget, one of them for the JS plugin host, and runs 3 at most', () => {
   const at = (budget: number) => {
     const { concurrency, runs } = lintPlan([], budget)
 
-    return { concurrency, threads: runs.map(run => threadsOf(run.args)) }
+    const of = (values: readonly (number | string | undefined)[]) => [...new Set(values)]
+
+    return {
+      concurrency,
+      threads: of(runs.map(run => threadsOf(run.args))),
+      helper: of(runs.map(run => run.env.GOMAXPROCS))
+    }
   }
 
-  expect(at(3)).toEqual({ concurrency: 1, threads: [3, 3, 3] })
-  expect(at(4)).toEqual({ concurrency: 1, threads: [4, 4, 4] })
-  expect(at(6)).toEqual({ concurrency: 2, threads: [3, 3, 3] })
-  expect(at(9)).toEqual({ concurrency: 3, threads: [3, 3, 3] })
-  expect(at(24)).toEqual({ concurrency: 3, threads: [8, 8, 8] })
-  expect(at(1)).toEqual({ concurrency: 1, threads: [1, 1, 1] })
+  expect(at(1)).toEqual({ concurrency: 1, threads: [1], helper: ['1'] })
+  expect(at(2)).toEqual({ concurrency: 1, threads: [1], helper: ['2'] })
+  expect(at(3)).toEqual({ concurrency: 1, threads: [3], helper: ['3'] })
+  expect(at(4)).toEqual({ concurrency: 2, threads: [1], helper: ['1'] })
+  expect(at(5)).toEqual({ concurrency: 2, threads: [1], helper: ['1'] })
+  expect(at(6)).toEqual({ concurrency: 3, threads: [1], helper: ['1'] })
+  expect(at(9)).toEqual({ concurrency: 3, threads: [3], helper: ['3'] })
+  expect(at(24)).toEqual({ concurrency: 3, threads: [8], helper: ['8'] })
 })
+
+test('lint:code lints all that format covers, each workspace in one shard', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const root = `${import.meta.dir}/..`
+    const { scripts } = yield* Schema.decodeEffect(PackageScripts)(yield* fs.readFileString(`${root}/package.json`))
+    const isOption = (arg: string) => arg.startsWith('--')
+
+    const shards = lintPlan([], 24).runs.map(({ shard }) => shard)
+    const rest = shards.filter(shard => shard.some(isOption))
+    const named = shards.filter(shard => !rest.includes(shard)).flat()
+
+    expect(rest).toHaveLength(1)
+    expect(rest[0]?.filter(arg => !isOption(arg))).toEqual(
+      scripts.format.split(' ').filter(arg => arg !== 'oxfmt' && !arg.endsWith('.json'))
+    )
+    expect(rest[0]?.filter(isOption).toSorted()).toEqual(named.map(dir => `--ignore-pattern=${dir}`).toSorted())
+    expect(new Set(named).size).toBe(named.length)
+
+    for (const dir of named) expect(yield* fs.exists(`${root}/${dir}/package.json`)).toBe(true)
+  }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 
 test('lint:code under a budget of 2 leaves oxlint a thread for its JS plugin host and its helper both', () => {
   const { concurrency, runs } = lintPlan([], 2)
@@ -185,23 +217,21 @@ test('lint:code under a budget of 2 leaves oxlint a thread for its JS plugin hos
   }
 })
 
-test('lint:code without a budget runs its shards unbounded with no thread option or variables', () => {
-  const { concurrency, runs } = lintPlan([], undefined)
+test('lint:code passes each shard to oxlint type-aware, with its threads', () => {
+  const { runs } = lintPlan([], 24)
 
-  expect(concurrency).toBe('unbounded')
-  expect(runs).toHaveLength(3)
+  expect(runs).toHaveLength(6)
 
-  for (const { shard, args, env } of runs) {
+  for (const { shard, args } of runs)
     expect(args).toEqual([
       '--tsrs-lint',
       'oxlint',
       '--type-aware',
       ...shard,
       '--report-unused-disable-directives',
-      '--format=agent'
+      '--format=agent',
+      '--threads=8'
     ])
-    expect(env).toEqual({})
-  }
 })
 
 test("adds a budget as an option, keeps a caller's lower --threads, and caps a higher one", () => {
@@ -215,10 +245,6 @@ test("adds a budget as an option, keeps a caller's lower --threads, and caps a h
   expect(withThreads(['apps', '--threads=4'], undefined)).toEqual(['apps', '--threads=4'])
   expect(withThreads(['apps'], undefined)).toEqual(['apps'])
 })
-
-const PackageScripts = Schema.fromJsonString(
-  Schema.Struct({ scripts: Schema.Struct({ format: Schema.String, 'format:check': Schema.String }) })
-)
 
 test('format:check checks the same files as format, through the thread budget wrapper', () =>
   Effect.gen(function* () {

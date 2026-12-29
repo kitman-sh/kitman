@@ -18,6 +18,7 @@ import {
   effectReservations,
   events as eventLog,
   externalEffects,
+  loopInputDefaults,
   taskRelations,
   members,
   milestones,
@@ -7396,6 +7397,25 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       yield* listing(['staging', target])
       expect((yield* deployTarget()).order).toEqual(['staging', target])
       yield* listing([])
+
+      const promotesBy = (layer: { readonly teamId?: string; readonly missionId?: string }, promote: boolean) =>
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .insert(loopInputDefaults)
+              .values({ workspaceId, ...layer, loopSlug: 'deploy', valuesJson: { promote }, changedByUserId: 'user-1' })
+          )
+        )
+
+      yield* promotesBy({}, true)
+      expect((yield* deployTarget()).promotes).toBe(true)
+      yield* promotesBy({ teamId }, false)
+      expect(yield* deployTarget()).not.toHaveProperty('promotes')
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.delete(loopInputDefaults).where(eq(loopInputDefaults.workspaceId, workspaceId))
+        )
+      )
 
       const finished = yield* run(
         Effect.flatMap(KitmanDb, db =>

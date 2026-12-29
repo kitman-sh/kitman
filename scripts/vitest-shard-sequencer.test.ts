@@ -79,13 +79,13 @@ describe('vitest-shard-sequencer', () => {
     expect(max - min).toBeLessThan(2)
   })
 
-  it('starts the files it is given first before all others, the longest first in each', () => {
+  it('starts the files it is given first in their order, then the others, the longest first', () => {
     const weights = { 'a.test.ts': 1, 'b.test.ts': 5, 'c.test.ts': 90, 'd.test.ts': 2 }
-    const first = new Set(['a.test.ts', 'b.test.ts', 'gone.test.ts'])
+    const first = ['a.test.ts', 'gone.test.ts', 'b.test.ts']
 
     expect(['a.test.ts', 'd.test.ts', 'c.test.ts', 'b.test.ts'].toSorted(compareToRun(first, weights))).toEqual([
-      'b.test.ts',
       'a.test.ts',
+      'b.test.ts',
       'c.test.ts',
       'd.test.ts'
     ])

@@ -195,6 +195,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   policies: Schema.optionalKey(BlockedPolicies),
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
+  /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
@@ -366,7 +368,10 @@ export const ProfileChecks = Schema.Struct({
   revision: Schema.optionalKey(FullCommitSha)
 })
 
-/** What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing constraints and platform. */
+/**
+ * What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing
+ * constraints, its platform and whether its deploy needs an SSH agent.
+ */
 export const ProfileConstraints = Schema.Struct({
   file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   constraints: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))).check(
@@ -374,7 +379,9 @@ export const ProfileConstraints = Schema.Struct({
   ),
   /** The platform its project needs, and the branch whose head it was read at; left out by a Runner from before it said so. */
   platform: Schema.optionalKey(ProjectPlatform),
-  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)))
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+  /** Its `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true))
 })
 
 /** The constraints the Run was held to only once its Runner read them. */
@@ -781,6 +788,8 @@ export const VerificationWorkUnit = Schema.Struct({
   repoBinding: WorkUnitRepoBinding,
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
+  /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   checks: Schema.Array(SelectedCheck).check(Schema.isMaxLength(50)),
