@@ -270,6 +270,8 @@ export type PipelineState = {
   readonly runnerChecks?: readonly string[]
   /** The checks that read the target branch, which a Loop runs again when the target moves. */
   readonly targetChecks?: readonly string[]
+  /** The target branch's head, while no Runner has read the Repository Profile there. */
+  readonly profileUnread?: string
   /** The newest head of the ChangeRequest an approval covers, with no request for changes on it since. */
   readonly approved?: string
   /** While nothing approves `head`: a Review, whichever Run called it, that passed the whole change at `head`. */
@@ -1731,10 +1733,17 @@ export const HostEffectsLive = Layer.effect(
 
           const approved = yield* programs.approvedHead({ workspaceId: target.workspaceId, changeRequestId })
 
-          const targetChecks = yield* programs.targetChecks({
+          const targetHead = yield* reader
+            .branchHead({ branch: target.targetBranch })
+            .pipe(Effect.catch(error => Effect.as(Effect.logWarning('target_head_unread', error.message), null)))
+
+          const profile = yield* programs.targetProfile({
             repoBindingId: target.repository.repoBindingId,
-            branch: target.targetBranch
+            branch: target.targetBranch,
+            ...(targetHead === null ? undefined : { head: targetHead })
           })
+
+          const targetChecks = profile.readsTarget
 
           const forgeChecksRequired =
             readsRequired === true
@@ -1760,6 +1769,7 @@ export const HostEffectsLive = Layer.effect(
             ...(approved === undefined ? undefined : { approved }),
             ...(reviewed === undefined ? undefined : { reviewed }),
             ...(targetChecks.length === 0 ? undefined : { targetChecks }),
+            ...(profile.unread && targetHead !== null ? { profileUnread: targetHead } : undefined),
             ...(conflicts === undefined ? undefined : { conflicts }),
             ...(needsRebase === undefined ? undefined : { needsRebase }),
             ...(behind === undefined ? undefined : { behind }),
@@ -1795,12 +1805,7 @@ export const HostEffectsLive = Layer.effect(
             head
           })
 
-          const runnerChecks = yield* programs.runnerPipeline({
-            repoBindingId: target.repository.repoBindingId,
-            branch: target.targetBranch
-          })
-
-          const onRunner = runnerChecks.length === 0 ? undefined : { runnerChecks }
+          const onRunner = profile.pipeline.length === 0 ? undefined : { runnerChecks: profile.pipeline }
 
           if (reported !== undefined)
             return {

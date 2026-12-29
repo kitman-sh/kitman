@@ -18,6 +18,8 @@ import {
   type GateProof,
   gateProofHours,
   type MeasureSpec,
+  type ProfileRead,
+  type ProfileSpec,
   type ResolveSpec,
   type DeploySpec,
   type FailuresSince,
@@ -196,12 +198,14 @@ export interface VerificationsStore {
       /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
       readonly reuseProof?: boolean
       /**
-       * `compute` when left out. A resolve, versions, compare or train only does git work, so it is `io` whatever this says, and
-       * never waits behind checks.
+       * `compute` when left out. A profile read, resolve, versions, compare or train only does git work, so it is `io`
+       * whatever this says, and never waits behind checks.
        */
       readonly resourceClass?: ResourceClass
       /** Benchmarks the revision against `base`, the Run's base branch head when left out, in place of checks. */
       readonly measure?: Omit<MeasureSpec, 'base'> & { readonly base?: string }
+      /** Only has a Runner read the Repository Profile at this branch's head, for Kitman to record, in place of checks. */
+      readonly profile?: ProfileSpec
       /** Resolves these revisions to the commits they name now, in place of checks. */
       readonly resolve?: ResolveSpec
       /** Deploys this tag with the repository's `deploy` command from its base branch head, in place of checks. */
@@ -352,6 +356,9 @@ export interface VerificationsStore {
 type CheckSelection =
   | { readonly checks: readonly SelectedCheck[] }
   | { readonly refused: string; readonly failureClass?: 'NoChecks' }
+
+/** Every Runner stops at a refusal, so one that only reads the Profile checks nothing out once Kitman recorded it. */
+const profileReadOnly = 'Kitman asked only for the Repository Profile, and has recorded it'
 
 const noChecks = 'The repository has no kitman.config.ts and no conventional checks'
 
@@ -517,8 +524,11 @@ export const readsBaseProfile = or(
 
 const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${deployCommandName}`
 
+const onlyReadsProfile = sql`${runVerifications.requestJson}->>'profileOf' IS NOT NULL`
+
 /** The verifications that never run in an Environment. */
 const needsNoEnvironment = or(
+  onlyReadsProfile,
   isDeployCommand,
   isNotNull(runVerifications.deployJson),
   isNotNull(runVerifications.resolveJson),
@@ -530,6 +540,7 @@ const needsNoEnvironment = or(
 /** Neither `needsNoEnvironment` nor `namesSecrets`, of a verification that was read. */
 const runsInEnvironment = (verification: Verification) =>
   !isDeployCommandJson(verification) &&
+  verification.requestJson?.profileOf === undefined &&
   verification.deployJson === null &&
   verification.resolveJson === null &&
   verification.versionsJson === null &&
@@ -765,9 +776,11 @@ export const verificationsStore = ({
                 ? 'publish_release'
                 : launch.train !== undefined
                   ? 'merge_change_request'
-                  : launch.measure === undefined
-                    ? 'verify'
-                    : 'measure'
+                  : launch.profile !== undefined
+                    ? 'read_change_request'
+                    : launch.measure === undefined
+                      ? 'verify'
+                      : 'measure'
           )
 
           const [launched] = yield* tx
@@ -785,7 +798,7 @@ export const verificationsStore = ({
 
           const elsewhere = repoBindingId !== run.repoBindingId
 
-          if (elsewhere && launch.revision === undefined)
+          if (elsewhere && launch.revision === undefined && launch.profile === undefined)
             return yield* new ApplicationError(
               'step_refused',
               `Step "${launch.step}" names another repository, where the Run has no head; name the revision to verify`
@@ -876,6 +889,7 @@ export const verificationsStore = ({
           }
 
           if (
+            launch.profile !== undefined ||
             launch.resolve !== undefined ||
             launch.deploy !== undefined ||
             launch.versions !== undefined ||
@@ -901,8 +915,9 @@ export const verificationsStore = ({
               repoBindingId,
               step: launch.step,
               deferredName: launch.deferredName,
-              revision: baseHead,
+              revision: launch.profile === undefined ? baseHead : `origin/${launch.profile.branch}`,
               checksJson: [],
+              ...(launch.profile === undefined ? undefined : { requestJson: { profileOf: launch.profile.branch } }),
               ...(launch.resolve === undefined ? undefined : { resolveJson: launch.resolve }),
               ...(launch.deploy === undefined ? undefined : { deployJson: launch.deploy }),
               ...(launch.versions === undefined ? undefined : { versionsJson: launch.versions }),
@@ -1141,7 +1156,8 @@ export const verificationsStore = ({
               return {
                 ...claimed,
                 repoBinding,
-                baselineBranch: yield* baselineBranchIn(tx, claimed.verification),
+                baselineBranch:
+                  claimed.verification.requestJson?.profileOf ?? (yield* baselineBranchIn(tx, claimed.verification)),
                 runsDeployScript,
                 ...(project === undefined || project.platform === null
                   ? undefined
@@ -1189,7 +1205,11 @@ export const verificationsStore = ({
         if (verification.requestJson === null) return { checks: verification.checksJson }
 
         const available = profile?.checks ?? []
-        const selected = selectChecks(available, verification.requestJson, profile?.file)
+
+        const selected: CheckSelection =
+          verification.requestJson.profileOf === undefined
+            ? selectChecks(available, verification.requestJson, profile?.file)
+            : { refused: profileReadOnly }
 
         yield* tx
           .update(runVerifications)
@@ -1405,6 +1425,22 @@ export const verificationsStore = ({
             .where(eq(workUnits.id, verification.id))
 
           return yield* noticed(noticeIfNoDeployRunner(tx, verification, now))
+        }
+
+        // Its Runner reports the refusal it stopped at as a failure, but what it read before is the result.
+        if (verification.requestJson?.profileOf !== undefined && verification.profileChecksJson !== null) {
+          const read: ProfileRead = {
+            branch: verification.profileBranch ?? verification.requestJson.profileOf,
+            ...(verification.profileRevision === null ? undefined : { revision: verification.profileRevision })
+          }
+
+          yield* settleWorkUnit(tx, verification.id, 'completed', now)
+          yield* tx
+            .update(runVerifications)
+            .set({ status: 'completed', resultJson: read, completedAt: now, updatedAt: now })
+            .where(eq(runVerifications.id, verification.id))
+
+          return yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(read), now)
         }
 
         yield* settleWorkUnit(tx, verification.id, outcome.status, now)

@@ -2931,7 +2931,7 @@ contract('Runner RPC group against Postgres', () => {
               digest: digestSha256(`${runner.workspaceId}:loop`, 'hex'),
               loopSlug: 'files',
               manifest: verifying
-                ? { id: 'files', capabilities: ['verify', 'agent_work'], checkout: 'write' }
+                ? { id: 'files', capabilities: ['verify', 'agent_work', 'read_change_request'], checkout: 'write' }
                 : { id: 'files', capabilities: ['agent_work'], checkout: 'none' },
               bundle: 'fixture'
             }),
@@ -5366,6 +5366,43 @@ contract('Runner RPC group against Postgres', () => {
           )
         ).toBe('forbidden')
       })
+  )
+
+  it.live("does not hold a Run to the constraints of another branch's Profile that it only has read", () =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-profile-only`, true)
+
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+
+          yield* store.startVerification(mine.lease, {
+            step: 'pipeline:profile',
+            deferredName: 'profile/pipeline:profile',
+            profile: { branch: 'release/next' }
+          })
+          yield* store.suspend(mine.lease)
+        })
+      )
+
+      const { workUnit } = yield* mine.as(
+        mine.rpc.Claim({
+          runnerReplicaId: mine.runner.replicaId,
+          capacitySlot: 'slot-2',
+          pool: 'io',
+          idempotencyKey: `${id}-profile-only-read`
+        })
+      )
+
+      if (workUnit?.kind !== 'verification') return yield* Effect.die('the profile read was not claimed')
+      const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...held } = workUnit.lease
+      const profile = { file: 'kitman.config.ts', constraints: ['No new dependencies'] }
+
+      expect(workUnit.baseline).toBe('origin/release/next')
+      expect(
+        yield* mine.as(mine.rpc.HoldConstraints({ lease: { ...held, workUnitId: workUnit.id }, profile }))
+      ).toEqual({ added: [] })
+    })
   )
 
   it.live("names the Run's base branch as a verification's baseline, and none for the default branch", () =>

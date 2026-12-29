@@ -6036,6 +6036,15 @@ export const RunnerServiceLive = Layer.effect(
 
           if (profile.constraints.length === 0) return { added: [] }
 
+          const [verification] = yield* db
+            .select({ requestJson: runVerifications.requestJson })
+            .from(runVerifications)
+            .where(eq(runVerifications.id, lease.workUnitId))
+            .limit(1)
+
+          // It may read another branch than the Run's base, whose constraints are not the Run's.
+          if (verification?.requestJson?.profileOf !== undefined) return { added: [] }
+
           const added = yield* holdConfigConstraintsIn(db, {
             runId: unit.runId,
             file: profile.file,

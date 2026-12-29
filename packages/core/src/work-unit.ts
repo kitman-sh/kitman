@@ -327,6 +327,18 @@ export const isTestFilesCommand = (check: SelectedCheck, command: string) =>
  */
 export const VerifyTier = Schema.Literals(['inner', 'gate', 'all', 'landing'])
 
+const BranchName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))
+
+/** The branch at whose head a Runner reads the Repository Profile, running no checks. */
+export const ProfileSpec = Schema.Struct({ branch: BranchName })
+
+export type ProfileSpec = (typeof ProfileSpec)['Type']
+
+/** Where a Runner read a Repository Profile: the head of `branch`, which is the default branch when the one asked for is gone. */
+export const ProfileRead = Schema.Struct({ branch: Schema.String, revision: Schema.optionalKey(Schema.String) })
+
+export type ProfileRead = (typeof ProfileRead)['Type']
+
 /** What a `verify` asked for, which Kitman selects its checks by once a Runner has read the Repository Profile. */
 export const VerifyRequest = Schema.Struct({
   /** The tier it runs when it names no checks; every check, each whole, when left out or `all`. */
@@ -335,7 +347,9 @@ export const VerifyRequest = Schema.Struct({
   suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   /** A pipeline that passed on the tree within `gateProofHours` proves its checks, save those that read the target. */
-  reuseProof: Schema.optionalKey(Schema.Boolean)
+  reuseProof: Schema.optionalKey(Schema.Boolean),
+  /** Runs no check: its Runner only reads the Repository Profile at the head of this branch, for Kitman to record. */
+  profileOf: Schema.optionalKey(BranchName)
 })
 
 const FullCommitSha = Schema.String.check(Schema.isPattern(new RegExp('^[0-9a-f]{40}([0-9a-f]{24})?$', 'u')))

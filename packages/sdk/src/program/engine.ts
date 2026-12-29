@@ -44,6 +44,7 @@ import {
   type LoopHost,
   type MeasureLaunch,
   type OtherEvent,
+  type ProfileLaunch,
   type ResolveLaunch,
   type VersionsLaunch,
   answerDeferred,
@@ -54,6 +55,7 @@ import {
   loopWorkflow,
   verifyDeferred,
   measureDeferred,
+  profileDeferred,
   resolveDeferred,
   deployDeferred,
   versionsDeferred,
@@ -142,6 +144,7 @@ export type ProgramCapabilities = {
     readonly reuseProof?: boolean
     readonly resourceClass?: ResourceClass
     readonly measure?: MeasureLaunch
+    readonly profile?: ProfileLaunch
     readonly resolve?: ResolveLaunch
     readonly deploy?: DeployLaunch
     readonly versions?: VersionsLaunch
@@ -639,9 +642,11 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
                   ? deployDeferred
                   : launch.resolve !== undefined
                     ? resolveDeferred
-                    : launch.measure === undefined
-                      ? verifyDeferred
-                      : measureDeferred)(launch.step).name,
+                    : launch.profile !== undefined
+                      ? profileDeferred
+                      : launch.measure === undefined
+                        ? verifyDeferred
+                        : measureDeferred)(launch.step).name,
         ...(revision === undefined ? undefined : { revision }),
         ...(launch.repoBindingId === undefined ? undefined : { repoBindingId: launch.repoBindingId }),
         ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
@@ -652,6 +657,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.reuseProof === undefined ? undefined : { reuseProof: launch.reuseProof }),
         ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
         ...(launch.measure === undefined ? undefined : { measure: launch.measure }),
+        ...(launch.profile === undefined ? undefined : { profile: launch.profile }),
         ...(launch.resolve === undefined ? undefined : { resolve: launch.resolve }),
         ...(launch.deploy === undefined ? undefined : { deploy: launch.deploy }),
         ...(launch.versions === undefined ? undefined : { versions: launch.versions }),
@@ -1047,6 +1053,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...(verification.reuseProof === undefined ? undefined : { reuseProof: verification.reuseProof }),
         ...(verification.resourceClass === undefined ? undefined : { resourceClass: verification.resourceClass }),
         ...(verification.measure === undefined ? undefined : { measure: verification.measure }),
+        ...(verification.profile === undefined ? undefined : { profile: verification.profile }),
         ...(verification.resolve === undefined
           ? undefined
           : { resolve: { revisions: [...verification.resolve.revisions] } }),
