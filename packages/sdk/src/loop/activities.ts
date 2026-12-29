@@ -1,5 +1,12 @@
 import { DeliveryMode, WorkDomain } from '@kitman/core'
-import { DeployRef, DeployStatus, DeployTargetName, DeployTargetRunning, runsDeployedTag } from '@kitman/core/deploy'
+import {
+  DeployRef,
+  DeployStatus,
+  DeployTargetName,
+  DeployTargetRunning,
+  runsDeployedTag,
+  UnusableSshAgent
+} from '@kitman/core/deploy'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { ReleaseTrigger, ResolvedReleaseTrigger } from '@kitman/core/release-trigger'
 import { ClaimOffer, ResourceName } from '@kitman/core/resource-claim'
@@ -450,6 +457,16 @@ export type MergeResult = typeof MergeResult.Type
 export const MergeQueue = Schema.Struct({
   available: Schema.Boolean,
   queued: Schema.Boolean,
+  /** The last time the queue let it go, for one not in it, where the forge says: GitHub does, GitLab does not. */
+  removed: Schema.optionalKey(
+    Schema.Struct({
+      /** The forge's own word for why, such as GitHub's `failed_checks`, `merge_conflict`, `manual` or `merged`. */
+      reason: Schema.String,
+      at: Schema.String,
+      /** The checks that failed in the queue; left out where none did or they could not be read. */
+      failedChecks: Schema.optionalKey(Schema.Array(Schema.String))
+    })
+  ),
   /** When Kitman read it, for a later `waitFor`'s `since`. */
   readAt: Schema.optionalKey(Schema.String)
 })
@@ -694,6 +711,24 @@ export const PipelineStatus = Schema.Struct({
    */
   forgeChecksRequired: Schema.optionalKey(Schema.Boolean),
   /**
+   * While the forge's pipeline fails: the failing checks its target branch does not require, and the pipeline's status
+   * without them, `running` until every required check has a result. Left out when it requires every failing check,
+   * names no required checks, or Kitman cannot tell.
+   */
+  unrequired: Schema.optionalKey(
+    Schema.Struct({
+      checks: Schema.Array(Schema.String),
+      status: Schema.Literals(['running', 'success', 'failed'])
+    })
+  ),
+  /**
+   * While a sign-off check such as DCO fails on the forge: its name, and the commits without a sign-off, oldest first,
+   * left out where they could not be read. Only their authors can sign them off; no change to the code does.
+   */
+  missingSignOff: Schema.optionalKey(
+    Schema.Struct({ checks: Schema.Array(Schema.String), commits: Schema.optionalKey(Schema.Array(Schema.String)) })
+  ),
+  /**
    * While the pipeline fails, the branch is behind, or the forge says the ChangeRequest conflicts or needs rebase: the
    * head of its target branch and the forge's checks on it, none where the forge runs no pipeline. Left out when the forge could not say.
    */
@@ -704,7 +739,11 @@ export const PipelineStatus = Schema.Struct({
 
 export type PipelineStatus = typeof PipelineStatus.Type
 
-export const BranchPipelineRequest = Schema.Struct({ branch: Schema.String })
+export const BranchPipelineRequest = Schema.Struct({
+  branch: Schema.String,
+  /** The branch whose required checks a failing pipeline is judged by, such as the target a train lands on. */
+  requiredBy: Schema.optionalKey(Schema.String)
+})
 
 /** The forge's checks at a branch's head; `none` while it has none there, or the repository has no such branch. */
 export const BranchPipeline = Schema.Struct({
@@ -713,6 +752,16 @@ export const BranchPipeline = Schema.Struct({
   status: Schema.Literals(['none', 'running', 'success', 'failed']),
   /** The checks, without their logs. */
   jobs: Schema.Array(PipelineJob),
+  /**
+   * While it fails, for a read with `requiredBy`: the failing checks that branch does not require, and the status
+   * without them. Left out when it requires every failing check, names no required checks, or Kitman cannot tell.
+   */
+  unrequired: Schema.optionalKey(
+    Schema.Struct({
+      checks: Schema.Array(Schema.String),
+      status: Schema.Literals(['running', 'success', 'failed'])
+    })
+  ),
   /** When Kitman read it, for a later `waitFor`'s `since`. */
   readAt: Schema.optionalKey(Schema.String)
 })
@@ -980,7 +1029,14 @@ export const DeployTargetResult = Schema.Struct({
   /** Absent until a Deploy left it running a tag Kitman knows. */
   running: Schema.optionalKey(DeployTargetRunning),
   /** The repository's ordered list of Deploy Targets; absent or empty when it lists none. */
-  order: Schema.optionalKey(Schema.Array(Schema.String))
+  order: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Whether an Input Default has a Deploy this Run calls `promote` where the call does not say; absent when none does. */
+  promotes: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * The online Runners a deploy to it may run on whose SSH agent is unusable; absent when there are none, or when the
+   * repository's `deploy` command does not say it needs one.
+   */
+  unusableSshAgents: Schema.optionalKey(Schema.Array(UnusableSshAgent))
 })
 
 export type DeployTargetResult = typeof DeployTargetResult.Type
@@ -1054,6 +1110,56 @@ export const TaskSplit = Schema.Struct({
 })
 
 export type TaskSplit = typeof TaskSplit.Type
+
+/** A ticket of the Run's plan, read against the Run's integration branch on its repository, the Run's own when left out. */
+export const PlannedTicket = Schema.Struct({ taskId: Schema.String, repoBindingId: Schema.optionalKey(Schema.String) })
+
+export const BlockersInBaseRequest = Schema.Struct({
+  /** The Run's own Task and base branch when left out. */
+  ticket: Schema.optionalKey(PlannedTicket)
+})
+
+/**
+ * Whether the base has a blocker's change: `landed` when the branch it is made from has it too, or it is made from none;
+ * `merged_in` when only the base has it; `behind` when only the branch it is made from has it; `missing` otherwise.
+ */
+export const BlockerState = Schema.Literals(['landed', 'merged_in', 'behind', 'missing'])
+
+/** A blocker whose change another plan's integration branch took. */
+export const DeliveredBlocker = Schema.Struct({
+  /** Left out for a Task the Run cannot see. */
+  key: Schema.optionalKey(Schema.String),
+  /** The other plan's integration branch. */
+  integration: Schema.String,
+  state: BlockerState
+})
+
+export type DeliveredBlocker = typeof DeliveredBlocker.Type
+
+const BranchHead = Schema.Struct({ branch: Schema.String, revision: Schema.String })
+
+export const BlockersInBase = Schema.Union([
+  /** No blocker's change is on another plan's integration branch. */
+  Schema.Struct({ status: Schema.Literal('none') }),
+  Schema.Struct({
+    status: Schema.Literal('read'),
+    repoBindingId: Schema.String,
+    base: BranchHead,
+    /** The branch the base is made from, for an integration branch, or merges into, for the Run's own work. */
+    madeFrom: Schema.optionalKey(BranchHead),
+    /**
+     * Where the Run's work starts, when not at the head of its base branch: `own_work` for an earlier Run's branch or a
+     * commit, which it may bring up to date with `madeFrom`; `awaited` for a commit of the integration branch of the
+     * plan that called it, which waited for the blockers itself.
+     */
+    start: Schema.optionalKey(Schema.Literals(['own_work', 'awaited'])),
+    blockers: Schema.Array(DeliveredBlocker),
+    /** When Kitman read it, for a later `waitFor`'s `since`. */
+    readAt: Schema.String
+  })
+])
+
+export type BlockersInBase = typeof BlockersInBase.Type
 
 export const ChangeRequestStep = defineStep({
   id: 'changeRequest',
@@ -2195,6 +2301,15 @@ export const TaskSplitStep = defineStep({
   double: () => Effect.succeed({})
 })
 
+export const BlockersInBaseStep = defineStep({
+  id: 'blockersInBase',
+  kind: 'blockers_in_base',
+  capability: undefined,
+  request: BlockersInBaseRequest,
+  result: BlockersInBase,
+  double: () => Effect.succeed({ status: 'none' as const })
+})
+
 /** Every Step Kitman performs for a Loop; a Runner and `testLoop` provide each one's service. */
 export const hostSteps = [
   ChangeRequestStep,
@@ -2240,6 +2355,7 @@ export const hostSteps = [
   RecordRevertStep,
   TaskCriteriaStep,
   TaskSplitStep,
+  BlockersInBaseStep,
   ProposalStep,
   ReadEventsStep,
   ListMissionsStep,
@@ -2532,7 +2648,8 @@ export const branchPipeline = BranchPipelineStep.step
 
 /**
  * Whether the ChangeRequest's target branch lands through its forge's own merge queue, GitHub's or a GitLab project's
- * merge trains, and whether the ChangeRequest is in it, read when the Step runs.
+ * merge trains, and whether the ChangeRequest is in it, read when the Step runs. For one GitHub's queue took out,
+ * `removed` says why, when and which checks failed there.
  */
 export const mergeQueue = MergeQueueStep.step
 
@@ -2555,6 +2672,12 @@ export const taskCriteria = (name: string) => TaskCriteriaStep.step(name, {})
 
 /** Reads what splits did to the Run's Task's acceptance criteria now, with any a person approved since the Run started. */
 export const taskSplit = (name: string) => TaskSplitStep.step(name, {})
+
+/**
+ * Reads whether the Run's base branch, or its integration branch for a `ticket`, has the change of each blocker of the
+ * Task that another plan's integration branch took. A blocker the Run was started over is left out.
+ */
+export const blockersInBase = BlockersInBaseStep.step
 
 /**
  * The Missions of a Vision, or the one Mission, that the Run's Delivery Owner may see, read when the Step runs, with

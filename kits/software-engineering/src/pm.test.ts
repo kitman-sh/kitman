@@ -2403,6 +2403,7 @@ describe('pm planning an accepted Mission', () => {
     const planRun = (runId: string, input: Schema.Json, outputs: Parameters<typeof testLoop>[1]['outputs'] = {}) =>
       Effect.runPromise(
         testLoop(plan, {
+          context: { task: undefined },
           input,
           fullAuto: true,
           outputs,

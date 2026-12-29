@@ -137,6 +137,37 @@ const drawn = (nodes: readonly RunOutlineNode[]): Drawn[] =>
 
 const running = { status: 'running', output: null } as const
 
+/** CPU time, as wall time would count other processes' work too. */
+const cpuTimeOf = (work: () => void) => {
+  const started = process.cpuUsage()
+
+  work()
+
+  const { user, system } = process.cpuUsage(started)
+
+  return user + system
+}
+
+/** Expects a Run 8 times as long to cost less than 16 times as much; work growing with its square costs up to 64 times. */
+const expectNoSquareGrowth = (drawingOf: (rounds: number) => () => void) => {
+  const short = drawingOf(100)
+  const long = drawingOf(800)
+  const mostGoes = 6
+  let shortTime = Number.POSITIVE_INFINITY
+  let longTime = Number.POSITIVE_INFINITY
+
+  // Compiles the code, whose cost would hide the growth.
+  long()
+
+  // A busy machine only ever adds to a time, so the least of several goes is the nearest to the work itself.
+  for (let go = 0; go < mostGoes && !(longTime / shortTime < 16); go += 1) {
+    longTime = Math.min(longTime, cpuTimeOf(long))
+    shortTime = Math.min(shortTime, cpuTimeOf(short), cpuTimeOf(short), cpuTimeOf(short))
+  }
+
+  expect(longTime / shortTime).toBeLessThan(16)
+}
+
 describe('runOutline', () => {
   test('a Run that has just started shows every Step ahead, the first running and the rest upcoming', () => {
     const outline = outlineOf(
@@ -2605,18 +2636,24 @@ describe('runOutline', () => {
 
     const outline = [repeatOf('for (let cycle = 1; ; cycle++)', [work('read:${cycle}'), ...places])]
 
-    const steps = Array.from({ length: 200 }, (_, cycle) => [
-      agent(`read:${cycle}`, cycle * 10, cycle * 10 + 1),
-      agent(`turn:${cycle}`, cycle * 10 + 2, cycle * 10 + 3),
-      agent(`own${cycle % 15}:${cycle}`, cycle * 10 + 4, cycle * 10 + 5)
-    ]).flat()
+    const drawingOf = (rounds: number) => {
+      const steps = Array.from({ length: rounds }, (_, cycle) => [
+        agent(`read:${cycle}`, cycle * 10, cycle * 10 + 1),
+        agent(`turn:${cycle}`, cycle * 10 + 2, cycle * 10 + 3),
+        agent(`own${cycle % 15}:${cycle}`, cycle * 10 + 4, cycle * 10 + 5)
+      ]).flat()
 
-    const [repeat] = outlineOf(running, steps, outline)
+      return () => outlineOf(running, steps, outline)
+    }
+
+    const [repeat] = drawingOf(200)()
 
     expect(repeat?.visits?.map(visit => takenIn(visit.nodes))).toEqual(
       Array.from({ length: 200 }, (_, cycle) => [`c${cycle % 15}`])
     )
-  }, 2000)
+
+    expectNoSquareGrowth(drawingOf)
+  }, 120_000)
 
   /** The named gate, the winner of a `first` over `approved` and `commented`, and what the journal holds of it. */
   const gateWon = (winner: 'approved' | 'commented', round: string, from: number, as?: string) => {
@@ -3437,23 +3474,30 @@ describe('runOutline', () => {
       ])
     ]
 
-    const rounds = Array.from({ length: 200 }, (_, index) => index + 1)
+    const roundsOf = (length: number) => Array.from({ length }, (_, index) => index + 1)
 
-    const [repeat] = outlineOf(
-      running,
-      rounds.flatMap(n => [
+    const drawingOf = (length: number) => {
+      const rounds = roundsOf(length)
+
+      const steps = rounds.flatMap(n => [
         waiting(`approved:${n}`, n * 10, n * 10 + 1),
         childEnding(`built:${n}`, n * 10, n * 10 + 4),
         agent(`${n % 2 === 0 ? 'a' : 'b'}:${n}`, n * 10 + 5, n * 10 + 6)
-      ]),
-      outline,
-      rounds.map(n => settledFirst('approved', n * 10 + 2, {}, { built: [`built:${n}`] }, `gate:${n}`))
-    )
+      ])
+
+      const firsts = rounds.map(n => settledFirst('approved', n * 10 + 2, {}, { built: [`built:${n}`] }, `gate:${n}`))
+
+      return () => outlineOf(running, steps, outline, firsts)
+    }
+
+    const [repeat] = drawingOf(200)()
 
     expect(repeat?.visits?.map(visit => takenIn(visit.nodes))).toEqual(
-      rounds.map(n => ['approved', 'built', "next._tag === 'approved'", n % 2 === 0 ? 'input.x' : 'else'])
+      roundsOf(200).map(n => ['approved', 'built', "next._tag === 'approved'", n % 2 === 0 ? 'input.x' : 'else'])
     )
-  }, 2000)
+
+    expectNoSquareGrowth(drawingOf)
+  }, 120_000)
 
   test('a Loop built before outlines draws only its columns', () => {
     expect(runGraph(running, [agent('implement', 0)]).outline).toBeUndefined()

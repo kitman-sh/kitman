@@ -103,6 +103,7 @@ import {
   defaultRunnerSettings,
   vmWorkOf,
   type ResourceClass,
+  type SshAgentState,
   resourcePool,
   type ResourcePool,
   MaxCarriedOnWorkUnits,
@@ -3306,7 +3307,7 @@ export const runnerHostSettings = Effect.gen(function* () {
 
   return {
     fullAccess: environment['KITMAN_RUNNER_FULL_ACCESS'] === '1',
-    sshAgentAvailable: environment['SSH_AUTH_SOCK'] !== undefined,
+    sshAuthSock: environment['SSH_AUTH_SOCK'],
     fullAccessAllowed: fullAccessAllowed(environment),
     environment: environmentSettings(environment)
   }
@@ -3587,12 +3588,15 @@ function startCanonicalHerdrRunnerCommand(input: {
       checkPostgresSweepInterval,
       herdrRunnerCapabilities,
       herdrRunnerCapabilitiesForRepoBinding,
+      readSshAgent,
+      sshAgentProblem,
       harnessesInSrt,
       hostProjectPlatforms,
       runnerProjectPlatforms,
       deployProjectPlatforms,
       alwaysInSrt,
       stepSandbox,
+      agentThreadBudget,
       computeThreadBudget,
       effectiveCores,
       effectiveMemoryBytes,
@@ -3684,7 +3688,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const openRunnerRpc = yield* OpenRunnerRpc
     const hostSettings = yield* runnerHostSettings
-    const { fullAccess, sshAgentAvailable } = hostSettings
+    const { fullAccess, sshAuthSock } = hostSettings
     const fs = yield* FileSystem.FileSystem
 
     const container = yield* runsInContainer(input.credential !== undefined)
@@ -4194,6 +4198,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     let teamReach: Pick<Runner, 'ownership' | 'teamGrantIds'> = runner
     const repositoryProbeInterval = '5 minutes'
     const repositoryRetryInterval = '30 seconds'
+    const sshAgentInterval = '30 seconds'
     const ownerLoginInterval = '5 minutes'
     // An expired login is looked for in the auth store alone, so the problem closes soon after `kitman login`.
     const ownerLoginRetryInterval = '30 seconds'
@@ -4228,6 +4233,12 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* readAcceptedDeploys
 
+    let sshAgent: SshAgentState = 'not_set'
+
+    const checkSshAgent = Effect.map(readSshAgent(sshAuthSock), state => void (sshAgent = state))
+
+    yield* checkSshAgent
+
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
 
@@ -4235,6 +4246,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         harnesses,
         reached,
         fullAccess,
+        sshAgent,
         // A deploy runs on the machine itself, whatever sandboxes it has.
         ...(deploysOnly ? undefined : { sandbox: hostNow('agents') }),
         ...(deploysOnly || accepted.length > 0 ? { acceptedDeploys: accepted } : undefined),
@@ -4247,7 +4259,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       const advertised =
         repoBinding === undefined
           ? herdrRunnerCapabilities(profile)
-          : herdrRunnerCapabilitiesForRepoBinding(repoBinding, { ...profile, sshAgentAvailable })
+          : herdrRunnerCapabilitiesForRepoBinding(repoBinding, profile)
 
       return {
         ...advertised,
@@ -4265,14 +4277,21 @@ function startCanonicalHerdrRunnerCommand(input: {
     yield* checkOwnerLogin
 
     const problemsNow = (): readonly RunnerProblemReport[] => {
-      if (deploysOnly) return outsideSlice === undefined ? [] : [outsideSlice]
+      const agentProblem = sshAgentProblem(sshAgent)
+
+      const machineProblems = [
+        ...(outsideSlice === undefined ? [] : [outsideSlice]),
+        ...(agentProblem === undefined ? [] : [agentProblem])
+      ]
+
+      if (deploysOnly) return machineProblems
 
       const uncontained = stepProcessesUncontained({ sandbox: live.sandbox, scoped: stepProcesses.scoped })
 
       return [
         ...coreProblems,
         ...(uncontained === undefined ? [] : [uncontained]),
-        ...(outsideSlice === undefined ? [] : [outsideSlice]),
+        ...machineProblems,
         ...joinedProblems(live.sandboxProblem, checksNow().problem),
         ...(live.vmProblem === undefined ? [] : [live.vmProblem]),
         ...(live.sandbox === 'host' && ownerLogin.expired() ? [cliSessionExpired] : [])
@@ -4402,7 +4421,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const root = herdrCoreAgentBackendLayer({
       sandboxBackends: host.backends,
       srtBinaries,
-      threadBudget: Effect.sync(() => computeThreadBudget(currentPools().compute, hostResources().cores)),
+      threadBudget: Effect.sync(() => agentThreadBudget(currentPools(), hostResources().cores)),
       verificationQueue: Effect.sync(() => verifyQueue),
       ...(docker === undefined ? undefined : { docker: { ...docker, runnerId: input.runnerId } })
     }).pipe(
@@ -4661,6 +4680,9 @@ function startCanonicalHerdrRunnerCommand(input: {
             Effect.forever,
             Effect.forkScoped
           )
+
+          if (sshAgent !== 'not_set')
+            yield* Effect.sleep(sshAgentInterval).pipe(Effect.andThen(checkSshAgent), Effect.forever, Effect.forkScoped)
 
           yield* Effect.suspend(() =>
             Effect.sleep(ownerLogin.expired() ? ownerLoginRetryInterval : ownerLoginInterval)
@@ -9800,13 +9822,25 @@ const printDiagnoses = (
   json: boolean | undefined
 ) =>
   Effect.gen(function* () {
+    const { sshAgentProblem } = yield* agentRuntime
+
+    const sshAgentRow = ({ capabilities: { sshAgent } }: Runner, json: boolean | undefined) => {
+      const problem = json === true ? sshAgentProblem(sshAgent) : undefined
+
+      return {
+        sshAgent: sshAgent ?? '',
+        ...(problem === undefined ? undefined : { sshAgentMessage: problem.message, sshAgentFix: problem.fix })
+      }
+    }
+
     yield* printRows(
-      diagnoses.map(({ row, vms }) => ({
+      diagnoses.map(({ runner, row, vms }) => ({
         ...row,
         vms: vms?.status ?? '',
         ...(json === true && vms?.problem !== undefined
           ? { vmsMessage: vms.problem.message, vmsFix: vms.problem.fix }
-          : undefined)
+          : undefined),
+        ...sshAgentRow(runner, json)
       })),
       json
     )
@@ -9814,10 +9848,11 @@ const printDiagnoses = (
     if (json === true) return
 
     for (const { runner, vms } of diagnoses)
-      if (vms?.problem !== undefined)
-        yield* Console.log(
-          `${runner.name} (${runner.id}): ${vms.problem.code}: ${vms.problem.message}\n  fix: ${vms.problem.fix}`
-        )
+      for (const problem of [vms?.problem, sshAgentProblem(runner.capabilities.sshAgent)])
+        if (problem !== undefined)
+          yield* Console.log(
+            `${runner.name} (${runner.id}): ${problem.code}: ${problem.message}\n  fix: ${problem.fix}`
+          )
   })
 
 function taskRow(task: Task) {

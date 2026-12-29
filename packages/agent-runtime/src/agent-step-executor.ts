@@ -34,6 +34,7 @@ import { boundChange, EvidenceLimits, looksSecret } from '@kitman/oversight/doma
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
 import * as Duration from 'effect/Duration'
 import * as Predicate from 'effect/Predicate'
@@ -153,17 +154,24 @@ export const pastNewCredential = <A, E extends Error, R>(env: TransferEnv, trans
 export const gitTransfer = (git: RepositoryGit, env: TransferEnv, ...args: Parameters<Git>) =>
   preparing(pastNewCredential(env, git.with({ ...transfer, env })(...args)))
 
+/** How long a transfer that failed for a moment waits before its first retry; each later one waits twice as long. */
+export const TransferRetryWait = Context.Reference<Duration.Input>('kitman/agent-runtime/TransferRetryWait', {
+  defaultValue: () => '2 seconds'
+})
+
 /**
  * A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does.
  * `gitTransfer` has already retried a refused credential of Kitman's.
  */
 const pushTransfer = (git: RepositoryGit, env: TransferEnv, ...args: readonly string[]) =>
-  gitTransfer(git, env, 'push', ...args).pipe(
-    Effect.retry({
-      schedule: Schedule.exponential('2 seconds'),
-      times: 3,
-      while: error => !error.message.includes('[rejected]') && !kitmanCredentialRefused(env, error)
-    })
+  Effect.flatMap(Effect.service(TransferRetryWait), retryWait =>
+    gitTransfer(git, env, 'push', ...args).pipe(
+      Effect.retry({
+        schedule: Schedule.exponential(retryWait),
+        times: 3,
+        while: error => !error.message.includes('[rejected]') && !kitmanCredentialRefused(env, error)
+      })
+    )
   )
 
 /** What git says when the forge, or the way to it, failed for a moment: a 5xx, a dropped connection, a stall. */
@@ -187,13 +195,15 @@ export class ForgeUnreachable extends Data.TaggedError('ForgeUnreachable')<{ rea
 
 /** Retries a transfer through a failure that passes, and fails with ForgeUnreachable once retrying is spent. */
 const throughPassingFailures = <A, E extends Error, R>(transfer: Effect.Effect<A, E, R>) =>
-  transfer.pipe(
-    Effect.retry({
-      schedule: Schedule.exponential('2 seconds').pipe(Schedule.jittered),
-      times: 4,
-      while: passes
-    }),
-    Effect.mapError(error => (passes(error) ? new ForgeUnreachable({ message: error.message }) : error))
+  Effect.flatMap(Effect.service(TransferRetryWait), retryWait =>
+    transfer.pipe(
+      Effect.retry({
+        schedule: Schedule.exponential(retryWait).pipe(Schedule.jittered),
+        times: 4,
+        while: passes
+      }),
+      Effect.mapError(error => (passes(error) ? new ForgeUnreachable({ message: error.message }) : error))
+    )
   )
 
 /**
@@ -1637,10 +1647,12 @@ const policiesOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit) =>
 
 /**
  * Holds the Run to the constraints a Runner read in its Repository Profile, naming those it was not held to yet, which
- * the agent's brief predates, and tells Kitman a platform it did not know; a Run Kitman could not hold to them, or of a
- * platform the Runner does not run, fails the Work Unit.
+ * the agent's brief predates, and tells Kitman a platform or a deploy's need of an SSH agent it did not know; a Run
+ * Kitman could not hold to them, or of a platform the Runner does not run, fails the Work Unit.
  */
-export const holdProfileConstraints = <W extends { readonly projectPlatform?: ProjectPlatform }>(
+export const holdProfileConstraints = <
+  W extends { readonly projectPlatform?: ProjectPlatform; readonly deployNeedsSshAgent?: true }
+>(
   runner: {
     readonly holdConstraints?: (work: W, profile: ProfileConstraints) => Effect.Effect<HeldConstraints, Error>
     readonly projectPlatforms?: readonly ProjectPlatform[]
@@ -1654,15 +1666,16 @@ export const holdProfileConstraints = <W extends { readonly projectPlatform?: Pr
     const { platform } = profile
     const { holdConstraints: hold, projectPlatforms: runs = ['linux', 'macos'] } = runner
     const constrains = profile.constraints.length > 0
+    const known = platform === work.projectPlatform && profile.deployNeedsSshAgent === work.deployNeedsSshAgent
 
     const { added } =
-      hold === undefined || (!constrains && platform === work.projectPlatform)
+      hold === undefined || (!constrains && known)
         ? { added: [] }
         : yield* hold(work, profile).pipe(
             Effect.catch(error =>
               constrains
                 ? Effect.fail(error)
-                : Effect.as(Effect.logWarning('runner_platform_not_recorded', error.message), { added: [] })
+                : Effect.as(Effect.logWarning('runner_profile_not_recorded', error.message), { added: [] })
             )
           )
 
