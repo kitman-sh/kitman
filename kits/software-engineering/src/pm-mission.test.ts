@@ -2307,6 +2307,173 @@ describe('pm-mission and a finished Mission on its own branch', () => {
   })
 })
 
+const mergeRevision = 'f'.repeat(40)
+
+const landMerged = (fields: RecordedEvent['data'] = {}) =>
+  event('mission.land_merged', {
+    runId: 'conductor-1',
+    repoBindingId: missionRepository,
+    revision: mergeRevision,
+    branch: 'main',
+    releaseTrigger: 'manual',
+    alreadyReleased: false,
+    ...fields
+  })
+
+type DeliveryGrant = NonNullable<MissionWithPermissions['deliveryGrant']>
+
+const tagGrant: DeliveryGrant = { ceiling: 'tag', deployTargets: [] }
+
+/** A PM that reads `landed` in a Mission under `grant`, whose repository deploys to `order`. */
+const afterMerges = (
+  landed: readonly RecordedEvent[],
+  grant: DeliveryGrant | undefined,
+  order?: readonly string[]
+) => ({
+  recordedEvents: [...landed, completed()],
+  hostSteps: Object.fromEntries(
+    landed.map(({ sequence: at }) => [
+      `mission:${at}`,
+      {
+        ...mission(),
+        ...(grant === undefined ? undefined : { deliveryGrant: grant }),
+        repositoryDeployTargets: [
+          { repoBindingId: 'repo-other', deployTargets: ['elsewhere'] },
+          ...(order === undefined ? [] : [{ repoBindingId: missionRepository, deployTargets: order }])
+        ]
+      }
+    ])
+  )
+})
+
+const releasesRequested = (ran: Awaited<ReturnType<typeof run>>) =>
+  ran.hostRequests.filter(({ kind }) => kind === 'start_run').map(({ request }) => request)
+
+const releaseActions = (ran: Awaited<ReturnType<typeof run>>) =>
+  actions(ran.journal.activities).filter(({ kind }) => kind === 'release_started' || kind === 'release_not_started')
+
+describe('pm-mission and a merge into the default branch under a manual release trigger', () => {
+  const deployGrant = (...deployTargets: readonly string[]): DeliveryGrant => ({ ceiling: 'deploy', deployTargets })
+
+  it.each([
+    { what: 'a tag grant', grant: tagGrant, order: ['staging'], deploy: { deploy: false } },
+    {
+      what: 'a deploy grant for the first target',
+      grant: deployGrant('staging'),
+      order: ['staging', 'production'],
+      deploy: { deploy: true, deployTarget: 'staging', deployPromote: false }
+    },
+    {
+      what: 'a deploy grant for every target',
+      grant: deployGrant('production', 'staging'),
+      order: ['staging', 'production'],
+      deploy: { deploy: true, deployTarget: 'production', deployPromote: true }
+    },
+    {
+      what: 'a deploy grant for one target where the repository lists none',
+      grant: deployGrant('eu'),
+      order: undefined,
+      deploy: { deploy: true, deployTarget: 'eu', deployPromote: false }
+    }
+  ])('starts one Release at the merge under $what', async ({ grant, order, deploy }) => {
+    const ran = await run(afterMerges([landMerged()], grant, order))
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releasesRequested(ran)).toEqual([
+      {
+        loop: 'release',
+        input: { revision: mergeRevision, repoBindingId: missionRepository, ...deploy },
+        purpose: 'pm:release',
+        missionId,
+        idempotencyKey: `pm-release:${missionId}:${missionRepository}:${mergeRevision}`
+      }
+    ])
+    expect(releaseActions(ran)).toEqual([
+      {
+        kind: 'release_started',
+        subject: { type: 'mission', id: missionId },
+        reason: expect.stringContaining(mergeRevision)
+      }
+    ])
+  })
+
+  it.each([
+    { what: 'leaves out the first target', grant: deployGrant('production'), order: ['staging', 'production'] },
+    { what: 'names several targets the repository does not order', grant: deployGrant('staging', 'eu'), order: [] }
+  ])('publishes without deploying, and says why, when the grant $what', async ({ grant, order }) => {
+    const ran = await run(afterMerges([landMerged()], grant, order))
+
+    expect(releasesRequested(ran)).toMatchObject([
+      { input: { revision: mergeRevision, repoBindingId: missionRepository, deploy: false } }
+    ])
+    expect(releaseActions(ran)).toMatchObject([{ reason: expect.stringContaining('a person decides where') }])
+  })
+
+  it.each([
+    ...(['merge', 'milestone', 'mission', 'drain'] as const).map(releaseTrigger => ({
+      what: `the release trigger is ${releaseTrigger}`,
+      landed: { releaseTrigger },
+      grant: tagGrant
+    })),
+    { what: 'a Release already holds the revision', landed: { alreadyReleased: true }, grant: tagGrant },
+    { what: 'the revision is empty', landed: { revision: '' }, grant: tagGrant },
+    { what: 'the revision is missing', landed: { revision: null }, grant: tagGrant },
+    {
+      what: 'the grant goes up to merge',
+      landed: {},
+      grant: { ceiling: 'merge' as const, deployTargets: [] }
+    },
+    { what: 'no grant is live', landed: {}, grant: undefined }
+  ])('starts no Release when $what', async ({ landed, grant }) => {
+    const ran = await run(afterMerges([landMerged(landed)], grant, ['staging']))
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releasesRequested(ran)).toEqual([])
+    expect(releaseActions(ran)).toEqual([])
+  })
+
+  it('starts one Release per repository and revision, however often its merge is read', async () => {
+    const elsewhere = { repoBindingId: 'repo-other' }
+    const later = { revision: 'e'.repeat(40) }
+
+    const ran = await run(
+      afterMerges(
+        [landMerged(), landMerged({ runId: 'conductor-2' }), landMerged(elsewhere), landMerged(later)],
+        tagGrant
+      )
+    )
+
+    expect(releasesRequested(ran)).toMatchObject([
+      { input: { revision: mergeRevision, repoBindingId: missionRepository } },
+      { input: { revision: mergeRevision, repoBindingId: 'repo-other' } },
+      { input: { revision: later.revision, repoBindingId: missionRepository } }
+    ])
+  })
+
+  it('journals a Release Kitman refuses, with why', async () => {
+    const merged = landMerged()
+    const script = afterMerges([merged], tagGrant)
+
+    const ran = await run({
+      ...script,
+      hostSteps: {
+        ...script.hostSteps,
+        [`release:${merged.sequence}`]: scriptedFailure('loop_capability_missing: refused')
+      }
+    })
+
+    expect(releaseActions(ran)).toMatchObject([
+      { kind: 'release_not_started', reason: expect.stringContaining('loop_capability_missing: refused') }
+    ])
+  })
+
+  it('is granted all a Release it starts needs, so Kitman admits it', () => {
+    const granted = capabilitiesOf(pmMission)
+
+    expect(capabilitiesOf(release).filter(capability => !granted.includes(capability))).toEqual([])
+  })
+})
+
 describe("pm-mission and a person's answer to its own Question", () => {
   it("parks the Task on the answer 'park it' at its next turn: moves it to Backlog and journals a finding", async () => {
     const stalled = buildPartial({

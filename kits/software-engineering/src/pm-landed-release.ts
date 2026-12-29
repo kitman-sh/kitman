@@ -1,0 +1,92 @@
+import { action, getMission, type MissionWithPermissions, type RecordedEvent, startRun } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
+import { deriveGrantDeployPlan } from './delivery-grant-plan'
+import { clipped } from './pm-reason'
+import { grantWords } from './pm-reserved'
+import release from './release'
+
+/** The `mission.land_merged` data of a merge no Release holds yet, which nothing but the PM releases. */
+const UnreleasedLand = Schema.Struct({
+  repoBindingId: Schema.NonEmptyString,
+  revision: Schema.NonEmptyString,
+  releaseTrigger: Schema.Literal('manual'),
+  alreadyReleased: Schema.optionalKey(Schema.Literal(false))
+})
+
+const decodeUnreleasedLand = Schema.decodeUnknownOption(UnreleasedLand)
+
+type Grant = NonNullable<MissionWithPermissions['deliveryGrant']>
+
+/** Release's deploy Input under the grant, and the same in words. */
+const deployOf = (grant: Grant, order: readonly string[]) => {
+  const plan = deriveGrantDeployPlan(grant, order)
+
+  // Left out, Release would deploy to `production` without asking.
+  if (plan.kind === 'ask')
+    return { input: { deploy: false }, words: `it deploys nothing, as a person decides where: ${plan.reason}` }
+
+  if (!plan.deploy) return { input: { deploy: false }, words: 'it deploys nothing' }
+
+  const { deploy, deployTarget, deployPromote } = plan
+
+  return {
+    input: { deploy, deployTarget, deployPromote },
+    words: `it deploys ${deployPromote ? `through the Deploy Targets up to ${deployTarget}` : `to ${deployTarget}`}`
+  }
+}
+
+/**
+ * Starts a Release at a merge into the default branch under a `manual` release trigger, when the Mission's delivery grant
+ * covers tagging it, and journals it. `released` holds what this PM already started a Release at.
+ */
+export const releaseLanded = (missionId: string, event: RecordedEvent, released: Set<string>) =>
+  Effect.gen(function* () {
+    const landed = Option.getOrUndefined(decodeUnreleasedLand(event.data))
+
+    if (landed === undefined) return
+
+    const { repoBindingId, revision } = landed
+    const key = `${repoBindingId}:${revision}`
+
+    if (released.has(key)) return
+
+    const { deliveryGrant, repositoryDeployTargets = [] } = yield* getMission(`mission:${event.sequence}`, missionId)
+
+    if (deliveryGrant === undefined || deliveryGrant.ceiling === 'merge') return
+
+    const order = repositoryDeployTargets.find(repository => repository.repoBindingId === repoBindingId)?.deployTargets
+    const { input, words } = deployOf(deliveryGrant, order ?? [])
+
+    const record = (kind: 'release_started' | 'release_not_started', reason: string) =>
+      action(`${kind}:${event.sequence}`, {
+        v: 1,
+        at: event.occurredAt,
+        kind,
+        subject: { type: 'mission', id: missionId },
+        reason: clipped(reason)
+      })
+
+    yield* startRun(
+      `release:${event.sequence}`,
+      release,
+      { revision, repoBindingId, ...input },
+      {
+        purpose: 'pm:release',
+        scope: { missionId },
+        idempotencyKey: `pm-release:${missionId}:${key}`
+      }
+    ).pipe(
+      Effect.tap(() => Effect.sync(() => released.add(key))),
+      Effect.andThen(started =>
+        record(
+          'release_started',
+          `Started Release ${started.runId} of ${revision}, as ${grantWords(deliveryGrant)}; ${words}`
+        )
+      ),
+      Effect.catchTag('StepFailed', refused =>
+        record('release_not_started', `Not started a Release of ${revision}: Kitman refused it: ${refused.reason}`)
+      )
+    )
+  })

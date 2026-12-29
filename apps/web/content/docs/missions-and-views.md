@@ -107,6 +107,12 @@ Where a person decides by these settings, the Mission's delivery grant lets the 
 | `tag`       | That, approving a release and releasing a merge                                                             |
 | `deploy`    | That, and going on to the next Deploy Target when the grant names it; for any other target a person decides |
 
+Under a `manual` release trigger nothing else starts a release, so with a grant up to `tag` or `deploy` the PM starts one itself each time a Conductor merges the Mission's work into the default branch, at that merge and once for each. It starts none for a merge a release already holds, and records `release_started`, or `release_not_started` with why when Kitman refuses it. How far that release deploys follows the grant and the order of the repository's Deploy Targets:
+
+- Up to `tag`, it publishes and deploys nothing.
+- Up to `deploy`, it deploys through the targets in order, as far as the grant names each one. With no order set, it deploys to the one target the grant names.
+- When the grant leaves out the first target, or names several and the repository sets no order, it publishes and deploys nothing, and the PM records why. Start the deploy yourself.
+
 The PM reads the grant again right before it answers, so a Question goes to a person when the grant was ended or expired meanwhile. No grant covers a deploy that would take live work away, what follows a failed deploy, or a rollback. A merge of work with tests Kitman never ran is a person's to decide, with a grant or without.
 
 #### When a Task does not converge

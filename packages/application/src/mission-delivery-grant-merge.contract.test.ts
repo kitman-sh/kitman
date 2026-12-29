@@ -9,27 +9,33 @@ import {
   agentHosts,
   agents,
   changeRequests,
+  changeRequestTasks,
+  events as recordedEvents,
   members,
   missionDeliveryGrantActs,
   missionDeliveryGrants,
   missions,
   organizations,
   questions,
+  releaseCommits,
+  releases,
   repoBindings,
   runIntegrationBranches,
   runnerReplicas,
   runners,
   runs,
   stepAttempts,
+  tasks,
   teamDeliverySettings,
+  teams,
   users
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { seedTeam } from '@kitman/db/test-tasks'
+import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import type { Notifications } from '@kitman/tasks/application'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -52,6 +58,7 @@ import {
 import { authorizeDeliveryActIn, settleEnqueuedGrantActOfEventIn } from './mission-delivery-grant'
 import { intakeIn, ProgramEventsLive } from './program-events'
 import { ProgramRunStore, ProgramRunStoreLive, type ProgramLease } from './program-run.store'
+import { runSettledEventIn } from './run-events'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -1561,6 +1568,330 @@ contract("a merge in a Mission, held to the Mission's delivery grant", () => {
         host.behaviour.enqueue = { status: 'queued' }
 
         expect(yield* actsOf(missionId)).toMatchObject([{ outcome: 'merged', revision: 'at-once' }])
+      })
+    )
+  })
+
+  describe('mission.land_merged', () => {
+    type Landing = {
+      readonly targetBranch?: string
+      readonly mergeRevision?: string
+      readonly output?: JsonObject
+      readonly input?: JsonObject
+      readonly above?: readonly Link[]
+      readonly releaseTrigger?: 'merge' | 'manual'
+      readonly inMission?: boolean
+      readonly loop?: 'conductor' | 'plan'
+    }
+
+    const releasedAt = (revision: string, prerelease = false) =>
+      inDb(db =>
+        Effect.gen(function* () {
+          const releaseId = createId()
+
+          yield* db.insert(releases).values({
+            id: releaseId,
+            workspaceId,
+            repoBindingId,
+            tag: releaseId,
+            version: releaseId,
+            prerelease,
+            source: 'forge',
+            state: 'read',
+            publishedAt: toDate(wallClockMillis())
+          })
+          yield* db.insert(releaseCommits).values({ releaseId, revision })
+        })
+      )
+
+    const landMergedOf = (missionId: string) =>
+      inDb(db =>
+        db
+          .select({ correlation: recordedEvents.correlationJson, data: recordedEvents.payloadJson })
+          .from(recordedEvents)
+          .where(
+            and(
+              eq(recordedEvents.workspaceId, workspaceId),
+              eq(recordedEvents.eventType, 'mission.land_merged'),
+              sql`${recordedEvents.correlationJson} ->> 'missionId' = ${missionId}`
+            )
+          )
+      )
+
+    /** Ends a Run of a Mission on a ChangeRequest as its program does, merged unless `output` says otherwise. */
+    const landed = ({ output, above = [], input = {}, inMission = true, ...landing }: Landing = {}) =>
+      Effect.gen(function* () {
+        const missionId = yield* missionOf({ releaseTrigger: landing.releaseTrigger ?? 'manual' })
+
+        const { changeRequestId } = yield* changeRequestOf({
+          status: 'merged',
+          targetBranch: landing.targetBranch ?? 'main',
+          mergeRevision: landing.mergeRevision ?? null
+        })
+
+        const { runId, lease } = yield* leased({
+          ...(inMission ? { missionId } : undefined),
+          loop: landing.loop ?? 'conductor',
+          input: { changeRequestId, ...input }
+        })
+
+        const ancestors = yield* below(runId, above)
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.finish(lease, { status: 'completed', output: output ?? { status: 'merged', revision: 'merge-1' } })
+          )
+        )
+
+        return { missionId, runId, ancestors, recorded: yield* landMergedOf(missionId) }
+      })
+
+    it.effect.each([
+      ['alone', []],
+      ['under Land', [{ loopId: 'land', input: {} }]]
+    ] as const)('is recorded once as a Conductor Run %s merges into the default branch', ([, above]) =>
+      Effect.gen(function* () {
+        const revision = createId()
+        const { missionId, runId, recorded } = yield* landed({ above, output: { status: 'merged', revision } })
+
+        expect(recorded).toEqual([
+          {
+            correlation: { missionId },
+            data: {
+              runId,
+              repoBindingId,
+              revision,
+              branch: 'main',
+              releaseTrigger: 'manual',
+              alreadyReleased: false
+            }
+          }
+        ])
+      })
+    )
+
+    const dataOf = (recorded: Effect.Success<ReturnType<typeof landMergedOf>>) => recorded.map(({ data }) => data)
+
+    it.effect("carries the Mission's own release trigger, not the Run's", () =>
+      Effect.gen(function* () {
+        const manual = yield* landed({ input: { releaseTrigger: 'merge' } })
+        const onMerge = yield* landed({ input: { releaseTrigger: 'manual' }, releaseTrigger: 'merge' })
+
+        expect(dataOf(manual.recorded)).toMatchObject([{ releaseTrigger: 'manual' }])
+        expect(dataOf(onMerge.recorded)).toMatchObject([{ releaseTrigger: 'merge' }])
+      })
+    )
+
+    it.effect('says a full Release already holds the revision, not a prerelease', () =>
+      Effect.gen(function* () {
+        const [full, candidate] = [createId(), createId()]
+
+        yield* releasedAt(full)
+        yield* releasedAt(candidate, true)
+
+        const inFull = yield* landed({ output: { status: 'merged', revision: full } })
+        const inCandidate = yield* landed({ output: { status: 'merged', revision: candidate } })
+
+        expect(dataOf(inFull.recorded)).toMatchObject([{ revision: full, alreadyReleased: true }])
+        expect(dataOf(inCandidate.recorded)).toMatchObject([{ revision: candidate, alreadyReleased: false }])
+      })
+    )
+
+    it.effect('takes the revision Kitman recorded for a merge made elsewhere', () =>
+      Effect.gen(function* () {
+        const [released, unreleased] = [createId(), createId()]
+
+        yield* releasedAt(released)
+
+        const inRelease = yield* landed({ output: { status: 'merged' }, mergeRevision: released })
+        const waiting = yield* landed({ output: { status: 'merged', revision: '' }, mergeRevision: unreleased })
+
+        expect(dataOf(inRelease.recorded)).toMatchObject([{ revision: released, alreadyReleased: true }])
+        expect(dataOf(waiting.recorded)).toMatchObject([{ revision: unreleased, alreadyReleased: false }])
+      })
+    )
+
+    const land = { loopId: 'land', input: {} }
+
+    it.effect.each<readonly [string, Landing]>([
+      ['no revision is known', { output: { status: 'merged' } }],
+      ['a Release landed it', { above: [land, { loopId: 'release', input: {} }] }],
+      [
+        'a Release Set landed it',
+        { above: [land, { loopId: 'release', input: {} }, { loopId: 'release-set', input: {} }] }
+      ],
+      ['a Release Set called its Conductor', { above: [{ loopId: 'release-set', input: {} }] }],
+      [
+        'a Release under another Loop id landed it',
+        { above: [land, { loopId: 'ship-it', input: {}, values: { role: 'release' } }] }
+      ],
+      ['it merged into another branch', { targetBranch: 'integration/checkout' }],
+      ['it did not merge', { output: { status: 'ready', revision: 'merge-1' } }],
+      ['another Loop ends merged', { loop: 'plan' }],
+      ['its Run is of no Mission', { inMission: false }]
+    ])('is not recorded when %s', ([, landing]) =>
+      Effect.gen(function* () {
+        expect((yield* landed(landing)).recorded).toEqual([])
+      })
+    )
+
+    it.effect('is not recorded again as the Land that called the Conductor settles', () =>
+      Effect.gen(function* () {
+        const { missionId, ancestors } = yield* landed({ above: [land] })
+
+        yield* inDb(db =>
+          db
+            .update(runs)
+            .set({
+              status: 'completed',
+              outputJson: { status: 'landed', revision: 'merge-1' },
+              completedAt: toDate(wallClockMillis())
+            })
+            .where(eq(runs.id, ancestors[0] ?? ''))
+        )
+
+        const ended = yield* runRow(ancestors[0] ?? '')
+
+        yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => runSettledEventIn(tx, ended))))
+
+        expect(yield* landMergedOf(missionId)).toHaveLength(1)
+      })
+    )
+  })
+
+  describe('what getMission says a PM may deliver', () => {
+    const missionReadBy = (lease: ProgramLease, missionId: string) =>
+      run(Effect.flatMap(ProgramRunStore, store => store.getMission(lease, missionId)))
+
+    it.effect('gives the live delivery grant, and leaves out one revoked, expired or of an ended Mission', () =>
+      Effect.gen(function* () {
+        const { lease } = yield* leased()
+        const missionId = yield* missionOf()
+        const grantOfMission = Effect.map(missionReadBy(lease, missionId), read => read.deliveryGrant)
+
+        expect(yield* missionReadBy(lease, missionId)).not.toHaveProperty('deliveryGrant')
+
+        const grantId = yield* grantOf(missionId, { ceiling: 'deploy', deployTargetsJson: ['staging', 'eu'] })
+
+        expect(yield* grantOfMission).toEqual({ ceiling: 'deploy', deployTargets: ['staging', 'eu'] })
+
+        yield* revoke(grantId)
+        expect(yield* missionReadBy(lease, missionId)).not.toHaveProperty('deliveryGrant')
+
+        yield* grantOf(missionId, { ceiling: 'tag', expiresAt: toDate(wallClockMillis() - 1_000) })
+        expect(yield* missionReadBy(lease, missionId)).not.toHaveProperty('deliveryGrant')
+
+        const ended = yield* missionOf({ status: 'completed' })
+
+        yield* grantOf(ended, { ceiling: 'tag' })
+        expect(yield* missionReadBy(lease, ended)).not.toHaveProperty('deliveryGrant')
+      })
+    )
+
+    it.effect("gives the Deploy Targets, in order, of the repositories of the Mission's work its reader may see", () =>
+      Effect.gen(function* () {
+        const { lease } = yield* leased()
+        const branch = `integration/${createId()}`
+        const missionId = yield* missionOf({ targetBranch: branch })
+        const [workTeam, hiddenTeam] = [createId(), createId()]
+
+        const repositoryOf = (deployTargetsJson: readonly string[], teamId: string | null = null) =>
+          Effect.gen(function* () {
+            const bindingId = createId()
+
+            yield* inDb(db =>
+              db.insert(repoBindings).values({
+                id: bindingId,
+                workspaceId,
+                teamId,
+                provider: 'gitlab',
+                host: 'gitlab.com',
+                owner: id,
+                name: bindingId,
+                defaultTargetBranch: 'main',
+                deployTargetsJson,
+                createdAt: toDate(wallClockMillis()),
+                updatedAt: toDate(wallClockMillis())
+              })
+            )
+
+            return bindingId
+          })
+
+        yield* inDb(db => seedTeam(db, { workspaceId, teamId: workTeam, key: 'WRK' }))
+        yield* inDb(db => seedTeam(db, { workspaceId, teamId: hiddenTeam, key: 'HID' }))
+        yield* inDb(db => db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, hiddenTeam)))
+
+        const ofTask = yield* repositoryOf(['staging', 'production'])
+        const ofTeam = yield* repositoryOf(['eu'], workTeam)
+        const usualOfTeam = yield* repositoryOf([])
+        const ofChange = yield* repositoryOf(['production', 'staging'])
+        const ofBranch = yield* repositoryOf(['qa'])
+        const hidden = yield* repositoryOf(['secret'], hiddenTeam)
+
+        yield* repositoryOf(['elsewhere'])
+
+        const [task, inHidden] = [createId(), createId()]
+
+        yield* inDb(db =>
+          Effect.gen(function* () {
+            yield* seedTask(db, {
+              id: task,
+              workspaceId,
+              teamId: workTeam,
+              key: 'WRK',
+              number: 1,
+              repoBindingId: ofTask
+            })
+            yield* seedTask(db, {
+              id: inHidden,
+              workspaceId,
+              teamId: hiddenTeam,
+              key: 'HID',
+              number: 1,
+              repoBindingId: hidden
+            })
+            yield* db
+              .update(tasks)
+              .set({ missionId })
+              .where(inArray(tasks.id, [task, inHidden]))
+            yield* db
+              .insert(teamDeliverySettings)
+              .values({ teamId: workTeam, workspaceId, defaultRepoBindingId: usualOfTeam })
+              .onConflictDoUpdate({
+                target: teamDeliverySettings.teamId,
+                set: { defaultRepoBindingId: usualOfTeam }
+              })
+          })
+        )
+
+        const { changeRequestId } = yield* changeRequestOf({ repoBindingId: ofChange })
+
+        yield* changeRequestOf({ repoBindingId: ofBranch, sourceBranch: branch })
+        yield* inDb(db =>
+          db.insert(changeRequestTasks).values({
+            changeRequestId,
+            taskId: task,
+            workspaceId,
+            linkedByActorType: 'human',
+            linkedByActorId: person,
+            createdAt: toDate(wallClockMillis()),
+            updatedAt: toDate(wallClockMillis())
+          })
+        )
+
+        const { repositoryDeployTargets = [] } = yield* missionReadBy(lease, missionId)
+
+        expect(new Map(repositoryDeployTargets.map(read => [read.repoBindingId, read.deployTargets]))).toEqual(
+          new Map([
+            [ofTask, ['staging', 'production']],
+            [ofTeam, ['eu']],
+            [usualOfTeam, []],
+            [ofChange, ['production', 'staging']],
+            [ofBranch, ['qa']]
+          ])
+        )
+        expect(repositoryDeployTargets).toHaveLength(5)
       })
     )
   })
