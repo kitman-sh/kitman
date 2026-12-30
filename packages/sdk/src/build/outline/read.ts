@@ -537,6 +537,8 @@ export const outlineReader = (
 ) => {
   /** Each tap's end, with the tags of its failure that handlers after it catch. */
   const tapEnds = new WeakMap<OutlineNode, Set<string>>()
+  /** The outline of the Effect piped into a helper function's first parameter. */
+  const pipedEffects = new WeakMap<Frame, { readonly nodes: OutlineNode[]; readonly ending: boolean; used: boolean }>()
   const defined = new WeakMap<CallExpression, LoopOutline>()
   const definingNow = new Set<CallExpression>()
   const endingNow = new Set<FunctionLike>()
@@ -714,6 +716,19 @@ export const outlineReader = (
     const binding = lookup(walk.place.module, identifier.name, identifier)
 
     if (binding?.kind === 'param') {
+      if (binding.index === 0 && binding.path.length === 0) {
+        const bound = frameOf(walk.place.frame, binding.fn)
+        const piped = bound === undefined ? undefined : pipedEffects.get(bound)
+
+        if (piped !== undefined) {
+          piped.used = true
+
+          if (piped.ending) walk.reached.value = true
+
+          return piped.nodes
+        }
+      }
+
       const arg = binding.path.length === 0 ? argumentOf(binding, walk.place.frame) : undefined
       const passed = arg === undefined ? undefined : unwrap(arg.node)
 
@@ -2243,9 +2258,13 @@ export const outlineReader = (
   /** A piped operator that handles a failure or repeats, so it wraps what comes before it. */
   const endsOrWraps = (raw: Node, walk: Walk) => {
     const op = unwrap(raw)
-    const name = effectName(resolveValue(op.type === 'CallExpression' ? op.callee : op, walk.place))
+    const isCall = op.type === 'CallExpression'
+    const value = resolveValue(isCall ? op.callee : op, walk.place)
+    const name = effectName(value)
 
-    return name !== undefined && (isFailureHandler(name) || isRecovery(name) || effectMethods.repeats.has(name))
+    if (name !== undefined) return isFailureHandler(name) || isRecovery(name) || effectMethods.repeats.has(name)
+
+    return value.kind === 'fn' && (!isCall || resolveValue(op, walk.place).kind === 'fn')
   }
 
   const isFailureHandler = (name: string) =>
@@ -2392,24 +2411,57 @@ export const outlineReader = (
     return hasEnd(prior) ? beforeEnds(prior, extra, name === 'ensuring', replaced) : [...prior, ...extra]
   }
 
+  /** Runs a function given to `pipe` with `prior` as its first parameter's outline. */
+  const walkPiped = (
+    fn: Extract<Value, { kind: 'fn' }>,
+    args: readonly Node[],
+    prior: OutlineNode[],
+    walk: Walk,
+    ending: boolean
+  ): OutlineNode[] => {
+    const argNodes = walkArguments(args, walk)
+
+    if (walk.stack.includes(fn.fn) || walk.stack.length > maxInlined) return [...prior, ...argNodes, unread(fn, walk)]
+
+    const frame = unboundFrame(fn)
+    const piped = { nodes: prior, ending, used: false }
+
+    pipedEffects.set(frame, piped)
+    const nextWalk = ending ? { ...walk, reached: { value: false } } : walk
+    const nodes = walkFunction(fn, frame, nextWalk, { ends: false, yielded: true, top: ending })
+
+    if (ending && nextWalk.reached.value) walk.reached.value = true
+
+    return piped.used ? [...argNodes, ...nodes] : [...prior, ...argNodes, ...nodes]
+  }
+
   /** One operator of a `pipe` after the nodes `prior`; with `ending`, the piped Effect is the one `run` gives. */
   const walkOperator = (raw: Node, walk: Walk, prior: OutlineNode[], ending: boolean): OutlineNode[] => {
     const op = unwrap(raw)
 
     if (op.type !== 'CallExpression') {
-      const name = effectName(resolveValue(op, walk.place))
+      const value = resolveValue(op, walk.place)
+      const name = effectName(value)
 
       if (name?.startsWith('fork') === true) forks += 1
 
-      return name !== undefined && effectMethods.takes.has(name)
-        ? recovered(name, prior, [], walk, located(walk.place.module, op), ending)
-        : prior
+      if (name !== undefined && effectMethods.takes.has(name))
+        return recovered(name, prior, [], walk, located(walk.place.module, op), ending)
+
+      return value.kind === 'fn' ? walkPiped(value, [], prior, walk, ending) : prior
     }
 
-    const name = effectName(resolveValue(op.callee, walk.place))
+    const callee = resolveValue(op.callee, walk.place)
+    const name = effectName(callee)
     const at = located(walk.place.module, op)
 
-    if (name === undefined) return [...prior, ...generic(op, walk)]
+    if (name === undefined) {
+      const operator = callee.kind === 'fn' ? resolveValue(op, walk.place) : unknown
+
+      return operator.kind === 'fn'
+        ? walkPiped(operator, op.arguments, prior, walk, ending)
+        : [...prior, ...generic(op, walk)]
+    }
 
     if (name.startsWith('fork')) forks += 1
 

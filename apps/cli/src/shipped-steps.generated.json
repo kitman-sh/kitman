@@ -555,6 +555,11 @@
       "exported": "steps.pushShown"
     },
     {
+      "name": "handedBack",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.handedBack"
+    },
+    {
       "name": "outOfQueue",
       "from": "@kitman-sh/software-engineering"
     },
@@ -587,11 +592,6 @@
       "name": "level",
       "from": "@kitman-sh/sdk/loop",
       "exported": "level"
-    },
-    {
-      "name": "handedBack",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.handedBack"
     },
     {
       "name": "targetLooked",

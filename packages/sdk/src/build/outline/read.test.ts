@@ -1413,6 +1413,69 @@ const raced = name => Effect.gen(function* () {
     expect(taking('yield* Effect.result(Effect.succeed(1))')).toBe('- end')
   })
 
+  it('follows a helper given to pipe that returns the function taking the Effect', () => {
+    const outline = outlineOf(
+      loopOf(`
+      yield* verify('gate', {}).pipe(endedOn('late'))`).replace(
+        'export default',
+        `const endedOn =
+  (name: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.catch(() => ask(name, { prompt: 'p', freeText: true, recommendationReason: 'r' }))
+    )
+
+export default`
+      )
+    )
+
+    expect(outlineText(outline)).toContain('- verify gate  (loop.ts:23)')
+    expect(outlineText(outline)).toContain('  - any failure:\n    - ask late  (loop.ts:9)')
+  })
+
+  it('wraps run’s own Effect when a helper given to pipe returns the function taking it', () => {
+    const outline = outlineOf(`
+import { defineLoop, verify, ask } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+
+const endedOn =
+  (name: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(Effect.catch(() => Effect.succeed({ status: name })))
+
+const wrap = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.catch(effect, () => ask('fallback', { prompt: 'p', freeText: true, recommendationReason: 'r' }))
+
+export default defineLoop({
+  id: 'loop',
+  title: 'Loop',
+  input: Schema.Void,
+  output: Schema.Struct({ status: Schema.String }),
+  run: () =>
+    Effect.gen(function* () {
+      yield* verify('gate', {}).pipe(wrap)
+      return { status: 'ok' }
+    }).pipe(endedOn('late'))
+})
+`)
+
+    expect(outlineText(outline)).toBe(
+      [
+        '- on failure  (loop.ts:9)',
+        '  - tried:',
+        '    - on failure  (loop.ts:12)',
+        '      - tried:',
+        '        - verify gate  (loop.ts:21)',
+        '      - any failure:',
+        '        - ask fallback  (loop.ts:12)',
+        '    - end ok  (loop.ts:22)',
+        '  - any failure:',
+        '    - end late  (loop.ts:9)'
+      ].join('\n')
+    )
+  })
+
   it('reads the callbacks of matchEffect as the paths its failure and its success take, in the order written', () => {
     const handlers = "{ onSuccess: () => verify('ok', {}), onFailure: () => verify('bad', {}) }"
 
