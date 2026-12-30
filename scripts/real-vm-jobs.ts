@@ -28,7 +28,7 @@ const arranged: readonly (readonly string[])[] = [
   ['engine certificate', 'image project-image-lacks', 'image-pushes'],
   ['lint-in-srt project-image-refusals', 'cpu-shares terminals engine-service check-pushes'],
   ['mediated-machines project-images harnesses', 'docker-builds', 'egress refused-host'],
-  ['agent-steps agent-isolation', 'agent-endings agent-checkouts']
+  ['agent-steps agent-isolation', 'agent-endings', 'agent-checkouts']
 ]
 
 /** The steps the workflow has for a job's commands. */
@@ -81,7 +81,8 @@ const alsoCovered = [
   'packages/agent-runtime/src/{egress,environment}/*',
   // Only the files that bring the whole Runner together name these, and `reachedFrom` does not follow those. Add one here
   // when a real-VM test is about it.
-  'packages/agent-runtime/src/{agent-step-attempt,docker-home,harness-adapters,harness-sessions}.ts',
+  'packages/agent-runtime/src/{agent-step-attempt,docker-home,harness-adapters,harness-sessions,transcript-relay}.ts',
+  'packages/agent-runtime/src/{catch-up,conflict-resolution,merged-change}.ts',
   'packages/agent-runtime/src/image-push.ts',
   'packages/agent-runtime/src/package-cache.ts',
   'packages/agent-runtime/src/step-secrets.ts',
