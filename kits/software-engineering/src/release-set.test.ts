@@ -50,7 +50,7 @@ describe('release-set', () => {
       Effect.gen(function* () {
         const ran = yield* run({
           input: { repositories, order: ['acme/web'] },
-          answers: { 'setApproved/ask': 'Approve' },
+          answers: { 'setApproved/ask': 'approve' },
           children: {
             ...bothDrafted,
             'setReleased[repo-web]/release': ended('deployed', 'v3.1.0'),
@@ -99,6 +99,20 @@ describe('release-set', () => {
         expect(questions.map(step => step.name)).toEqual(['setApproved/ask'])
         expect(ran.questions[0]?.prompt).toContain('## 1. acme/web: v3.1.0')
         expect(ran.questions[0]?.prompt).toContain('- What v2.0.0 ships')
+        expect(ran.questions[0]?.decision?.unanswered).toEqual({ waits: true })
+        expect(ran.questions[0]?.decision?.options?.find(option => option.id === 'approve')?.action).toBe(
+          'Release 2 repositories'
+        )
+        expect(ran.questions[0]?.decision?.blocks).toEqual([
+          {
+            kind: 'table',
+            columns: ['Order', 'Repository', 'Tag', 'Lands first'],
+            rows: [
+              ['1', 'acme/web', 'v3.1.0', '—'],
+              ['2', 'acme/api', 'v2.0.0', '—']
+            ]
+          }
+        ])
       })
     ))
 
@@ -148,7 +162,7 @@ describe('release-set', () => {
         })
 
         expect(value(ran.result)).toMatchObject({ status: 'released' })
-        expect(ran.answers).toEqual([{ step: 'setApproved/ask', value: 'Approve', byAuto: true }])
+        expect(ran.answers).toEqual([{ step: 'setApproved/ask', value: 'approve', byAuto: true }])
       })
     ))
 
@@ -157,7 +171,7 @@ describe('release-set', () => {
       Effect.gen(function* () {
         const ran = yield* run({
           input: { repositories },
-          answers: { 'setApproved/ask': 'Approve' },
+          answers: { 'setApproved/ask': 'approve' },
           children: {
             ...bothDrafted,
             'setReleased[repo-api]/release': ended('already_released', 'v2.0.0', 'v2.0.0 already holds api-1'),
@@ -197,7 +211,7 @@ describe('release-set', () => {
       Effect.gen(function* () {
         const ran = yield* run({
           input: { repositories },
-          answers: { 'setApproved/ask': 'Approve' },
+          answers: { 'setApproved/ask': 'approve' },
           children: {
             ...bothDrafted,
             'setReleased[repo-api]/release': ended('deployed', 'v2.0.0'),
@@ -221,7 +235,7 @@ describe('release-set', () => {
       Effect.gen(function* () {
         const ran = yield* run({
           input: { repositories },
-          answers: { 'setApproved/ask': 'Approve' },
+          answers: { 'setApproved/ask': 'approve' },
           children: {
             ...bothDrafted,
             'setReleased[repo-api]/release': ended('deploy_failed', 'v2.0.0', 'The deploy script failed')
@@ -249,7 +263,7 @@ describe('release-set', () => {
       Effect.gen(function* () {
         const ran = yield* run({
           input: { repositories },
-          answers: { 'setApproved/ask': 'Approve' },
+          answers: { 'setApproved/ask': 'approve' },
           children: {
             ...bothDrafted,
             'setReleased[repo-api]/release': ended('export_failed', 'v2.0.0', 'v2.0.0 deployed, but its export failed')
@@ -277,7 +291,7 @@ describe('release-set', () => {
       Effect.gen(function* () {
         const ran = yield* run({
           input: { repositories },
-          answers: { 'setApproved/ask': 'Approve' },
+          answers: { 'setApproved/ask': 'approve' },
           children: {
             ...bothDrafted,
             'setReleased[repo-api]/release': ended('deployed', 'v2.0.0'),
@@ -344,7 +358,7 @@ describe('release-set', () => {
             repositories: [{ repoBindingId: 'repo-api', repository: 'acme/api' }],
             order: ['acme/web', 'acme/api']
           },
-          answers: { 'setApproved/ask': 'Approve' },
+          answers: { 'setApproved/ask': 'approve' },
           children: {
             'setDrafted[repo-api]/release': drafted('v2.0.0', 'api-1'),
             'setReleased[repo-api]/release': ended('deployed', 'v2.0.0')
@@ -364,7 +378,7 @@ describe('release-set', () => {
       Effect.gen(function* () {
         const ran = yield* run({
           input: { repositories },
-          answers: { 'setApproved/ask': 'Reject' },
+          answers: { 'setApproved/ask': 'reject' },
           children: bothDrafted
         })
 
@@ -384,7 +398,7 @@ describe('release-set', () => {
               { repoBindingId: 'repo-api', releaseScope, closesMission: true, reopened: true, branch: 'release/0.15' }
             ]
           },
-          answers: { 'setApproved/ask': 'Reject' },
+          answers: { 'setApproved/ask': 'reject' },
           children: { 'setDrafted[repo-api]/release': drafted('0.15.0', 'api-1') }
         })
 

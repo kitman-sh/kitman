@@ -352,6 +352,9 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | `lands` | `{ source, target }` | no | The branch an approval lands, and where, before the merge is tagged. |
 | `review` | `string` | no |  |
 | `head` | `string` | yes | The revision it releases: the one the gate proved, or the merge. |
+| `previousTag` | `string` | no | The previous release tag, null when this is the first release. |
+| `changeRequests` | `({ id, number, title, url, mergedAt, tasks })[]` | no | The ChangeRequests the release ships, shown in the decision body. |
+| `tasks` | `({ key, title })[]` | no | The Tasks the release ships, shown in the decision body. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -2229,7 +2232,7 @@ Not exported: another Step of [`kits/software-engineering/src/plan.ts`](../../ki
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `'Approve' \| 'Reject'` |
+| (untagged) | result | `'approve' \| 'reject'` |
 
 ### `reported`
 

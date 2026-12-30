@@ -3,6 +3,7 @@ import type { LoopOutline } from '@kitman/core/loop-outline'
 import { describe, expect, it, setDefaultTimeout } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Schema from 'effect/Schema'
 import { released } from './conductor'
 import deploy from './deploy'
@@ -147,11 +148,12 @@ const hotfix = {
 }
 
 /** A Deploy whose target runs a ChangeRequest its tag lacks. */
-const takingAway = (attended: boolean) =>
+const takingAway = (attended: boolean, answers: { readonly [step: string]: string } = {}) =>
   testLoop(deploy, {
     context: deployContext,
     attended,
     input: { tag: 'v1.4.0' },
+    answers,
     hostSteps: { target: production, 'target:claimed': production },
     comparisons: {
       'guard/compare': {
@@ -165,11 +167,12 @@ const takingAway = (attended: boolean) =>
   })
 
 /** A Deploy whose repository has no deploy command, and whose deploy Event never came. */
-const unreported = () =>
+const unreported = (answers: { readonly [step: string]: string } = {}) =>
   testLoop(deploy, {
     context: deployContext,
     attended: true,
     input: { tag: 'v1.4.0' },
+    answers,
     hostSteps: { target: { target: 'production' }, 'target:claimed': { target: 'production' } },
     commands: { 'run/command': { status: 'missing' } }
   })
@@ -218,13 +221,14 @@ const approving = () =>
       capabilities: ['ask'],
       run: () => Effect.as(approve({ tag: 'v1.4.0', notes: '- Saved carts', head: 'abc' }), {})
     }),
-    { input: {}, attended: true }
+    { input: {}, attended: true, answers: { 'approve/ask': 'release' } }
   )
 
 const settingApproved = () =>
   testLoop(releaseSet, {
     input: { repositories: [{ repoBindingId: 'repo-1' }] },
     attended: true,
+    answers: { 'setApproved/ask': 'approve' },
     context: { releaseTrigger: { trigger: 'mission', layer: 'mission' } },
     children: {
       'setDrafted[repo-1]/release': {
@@ -305,16 +309,16 @@ const releaseQuestions: readonly (Asked & {
     what: "Release's approval",
     loop: 'release',
     name: 'approve/ask',
-    options: ['Approve', 'Edit notes', 'Reject'],
-    recommended: 'Approve',
+    options: ['release', 'edit', 'reject'],
+    recommended: 'release',
     asking: approving
   },
   {
     what: "Release Set's approval",
     loop: 'release-set',
     name: 'setApproved/ask',
-    options: ['Approve', 'Reject'],
-    recommended: 'Approve',
+    options: ['approve', 'reject'],
+    recommended: 'approve',
     asking: settingApproved
   },
   {
@@ -330,26 +334,25 @@ const releaseQuestions: readonly (Asked & {
     what: "Deploy's take-away",
     loop: 'deploy',
     name: 'guard/take-away',
-    options: ['Deploy anyway', "Don't deploy"],
-    recommended: "Don't deploy",
-    asking: () => takingAway(true),
-    default: "Don't deploy"
+    options: ['deploy_anyway', 'dont_deploy'],
+    recommended: 'dont_deploy',
+    asking: () => takingAway(true, { 'guard/take-away': 'dont_deploy' })
   },
   {
     what: 'a promotion from stage to production',
     loop: 'deploy',
     name: 'promote:production',
-    options: ['Deploy to production', 'Stop here'],
-    recommended: 'Deploy to production',
-    asking: promoting
+    options: ['deploy', 'stop'],
+    recommended: 'deploy',
+    asking: () => promoting({ 'promote:production': 'deploy' })
   },
   {
     what: 'a failed deploy',
     loop: 'deploy',
     name: 'recover/ask:1',
-    options: ['Retry the deploy', 'Roll back to v1.3.2', 'Leave it'],
-    recommended: 'Retry the deploy',
-    asking: unreported
+    options: ['retry', 'rollback', 'leave'],
+    recommended: 'retry',
+    asking: () => unreported({ 'recover/ask:1': 'leave' })
   }
 ]
 
@@ -646,20 +649,52 @@ describe('a Question that tags or deploys', () => {
 
       if (promotion === undefined) throw new Error('No promotion is listed')
 
-      const pm = await Effect.runPromise(pmAskedOn(promotion, 'Deploy to production', [settings]))
+      const pm = await Effect.runPromise(pmAskedOn(promotion, 'deploy', [settings]))
       const [answer] = pm.answers
-      const ran = await Effect.runPromise(promoting(answer === undefined ? {} : { 'promote:production': answer }))
+
+      if (answer === undefined) {
+        const waits = await Effect.runPromise(
+          Effect.gen(function* () {
+            const running = yield* Effect.forkChild(promoting({}))
+
+            yield* Effect.sleep('20 millis')
+            const polled = running.pollUnsafe()
+
+            if (polled === undefined) yield* Fiber.interrupt(running)
+
+            return polled === undefined
+          })
+        )
+
+        expect(waits).toBe(true)
+        expect(reached).toEqual(['stage'])
+
+        return
+      }
+
+      const ran = await Effect.runPromise(promoting({ 'promote:production': answer }))
 
       expect(deployedTo(ran)).toEqual([...reached])
     }
   )
 
-  it('still takes "Don\'t deploy" and "Not now" when nobody answers', async () => {
-    const kept = await Effect.runPromise(takingAway(false))
+  it('waits on take-away and still takes "Not now" on ship when nobody answers', async () => {
+    const keptWaits = await Effect.runPromise(
+      Effect.gen(function* () {
+        const running = yield* Effect.forkChild(takingAway(false))
+
+        yield* Effect.sleep('20 millis')
+        const polled = running.pollUnsafe()
+
+        if (polled === undefined) yield* Fiber.interrupt(running)
+
+        return polled === undefined
+      })
+    )
+
     const merged = await Effect.runPromise(shipping(false))
 
-    expect(kept.answers).toEqual([{ step: 'guard/take-away', value: "Don't deploy" }])
-    expect(kept.commandLaunches).toEqual([])
+    expect(keptWaits).toBe(true)
     expect(merged.answers).toEqual([{ step: 'released/ship', value: 'Not now' }])
     expect(merged.childLaunches).toEqual([])
     expect(merged.result).toEqual(Exit.succeed({ status: 'merged' }))

@@ -196,7 +196,7 @@ const script = (input: Readonly<Record<string, string>>, more: Partial<TestLoopS
   comparisons: { 'cut/contents': breaking },
   verifications: { 'gate/verify': { revision: 'gated-1', tree: 't1', passed: true, checks: [] } },
   outputs: { 'notes/draft': { title: 'Release', notes: '- Drop the v1 API (!41)' } },
-  answers: { 'approve/ask': 'Approve' },
+  answers: { 'approve/ask': 'release' },
   activities: {
     artifact: { run: () => Effect.succeed({ artifactId: 'artifact-1' }) },
     release: {

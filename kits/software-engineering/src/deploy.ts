@@ -19,6 +19,7 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { clipDecisionText, decisionTable } from './decision-table'
 import { isGrantRefusal } from './delivery-grant-refusal'
 
 /** The Deploy Target a deploy goes to when it names none. */
@@ -133,11 +134,9 @@ const changeLine = (change: ComparedChange) => {
 
 const changeRequests = (count: number) => (count === 1 ? 'a ChangeRequest' : `${count} ChangeRequests`)
 
-const takeAwayOptions = ['Deploy anyway', "Don't deploy"] as const
-
 /**
  * Compares the tag with what the target runs and, when the target runs ChangeRequests the tag lacks, asks whether to
- * deploy over them. It recommends not to, takes that when nobody answers, and has no full-auto answer.
+ * deploy over them. It recommends not to, waits when nobody answers, and has no full-auto answer.
  */
 export const guard = step('guard', {
   payload: {
@@ -156,22 +155,49 @@ export const guard = step('guard', {
       const truncated = compared.truncated === true
 
       const answer = yield* ask('take-away', {
-        prompt: [
+        question: [
           `${target} runs ${running}, which has ${changeRequests(takesAway.length)} ${tag} lacks. Deploying ${tag} takes ${takesAway.length === 1 ? 'it' : 'them'} away from ${target}, while its database keeps what their migrations changed:`,
           takesAway.map(changeLine).join('\n') + (truncated ? '\n- and more the list stops short of' : ''),
           `Deploy ${tag} to ${target} anyway?`
         ].join('\n\n'),
+        body: [
+          decisionTable(
+            ['ChangeRequest', 'Title', 'Tasks'],
+            takesAway.map(change => [
+              `!${change.number}`,
+              change.title,
+              change.tasks.map(task => task.key).join(', ') || '—'
+            ]),
+            truncated ? ['and more', 'The list stops short', '—'] : undefined
+          )
+        ],
         options: [
-          { value: 'Deploy anyway', description: `Takes that work away from ${target}.` },
-          { value: "Don't deploy", description: `Leaves ${target} running ${running}.` }
-        ] satisfies { readonly value: (typeof takeAwayOptions)[number]; readonly description: string }[],
-        recommended: "Don't deploy",
-        recommendationReason: `${tag} looks cut from another branch; release a tag that holds this work too, or deploy it as a rollback.`,
-        default: "Don't deploy",
-        timeout: '1 day'
+          {
+            id: 'deploy_anyway',
+            label: 'Deploy anyway',
+            action: clipDecisionText(`Deploy ${tag}`, 60),
+            consequence: `Takes that work away from ${target}.`
+          },
+          {
+            id: 'dont_deploy',
+            label: "Don't deploy",
+            consequence: `Leaves ${target} running ${running}.`
+          }
+        ],
+        recommendation: {
+          option: 'dont_deploy',
+          why: `${tag} looks cut from another branch; release a tag that holds this work too, or deploy it as a rollback.`
+        },
+        kind: 'irreversible',
+        unanswered: { waits: true }
       })
 
-      return answer === 'Deploy anyway' ? new Cleared({ takesAway }) : new Held({ takesAway, truncated })
+      switch (answer) {
+        case 'deploy_anyway':
+          return new Cleared({ takesAway })
+        case 'dont_deploy':
+          return new Held({ takesAway, truncated })
+      }
     })
 })
 
@@ -288,30 +314,46 @@ const deployRefused = 'DeployRefused'
 /** The code of a deploy whose changed deploy files a person refused. */
 const deployNotApproved = 'DeployNotApproved'
 
-const deployOptions = (target: string) => [`Deploy to ${target}`, 'Stop here'] as const
-
 /** Asks a person about a deploy Kitman refused as no delivery grant covers it; undefined once they say to deploy. */
-const refusedByPerson = (tag: string, target: string, ungranted: StepFailed) => {
-  const [deploy, stop] = deployOptions(target)
-
-  return ask(`grant-fallback:${target}`, {
-    prompt: `Kitman refused to deploy ${tag} to ${target}: ${ungranted.reason}\n\nDeploy it anyway?`,
-    options: [
-      { value: deploy, description: `Deploys ${tag} to ${target} on your word.` },
-      { value: stop, description: `Leaves ${target} as it is.` }
+const refusedByPerson = (tag: string, target: string, previous: string | undefined, ungranted: StepFailed) =>
+  ask(`grant-fallback:${target}`, {
+    question: `Kitman refused to deploy ${tag} to ${target}: ${ungranted.reason}\n\nDeploy it anyway?`,
+    body: [
+      decisionTable(
+        ['Field', 'Value'],
+        [['Tag', tag], ['Target', target], ...(previous === undefined ? [] : [['Replaces', previous]])]
+      )
     ],
-    recommended: deploy,
-    recommendationReason: `${tag} is released and ready to deploy; only the approval is missing.`,
-    default: null,
-    humanOnly: true
+    options: [
+      {
+        id: 'deploy',
+        label: `Deploy to ${target}`,
+        action: clipDecisionText(`Deploy to ${target}`, 60),
+        consequence: `Deploys ${tag} to ${target} on your word.`
+      },
+      {
+        id: 'stop',
+        label: 'Stop here',
+        consequence: `Leaves ${target} as it is.`
+      }
+    ],
+    recommendation: {
+      option: 'deploy',
+      why: `${tag} is released and ready to deploy; only the approval is missing.`
+    },
+    kind: 'person_approval',
+    humanOnly: true,
+    unanswered: { waits: true }
   }).pipe(
-    Effect.map(answer =>
-      answer === deploy
-        ? undefined
-        : new Refused({ reason: `A person chose not to deploy ${tag} to ${target}: ${ungranted.reason}` })
-    )
+    Effect.map(answer => {
+      switch (answer) {
+        case 'deploy':
+          return undefined
+        case 'stop':
+          return new Refused({ reason: `A person chose not to deploy ${tag} to ${target}: ${ungranted.reason}` })
+      }
+    })
   )
-}
 
 /**
  * Runs the repository's `deploy` command as `deploy <tag> [previous]` with `KITMAN_DEPLOY_TARGET` naming the target,
@@ -346,7 +388,7 @@ export const ran = step('run', {
           Effect.gen(function* () {
             if (agreed) return yield* ungranted
 
-            const refused = yield* refusedByPerson(tag, target, ungranted)
+            const refused = yield* refusedByPerson(tag, target, previous, ungranted)
 
             if (refused !== undefined) return { status: 'not_approved' as const, outcome: refused }
             agreed = true
@@ -415,11 +457,6 @@ export class Recovered extends Schema.TaggedClass<Recovered>()('Recovered', {
   left: Schema.Boolean
 }) {}
 
-const recovery = (previous: string | undefined) =>
-  previous === undefined
-    ? (['Retry the deploy', 'Leave it'] as const)
-    : (['Retry the deploy', `Roll back to ${previous}`, 'Leave it'] as const)
-
 /** Why a rerun did not start, or `undefined` once it did. */
 const whyNotStarted = (rerun: ReturnType<typeof rerunPipeline>) =>
   rerun.pipe(
@@ -427,10 +464,85 @@ const whyNotStarted = (rerun: ReturnType<typeof rerunPipeline>) =>
     Effect.catchTag('StepFailed', error => Effect.succeed(error.reason))
   )
 
+const askRecovery = (params: {
+  readonly round: number
+  readonly tag: string
+  readonly target: string
+  readonly previous: string | undefined
+  readonly status: 'failed' | 'timed_out'
+  readonly refused: string | undefined
+}) => {
+  const { round, tag, target, previous, status, refused } = params
+
+  const body = [
+    decisionTable(
+      ['Field', 'Value'],
+      [
+        ['Tag', tag],
+        ['Target', target],
+        ['Result', status === 'timed_out' ? 'Did not report in time' : 'Failed to deploy'],
+        ...(previous === undefined ? [] : [['Previous tag', previous]]),
+        ...(refused === undefined ? [] : [['Last rerun', refused]])
+      ]
+    )
+  ]
+
+  const question = `${tag} ${status === 'timed_out' ? 'did not report a deploy in time' : 'failed to deploy'}. ${refused === undefined ? '' : `${refused}. `}What now?`
+
+  const recommendation =
+    refused === undefined
+      ? {
+          option: 'retry' as const,
+          why: 'A failed or late deploy is often passing, and a retry runs only the failed jobs of the same tag.'
+        }
+      : {
+          option: 'leave' as const,
+          why: 'The forge would not run it again before what stopped it is put right.'
+        }
+
+  const retryOption = {
+    id: 'retry' as const,
+    label: 'Retry the deploy',
+    action: clipDecisionText(`Retry ${tag}`, 60),
+    consequence: `Runs the failed pipeline jobs of ${tag} again and waits for its deploy.`
+  }
+
+  const leaveOption = {
+    id: 'leave' as const,
+    label: 'Leave it',
+    consequence: `${target} is left without retrying or rolling back ${tag}.`
+  }
+
+  return previous === undefined
+    ? ask(`ask:${round}`, {
+        question,
+        body,
+        options: [retryOption, leaveOption] as const,
+        recommendation,
+        unanswered: { waits: true }
+      })
+    : ask(`ask:${round}`, {
+        question,
+        body,
+        options: [
+          retryOption,
+          {
+            id: 'rollback' as const,
+            label: `Roll back to ${previous}`,
+            action: clipDecisionText(`Roll back to ${previous}`, 60),
+            consequence: `Runs ${previous}'s pipeline again in full and waits for its deploy.`
+          },
+          leaveOption
+        ] as const,
+        recommendation,
+        unanswered: { waits: true }
+      })
+}
+
 /**
- * Asks, with no default, what to do about a deploy that failed or did not report in time: retry it (it runs the tag's
- * failed pipeline jobs again and waits), roll back to what the target ran (it runs that tag's pipeline again in full and
- * waits for its deploy), or leave it. When the forge does not run either again, it says why and
+ * Asks, waiting for a person, what to do about a deploy that failed or did not report in time: retry it (it runs the
+ * tag's failed pipeline jobs again and waits), roll back to what the target ran (it runs that tag's pipeline again in
+ * full and waits for its deploy), or leave it. When the forge does not run either again, it says why and
  * asks again.
  */
 export const recovered = step('recover', {
@@ -448,78 +560,68 @@ export const recovered = step('recover', {
       let refused: string | undefined
 
       for (let round = 1; ; round++) {
-        const answer = yield* ask(`ask:${round}`, {
-          prompt: `${tag} ${status === 'timed_out' ? 'did not report a deploy in time' : 'failed to deploy'}. ${refused === undefined ? '' : `${refused}. `}What now?`,
-          options: recovery(previous),
-          ...(refused === undefined
-            ? {
-                recommended: 'Retry the deploy' as const,
-                recommendationReason:
-                  'A failed or late deploy is often passing, and a retry runs only the failed jobs of the same tag.'
-              }
-            : {
-                recommended: 'Leave it' as const,
-                recommendationReason: 'The forge would not run it again before what stopped it is put right.'
-              }),
-          // Waits for a person, so Leave it is always their choice.
-          default: null
-        })
+        const answer = yield* askRecovery({ round, tag, target, previous, status, refused })
 
         const settled = status === 'failed' ? 'deploy_failed' : 'timed_out'
 
-        if (answer === 'Leave it')
-          return new Recovered({
-            status: settled,
-            reason: `${tag} was left undeployed${refused === undefined ? '' : `. ${refused}`}`,
-            left: true
-          })
-
-        if (answer === 'Retry the deploy') {
-          const notRetried = yield* rerunPipeline(`rerun:${round}`, { ref: tag }).pipe(whyNotStarted)
-
-          refused = notRetried === undefined ? undefined : `The retry did not start: ${notRetried}`
-
-          if (refused !== undefined) continue
-          const again = yield* reported(`retry:${round}`, tag, target, wait)
-
-          // A `rolled_back` Event of `tag` leaves the target running `tag`, as on the first wait.
-          if (again.status === 'deployed' || again.status === 'rolled_back')
+        switch (answer) {
+          case 'leave':
             return new Recovered({
-              status: 'deployed',
-              reason: `${tag} deployed${again.status === 'rolled_back' ? ', as a rollback' : ''}`,
-              retried: again.status,
-              left: false
+              status: settled,
+              reason: `${tag} was left undeployed${refused === undefined ? '' : `. ${refused}`}`,
+              left: true
             })
 
-          if (again.status === 'rollback_failed')
-            return new Recovered({
-              status: 'rollback_failed',
-              reason: `${tag} failed to deploy again, and so did its rollback`,
-              left: false
-            })
-          status = again.status === 'timed_out' ? 'timed_out' : 'failed'
-          continue
+          case 'retry': {
+            const notRetried = yield* rerunPipeline(`rerun:${round}`, { ref: tag }).pipe(whyNotStarted)
+
+            refused = notRetried === undefined ? undefined : `The retry did not start: ${notRetried}`
+
+            if (refused !== undefined) continue
+            const again = yield* reported(`retry:${round}`, tag, target, wait)
+
+            // A `rolled_back` Event of `tag` leaves the target running `tag`, as on the first wait.
+            if (again.status === 'deployed' || again.status === 'rolled_back')
+              return new Recovered({
+                status: 'deployed',
+                reason: `${tag} deployed${again.status === 'rolled_back' ? ', as a rollback' : ''}`,
+                retried: again.status,
+                left: false
+              })
+
+            if (again.status === 'rollback_failed')
+              return new Recovered({
+                status: 'rollback_failed',
+                reason: `${tag} failed to deploy again, and so did its rollback`,
+                left: false
+              })
+            status = again.status === 'timed_out' ? 'timed_out' : 'failed'
+            continue
+          }
+
+          case 'rollback': {
+            const to = previous ?? tag
+
+            const notRolledBack = yield* rerunPipeline(`redeploy:${round}`, { ref: to, all: true }).pipe(whyNotStarted)
+
+            refused = notRolledBack === undefined ? undefined : `The rollback to ${to} did not start: ${notRolledBack}`
+
+            if (refused !== undefined) continue
+            const back = yield* reported(`rollback:${round}`, to, target, wait)
+
+            if (back.status === 'deployed' || back.status === 'rolled_back')
+              return new Recovered({ status: 'rolled_back', reason: `Rolled back to ${to}`, to, left: false })
+
+            if (back.status === 'rollback_failed')
+              return new Recovered({
+                status: 'rollback_failed',
+                reason: `The rollback to ${to} failed, and so did its own rollback`,
+                left: false
+              })
+            status = back.status === 'timed_out' ? 'timed_out' : 'failed'
+            continue
+          }
         }
-
-        const to = previous ?? tag
-
-        const notRolledBack = yield* rerunPipeline(`redeploy:${round}`, { ref: to, all: true }).pipe(whyNotStarted)
-
-        refused = notRolledBack === undefined ? undefined : `The rollback to ${to} did not start: ${notRolledBack}`
-
-        if (refused !== undefined) continue
-        const back = yield* reported(`rollback:${round}`, to, target, wait)
-
-        if (back.status === 'deployed' || back.status === 'rolled_back')
-          return new Recovered({ status: 'rolled_back', reason: `Rolled back to ${to}`, to, left: false })
-
-        if (back.status === 'rollback_failed')
-          return new Recovered({
-            status: 'rollback_failed',
-            reason: `The rollback to ${to} failed, and so did its own rollback`,
-            left: false
-          })
-        status = back.status === 'timed_out' ? 'timed_out' : 'failed'
       }
     })
 })
@@ -689,21 +791,58 @@ const deployTo = ({ tag, target, rollback, repository, ...one }: OneDeploy, prom
   })
 
 /** Asks whether to go on to the next target; a full-auto Team goes on. */
-const goOn = (tag: string, from: string, to: string, ranBefore: boolean) => {
-  const [deploy, stop] = deployOptions(to)
-
-  return ask(`promote:${to}`, {
-    prompt: `${tag} ${ranBefore ? 'runs on' : 'deployed to'} ${from}. Deploy it to ${to} next?`,
-    options: [
-      { value: deploy, description: `Deploys ${tag} to ${to}.` },
-      { value: stop, description: `Leaves ${to} as it is, and ${from} running ${tag}.` }
+const goOn = (
+  tag: string,
+  from: string,
+  to: string,
+  ranBefore: boolean,
+  replaces: string | undefined,
+  lastResult: string
+) =>
+  ask(`promote:${to}`, {
+    question: `${tag} ${ranBefore ? 'runs on' : 'deployed to'} ${from}. Deploy it to ${to} next?`,
+    body: [
+      decisionTable(
+        ['Field', 'Value'],
+        [
+          ['Target', to],
+          ['Release to deploy', tag],
+          ['Replaces', replaces ?? 'none'],
+          ['Previous target', from],
+          ['Last deploy result', lastResult]
+        ]
+      )
     ],
-    recommended: deploy,
-    recommendationReason: `${tag} ${ranBefore ? 'runs on' : 'deployed to'} ${from} as it should.`,
-    default: null,
-    auto: deploy
-  }).pipe(Effect.map(answer => answer === deploy))
-}
+    options: [
+      {
+        id: 'deploy',
+        label: `Deploy to ${to}`,
+        action: clipDecisionText(`Deploy to ${to}`, 60),
+        consequence: `Deploys ${tag} to ${to}.`
+      },
+      {
+        id: 'stop',
+        label: 'Stop here',
+        consequence: `Leaves ${to} as it is, and ${from} running ${tag}.`
+      }
+    ],
+    recommendation: {
+      option: 'deploy',
+      why: `${tag} ${ranBefore ? 'runs on' : 'deployed to'} ${from} as it should.`
+    },
+    kind: 'irreversible',
+    unanswered: { waits: true },
+    auto: 'deploy'
+  }).pipe(
+    Effect.map(answer => {
+      switch (answer) {
+        case 'deploy':
+          return true
+        case 'stop':
+          return false
+      }
+    })
+  )
 
 /** Deploys one target of a promotion, its Steps named under it, such as `promote[staging]/run`. */
 export const promotedTo = step('promote', {
@@ -741,10 +880,12 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
     const ranOn = path[runsTag - 1]
     let ended: DeployOutput | undefined
 
-    for (const target of pending) {
+    for (const [index, target] of pending.entries()) {
       const from = ended?.target ?? ranOn
+      const replaces = states[runsTag + index]?.running?.tag
+      const lastResult = ended === undefined ? `already running ${tag}` : `${ended.status}: ${ended.reason}`
 
-      if (from !== undefined && !(yield* goOn(tag, from, target, ended === undefined)))
+      if (from !== undefined && !(yield* goOn(tag, from, target, ended === undefined, replaces, lastResult)))
         return {
           ...(ended ?? { status: done, tag, target: from }),
           reason:
