@@ -4470,6 +4470,93 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  it.live('ships the work of a merged Conductor only while merges wait for a drain Release on its branch', () =>
+    Effect.gen(function* () {
+      for (const { status, targetBranch, waits, child, ships } of [
+        { status: 'merged', targetBranch: 'main', waits: true, child: false, ships: true },
+        { status: 'merged', targetBranch: 'main', waits: true, child: true, ships: true },
+        { status: 'open', targetBranch: 'main', waits: true, child: false, ships: false },
+        { status: 'merged', targetBranch: 'main', waits: false, child: false, ships: false },
+        { status: 'merged', targetBranch: 'release/1.x', waits: true, child: false, ships: false }
+      ] as const) {
+        const space = yield* run(workspace)
+        const now = toDate(wallClockMillis())
+        const landing = `${space.id}-landing`
+        const waiting = `${space.id}-waiting`
+
+        const changeRequest = (id: string, state: 'open' | 'merged', branch: string) => ({
+          id,
+          workspaceId: space.id,
+          teamId: space.teamId,
+          repoBindingId: space.repoBindingId,
+          provider: 'gitlab' as const,
+          host: 'gitlab.com',
+          owner: space.id,
+          repositoryName: 'platform',
+          providerRepositoryId: `${space.id}/platform`,
+          url: `https://gitlab.com/${space.id}/platform/-/merge_requests/${id}`,
+          externalId: id,
+          title: id,
+          sourceBranch: id,
+          targetBranch: branch,
+          status: state,
+          ...(state === 'merged' ? { mergeRevision: digestSha256(id, 'hex').slice(0, 40), mergedAt: now } : undefined),
+          lastObservedAt: now,
+          createdByActorType: 'agent' as const,
+          createdByActorId: 'run:build',
+          createdAt: now,
+          updatedAt: now
+        })
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db
+              .insert(changeRequests)
+              .values([changeRequest(landing, status, targetBranch), changeRequest(waiting, 'merged', 'main')])
+
+            if (waits)
+              yield* db.insert(releaseDrainMerges).values({
+                changeRequestId: waiting,
+                repoBindingId: space.repoBindingId,
+                dueAt: toDate(now.getTime() + 2 * 3_600_000),
+                createdAt: now
+              })
+          })
+        )
+
+        const build = yield* run(stepping(space, hoursAgo(4)))
+
+        const conductor = yield* run(
+          openRun(space, hoursAgo(1), { loopId: 'conductor', input: { changeRequestId: landing } })
+        )
+
+        const queued = child ? yield* run(openRun(space, hoursAgo(1), { parent: conductor })) : conductor
+
+        yield* run(agentStep(space, queued))
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(workUnits)
+              .set({ overdueSince: hoursAgo(1) })
+              .where(eq(workUnits.runId, build))
+          )
+        )
+
+        const claimed = yield* run(runner(space).claim())
+
+        expect({ status, targetBranch, waits, child, claimed: claimed?.runId }).toEqual({
+          status,
+          targetBranch,
+          waits,
+          child,
+          claimed: ships ? queued : build
+        })
+      }
+    })
+  )
+
   it.live('shows a queued Run its place in the queue and what is ahead of it, and moves it up as work is claimed', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
