@@ -130,6 +130,17 @@ export const fakeKitman = (
 
     if (route === 'GET /v1/workspaces/ws-1/runners') return Response.json({ items: runners })
 
+    const removed = /^DELETE \/v1\/runners\/([^/]+)$/u.exec(route)?.[1]
+
+    if (removed !== undefined) {
+      const index = runners.findIndex(({ id }) => id === removed)
+
+      if (index === -1) return Response.json({ error: { code: 'not_found' } }, { status: 404 })
+      runners.splice(index, 1)
+
+      return Response.json({ removed: true })
+    }
+
     const runnerRoute = /^POST \/v1\/runners\/([^/]+)\/(heartbeat|credential)$/u.exec(route)
 
     if (runnerRoute !== null) {

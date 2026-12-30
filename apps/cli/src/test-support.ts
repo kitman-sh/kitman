@@ -35,6 +35,7 @@ import {
   RunnerStepContainers
 } from './commands'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
+import { RunnerWork } from './runner-work'
 
 export type CliTestServices = BunServices.BunServices | Scope.Scope
 
@@ -57,6 +58,7 @@ export function cliTest<A, E>(
       Effect.provideService(RunnerMachine, Effect.succeed(plainMachine)),
       Effect.provideService(RunnerSupervision, 'none'),
       Effect.provideService(RunnerDockerDaemon, { kind: 'none' }),
+      Effect.provideService(RunnerWork, { running: () => Effect.succeed(0), end: () => Effect.succeed([]) }),
       Effect.provideService(RunnerStepContainers, () => Effect.succeed(noDockerContainers)),
       Effect.provideService(
         RunnerDiskSpaceMeter,
