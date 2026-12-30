@@ -417,15 +417,17 @@ const barredFromVm = (step: {
   return step.sandbox === null ? undefined : 'docker_agent'
 }
 
-/** What a Run's own sandbox asks of an agent Step's Runner: nothing of one that runs no agent. */
+/**
+ * What a Run's own sandbox asks of an agent Step's Runner: nothing of finished work, which runs no agent. `applyChange`
+ * starts one on a conflict.
+ */
 export const agentStepRunSandbox = (
   step: Parameters<typeof barredFromVm>[0] & {
-    readonly appliesChange: boolean
     readonly finishedWork: boolean
     readonly runSandbox: RunSandbox | null
   }
 ): Pick<WorkNeed, 'runSandbox' | 'barredFromVm'> => {
-  if (step.runSandbox === null || step.appliesChange || step.finishedWork) return {}
+  if (step.runSandbox === null || step.finishedWork) return {}
   const barred = step.runSandbox === 'vm' ? barredFromVm(step) : undefined
 
   return { runSandbox: step.runSandbox, ...(barred === undefined ? undefined : { barredFromVm: barred }) }

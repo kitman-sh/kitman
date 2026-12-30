@@ -8,7 +8,7 @@ import type {
   WorkSize
 } from '@kitman/core'
 import type { runVerifications } from '@kitman/db'
-import { not, or, type SQL } from 'drizzle-orm'
+import { and, not, or, type SQL } from 'drizzle-orm'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import { expectedSize } from '../expected-size'
@@ -45,13 +45,15 @@ export const offeredOutsideEnvironments = (
     readonly startedIn: (sandbox: RunSandbox) => SQL | undefined
   }
 ) => {
+  const inVm = offered.startedIn('vm')
+  const outsideVmRuns = inVm === undefined ? undefined : not(inVm)
+
   if (offered.without === true || leavesOut(claim, work))
-    return or(offered.needsNone, offered.goesOn, offered.startedIn('current'))
+    return or(and(offered.needsNone, outsideVmRuns), offered.goesOn, offered.startedIn('current'))
 
   if (claim.withoutEnvironments !== true && claim.withoutVmRuns !== true) return undefined
-  const inVm = offered.startedIn('vm')
 
-  return inVm === undefined ? undefined : or(not(inVm), offered.goesOn)
+  return outsideVmRuns === undefined ? undefined : or(outsideVmRuns, offered.goesOn)
 }
 
 /** The first work in line that needs an Environment does not fit: the claim is made again without any that needs one. */

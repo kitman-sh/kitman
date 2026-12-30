@@ -851,7 +851,7 @@ export const VerificationWorkUnit = Schema.Struct({
   repoBinding: WorkUnitRepoBinding,
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
-  /** The sandbox its Run was started in, over what the Runner's settings say. */
+  /** The sandbox its Run was started in, over what the Runner's settings say; left out for work that does not cover. */
   runSandbox: Schema.optionalKey(RunSandbox),
   /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
   deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),

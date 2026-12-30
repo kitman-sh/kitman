@@ -656,7 +656,8 @@ an [Engine](#the-engine), an image to boot, or for agents `ANTHROPIC_API_KEY` an
 
 A person can start one Run with `sandbox` `vm` or `current` (`runs.start`, `kitman run start --sandbox`), whatever its
 Runner is set to. Its agents and checks, and those of its Child Runs, then run in `vm`, or in the Runner's backend other
-than `vm`. Loop programs and Docker image builds run where they did.
+than `vm`. So does a Step that applies a change, as a conflict starts an agent. Loop programs, Docker image builds, deploys
+and what only reads the repository run where they did, on any Runner that runs them.
 
 - A Runner reports what it offers such a Run in `capabilities.runSandboxes`: for `vm` and `current` the Harnesses it starts
   agents on, and where it runs checks. It offers `current` on the host only when its own settings say `host`. A Runner that

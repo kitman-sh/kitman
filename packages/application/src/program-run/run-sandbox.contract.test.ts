@@ -6,15 +6,16 @@ import {
   type Event,
   type RunnerExecutionBackend,
   type RunnerRunSandboxes,
+  type ResourcePool,
   type RunSandbox,
   sandboxOfNode
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
-import { currentDate } from '@kitman/core/time'
-import { runs } from '@kitman/db'
-import { eq } from 'drizzle-orm'
+import { currentDate, toDate, wallClockMillis } from '@kitman/core/time'
+import { runs, runVerifications, stepAttempts, workUnits } from '@kitman/db'
+import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import { beforeAll } from 'vitest'
+import { afterEach, beforeAll } from 'vitest'
 import { deployedLoop } from '../deployed-loop.test-support'
 import {
   contract,
@@ -41,9 +42,31 @@ contract('a Run in a chosen backend', () => {
         workspaceId,
         digest: digestSha256(checkingLoop, 'hex'),
         loopSlug: checkingLoop,
-        manifest: { id: checkingLoop, capabilities: ['agent_work', 'call', 'verify'], checkout: 'write' },
+        manifest: {
+          id: checkingLoop,
+          capabilities: ['agent_work', 'call', 'verify', 'publish_release', 'run_command'],
+          checkout: 'write'
+        },
         bundle: 'checking'
       })
+    )
+  )
+
+  // As `createProgramRunHarness` does with agent Steps: one left active would come up in a later test's claims.
+  afterEach(() =>
+    runtime.runPromise(
+      withDb(db =>
+        db
+          .update(workUnits)
+          .set({ status: 'canceled', settledAt: toDate(wallClockMillis()) })
+          .where(
+            and(
+              eq(workUnits.workspaceId, workspaceId),
+              eq(workUnits.kind, 'verification'),
+              eq(workUnits.status, 'active')
+            )
+          )
+      )
     )
   )
 
@@ -93,21 +116,36 @@ contract('a Run in a chosen backend', () => {
       return { step: step.stepAttemptId, check: check.verificationId }
     })
 
-  const claimCheck = (environment: EnvironmentClaim) =>
+  const claimCheck = (environment: EnvironmentClaim, pool: ResourcePool = 'compute') =>
     withStore(store =>
       store.claimVerification({
         ...environment,
         workspaceId,
-        pool: 'compute',
+        pool,
         teamIds: [teamId],
         runnerId,
         runnerReplicaId: replicaA,
         capacitySlot: 'slot-1',
         idempotencyKey: createId(),
         leaseDurationSeconds: 60,
-        readsProfiles: true
+        readsProfiles: true,
+        deploys: true,
+        resolves: true,
+        runsCommands: true
       })
     )
+
+  type ClaimedCheck = NonNullable<Effect.Success<ReturnType<typeof claimCheck>>>
+
+  const checkLease = ({ verification, unit }: ClaimedCheck): ProgramLease => ({
+    workUnitId: verification.id,
+    leaseOwnerId: unit.leaseOwnerId ?? '',
+    runnerReplicaId: unit.leaseRunnerReplicaId ?? '',
+    leaseId: unit.leaseId ?? '',
+    attempt: verification.attempt,
+    fencingToken: unit.fencingToken ?? '',
+    capacitySlot: unit.capacitySlot ?? ''
+  })
 
   /** Every agent Step and check a Runner that says `environment` of itself is offered. */
   const offeredTo = (environment: EnvironmentClaim) =>
@@ -332,6 +370,163 @@ contract('a Run in a chosen backend', () => {
     })
   )
 
+  const unrestrictedWork = [
+    ['deploy', 'compute', { deploy: { tag: 'v3.0.0' } }],
+    ['`deploy` command', 'compute', { revision: 'abc123', command: { run: 'deploy' } }],
+    ['resolve', 'io', { resolve: { revisions: ['main'] } }]
+  ] as const
+
+  it.live.each(unrestrictedWork)(
+    'offers the %s of a Run started with `vm` to a Runner without it, to run as its settings say',
+    ([, pool, asked]) =>
+      Effect.gen(function* () {
+        const started = yield* run(start('vm'))
+        const lease = leaseOf(yield* run(claimRun(started.id)))
+
+        const { verificationId } = yield* run(
+          withStore(store =>
+            store.startVerification(lease, {
+              step: 'unrestricted',
+              deferredName: 'unrestricted/unrestricted',
+              repoBindingId: `${id}-repo`,
+              ...asked
+            })
+          )
+        )
+
+        const claimed = yield* run(claimCheck({}, pool))
+
+        expect(claimed?.verification.id).toBe(verificationId)
+        expect(claimed?.runSandbox).toBeUndefined()
+      })
+  )
+
+  it.live('tells the Runner of a check the sandbox its Run was started in', () =>
+    Effect.gen(function* () {
+      const { check } = yield* run(work((yield* run(start('vm'))).id))
+      const claimed = yield* run(claimCheck({ runSandboxes: runsIn('vm') }))
+
+      expect(claimed?.verification.id).toBe(check)
+      expect(claimed?.runSandbox).toBe('vm')
+    })
+  )
+
+  it.live('offers a Step that applies a change, which starts an agent on a conflict, only where its Run works', () =>
+    Effect.gen(function* () {
+      const { step } = yield* run(work((yield* run(start('vm'))).id))
+
+      yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            const [launched] = yield* db.select().from(stepAttempts).where(eq(stepAttempts.id, step))
+
+            if (launched?.launchJson == null) return yield* Effect.die('the Step has no launch')
+            yield* db
+              .update(stepAttempts)
+              .set({ launchJson: { ...launched.launchJson, applyChange: { revision: 'a'.repeat(40) } } })
+              .where(eq(stepAttempts.id, step))
+          })
+        )
+      )
+
+      const claimedBy = (environment: EnvironmentClaim) =>
+        Effect.map(
+          run(claimStep({ harnesses: ['claude'], appliesChanges: true, environment })),
+          claimed => claimed?.attempt.id
+        )
+
+      const vmsWait: EnvironmentClaim = { inEnvironments: ['agents'], withoutEnvironments: true }
+
+      expect(yield* claimedBy({})).toBeUndefined()
+      expect(yield* claimedBy({ runSandboxes: runsIn('current') })).toBeUndefined()
+      expect(yield* claimedBy({ runSandboxes: runsIn('vm'), withoutVmRuns: true })).toBeUndefined()
+      expect(yield* claimedBy({ runSandboxes: runsIn('vm'), ...vmsWait })).toBeUndefined()
+      expect(yield* claimedBy({ runSandboxes: runsIn('vm') })).toBe(step)
+    })
+  )
+
+  const checkRow = (checkId: string) =>
+    withDb(db => db.select().from(runVerifications).where(eq(runVerifications.id, checkId))).pipe(
+      Effect.map(([row]) => row)
+    )
+
+  /** Claims the check of a new Run, whose Runner then says it runs in `vm`. */
+  const checkInVm = Effect.gen(function* () {
+    const started = yield* start('vm')
+    const { check } = yield* work(started.id)
+    const claimed = yield* claimCheck({ runSandboxes: runsIn('vm') })
+
+    if (claimed?.verification.id !== check) return yield* Effect.die('the Runner was not offered the check')
+    yield* withStore(store => store.heartbeatVerification(checkLease(claimed), 60, 'vm'))
+
+    return { runId: started.id, check }
+  })
+
+  const loseLease = (checkId: string) =>
+    withDb(db =>
+      db
+        .update(workUnits)
+        .set({ leaseExpiresAt: toDate(wallClockMillis() - 60_000) })
+        .where(eq(workUnits.id, checkId))
+    )
+
+  it.live('forgets what a check ran in once its Runner is lost and it is to run again', () =>
+    Effect.gen(function* () {
+      const { check } = yield* run(checkInVm)
+      expect(yield* run(checkRow(check))).toMatchObject({ attempt: 1, ranIn: 'vm' })
+
+      yield* run(loseLease(check))
+      yield* run(claimCheck({ runSandboxes: runsIn('vm') }))
+
+      expect(yield* run(checkRow(check))).toMatchObject({ attempt: 2, ranIn: null })
+    })
+  )
+
+  it.live('keeps what finished work ran in while it is only pushed again', () =>
+    Effect.gen(function* () {
+      const { check } = yield* run(checkInVm)
+
+      yield* run(
+        withDb(db =>
+          db
+            .update(runVerifications)
+            .set({
+              heldWorkJson: {
+                ref: 'refs/kitman/checkpoints/held',
+                revision: 'a'.repeat(40),
+                evidence: { head: { revision: 'a'.repeat(40), tree: 'b'.repeat(40), checks: [] } }
+              }
+            })
+            .where(eq(runVerifications.id, check))
+        )
+      )
+      yield* run(loseLease(check))
+      yield* run(withStore(store => store.reofferExpiredLeases()))
+      yield* run(claimCheck({ runSandboxes: runsIn('vm') }))
+
+      expect((yield* run(checkRow(check)))?.ranIn).toBe('vm')
+    })
+  )
+
+  it.live('forgets what a failed check ran in when its Run is resumed', () =>
+    Effect.gen(function* () {
+      const { runId, check } = yield* run(checkInVm)
+
+      yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            yield* db.update(runVerifications).set({ status: 'failed' }).where(eq(runVerifications.id, check))
+            yield* db.update(workUnits).set({ status: 'failed' }).where(eq(workUnits.id, check))
+            yield* db.update(runs).set({ status: 'failed' }).where(eq(runs.id, runId))
+          })
+        )
+      )
+      yield* run(withOperations(operations => operations.resume(runId)))
+
+      expect(yield* run(checkRow(check))).toMatchObject({ status: 'waiting', ranIn: null })
+    })
+  )
+
   it.live('shows what the Steps and checks of two Runs on one Runner ran in', () =>
     Effect.gen(function* () {
       const both: EnvironmentClaim = {
@@ -348,21 +543,7 @@ contract('a Run in a chosen backend', () => {
 
           if (step === undefined || check === undefined) return yield* Effect.die('the Runner was offered no work')
           yield* withStore(store => store.heartbeatAgentStep(stepLease(step), 60, { ranIn }))
-          yield* withStore(store =>
-            store.heartbeatVerification(
-              {
-                workUnitId: check.verification.id,
-                leaseOwnerId: check.unit.leaseOwnerId ?? '',
-                runnerReplicaId: check.unit.leaseRunnerReplicaId ?? '',
-                leaseId: check.unit.leaseId ?? '',
-                attempt: check.verification.attempt,
-                fencingToken: check.unit.fencingToken ?? '',
-                capacitySlot: check.unit.capacitySlot ?? ''
-              },
-              60,
-              ranIn
-            )
-          )
+          yield* withStore(store => store.heartbeatVerification(checkLease(check), 60, ranIn))
 
           const shown = yield* withOperations(operations => operations.show(started.id))
 

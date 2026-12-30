@@ -64,16 +64,14 @@ export const placedStepChoices = (
 
 /** What a launch needs of its Harness: a Judgement's runs with no tools but Kitman's. */
 export const stepNeeds = (
-  launch: Pick<ProgramStepLaunch, 'untrustedEvidence' | 'applyChange' | 'finishedWork'>,
+  launch: Pick<ProgramStepLaunch, 'untrustedEvidence' | 'finishedWork'>,
   projectPlatform: ProjectPlatform | null,
   runSandbox: RunSandbox | null
 ): StepNeeds => {
-  const startsAgent = launch.applyChange === undefined && launch.finishedWork !== true
-
   return {
     ...(launch.untrustedEvidence === undefined ? undefined : JudgementNeeds),
     ...projectNeeds(projectPlatform),
-    ...(startsAgent && runSandbox !== null ? { sandbox: runSandbox } : undefined)
+    ...(launch.finishedWork !== true && runSandbox !== null ? { sandbox: runSandbox } : undefined)
   }
 }
 
@@ -97,7 +95,6 @@ export const launchNeed = (step: {
     projectPlatform,
     capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository: step.repoBindingId !== null }),
     ...agentStepRunSandbox({
-      appliesChange,
       finishedWork,
       onSubscription: launch.secrets?.includes(claudeSubscriptionVariable) === true,
       sandbox,

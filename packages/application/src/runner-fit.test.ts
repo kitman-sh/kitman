@@ -459,7 +459,6 @@ describe('why no online Runner can run the work of a Run started in a chosen san
   const step = { ...codexStep, choices: [{ harness: 'claude' }] }
 
   const started = {
-    appliesChange: false,
     finishedWork: false,
     onSubscription: false,
     sandbox: null,

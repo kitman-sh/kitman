@@ -133,13 +133,12 @@ const stepLaunch = (row: {
 const needsOf = (row: {
   readonly toolless: boolean | null
   readonly stepPlatform: ProjectPlatform | null
-  readonly appliesChange: boolean
   readonly finishedWork: boolean
   readonly runSandbox: RunSandbox | null
 }): StepNeeds => ({
   ...(row.toolless === true ? JudgementNeeds : undefined),
   ...projectNeeds(row.stepPlatform),
-  ...(row.runSandbox === null || row.appliesChange || row.finishedWork ? undefined : { sandbox: row.runSandbox })
+  ...(row.runSandbox === null || row.finishedWork ? undefined : { sandbox: row.runSandbox })
 })
 
 const heldUnder = ({

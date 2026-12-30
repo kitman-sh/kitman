@@ -521,11 +521,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
   const requiresSandbox = sql`${stepAttempts.launchJson}->>'sandbox' IS NOT NULL`
 
   const startedIn = (sandbox: RunSandbox) =>
-    and(
-      not(agentStepNeedColumns.appliesChange),
-      not(agentStepNeedColumns.finishedWork),
-      inProject(eq(runs.sandbox, sandbox))
-    )
+    and(not(agentStepNeedColumns.finishedWork), inProject(eq(runs.sandbox, sandbox)))
 
   const suppliesWhere = (when: SQL | undefined, chosen: StepNeeds) => [
     { when: and(when, toolless), supply: harnessesThatCanRun(input, { ...chosen, ...JudgementNeeds }) },

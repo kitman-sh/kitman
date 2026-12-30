@@ -954,6 +954,7 @@ const resumeRunIn = (
           resumedAt: now,
           failureSummary: null,
           resultJson: null,
+          ranIn: null,
           completedAt: null,
           updatedAt: now
         })

@@ -184,7 +184,7 @@ export type VerificationClaim = LeasedVerification & {
   readonly runsDeployScript: boolean
   /** The platform its repository's project needs, once known. */
   readonly projectPlatform?: ProjectPlatform
-  /** The sandbox its Run was started in, over what the Runner's settings say. */
+  /** The sandbox its Run was started in, over what the Runner's settings say; left out for work that does not cover. */
   readonly runSandbox?: RunSandbox
   /** What it is expected to need, when it runs in an Environment. */
   readonly expected?: WorkSize
@@ -588,6 +588,12 @@ const runsInEnvironment = (verification: Verification) =>
   verification.versionsJson === null &&
   verification.compareJson === null &&
   verification.trainJson === null
+
+/** The sandbox a Run was started in, for a verification it covers: a Docker build runs where its Runner builds images. */
+const coveringRunSandbox = (tx: Transaction, verification: Verification) =>
+  runsInEnvironment(verification) && verification.commandJson?.platform === undefined
+    ? runSandboxOf(tx, verification.runId)
+    : Effect.succeed(null)
 
 /** The Work Unit's verification is one `where` holds for. */
 const isVerification = (where: SQL | undefined) =>
@@ -1160,13 +1166,13 @@ export const verificationsStore = ({
                 return undefined
               }
 
-              const runSandbox = yield* runSandboxOf(tx, unit.runId)
+              const runSandbox = yield* coveringRunSandbox(tx, candidate.verification)
 
               const expected = runsInEnvironment(candidate.verification)
                 ? yield* sizeInEnvironment(tx, input, 'checks', {
                     work: verificationSized(candidate.verification),
                     repoBindingId: candidate.verification.repoBindingId,
-                    runSandbox: candidate.verification.commandJson?.platform === undefined ? runSandbox : null
+                    runSandbox
                   })
                 : undefined
 
@@ -1927,7 +1933,13 @@ const requester = (tx: Transaction, runId: string) =>
 const countAttempt = (tx: Transaction, verification: Verification, now: Date) =>
   tx
     .update(runVerifications)
-    .set({ attempt: verification.attempt + 1, repositoriesJson: null, updatedAt: now })
+    .set({
+      attempt: verification.attempt + 1,
+      repositoriesJson: null,
+      // Finished work is only pushed again, so what it ran in stands.
+      ...(verification.heldWorkJson === null ? { ranIn: null } : undefined),
+      updatedAt: now
+    })
     .where(eq(runVerifications.id, verification.id))
     .returning()
 
