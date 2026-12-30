@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6cf96a73-835e-4601-a485-9815ee71cca5",
+  "prevIds": [
+    "1c71c25a-3a5c-414b-87f6-3192c7e94ca7"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "network_host_reason"
+      ],
+      "writes": [
+        "s|col|public.questions.network_host_reason",
+        "n|col|public.questions.network_host_reason",
+        "e|col|public.questions.network_host_reason"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "network_host_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

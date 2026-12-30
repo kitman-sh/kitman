@@ -27,6 +27,7 @@ import { EnvironmentFailure, SkippedRerun } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
 import { DeployFilesQuestion } from './deploy-review'
+import { NetworkHostQuestion } from './network-host'
 
 const LoopStatuses = ['draft', 'active', 'disabled', 'archived'] as const
 
@@ -1411,6 +1412,8 @@ export const Question = Schema.Struct({
   split: Schema.optionalKey(QuestionSplit),
   /** The deploy files answering `Approve` approves for their Deploy Target; `Refuse` ends the deploy. */
   deployFiles: Schema.optionalKey(DeployFilesQuestion),
+  /** The host an agent asked to reach. The agent works on meanwhile, so the Run does not wait for the answer. */
+  networkHost: Schema.optionalKey(NetworkHostQuestion),
   /** Only a person may answer it: no agent, default or full-auto answer settles it. */
   humanOnly: Schema.optionalKey(Schema.Boolean),
   /** The operation Kitman refused its Step attempt, which made it human-only. */

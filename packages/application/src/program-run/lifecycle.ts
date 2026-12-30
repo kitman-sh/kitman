@@ -411,7 +411,8 @@ export const lifecycleStore = ({
               and(
                 inArray(questions.runId, runIds),
                 eq(questions.status, 'open'),
-                or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId))
+                or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId)),
+                isNull(questions.networkHost)
               )
             )
             .orderBy(asc(questions.createdAt)),

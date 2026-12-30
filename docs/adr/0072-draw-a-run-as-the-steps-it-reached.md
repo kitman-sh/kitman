@@ -22,7 +22,7 @@ Today the Run page shows one flat timeline that mixes RunEvents, Activities, age
 - **One display state per Run is computed by the server**, so the Inbox, lists and the Run page agree:
   - queued: admitted, with no Runner holding it yet, or waiting on Child Runs while neither it nor any Run below it waits for more than a Runner slot (KIT-1217);
   - running;
-  - needs you: an open Question;
+  - needs you: an open Question, other than one about a [Network Host](../../CONTEXT.md#network-host), beside which the Run works on (KIT-1365);
   - blocked: no eligible Runner;
   - failed, including expired;
   - stopped: can be resumed;
