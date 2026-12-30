@@ -1,0 +1,215 @@
+import type { AgentStepWorkUnit } from '@kitman/core'
+import { describe, expect, it } from '@effect/vitest'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import type { AgentStepRun, StepCheckpoints, StepSession } from './agent-step-executor'
+import {
+  agentStepExecutor,
+  askCall,
+  committed,
+  forge,
+  kitman,
+  services,
+  submitted,
+  work
+} from './agent-step-executor.test-support'
+import { runCommand } from './command'
+import type { ParkedStep } from './environment/parked-step'
+import { CheckEnvironmentLost } from './environment-shell'
+
+const answer = 'You asked: “Which one?” The answer: “The blue one.”'
+
+const claudeWork = (origin: string, overrides: Partial<AgentStepWorkUnit> = {}) =>
+  work(origin, { brief: { ...work(origin).brief, harness: 'claude' }, ...overrides })
+
+const directories = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+
+  return {
+    rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+    home: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+  }
+})
+
+/** Writes a session where one of an Environment is copied to on this machine, under that home directory. */
+const writeSession = (home: string, id: string, lines: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const project = `${home}/.claude/projects/-in-the-environment`
+    yield* fs.makeDirectory(project, { recursive: true })
+    yield* fs.writeFileString(`${project}/${id}.jsonl`, lines)
+  }).pipe(Effect.provide(services))
+
+/** Asks a person in `vm` until its Runner parks it, and gives what the Runner said of the session then. */
+const parked = Effect.fnUntraced(function* (
+  origin: string,
+  {
+    checkpoints,
+    ...places
+  }: { readonly rootDir: string; readonly home: string; readonly checkpoints?: StepCheckpoints }
+) {
+  let session: StepSession | undefined
+  let isKeptAtStart: boolean | undefined
+  let isKept: boolean | undefined
+
+  const outcome = yield* agentStepExecutor({
+    ...places,
+    ...(checkpoints === undefined ? undefined : { checkpoints }),
+    sandbox: 'vm',
+    parkedStep: () => Effect.undefined,
+    parkCheckEvery: '20 millis',
+    heartbeat: () => Effect.succeed({ settled: false, questionOpen: true }),
+    transcripts: () => Effect.void,
+    runAgent: (_work, _worktree, given) =>
+      Effect.gen(function* () {
+        session = given
+        isKeptAtStart = yield* given.parks ?? Effect.undefined
+        yield* writeSession(`${given.configDir}/home`, given.id, `${askCall}\n`)
+
+        return yield* Effect.never
+      }).pipe(
+        Effect.orDie,
+        Effect.onInterrupt(() => Effect.map(given.parks ?? Effect.undefined, kept => void (isKept = kept)))
+      )
+  })(claudeWork(origin))
+
+  return { outcome, session, isKept: [isKeptAtStart, isKept] }
+})
+
+const treeAt = (origin: string, revision = 'HEAD') =>
+  Effect.map(runCommand('git', ['-C', origin, 'rev-parse', `${revision}^{tree}`]), tree => tree.trim())
+
+/** The Environment a Step was parked in, with its session, for the checkout `from` of another machine. */
+const kept = (checkout: ParkedStep['checkout'], discarded: string[]): ParkedStep => ({
+  environment: 'environment-1',
+  sessionId: 'session-1',
+  ...(checkout === undefined ? undefined : { checkout }),
+  home: '/root',
+  harness: '/opt/kitman/claude',
+  kitman: '/opt/kitman/kitman',
+  env: {},
+  copySessions: home => Effect.orDie(writeSession(home, 'session-1', `${askCall}\n`)),
+  discard: reason => Effect.sync(() => void discarded.push(reason))
+})
+
+/** Runs the Step once its Question is answered, and gives the session its agent started with. */
+const answered = Effect.fnUntraced(function* (
+  origin: string,
+  parkedStep: ParkedStep | undefined,
+  overrides: Partial<AgentStepWorkUnit> = {}
+) {
+  const fs = yield* FileSystem.FileSystem
+  const asked: string[] = []
+  let session: StepSession | undefined
+  let files: readonly string[] = []
+
+  const runAgent: AgentStepRun = (_work, worktree, given) =>
+    Effect.gen(function* () {
+      session = given
+      files = (yield* fs.readDirectory(worktree)).filter(name => name !== '.git').toSorted()
+
+      return { status: 'finished' as const }
+    })
+
+  const outcome = yield* agentStepExecutor({
+    ...(yield* directories),
+    sandbox: 'vm',
+    parkedStep: attemptId =>
+      Effect.sync(() => {
+        asked.push(attemptId)
+
+        return parkedStep
+      }),
+    heartbeat: () => Effect.succeed(submitted),
+    runAgent
+  })(claudeWork(origin, { resumeNotes: [answer], ...overrides }))
+
+  return { outcome, session, files, asked }
+})
+
+describe.concurrent('a Step in an Environment that waits on a person', () => {
+  it.live('is parked in its Environment, which alone holds its work, so no checkpoint is saved', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      const { checkpoints, saved } = yield* kitman
+      const { outcome, session, isKept } = yield* parked(origin, { ...(yield* directories), checkpoints })
+
+      expect(outcome).toMatchObject({ status: 'deferred' })
+      expect(isKept).toEqual([false, true])
+      expect(session?.revision).toBe((yield* runCommand('git', ['-C', origin, 'rev-parse', 'HEAD'])).trim())
+      expect(saved).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('carries on in the same session with the answer, from the files it began with, though its base moved', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      const revision = (yield* runCommand('git', ['-C', origin, 'rev-parse', 'HEAD'])).trim()
+      const discarded: string[] = []
+      const parkedStep = kept({ revision, tree: yield* treeAt(origin) }, discarded)
+      yield* committed(origin, 'main', { 'LATER.md': 'later\n' })
+
+      const { outcome, session, files, asked } = yield* answered(origin, parkedStep, { baseRevision: 'origin/main' })
+
+      expect(outcome).toMatchObject({ status: 'completed' })
+      expect(asked).toEqual(['attempt-1'])
+      expect(discarded).toEqual([])
+      expect(session).toMatchObject({ id: 'session-1', parkedIn: { environment: 'environment-1' }, notes: [answer] })
+      expect(session?.transcript).toContain('session-1.jsonl')
+      expect(files).not.toContain('LATER.md')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('starts over from its base with the answer once its Environment is gone', () =>
+    Effect.gen(function* () {
+      const { outcome, session } = yield* answered(yield* forge, undefined)
+
+      expect(outcome).toMatchObject({ status: 'completed' })
+      expect(session).toMatchObject({ workspaceRestored: false, notes: [answer] })
+      expect(session).not.toHaveProperty('transcript')
+      expect(session).not.toHaveProperty('parkedIn')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live.each([
+    { name: 'its files are not those it began with', tree: 'another tree', copySessions: undefined },
+    { name: 'its session is not in it', tree: undefined, copySessions: () => Effect.void }
+  ])('starts over, and its Environment is deleted, when $name', ({ tree, copySessions }) =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      const revision = (yield* runCommand('git', ['-C', origin, 'rev-parse', 'HEAD'])).trim()
+      const discarded: string[] = []
+      const parkedStep = kept({ revision, tree: tree ?? (yield* treeAt(origin)) }, discarded)
+
+      const { session } = yield* answered(origin, {
+        ...parkedStep,
+        ...(copySessions === undefined ? undefined : { copySessions })
+      })
+
+      expect(discarded).toHaveLength(1)
+      expect(session?.id).not.toBe('session-1')
+      expect(session?.notes).toEqual([answer])
+      expect(session).not.toHaveProperty('transcript')
+      expect(session).not.toHaveProperty('parkedIn')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('is given back, and its Environment is not deleted, when its session cannot be read now', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      const revision = (yield* runCommand('git', ['-C', origin, 'rev-parse', 'HEAD'])).trim()
+      const discarded: string[] = []
+      const unread = new CheckEnvironmentLost({ reason: 'exit code 1' })
+
+      const error = yield* Effect.flip(
+        answered(origin, {
+          ...kept({ revision, tree: yield* treeAt(origin) }, discarded),
+          copySessions: () => Effect.fail(unread)
+        })
+      )
+
+      expect(error).toBe(unread)
+      expect(discarded).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+})
