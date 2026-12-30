@@ -10,7 +10,10 @@ import {
   journalSize,
   kitOutlines,
   missionPmJournal,
+  movedMissionPmJournal,
+  processorMillis,
   recordedAt,
+  referenceMillis,
   visionPmJournal
 } from './pm-runs.test-support'
 import { runGraphsOf } from './run-graph'
@@ -34,6 +37,12 @@ const databaseOf = (runId: string, journal: readonly string[]) => {
   // SAFETY: a test double; reading a Run's graph only selects.
   return { select, selectDistinct: select } as never
 }
+
+/**
+ * The most processor time the graph of `movedMissionPmJournal` may take, all its turns added up, in `referenceMillis`: a
+ * ninth of the 507 to 553 it took in KIT-1729, as 2 seconds are of the 18 that showing the Run took.
+ */
+const movedGraphLimit = 60
 
 describe('the graph of a long-lived PM Run', () => {
   it.live(
@@ -69,5 +78,34 @@ describe('the graph of a long-lived PM Run', () => {
         expect(heldUp).toBeLessThan(heldUpLimit)
       }).pipe(Effect.provide(BunServices.layer)),
     120_000
+  )
+
+  it.live(
+    'takes little computing in all for a PM that moved from Kit to Kit, also in turns',
+    () =>
+      Effect.gen(function* () {
+        const outlines = yield* kitOutlines
+        const runId = 'moved-mission-pm'
+        const before = referenceMillis()
+        const start = processorMillis()
+
+        const graphOf = yield* runGraphsOf(
+          databaseOf(runId, movedMissionPmJournal),
+          // SAFETY: a test double; the Run has no Child Run whose waits the store would be asked for.
+          { waitingOf: () => Effect.succeed(new Map()) } as never,
+          // SAFETY: what a Run's own graph reads of its row.
+          [{ id: runId, loopId: 'pm-mission', status: 'running', outputJson: null } as typeof runs.$inferSelect],
+          recordedAt(movedMissionPmJournal.length),
+          () => outlines.get('pm-mission')
+        )
+
+        const used = processorMillis() - start
+        const graph = graphOf(runId)
+
+        expect(graph.columns.flat()).toHaveLength(movedMissionPmJournal.length)
+        expect(graph.outline).toBeDefined()
+        expect((2 * used) / (before + referenceMillis())).toBeLessThan(movedGraphLimit)
+      }).pipe(Effect.provide(BunServices.layer)),
+    300_000
   )
 })
