@@ -9,6 +9,7 @@ import {
   type AgentEnvironment as AgentEnvironmentValue
 } from './agent-environment'
 import { AcceptedDeploys } from './accepted-deploy'
+import { BuildArchitecture } from './build-platform'
 import { ActorType, Id, Timestamp } from './common'
 import { NetworkHost } from './network-host'
 import { PinnedImage } from './pinned-image'
@@ -427,6 +428,8 @@ export const HarnessProviders = Schema.Record(
 
 export type HarnessProviders = (typeof HarnessProviders)['Type']
 
+export const dockerBuildReasonLimit = 500
+
 export const RunnerCapabilities = Schema.Struct({
   harnesses: Schema.Array(RuntimeImplementationId),
   /** Without an entry for it, a Harness's choices need no sign-in, except OpenCode's (ADR-0117). */
@@ -515,7 +518,16 @@ export const RunnerCapabilities = Schema.Struct({
    * It pushes finished work held for a person without running the Step's agent again; a Runner without it is offered
    * none, since it would do the work over and complete the Step with the earlier Output.
    */
-  finishedWork: Schema.optionalKey(Schema.Boolean)
+  finishedWork: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Docker built an image in an Environment of it, on this CPU architecture; a Runner without it is offered no `build`
+   * for a platform.
+   */
+  dockerBuild: Schema.optionalKey(Schema.Struct({ architecture: BuildArchitecture })),
+  /** Why it reports no `dockerBuild`, where it has Environments. */
+  dockerBuildUnavailable: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(dockerBuildReasonLimit))
+  )
 })
 
 const mibBytes = 1024 ** 2
