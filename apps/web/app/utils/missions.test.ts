@@ -1,4 +1,5 @@
 import { AtomRegistry } from '@effect/atom-vue'
+import { shownMissionStatus } from '@kitman/core/mission-status.test-support'
 import { describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from './kitman-atoms'
 import {
@@ -95,6 +96,7 @@ const project = (id: string, status: 'planned' | 'active' | 'completed', leadId?
   ...(leadId === undefined ? undefined : { leadId }),
   milestones: [],
   progress: { completed: 1, total: 4 },
+  projectedStatus: shownMissionStatus(status, { completed: 1, total: 4 }),
   teams: [{ id: 'eng', key: 'ENG', name: 'Engineering' }],
   removedVisionLinks: [],
   visibility: 'workspace' as const,

@@ -14,6 +14,10 @@ export * from './catalog-measure'
 
 export * from './mission'
 
+export * from './mission-status'
+
+export * from './mission-work'
+
 export * from './label'
 
 export * from './membership'

@@ -13,6 +13,14 @@ A Mission has a name, a description, a lead, a status (planned, active, paused, 
 
 Put a Task into a Mission, and into one of its Milestones, from the Task's properties. Its progress is worked out from its Tasks' states: completed Tasks over all Tasks, leaving out canceled and duplicate ones. The Mission shows it overall, per Milestone and per Team, so nobody updates progress by hand.
 
+Every read of a Mission gives its status in `projectedStatus`, with `since`, when it became that, or `null` when Kitman does not know. A planned, paused, completed or canceled Mission reads as that. An active one reads:
+
+- **No Tasks yet** while it holds none.
+- **Ready to complete** once a Mission with a gate Task is done, as completing it checks, or once every Task of one without is closed, each completed Task's changes in a full version. `action` then offers to complete it.
+- **On track**, **At risk** or **Off track** as its latest Update says, otherwise, or **No update** before its first. `reason` counts its Tasks done and those waiting for a Release.
+
+`kitman mission show <mission> --json` and Code Mode's `missions.list`, `missions.get`, `visions.list` and `visions.get` read the same.
+
 Deleting a Milestone or a Mission takes its Tasks out of it; the Tasks stay.
 
 A Mission's name never states a version. A Mission planned for a release keeps its planned version apart from its name, a full semver version such as `0.11.0` that its lead or a Workspace admin sets with `kitman mission update <mission> --planned-version 0.11.0`; Release reads it, as [when a Mission releases](#when-a-mission-releases) describes.
