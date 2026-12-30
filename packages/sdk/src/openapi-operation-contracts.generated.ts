@@ -18244,6 +18244,50 @@ false
 "minLength": 1,
 "maxLength": 200
 },
+"usage": {
+"type": "object",
+"properties": {
+"windows": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"windowMinutes": {
+"type": "integer",
+"minimum": 1,
+"maximum": 527040
+},
+"usedPercent": {
+"type": "number",
+"minimum": 0,
+"maximum": 100
+},
+"resetsAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"windowMinutes",
+"usedPercent",
+"resetsAt"
+],
+"additionalProperties": false
+},
+"minItems": 1,
+"maxItems": 4
+},
+"readAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"windows",
+"readAt"
+],
+"additionalProperties": false
+},
 "failureSummary": {
 "type": "string",
 "minLength": 1,
@@ -52500,6 +52544,13 @@ null
 "since": {
 "type": "string",
 "format": "date-time"
+},
+"wayIn": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
 }
 },
 "required": [
@@ -71260,6 +71311,13 @@ true
 "since": {
 "type": "string",
 "format": "date-time"
+},
+"wayIn": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
 }
 },
 "required": [
@@ -71268,6 +71326,54 @@ true
 "reason",
 "until",
 "since"
+],
+"additionalProperties": false
+}
+},
+"usage": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"harness": {
+"type": "string"
+},
+"model": {
+"type": "string"
+},
+"wayIn": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"windowMinutes": {
+"type": "integer",
+"minimum": 1,
+"maximum": 527040
+},
+"usedPercent": {
+"type": "number",
+"minimum": 0,
+"maximum": 100
+},
+"resetsAt": {
+"type": "string",
+"format": "date-time"
+},
+"readAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"harness",
+"model",
+"windowMinutes",
+"usedPercent",
+"resetsAt",
+"readAt"
 ],
 "additionalProperties": false
 }
@@ -104020,6 +104126,50 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 200
+},
+"usage": {
+"type": "object",
+"properties": {
+"windows": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"windowMinutes": {
+"type": "integer",
+"minimum": 1,
+"maximum": 527040
+},
+"usedPercent": {
+"type": "number",
+"minimum": 0,
+"maximum": 100
+},
+"resetsAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"windowMinutes",
+"usedPercent",
+"resetsAt"
+],
+"additionalProperties": false
+},
+"minItems": 1,
+"maxItems": 4
+},
+"readAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"windows",
+"readAt"
+],
+"additionalProperties": false
 }
 },
 "required": [

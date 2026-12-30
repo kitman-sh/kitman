@@ -11,6 +11,7 @@ import {
 import { AcceptedDeploys } from './accepted-deploy'
 import { BuildArchitecture } from './build-platform'
 import { ActorType, Id, Timestamp } from './common'
+import { RunnerHarnessUsageEntry } from './harness-usage'
 import { NetworkHost } from './network-host'
 import { PinnedImage } from './pinned-image'
 import { ProjectPlatform } from './project-platform'
@@ -1233,11 +1234,15 @@ export const RunnerHarnessHoldEntry = Schema.Struct({
   until: Timestamp,
   /** The reset the provider named; absent when `until` is Kitman's backoff. */
   quotaResetsAt: Schema.optionalKey(Timestamp),
-  since: Timestamp
+  since: Timestamp,
+  /** The way in it holds; absent where it holds either. */
+  wayIn: Schema.optionalKey(HarnessWayIn)
 })
 
 export const RunnerHarnessHoldList = Schema.Struct({
-  items: Schema.Array(RunnerHarnessHoldEntry)
+  items: Schema.Array(RunnerHarnessHoldEntry),
+  /** What the Runner's Harnesses last read of their usage, by window not yet reset; absent from an API before it. */
+  usage: Schema.optionalKey(Schema.Array(RunnerHarnessUsageEntry))
 })
 
 export const RunnerHarnessHoldClearResult = Schema.Struct({

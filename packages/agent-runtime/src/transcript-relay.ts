@@ -3,6 +3,8 @@ import {
   reportedModelName,
   tokensSpent,
   type AttemptTokens,
+  type HarnessUsage,
+  type HarnessUsageWindow,
   type RefusedNetworkHost,
   type TranscriptAppendEntry,
   type Redact,
@@ -10,7 +12,7 @@ import {
 } from '@kitman/core'
 import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { toIso } from '@kitman/core/time'
+import { toDate, toIso } from '@kitman/core/time'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
@@ -321,6 +323,67 @@ export const codexRateLimits = (line: JsonValue | undefined): JsonObject | undef
     (RuntimeType.isJsonObject(limits.primary) || RuntimeType.isJsonObject(limits.secondary))
     ? limits
     : undefined
+}
+
+const usageWindow = (
+  usedPercent: JsonValue | undefined,
+  windowMinutes: JsonValue | undefined,
+  resetsAt: JsonValue | undefined
+): HarnessUsageWindow[] =>
+  RuntimeType.isNumber(usedPercent) &&
+  RuntimeType.isNumber(windowMinutes) &&
+  RuntimeType.isNumber(resetsAt) &&
+  Number.isInteger(windowMinutes) &&
+  windowMinutes > 0 &&
+  windowMinutes <= 527040 &&
+  Number.isFinite(usedPercent) &&
+  resetsAt > 0 &&
+  resetsAt < 253402300800
+    ? [
+        {
+          windowMinutes,
+          usedPercent: Math.min(100, Math.max(0, usedPercent)),
+          resetsAt: toIso(resetsAt * 1000)
+        }
+      ]
+    : []
+
+const usageOf = (windows: HarnessUsageWindow[], readAt: Date): HarnessUsage | undefined =>
+  windows.length === 0 ? undefined : { windows, readAt: readAt.toISOString() }
+
+/** The used share, length and reset of each window in Codex's rate limits, from `codexRateLimits`. */
+export const codexUsage = (limits: JsonObject | undefined, readAt: Date): HarnessUsage | undefined =>
+  usageOf(
+    [limits?.primary, limits?.secondary].flatMap(window =>
+      RuntimeType.isJsonObject(window) ? usageWindow(window.used_percent, window.window_minutes, window.resets_at) : []
+    ),
+    readAt
+  )
+
+export const readClaudeUsage = (path: string, confinedTo: string) =>
+  Effect.gen(function* () {
+    const bytes = yield* readSessionRange({ path, confinedTo }, 0, 65536)
+
+    return claudeStatusLineUsage(decoded(new TextDecoder().decode(bytes)), toDate(yield* Clock.currentTimeMillis))
+  }).pipe(Effect.orElseSucceed(() => undefined))
+
+const claudeWindows = [
+  ['five_hour', 300],
+  ['seven_day', 10_080]
+] as const
+
+/** The windows of the `rate_limits` in Claude Code's status line input, and nothing else of it. */
+export const claudeStatusLineUsage = (input: JsonValue | undefined, readAt: Date): HarnessUsage | undefined => {
+  const limits = RuntimeType.isJsonObject(input) ? input.rate_limits : undefined
+
+  return usageOf(
+    claudeWindows.flatMap(([key, minutes]) => {
+      const window = RuntimeType.isJsonObject(limits) ? limits[key] : undefined
+
+      return RuntimeType.isJsonObject(window) ? usageWindow(window.used_percentage, minutes, window.resets_at) : []
+    }),
+    readAt
+  )
 }
 
 /** When the latest of Codex's full windows resets, from `codexRateLimits`. */
@@ -1105,6 +1168,7 @@ export const transcriptRelay = (input: {
   let refusal: ProviderRefusal | undefined
   let harnessError: string | undefined
   let codexLimits: JsonObject | undefined
+  let usage: HarnessUsage | undefined
   /** The sandboxed database as the last whole look at it found it, which an unchanged one adds nothing to. */
   let lookedAt: string | undefined
   let stampSeen: string | undefined
@@ -1323,7 +1387,15 @@ export const transcriptRelay = (input: {
 
             if (input.harness === 'claude') loginLost = claudeLoginLost(value) ?? loginLost
 
-            if (input.harness === 'codex') codexLimits = codexRateLimits(value) ?? codexLimits
+            if (input.harness === 'codex') {
+              const limits = codexRateLimits(value)
+
+              if (limits !== undefined) {
+                codexLimits = limits
+                usage = codexUsage(limits, toDate(now)) ?? usage
+              }
+            }
+
             const said = sessionRefusals.get(input.harness)?.(value)
 
             const refused =
@@ -1692,6 +1764,8 @@ export const transcriptRelay = (input: {
     loginLost: Effect.sync(() => loginLost),
     /** Why the provider would not serve the Harness, once the session has said so. */
     refusal: Effect.sync(() => refusal),
+    /** What Codex's session last said of its usage windows. */
+    usage: Effect.sync(() => usage),
     /** What the session's last error step said, until the Harness went on past it. */
     harnessError: Effect.sync(() => harnessError),
     /** The model the session last named, when it is a bare model identifier. */

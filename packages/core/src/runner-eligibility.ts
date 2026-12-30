@@ -1,4 +1,5 @@
 import * as Schema from 'effect/Schema'
+import { holdsUsage } from './harness-usage'
 import type { PassOverReason, SkippedChoice } from './loop'
 import type { AgentChoice } from './loop-layers'
 import {
@@ -136,6 +137,8 @@ export type RunnerHarnessHold = {
   readonly model: string
   readonly reason: PassOverReason
   readonly until?: string
+  /** The way in it holds; without one, it holds either. */
+  readonly wayIn?: HarnessWayIn
 }
 
 /** The owner's choice while the Runner offers it, else the first offered of Pi, Claude Code and Codex. */
@@ -230,6 +233,13 @@ export const vmLoginsOf = ({
 
 /** How a Harness would sign in for a Step; `refused` when only a login the Step may not use could. */
 export type SignIn = HarnessWayIn | 'refused'
+
+/** The way in a Step signs `harness` in with, from the `signIns` of `harnessesThatCanRun`; undefined where none is known. */
+export const signedInWay = (signIns: HarnessSupply['signIns'], harness: string): HarnessWayIn | undefined => {
+  const signIn = signIns?.get(harness)
+
+  return signIn === 'refused' ? undefined : signIn
+}
 
 /** What a Runner has for a Step that signs in with an API key alone, as the policy at `level` has it. */
 export interface KeyOnlySupply {
@@ -353,7 +363,8 @@ export function offeredChoice(
       continue
     }
 
-    const hold = holds.find(held => held.harness === harness && held.model === (choice.model ?? ''))
+    const asked = { harness, model: choice.model ?? '', wayIn: signedInWay(capabilities.signIns, harness) }
+    const hold = holds.find(held => holdsUsage(held, asked))
 
     if (hold === undefined) return { choice: { ...choice, harness }, skipped }
     skipped.push({
@@ -626,7 +637,8 @@ export function firstHoldToEnd(
       isRunnerModelDisabled(harness, choice.model, disabledModels)
     )
       return []
-    const held = holds.filter(hold => hold.harness === harness && hold.model === (choice.model ?? ''))
+    const asked = { harness, model: choice.model ?? '', wayIn: signedInWay(capabilities.signIns, harness) }
+    const held = holds.filter(hold => holdsUsage(hold, asked))
 
     const last = held
       .flatMap(({ reason, until }) => (until === undefined ? [] : [{ reason, until }]))

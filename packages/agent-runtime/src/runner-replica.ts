@@ -1,5 +1,6 @@
 import type {
   AttemptTokens,
+  HarnessUsage,
   ProgramCrash,
   VerificationWorkUnit,
   WorkUnit,
@@ -69,7 +70,7 @@ export class RunnerReplicaCancellation extends Data.TaggedError('RunnerReplicaCa
 }
 
 /** What a Harness spent in a run of a Work Unit, and the model its session named. */
-export type HarnessSpend = { readonly tokens: AttemptTokens; readonly ranModel?: string }
+export type HarnessSpend = { readonly tokens: AttemptTokens; readonly ranModel?: string; readonly usage?: HarnessUsage }
 
 type DeferredWork = {
   readonly status: 'deferred'
@@ -78,6 +79,7 @@ type DeferredWork = {
   readonly unstarted?: true
   readonly tokens?: AttemptTokens
   readonly ranModel?: string
+  readonly usage?: HarnessUsage
 }
 
 export type WorkExecutor = {
@@ -86,12 +88,15 @@ export type WorkExecutor = {
    * unchanged, saying it `crashed` when its program did. Settled means the control plane already recorded the outcome
    * (the agent submitted its Output); report only what its Harness spent.
    */
-  readonly execute: (
-    work: WorkUnit
-  ) => Effect.Effect<
+  readonly execute: (work: WorkUnit) => Effect.Effect<
     | WorkUnitOutcome
     | DeferredWork
-    | { readonly status: 'settled'; readonly tokens?: AttemptTokens; readonly ranModel?: string },
+    | {
+        readonly status: 'settled'
+        readonly tokens?: AttemptTokens
+        readonly ranModel?: string
+        readonly usage?: HarnessUsage
+      },
     Error
   >
   /** Takes what the Work Unit's last run spent, for a run cut off before it returned. */
@@ -180,7 +185,8 @@ export type RunnerReplicaControl = {
     /** What a parked or settled agent Step's Harness spent before it was given back. */
     tokens?: AttemptTokens,
     /** The model that Harness ran. */
-    ranModel?: string
+    ranModel?: string,
+    usage?: HarnessUsage
   ) => Effect.Effect<void, Error>
   /** Says that the Work Unit's agent works on without this Runner, which may claim it again. */
   readonly leave?: (workUnitId: string, lease: WorkUnitLeaseInput) => Effect.Effect<void, Error>
@@ -678,6 +684,7 @@ export function runReplica(
       let unstarted = false
       let tokens: AttemptTokens | undefined
       let ranModel: string | undefined
+      let usage: HarnessUsage | undefined
 
       const takeSpent = Effect.suspend(() =>
         started ? (executor.spent?.(work.id) ?? Effect.undefined) : Effect.undefined
@@ -749,6 +756,8 @@ export function runReplica(
 
         const cutOff = yield* takeSpent
         const outcome = 'tokens' in raced || cutOff === undefined ? raced : { ...raced, ...cutOff }
+
+        usage = 'usage' in outcome ? outcome.usage : undefined
 
         if (outcome.status === 'deferred') {
           crashed = outcome.crashed
@@ -822,7 +831,8 @@ export function runReplica(
                             lease,
                             crashed,
                             cutOff?.tokens ?? tokens,
-                            cutOff?.ranModel ?? ranModel
+                            cutOff?.ranModel ?? ranModel,
+                            cutOff?.usage ?? usage
                           )
                   )
                 }).pipe(

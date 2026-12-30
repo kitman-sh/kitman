@@ -81,7 +81,7 @@ import { ChangeNotBroughtBack, CheckEnvironmentLost } from './check-environment'
 import { preparing } from './checks-under-way'
 import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing } from './merged-change'
-import { harnessAdapter, modelHosts, type HarnessAdapter } from './harness-adapters'
+import { claudeStatusLineFile, harnessAdapter, modelHosts, type HarnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
 import type { ParkedStep } from './environment/parked-step'
 import { stepCheckout } from './environment/step-checkout'
@@ -103,7 +103,13 @@ import {
   type TranscriptSource
 } from './harness-sessions'
 import { transcriptJournal } from './transcript-journal'
-import { loggedProviderRefusal, sessionLines, transcriptRelay, type ProviderRefusal } from './transcript-relay'
+import {
+  loggedProviderRefusal,
+  readClaudeUsage,
+  sessionLines,
+  transcriptRelay,
+  type ProviderRefusal
+} from './transcript-relay'
 import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnosis'
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
@@ -3336,6 +3342,7 @@ const stepAttempt =
       let source: TranscriptSource | undefined
       let tokens: AttemptTokens | undefined
       let ranModel: string | undefined
+      let usage: HarnessSpend['usage']
       let launched = false
       /** What the Harness said of the error state it stopped in, which the Transcript records. */
       let harnessErrorSaid: string | undefined
@@ -3650,10 +3657,17 @@ const stepAttempt =
               tokens = spentNow
               ranModel = yield* relay.ranModel
 
+              if (work.wayIn !== 'api_key')
+                usage =
+                  adapter?.id === 'claude'
+                    ? yield* readClaudeUsage(`${configDir}/tmp/${claudeStatusLineFile}`, configDir)
+                    : yield* relay.usage
+
               // A release carries spend only for a Harness that ran, and Kitman takes it as proof that it did.
               if (launched && !(Exit.isSuccess(exit) && failedToStart(exit.value)))
                 input.spending?.set(work.id, {
                   tokens: spentNow,
+                  ...(usage === undefined ? undefined : { usage }),
                   ...(ranModel === undefined ? undefined : { ranModel })
                 })
 
@@ -3696,7 +3710,11 @@ const stepAttempt =
       const spent =
         tokens === undefined || !launched
           ? undefined
-          : { tokens, ...(ranModel === undefined ? undefined : { ranModel }) }
+          : {
+              tokens,
+              ...(usage === undefined ? undefined : { usage }),
+              ...(ranModel === undefined ? undefined : { ranModel })
+            }
 
       if (ran.status === 'parked') return { status: 'deferred' as const, ...spent }
 

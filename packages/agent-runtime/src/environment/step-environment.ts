@@ -23,7 +23,8 @@ import { EgressUnavailable } from '../egress/control'
 import type { EnvironmentSecrets } from '../egress/policy'
 import { CheckEnvironmentLost, endedBy, environmentRoot, environmentShell, lost } from '../environment-shell'
 import type { EnvironmentSnapshots, RunningPostgres, Snapshot, SnapshotOwner } from '../environment-snapshots'
-import { harnessAdapter, type HarnessLaunch } from '../harness-adapters'
+import { runCommand } from '../command'
+import { claudeStatusLineFile, harnessAdapter, type HarnessLaunch } from '../harness-adapters'
 import { herdrCoreThrough } from '../herdr-core-connection'
 import type { ContainerResourceBudget } from '../resource-budget'
 import { claudeLoginKind, readClaudeLogin } from '../runner-logins'
@@ -637,9 +638,26 @@ export const openStepEnvironment = (
 
     yield* checkpointsRead(checkout.treeNow)
 
+    const readStatus = Effect.gen(function* () {
+      if (subscription === undefined) return
+
+      const [program, args] = throughExec([
+        'head',
+        '-c',
+        '65536',
+        `${attemptTempDirectory(guestConfigDir)}/${claudeStatusLineFile}`
+      ])
+
+      const status = yield* runCommand(program, args, { timeout: '3 seconds' })
+      const directory = attemptTempDirectory(step.configDir)
+
+      yield* fs.makeDirectory(directory, { recursive: true })
+      yield* fs.writeFileString(`${directory}/${claudeStatusLineFile}`, status)
+    }).pipe(Effect.ignore)
+
     const following = Effect.map(
       followSessions({ files, environment, guestHome, home: homeHere, sessions: sessionsRoot }),
-      ({ lastUpdate }) => void (updateSessions = lastUpdate)
+      ({ lastUpdate }) => void (updateSessions = Effect.andThen(lastUpdate, readStatus))
     )
 
     return {

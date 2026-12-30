@@ -4,6 +4,10 @@ import {
   HarnessKeyVariables,
   HarnessKeyVariablesInDocker,
   harnessesThatCanRun,
+  hasUsageLeft,
+  signedInWay,
+  type HarnessUsage,
+  type RunnerHarnessUsageEntry,
   harnessRunsInVm,
   JudgementNeeds,
   PiKeyProviders,
@@ -57,6 +61,7 @@ import {
   repoBindings,
   runJournalDeferreds,
   runnerHarnessHolds,
+  runnerHarnessUsage,
   runners,
   runs,
   runVerifications,
@@ -331,13 +336,21 @@ export interface AgentStepsStore {
     lease: ProgramLease,
     tokens?: AttemptTokens,
     ranModel?: string,
-    crashed?: ProgramCrash
+    crashed?: ProgramCrash,
+    usage?: HarnessUsage
   ) => Effect.Effect<void, Error>
   /**
    * Ends the lease of a Step whose agent works on in an Environment without its stopping Runner, to which alone the Step
    * is offered again meanwhile.
    */
   readonly leaveAgentStep: (lease: ProgramLease) => Effect.Effect<void, Error>
+  /** The windows of usage the Runner's Harnesses last read that are not yet reset, as `recordUsage` keeps them. */
+  readonly harnessUsage: (runnerId: string, now?: Date) => Effect.Effect<readonly RunnerHarnessUsageEntry[], Error>
+  /**
+   * Whether the Runner's Harness has usage left for the Step's attempt, in the way in its claim would sign it in with:
+   * as `hasUsageLeft` has it, of the Harness and model it would launch.
+   */
+  readonly usageLeft: (input: StepClaimant, stepAttemptId: string, now?: Date) => Effect.Effect<boolean, Error>
   /** Steers waiting to be pushed into a StepAttempt's live Session. */
   readonly pendingSteers: (
     stepAttemptId: string
@@ -391,6 +404,8 @@ export interface AgentStepsStore {
           readonly tokens?: AttemptTokens
           /** The model the Harness ran, as its session named it. */
           readonly ranModel?: string
+          /** What the Harness was told of its usage. */
+          readonly usage?: HarnessUsage
         }
       | {
           readonly status: 'failed' | 'canceled'
@@ -407,11 +422,12 @@ export interface AgentStepsStore {
           readonly failureClass?: WorkUnitFailureClass
           readonly tokens?: AttemptTokens
           readonly ranModel?: string
+          readonly usage?: HarnessUsage
         }
   ) => Effect.Effect<void, Error>
 }
 
-type StepClaimant = TeamReach &
+export type StepClaimant = TeamReach &
   EnvironmentClaim & {
     readonly pool?: ResourcePool | undefined
     readonly runnerId: string
@@ -677,6 +693,52 @@ const refusedSubscription = (
   )
 }
 
+/**
+ * The way in the Step would sign its launched Harness in with, as `signedInAs` records it at the claim; NULL where none
+ * is known. Reads `launch`, `step_attempts` and `work_units`.
+ */
+const wayInOfLaunch = (
+  q: Pick<Transaction, 'select'>,
+  input: StepClaimant,
+  {
+    forcedIntoSrt,
+    startedIn
+  }: { readonly forcedIntoSrt: SQL; readonly startedIn: (sandbox: RunSandbox) => SQL | undefined }
+) => {
+  const ownerUserId = input.vmLogins?.ownerUserId
+
+  const wayInFor = (requestedByUserId: string | null) =>
+    harnessesThatCanRun(input, { sandbox: 'vm', login: { requestedByUserId, secrets: [] } }).signIns
+
+  const toOthers = wayInFor(null)
+
+  const toOwner = ownerUserId === undefined ? toOthers : wayInFor(ownerUserId)
+  const literal = (wayIn: string | undefined) => (wayIn === undefined ? sql`NULL::text` : sql`${wayIn}::text`)
+
+  const onHarness = (input.vmLogins === undefined ? [] : HarnessesInVm).map(harness => {
+    const owners = signedInWay(toOwner, harness)
+    const others = signedInWay(toOthers, harness)
+
+    return sql`WHEN launch.harness = ${harness} THEN CASE
+      WHEN ${bringsKeyFor(harness)} THEN 'api_key'::text
+      ${owners === others || ownerUserId === undefined ? sql`` : sql`WHEN ${requestedBy(q, workUnits.runId, ownerUserId)} THEN ${literal(owners)}`}
+      ELSE ${literal(others)}
+    END`
+  })
+
+  return sql`CASE
+    WHEN ${agentStepNeedColumns.finishedWork} THEN NULL::text
+    WHEN ${agentStepNeedColumns.subscriptionsBlockedBy} IS NOT NULL THEN 'api_key'::text
+    WHEN ${or(
+      sql`${stepAttempts.launchJson}->>'sandbox' IS NOT NULL`,
+      agentStepNeedColumns.onSubscription,
+      sql`(${forcedIntoSrt}) IS TRUE`,
+      input.vmLogins?.onlyForVmRuns === true ? not(startedIn('vm') ?? sql`false`) : (startedIn('current') ?? sql`false`)
+    )} THEN NULL::text
+    ${sql.join(onHarness, sql` `)}
+  END`
+}
+
 type AwaitedClaim = Pick<StepClaimant, 'runnerId' | 'carriesOn'>
 
 /** More than a Runner takes a Step again before it follows the agent in it. */
@@ -751,6 +813,8 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
       sql` `
     )} ELSE ${read(input)} END`
 
+  const wayIn = wayInOfLaunch(q, input, { forcedIntoSrt, startedIn })
+
   const refused = or(
     refusedSubscription(q, input, { forcedIntoSrt, startedIn }),
     refusedWithoutKey(input, { forcedIntoSrt, startedIn, requiresSandbox })
@@ -803,6 +867,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
           AND ${runnerHarnessHolds.until} > ${now}
           AND ${runnerHarnessHolds.harness} = launch.harness
           AND ${runnerHarnessHolds.model} = launch.model
+          AND (${runnerHarnessHolds.wayIn} = '' OR ${runnerHarnessHolds.wayIn} = coalesce(${wayIn}, ${runnerHarnessHolds.wayIn}))
       )
       AND NOT EXISTS (
         SELECT 1
@@ -1490,11 +1555,18 @@ export const agentStepsStore = ({
           : undefined)
       }
     }),
-  releaseAgentStep: (lease, tokens, ranModel, crashed) =>
+  releaseAgentStep: (lease, tokens, ranModel, crashed, usage) =>
     Effect.andThen(
-      tokens === undefined && ranModel === undefined
+      tokens === undefined && ranModel === undefined && usage === undefined
         ? Effect.void
-        : db.transaction(tx => recordTokens(tx, lease, tokens, ranModel, redactorFor)),
+        : db.transaction(tx =>
+            Effect.gen(function* () {
+              if (usage !== undefined) yield* recordUsage(tx, lease, usage)
+
+              if (tokens !== undefined || ranModel !== undefined)
+                yield* recordTokens(tx, lease, tokens, ranModel, redactorFor)
+            })
+          ),
       db
         .transaction(tx =>
           Effect.gen(function* () {
@@ -1595,6 +1667,40 @@ export const agentStepsStore = ({
     }),
   settledCheckpoints: runnerId => settledCheckpoints(db, runnerId, 100),
   forgetCheckpoints: (runnerId, stepAttemptIds) => forgetCheckpoints(db, runnerId, stepAttemptIds),
+  harnessUsage: (runnerId, now) =>
+    Effect.flatMap(now === undefined ? currentDate : Effect.succeed(now), at => usageOf(db, runnerId, at)),
+  usageLeft: (input, stepAttemptId, now) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const at = now ?? (yield* currentDate)
+        const [attempt] = yield* tx.select().from(stepAttempts).where(eq(stepAttempts.id, stepAttemptId)).limit(1)
+        const launch = attempt?.launchJson ?? null
+
+        if (attempt === undefined || launch === null) return true
+
+        const runnable = harnessesThatCanRun(
+          input,
+          stepNeeds(launch, yield* projectPlatformOf(tx, attempt), {
+            sandbox: yield* runSandboxOf(tx, attempt.runId),
+            requestedByUserId: yield* requesterOf(tx, attempt.runId),
+            subscriptionsBlockedBy: yield* readSubscriptionsBlockedBy(tx, attempt)
+          })
+        )
+
+        const harness = launch.harness ?? runnable.defaultHarness
+
+        if (harness === undefined) return true
+
+        return hasUsageLeft(
+          { harness, model: launch.model ?? '', wayIn: signedInWay(runnable.signIns, harness) },
+          {
+            readings: yield* usageOf(tx, input.runnerId, at),
+            holds: yield* liveHolds(tx, [input.runnerId], at),
+            now: at
+          }
+        )
+      })
+    ),
   pendingSteers: stepAttemptId => pendingSteers(db, stepAttemptId),
   recordSteerDelivery: input => recordSteerDelivery(db, input),
   completeAgentStep: (lease, reported) =>
@@ -1602,6 +1708,8 @@ export const agentStepsStore = ({
       .transaction(tx =>
         Effect.gen(function* () {
           // A Harness that failed to start reports what it spent, but it ran no agent.
+          if (reported.usage !== undefined) yield* recordUsage(tx, lease, reported.usage)
+
           yield* recordTokens(tx, lease, reported.tokens, reported.ranModel, redactorFor, {
             harnessRan:
               reported.status !== 'failed' ||
@@ -2041,11 +2149,11 @@ const signedInAs = (
   signIns: HarnessSupply['signIns'],
   subscriptionsBlockedBy: PolicyLevel | null
 ): ProgramStepLaunch => {
-  const signIn = launch.harness === undefined ? undefined : signIns?.get(launch.harness)
+  const wayIn = launch.harness === undefined ? undefined : signedInWay(signIns, launch.harness)
 
   return {
     ...launch,
-    ...(signIn === undefined || signIn === 'refused' ? undefined : { wayIn: signIn }),
+    ...(wayIn === undefined ? undefined : { wayIn }),
     ...(subscriptionsBlockedBy === null ? undefined : { subscriptionsBlockedBy })
   }
 }
@@ -2137,6 +2245,105 @@ const storedRanModel = (redactorFor: StoreContext['redactorFor'], runId: string,
         Effect.match({ onFailure: () => undefined, onSuccess: redact => (redact(named) === named ? named : undefined) })
       )
 }
+
+/** The windows of the Runner's usage not yet reset at `now`. */
+const usageOf = (q: Pick<Transaction, 'select'>, runnerId: string, now: Date) =>
+  Effect.map(
+    q
+      .select()
+      .from(runnerHarnessUsage)
+      .where(and(eq(runnerHarnessUsage.runnerId, runnerId), gt(runnerHarnessUsage.resetsAt, now)))
+      .orderBy(
+        asc(runnerHarnessUsage.harness),
+        asc(runnerHarnessUsage.model),
+        asc(runnerHarnessUsage.wayIn),
+        asc(runnerHarnessUsage.windowMinutes)
+      ),
+    rows =>
+      rows.map(
+        row =>
+          ({
+            harness: row.harness,
+            model: row.model,
+            ...(row.wayIn === '' ? undefined : { wayIn: row.wayIn }),
+            windowMinutes: row.windowMinutes,
+            usedPercent: row.usedPercent,
+            resetsAt: row.resetsAt.toISOString(),
+            readAt: row.readAt.toISOString()
+          }) satisfies RunnerHarnessUsageEntry
+      )
+  )
+
+/**
+ * Keeps what the attempt's Harness read of its usage for the Runner that holds `lease`, under the Harness, model and way
+ * in its claim launched it with. The newest reading of each window wins; windows past their reset go.
+ */
+const recordUsage = (tx: Transaction, lease: ProgramLease, usage: HarnessUsage) =>
+  Effect.gen(function* () {
+    // The attempt's row comes before its Work Unit in lock order.
+    const [attempt] = yield* tx
+      .select({ launch: stepAttempts.launchJson })
+      .from(stepAttempts)
+      .where(eq(stepAttempts.id, lease.workUnitId))
+      .for('update')
+
+    const harness = attempt?.launch?.harness
+    const unit = yield* lockWorkUnit(tx, lease, 'agent_step')
+
+    if (
+      (harness !== 'claude' && harness !== 'codex') ||
+      attempt?.launch?.wayIn === 'api_key' ||
+      !holdsLease(unit, claimOf(lease))
+    )
+      return
+    const runnerId = lease.leaseOwnerId
+    const readAt = toDate(usage.readAt)
+    const now = yield* currentDate
+
+    yield* tx
+      .delete(runnerHarnessUsage)
+      .where(and(eq(runnerHarnessUsage.runnerId, runnerId), lte(runnerHarnessUsage.resetsAt, now)))
+
+    const fresh = [...new Map(usage.windows.map(window => [window.windowMinutes, window])).values()].filter(
+      window => Date.parse(window.resetsAt) > now.getTime()
+    )
+
+    if (fresh.length === 0) return
+
+    yield* tx
+      .insert(runnerHarnessUsage)
+      .values(
+        fresh.map(window => ({
+          runnerId,
+          workspaceId: sql`(SELECT ${runners.workspaceId} FROM ${runners} WHERE ${runners.id} = ${runnerId})`,
+          harness,
+          model: attempt?.launch?.model ?? '',
+          wayIn: attempt?.launch?.wayIn ?? ('' as const),
+          windowMinutes: window.windowMinutes,
+          usedPercent: window.usedPercent,
+          resetsAt: toDate(window.resetsAt),
+          readAt,
+          createdAt: now,
+          updatedAt: now
+        }))
+      )
+      .onConflictDoUpdate({
+        target: [
+          runnerHarnessUsage.runnerId,
+          runnerHarnessUsage.harness,
+          runnerHarnessUsage.model,
+          runnerHarnessUsage.wayIn,
+          runnerHarnessUsage.windowMinutes
+        ],
+        set: {
+          usedPercent: sql`excluded.used_percent`,
+          resetsAt: sql`excluded.resets_at`,
+          readAt: sql`excluded.read_at`,
+          updatedAt: now
+        },
+        setWhere: sql`excluded.read_at >= ${runnerHarnessUsage.readAt}`
+      })
+  })
 
 /**
  * Adds what an attempt's Harness reported spending under `lease`, once per lease, even after the attempt settled: the
@@ -2513,6 +2720,7 @@ const holdHarness = (
         workspaceId: sql`(SELECT ${runners.workspaceId} FROM ${runners} WHERE ${runners.id} = ${at.runnerId})`,
         harness,
         model: at.launch?.model ?? '',
+        wayIn: at.launch?.wayIn ?? '',
         reason: hold.reason,
         until,
         quotaResetsAt,
@@ -2520,7 +2728,12 @@ const holdHarness = (
         updatedAt: now
       })
       .onConflictDoUpdate({
-        target: [runnerHarnessHolds.runnerId, runnerHarnessHolds.harness, runnerHarnessHolds.model],
+        target: [
+          runnerHarnessHolds.runnerId,
+          runnerHarnessHolds.harness,
+          runnerHarnessHolds.model,
+          runnerHarnessHolds.wayIn
+        ],
         set: {
           reason: sql`CASE WHEN ${end} > ${runnerHarnessHolds.until} THEN excluded.reason ELSE ${runnerHarnessHolds.reason} END`,
           until: sql`greatest(${end}, ${runnerHarnessHolds.until})`,
