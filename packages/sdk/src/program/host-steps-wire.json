@@ -6805,6 +6805,15 @@
           "queued": {
             "type": "boolean"
           },
+          "unmergeable": {
+            "type": "boolean"
+          },
+          "ahead": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "draft": {
             "type": "boolean"
           },
@@ -6899,6 +6908,37 @@
             "additionalProperties": true
           }
         ]
+      },
+      "definitions": {}
+    }
+  },
+  "dequeueChangeRequest": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          }
+        },
+        "required": ["changeRequestId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["dequeued", "left"]
+          }
+        },
+        "required": ["status"],
+        "additionalProperties": true
       },
       "definitions": {}
     }

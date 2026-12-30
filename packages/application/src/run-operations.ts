@@ -581,6 +581,7 @@ const ledgeredActivities: ReadonlyMap<string, string> = new Map([
   ['change_request', 'change_request'],
   ['comment', 'post_comment'],
   ['merge_change_request', 'merge_change_request'],
+  ['dequeue_change_request', 'dequeue_change_request'],
   ['release', 'publish_release']
 ])
 

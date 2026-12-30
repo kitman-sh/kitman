@@ -1147,10 +1147,11 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, unrequired?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised?, mergeAgreed? }` | yes |  |
 | `head` | `string` | yes |  |
 | `waiting` | `StillAhead` | yes |  |
+| `waitingFrom` | `string` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `StillAhead` | result | `moved`, `decided`, `since?` |
+| `StillAhead` | result | `moved`, `decided`, `since?`, `ahead?` |
 | `Again` | result | `at`, `read?` |
 | `NeedsYou` | result | `at`, `reason`, `conflicts?`, `byPerson?`, `unread?` |
 | `MergedElsewhere` | result | `at`, `reason`, `unread?` |
@@ -1167,7 +1168,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `QueueLooked` | result | `status`, `withTarget?`, `revision?`, `why?`, `failedChecks?`, `readAt?` |
+| `QueueLooked` | result | `status`, `withTarget?`, `ahead?`, `revision?`, `why?`, `failedChecks?`, `readAt?` |
 
 ### `queueLanded`
 
@@ -1185,6 +1186,27 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `Landed` | result | `at`, `revision`, `review?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?`, `byPerson?`, `unread?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason`, `unread?` |
+| `HandedBack` | result | `at`, `reason`, `handBack`, `byPerson?` |
+
+### `outOfQueue`
+
+Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../../kits/software-engineering/src/conductor.ts) calls it. Called by Conductor.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, unrequired?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised?, mergeAgreed? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, profileUnread?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, draft?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, unrequired?, missingSignOff?, target? }` | yes |  |
+| `conflicts` | `boolean` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Onward` | result | `at` |
 | `Again` | result | `at`, `read?` |
 | `Landed` | result | `at`, `revision`, `review?` |
 | `NeedsYou` | result | `at`, `reason`, `conflicts?`, `byPerson?`, `unread?` |
