@@ -1328,7 +1328,8 @@ Question links that instead. Its `checked` Step has a Runner read the Repository
 change: when the change does more than add the host, or touches a file other than the one config that Profile is read
 from, the Run deletes its branch, ends `refused` and tells the person what else it did. A repository without a
 `kitman.config.ts` gets one that holds the host and the checks and commands its task runner gives already, since a config
-replaces those. The answer is offered only for a Run on a repository where Kitman opens ChangeRequests, and where the Loop
+replaces those. Where that file would replace a Kit's `kitman.config.ts`, which cannot list hosts, the Run ends `refused`
+and says so. The answer is offered only for a Run on a repository where Kitman opens ChangeRequests, and where the Loop
 resolves.
 
 OpenCode offers these tools through its own Code Mode, so its session records one `execute` call and nothing of what

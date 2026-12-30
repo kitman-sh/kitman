@@ -252,8 +252,8 @@ export type LocalCheck = RepositoryCheck & { readonly source: string }
 /**
  * The checks the working tree at `checkout` resolves at `pathPrefix`, as a verification runs them, each with where it
  * comes from: its `kitman.config.ts`, a config that extends, or the task runner file of a conventional task, at the
- * checkout's root when `pathPrefix` has none. Without a config, the conventional commands too. With them, what a verification gives them: the `setup` command, the
- * hosts they may reach and the checks given a Postgres.
+ * checkout's root when `pathPrefix` has none. With the checks, what a verification gives them: the `setup` command, the
+ * hosts they may reach and the checks given a Postgres. Without a config, the conventional commands too.
  */
 export const readLocalChecks = (checkout: string, pathPrefix: string) =>
   Effect.gen(function* () {

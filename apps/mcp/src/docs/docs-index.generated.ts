@@ -3691,7 +3691,7 @@ const sections = [
 "| This Workspace  | Of those, a Workspace owner or admin                          |",
 "| Refuse          | Whoever may answer the Run's Questions                        |",
 "",
-"**This repository** opens the host for this Run at once, and starts a small Loop, [Allow a host](/docs/loops/allow-host), that adds it to `network` in the repository's `kitman.config.ts` and opens a pull request. A repository without that file gets one that also names the checks and commands Kitman found in its task runner, so it keeps them. Later Runs may reach the host once a person merges it. If a pull request for that host is open already, you get a link to it instead. You see this answer only where Kitman can open a pull request.",
+"**This repository** opens the host for this Run at once, and starts a small Loop, [Allow a host](/docs/loops/allow-host), that adds it to `network` in the repository's `kitman.config.ts` and opens a pull request. A repository without that file gets one that also names the checks and commands Kitman found in its task runner, so it keeps them. If a Kit's `kitman.config.ts` is in that place, Kitman opens no pull request and tells you why. Later Runs may reach the host once a person merges it. If a pull request for that host is open already, you get a link to it instead. You see this answer only where Kitman can open a pull request.",
 "",
 "Only a person can answer, in a full-auto Team too. The host opens within seconds, and Kitman tells the agent. A host you refuse isn't asked for again in that Run.",
 ]},

@@ -687,7 +687,9 @@ export const ProfileChange = Schema.Struct({
   /** The files changed, from the repository's root. */
   files: Schema.Array(ProfileChangeText).check(Schema.isMaxLength(profileChangeMax.count)),
   /** The one `kitman.config.ts` the Profile at `head` is read from; left out when none applies there. */
-  config: Schema.optionalKey(ProfileChangeText)
+  config: Schema.optionalKey(ProfileChangeText),
+  /** The Kit's config at `base` that is where the repository's own would go, or that `config` replaced. */
+  kitConfig: Schema.optionalKey(ProfileChangeText)
 })
 
 export type ProfileChange = (typeof ProfileChange)['Type']

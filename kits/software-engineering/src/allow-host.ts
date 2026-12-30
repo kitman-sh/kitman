@@ -39,7 +39,8 @@ const prompt = (host: string, pathPrefix: string | undefined) => {
 
   return [
     `Add the host \`${host}\` to \`network\` in the nearest \`kitman.config.ts\`: the one in ${directory}${pathPrefix === undefined ? '' : ", else in the closest directory above it, up to the repository's root"}. Skip a file that exports \`defineKit\`. Make the \`network\` list when that file has none.`,
-    `When there is no such file, first run \`kitman verify list --json\` in ${directory}. Then make a \`kitman.config.ts\` there with this:\n\n\`\`\`ts\n${configAllowing(host)}\`\`\``,
+    `When there is no such file and ${directory} has a \`kitman.config.ts\` that exports \`defineKit\`, stop there and answer that a Kit's config is in the way: never replace a file that exports \`defineKit\`.`,
+    `When there is neither, first run \`kitman verify list --json\` in ${directory}. Then make a \`kitman.config.ts\` there with this:\n\n\`\`\`ts\n${configAllowing(host)}\`\`\``,
     [
       'That new file replaces the tasks Kitman found by their names, so it must keep each one the command listed:',
       '- Each of `checks` goes under `checks` by its `name`, as its `command`, or as `{ command, changedCommand }` when it has a `changedCommand`.',
@@ -62,7 +63,7 @@ const listed = (items: readonly string[]) =>
   items.length > 10 ? `${items.slice(0, 10).join(', ')} and ${items.length - 10} more` : items.join(', ')
 
 /** What the change does besides adding `host`, or that it does not add it; undefined when it adds it and no more. */
-const refusalOf = (host: string, { changed, files, config }: ProfileDifference) => {
+const refusalOf = (host: string, { changed, files, config, kitConfig }: ProfileDifference) => {
   const name = host.toLowerCase()
   const paths = [`network.${name}`, `network[${JSON.stringify(name)}]`]
 
@@ -71,6 +72,9 @@ const refusalOf = (host: string, { changed, files, config }: ProfileDifference) 
   const otherFiles = files.filter(file => file !== config)
 
   const differs = [
+    ...(kitConfig === undefined
+      ? []
+      : [`${kitConfig} declares a Kit, so the repository has no config there that can list hosts`]),
     ...(adds ? [] : [`it does not add ${host} to network`]),
     ...(besides.length === 0
       ? []

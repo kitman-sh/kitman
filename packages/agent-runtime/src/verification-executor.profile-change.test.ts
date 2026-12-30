@@ -81,6 +81,9 @@ const profileChangeOf = (
 
 const config = 'kitman.config.ts'
 
+const kit = (name: string) =>
+  `import { defineKit } from '@kitman-sh/sdk/loop'\n\nexport default defineKit({ name: '${name}' })\n`
+
 describe('reading what a change does to the Repository Profile', () => {
   it.live('gives the one host added, whatever the base branch gained since', () =>
     Effect.gen(function* () {
@@ -107,9 +110,6 @@ describe('reading what a change does to the Repository Profile', () => {
 
   it.live('names the one config it read, beside a nested and a Kit config the change also edits', () =>
     Effect.gen(function* () {
-      const kit = (name: string) =>
-        `import { defineKit } from '@kitman-sh/sdk/kit'\n\nexport default defineKit({ name: '${name}' })\n`
-
       const { outcome } = yield* profileChangeOf({
         base: {
           [config]: repositoryConfig("{ checks: { test: 'true' } }"),
@@ -233,6 +233,56 @@ describe('reading what a change does to the Repository Profile', () => {
         config: 'apps/web/kitman.config.ts'
       })
       expect((yield* changeIn(config))?.changed).toContainEqual({ path: 'checks.lint', change: 'changed' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each([
+    { at: 'the root', file: config, base: {}, binding: {} },
+    { at: 'the path prefix', file: `apps/web/${config}`, base: {}, binding: { pathPrefix: 'apps/web' } },
+    {
+      at: 'the path prefix, below a repository config',
+      file: `a/${config}`,
+      base: { [config]: repositoryConfig("{ network: ['a.example.com'] }") },
+      binding: { pathPrefix: 'a' }
+    }
+  ])("names the Kit's config a repository config replaces at $at", ({ file, base, binding }) =>
+    Effect.gen(function* () {
+      const { outcome } = yield* profileChangeOf(
+        {
+          base: { ...base, [file]: kit('own') },
+          changed: { [file]: repositoryConfig("{ network: ['b.example.com'] }") }
+        },
+        binding
+      )
+
+      expect(outcome.evidence?.profileChange).toMatchObject({
+        files: [file],
+        config: file,
+        kitConfig: file
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("names the Kit's config that leaves a repository's own no place, though nothing changed", () =>
+    Effect.gen(function* () {
+      const { outcome } = yield* profileChangeOf({ base: { [config]: kit('own') }, changed: {} })
+
+      expect(outcome.evidence?.profileChange).toMatchObject({ changed: [], files: [], kitConfig: config })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("names no Kit's config when the host goes in the repository config above it", () =>
+    Effect.gen(function* () {
+      const { outcome } = yield* profileChangeOf(
+        {
+          base: { [config]: repositoryConfig("{ checks: { test: 'true' } }"), [`apps/web/${config}`]: kit('own') },
+          changed: { [config]: repositoryConfig("{ checks: { test: 'true' }, network: ['b.example.com'] }") }
+        },
+        { pathPrefix: 'apps/web' }
+      )
+
+      expect(outcome.evidence?.profileChange).toMatchObject({ files: [config], config })
+      expect(outcome.evidence?.profileChange).not.toHaveProperty('kitConfig')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

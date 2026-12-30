@@ -13458,6 +13458,10 @@ true
 "config": {
 "type": "string",
 "maxLength": 1000
+},
+"kitConfig": {
+"type": "string",
+"maxLength": 1000
 }
 },
 "required": [
@@ -17410,6 +17414,10 @@ true
 "maxItems": 500
 },
 "config": {
+"type": "string",
+"maxLength": 1000
+},
+"kitConfig": {
 "type": "string",
 "maxLength": 1000
 }

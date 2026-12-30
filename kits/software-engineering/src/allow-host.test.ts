@@ -124,6 +124,7 @@ describe('allow-host', () => {
       expect(launch?.prompt).toContain(configAllowing('api.example.com'))
       expect(launch?.prompt).toContain("run `kitman verify list --json` in the repository's root")
       expect(launch?.prompt).not.toContain('workingDirectory')
+      expect(launch?.prompt).toContain('never replace a file that exports `defineKit`')
       expect(launch?.prompt).toContain('kitman validate')
       expect(launch?.prompt).not.toContain('integration tests')
     }).pipe(Effect.runPromise))
@@ -155,6 +156,16 @@ describe('allow-host', () => {
       'a config the Profile is not read from',
       changing([added], ['apps/web/kitman.config.ts', 'kitman.config.ts']),
       'changes the files apps/web/kitman.config.ts'
+    ],
+    [
+      "a Kit's config replaced",
+      { ...changing([added]), kitConfig: 'kitman.config.ts' },
+      'kitman.config.ts declares a Kit, so the repository has no config there that can list hosts'
+    ],
+    [
+      "nothing, where a Kit's config is in the way",
+      { ...changing([], []), kitConfig: 'kitman.config.ts' },
+      'kitman.config.ts declares a Kit'
     ],
     ['a config nobody can read', scriptedFailure('kitman.config.ts does not evaluate'), 'does not evaluate']
   ] as const)('refuses a change with %s', (_what, checked, named) =>

@@ -4,10 +4,16 @@ import {
   type ProfileChangeSpec,
   type VerificationWorkUnit
 } from '@kitman/core/work-unit'
-import { networkEntryKey, repositoryKeyPath, type RepositoryNetworkEntry } from '@kitman-sh/sdk/repository/evaluate'
+import {
+  networkEntryKey,
+  repositoryConfigFile,
+  repositoryKeyPath,
+  type RepositoryNetworkEntry
+} from '@kitman-sh/sdk/repository/evaluate'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import type { RunCheckouts } from './agent-step-executor'
 import { gitAt } from './checkout-git'
@@ -119,6 +125,7 @@ export const readProfileChange = (
   checkouts: RunCheckouts
 ) =>
   Effect.gen(function* () {
+    const path = yield* Path.Path
     const git = gitAt(checkout)
 
     const commitOf = (revision: string) =>
@@ -152,6 +159,12 @@ export const readProfileChange = (
     const before = yield* readAt('base', base)
     const after = yield* readAt('head', head)
 
+    const place = after.config ?? path.join(work.repoBinding.pathPrefix ?? '.', repositoryConfigFile)
+
+    // The nearest config applies unless it is a Kit's, so one at `base` nearer than the config read there is a Kit's.
+    const skipped = before.config === undefined || place.length > before.config.length
+    const isKitConfig = skipped && (yield* git('ls-tree', '--name-only', base, '--', place)).trim() !== ''
+
     return {
       base,
       head,
@@ -161,6 +174,7 @@ export const readProfileChange = (
         .filter(file => file !== '')
         .slice(0, profileChangeMax.count)
         .map(file => file.slice(0, profileChangeMax.length)),
-      ...(after.config === undefined ? undefined : { config: after.config.slice(0, profileChangeMax.length) })
+      ...(after.config === undefined ? undefined : { config: after.config.slice(0, profileChangeMax.length) }),
+      ...(isKitConfig ? { kitConfig: place.slice(0, profileChangeMax.length) } : undefined)
     } satisfies ProfileChange
   })

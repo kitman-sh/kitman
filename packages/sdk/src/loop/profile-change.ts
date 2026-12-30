@@ -13,8 +13,9 @@ export const profileChangeDeferred = (step: string) =>
  * its slots; each revision is anything git names a commit by, such as `origin/main` or a SHA. `changed` lists the key
  * paths that differ, such as `checks.test` or `network["api.example.com"]`, and `files` every file the change touches;
  * each stops at 500. `config` is the one `kitman.config.ts` the Profile at `head` is read from; what the change does to
- * another shows only in `files`. Without a `kitman.config.ts` a side is read as its conventional tasks. A revision that names no
- * commit, or a config that does not evaluate, fails the Step with why.
+ * another shows only in `files`. `kitConfig` is a Kit's config at `base` that `config` replaced, or that is where the
+ * repository's first one would go. Without a `kitman.config.ts` a side is read as its conventional tasks. A revision that
+ * names no commit, or a config that does not evaluate, fails the Step with why.
  */
 export const profileChange = (name: string, revisions: ProfileChangeLaunch) =>
   takeStep(name, 'verify', 'verify', name =>
