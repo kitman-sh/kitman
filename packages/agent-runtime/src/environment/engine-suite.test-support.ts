@@ -285,7 +285,7 @@ export const engineSuite = <E, More = never>(
         expect(yield* ids({ repoBindingId: 'binding-1', kind: 'check' })).toEqual([a.id, b.id].toSorted())
         expect(yield* ids({ kind: 'agent' })).toEqual([])
         expect(yield* engine.list({ runnerId: 'runner-2' })).toEqual([
-          { id: c.id, runnerId: 'runner-2', work: { kind: 'other' }, state: 'created' }
+          { id: c.id, runnerId: 'runner-2', work: { kind: 'other' }, state: 'created', memoryMib: 1024 }
         ])
 
         yield* Effect.forEach([a, b, c, a], ({ id }) => engine.remove(id))
@@ -457,7 +457,7 @@ export const engineSuite = <E, More = never>(
           )
 
           expect(restored).toMatchObject({ state: 'created', work: work('run-2', unit) })
-          expect(yield* engine.list({ workUnitId: unit })).toEqual([restored])
+          expect(yield* engine.list({ workUnitId: unit })).toMatchObject([restored])
           yield* engine.start(restored.id)
 
           expect(yield* content(restored.id)).toBe('saved')

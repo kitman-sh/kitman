@@ -51,6 +51,7 @@ import {
   type TestsNotRun,
   type TreeEvidence,
   type ProgramCrash,
+  type RanOutOfMemory,
   type StalledCheck,
   type WorkSize,
   type WorkUnitFailureClass
@@ -145,6 +146,7 @@ import {
 } from './shared'
 import { baselineBranchIn, forgeRestartWait, maxForgeRestarts, runBaseRevisionIn, unfetchedAgain } from './agent-steps'
 import { recordLoss } from './lost-runners'
+import { outOfMemoryFailure } from './out-of-memory'
 import { lockMissionEventWaitsIn } from './questions'
 import { askAboutHeldVerificationIn, awaitsRefusedPush } from './refused-push'
 import { comparisonOf, mergedAsIn } from './comparison'
@@ -380,6 +382,8 @@ export interface VerificationsStore {
           readonly hostCause?: RunnerHostCause
           /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
           readonly failureClass?: WorkUnitFailureClass
+          /** What ran out of the memory of its Environment, which is no failure of it. */
+          readonly outOfMemory?: RanOutOfMemory
         }
   ) => Effect.Effect<void, Error>
 }
@@ -617,6 +621,13 @@ const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
   verification.commandJson?.run === deployCommandName
 
+/** The work that never ran out of memory, or did with less than the Runner gives an Environment for checks. */
+const fitsAfterOutOfMemory = ({ inEnvironments, environmentMemoryMib }: EnvironmentClaim) => {
+  const mostMib = inEnvironments?.includes('checks') === true ? (environmentMemoryMib ?? 0) : 0
+
+  return not(isVerification(sql`(${runVerifications.outOfMemoryJson}->>'memoryMib')::double precision >= ${mostMib}`))
+}
+
 const deploysTag = (verification: Pick<Verification, 'commandJson' | 'deployJson'>) =>
   verification.deployJson !== null || isDeployCommandJson(verification)
 
@@ -718,6 +729,7 @@ export const offeredVerification = (
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
     or(isNull(workUnits.leaseExpiresAt), deployLost(now), not(isVerification(isDeployCommand))),
     input.resolveOnly === true ? takenBesideSlots(workUnits.id) : undefined,
+    fitsAfterOutOfMemory(input),
     input.withoutChecks === true || leavesOut(input, 'checks')
       ? or(
           isVerification(needsNoEnvironment),
@@ -1128,7 +1140,8 @@ export const verificationsStore = ({
               const expected = runsInEnvironment(candidate.verification)
                 ? yield* sizeInEnvironment(tx, input, 'checks', {
                     work: verificationSized(candidate.verification),
-                    repoBindingId: candidate.verification.repoBindingId
+                    repoBindingId: candidate.verification.repoBindingId,
+                    ranOutAtMib: candidate.verification.outOfMemoryJson?.memoryMib
                   })
                 : undefined
 
@@ -1499,6 +1512,9 @@ export const verificationsStore = ({
         if (current !== undefined && current.status !== 'waiting') return
         const verification = yield* requireVerificationLease(tx, lease)
         const now = yield* currentDate
+
+        if (outcome.status !== 'completed' && outcome.outOfMemory !== undefined)
+          return yield* endOutOfMemory(tx, verification, outcome.outOfMemory, now)
 
         if (
           outcome.status === 'completed' &&
@@ -1981,6 +1997,38 @@ export const expireVerificationLease = (tx: Transaction, leased: LeasedVerificat
     if (endsWithItsRunner(verification)) return yield* settleCommand(tx, verification, interrupted, now)
 
     if (stopsItsRunners !== undefined) return yield* failUnrun(tx, verification, stopsItsRunners, now)
+
+    yield* tx
+      .update(workUnits)
+      .set({ ...noLease, updatedAt: now })
+      .where(eq(workUnits.id, verification.id))
+    yield* countAttempt(tx, verification, now)
+  })
+
+/**
+ * Offers a verification that ran out of memory again, as its next attempt, while a Runner has more for it. A command that
+ * did ends interrupted instead, but when it was its setup, before the command began.
+ */
+const endOutOfMemory = (tx: Transaction, verification: Verification, ran: RanOutOfMemory, now: Date) =>
+  Effect.gen(function* () {
+    if (verification.commandJson !== null && ran.work.kind !== 'setup')
+      return yield* settleCommand(
+        tx,
+        verification,
+        {
+          status: 'interrupted',
+          reason: 'out_of_memory',
+          ...(ran.images === undefined ? undefined : { images: ran.images })
+        },
+        now
+      )
+
+    const outOfMemoryJson = { ...ran, times: (verification.outOfMemoryJson?.times ?? 0) + 1 }
+
+    yield* tx.update(runVerifications).set({ outOfMemoryJson }).where(eq(runVerifications.id, verification.id))
+    const failure = yield* outOfMemoryFailure(tx, verification.id, outOfMemoryJson, now)
+
+    if (failure !== undefined) return yield* failUnrun(tx, verification, failure, now, 'out_of_memory')
 
     yield* tx
       .update(workUnits)

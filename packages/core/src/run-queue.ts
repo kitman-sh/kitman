@@ -318,6 +318,8 @@ export type RunnerLack =
       readonly models?: readonly string[]
     }
   | { readonly kind: 'sandbox'; readonly sandbox: string }
+  /** It gives an Environment no more memory than the work ran out of. */
+  | { readonly kind: 'memory'; readonly ranOutAtMib: number }
   /** The Loop opens the network, and the Runner runs its programs in `vm`. */
   | { readonly kind: 'open_network_in_vm' }
 
@@ -392,6 +394,9 @@ const harnessLackWords = ({
   return words.length === 0 ? 'has no default Harness' : listed(words)
 }
 
+/** An amount of memory as people read it. */
+export const inGib = (memoryMib: number) => `${Number((memoryMib / 1024).toFixed(1))} GiB`
+
 const lackWords = (runner: LackingRunner) => {
   switch (runner.lack.kind) {
     case 'capability':
@@ -406,6 +411,8 @@ const lackWords = (runner: LackingRunner) => {
       return harnessLackWords(runner.lack)
     case 'sandbox':
       return `has no ${runner.lack.sandbox} sandbox`
+    case 'memory':
+      return `gives an Environment no more than the ${inGib(runner.lack.ranOutAtMib)} of memory it ran out of`
     case 'open_network_in_vm':
       return 'runs Loop programs in vm, where none opens the network'
   }

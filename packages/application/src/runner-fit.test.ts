@@ -228,7 +228,8 @@ describe('why no online Runner can run a Work Unit', () => {
     verificationPlatform: null,
     buildPlatform: null,
     emulatesBuild: false,
-    namedDeploy: null
+    namedDeploy: null,
+    outOfMemory: null
   }
 
   test('a build for one platform waits for a Runner whose Docker builds on its architecture, which it names', () => {
@@ -472,7 +473,8 @@ describe('which work a Runner claims beside its slots', () => {
     verificationPlatform: null,
     buildPlatform: null,
     emulatesBuild: false,
-    namedDeploy: null
+    namedDeploy: null,
+    outOfMemory: null
   }
 
   const script = verificationNeed({ ...verification, deploy: true })

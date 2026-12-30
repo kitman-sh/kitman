@@ -45,6 +45,7 @@ import type {
   RunMessagePayload
 } from '@kitman/core'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
+import type { RanOutOfMemory } from '@kitman/core/runner-size'
 import { organizations, teams } from './better-auth'
 import { missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
 import { events } from './trigger-dispatch'
@@ -895,6 +896,8 @@ export const runVerifications = pgTable(
     repositoriesJson: jsonb('repositories_json').$type<readonly CommandRepository[]>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
     rerunFailed: boolean('rerun_failed').default(false).notNull(),
+    /** How often it ran out of memory, and what of it did last; null while it never did. */
+    outOfMemoryJson: jsonb('out_of_memory_json').$type<RanOutOfMemory & { readonly times: number }>(),
     status: text('status').$type<'waiting' | 'completed' | 'failed' | 'canceled'>().default('waiting').notNull(),
     attempt: integer('attempt').default(1).notNull(),
     /** Each check its Runner ended as stalled, oldest first. */
