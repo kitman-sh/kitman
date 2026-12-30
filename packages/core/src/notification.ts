@@ -252,6 +252,9 @@ export const awaitingApproval = 'approval'
 /** The `cause` a `review_ready` shows when a Run ended with work left and its Task's ChangeRequest still open. */
 export const workLeftOpen = 'partial'
 
+/** The `cause` a `run_finished` has when the Run dropped its change, for the `reason` it gives. */
+export const changeDiscarded = 'discarded'
+
 const deliveryConflictWords = (loop: string, payload: NotificationPayload) => {
   if (payload.files === undefined)
     return `${loop} could not settle it. It ran in a Team you are not in; ask that Team which files conflict.`
@@ -367,6 +370,13 @@ export const renderNotification = (notification: {
         link: runLink
       }
     case 'run_finished':
+      if (payload.cause === changeDiscarded)
+        return {
+          title: `${loop} left no change`,
+          body: about(payload.reason ?? 'The Run dropped its change.'),
+          link: runLink
+        }
+
       return { title: `${loop} finished`, body: about('The Run completed.'), link: runLink }
     case 'drift_unresolved':
       if (payload.cause === 'alignment')

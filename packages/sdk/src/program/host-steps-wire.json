@@ -1164,6 +1164,36 @@
       "definitions": {}
     }
   },
+  "discardBranch": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["reason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": ["deleted"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "rerunPipeline": {
     "request": {
       "dialect": "draft-2020-12",

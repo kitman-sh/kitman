@@ -509,6 +509,8 @@ export const RunnerCapabilities = Schema.Struct({
   versions: Schema.optionalKey(Schema.Boolean),
   /** It reads two revisions' histories for a verification's compare; a Runner without it is offered none. */
   compare: Schema.optionalKey(Schema.Boolean),
+  /** It reads how a Repository Profile differs between two revisions, beside its slots; a Runner without it is offered none. */
+  profileChange: Schema.optionalKey(Schema.Boolean),
   /** It runs a repository's command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /**

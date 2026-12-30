@@ -348,6 +348,7 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
             ...(row.networkHostReason === null ? undefined : { reason: redactCredentials(row.networkHostReason) })
           }
         }),
+    ...(row.networkHostProposalJson === null ? undefined : { networkHostProposal: row.networkHostProposalJson }),
     ...(row.humanOnly ? { humanOnly: true } : undefined),
     ...(row.refusedOperation === null ? undefined : { refusedOperation: row.refusedOperation }),
     responderPolicy: row.responderPolicyJson,

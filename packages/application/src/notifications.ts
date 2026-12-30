@@ -1,5 +1,6 @@
 import {
   awaitingApproval,
+  changeDiscarded,
   deliveryEvents,
   workLeftOpen,
   forgeReviewOutcome,
@@ -519,6 +520,24 @@ export const openChangeRequestOf = (tx: Transaction, run: RunRow) =>
     return open?.id
   })
 
+/** Whether the Run dropped its change, which its Delivery Owner was told in place of it finishing. */
+const discardedChange = (tx: Transaction, runId: string) =>
+  Effect.map(
+    tx
+      .select({ id: notificationRecords.id })
+      .from(notificationRecords)
+      .where(
+        and(
+          eq(notificationRecords.subjectKind, 'run'),
+          eq(notificationRecords.subjectId, runId),
+          eq(notificationRecords.kind, 'run_finished'),
+          eq(notificationRecords.cause, changeDiscarded)
+        )
+      )
+      .limit(1),
+    ([told]) => told !== undefined
+  )
+
 /**
  * Tells a top-level Run's Delivery Owner how it settled, and resolves what the Run no longer waits on; a Child Run
  * reports to its parent instead. The Run's own Task hears how it finished.
@@ -559,6 +578,8 @@ export const notifySettled = (tx: Transaction, run: RunRow, byUserId?: string) =
             shown: workLeftOpen,
             changeRequestId: leftOpen
           })
+
+        if (yield* discardedChange(tx, run.id)) return
 
         const [reviewable] = yield* tx
           .select({ id: changeRequests.id })
