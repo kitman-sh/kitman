@@ -13,6 +13,7 @@ import * as Option from 'effect/Option'
 import { ApplicationNotFoundError } from '../errors'
 import { openChangeRequestOf } from '../notifications'
 import type { Transaction } from '../program-journal'
+import { releaseOvertaking } from '../release-overtaken'
 import { continuedRunId, isReleaseRunRow, releaseScopeKey, releaseScopeMissionId, releaseSetKey } from '../release-runs'
 import { failedHostFactsIn, runFailureCauseIn, runSubjectsIn } from '../run-events'
 import { readRunFailure } from '../run-failure'
@@ -82,8 +83,8 @@ export interface CatchUpStore {
    * once the leased Run asked about it under `askedAs` or journaled an action named in `actedAs`; otherwise not when its Task is Done or canceled, when it or a
    * later top-level Run of its Loop on its Task, or any on its ChangeRequest, is running or succeeded, or when it failed
    * before the leased Run, moved to the Loop version it runs, last read Events on the version before. A Release's Task
-   * does not settle it: only itself settling again after `failedAt`, or a later Release of its scope in its repository
-   * that is running or released, supersedes it. A Run whose Task moved to another Mission is not found unless that Task
+   * does not settle it: only itself settling again after `failedAt`, a later Release of its scope in its repository
+   * that is running or released, or a later Release of any scope that its Deploy Targets run now, supersedes it. A Run whose Task moved to another Mission is not found unless that Task
    * is closed.
    */
   readonly failureStanding: (
@@ -180,7 +181,8 @@ const unsettledRun: readonly RunStatus[] = ['pending', 'running', 'blocked']
  * The Run that took a failed Release's work on: itself, running or settled again after `failedAt`, or a later one of the
  * same scope in the same repository that is running, released, or published its tag before it failed. A Release with no
  * scope is told apart by the branch, prerelease and prefix it releases, a Release Set by its repositories, and a Release
- * that continues the failed one's tag, or the tag that one continued, takes it over whatever else its Input names.
+ * that continues the failed one's tag, or the tag that one continued, takes it over whatever else its Input names. So
+ * does the later Release its Deploy Targets run now, whose Run is left out when the reader may not see it.
  */
 const releaseTakingOver = (
   tx: Transaction,
@@ -195,7 +197,7 @@ const releaseTakingOver = (
       unsettledRun.includes(failed.status) ||
       (reported !== undefined && failed.completedAt !== null && failed.completedAt > reported)
     )
-      return failed.id
+      return { byRunId: failed.id }
 
     const [scope] = yield* tx
       .select({ key: releaseScopeKey, missionId: releaseScopeMissionId, set: releaseSetKey, continued: continuedRunId })
@@ -261,7 +263,9 @@ const releaseTakingOver = (
       .orderBy(desc(runs.createdAt), desc(runs.id))
       .limit(1)
 
-    return later?.id
+    return later === undefined
+      ? yield* releaseOvertaking(tx, failed, { continuedRunId: scope.continued, reader })
+      : { byRunId: later.id }
   })
 
 export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
@@ -423,9 +427,11 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
 
         const takenBy = yield* release
           ? releaseTakingOver(tx, failed, failedAt, { person: reader.person })
-          : workTakenOnBy(tx, failed, { attempt, failedAt, readable })
+          : Effect.map(workTakenOnBy(tx, failed, { attempt, failedAt, readable }), byRunId =>
+              byRunId === undefined ? undefined : { byRunId }
+            )
 
-        if (takenBy !== undefined) return { needed: false, why: 'superseded', byRunId: takenBy } as const
+        if (takenBy !== undefined) return { needed: false, why: 'superseded', ...takenBy } as const
 
         const readUntil = yield* readUntilBeforeMove(tx, run)
 
