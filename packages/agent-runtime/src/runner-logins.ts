@@ -1,8 +1,22 @@
-import { type HarnessWaysIn, type RunnerLoginHarness, RunnerLoginHarnesses } from '@kitman/core'
+import {
+  type HarnessWaysIn,
+  type RunnerLoginHarness,
+  RunnerLoginHarnesses,
+  type RunnerLoginKind
+} from '@kitman/core'
 import { loginTextsIn } from '@kitman/core/login-redaction'
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync
+  // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's FileSystem passes no O_NOFOLLOW
+} from 'node:fs'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Result from 'effect/Result'
@@ -26,6 +40,8 @@ export type ClaudeLogin = (typeof ClaudeLogin)['Type']
 export class RunnerLoginInvalid extends Data.TaggedError('RunnerLoginInvalid')<{ readonly message: string }> {}
 
 const ClaudeLoginFile = Schema.fromJsonString(ClaudeLogin)
+
+const decodeLoginFile = Schema.decodeUnknownOption(ClaudeLoginFile)
 
 const decodeCredentials = Schema.decodeUnknownResult(
   Schema.fromJsonString(Schema.Struct({ claudeAiOauth: ClaudeAiOauth }))
@@ -58,32 +74,103 @@ export const claudeLoginIn = (text: string): Result.Result<ClaudeLogin, RunnerLo
 
 type KeptLogin = { readonly dataDir: string; readonly runnerId: string; readonly harness: RunnerLoginHarness }
 
-export const runnerLoginFile = ({ dataDir, runnerId, harness }: KeptLogin) =>
-  `${runnerDataLayout(dataDir).logins}/${runnerId}/${harness}.json`
+const loginsOf = ({ dataDir, runnerId }: Omit<KeptLogin, 'harness'>) =>
+  `${runnerDataLayout(dataDir).logins}/${runnerId}`
+
+/** The name Claude Code gives the file in its directory. */
+const loginFileName = '.credentials.json'
+
+const loginDirectory = (kept: KeptLogin) => `${loginsOf(kept)}/${kept.harness}`
+
+/** Alone in a directory of its own, which an Environment mounts. */
+export const runnerLoginFile = (kept: KeptLogin) => `${loginDirectory(kept)}/${loginFileName}`
+
+/** What the login of before is called while another takes its place, out of the directory an Environment mounts. */
+const replacedFile = (kept: KeptLogin) => `${loginsOf(kept)}/${kept.harness}.replaced`
+
+/** Moves a login that Kitman 0.208.0 or earlier put beside its directory into it. */
+const settled = (kept: KeptLogin) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const earlier = `${loginsOf(kept)}/${kept.harness}.json`
+
+    if (!(yield* fs.exists(earlier))) return
+    if (yield* fs.exists(runnerLoginFile(kept))) return yield* fs.remove(earlier, { force: true })
+
+    yield* fs.makeDirectory(loginDirectory(kept), { recursive: true, mode: 0o700 })
+    yield* fs
+      .rename(earlier, runnerLoginFile(kept))
+      .pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.void))
+  })
 
 export const hasRunnerLogin = (kept: KeptLogin) =>
-  Effect.flatMap(FileSystem.FileSystem, fs => fs.exists(runnerLoginFile(kept)))
+  Effect.andThen(
+    settled(kept),
+    Effect.flatMap(FileSystem.FileSystem, fs => fs.exists(runnerLoginFile(kept)))
+  )
+
+const longestLoginFile = 1024 * 1024
+
+/** What the login's file holds, if it is there. An agent can write it, so no link, pipe or endless file is read. */
+const readLoginFile = (kept: KeptLogin) => {
+  const unreadable = new RunnerLoginInvalid({
+    message: `This Runner cannot read its ${kept.harness} login, so it could not keep it out of what a Step saves. Add the login again, or remove it.`
+  })
+
+  const read = () => {
+    const file = openSync(runnerLoginFile(kept), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+
+    try {
+      const found = fstatSync(file)
+
+      if (!found.isFile() || found.size > longestLoginFile) throw unreadable
+
+      return readFileSync(file, 'utf8')
+    } finally {
+      closeSync(file)
+    }
+  }
+
+  return Effect.andThen(settled(kept), Effect.try({ try: read, catch: cause => cause })).pipe(
+    Effect.catch(cause =>
+      Predicate.hasProperty(cause, 'code') && cause.code === 'ENOENT' ? Effect.undefined : Effect.fail(unreadable)
+    ),
+    Effect.map(text => ({ text, unreadable }))
+  )
+}
 
 /** The secret texts of every login the Runner has; none it can read of a login it has fails, as it could not be looked for. */
 export const runnerLoginTexts = (runner: Omit<KeptLogin, 'harness'>) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
+    const texts = yield* Effect.forEach(RunnerLoginHarnesses, harness =>
+      Effect.flatMap(readLoginFile({ ...runner, harness }), ({ text, unreadable }) => {
+        const found = text === undefined ? [] : loginTextsIn(text)
 
-    const texts = yield* Effect.forEach(RunnerLoginHarnesses, harness => {
-      const unreadable = new RunnerLoginInvalid({
-        message: `This Runner cannot read its ${harness} login, so it could not keep it out of what a Step saves. Add the login again, or remove it.`
+        return found === undefined ? Effect.fail(unreadable) : Effect.succeed(found)
       })
-
-      return fs.readFileString(runnerLoginFile({ ...runner, harness })).pipe(
-        Effect.map(loginTextsIn),
-        Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed([])),
-        Effect.mapError(() => unreadable),
-        Effect.filterOrFail(Predicate.isNotUndefined, () => unreadable)
-      )
-    })
+    )
 
     return texts.flat()
   })
+
+/** The login of a Runner's owner as an Environment mounts it: its `directory`, with the login in `file` there. */
+export type MountedLogin = {
+  readonly kind: RunnerLoginKind
+  readonly directory: string
+  readonly file: string
+}
+
+/** The Claude login the Runner has; undefined without one, and for one that Claude Code signed out as it was refused. */
+export const runnerClaudeLogin = (runner: Omit<KeptLogin, 'harness'>) => {
+  const kept = { ...runner, harness: 'claude' } as const
+
+  return Effect.map(readLoginFile(kept), ({ text }): MountedLogin | undefined =>
+    Option.match(decodeLoginFile(text), {
+      onNone: () => undefined,
+      onSome: ({ kind }) => ({ kind, directory: loginDirectory(kept), file: loginFileName })
+    })
+  )
+}
 
 /** What a personal Runner, or a shared one, which takes no subscription, can sign each Harness in with in `vm`. */
 export const runnerWaysInVm = (kept: Omit<KeptLogin, 'harness'> & { readonly personal: boolean }) =>
@@ -91,19 +178,30 @@ export const runnerWaysInVm = (kept: Omit<KeptLogin, 'harness'> & { readonly per
     const hasKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
 
     const hasLogin =
-      kept.personal && (yield* hasRunnerLogin({ ...kept, harness: 'claude' }).pipe(Effect.orElseSucceed(() => false)))
+      kept.personal && (yield* runnerClaudeLogin(kept).pipe(Effect.orElseSucceed(() => undefined))) !== undefined
 
     const claude = [...(hasKey ? (['api_key'] as const) : []), ...(hasLogin ? (['subscription'] as const) : [])]
 
     return (claude.length === 0 ? {} : { claude }) satisfies HarnessWaysIn
   })
 
-/** Deletes the file; whether there was one. */
+/** Deletes the login and what Claude Code left beside it; whether there was one. */
 export const removeRunnerLogin = (kept: KeptLogin) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const had = yield* hasRunnerLogin(kept)
-    yield* fs.remove(runnerLoginFile(kept), { force: true })
+    yield* fs.remove(replacedFile(kept), { force: true })
+
+    // The directory itself stays, as an Environment may have it mounted.
+    const left = yield* fs
+      .readDirectory(loginDirectory(kept))
+      .pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed([])))
+
+    yield* Effect.forEach(
+      left,
+      name => fs.remove(`${loginDirectory(kept)}/${name}`, { recursive: true, force: true }),
+      { discard: true }
+    )
 
     return had
   })
@@ -129,25 +227,30 @@ const replaceFile = (file: string, text: string) =>
  * it was before.
  */
 export const keepClaudeLogin = <A, E, R>(
-  kept: Omit<KeptLogin, 'harness'>,
+  runner: Omit<KeptLogin, 'harness'>,
   login: ClaudeLogin,
   record: Effect.Effect<A, E, R>
 ) =>
   Effect.uninterruptibleMask(restore =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
-      const file = runnerLoginFile({ ...kept, harness: 'claude' })
+      const kept = { ...runner, harness: 'claude' } as const
+      const file = runnerLoginFile(kept)
+      const replaced = replacedFile(kept)
 
-      const before = yield* fs
-        .readFileString(file)
-        .pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.undefined))
+      yield* settled(kept)
+      yield* fs.remove(replaced, { force: true })
+
+      const had = yield* fs.link(file, replaced).pipe(
+        Effect.as(true),
+        Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed(false))
+      )
 
       yield* replaceFile(file, yield* Effect.orDie(Schema.encodeEffect(ClaudeLoginFile)(login)))
 
       return yield* restore(record).pipe(
-        Effect.onError(() =>
-          Effect.ignore(before === undefined ? fs.remove(file, { force: true }) : replaceFile(file, before))
-        )
+        Effect.onError(() => Effect.ignore(had ? fs.rename(replaced, file) : fs.remove(file, { force: true }))),
+        Effect.ensuring(Effect.ignore(fs.remove(replaced, { force: true })))
       )
     })
   )

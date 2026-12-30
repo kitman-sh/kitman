@@ -6,6 +6,7 @@ import * as Layer from 'effect/Layer'
 import { kitmanTestImage } from '../check-engine.test-support'
 import { makeCheckEnvironments } from '../check-environments'
 import { environmentRoot } from '../environment-shell'
+import type { MountedLogin } from '../runner-logins'
 import { Engine, EngineUnavailable, GiB } from './engine'
 import { engineFiles } from './engine-files'
 import { makeInMemoryEngine } from './in-memory-engine.test-support'
@@ -20,38 +21,45 @@ const note = {
   env: { NODE_ENV: 'production' }
 }
 
-/** A Runner that parked the Step `attempt-1`. */
-const parked = Effect.gen(function* () {
-  const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
-  const work = { kind: 'agent', runId: 'run-1', workUnitId: 'attempt-1', repoBindingId: undefined } as const
+const signedInWith = (kind: MountedLogin['kind']) => ({
+  login: Effect.succeed({ kind, directory: '/nowhere/claude', file: '.credentials.json' })
+})
 
-  // A Runner that restarted meanwhile knows only what is in the Environment.
-  const restarted = () => ({
-    engine,
-    files: engineFiles('/nowhere', 'runner-1'),
-    environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+/** A Runner that parked the Step `attempt-1`, whose Environment has a login of kind `login` mounted. */
+const parkedWith = (login?: MountedLogin['kind']) =>
+  Effect.gen(function* () {
+    const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
+    const work = { kind: 'agent', runId: 'run-1', workUnitId: 'attempt-1', repoBindingId: undefined } as const
+
+    // A Runner that restarted meanwhile knows only what is in the Environment.
+    const restarted = () => ({
+      engine,
+      files: engineFiles('/nowhere', 'runner-1'),
+      environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+    })
+
+    const runner = restarted()
+
+    const environment = yield* Effect.gen(function* () {
+      const id = yield* runner.environments.using(
+        { workUnitId: 'attempt-1', kind: 'agent' },
+        Effect.map(
+          engine.create({ runnerId: 'runner-1', work, image: kitmanTestImage, cpus: 1, memory: GiB.make(2) }),
+          made => made.id
+        )
+      )
+
+      yield* engine.start(id)
+      yield* noteForParking(runner, id, { ...note, ...(login === undefined ? undefined : { login }) })
+      yield* runner.environments.park(id)
+
+      return id
+    }).pipe(Effect.scoped)
+
+    return { engine, environment, restarted }
   })
 
-  const runner = restarted()
-
-  const environment = yield* Effect.gen(function* () {
-    const id = yield* runner.environments.using(
-      { workUnitId: 'attempt-1', kind: 'agent' },
-      Effect.map(
-        engine.create({ runnerId: 'runner-1', work, image: kitmanTestImage, cpus: 1, memory: GiB.make(2) }),
-        made => made.id
-      )
-    )
-
-    yield* engine.start(id)
-    yield* noteForParking(runner, id, note)
-    yield* runner.environments.park(id)
-
-    return id
-  }).pipe(Effect.scoped)
-
-  return { engine, environment, restarted }
-})
+const parked = parkedWith()
 
 const provided = <A, E>(test: Effect.Effect<A, E, Effect.Services<ReturnType<typeof parkedStep>>>) =>
   test.pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -100,6 +108,23 @@ describe('a Step parked in its Environment', () => {
 
         expect(yield* parkedStep(restarted(), 'attempt-1')).toBeUndefined()
         expect(yield* engine.list({})).toEqual([])
+      })
+    )
+  )
+
+  it.effect.each([
+    { was: undefined, wayIn: 'subscription' as const, now: 'normal' as const, carriesOn: false },
+    { was: 'normal' as const, wayIn: 'api_key' as const, now: 'normal' as const, carriesOn: false },
+    { was: 'setup_token' as const, wayIn: 'subscription' as const, now: 'normal' as const, carriesOn: false },
+    { was: 'normal' as const, wayIn: 'subscription' as const, now: 'normal' as const, carriesOn: true }
+  ])('with login $was carries on with way in $wayIn and login $now: $carriesOn', ({ was, wayIn, now, carriesOn }) =>
+    provided(
+      Effect.gen(function* () {
+        const { engine, restarted } = yield* parkedWith(was)
+        const step = yield* parkedStep({ ...restarted(), ...signedInWith(now) }, 'attempt-1', wayIn)
+
+        expect(step !== undefined).toBe(carriesOn)
+        expect(yield* engine.list({})).toHaveLength(carriesOn ? 1 : 0)
       })
     )
   )

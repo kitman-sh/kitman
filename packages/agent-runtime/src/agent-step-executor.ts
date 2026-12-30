@@ -20,6 +20,7 @@ import {
   type TranscriptAppendEntry,
   type WorkUnitHeartbeatResult,
   type HarnessHold,
+  type HarnessWayIn,
   type RefusedPush,
   type StepRestart,
   type WorkUnitFailureClass,
@@ -2265,7 +2266,10 @@ type AgentStepExecutorInput = {
   readonly harnessStarted?: (work: AgentStepWorkUnit, ranIn: RunnerExecutionBackend) => Effect.Effect<void, Error>
   readonly checkpoints?: StepCheckpoints
   /** Resumes the Environment an earlier attempt was parked in; with it, a Step in `vm` is parked without a checkpoint. */
-  readonly parkedStep?: (attemptId: string) => Effect.Effect<ParkedStep | undefined, Error, Scope.Scope>
+  readonly parkedStep?: (
+    attemptId: string,
+    wayIn: HarnessWayIn | undefined
+  ) => Effect.Effect<ParkedStep | undefined, Error, Scope.Scope | FileSystem.FileSystem>
   readonly askAboutRefusedPush?: AskAboutRefusedPush
   readonly transcripts?: (
     work: AgentStepWorkUnit,
@@ -2730,7 +2734,7 @@ const stepAttempt =
       // Before anything is prepared for the Step, as an Engine that is away gives it back.
       const parkedBefore =
         input.parkedStep !== undefined && (work.ranIn === 'vm' || sandboxOf(work) === 'vm')
-          ? yield* input.parkedStep(work.id)
+          ? yield* input.parkedStep(work.id, work.wayIn)
           : undefined
 
       const checkedOutFrom = (checkpoint: typeof saved) =>
@@ -3343,6 +3347,10 @@ const stepAttempt =
         ...(backend === 'docker' ? { scope: 'step' as const } : undefined)
       })
 
+      // Another attempt would sign in with the same: in docker the Step's Secrets, and in an Environment the login its
+      // Runner's owner put there, which only they can replace.
+      const holdsLostLogin = backend === 'docker' || (backend === 'vm' && work.wayIn === 'subscription')
+
       // A refusal after the agent submitted its Output leaves this attempt to deliver it.
       const outputSubmitted = input.heartbeat(work).pipe(
         Effect.option,
@@ -3366,8 +3374,8 @@ const stepAttempt =
               }
             })
 
-      // A Harness whose login the provider refused waits for a person to sign in; a new attempt signs in afresh, except
-      // in docker, where it signs in only with the Step's Secrets, so the Step passes the choice over.
+      // A Harness whose login the provider refused waits for a person to sign in. A new attempt signs in afresh, unless
+      // `holdsLostLogin`.
       const loginLost =
         relay === undefined
           ? Effect.never
@@ -3572,7 +3580,7 @@ const stepAttempt =
             ...spent
           } satisfies WorkUnitOutcome
 
-        if (backend === 'docker' && 'restart' in ran && ran.restart?.reason === 'login_revoked')
+        if (holdsLostLogin && 'restart' in ran && ran.restart?.reason === 'login_revoked')
           return {
             status: 'failed',
             failureSummary: explained(ran.summary, undefined),

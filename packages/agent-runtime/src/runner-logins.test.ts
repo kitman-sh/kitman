@@ -8,6 +8,7 @@ import {
   RunnerLoginInvalid,
   keepClaudeLogin,
   removeRunnerLogin,
+  runnerClaudeLogin,
   runnerLoginFile,
   runnerLoginTexts,
   runnerWaysInVm
@@ -46,6 +47,88 @@ describe("the texts of a Runner's logins", () => {
       yield* fs.writeFileString(file, content)
 
       expect(yield* Effect.flip(runnerLoginTexts(kept))).toBeInstanceOf(RunnerLoginInvalid)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+const tokens = { accessToken: 'sk-ant-oat01-the-access-token', refreshToken: 'sk-ant-ort01-the-refresh-token' }
+
+const normal = { kind: 'normal', claudeAiOauth: tokens } as const
+
+describe('the Claude login an Environment mounts', () => {
+  it.effect('is alone in a directory of its own, under the name Claude Code looks for', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const kept = yield* runner
+      expect(yield* runnerClaudeLogin(kept)).toBeUndefined()
+
+      yield* keepClaudeLogin(kept, normal, Effect.void)
+      const login = yield* runnerClaudeLogin(kept)
+
+      expect(login).toMatchObject({ kind: 'normal', file: '.credentials.json' })
+      expect(yield* fs.readDirectory(login?.directory ?? '')).toEqual(['.credentials.json'])
+
+      yield* keepClaudeLogin(kept, { kind: 'setup_token', token: 'sk-ant-oat01-planted' }, Effect.void)
+      expect(yield* runnerClaudeLogin(kept)).toEqual({ ...login, kind: 'setup_token' })
+      expect(yield* fs.readDirectory(login?.directory ?? '')).toEqual(['.credentials.json'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('is none once Claude Code blanked it, as it does when its maker refuses to renew it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const kept = yield* runner
+      yield* keepClaudeLogin(kept, normal, Effect.void)
+      yield* fs.writeFileString(
+        runnerLoginFile({ ...kept, harness: 'claude' }),
+        '{"kind":"normal","claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}'
+      )
+
+      expect(yield* runnerClaudeLogin(kept)).toBeUndefined()
+      expect(yield* runnerLoginTexts(kept)).toEqual([])
+      expect(yield* runnerWaysInVm({ ...kept, personal: true }).pipe(withEnv({}))).toEqual({})
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('is still found, and removed, where an earlier version put it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const kept = yield* runner
+      const earlier = `${kept.dataDir}/logins/runner-1/claude.json`
+      yield* fs.makeDirectory(`${kept.dataDir}/logins/runner-1`, { recursive: true })
+      yield* fs.writeFileString(earlier, '{"kind":"setup_token","token":"sk-ant-oat01-planted"}')
+
+      expect(yield* runnerClaudeLogin(kept)).toMatchObject({ kind: 'setup_token' })
+      expect(yield* runnerLoginTexts(kept)).toEqual(['sk-ant-oat01-planted'])
+      expect(yield* fs.exists(earlier)).toBe(false)
+
+      yield* fs.writeFileString(earlier, '{}')
+      expect(yield* removeRunnerLogin({ ...kept, harness: 'claude' })).toBe(true)
+      expect(yield* fs.exists(earlier)).toBe(false)
+      expect(yield* runnerClaudeLogin(kept)).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('is never read through a link an agent put in its place, which goes with it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const kept = yield* runner
+      const file = runnerLoginFile({ ...kept, harness: 'claude' })
+      const other = `${kept.dataDir}/other.json`
+      yield* keepClaudeLogin(kept, normal, Effect.void)
+      yield* fs.writeFileString(other, '{"token":"a-secret-of-this-machine"}')
+      yield* fs.remove(file)
+      yield* fs.symlink(other, file)
+
+      expect(yield* Effect.flip(runnerLoginTexts(kept))).toBeInstanceOf(RunnerLoginInvalid)
+      expect(yield* Effect.flip(runnerClaudeLogin(kept))).toBeInstanceOf(RunnerLoginInvalid)
+
+      yield* Effect.flip(keepClaudeLogin(kept, normal, Effect.fail('not recorded')))
+      expect(yield* fs.readLink(file)).toBe(other)
+
+      yield* removeRunnerLogin({ ...kept, harness: 'claude' })
+      expect(yield* fs.readDirectory(`${kept.dataDir}/logins/runner-1/claude`)).toEqual([])
+      expect(yield* fs.exists(other)).toBe(true)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

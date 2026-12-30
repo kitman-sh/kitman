@@ -20,9 +20,11 @@ import type { EnvironmentSecrets } from '../egress/policy'
 import { CheckEnvironmentLost, endedBy, environmentRoot, environmentShell, lost } from '../environment-shell'
 import type { Snapshot } from '../environment-snapshots'
 import type { HarnessLaunch } from '../harness-adapters'
+import type { MountedLogin, RunnerLoginInvalid } from '../runner-logins'
 import { herdrCoreThrough } from '../herdr-core-connection'
 import type { ContainerResourceBudget } from '../resource-budget'
 import { runnerSecretOwner } from '../step-secrets'
+import { guestLogin, loginVariables, signedInWith } from './claude-login'
 import { type EngineValue, type EnvironmentImage, type EnvironmentNetwork, type EnvironmentWork, GiB } from './engine'
 import type { EngineFiles } from './engine-files'
 import { environmentExec } from './environment-exec'
@@ -53,8 +55,8 @@ export type StepEnvironments = {
   readonly image?: EnvironmentImage
   /** The snapshots of a repository that a Step may start from; none are made for it. */
   readonly snapshots?: (repoBindingId: string) => OfferedSnapshots | undefined
-  /** The Runner's subscription login: `file` in `directory`, which is mounted read-only and never copied. */
-  readonly login?: { readonly directory: string; readonly file: string }
+  /** The subscription login of the Runner's owner as it is now, which is mounted into their own Steps and never copied. */
+  readonly login?: Effect.Effect<MountedLogin | undefined, RunnerLoginInvalid, FileSystem.FileSystem>
 }
 
 const nanoCpus = 1e9
@@ -85,9 +87,6 @@ const guestConfigDir = `${environmentRoot}/step`
 const guestPrograms = `${environmentRoot}/bin`
 
 const guestHarnesses = 'harnesses'
-
-/** Outside the checkout, the config directory and the home, which are what is copied out of an Environment. */
-const guestLogin = '/opt/kitman-login' as const
 
 const lossPrefix = 'environment_lost: '
 
@@ -164,7 +163,7 @@ const underAny = (directories: readonly string[], value: string) =>
  * Engine cannot start it, or it ends, that is a `CheckEnvironmentLost`.
  */
 export const openStepEnvironment = (
-  { engine, files, environments, certificate, harnesses, budget, image, snapshots, login }: StepEnvironments,
+  { engine, files, environments, certificate, harnesses, budget, image, snapshots, login: ownersLogin }: StepEnvironments,
   step: {
     readonly runnerId: string
     readonly attemptId: string
@@ -184,6 +183,12 @@ export const openStepEnvironment = (
     const refused = refusal(step.launch)
 
     if (refused !== undefined) return yield* refused
+
+    const onSubscription = step.launch.wayIn === 'subscription'
+    const login = onSubscription ? yield* ownersLogin ?? Effect.undefined : undefined
+
+    if (onSubscription && login === undefined)
+      return yield* new CheckEnvironmentLost({ reason: "its Runner no longer has its owner's Claude login" })
 
     const fs = yield* FileSystem.FileSystem
     const shell = environmentShell(engine)
@@ -265,7 +270,15 @@ export const openStepEnvironment = (
       const fromImage = Effect.gen(function* () {
         const mounts = [
           ...given.mounts,
-          ...(login === undefined ? [] : [{ source: login.directory, target: guestLogin }])
+          ...(login === undefined
+            ? []
+            : [
+                {
+                  source: login.directory,
+                  target: guestLogin,
+                  ...(login.kind === 'normal' ? { writable: true as const } : undefined)
+                }
+              ])
         ]
 
         const environment = yield* using(
@@ -361,7 +374,8 @@ export const openStepEnvironment = (
         home: guestHome,
         harness,
         kitman,
-        env
+        env,
+        ...(login === undefined ? undefined : { login: login.kind })
       })
 
     // The core has to outlive each connection to it, so none of them may be what starts it.
@@ -504,8 +518,11 @@ export const openStepEnvironment = (
         ...Object.fromEntries(
           Object.entries(variables).filter(([, value]) => !underAny(step.policy.writablePaths, value))
         ),
-        ...ownVariables
+        ...ownVariables,
+        ...loginVariables(login)
       }),
+      /** The Harness's `argv`, signed in with the login where the Step uses that. */
+      signedIn: (argv: readonly string[]) => signedInWith(login, argv),
       /** For a Step that failed: fails when the Environment's VM has ended, or Egress stopped since it was made. */
       requireRunning: lost(engine.lossOf(environment)).pipe(
         Effect.flatMap(loss =>

@@ -134,7 +134,7 @@ const onItsMachine = Effect.gen(function* () {
   yield* storeAgentCredential(apiUrl, 'herdr-runner:runner-1', { agentId: 'agent-1', hostId: 'host-1', ...keys })
 })
 
-const fileIn = (home: string) => `${home}/.kitman/runner/data/logins/runner-1/claude.json`
+const fileIn = (home: string) => `${home}/.kitman/runner/data/logins/runner-1/claude/.credentials.json`
 
 describe('kitman runner login', () => {
   it.live("puts a setup token in a file only the Runner's user reads, and in no request to Kitman", () =>

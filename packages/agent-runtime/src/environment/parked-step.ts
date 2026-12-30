@@ -1,9 +1,11 @@
+import { type HarnessWayIn, RunnerLoginKinds } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { CheckEnvironments } from '../check-environments'
 import { endedBy, environmentRoot, lost } from '../environment-shell'
 import type { EngineValue } from './engine'
 import type { EngineFiles } from './engine-files'
+import type { StepEnvironments } from './step-environment'
 import { copySessions } from './step-sessions'
 
 /** What the attempt that carries on in a parked Environment cannot see there itself. */
@@ -17,7 +19,9 @@ const ParkedNote = Schema.Struct({
   /** The Harness's and `kitman`'s programs, and what they need, which the Environment keeps at their versions. */
   harness: Schema.String,
   kitman: Schema.String,
-  env: Schema.Record(Schema.String, Schema.String)
+  env: Schema.Record(Schema.String, Schema.String),
+  /** The kind of the login that is mounted in it, which the Engine cannot change; none for a Step on an API key. */
+  login: Schema.optionalKey(Schema.Literals(RunnerLoginKinds))
 })
 
 type ParkedNote = typeof ParkedNote.Type
@@ -39,11 +43,12 @@ export const noteForParking = ({ engine, environments }: Kept, environment: stri
 
 /**
  * Resumes the Environment an attempt's Step was parked in, which stays parked until the attempt's agent starts in it.
- * Undefined when it is gone, so the Step starts over.
+ * Undefined when it is gone, or its Harness signs in another way now, so the Step starts over.
  */
 export const parkedStep = (
-  { engine, environments, files }: Kept & { readonly files: EngineFiles },
-  attemptId: string
+  { engine, environments, files, login }: Kept & { readonly files: EngineFiles } & Pick<StepEnvironments, 'login'>,
+  attemptId: string,
+  wayIn?: HarnessWayIn
 ) =>
   Effect.gen(function* () {
     const environment = yield* environments.resumed(attemptId)
@@ -72,6 +77,11 @@ export const parkedStep = (
     )
 
     if (note === undefined) return yield* Effect.as(discard('its Runner left no note in it'), undefined)
+
+    const signsInWith = wayIn === 'subscription' ? (yield* login ?? Effect.undefined)?.kind : undefined
+
+    if (note.login !== signsInWith)
+      return yield* Effect.as(discard('its Harness signs in another way now'), undefined)
 
     return {
       ...note,

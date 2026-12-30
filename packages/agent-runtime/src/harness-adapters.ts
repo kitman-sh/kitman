@@ -54,9 +54,14 @@ export type HarnessAdapter = {
   readonly loginSecrets?: readonly string[]
   /**
    * The owner's subscription token, which only its own harness may use: a Step outside docker gets `variable` from the
-   * Runner's environment unchanged, where none of its other `loginSecrets` is set, and srt opens no TLS to `hosts`.
+   * Runner's environment unchanged, where none of its other `loginSecrets` is set, and srt opens no TLS to `hosts`. An
+   * Environment that has the login lists `environmentHosts` alone of them, and opens no TLS to those.
    */
-  readonly subscription?: { readonly variable: string; readonly hosts: readonly string[] }
+  readonly subscription?: {
+    readonly variable: string
+    readonly hosts: readonly string[]
+    readonly environmentHosts: readonly string[]
+  }
   /** The operator's login files that no sandboxed Step may read. */
   readonly deniedLoginFiles?: readonly string[]
   /** The model providers it reaches, which a sandboxed Step's network allows. */
@@ -322,7 +327,9 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     loginSecrets: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', claudeSubscriptionVariable],
     subscription: {
       variable: claudeSubscriptionVariable,
-      hosts: ['anthropic.com', '*.anthropic.com', 'claude.ai', '*.claude.ai', 'claude.com', '*.claude.com']
+      hosts: ['anthropic.com', '*.anthropic.com', 'claude.ai', '*.claude.ai', 'claude.com', '*.claude.com'],
+      // The API, and where a normal login is renewed. The account's connectors to mail and files have other hosts.
+      environmentHosts: ['api.anthropic.com', 'platform.claude.com']
     },
     deniedLoginFiles: ['~/.claude/.credentials.json'],
     providerHosts: anthropicHosts,

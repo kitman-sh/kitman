@@ -334,7 +334,7 @@ import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
 import { claudeKeyVariable } from '@kitman/agent-runtime/env'
-import { runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
+import { runnerClaudeLogin, runnerLoginTexts, runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
 import { environmentLostIn, type StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
 import type { CheckEnvironmentLost } from '@kitman/agent-runtime/environment-shell'
@@ -342,7 +342,6 @@ import { reservedSecretRefusal } from '@kitman/agent-runtime/reserved-secrets'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
 import type { KitWorkUnit, ProgramSandbox } from '@kitman/agent-runtime/program-process'
 import type { LocalVerificationQueueServer } from '@kitman/agent-runtime/local-verification-queue'
-import { runnerLoginTexts } from '@kitman/agent-runtime/runner-logins'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
 import { scaffoldKit } from './scaffold'
@@ -3970,13 +3969,27 @@ function startCanonicalHerdrRunnerCommand(input: {
       return vmTest === 'none' ? 'untested' : 'ready'
     }
 
-    const holdsClaudeKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
+    const runnerDataDir = yield* herdrRunnerRootDir
+    const ownLogins = { dataDir: runnerDataDir, runnerId: input.runnerId }
+    let waysInVm: HarnessWaysIn = {}
+
+    // The owner adds and removes a login while the Runner runs.
+    const readWaysInVm = runnerWaysInVm({ ...ownLogins, personal }).pipe(
+      Effect.map(ways => void (waysInVm = ways)),
+      Effect.provideService(FileSystem.FileSystem, fs)
+    )
+
+    yield* readWaysInVm
 
     /** What agents need of this Runner to run in VMs, beside what its checks need too. */
-    const agentsLackForVm = [
-      ...(holdsClaudeKey
+    const agentsLackForVm = () => [
+      ...(waysInVm.claude !== undefined
         ? []
-        : [`the Runner's environment has no ${claudeKeyVariable}, the only login Claude Code has in vm`]),
+        : [
+            personal
+              ? `the Runner's environment has no ${claudeKeyVariable}, and its owner put no Claude login on it with \`kitman runner login add claude ${input.runnerId}\``
+              : `the Runner's environment has no ${claudeKeyVariable}, the only login Claude Code has in vm`
+          ]),
       ...(new URL(input.apiUrl).protocol === 'https:' ? [] : ['its Kitman is not served over HTTPS'])
     ]
 
@@ -3988,7 +4001,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           work: vmWorkOf(configured),
           imageMissing: environments?.imageMissing,
           kvm: kvmReadiness(vmProblem),
-          lacks: { agents: agentsLackForVm }
+          lacks: { agents: agentsLackForVm() }
         }),
         work
       )
@@ -4239,7 +4252,6 @@ function startCanonicalHerdrRunnerCommand(input: {
           )).items.find(binding => binding.status === 'active' && binding.teamId === teamId)
 
     const path = yield* Path.Path
-    const runnerDataDir = yield* herdrRunnerRootDir
     const { layout } = yield* ensureRunnerDataDir(runnerDataDir)
 
     const runnerCertificate = Effect.map(
@@ -4408,16 +4420,6 @@ function startCanonicalHerdrRunnerCommand(input: {
     )
 
     yield* readAcceptedDeploys
-
-    let waysInVm: HarnessWaysIn = {}
-
-    // The owner adds and removes a login while the Runner runs.
-    const readWaysInVm = runnerWaysInVm({ dataDir: runnerDataDir, runnerId: input.runnerId, personal }).pipe(
-      Effect.map(ways => void (waysInVm = ways)),
-      Effect.provideService(FileSystem.FileSystem, fs)
-    )
-
-    yield* readWaysInVm
 
     let sshAgent: SshAgentState = 'not_set'
 
@@ -4695,6 +4697,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               Effect.sync(() => live.settings.previousHarnesses)
             ),
             budget: Effect.sync(stepBudget),
+            ...(personal ? { login: runnerClaudeLogin(ownLogins) } : undefined),
             ...(environments.image === undefined ? undefined : { image: environments.image })
           }
 
@@ -5545,7 +5548,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             sandbox: work => sandboxNow(work) ?? 'vm',
             ...(stepEnvironments === undefined
               ? undefined
-              : { parkedStep: attemptId => parkedStep(stepEnvironments, attemptId) }),
+              : { parkedStep: (attemptId, wayIn) => parkedStep(stepEnvironments, attemptId, wayIn) }),
             heartbeat: heartbeatOf,
             harnessStarted: (work, ranIn) =>
               Effect.asVoid(
@@ -5554,8 +5557,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   lease: leaseOf(work),
                   harnessStarted: true,
                   ranIn,
-                  // An Environment takes no subscription login yet, whichever way in the claim chose.
-                  ...(ranIn === 'vm' ? { wayIn: 'api_key' as const } : undefined)
+                  ...(ranIn === 'vm' ? { wayIn: work.wayIn ?? ('api_key' as const) } : undefined)
                 })
               ),
             forgeAccess: rpcForgeAccess(rpc),
@@ -5564,7 +5566,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             askAboutRefusedPush: rpcAskAboutRefusedPush(rpc),
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
-            logins: runnerLoginTexts({ dataDir: runnerDataDir, runnerId: input.runnerId }),
+            logins: runnerLoginTexts(ownLogins),
             holdConstraints: rpcHoldConstraints(rpc),
             get projectPlatforms() {
               return projectPlatformsNow()
@@ -5612,6 +5614,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                       launch: {
                         ...agentLaunch(work.brief, work.stepCredential),
                         session,
+                        ...(work.wayIn === undefined ? undefined : { wayIn: work.wayIn }),
                         ...(work.secrets === undefined ? undefined : { secrets: work.secrets }),
                         ...(work.secretDestinations === undefined
                           ? undefined

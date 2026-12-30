@@ -5,6 +5,7 @@ import * as Layer from 'effect/Layer'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http'
+import type { FakeClaudeAccount } from './fake-claude-account.test-support'
 
 /** One call of a tool that Claude Code offers, by its name there. */
 export type ClaudeCall = { readonly tool: string; readonly input: Schema.Json }
@@ -71,8 +72,8 @@ const eventsOf = (id: number, call: ClaudeCall | undefined) => {
 
 /**
  * A server on this machine that speaks Anthropic's Messages API and has Claude Code make `calls`, one a turn, and then
- * end its turn. `before` runs before the call of its number is given. `outputs` has what each call so far came to, and
- * `reported` the tokens of every message it gave an agent.
+ * end its turn. `before` runs before the call of its number is given. `outputs` has what each call so far came to,
+ * `reported` the tokens of every message it gave an agent, and `offered` the names of all tools it was offered.
  */
 export const fakeClaudeModel = Effect.fnUntraced(function* (
   calls: readonly ClaudeCall[],
@@ -82,6 +83,7 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
     since,
     helpers = {},
     key,
+    account,
     tls
   }: {
     readonly before?: (call: number) => Effect.Effect<void>
@@ -93,6 +95,8 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
     readonly helpers?: Readonly<Record<string, readonly ClaudeCall[]>>
     /** The API key it asks for, as its maker does; it takes any request when left out. */
     readonly key?: string
+    /** The subscription it serves instead, which answers what Claude Code asks beside messages. */
+    readonly account?: Pick<FakeClaudeAccount, 'accepts' | 'answer'>
     /** The certificate it serves HTTPS with. */
     readonly tls?: { readonly cert: string; readonly key: string }
   } = {}
@@ -100,11 +104,19 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
   let outputs: readonly string[] = []
   let answered = 0
   const reported = { input: 0, output: 0, cached: 0 }
+  const offered = new Set<string>()
 
   const answer = Effect.gen(function* () {
     const { url, headers } = yield* HttpServerRequest.HttpServerRequest
 
-    if (!/^\/v1\/messages(?:\?|$)/u.test(url)) return HttpServerResponse.empty({ status: 404 })
+    if (!/^\/v1\/messages(?:\?|$)/u.test(url))
+      return yield* account?.answer ?? Effect.succeed(HttpServerResponse.empty({ status: 404 }))
+
+    if (account?.accepts(headers.authorization) === false)
+      return HttpServerResponse.jsonUnsafe(
+        { type: 'error', error: { type: 'authentication_error', message: 'OAuth token revoked' } },
+        { status: 401 }
+      )
 
     if (key !== undefined && headers['x-api-key'] !== key)
       return HttpServerResponse.jsonUnsafe(
@@ -113,6 +125,7 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
       )
 
     const { messages, tools = [] } = yield* HttpServerRequest.schemaBodyJson(MessagesRequest)
+    for (const { name } of tools) if (name !== undefined) offered.add(name)
 
     const start =
       since === undefined
@@ -163,5 +176,5 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
 
   if (!('port' in address)) return yield* Effect.die('The model server has no port')
 
-  return { port: address.port, outputs: () => outputs, reported: () => ({ ...reported }) }
+  return { port: address.port, outputs: () => outputs, reported: () => ({ ...reported }), offered: () => [...offered] }
 })

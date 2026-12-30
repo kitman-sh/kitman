@@ -539,7 +539,7 @@ describe.skipIf(!unixSocketsAllowed)('the Engine over its socket, once a VM has 
 // The wrapper that commands run in reads Linux's /proc.
 describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine over its socket', () => {
   it.live(
-    'gives every VM virtio-net, whole GiB of memory, a disk of its own for Docker, only read-only mounts, and no network it may reach, by name or over UDP',
+    'gives every VM virtio-net, whole GiB of memory, a disk of its own for Docker, mounts it cannot write unless they say so, and no network it may reach, by name or over UDP',
     () =>
       Effect.gen(function* () {
         const stub = yield* servedStub('keng-')
@@ -547,7 +547,10 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         yield* Effect.flatMap(Engine, engine =>
           engine.create({
             ...spec,
-            mounts: [{ source: '/srv/harness', target: '/opt/harness' }],
+            mounts: [
+              { source: '/srv/harness', target: '/opt/harness' },
+              { source: '/srv/login', target: '/opt/login', writable: true }
+            ],
             env: { UPDATES: 'off' }
           })
         ).pipe(Effect.provide(engineLayer(stub.socket, makeInMemoryEgress().control)))
@@ -561,7 +564,10 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
           allowedHosts: [],
           egressRules: expect.arrayContaining([{ transport: 'udp', action: 'deny' }]),
           diskVolumes: ['/var/lib/docker'],
-          mounts: [{ source: '/srv/harness', target: '/opt/harness', readonly: true }],
+          mounts: [
+            { source: '/srv/harness', target: '/opt/harness', readonly: true },
+            { source: '/srv/login', target: '/opt/login', readonly: false }
+          ],
           env: { UPDATES: 'off' }
         })
       })

@@ -1,5 +1,11 @@
 import { type RunnerLogin, type RunnerLoginKind, sharedRunnerLoginRefusal } from '@kitman/core'
-import { claudeLoginIn, hasRunnerLogin, keepClaudeLogin, removeRunnerLogin } from '@kitman/agent-runtime/runner-logins'
+import {
+  claudeLoginIn,
+  hasRunnerLogin,
+  keepClaudeLogin,
+  removeRunnerLogin,
+  runnerClaudeLogin
+} from '@kitman/agent-runtime/runner-logins'
 import { resolveRunnerDataDir } from '@kitman/agent-runtime/runner-storage'
 import type { KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import * as Console from 'effect/Console'
@@ -110,7 +116,7 @@ const add = (command: LoginCommand, ref: string | undefined) =>
     )
 
     return yield* Console.log(
-      `Runner ${runner.name} now has your Claude login, ${kindNames[login.kind]}. No Step uses it yet.\nRemove it with \`kitman runner login remove claude ${runner.id}\`.`
+      `Runner ${runner.name} now has your Claude login, ${kindNames[login.kind]}. Claude Code Steps of your own Runs use it where the Runner's sandbox is vm.\nRemove it with \`kitman runner login remove claude ${runner.id}\`.`
     )
   }).pipe(Effect.catchTag('QuitError', () => Console.log('Nothing stored')))
 
@@ -132,6 +138,13 @@ const list = (command: LoginCommand, ref: string | undefined) =>
     if (kept && !recorded)
       yield* Console.error(
         `This machine keeps a Claude login for ${runner.name} that Kitman has no record of. Delete it with \`kitman runner login remove claude ${runner.id}\`.`
+      )
+
+    const usable = yield* runnerClaudeLogin({ dataDir, runnerId: runner.id }).pipe(Effect.orElseSucceed(() => undefined))
+
+    if (recorded && kept && usable === undefined)
+      yield* Console.error(
+        `${runner.name}'s Claude login no longer works: Claude Code signed it out. Add the login again with \`kitman runner login add claude ${runner.id}\`.`
       )
 
     if (recorded && !kept)

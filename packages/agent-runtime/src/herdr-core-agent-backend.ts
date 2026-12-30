@@ -42,9 +42,16 @@ import {
   attemptTempDirectory,
   writeHarnessFiles
 } from './agent-step-attempt'
+import { egressAllowed } from './egress-proxy'
 import type { EnvironmentSecretRefusal } from './egress/secret-refusals'
 import { claudeKeyVariable, claudeSubscriptionVariable, optionalEnv } from './env'
-import { type HarnessAdapter, providerKeyHosts, referencedLoginSecrets, sandboxedLaunch } from './harness-adapters'
+import {
+  type HarnessAdapter,
+  harnessAdapter,
+  providerKeyHosts,
+  referencedLoginSecrets,
+  sandboxedLaunch
+} from './harness-adapters'
 import { prepareDockerHome } from './docker-home'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
 import {
@@ -809,13 +816,31 @@ const runnerLogin = (adapter: HarnessAdapter, secrets: Readonly<Record<string, s
     }
   })
 
-/** What Egress swaps for a Step in an Environment: its own Secrets, and the Runner's key unless one of them is a key. */
+/** `registry` for nowhere in `hosts`, as Egress decrypts what is sent to the hosts of a reference. */
+const registryApartFrom = (registry: SecretRegistry, hosts: readonly string[]): SecretRegistry =>
+  Object.fromEntries(
+    Object.entries(registry).map(([reference, entry]) => [
+      reference,
+      { ...entry, hosts: entry.hosts.filter(own => !hosts.some(host => egressAllowed([own], host, 443))) }
+    ])
+  )
+
+/**
+ * What Egress swaps for a Step in an Environment: its own Secrets, and the Runner's key unless one of them is a key. A
+ * Step on the owner's login gets no key, and nothing is swapped where that login goes.
+ */
 const environmentSecrets = (
-  secrets: Readonly<Record<string, string>>,
-  { references, registry }: ReturnType<typeof secretReferences>
+  { secrets = {}, wayIn, brief }: AgentBackendRequest['launch'],
+  { references, registry: own }: ReturnType<typeof secretReferences>
 ) =>
   Effect.gen(function* () {
-    const key = claudeKeyVariable in secrets ? undefined : yield* optionalEnv(claudeKeyVariable)
+    const onSubscription = wayIn === 'subscription'
+
+    const registry = onSubscription
+      ? registryApartFrom(own, harnessAdapter(brief.harness)?.subscription?.environmentHosts ?? [])
+      : own
+
+    const key = onSubscription || claudeKeyVariable in secrets ? undefined : yield* optionalEnv(claudeKeyVariable)
     const reference = secretReference(runnerSecretOwner, claudeKeyVariable)
 
     const held = yield* environmentSecretRegistry(
@@ -844,7 +869,7 @@ const openedEnvironment = (
       request.launch.session?.configDir ??
       (yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-harness-' }).pipe(Effect.orDie))
 
-    const secrets = yield* environmentSecrets(request.launch.secrets ?? {}, referenced)
+    const secrets = yield* environmentSecrets(request.launch, referenced)
     const openedAt = yield* Clock.currentTimeMillis
 
     const environment = yield* openStepEnvironment(environments, {
@@ -1265,7 +1290,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           ).pipe(Effect.mapError(harnessConfigUnwritable))
 
           return {
-            argv: harnessArgv,
+            argv: environment.signedIn(harnessArgv),
             env: environment.variables({ ...policy.environment, ...attemptEnvironment }),
             registry: undefined
           }

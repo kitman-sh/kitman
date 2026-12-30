@@ -67,7 +67,11 @@ const label = {
   cgroup: 'kitman.cgroup'
 } as const
 
-const Mount = Schema.Struct({ source: Schema.String, target: Schema.TemplateLiteral(['/', Schema.String]) })
+const Mount = Schema.Struct({
+  source: Schema.String,
+  target: Schema.TemplateLiteral(['/', Schema.String]),
+  readonly: Schema.optionalKey(Schema.Boolean)
+})
 
 const Machine = Schema.Struct({
   name: Schema.String,
@@ -217,7 +221,15 @@ const environmentOf = ({ name, state, labels, memoryMb, mounts = [] }: Machine):
     runnerId,
     state: environmentState(state),
     ...(memoryMb === undefined || memoryMb === null ? undefined : { memoryMib: memoryMb }),
-    ...(mounts.length === 0 ? undefined : { mounts })
+    ...(mounts.length === 0
+      ? undefined
+      : {
+          mounts: mounts.map(({ source, target, readonly }) => ({
+            source,
+            target,
+            ...(readonly === false ? { writable: true as const } : undefined)
+          }))
+        })
   }
 
   if (kind === 'spare') return { ...own, work: { kind } }
@@ -672,7 +684,7 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
       ...mediatedNetwork,
       // Docker cannot use overlayfs on the VM's root, which is one.
       diskVolumes: ['/var/lib/docker'],
-      mounts: (spec.mounts ?? []).map(({ source, target }) => ({ source, target, readonly: true })),
+      mounts: (spec.mounts ?? []).map(({ source, target, writable }) => ({ source, target, readonly: writable !== true })),
       env: spec.env ?? {}
     }).pipe(
       Effect.map((environment): Environment =>

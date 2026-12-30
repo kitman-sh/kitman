@@ -4330,6 +4330,23 @@ export const RunnerServiceLive = Layer.effect(
 
               if (row === undefined) return yield* new InternalError({ message: 'Runner login insert failed' })
 
+              const cleared = yield* transactionDb
+                .delete(runnerHarnessHolds)
+                .where(
+                  and(
+                    eq(runnerHarnessHolds.runnerId, runnerId),
+                    eq(runnerHarnessHolds.harness, harness),
+                    eq(runnerHarnessHolds.reason, 'login_refused')
+                  )
+                )
+                .returning({ harness: runnerHarnessHolds.harness })
+
+              // A hold ending changes no Work Unit, so only this wakes idle slots to claim the Steps it held back.
+              if (cleared.length > 0)
+                yield* transactionDb.execute(
+                  sql`SELECT pg_notify('kitman_work_signal_fanout', ${encodeJsonStringSync({ workspaceId: runner.workspaceId })})`
+                )
+
               yield* recordAuditEvent(transactionDb, {
                 actor: auditActor(actor),
                 workspaceId: runner.workspaceId,

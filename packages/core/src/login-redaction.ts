@@ -9,22 +9,30 @@ const shortestSecret = 16
 
 const namesSecret = /token|key$/iu
 
-const secretsIn = (value: JsonValue, name = ''): readonly string[] =>
+const secretFieldsIn = (value: JsonValue, name = ''): readonly string[] =>
   RuntimeType.isString(value)
-    ? namesSecret.test(name) && value.length >= shortestSecret
+    ? namesSecret.test(name)
       ? [value]
       : []
     : Array.isArray(value)
-      ? value.flatMap(item => secretsIn(item, name))
+      ? value.flatMap(item => secretFieldsIn(item, name))
       : RuntimeType.isJsonObject(value)
-        ? Object.entries(value).flatMap(([key, field]) => secretsIn(field, key))
+        ? Object.entries(value).flatMap(([key, field]) => secretFieldsIn(field, key))
         : []
 
-/** The secret texts of the login in a Runner's login file; undefined for a file that holds none that can be read. */
+/**
+ * The secret texts of the login in a Runner's login file: none for one its Harness signed out, which blanks its tokens,
+ * and undefined for a file that holds none that can be read.
+ */
 export const loginTextsIn = (file: string): readonly string[] | undefined => {
-  const texts = Option.match(decodeJsonStringOption(file), { onNone: () => [], onSome: value => secretsIn(value) })
+  const fields = Option.match(decodeJsonStringOption(file), {
+    onNone: () => [],
+    onSome: value => secretFieldsIn(value)
+  })
 
-  return texts.length === 0 ? undefined : texts
+  const texts = fields.filter(field => field.length >= shortestSecret)
+
+  return texts.length > 0 || (fields.length > 0 && fields.every(field => field === '')) ? texts : undefined
 }
 
 const escaped = (text: string) => text.replaceAll(/[\\^$.*+?()[\]{}|/]/gu, '\\$&')

@@ -4,6 +4,7 @@ import { temporaryEngine } from '@kitman/agent-runtime/environment/temporary-eng
 import { runFirstCheck } from '@kitman/agent-runtime/first-check'
 import { HERDR_CORE_INSTALL_COMMAND } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeVmHost } from '@kitman/agent-runtime/kvm-host'
+import { runnerClaudeLogin } from '@kitman/agent-runtime/runner-logins'
 import { ensureRunnerDataDir, resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
 import type { PairingReport, RunnerRole } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
@@ -152,10 +153,10 @@ type Joined = {
   readonly owner: KitmanEffectClient | undefined
 }
 
-/** Sets `sandbox: vm`. The Runner itself may only give a setting nobody has set. */
+/** Sets `sandbox: vm`, and gives whether the Runner is personal. The Runner itself may only give a setting nobody has set. */
 const useVms = (apiUrl: string, { runnerId, owner }: Joined) =>
   Effect.gen(function* () {
-    if (owner !== undefined) return yield* Effect.asVoid(owner.updateRunnerSettings(runnerId, { sandbox: 'vm' }))
+    if (owner !== undefined) return yield* Effect.as(owner.updateRunnerSettings(runnerId, { sandbox: 'vm' }), true)
     const credential = yield* storedHerdrRunnerCredential(apiUrl, runnerId)
 
     if (credential === undefined)
@@ -165,13 +166,15 @@ const useVms = (apiUrl: string, { runnerId, owner }: Joined) =>
       )
 
     const { client } = yield* createHerdrRunnerClient({ apiUrl, runnerId, credential })
-    const { settings } = yield* client.heartbeatRunner(runnerId, {})
+    const { settings, ownership } = yield* client.heartbeatRunner(runnerId, {})
 
     if (settings?.sandbox !== 'vm')
       return yield* stopped(
         `Kitman keeps the sandbox of Runner ${runnerId} at ${settings?.sandbox ?? 'its default'}, which only a person may change.`,
         `Have a Workspace admin run \`kitman runner settings ${runnerId} --sandbox vm\`, or set it on the Runner's page.`
       )
+
+    return ownership.kind === 'personal'
   })
 
 /** Keeps this user's services running while nobody is signed in, or says which command does. */
@@ -234,12 +237,22 @@ const requireServices = (runnerId: string) =>
   )
 
 /** What agents need on this machine beside what its checks do, each with what gives it. */
-const missingForAgents = (apiUrl: string, runnerId: string) =>
+const missingForAgents = (apiUrl: string, runnerId: string, personal: boolean) =>
   Effect.gen(function* () {
     const { platform } = yield* ServiceManager
     const service = runnerServiceName(runnerId)
     const definition = yield* runnerServiceDefinition(yield* runnerServiceFile(platform, service))
-    const holdsKey = definition?.includes(`${claudeKeyVariable}=`) === true
+    const { dataDir } = yield* resolveRunnerDataDir
+
+    const signsIn =
+      definition?.includes(`${claudeKeyVariable}=`) === true ||
+      (personal && (yield* runnerClaudeLogin({ dataDir, runnerId })) !== undefined)
+
+    const forKey = [
+      `\`systemctl --user edit ${service}.service\`, add these lines and save:`,
+      '    [Service]',
+      `    Environment=${claudeKeyVariable}=<your key>`
+    ].join('\n')
 
     const hasHerdrCore = yield* herdrCoreProgram.pipe(
       Effect.as(true),
@@ -247,14 +260,12 @@ const missingForAgents = (apiUrl: string, runnerId: string) =>
     )
 
     return [
-      ...(holdsKey
+      ...(signsIn
         ? []
         : [
-            [
-              `an API key for Claude Code. Run \`systemctl --user edit ${service}.service\`, add these lines and save:`,
-              '    [Service]',
-              `    Environment=${claudeKeyVariable}=<your key>`
-            ].join('\n')
+            personal
+              ? `a login for Claude Code. For your own Claude subscription, run \`kitman runner login add claude ${runnerId}\`. For an API key, run ${forKey}`
+              : `an API key for Claude Code. Run ${forKey}`
           ]),
       ...(hasHerdrCore ? [] : [`herdr-core, which holds their terminals: ${HERDR_CORE_INSTALL_COMMAND}`]),
       ...(new URL(apiUrl).protocol === 'https:' ? [] : [`a Kitman served over HTTPS, which ${apiUrl} is not`])
@@ -298,7 +309,7 @@ export const joinForVms = <E extends Error, R, E2 extends Error, R2>({
           `Start it with \`kitman runner install ${runnerId}\`, or mint a Pairing Code for another Runner.`
         )
 
-      yield* useVms(apiUrl, runner)
+      const personal = yield* useVms(apiUrl, runner)
       yield* step('Sandbox', 'set_up', 'vm')
       yield* keepRunning
       yield* runnerEngineCommand('install', runnerId)
@@ -313,7 +324,7 @@ export const joinForVms = <E extends Error, R, E2 extends Error, R2>({
       yield* fs.remove(yield* joiningPath, { force: true })
       yield* report({ step: 'ready' })
 
-      const missing = yield* missingForAgents(apiUrl, runnerId)
+      const missing = yield* missingForAgents(apiUrl, runnerId, personal)
 
       yield* Console.log(
         missing.length === 0

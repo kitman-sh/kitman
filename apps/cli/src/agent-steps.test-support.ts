@@ -10,9 +10,11 @@ import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { startEgress } from '@kitman/agent-runtime/egress/egress'
 import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
 import { signedFor, testAuthority } from '@kitman/agent-runtime/egress/signed-for.test-support'
-import { machineLookup } from '@kitman/agent-runtime/egress/upstream'
+import { connectedTo, machineLookup } from '@kitman/agent-runtime/egress/upstream'
 import { Engine } from '@kitman/agent-runtime/environment/engine'
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
+import { readCommandOutput } from '@kitman/agent-runtime/environment/engine-suite.test-support'
+import { environmentBundle } from '@kitman/agent-runtime/environment/environment-trust'
 import type { StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
 import type { StepSteering } from '@kitman/agent-runtime/agent-step-attempt'
@@ -22,6 +24,12 @@ import { herdrCoreLayer } from '@kitman/agent-runtime/herdr-core-connection'
 import { agentStepSandboxPolicy, runnerStepAttemptFromAgentStep } from '@kitman/agent-runtime/herdr-executor'
 import { kitmanMcpPreflight } from '@kitman/agent-runtime/kitman-mcp-preflight'
 import { runnerAuthority } from '@kitman/agent-runtime/runner-authority'
+import {
+  type ClaudeLogin,
+  keepClaudeLogin,
+  runnerClaudeLogin,
+  runnerLoginFile
+} from '@kitman/agent-runtime/runner-logins'
 import { stepProcessesLayer } from '@kitman/agent-runtime/step-processes'
 import type { AgentStepWorkUnit, TranscriptAppendEntry } from '@kitman/core'
 import { Compression } from '@kitman/core/compression'
@@ -40,6 +48,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createServer as createSecureServer } from 'node:https'
 import { agentStepRan } from './commands'
 import { EngineFilesUnderTest, kitmanImage, Machines } from './environments.test-support'
+import { connectorHost, type FakeClaudeAccount, servedSecurely } from './fake-claude-account.test-support'
 import { type ClaudeCall, fakeClaudeModel } from './fake-claude-model.test-support'
 import { runnerHarnesses } from './runner-harnesses.test-support'
 import { freePort } from './user-unit'
@@ -97,6 +106,16 @@ export const fakeStepKitman = (credential: string) => {
   return { outputs, isAsked: () => isAsked, answer }
 }
 
+/** Anthropic's hosts, each at an address of its own on this machine, by which Egress finds its server. */
+const claudeHosts: Readonly<Record<string, string>> = {
+  'api.anthropic.com': '127.0.0.11',
+  'platform.claude.com': '127.0.0.12',
+  [connectorHost]: '127.0.0.13'
+}
+
+/** The name an Environment sees as the issuer of every host's own certificate, which Egress's own would not have. */
+export const authorityOfHosts = 'Authority of the hosts'
+
 /**
  * Runs agent Steps on this machine as a Runner of its own does, with Claude Code as its maker ships it and a model and
  * a Kitman that are fake. An Environment finds the two at `model.test` and `kitman.test`.
@@ -109,19 +128,30 @@ export const agentStepsOn = Effect.gen(function* () {
   const harnesses = yield* runnerHarnesses()
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kags-' })
   const runnerId = `runner-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
-  const hostsAuthority = testAuthority('Authority of the hosts')
+  const hostsAuthority = testAuthority(authorityOfHosts)
   const egressFiles = egressFilesIn(`${directory}/egress`)
   yield* fs.makeDirectory(egressFiles.directory)
+  const claudePorts = new Map<string, number>()
 
   yield* startEgress({
     files: egressFiles,
     port: yield* freePort(`egress-${runnerId}`),
     authorities: `${directory}/authority`,
     upstreamCA: hostsAuthority.certPem,
-    lookup: host =>
-      ['model.test', 'kitman.test'].includes(host) ? Effect.succeed(['127.0.0.1']) : machineLookup(host),
+    lookup: host => {
+      const claudes = claudeHosts[host]
+
+      if (claudes !== undefined) return Effect.succeed([claudes])
+
+      return ['model.test', 'kitman.test'].includes(host) ? Effect.succeed(['127.0.0.1']) : machineLookup(host)
+    },
+    connect: (address, port) => {
+      const claudes = claudePorts.get(address)
+
+      return claudes === undefined ? connectedTo(address, port) : connectedTo('127.0.0.1', claudes)
+    },
     // The servers listen on this machine's loopback, which Egress otherwise never reaches.
-    addressGuard: { allowedDomains: ['127.0.0.1'] },
+    addressGuard: { allowedDomains: ['127.0.0.1', ...Object.values(claudeHosts)] },
     report: () => Effect.void
   })
 
@@ -145,6 +175,36 @@ export const agentStepsOn = Effect.gen(function* () {
     Effect.ignore(runCommand('herdr-core', ['server', 'stop'], { env: { HC_SESSION: session, HC_SOCKET: '' } }))
   )
 
+  const ownLogin = { dataDir: `${directory}/data`, runnerId }
+
+  /** Puts `login` on the Runner as its owner does, and serves `account` at the hosts of Anthropic. */
+  const signIn = Effect.fnUntraced(function* (account: FakeClaudeAccount, login: ClaudeLogin) {
+    yield* keepClaudeLogin(ownLogin, login, Effect.void)
+
+    yield* Effect.forEach(Object.entries(account.elsewhere), ([host, answer]) =>
+      Effect.map(servedSecurely(answer, signedFor(hostsAuthority, host)), port =>
+        claudePorts.set(claudeHosts[host] ?? '', port)
+      )
+    )
+  })
+
+  /** Has the Environment trust the hosts themselves too, as Egress decrypts nothing for them. */
+  const trustHosts = (environment: string) =>
+    engine
+      .run(environment, {
+        command: ['sh', '-c', `printf '%s\\n' "$1" >>${environmentBundle}`, 'sh', hostsAuthority.certPem]
+      })
+      .pipe(Effect.flatMap(readCommandOutput), Effect.provideService(Engine, engine), Effect.orDie, Effect.asVoid)
+
+  const onOwnLogin: Partial<StepEnvironments> = {
+    login: runnerClaudeLogin(ownLogin),
+    engine: {
+      ...engine,
+      trust: (environment, certificate) =>
+        Effect.andThen(engine.trust(environment, certificate), trustHosts(environment))
+    }
+  }
+
   /** Runs `work` with a model that has the agent make `calls`. */
   const run = Effect.fnUntraced(function* (
     work: AgentStepWorkUnit,
@@ -153,7 +213,8 @@ export const agentStepsOn = Effect.gen(function* () {
       calls,
       before,
       beforePreflight,
-      using = {},
+      account,
+      using = account === undefined ? {} : onOwnLogin,
       answersMerged = false,
       idleGraceMs = 60_000,
       helpers = {},
@@ -169,6 +230,8 @@ export const agentStepsOn = Effect.gen(function* () {
       /** Runs before the Step tries `kitman` out in its Environment, ahead of its Harness. */
       readonly beforePreflight?: (environment: string) => Effect.Effect<void>
       readonly using?: Partial<StepEnvironments>
+      /** Has the Step run on the owner's login of this account, which `signIn` put on the Runner. */
+      readonly account?: FakeClaudeAccount
       /** Whether the Output says that the agent settled the merge. */
       readonly answersMerged?: boolean
       readonly idleGraceMs?: number
@@ -209,9 +272,12 @@ export const agentStepsOn = Effect.gen(function* () {
       address,
       since: carriesOn,
       helpers,
+      ...(account === undefined ? undefined : { account, tls: signedFor(hostsAuthority, 'api.anthropic.com') }),
       before: call =>
         Effect.flatMap(Effect.orDie(running), environment => before?.(call, environment, stepCredential) ?? Effect.void)
     })
+
+    if (account !== undefined) claudePorts.set(claudeHosts['api.anthropic.com'] ?? '', model.port)
 
     const modelHost = `${inVm ? 'model.test' : address}:${model.port}`
     const apiUrl = inVm ? `https://kitman.test:${kitmanPort}` : `http://${address}:${kitmanPort}`
@@ -229,7 +295,7 @@ export const agentStepsOn = Effect.gen(function* () {
       ...work,
       lease: { ...work.lease, leaseOwnerId: runnerId },
       stepCredential,
-      hosts: [...(work.hosts ?? []), modelHost]
+      ...(account === undefined ? { hosts: [...(work.hosts ?? []), modelHost] } : { wayIn: 'subscription' as const })
     }
 
     const policy = agentStepSandboxPolicy(
@@ -268,7 +334,7 @@ export const agentStepsOn = Effect.gen(function* () {
         rootDir: workRoot,
         home,
         sandbox: backend,
-        parkedStep: attemptId => parkedStep(kept, attemptId),
+        parkedStep: (attemptId, wayIn) => parkedStep(kept, attemptId, wayIn),
         parkCheckEvery: '1 second',
         ...(checkpoints === undefined ? undefined : { checkpoints, checkpointEvery: '1 second' }),
         heartbeat: () =>
@@ -301,7 +367,8 @@ export const agentStepsOn = Effect.gen(function* () {
                   Effect.andThen(kitmanMcpPreflight(mcp, { cache: false })),
                   Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
                 ),
-              session: stepSession
+              session: stepSession,
+              ...(step.wayIn === undefined ? undefined : { wayIn: step.wayIn })
             },
             launched,
             ...(executionTimeoutMs === undefined ? undefined : { executionTimeoutMs }),
@@ -321,8 +388,9 @@ export const agentStepsOn = Effect.gen(function* () {
                 ...policy,
                 environment: {
                   ...policy.environment,
-                  ANTHROPIC_BASE_URL: `http://${modelHost}`,
-                  ANTHROPIC_AUTH_TOKEN: 'fake-model-token'
+                  ...(account === undefined
+                    ? { ANTHROPIC_BASE_URL: `http://${modelHost}`, ANTHROPIC_AUTH_TOKEN: 'fake-model-token' }
+                    : undefined)
                 }
               }
             },
@@ -342,11 +410,26 @@ export const agentStepsOn = Effect.gen(function* () {
       outputs: kitman.outputs,
       toolOutputs: model.outputs(),
       reportedTokens: model.reported(),
+      offeredTools: model.offered(),
+      hosts: policy.network === 'open' ? [] : policy.network.hosts,
       stepCredential
     }
   })
 
-  return { run, engine, environments, image, machines, runnerId, directory, files, egressFiles }
+  return {
+    run,
+    signIn,
+    /** The file of the login `signIn` keeps. */
+    loginFile: runnerLoginFile({ ...ownLogin, harness: 'claude' }),
+    engine,
+    environments,
+    image,
+    machines,
+    runnerId,
+    directory,
+    files,
+    egressFiles
+  }
 })
 
 /** An agent Step in a checkout of the origin's `feature`, which pushes what it does to `worked`. */

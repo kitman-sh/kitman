@@ -70,10 +70,10 @@ export type EnvironmentWork =
     }
 
 /**
- * A directory of this machine that an Environment reads at `target`. Nothing in it can change it, not even root. The
- * pinned Engine starts no VM with more than 7.
+ * A directory of this machine that an Environment reads at `target`. Nothing in it can change it, not even root, unless
+ * it is `writable`. The pinned Engine starts no VM with more than 7.
  */
-export type EnvironmentMount = { readonly source: string; readonly target: EnvironmentPath }
+export type EnvironmentMount = { readonly source: string; readonly target: EnvironmentPath; readonly writable?: true }
 
 /** The hosts an Environment may connect to, through Egress, and those it may not, which win. */
 export type EnvironmentNetwork = Pick<EnvironmentPolicy, 'allowed' | 'privateHosts' | 'blocked'>

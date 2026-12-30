@@ -2,6 +2,7 @@ import {
   withoutBlockedHosts,
   type AgentSandboxPolicy,
   type BlockedPolicies,
+  type HarnessWayIn,
   type RunnerExecutionBackend,
   type RunnerStepAttempt,
   type StepBrief
@@ -90,6 +91,8 @@ export type AgentStepLaunch = {
   readonly secrets?: Readonly<Record<string, string>>
   /** For each of `secrets`, whose it is and the hosts its reference may be swapped for its value at. */
   readonly secretDestinations?: Readonly<Record<string, SecretDestination>>
+  /** What signs the Harness in where it runs in an Environment: an API key, unless Kitman chose the owner's login. */
+  readonly wayIn?: HarnessWayIn
   /** Where the Harness's machine has the subscription login it runs on, which `kitman mcp` keeps out of what it sends. */
   readonly loginFile?: string
   /** What is blocked for the Step, which its launch takes away from the Harness. */

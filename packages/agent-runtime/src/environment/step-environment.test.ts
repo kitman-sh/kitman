@@ -20,6 +20,7 @@ import { engineFiles } from './engine-files'
 import { HarnessUnavailable } from './harnesses'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
 import { makeInMemoryEngine } from './in-memory-engine.test-support'
+import type { MountedLogin } from '../runner-logins'
 import { type ParkedStep, parkedStep } from './parked-step'
 import {
   environmentLostIn,
@@ -237,17 +238,24 @@ describe('an Environment for a Step', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('mounts the login, starts from no snapshot, which can have no mount, and says where the login is', () =>
+  const ownersLogin = (kind: MountedLogin['kind']) =>
+    Effect.succeed({ kind, directory: '/nowhere/logins/runner-1/claude', file: '.credentials.json' })
+
+  it.effect.each([
+    { kind: 'normal' as const, writable: true, variables: { CLAUDE_SECURESTORAGE_CONFIG_DIR: '/opt/kitman-login' } },
+    { kind: 'setup_token' as const, writable: undefined, variables: {} }
+  ])('mounts a $kind login and starts from no snapshot, which can have no mount', ({ kind, writable, variables }) =>
     Effect.gen(function* () {
       const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
       const fs = yield* FileSystem.FileSystem
       const programs = yield* temporaryDirectory
       yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
 
-      const { launch, workspace } = yield* opening(engine, {
+      const step = yield* opening(engine, {
         harnesses: mountedHarnesses,
         worktree: yield* temporaryDirectory,
-        login: { directory: '/nowhere/logins/runner-1', file: 'claude.json' },
+        login: ownersLogin(kind),
+        launch: { wayIn: 'subscription' },
         repoBindingId: 'repo-1',
         snapshots: () => {
           throw new Error('a snapshot was looked for')
@@ -255,11 +263,51 @@ describe('an Environment for a Step', () => {
       }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } })))
 
       const [environment] = yield* engine.list({})
-      const mounted = environment?.mounts?.find(({ source }) => source === '/nowhere/logins/runner-1')
+      const mounted = environment?.mounts?.find(({ source }) => source === '/nowhere/logins/runner-1/claude')
 
-      expect(launch.loginFile).toBe(`${mounted?.target}/claude.json`)
-      expect(launch.loginFile?.startsWith(workspace)).toBe(false)
+      expect(mounted).toEqual({
+        source: '/nowhere/logins/runner-1/claude',
+        target: '/opt/kitman-login',
+        ...(writable === undefined ? undefined : { writable })
+      })
+      expect(step.launch.loginFile).toBe('/opt/kitman-login/.credentials.json')
+      expect(step.launch.loginFile?.startsWith(step.workspace)).toBe(false)
+
+      const given = Object.entries(step.variables({})).filter(([name]) => name.startsWith('CLAUDE'))
+      expect(Object.fromEntries(given)).toEqual(variables)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('mounts no login for a Step on an API key', () =>
+    Effect.gen(function* () {
+      const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+
+      const step = yield* opening(engine, {
+        harnesses: mountedHarnesses,
+        worktree: yield* temporaryDirectory,
+        login: ownersLogin('setup_token'),
+        launch: { wayIn: 'api_key' }
+      }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } })))
+
+      const [environment] = yield* engine.list({})
+
+      expect(environment?.mounts?.map(({ target }) => target)).toEqual(['/opt/kitman'])
+      expect(step.launch.loginFile).toBeUndefined()
+      expect(step.signedIn(['claude', '--print'])).toEqual(['claude', '--print'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('gives a Step on the subscription back when its Runner has no login any more', () =>
+    Effect.gen(function* () {
+      const error = yield* refused({ wayIn: 'subscription' }, notReached)
+
+      expect(error).toBeInstanceOf(CheckEnvironmentLost)
+      expect(error).not.toHaveProperty('opened')
+      expect(error.message).toContain("no longer has its owner's Claude login")
+    })
   )
 
   it.effect('is not lost to a Step that carries on in it while its agent has not started, as it is kept', () =>

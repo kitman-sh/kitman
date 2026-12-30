@@ -1,5 +1,5 @@
-import { revokeLoginAdvice, runnerOwnershipFromStorage } from '@kitman/core'
-import { members, runners, workUnits } from '@kitman/db'
+import { revokeLoginAdvice, RunnerLoginHarnesses, runnerOwnershipFromStorage } from '@kitman/core'
+import { members, runnerLogins, runners, workUnits } from '@kitman/db'
 import { and, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { Notifications } from '@kitman/tasks/application'
@@ -39,6 +39,33 @@ export const notifyRunnerPeople = (
       subject: { kind: 'runner', id: runner.id },
       cause: problem.cause,
       payload: { runnerName: runner.name, problem: problem.message, fix: problem.fix }
+    })
+  })
+
+/** Tells the owner of the Runner `runnerId`, once for each login they put on it, that `harness` was refused with it. */
+export const tellOfRefusedLogin = (
+  tx: Pick<Transaction, 'select'>,
+  at: { readonly runnerId: string; readonly harness: string }
+) =>
+  Effect.gen(function* () {
+    const { runnerId } = at
+    const harness = RunnerLoginHarnesses.find(known => known === at.harness)
+
+    if (harness === undefined) return
+
+    const [kept] = yield* tx
+      .select({ runner: runners, acceptedAt: runnerLogins.acceptedAt })
+      .from(runnerLogins)
+      .innerJoin(runners, eq(runners.id, runnerLogins.runnerId))
+      .where(and(eq(runnerLogins.runnerId, runnerId), eq(runnerLogins.harness, harness)))
+      .limit(1)
+
+    if (kept === undefined) return
+
+    yield* notifyRunnerPeople(tx, kept.runner, {
+      cause: `login_refused:${harness}:${kept.acceptedAt.toISOString()}`,
+      message: `Its subscription login for ${harness} was refused, so your Runs cannot use ${harness} on it.`,
+      fix: `On the Runner's machine, run \`kitman runner login add ${harness} ${runnerId}\` with a new login.`
     })
   })
 

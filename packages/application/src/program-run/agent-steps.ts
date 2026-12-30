@@ -101,6 +101,7 @@ import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../pro
 import { claimableRun, existsPerRow, launchesModel, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import { agentStepNeedColumns } from '../runner-fit'
+import { tellOfRefusedLogin } from '../runner-people'
 import {
   recordHostCauseIn,
   type ProgramLease,
@@ -1358,6 +1359,9 @@ export const agentStepsStore = ({
                     { ...harnessHold, reason },
                     now
                   )
+
+            if (held !== undefined && reason === 'login_refused' && attempt.launchJson?.wayIn === 'subscription')
+              yield* tellOfRefusedLogin(tx, { runnerId: lease.leaseOwnerId, harness: held.harness })
 
             // Another Runner may start what failed to start on this one.
             if (held !== undefined && reason === 'failed_to_start')
