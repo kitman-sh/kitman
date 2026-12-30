@@ -15,7 +15,8 @@ import {
   testDigest,
   testFilesAmong,
   testsNotRun,
-  testsNotRunSince
+  testsNotRunSince,
+  unfilteredTestCommand
 } from './test-report'
 
 /** As `bun test --reporter=junit` writes it: nested suites, a file attribute and entity-encoded names. */
@@ -1083,5 +1084,40 @@ describe('lackedProgram', () => {
         tests: checkTests(['<testcase classname="a" name="b"><failure/></testcase>'])
       })
     ).toBe(false)
+  })
+})
+
+describe('unfilteredTestCommand', () => {
+  test.each([
+    ["sh vitest.sh pkg/totals.test.ts -t 'counts a refund'", 'sh vitest.sh pkg/totals.test.ts'],
+    ["bun run test:vitest packages/app/a.test.ts -t 'handles drain'", 'bun run test:vitest packages/app/a.test.ts'],
+    [
+      "bun test src/a.test.ts --test-name-pattern='handles drain' --reporter=junit",
+      'bun test src/a.test.ts --reporter=junit'
+    ],
+    ['vitest run --testNamePattern "counts & adds" pkg/totals.test.ts', 'vitest run pkg/totals.test.ts'],
+    ["bun test --filter @kitman/core src/a.test.ts -t 'bar'", 'bun test --filter @kitman/core src/a.test.ts'],
+    ["mocha test/a.test.js -g 'foo' > out.log 2>&1", 'mocha test/a.test.js > out.log 2>&1'],
+    ["pytest tests/test_a.py -k 'test_foo'", 'pytest tests/test_a.py'],
+    ['pytest tests/test_a.py::TestSuite::test_foo -v', 'pytest tests/test_a.py -v'],
+    ["go test ./pkg -run '^TestRefund$'", 'go test ./pkg'],
+    ["FOO=1 sh vitest.sh pkg/totals.test.ts -t 'counts a refund'", 'FOO=1 sh vitest.sh pkg/totals.test.ts']
+  ])('removes the test-name filter from %s', (command, expected) => {
+    expect(unfilteredTestCommand(command)).toBe(expected)
+  })
+
+  test.each([
+    'sh vitest.sh pkg/totals.test.ts',
+    'bun run test',
+    'sh vitest.sh --affected',
+    "vitest run pkg/totals.test.ts -t ''",
+    'vitest run pkg/totals.test.ts -t --bail',
+    "vitest run pkg/totals.test.ts -t 'a' -t 'b'",
+    "bun run db:migrate && vitest run pkg/totals.test.ts -t 'a'",
+    "git grep 'foo'",
+    "go test ./... -run '^TestFoo$'",
+    "vitest run pkg/a.test.ts pkg/b.test.ts -t 'a'"
+  ])('returns undefined for %s', command => {
+    expect(unfilteredTestCommand(command)).toBeUndefined()
   })
 })

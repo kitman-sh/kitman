@@ -840,3 +840,259 @@ export const testFilesAmong = (files: readonly string[]) => {
     return []
   }
 }
+
+type CommandWord = {
+  readonly value: string
+  readonly quoted: boolean
+  readonly operator: boolean
+  readonly start: number
+  readonly end: number
+}
+
+const escapableInDoubleQuotes = new Set(['"', '\\', '$', '`', '\n'])
+
+const operatorChars = new Set([';', '|', '&'])
+
+const isOperatorAt = (command: string, at: number) => {
+  const char = command[at] ?? ''
+
+  if (!operatorChars.has(char)) return false
+
+  return char !== '&' || (!/[<>]/u.test(command[at - 1] ?? '') && command[at + 1] !== '>')
+}
+
+/** Splits `command` into POSIX shell words with their exact source spans. */
+const commandWordsOf = (command: string): readonly CommandWord[] => {
+  const found: CommandWord[] = []
+  let value: string | undefined
+  let start = 0
+  let quoted = false
+  let quote: "'" | '"' | undefined
+
+  const ended = (end: number) => {
+    if (value !== undefined) found.push({ value, quoted, operator: false, start, end })
+    value = undefined
+    quoted = false
+  }
+
+  for (let at = 0; at <= command.length; at++) {
+    const char = command[at]
+
+    if (quote !== undefined && char !== undefined) {
+      const next = command[at + 1]
+
+      if (char === quote) quote = undefined
+      else if (quote === '"' && char === '\\' && next !== undefined && escapableInDoubleQuotes.has(next)) {
+        if (next !== '\n') value += next
+        at++
+      } else value += char
+
+      continue
+    }
+
+    if (char === undefined || /\s/u.test(char)) {
+      ended(at)
+
+      continue
+    }
+
+    if (isOperatorAt(command, at)) {
+      ended(at)
+      const opStart = at
+      let operator = char
+
+      while (isOperatorAt(command, at + 1)) operator += command[++at]
+      found.push({ value: operator, quoted: false, operator: true, start: opStart, end: at + 1 })
+
+      continue
+    }
+
+    const starting = value === undefined
+
+    if (starting) start = at
+    value ??= ''
+
+    if (char === "'" || char === '"') {
+      quote = char
+      quoted ||= starting
+    } else if (char === '\\' && command[at + 1] === '\n') at++
+    else if (char === '\\' && command[at + 1] !== undefined) value += command[++at] ?? ''
+    else value += char
+  }
+
+  return found
+}
+
+const titleFilterFlags = new Set(['-t', '--testNamePattern', '--test-name-pattern', '-g', '--grep', '-k', '-run'])
+
+const goTitleFilterFlags = new Set(['-run', '--run'])
+
+const testCommandValueFlags = new Set([
+  '--filter',
+  '-F',
+  '--config',
+  '-c',
+  '--project',
+  '--root',
+  '--rootDir',
+  '--rootdir',
+  '--dir',
+  '--cwd',
+  '-C',
+  '--workspace',
+  '--reporter',
+  '--outputFile',
+  '--selectProjects',
+  '--preload',
+  '--require',
+  '-r',
+  '--import',
+  '--loader',
+  '--setupFiles',
+  '--setup-files',
+  '--globalSetup',
+  '--env-file',
+  '--tsconfig',
+  '--tsconfig-override',
+  '-p',
+  '--confcutdir'
+])
+
+const goCommandValueFlags = new Set([
+  '-count',
+  '-timeout',
+  '-tags',
+  '-p',
+  '-parallel',
+  '-coverprofile',
+  '-o',
+  '-exec',
+  '-cpu',
+  '-skip',
+  '-bench',
+  '-benchtime'
+])
+
+const commandShells = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
+
+const isCommandFlag = (word: CommandWord) => !word.quoted && word.value.startsWith('-')
+
+const flagNameOf = (word: string) => word.split('=', 1)[0] ?? word
+
+const isSingleTestFile = (word: CommandWord) => {
+  const path = word.value.split('::', 1)[0] ?? word.value
+  const name = path.split('/').at(-1) ?? path
+
+  return (
+    !isCommandFlag(word) &&
+    /\.[A-Za-z0-9]+$/u.test(path) &&
+    !/\.config\.[A-Za-z0-9]+$/u.test(name) &&
+    /(?:^|[/_.-])(?:test|tests|spec)(?:[/_.-]|$)/u.test(path)
+  )
+}
+
+const commandProgramName = (word: CommandWord | undefined) => word?.value.split('/').at(-1)
+
+const commandArgsFrom = (words: readonly CommandWord[]) => {
+  const program = words.findIndex(word => !/^[A-Za-z_]\w*=/u.test(word.value))
+
+  if (!commandShells.has(commandProgramName(words[program]) ?? '')) return program + 1
+  const script = words.findIndex((word, index) => index > program && !isCommandFlag(word))
+
+  return script === -1 ? words.length : script + 1
+}
+
+const withoutSpan = (command: string, start: number, end: number) => {
+  const before = command.slice(0, start).trimEnd()
+  const after = command.slice(end).trimStart()
+
+  return before === '' ? after : after === '' ? before : `${before} ${after}`
+}
+
+type FoundTitleFilter = { readonly words: readonly number[]; readonly start: number; readonly end: number }
+
+const findTitleFilter = (
+  words: readonly CommandWord[],
+  flags: ReadonlySet<string>
+): FoundTitleFilter | null | undefined => {
+  const found = words.flatMap((word, index): (FoundTitleFilter | null)[] => {
+    const flag = flagNameOf(word.value)
+
+    if (word.quoted || !flags.has(flag)) return []
+    const inline = word.value.includes('=')
+    const value = inline ? { ...word, value: word.value.slice(flag.length + 1) } : words[index + 1]
+
+    return value === undefined || value.operator || value.value.trim() === '' || (!inline && isCommandFlag(value))
+      ? [null]
+      : [{ words: inline ? [index] : [index, index + 1], start: word.start, end: value.end }]
+  })
+
+  const [only] = found
+
+  return found.length > 1 ? null : only
+}
+
+const commandOperands = (
+  words: readonly CommandWord[],
+  from: number,
+  filter: FoundTitleFilter | undefined,
+  flags: ReadonlySet<string>
+) =>
+  words.filter((word, index) => {
+    const before = words[index - 1]
+
+    return (
+      index >= from &&
+      !filter?.words.includes(index) &&
+      !(!word.quoted && /^\d*[<>]/u.test(word.value)) &&
+      !(before !== undefined && !before.quoted && /^\d*[<>]+&?$/u.test(before.value)) &&
+      !(before !== undefined && !before.quoted && flags.has(before.value))
+    )
+  })
+
+/**
+ * `command` with its test-name filter removed, so the whole test file (or Go package) it names runs; undefined when
+ * `command` runs no single filtered test file, has shell operators, or already has no filter to remove.
+ */
+export const unfilteredTestCommand = (command: string): string | undefined => {
+  const words = commandWordsOf(command)
+
+  if (words.some(word => word.operator)) return undefined
+  const from = commandArgsFrom(words)
+
+  if (commandProgramName(words[from - 1]) === 'go' && words[from]?.value === 'test') {
+    const filter = findTitleFilter(words, goTitleFilterFlags)
+
+    if (filter == null) return undefined
+    const packages = commandOperands(words, from + 1, filter, goCommandValueFlags).filter(word => !isCommandFlag(word))
+    const [only] = packages
+
+    return only === undefined || packages.length !== 1 || only.value.includes('...')
+      ? undefined
+      : withoutSpan(command, filter.start, filter.end)
+  }
+
+  const filter = findTitleFilter(words, titleFilterFlags)
+
+  if (filter === null) return undefined
+  const files = commandOperands(words, from, filter, testCommandValueFlags).filter(isSingleTestFile)
+  const [fileWord] = files
+
+  if (fileWord === undefined || files.length !== 1) return undefined
+
+  if (filter !== undefined) {
+    const next = withoutSpan(command, filter.start, filter.end)
+
+    return next === '' || next === command ? undefined : next
+  }
+
+  if (fileWord.quoted || !fileWord.value.includes('::')) return undefined
+  const at = command.indexOf('::', fileWord.start)
+  const filePart = fileWord.value.slice(0, fileWord.value.indexOf('::'))
+
+  if (at === -1 || at >= fileWord.end || command.slice(fileWord.start, at) !== filePart) return undefined
+
+  const next = `${command.slice(0, at)}${command.slice(fileWord.end)}`
+
+  return next === '' || next === command ? undefined : next
+}
