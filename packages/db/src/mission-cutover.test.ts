@@ -20,7 +20,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 
 const main = fileURLToPath(new URL('./mission-cutover.main.ts', import.meta.url))
 
-const fixtureKits = fileURLToPath(new URL('../../sdk/fixtures/kits/cutover', import.meta.url))
+const sdk = fileURLToPath(new URL('../../sdk', import.meta.url))
 
 const workspace = 'cutover-workspace'
 
@@ -67,7 +67,10 @@ const command = (args: readonly string[] = []) =>
 
 type BuiltKit = { readonly bundle: string; readonly declarations: JsonValue }
 
-/** One fixture Kit built as the SDK's build does: its entry runs `runKit`, bundled with Bun and described. */
+/**
+ * One fixture Kit built as the SDK's build does: its entry runs `runKit`, bundled with Bun and described. It is built in
+ * a copy, as other test files copy the SDK's fixtures meanwhile.
+ */
 const buildKit = (config: string, name: string, version: string) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -76,25 +79,30 @@ const buildKit = (config: string, name: string, version: string) =>
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const out = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-cutover-' })
       const identity = yield* toJson({ name, version })
-      const entry = path.join(fixtureKits, `.kitman-build-entry-${config}-${Bun.randomUUIDv7()}.ts`)
+      const kits = path.join(out, 'kits')
+      const entry = path.join(kits, 'entry.ts')
 
-      yield* Effect.acquireRelease(
-        fs.writeFileString(
-          entry,
-          [
-            `import config from './${config}.config.ts'`,
-            "import { runKit } from '@kitman-sh/sdk/program'",
-            `runKit(config, ${identity}, [])`
-          ].join('\n')
-        ),
-        () => Effect.ignore(fs.remove(entry))
+      yield* fs.copy(path.join(sdk, 'fixtures/kits/cutover'), kits)
+      yield* fs.makeDirectory(path.join(out, 'node_modules/@kitman-sh'), { recursive: true })
+      yield* fs.symlink(sdk, path.join(out, 'node_modules/@kitman-sh/sdk'))
+      yield* fs.symlink(
+        yield* fs.realPath(path.join(sdk, 'node_modules/effect')),
+        path.join(out, 'node_modules/effect')
+      )
+      yield* fs.writeFileString(
+        entry,
+        [
+          `import config from './${config}.config.ts'`,
+          "import { runKit } from '@kitman-sh/sdk/program'",
+          `runKit(config, ${identity}, [])`
+        ].join('\n')
       )
 
       const bundleFile = path.join(out, 'bundle.js')
 
       yield* spawner.string(
         ChildProcess.make('bun', ['build', entry, '--target=bun', '--format=esm', '--outfile', bundleFile], {
-          cwd: fixtureKits
+          cwd: kits
         })
       )
 

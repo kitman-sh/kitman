@@ -43,6 +43,17 @@ export const wholeRepositoryTests: readonly string[] = [
 ]
 
 /**
+ * Tests that compare the code with a recorded contract: what older Runners and bundles send, and what Runs have stored.
+ * What breaks one is often many imports away, where `maxShards` cuts it off. They always run; none takes over 3 seconds.
+ */
+export const recordedContractTests: readonly string[] = [
+  'packages/live/src/rpc/runner-group.test.ts',
+  'packages/live/src/rpc/runner-protocol.test.ts',
+  'packages/sdk/src/loop/host-step.test.ts',
+  'packages/sdk/src/program/host-steps.test.ts'
+]
+
+/**
  * What can break any test, or any of a workspace, beside what `affectsEveryTest` names. The scripts every shard starts
  * with, such as the sequencer, are not here: a break in one fails a single shard too.
  */
@@ -67,7 +78,7 @@ export type PullRequestTests =
 export const everyTest: PullRequestTests = { kind: 'every', shards: wholeRunShards }
 
 /**
- * Chooses among `tests` for a change to `changed`: those that read the whole repository and the changed ones, however
+ * Chooses among `tests` for a change to `changed`: those that always run and the changed ones, however
  * long, then the nearest others that fit on `maxShards`. Of those as near, the changed packages' own come first, then the
  * shortest.
  */
@@ -83,7 +94,7 @@ export const choosePullRequestTests = (options: {
 
   if (changed.length === 0 || isDocOnlyChange(changed)) return { kind: 'some', run: [], left: [], shards: 0 }
 
-  const always = new Set(wholeRepositoryTests)
+  const always = new Set([...wholeRepositoryTests, ...recordedContractTests])
   const distance = (file: string) => (always.has(file) ? -1 : (distanceOf.get(file) ?? Number.MAX_SAFE_INTEGER))
 
   const changedPackages = new Set(changed.map(packageOf))
