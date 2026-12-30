@@ -58,6 +58,15 @@ export const changelog = (previousTag: string, tag: string) =>
     return { status: 'written' }
   })
 
+// #region platform-build
+export const buildForArm64 = (tag: string) =>
+  Effect.gen(function* () {
+    const built = yield* command('build-arm64', { run: 'build', args: [tag], revision: tag, platform: 'linux/arm64' })
+
+    return built.status === 'exited' ? built.images : undefined
+  })
+// #endregion
+
 export const screenshot = Effect.gen(function* () {
   // #region file
   const after = yield* file('after-screenshot', { path: 'out/after.png', caption: 'After the fix' })

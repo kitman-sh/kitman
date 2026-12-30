@@ -180,17 +180,17 @@ export const engineInstalled = (runnerId: string) =>
 export const runnerEngineFix = (runnerId: string) =>
   `Look at the Engine with \`kitman runner engine status --runner ${runnerId}\` and at its log with \`journalctl --user --unit ${engineServiceName(runnerId)}.service\`. Once it is fixed, restart the Runner.`
 
-/** Where Runner `runnerId`'s Engine has its files on this machine, and why it has no image to boot, if it has none. */
+/** Where Runner `runnerId`'s Engine has its files on this machine, and the image it boots, or why it has none. */
 export const runnerEnvironments = (runnerId: string) =>
   Effect.gen(function* () {
     const { files } = yield* engineOf(runnerId)
 
-    const imageMissing = yield* defaultEnvironmentImage(files).pipe(
-      Effect.as(undefined),
-      Effect.catch(({ message }) => Effect.succeed(message))
+    const booted = yield* defaultEnvironmentImage(files).pipe(
+      Effect.map(image => ({ image, imageMissing: undefined })),
+      Effect.catch(({ message }) => Effect.succeed({ image: undefined, imageMissing: message }))
     )
 
-    return { files, imageMissing }
+    return { files, ...booted }
   })
 
 /** The Environments of the Loop programs of Runner `runnerId`, a shared one, with this `kitman` in them. */

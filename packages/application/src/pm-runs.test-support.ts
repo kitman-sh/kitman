@@ -1,3 +1,4 @@
+import { expect } from '@effect/vitest'
 import { journalSuccess } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
 import { readOutlines } from '@kitman-sh/sdk/build'
@@ -15,13 +16,7 @@ const eventPage = journalSuccess({ events: [{ sequence: 1, data: 'x'.repeat(64_0
 
 const done = journalSuccess({})
 
-/** What Docker's health check waits for `/v1/health`. */
-export const healthLimitMillis = 3_000
-
 const beatMillis = 10
-
-/** A beat this late was held up by work on the main thread, not by a busy machine. */
-const stalledMillis = 100
 
 const rounds = Array.from({ length: journalSize }, (_, index) => index + 1)
 
@@ -101,28 +96,66 @@ export const journalRows = (runId: string, journal: readonly string[], subject: 
 /** The outlines the PM Loops are built with. */
 export const kitOutlines = readOutlines(fileURLToPath(new URL('../../../kits/software-engineering', import.meta.url)))
 
-/** The processor time this process has used, which stands still while it waits for a processor. */
+/**
+ * The processor time this thread has used, which stands still while it waits for a processor. That of the process also
+ * counts what collects garbage and compiles beside it.
+ */
 export const processorMillis = () => {
-  const { user, system } = process.cpuUsage()
+  const { user, system } = process.threadCpuUsage()
 
   return (user + system) / 1_000
 }
 
+const names = (count: number) =>
+  Array.from({ length: 1_200 }, (_, index) => `step_${index % count}/name:${(index * 7) % (5 * count)}:1`)
+
+/** The processor time this machine takes now for a fixed piece of work like the reading's: aligning two lists of names. */
+export const referenceMillis = () => {
+  const [journal, outline] = [names(37), names(41)]
+
+  const align = () => {
+    const start = processorMillis()
+    let row = Array.from({ length: outline.length + 1 }, () => 0)
+
+    for (const name of [...journal, ...journal]) {
+      const next = [0]
+
+      for (const [at, placed] of outline.entries())
+        next.push(name === placed ? (row[at] ?? 0) + 1 : Math.max(row[at + 1] ?? 0, next[at] ?? 0))
+      row = next
+    }
+
+    expect(row).toHaveLength(outline.length + 1)
+
+    return processorMillis() - start
+  }
+
+  // The first ones also compile it, and any may be held up by something else.
+  return Math.min(...Array.from({ length: 5 }, align))
+}
+
 /**
- * Runs `work`, and how long in all it kept the main thread from anything else, such as answering `/v1/health`. Only what
- * it computed counts: on a busy machine a beat is also late as other processes had the processor.
+ * The longest a read of PM Runs may keep the main thread from anything else, in `referenceMillis`: under half a second on
+ * a machine that takes 60 ms for that, where Docker's health check waits 3 seconds for `/v1/health`. The reads take up to
+ * 2.5, also on crowded processors, and 13 to 230 without the turns of `takingTurns`.
  */
-export const blockedMillisDuring = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+export const heldUpLimit = 7
+
+/**
+ * Runs `work`, and the longest that it kept the main thread from anything else in one go, such as answering
+ * `/v1/health`, in `referenceMillis`: the same on a slow machine as on a fast one. Only what it computed counts, as on a
+ * busy machine a beat is also late when other processes had the processor.
+ */
+export const heldUpDuring = <A, E, R>(work: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
-    let blocked = 0
+    const before = referenceMillis()
+    let longest = 0
     let last = yield* Clock.currentTimeMillis
     let used = processorMillis()
 
     const beat = Effect.map(Clock.currentTimeMillis, now => {
       const usedNow = processorMillis()
-      const late = Math.min(now - last - beatMillis, usedNow - used)
-
-      if (late > stalledMillis) blocked += late
+      longest = Math.max(longest, Math.min(now - last - beatMillis, usedNow - used))
       last = now
       used = usedNow
     })
@@ -134,5 +167,9 @@ export const blockedMillisDuring = <A, E, R>(work: Effect.Effect<A, E, R>) =>
     yield* beat
     yield* Fiber.interrupt(beating)
 
-    return { result, blocked }
+    const heldUp = (2 * longest) / (before + referenceMillis())
+    // Vitest hides what a passing test logs, and only this shows in CI how near the limit it is.
+    process.stderr.write(`main thread held up: ${heldUp.toFixed(2)} (${Math.round(longest)} ms)\n`)
+
+    return { result, heldUp }
   })
