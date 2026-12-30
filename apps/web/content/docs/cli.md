@@ -27,7 +27,7 @@ Add `--vm` on a Linux machine with KVM, x86_64 or arm64, to join it as a Runner 
 kitman pair <pairing code> --vm
 ```
 
-The install command takes it too, after the code, and then installs only the CLI. The machine needs no Docker, herdr-core or Harness. The command first starts and stops a virtual machine, before it registers anything. Then it registers the Runner, sets its [sandbox](/docs/runner-operations#runner-settings) to `vm`, starts its services, and runs a first check in a virtual machine, whose time it prints. It ends by saying what agents still need, such as an API key for Claude Code, and where to put it.
+The install command takes it too, after the code, and then installs only the CLI. **Run work in virtual machines (new)**, under the pairing command in the web, adds it for you, and the web then shows how far the machine is, or what stopped it and the fix. The machine needs no Docker, herdr-core or Harness. The command first starts and stops a virtual machine, before it registers anything. Then it registers the Runner, sets its [sandbox](/docs/runner-operations#runner-settings) to `vm`, starts its services, and runs a first check in a virtual machine, whose time it prints. It ends by saying what agents still need, such as an API key for Claude Code, and where to put it.
 
 If the machine cannot start virtual machines, or a later step fails, the command says why and what to run. Then run the same command again: it goes on where it stopped and registers one Runner.
 
