@@ -2168,6 +2168,96 @@ describe('superviseReplica', () => {
     })
   )
 
+  it.effect('claims a queued exclusive Release check at the next permit given back, before the checks of agents that already wait', () =>
+    Effect.gen(function* () {
+      const permits = computePermits(Effect.succeed(4))
+      const signals = yield* makeReplicaSignals
+      const checking: string[] = []
+      const claimed: string[] = []
+      const started: string[] = []
+      const firstEnds = yield* Deferred.make<void>()
+      const othersEnd = yield* Deferred.make<void>()
+
+      // SAFETY: a partial Verification fixture, as above.
+      const releaseCheck = {
+        ...work,
+        id: 'gate/retry',
+        kind: 'verification',
+        resourceClass: 'exclusive'
+      } as VerificationWorkUnit
+
+      const queued: VerificationWorkUnit[] = []
+
+      const agentChecks = makeLocalVerificationQueue({
+        permits,
+        scope: yield* Scope.Scope,
+        execute: ({ input }) =>
+          Effect.gen(function* () {
+            checking.push(input.checkout)
+            yield* Deferred.await(input.checkout === 'step-1' ? firstEnds : othersEnd)
+
+            return { results: [], skipped: [] }
+          })
+      })
+
+      yield* Effect.forkScoped(
+        superviseReplica({
+          concurrency: Effect.succeed(computeSlots(4)),
+          permits,
+          signals,
+          control: slot => ({
+            ...idleControl([])(slot),
+            claim: (_idempotencyKey, options) =>
+              Effect.sync(() => {
+                const workUnit = options.pool === 'compute' && options.heldOnly !== true ? queued.shift() : undefined
+
+                if (workUnit === undefined) return {}
+                claimed.push(workUnit.id)
+
+                return { workUnit }
+              })
+          }),
+          executor: {
+            execute: unit =>
+              unit.kind === 'verification'
+                ? runClaimedVerification(
+                    permits,
+                    unit
+                  )(
+                    Effect.andThen(
+                      Effect.sync(() => started.push(unit.id)),
+                      Effect.never
+                    )
+                  )
+                : Effect.die('only the Release check was queued')
+          }
+        })
+      )
+      yield* TestClock.adjust('5 seconds')
+
+      const holding = ['step-1', 'step-2', 'step-3', 'step-4']
+
+      for (const attemptId of [...holding, 'step-5', 'step-6']) {
+        yield* agentChecks.submit({ checkout: attemptId, attemptId }, attemptId)
+        yield* TestClock.adjust(0)
+      }
+
+      expect(checking).toEqual(holding)
+
+      queued.push(releaseCheck)
+      yield* signals.push(WorkAvailable.make({}))
+      yield* TestClock.adjust('1 second')
+
+      yield* Deferred.succeed(firstEnds, undefined)
+      yield* TestClock.adjust('1 second')
+      expect({ claimed, checking }).toEqual({ claimed: ['gate/retry'], checking: holding })
+
+      yield* Deferred.succeed(othersEnd, undefined)
+      yield* TestClock.adjust('1 second')
+      expect({ started, checking }).toEqual({ started: ['gate/retry'], checking: holding })
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+  )
+
   describe('gives each freed compute permit to whoever has waited longest', () => {
     /**
      * One permit, which `first` holds. `order` says who got it since: a check an agent runs by its name, the replica's
