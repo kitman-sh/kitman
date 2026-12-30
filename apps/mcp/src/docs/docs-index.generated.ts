@@ -3836,6 +3836,8 @@ const sections = [
 "",
 "Pass `--no-wait` to `kitman runner drain` to start the drain and return at once. While it drains, the Runner shows as **Draining to update** on the Runners page and in `kitman runner show <runner>`.",
 "",
+"After the drain finishes, the container exits with code `0`. Until you run `kubectl delete pod`, Kubernetes may restart it and show `CrashLoopBackOff`. Each restart exits with code `0` at once. The pod never becomes Ready and never claims new work.",
+"",
 "Repeat step 2 for each remaining pod (`kitman-runner-1`, and so on).",
 ]},
 { section: {"title":"Kubernetes › Fewer Runners","path":"run/kubernetes#fewer-runners","level":2,"link":"https://kitman.sh/docs/run/kubernetes#fewer-runners"}, text: [

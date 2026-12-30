@@ -454,15 +454,17 @@ describe('Runner pods', () => {
 
       const [uid, runner] = [podField(0, '{.metadata.uid}'), runnerOf(0)]
 
-      const snapshotsOf = (runner: string) =>
-        inPod(
-          0,
-          `find /home/kitman/.kitman/runner/data/engines/${runner} -maxdepth 3 ! -name '*.sock' ! -name '*.pid' ! -name '*.lock' ! -name '*.log' 2>/dev/null | sort`
-        )
+      const snapshotsDir = `/home/kitman/.kitman/runner/data/engines/${runner}/snapshots`
 
-      const snapshotsBefore = snapshotsOf(runner)
+      // Seed a marker in snapshots/ so we verify snapshot storage on the PVC survives pod replacement
+      // without including ephemeral programs/ and state/ entries (spare VMs and SQLite WAL/SHM files).
+      inPod(0, `mkdir -p ${snapshotsDir} && printf '%s' '${uid}' > ${snapshotsDir}/.drain-test-marker`)
 
-      expect(snapshotsBefore).not.toBe('')
+      const snapshotsOf = () => inPod(0, `find ${snapshotsDir} -maxdepth 3 -type f 2>/dev/null | sort`)
+
+      const snapshotsBefore = snapshotsOf()
+
+      expect(snapshotsBefore).toContain(`${snapshotsDir}/.drain-test-marker`)
 
       // Change the StatefulSet image; OnDelete must leave pod-0 untouched while pod-1 continues working.
       kubectl('set', 'image', statefulSet, `runner=${images.runnerNext}`)
@@ -502,9 +504,11 @@ describe('Runner pods', () => {
       expect(runnerOf(0)).toBe(runner)
       expect(isReady(1)).toBe(true)
 
-      const snapshotsAfter = snapshotsOf(runner)
+      const snapshotsAfter = snapshotsOf()
 
       expect(snapshotsAfter).toBe(snapshotsBefore)
+      expect(inPod(0, `cat ${snapshotsDir}/.drain-test-marker`)).toBe(uid)
+      inPod(0, `rm -f ${snapshotsDir}/.drain-test-marker`)
 
       const state = ask('GET', `/v1/runners/${runner}/state`, '.updateDrain // "none"')
       expect(state).toBe('none')

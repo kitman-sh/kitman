@@ -5351,23 +5351,35 @@ export const RunnerServiceLive = Layer.effect(
               // After the replica, the order rescoping and erasure lock them in.
               yield* dropReplicaContainerReport(transactionDb, runner.id, replicaId)
 
-              const [otherLive] = yield* transactionDb
-                .select({ id: runnerReplicas.id })
-                .from(runnerReplicas)
-                .where(
-                  and(
-                    eq(runnerReplicas.runnerId, runnerId),
-                    eq(runnerReplicas.workspaceId, runner.workspaceId),
-                    inArray(runnerReplicas.status, ['active', 'draining'])
-                  )
-                )
+              // Lock the Runner row before checking remaining live replicas so concurrent stops serialize
+              // under READ COMMITTED (following the replica→runner lock order above, independent of
+              // dropReplicaContainerReport internals).
+              const [lockedRunner] = yield* transactionDb
+                .select({ id: runners.id, updateDrainJson: runners.updateDrainJson })
+                .from(runners)
+                .where(eq(runners.id, runnerId))
+                .for('update')
                 .limit(1)
 
-              if (otherLive === undefined)
-                yield* transactionDb
-                  .update(runners)
-                  .set({ updateDrainJson: null, updatedAt: now })
-                  .where(eq(runners.id, runnerId))
+              if (lockedRunner?.updateDrainJson != null) {
+                const [otherLive] = yield* transactionDb
+                  .select({ id: runnerReplicas.id })
+                  .from(runnerReplicas)
+                  .where(
+                    and(
+                      eq(runnerReplicas.runnerId, runnerId),
+                      eq(runnerReplicas.workspaceId, runner.workspaceId),
+                      inArray(runnerReplicas.status, ['active', 'draining'])
+                    )
+                  )
+                  .limit(1)
+
+                if (otherLive === undefined)
+                  yield* transactionDb
+                    .update(runners)
+                    .set({ updateDrainJson: null, updatedAt: now })
+                    .where(and(eq(runners.id, runnerId), isNotNull(runners.updateDrainJson)))
+              }
 
               const result = toRunnerReplica(updated)
               yield* append(
