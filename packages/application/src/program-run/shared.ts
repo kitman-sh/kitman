@@ -1,4 +1,11 @@
-import { createId, safeFailureSummary, type Redact, type Run, type WorkUnitLeaseInput } from '@kitman/core'
+import {
+  createId,
+  safeFailureSummary,
+  SessionKeptHarnessIds,
+  type Redact,
+  type Run,
+  type WorkUnitLeaseInput
+} from '@kitman/core'
 import { poolClasses, type ResourcePool } from '@kitman/core/resource-class'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
 import {
@@ -16,6 +23,7 @@ import { currentDate } from '@kitman/core/time'
 import {
   kits,
   kitVersions,
+  questionMessages,
   questions,
   resourceClaims,
   runnerReplicas,
@@ -668,7 +676,18 @@ export const claimUrgency = (now: Date) =>
  * an unpaused running Run, and, as an agent Step, waiting and not parked on an open Question.
  */
 export const queuedForSlot = (unit: string, run: string, now: Date) => {
-  const [queued, queuedRun, attempt, question] = [unit, run, `${unit}_attempt`, `${unit}_question`].map(sql.raw)
+  const [queued, queuedRun, attempt, question, reply] = [
+    unit,
+    run,
+    `${unit}_attempt`,
+    `${unit}_question`,
+    `${unit}_reply`
+  ].map(sql.raw)
+
+  const keptHarnesses = sql.join(
+    SessionKeptHarnessIds.map(harness => sql`${harness}`),
+    sql`, `
+  )
 
   return sql<boolean>`(
     ${queued}.status = 'active'
@@ -688,6 +707,18 @@ export const queuedForSlot = (unit: string, run: string, now: Date) => {
               AND ${question}.status = 'open'
               AND ${question}.step_key = ${attempt}.step_key
               AND ${question}.step_attempt_id IS NOT NULL
+              AND ${question}.refused_push IS DISTINCT FROM 'working'
+              AND NOT (
+                ${question}.refused_push IS NULL
+                AND ${attempt}.started_at IS NOT NULL
+                AND ${attempt}.launch_json->>'harness' IN (${keptHarnesses})
+                AND EXISTS (
+                  SELECT 1 FROM ${questionMessages} AS ${reply}
+                  WHERE ${reply}.question_id = ${question}.id
+                    AND ${reply}.user_id IS NOT NULL
+                    AND ${reply}.sequence > ${question}.reply_handled_sequence
+                )
+              )
           )
       `)}
     )

@@ -1,0 +1,149 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "127e7bb9-0806-405d-9995-d4de0cd5b79e",
+  "prevIds": [
+    "78ae16a6-9d10-4ba4-9eb1-5bb9a49a0551"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "reply_handled_sequence"
+      ],
+      "writes": [
+        "s|col|public.questions.reply_handled_sequence",
+        "n|col|public.questions.reply_handled_sequence",
+        "e|col|public.questions.reply_handled_sequence"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "reply_turn_lease_id"
+      ],
+      "writes": [
+        "s|col|public.questions.reply_turn_lease_id",
+        "n|col|public.questions.reply_turn_lease_id",
+        "e|col|public.questions.reply_turn_lease_id"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "reply_turn_sequence"
+      ],
+      "writes": [
+        "s|col|public.questions.reply_turn_sequence",
+        "n|col|public.questions.reply_turn_sequence",
+        "e|col|public.questions.reply_turn_sequence"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "reply_turn_replied"
+      ],
+      "writes": [
+        "s|col|public.questions.reply_turn_replied",
+        "n|col|public.questions.reply_turn_replied",
+        "e|col|public.questions.reply_turn_replied"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "reply_handled_sequence",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "reply_turn_lease_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "reply_turn_sequence",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "reply_turn_replied",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

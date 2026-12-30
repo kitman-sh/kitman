@@ -162,6 +162,18 @@ export const stepLoginFileFromEnv = Config.String('KITMAN_STEP_LOGIN_FILE').pipe
   Effect.map(Option.getOrUndefined)
 )
 
+/** KITMAN_STEP_QUESTION_ID, the open Question whose person reply started the current reply turn. */
+export const stepQuestionIdFromEnv = Config.String('KITMAN_STEP_QUESTION_ID').pipe(
+  Config.option,
+  Effect.map(Option.getOrUndefined)
+)
+
+/** KITMAN_STEP_REPLY_MESSAGE_ID, the person reply message id that started the current reply turn. */
+export const stepReplyMessageIdFromEnv = Config.String('KITMAN_STEP_REPLY_MESSAGE_ID').pipe(
+  Config.option,
+  Effect.map(Option.getOrUndefined)
+)
+
 /** Whether a Runner launched the agent tool-less: `KITMAN_STEP_TOOLS=output`. */
 export const stepOutputOnlyFromEnv = Config.String('KITMAN_STEP_TOOLS').pipe(
   Config.option,

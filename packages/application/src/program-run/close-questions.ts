@@ -9,6 +9,7 @@ import { recordRunDisplays } from '../run-display-record'
 import { questionSettledIn } from '../run-events'
 import type { Notifications } from '@kitman/tasks/application'
 import { endedPmTurnIfOpen } from './pm-turn'
+import { announceQuestionWritingIn } from './question-thread'
 import { unsettledStatuses } from './shared'
 
 /**
@@ -40,7 +41,7 @@ export const closeQuestionsIn = (
 > =>
   Effect.gen(function* () {
     const locked = yield* tx
-      .select({ id: questions.id })
+      .select({ id: questions.id, askerWriting: questions.askerWriting })
       .from(questions)
       .where(and(eq(questions.runId, run.id), eq(questions.status, 'open'), where))
       .orderBy(asc(questions.id))
@@ -48,12 +49,18 @@ export const closeQuestionsIn = (
 
     if (locked.length === 0) return []
 
+    const writingIds = new Set(locked.filter(row => row.askerWriting).map(row => row.id))
+
     const closed = yield* tx
       .update(questions)
       .set({
         status: 'no_longer_needed',
         closedBecause,
         ...endedPmTurnIfOpen(now),
+        askerWriting: false,
+        replyTurnLeaseId: null,
+        replyTurnSequence: null,
+        replyTurnReplied: false,
         resolvedAt: now,
         updatedAt: now
       })
@@ -68,6 +75,8 @@ export const closeQuestionsIn = (
       )
       .returning({
         id: questions.id,
+        workspaceId: questions.workspaceId,
+        teamId: questions.teamId,
         waitId: questions.waitId,
         stepKey: questions.stepKey,
         deferredName: questions.deferredName,
@@ -82,6 +91,7 @@ export const closeQuestionsIn = (
     if (closed.length > 0) yield* recordRunDisplays(tx, [run.id], now)
 
     for (const question of closed) {
+      if (writingIds.has(question.id)) yield* announceQuestionWritingIn(tx, question, 'ended')
       yield* resolveRun(run.id, ['question_waiting'], question.waitId)
 
       if (question.settlesAsEvent) {

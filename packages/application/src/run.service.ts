@@ -91,7 +91,7 @@ import { settleAgentStep, type Transaction } from './program-journal'
 import { lockRuns, recordRunDisplays } from './run-display-record'
 import { tellOfFoundLogin } from './runner-people'
 import { humanOnlyClass } from './program-run/human-only'
-import { askerReplyIn } from './program-run/question-thread'
+import { announceQuestionWritingIn, askerReplyIn } from './program-run/question-thread'
 import { startBudgetClock, stopBudgetClock } from './program-run/step-budget'
 import { endedPmTurnIfOpen, pmTurnLapseReason } from './program-run/pm-turn'
 import { isPmRunIn } from './pm-questions'
@@ -1255,6 +1255,10 @@ export const RunServiceLive = Layer.effect(
                   status: 'no_longer_needed',
                   closedBecause: 'withdrawn',
                   ...endedPmTurnIfOpen(now),
+                  askerWriting: false,
+                  replyTurnLeaseId: null,
+                  replyTurnSequence: null,
+                  replyTurnReplied: false,
                   resolvedAt: now,
                   updatedAt: now
                 })
@@ -1262,6 +1266,8 @@ export const RunServiceLive = Layer.effect(
                 .returning()
 
               if (closed === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+              if (question.askerWriting) yield* announceQuestionWritingIn(tx, closed, 'ended')
 
               yield* recordRunDisplays(tx, [row.runId], now)
 

@@ -27,7 +27,9 @@ const perStepEnvKeys = new Set([
   'KITMAN_STEP_WORKSPACE',
   'KITMAN_STEP_LOG_DIR',
   'KITMAN_STEP_SKILLS_DIR',
-  'KITMAN_STEP_FITTING_SKILLS'
+  'KITMAN_STEP_FITTING_SKILLS',
+  'KITMAN_STEP_QUESTION_ID',
+  'KITMAN_STEP_REPLY_MESSAGE_ID'
 ])
 
 const isPerStepSecretKey = (key: string) => perStepEnvKeys.has(key) || /(?:TOKEN|SECRET|CREDENTIAL)$/iu.test(key)

@@ -3026,6 +3026,14 @@ export const questions = pgTable(
     /** The options its asker drafted in the conversation, in either contract. */
     draftedOptionsJson: jsonb('drafted_options_json').$type<readonly DraftedOption[]>(),
     askerWriting: boolean('asker_writing').default(false).notNull(),
+    /** The highest sequence among a person's replies that a reply turn on this Question has finished handling. */
+    replyHandledSequence: integer('reply_handled_sequence').default(0).notNull(),
+    /** The lease id of the active reply turn answering a person's reply on this Question, if one is running. */
+    replyTurnLeaseId: text('reply_turn_lease_id'),
+    /** The sequence of the person's reply the active reply turn is answering. */
+    replyTurnSequence: integer('reply_turn_sequence'),
+    /** Whether `reply_to_question` recorded an asker reply during the active reply turn. */
+    replyTurnReplied: boolean('reply_turn_replied').default(false).notNull(),
     /** Answering `Send` sends this prepared bug draft, with exactly this payload, as the answering person's Feedback. */
     confirmsFeedbackDraftId: text('confirms_feedback_draft_id'),
     confirmsFeedbackPayload: jsonb('confirms_feedback_payload').$type<JsonValue>(),
