@@ -211,6 +211,20 @@ const chosenService = (services: readonly RunnerStart[], runnerId: string | unde
   return Effect.succeed(only)
 }
 
+/** The Runner this machine runs, when its services are of only one. */
+export const onlyMachineRunnerId = Effect.gen(function* () {
+  const [only, ...others] = yield* machineRunnerServices
+
+  if (only !== undefined && others.length === 0) return only.runnerId
+
+  return yield* new CliError({
+    message:
+      only === undefined
+        ? 'No Runner service runs on this machine; name the Runner'
+        : `This machine runs several Runners; name one: ${[only, ...others].map(({ runnerId }) => runnerId).join(' or ')}`
+  })
+})
+
 /** The service of the Runner whose name, as `kitman runner status` shows it, is `name`. */
 const serviceNamed = (services: readonly RunnerStart[], apiUrl: string, name: string) =>
   Effect.gen(function* () {

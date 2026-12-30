@@ -1431,6 +1431,49 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
       })
   )
 
+  it.effect("records its owner's Claude login by kind and date alone, until they remove it or it changes hands", () =>
+    Effect.gen(function* () {
+      const logins = Effect.map(as(ada).listRunnerLogins(laptop), list => list.items)
+      const setup = yield* as(ada).setRunnerLogin(laptop, 'claude', { kind: 'setup_token' })
+
+      expect(setup).toEqual({ harness: 'claude', kind: 'setup_token', acceptedAt: expect.any(String) })
+      expect(yield* logins).toEqual([setup])
+
+      const normal = yield* as(ada).setRunnerLogin(laptop, 'claude', { kind: 'normal' })
+      expect(yield* logins).toEqual([normal])
+
+      // Bob is an admin, but the login is Ada's.
+      for (const other of [bob, eve]) {
+        expect(yield* refusal(as(other).setRunnerLogin(laptop, 'claude', { kind: 'normal' }))).toMatchObject({
+          status: 403
+        })
+        expect(yield* refusal(as(other).removeRunnerLogin(laptop, 'claude'))).toMatchObject({ status: 403 })
+      }
+
+      expect(yield* refusal(as(ada).setRunnerLogin(laptop, 'codex', { kind: 'normal' }))).toMatchObject({ status: 400 })
+
+      expect(yield* as(ada).removeRunnerLogin(laptop, 'claude')).toEqual({ removed: true })
+      expect(yield* as(ada).removeRunnerLogin(laptop, 'claude')).toEqual({ removed: false })
+      expect(yield* logins).toEqual([])
+
+      yield* as(ada).setRunnerLogin(laptop, 'claude', { kind: 'setup_token' })
+      yield* as(ada).rescopeRunner(laptop, {
+        ownership: { kind: 'personal', ownerUserId: ada, teamAccess: 'all' }
+      })
+      expect(yield* logins).toHaveLength(1)
+
+      yield* as(bob).rescopeRunner(laptop, { ownership: { kind: 'workspace', teamAccess: 'all' } })
+      expect((yield* as(bob).listRunnerLogins(laptop)).items).toEqual([])
+      expect(yield* refusal(as(bob).setRunnerLogin(laptop, 'claude', { kind: 'normal' }))).toMatchObject({
+        status: 409,
+        message: expect.stringContaining('Shared Runners use API keys')
+      })
+
+      yield* as(bob).rescopeRunner(laptop, { ownership: { kind: 'personal', ownerUserId: ada, teamAccess: 'all' } })
+      expect(yield* logins).toEqual([])
+    })
+  )
+
   it.effect('removing the Runner removes its attachments', () =>
     Effect.gen(function* () {
       yield* settleGlobex
