@@ -538,7 +538,8 @@ describe('kitman runner start on herdr-core', () => {
   it.live("leaves a process that another test's Runner of the same id started on this machine", () =>
     cliTest(() =>
       Effect.gen(function* () {
-        const pid = yield* startDetachedGrandchild({ KITMAN_STEP_RUNNER: 'runner-1', KITMAN_STEP_ATTEMPT: 'attempt-1' })
+        // Names no attempt: tests of the Agent Backend stop what theirs left, in the real process table.
+        const pid = yield* startDetachedGrandchild({ KITMAN_STEP_RUNNER: 'runner-1' })
         yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(pid)))
         yield* storeRunnerCredential
 
