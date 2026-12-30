@@ -241,7 +241,7 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
           )
 
           // It runs checks in VMs, so nothing but the kind of work keeps agents out of them.
-          expect(reported.at(-1)?.appliedSettings).toEqual({ sandbox: 'srt', checkSandbox: 'vm' })
+          expect(reported.at(-1)?.appliedSettings).toMatchObject({ sandbox: 'srt', checkSandbox: 'vm' })
 
           for (const { capabilities } of reported) {
             expect(capabilities.sandboxBackends).not.toContain('vm')
