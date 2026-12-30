@@ -62,7 +62,6 @@ import { readableRun } from '@kitman/db/team-reader'
 import { seededStateId, seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Effect from 'effect/Effect'
-import * as Schedule from 'effect/Schedule'
 import { KitmanDb } from './db'
 import { PmNotAllowed, TaskId, UserId, WorkflowStateId } from '@kitman/tasks/domain'
 import { TaskCommands } from '@kitman/tasks/application'
@@ -154,20 +153,9 @@ contract('ProgramRunStore journal against Postgres', () => {
       expect(reached).toHaveLength(1)
     })
 
-  /** What the journal of `runId` holds once the waits past their time are settled, here or by a test beside this one. */
-  const expiredOf = (runId: string) =>
-    Effect.gen(function* () {
-      yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => expireEventWaits(tx, toDate(wallClockMillis())))))
-
-      return yield* run(withStore(store => store.journal(runId))).pipe(
-        Effect.map(({ deferreds }) => deferreds),
-        Effect.repeat({
-          until: deferreds => Object.keys(deferreds).length > 0,
-          schedule: Schedule.spaced('20 millis')
-        }),
-        Effect.timeout('5 seconds')
-      )
-    })
+  const expireWaits = Effect.suspend(() =>
+    run(Effect.flatMap(KitmanDb, db => db.transaction(tx => expireEventWaits(tx, toDate(wallClockMillis())))))
+  )
 
   describe('reading recorded Events after a cursor', () => {
     it.live('returns, in order, every Event recorded while no read waited to the next read after the old cursor', () =>
@@ -317,8 +305,9 @@ contract('ProgramRunStore journal against Postgres', () => {
         ).toMatchObject({ waiting: true })
 
         yield* reachUntil(admitted.id, until)
+        yield* expireWaits
 
-        expect(yield* expiredOf(admitted.id)).toEqual({
+        expect((yield* run(withStore(store => store.journal(admitted.id)))).deferreds).toEqual({
           'next_events/events': journalFailure(JournalWaitTimedOut.make({ step: 'events', event: nextEventsWait }))
         })
       })
@@ -514,8 +503,11 @@ contract('ProgramRunStore journal against Postgres', () => {
         yield* reachUntil(admitted.id, until)
         yield* run(record(stateChanged(taskId, `${id}-team`, 1)))
 
-        // A wait settles once, so this one would have the Event had it woken it.
-        expect(yield* expiredOf(admitted.id)).toEqual({
+        expect(yield* run(deferredsOf(admitted.id))).toEqual({})
+
+        yield* expireWaits
+
+        expect(yield* run(deferredsOf(admitted.id))).toEqual({
           'next_events/events': journalFailure(JournalWaitTimedOut.make({ step: 'events', event: nextEventsWait }))
         })
       })

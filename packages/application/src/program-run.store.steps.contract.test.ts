@@ -39,7 +39,7 @@ import {
   workSessionUpdates,
   workUnits
 } from '@kitman/db'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { seedTask } from '@kitman/db/test-tasks'
 import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
@@ -1155,14 +1155,17 @@ contract('ProgramRunStore journal against Postgres', () => {
       expect(claimed.attempt.id).toBe(launched.stepAttemptId)
 
       // Its budget ends only now, however long the claim took.
-      yield* run(
+      const reached = yield* run(
         withDb(db =>
           db
             .update(stepAttempts)
             .set({ deadlineAt: toDate(wallClockMillis() - 1) })
-            .where(eq(stepAttempts.id, launched.stepAttemptId))
+            .where(and(eq(stepAttempts.id, launched.stepAttemptId), isNotNull(stepAttempts.deadlineAt)))
+            .returning({ id: stepAttempts.id })
         )
       )
+
+      expect(reached).toHaveLength(1)
       yield* run(withStore(store => store.fireDueClocks()))
 
       // Another test process firing due clocks may hold this one (SKIP LOCKED); wait for whichever fired it to commit.
