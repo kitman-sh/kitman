@@ -464,6 +464,8 @@ export const RunnerCapabilities = Schema.Struct({
   repoBindings: Schema.optionalKey(Schema.Array(RunnerRepoBindingCapability)),
   runs: Schema.optionalKey(RunnerLoopExecutionCapability),
   resourceLimits: Schema.optionalKey(RunnerResourceLimits),
+  /** The most memory it gives one Environment, in MiB. */
+  environmentMemoryMib: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
   /** It benchmarks a verification's measure; a Runner without it is offered none, as one from before measures was. */
   measure: Schema.optionalKey(Schema.Boolean),
   /** It resolves a verification's revisions to commits; a Runner without it is offered none. */

@@ -195,6 +195,36 @@ describe.skipIf(process.platform !== 'linux')("Environments that start from thei
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('keep one for each size of Environment until the base branch changes what they are made of', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, kept, verify, built } = yield* runner
+      const work = checkedWork(repository, [installed])
+      yield* verify(work, 8)
+      yield* built(1)
+      yield* verify(work, 14)
+      yield* built(2)
+      const triedOut = here.restored.length
+
+      for (const memoryGib of [8, 14, 8])
+        expect((yield* verify(work, memoryGib)).evidence?.head.checks).toMatchObject([
+          { outputTail: 'lock of main\nlock of main\n' }
+        ])
+
+      expect(here.restored).toHaveLength(triedOut + 3)
+      expect(here.saved).toHaveLength(2)
+      expect(yield* kept).toHaveLength(2)
+
+      yield* repository.git('checkout', '--quiet', 'main')
+      yield* repository.write({ 'bun.lock': 'newer lock of main\n' })
+      yield* repository.git('commit', '--quiet', '--all', '-m', 'with another lockfile')
+      yield* verify(work, 8)
+      yield* built(3)
+
+      expect(yield* kept).toHaveLength(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('share none between two RepoBindings of one repository, nor between two Workspaces', () =>
     Effect.gen(function* () {
       const repository = yield* checkedOrigin({ main: installing, feature: {} })

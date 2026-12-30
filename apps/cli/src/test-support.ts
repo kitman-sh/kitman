@@ -80,8 +80,17 @@ export function cliTest<A, E>(
   }).pipe(Effect.scoped, Effect.provide([BunServices.layer, TestConsole.layer]))
 }
 
-/** A machine with no systemd user manager and no Docker. */
+/**
+ * A machine with no systemd user manager and no Docker, on which nothing else runs. Runners of other tests have the same
+ * ids, so in the real process table one would stop what another started, and wait for that by a test clock.
+ */
 export const plainMachine: RunnerMachineValue = {
+  processTable: {
+    marked: () => Effect.succeed([]),
+    signal: () => Effect.void,
+    alive: () => Effect.succeed(false),
+    startTimes: () => Effect.succeed(new Map())
+  },
   scopes: undefined,
   dockerRoot: undefined,
   applyPriority: applyRunnerPriority

@@ -135,6 +135,7 @@ import {
   ChangeNotBroughtBack,
   checkEnvironment,
   CheckEnvironmentLost,
+  CheckRanOutOfMemory,
   checkRepository,
   readingLockfile,
   setupScript,
@@ -200,6 +201,7 @@ import {
   type EnvironmentSnapshots,
   secretNamedIn,
   snapshotBase,
+  type SnapshotKey,
   snapshotKey,
   SnapshotNotMade
 } from './environment-snapshots'
@@ -785,7 +787,7 @@ const offeredSnapshots = (
         yield* wanted?.started(environment) ?? Effect.void
       }).pipe(Effect.scoped)
 
-    const built = (key: string, image: EnvironmentImage) =>
+    const built = (key: SnapshotKey, image: EnvironmentImage) =>
       builds
         ? snapshots.build(owner, key, revision, file =>
             Effect.gen(function* () {
@@ -3512,7 +3514,11 @@ const runApprovedCommand = <E, R>(
       ...(images === undefined ? undefined : { usesEnvironmentDocker: true }),
       ...(images?.push === undefined ? undefined : { dockerConfig: images.push.dockerConfig }),
       onOutput: chunk => sink.writeAll(chunk)
-    })
+    }).pipe(
+      Effect.mapError(error =>
+        error instanceof CheckRanOutOfMemory ? withImages(error, images?.push?.pushed(error.images ?? [])) : error
+      )
+    )
 
     const durationMs = (yield* Clock.currentTimeMillis) - startedAt
 
@@ -3546,6 +3552,9 @@ const runApprovedCommand = <E, R>(
       }
     })
   }).pipe(Effect.scoped)
+
+const withImages = ({ work, memoryMib }: CheckRanOutOfMemory, images: readonly PushedImage[] = []) =>
+  new CheckRanOutOfMemory({ work, memoryMib, ...(images.length === 0 ? undefined : { images }) })
 
 /** Far below what a failure's summary may hold. */
 const alreadyPushedLimit = 3_000
@@ -3662,6 +3671,12 @@ const deliverChange = <R>(
       const { failure } = pushed
 
       if (failure instanceof CheckEnvironmentLost) return yield* failure
+
+      if (failure instanceof CheckRanOutOfMemory) {
+        const { commanded } = evidence
+
+        return yield* withImages(failure, commanded?.status === 'exited' ? commanded.images : undefined)
+      }
 
       if (failure instanceof WorkflowPushRefused)
         return yield* holdPush(work, worktree, failure, evidence, command.runBase, checkouts, holdRefusedPush)
@@ -4114,6 +4129,8 @@ export const verificationExecutor =
     readonly threadBudget?: number | undefined
     /** Per-verification CPU, RAM, and worker budget enforced via env vars and (on Linux) systemd scopes. */
     readonly budget?: VerificationBudget | undefined
+    /** `budget` for work in an Environment; the same by default. */
+    readonly environmentBudget?: VerificationBudget | undefined
     /** Linux systemd user scope options for enforcing `CPUQuota`/`MemoryHigh`/`MemoryMax` on verification checks. */
     readonly systemdScope?: VerificationSystemdOptions | undefined
     /** Where a check or deploy script on the host, other than a pipeline check, sends its Docker clients; the host's Docker by default. */
@@ -4151,6 +4168,7 @@ export const verificationExecutor =
           : yield* openWorkspacePackageCache(input.packageCacheDir, work.workspaceId)
 
       const threadBudget = input.threadBudget
+      const environmentBudget = input.environmentBudget ?? input.budget
       const processes = input.processes ?? (yield* workProcessesByEnvironment)
 
       const inherited = yield* inheritedEnvironment(srtInheritedEnv)
@@ -4171,7 +4189,7 @@ export const verificationExecutor =
           inherited,
           threadBudget,
           input.hostDocker,
-          input.budget,
+          sandbox?.backend === 'vm' ? environmentBudget : input.budget,
           input.systemdScope,
           sharesPackages ? packageCache : undefined,
           input.checksUnderWay
@@ -4190,7 +4208,7 @@ export const verificationExecutor =
               source,
               processes,
               repositoryClone(input.rootDir, work.repoBinding.id),
-              input.budget,
+              environmentBudget,
               threadBudget,
               kind
             )
@@ -4400,7 +4418,7 @@ export const verificationExecutor =
                       work,
                       network,
                       input.followHosts,
-                      input.budget,
+                      environmentBudget,
                       {
                         clone: repositoryClone(input.rootDir, work.repoBinding.id),
                         worktrees: [head],
@@ -4519,7 +4537,7 @@ export const verificationExecutor =
                             work,
                             atBase.network,
                             input.followHosts,
-                            input.budget,
+                            environmentBudget,
                             {
                               clone: repositoryClone(input.rootDir, work.repoBinding.id),
                               worktrees,
@@ -4693,7 +4711,7 @@ export const verificationExecutor =
                     ...inEnvironment,
                     network: environmentNetwork(inEnvironment, work, atBase.network ?? noRepositoryNetwork),
                     listed: yield* hostsAtClaim(work),
-                    budget: input.budget,
+                    budget: environmentBudget,
                     project: ownImage,
                     workUnitId: work.id
                   })
@@ -4745,7 +4763,7 @@ export const verificationExecutor =
                     work,
                     atBase.network ?? noRepositoryNetwork,
                     input.followHosts,
-                    input.budget,
+                    environmentBudget,
                     {
                       clone: repositoryClone(input.rootDir, work.repoBinding.id),
                       worktrees: [head, baseline],
@@ -5276,7 +5294,14 @@ export const verificationExecutor =
                     : yield* onFreshService(check, `${attempt}-whole`, onPostgres)
                 })
 
-                const again = yield* skippedOnlyRerun ? rerun.pipe(Effect.orElseSucceed(() => undefined)) : rerun
+                const again = yield* skippedOnlyRerun
+                  ? rerun.pipe(
+                      Effect.catchIf(
+                        error => !(error instanceof CheckRanOutOfMemory),
+                        () => Effect.undefined
+                      )
+                    )
+                  : rerun
 
                 if (again === undefined)
                   return skippedOnHead.length === 0
@@ -5467,6 +5492,12 @@ export const verificationExecutor =
         PrepareFailed: error => Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
         ProjectImageRefused: error =>
           Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
+        CheckRanOutOfMemory: ({ message, work: ranOut, memoryMib, images }) =>
+          Effect.succeed<WorkUnitOutcome>({
+            status: 'failed',
+            failureSummary: message,
+            outOfMemory: { work: ranOut, memoryMib, ...(images === undefined ? undefined : { images }) }
+          }),
         ServicesUnavailable: error =>
           Effect.succeed<WorkUnitOutcome>({
             status: 'failed',

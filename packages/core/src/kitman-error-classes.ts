@@ -42,6 +42,7 @@ export const kitmanErrorClasses = [
   'CheckEnvironmentLost',
   'CheckFailed',
   'CheckPostgresUnavailable',
+  'CheckRanOutOfMemory',
   'CheckStalled',
   'CheckoutFileUnread',
   'CheckpointBehindBranch',

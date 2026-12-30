@@ -20,10 +20,11 @@ export const commandDeferred = (step: string) =>
  * `env` and the named `secrets`, which the Loop must declare, are in its environment, the Secrets under an agent Step's
  * rules. In a Loop that writes its checkout, what a command at the Run's head changed is pushed to the Run's branch
  * when it exits 0. It runs once for the Step name: a replay reads its result, and one whose Runner stopped while it ran
- * ends `interrupted` rather than running again. A name the repository has no command of, or whose file is
+ * ends `interrupted` rather than running again, as does one that ran out of its virtual machine's memory, with the
+ * `reason` `out_of_memory`. A name the repository has no command of, or whose file is
  * not in the checkout, is `missing` and runs nothing. One that does not exit within `timeout` (30 minutes by default,
  * 3 hours at most) fails the Step. A `build` with `platforms` runs in an Environment, and its result lists the `images`
- * it pushed.
+ * it pushed, also when it ran out of memory.
  *
  * `platform` runs the `build` for that one of its `platforms`, which the command reads in `KITMAN_BUILD_PLATFORM`, on a
  * Runner that builds on that CPU architecture, and waits for one. With `emulate` a Runner known to emulate the platform may
