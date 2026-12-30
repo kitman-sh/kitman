@@ -1144,6 +1144,21 @@ describe('a Runner set to vm on a machine with nothing else', () => {
         })
       )
   )
+
+  it.effect.each(['vm', 'srt'] as const)(
+    'with its checks in vm, its sandbox %s and an API key, offers Runs started in `vm` its checks and no agent Steps',
+    sandbox =>
+      cliTest(
+        () =>
+          Effect.gen(function* () {
+            const { beat } = yield* settled('vm', sandbox)
+
+            expect(beat?.capabilities.runSandboxes?.checks).toContain('vm')
+            expect(beat?.capabilities.runSandboxes?.agents).toEqual({})
+          }),
+        { ANTHROPIC_API_KEY: 'fake-key' }
+      )
+  )
 })
 
 describe('a Runner with an Engine, as it starts', () => {

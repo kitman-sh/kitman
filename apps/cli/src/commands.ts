@@ -4336,7 +4336,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       vmTest === 'passed' &&
       vmHeld === undefined
 
-    const agentsInVmRuns = () => startsVmRuns() && agentsLackForVm.length === 0
+    const agentsInVmRuns = () => startsVmRuns() && noTerminals === undefined && agentsLackForVm.length === 0
 
     /** The disk of its Environments is nearly full, and deleting what nothing uses was not enough. */
     const environmentDiskProblem = () =>
@@ -5440,11 +5440,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               yield* Console.error(`Runner: its settings run new Steps in ${wanted.sandbox} now`)
             })
 
-          const someWaitForVms = () => checksWaitForVms() || programsWaitForVms() || agentsWaitForVms() || vmRunsWait()
+          const settingsWaitForVms = () => checksWaitForVms() || programsWaitForVms() || agentsWaitForVms()
 
           const foundVmProblem = (found: RunnerProblemReport | undefined, tested = vmTest) =>
             Effect.gen(function* () {
-              const waited = someWaitForVms()
+              const settingsWaited = settingsWaitForVms()
+              const vmRunsWaited = vmRunsWait()
               const inSettings = usesVm(live.settings) ? found : undefined
               const changed = inSettings?.message !== live.vmProblem?.message || tested !== vmTest
               const egressReturned = vmHeld?.code === 'egress_down' && found?.code !== 'egress_down'
@@ -5459,7 +5460,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 yield* Effect.forkIn(forgetLeftPolicies, scope)
               }
 
-              if (waited && !someWaitForVms())
+              if ((settingsWaited && !settingsWaitForVms()) || (vmRunsWaited && !vmRunsWait()))
                 yield* Effect.andThen(
                   signals.push(WorkAvailable.make({})),
                   programEnvironments?.lookAgain ?? Effect.void
@@ -5491,7 +5492,8 @@ function startCanonicalHerdrRunnerCommand(input: {
             if (found === undefined && vmTest !== 'passed') yield* tryVm
           })
 
-          if (vmTest === 'none') yield* tryVm
+          // With `vm` in its settings, it tried one as it started.
+          if (vmTest === 'none' && !usesVm(settings)) yield* tryVm
 
           /** Tries a VM on the services it runs now, before it claims checks again. */
           const servicesSwitched = Effect.gen(function* () {
