@@ -165,7 +165,12 @@ it('starts on a Mission with more waiting on it than one read holds, and says wh
     Object.entries(ran.journal.activities).filter(([, entry]) => journalEntryBytes(entry) > journalEntryMaxBytes)
   ).toEqual([])
   expect(
-    actionsOfJournal(ran.journal.activities).find(({ entry }) => entry.kind === 'not_caught_up')?.entry.reason
-  ).toMatch(/: \d+ failed Runs and \d+ open Questions$/u)
+    actionsOfJournal(ran.journal.activities).find(({ entry }) => entry.kind === 'not_caught_up')?.entry.fact
+  ).toEqual({
+    kind: 'not_caught_up',
+    missionId: 'mission-1',
+    failedRuns: expect.any(Number),
+    openQuestions: expect.any(Number)
+  })
   expect(ran.steps.find(step => step.kind === 'draft_update')).toBeDefined()
 }, 60_000)

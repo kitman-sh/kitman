@@ -69,6 +69,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/program-run.store.steps.contract.test.ts': 24.1,
   'apps/api/src/routes/hosted-mcp.test.ts': 23.3,
   'apps/cli/src/engine-suite-teardown.test.ts': 23.3,
+  'packages/application/src/run-display-since.contract.test.ts': 22.9,
   'apps/api/src/release-status.real-postgres.test.ts': 22.4,
   'packages/agent-runtime/src/environment-reports.test.ts': 22.4,
   'packages/application/src/program-run.store.steps-choices.contract.test.ts': 21.7,

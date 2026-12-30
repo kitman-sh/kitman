@@ -84,7 +84,11 @@ async function showOlder() {
       <ol v-else class="space-y-1 text-sm" aria-label="PM actions, newest first">
         <li v-for="action in actions" :key="`${action.runId}:${action.at}:${action.kind}:${action.subject.id}`">
           <time :datetime="action.at" class="text-muted tabular-nums">{{ action.at }}</time>
-          {{ action.words.line }}
+          {{ ' '
+          }}<template v-for="(part, index) in action.words.line" :key="index"
+            ><NuxtLink v-if="part.to" class="text-link hover:underline" :to="part.to">{{ part.text }}</NuxtLink
+            ><template v-else>{{ part.text }}</template></template
+          >
           <p v-if="action.words.said" class="ps-4 text-muted">{{ action.words.said }}</p>
           <details v-if="action.words.details.length > 0" class="ps-4 text-muted">
             <summary>Details</summary>
