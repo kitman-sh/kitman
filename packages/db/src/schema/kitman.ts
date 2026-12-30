@@ -1878,13 +1878,41 @@ export const runnerHarnessHolds = pgTable(
     until: timestamp('until').notNull(),
     /** The quota reset its provider reported, which neither a default nor another reason's end stands in for. */
     quotaResetsAt: timestamp('quota_resets_at'),
+    /** How the held Harness signed in; empty where that is not known, which holds either way in. */
+    wayIn: text('way_in').$type<HarnessWayIn | ''>().default('').notNull(),
     ...timestamps
   },
   table => [
-    primaryKey({ columns: [table.runnerId, table.harness, table.model] }),
+    primaryKey({ columns: [table.runnerId, table.harness, table.model, table.wayIn] }),
     index('runner_harness_holds_until_idx').on(table.until),
     foreignKey({
       name: 'runner_harness_holds_runner_workspace_fkey',
+      columns: [table.runnerId, table.workspaceId],
+      foreignColumns: [runners.id, runners.workspaceId]
+    }).onDelete('cascade')
+  ]
+)
+
+/** A window of a Runner's Harness's usage, as the newest reading of its way in showed it. */
+export const runnerHarnessUsage = pgTable(
+  'runner_harness_usage',
+  {
+    runnerId: text('runner_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    harness: text('harness').notNull(),
+    model: text('model').notNull(),
+    /** How the Harness signed in for the Step that read it; empty where that is not known. */
+    wayIn: text('way_in').$type<HarnessWayIn | ''>().notNull(),
+    windowMinutes: integer('window_minutes').notNull(),
+    usedPercent: doublePrecision('used_percent').notNull(),
+    resetsAt: timestamp('resets_at').notNull(),
+    readAt: timestamp('read_at').notNull(),
+    ...timestamps
+  },
+  table => [
+    primaryKey({ columns: [table.runnerId, table.harness, table.model, table.wayIn, table.windowMinutes] }),
+    foreignKey({
+      name: 'runner_harness_usage_runner_workspace_fkey',
       columns: [table.runnerId, table.workspaceId],
       foreignColumns: [runners.id, runners.workspaceId]
     }).onDelete('cascade')

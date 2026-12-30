@@ -4502,8 +4502,10 @@ export const RunnerServiceLive = Layer.effect(
               reason: row.reason,
               until: row.until.toISOString(),
               ...(row.quotaResetsAt === null ? undefined : { quotaResetsAt: row.quotaResetsAt.toISOString() }),
-              since: row.createdAt.toISOString()
-            }))
+              since: row.createdAt.toISOString(),
+              ...(row.wayIn === '' ? undefined : { wayIn: row.wayIn })
+            })),
+            usage: programs === undefined ? [] : yield* programs.harnessUsage(runnerId, now)
           } satisfies RunnerHarnessHoldList
         }),
       listEmbedders: (actor, runnerId) =>
@@ -6179,6 +6181,7 @@ export const RunnerServiceLive = Layer.effect(
                   ? {
                       ...(input.outcome.tokens === undefined ? undefined : { tokens: input.outcome.tokens }),
                       ...(input.outcome.ranModel === undefined ? undefined : { ranModel: input.outcome.ranModel }),
+                      ...(input.outcome.usage === undefined ? undefined : { usage: input.outcome.usage }),
                       status: 'completed',
                       ...(input.outcome.revision === undefined ? undefined : { revision: input.outcome.revision }),
                       ...(input.outcome.boundary === undefined ? undefined : { boundary: input.outcome.boundary }),
@@ -6199,6 +6202,7 @@ export const RunnerServiceLive = Layer.effect(
                       failureSummary: input.outcome.failureSummary ?? `Agent Step ${input.outcome.status}`,
                       ...(input.outcome.tokens === undefined ? undefined : { tokens: input.outcome.tokens }),
                       ...(input.outcome.ranModel === undefined ? undefined : { ranModel: input.outcome.ranModel }),
+                      ...(input.outcome.usage === undefined ? undefined : { usage: input.outcome.usage }),
                       ...(input.outcome.status === 'failed' && input.outcome.harnessHold !== undefined
                         ? { harnessHold: input.outcome.harnessHold }
                         : undefined),
@@ -6288,7 +6292,7 @@ export const RunnerServiceLive = Layer.effect(
 
           return yield* (
             unit.kind === 'agent_step'
-              ? programs.releaseAgentStep(lease, input.tokens, input.ranModel, input.crashed)
+              ? programs.releaseAgentStep(lease, input.tokens, input.ranModel, input.crashed, input.usage)
               : programs.releaseVerification(lease, input.crashed)
           ).pipe(staleIgnored)
         }),

@@ -3,6 +3,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { redactSecretValues, TranscriptAppendEntry } from '@kitman/core'
 import { encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { JsonValue } from '@kitman/core/runtime-type'
+import { toIso } from '@kitman/core/time'
 import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -29,6 +30,7 @@ import { readOpencode } from './opencode-store'
 import {
   claudeLoginLost,
   claudeOutOfQuota,
+  readClaudeUsage,
   claudeProviderRefusal,
   codexProviderRefusal,
   opencodeProviderRefusal,
@@ -3600,6 +3602,32 @@ describe('Codex refused by its provider', () => {
         ended('You’ve hit your usage limit. Upgrade to Pro or try again at 9:35 PM.', 'usage_limit_exceeded')
       )
 
+      const expected = {
+        readAt: toIso(0),
+        windows: [
+          { usedPercent: 100, windowMinutes: 300, resetsAt: '2026-11-03T21:35:55.000Z' },
+          { usedPercent: 42, windowMinutes: 10080, resetsAt: '2026-11-08T01:06:40.000Z' }
+        ]
+      }
+
+      expect(yield* relay.usage).toEqual(expected)
+
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped()
+      const path = `${directory}/kitman-status-line.json`
+
+      yield* fs.writeFileString(
+        path,
+        encodeUnknownJsonStringSync({
+          session_id: 'private',
+          workspace: { current_dir: 'private' },
+          rate_limits: {
+            five_hour: { used_percentage: 100, resets_at: 1793741755 },
+            seven_day: { used_percentage: 42, resets_at: 1794100000 }
+          }
+        })
+      )
+      expect(yield* readClaudeUsage(path, directory)).toEqual(expected)
       expect(yield* relay.refusal).toEqual({
         summary: 'You’ve hit your usage limit. Upgrade to Pro or try again at 9:35 PM.',
         kind: 'out_of_quota',

@@ -657,7 +657,12 @@ const runner = (
       return { work, heldBack }
     })
 
-  return { claimant: { ...slotless, capacitySlot: 'slot-1', pool: 'io' as const }, claim, answered }
+  return {
+    claimant: { ...slotless, capacitySlot: 'slot-1', pool: 'io' as const },
+    stepClaimant: { ...slotless, ...capabilities },
+    claim,
+    answered
+  }
 }
 
 const limitReplica = (space: Workspace, ioConcurrency: number, computeConcurrency = 1) =>
@@ -5626,6 +5631,85 @@ contract('Claiming the oldest Run first', () => {
 
     const onlySubscription =
       'Runner "One-slot runner" signs in to claude in vm only with a subscription, which serves only Runs its owner requested'
+
+    it.live('keeps both Codex windows on the Runner when an older reading arrives last', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const { claim, stepClaimant } = runner(space, { harnesses: ['codex'] })
+        const id = yield* run(agentStep(space, yield* run(openRun(space, hoursAgo(1))), { harness: 'codex' }))
+        const store = yield* run(ProgramRunStore)
+
+        const windows = [
+          { windowMinutes: 300, usedPercent: 95, resetsAt: hoursAgo(-1).toISOString() },
+          { windowMinutes: 10080, usedPercent: 42, resetsAt: hoursAgo(-2).toISOString() }
+        ]
+
+        for (const age of [0, 1]) {
+          expect(yield* run(claim())).toMatchObject({ id })
+          yield* run(
+            store.releaseAgentStep(yield* run(stepLease(id)), undefined, undefined, undefined, {
+              readAt: hoursAgo(age).toISOString(),
+              windows: windows.map(window => ({ ...window, usedPercent: window.usedPercent - age }))
+            })
+          )
+        }
+
+        expect(yield* run(store.harnessUsage(stepClaimant.runnerId))).toMatchObject(
+          windows.map(window => ({ ...window, harness: 'codex' }))
+        )
+        expect(yield* run(store.usageLeft(stepClaimant, id))).toBe(false)
+      })
+    )
+
+    it.live('counts usage and holds only against the login the claim would use', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const { claim, stepClaimant } = yield* run(ownRunner(space, ['api_key', 'subscription']))
+        const mine = yield* run(claudeStep(space, owner))
+        const store = yield* run(ProgramRunStore)
+        const left = (id: string, now?: Date) => run(store.usageLeft(stepClaimant, id, now))
+        expect(yield* left(mine.id)).toBe(true)
+        expect(yield* run(claim())).toMatchObject({ id: mine.id })
+
+        const reset = hoursAgo(-1)
+
+        const windows = [
+          { windowMinutes: 300, usedPercent: 95, resetsAt: reset.toISOString() },
+          { windowMinutes: 10080, usedPercent: 42, resetsAt: hoursAgo(-2).toISOString() }
+        ]
+
+        yield* run(
+          store.releaseAgentStep(yield* run(stepLease(mine.id)), undefined, undefined, undefined, {
+            readAt: hoursAgo(0).toISOString(),
+            windows
+          })
+        )
+        expect(yield* run(store.harnessUsage(stepClaimant.runnerId))).toMatchObject(
+          windows.map(window => ({ ...window, wayIn: 'subscription', harness: 'claude' }))
+        )
+        const theirs = yield* run(claudeStep(space, 'user-2'))
+        expect(yield* left(mine.id)).toBe(false)
+        expect(yield* left(theirs.id)).toBe(true)
+        expect(yield* left(mine.id, reset)).toBe(true)
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(runnerHarnessHolds).values({
+              runnerId: stepClaimant.runnerId,
+              workspaceId: space.id,
+              harness: 'claude',
+              model: '',
+              wayIn: 'subscription',
+              reason: 'out_of_quota',
+              until: toDate(reset.getTime() + 60000)
+            })
+          )
+        )
+        expect(yield* left(mine.id, reset)).toBe(false)
+        expect(yield* left(theirs.id)).toBe(true)
+        expect(yield* run(claim())).toMatchObject({ id: theirs.id })
+        expect(yield* run(wayInOf(theirs.id))).toBe('api_key')
+      })
+    )
 
     it.live('offers it no Run of a teammate, and says why the Run waits', () =>
       Effect.gen(function* () {
