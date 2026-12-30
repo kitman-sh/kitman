@@ -38,7 +38,7 @@ import {
   type TestRunEvents
 } from './child-runs'
 import { recordScriptedStart, StartedRun, StartRunRequest, StartRunStep, startedRunsOfJournal } from './started-runs'
-import { changedSurfacesDeferred, surfacesDeferred } from './surfaces'
+import { changedSurfacesDeferred, deletedFilesDeferred, surfacesDeferred } from './surfaces'
 import type { OpenedInTest } from './open-question'
 import { deployTargetOrder } from './deploy-target-order'
 import { testPages, type TestPage } from './test-pages'
@@ -404,6 +404,8 @@ export type TestLoopScript = {
    * with as a Runner does. Without it, a `changedSurfaces` that asks fails.
    */
   readonly changedFiles?: (from: string, to: string) => readonly string[]
+  /** The files the second commit no longer has of the first's, which `deletedFiles` reads; none when left out. */
+  readonly deletedFiles?: (from: string, to: string) => readonly string[]
   /**
    * How bringing up each Surface given to an agent or a `capture` went, by the Surface's name: its address, the stage it
    * did not come up at, or a refusal. Either of the last two fails an agent's Step before its agent starts; only a
@@ -495,7 +497,7 @@ export type TestLoopResult<Out, E> = {
   /** Every `profileChange` started, in order. */
   readonly profileChangeLaunches: readonly ProfileChangeRecord[]
   readonly trainLaunches: readonly TrainRecord[]
-  /** Every `surfaces` and `changedSurfaces` started, in order. */
+  /** Every `surfaces`, `changedSurfaces` and `deletedFiles` started, in order. */
   readonly surfacesLaunches: readonly SurfacesRecord[]
   /** Every `capture` started, in order. */
   readonly captureLaunches: readonly CaptureRecord[]
@@ -1191,6 +1193,16 @@ const scriptedHost = (
             files === undefined
               ? Exit.fail(new StepFailed({ step: launch.step, reason: 'no changedFiles was scripted' }))
               : Exit.succeed(asked.surfaces.filter(({ paths }) => matchesAnyPath(files, paths)).map(({ name }) => name))
+          )
+        }
+
+        if (asked.kind === 'deleted') {
+          const deleted = script.deletedFiles?.(asked.from, asked.to) ?? []
+
+          return resolve(
+            deletedFilesDeferred(launch.step),
+            launch.token,
+            Exit.succeed(asked.files.filter(file => deleted.includes(file)))
           )
         }
 

@@ -1,4 +1,5 @@
 import {
+  captureLimits,
   CaptureProblem,
   CaptureRequest,
   MissingCapture,
@@ -12,6 +13,8 @@ import { DurableDeferred } from 'effect/workflow'
 import { defaultVariantName } from '../surface'
 import { RunFile } from './activities'
 import { launch, StepFailed, takeStep } from './steps'
+
+export { captureLimits }
 
 /**
  * What a `capture` came to: its whole request, with the variants it captured by name, whether the Surface came up, and

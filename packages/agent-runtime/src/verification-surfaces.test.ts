@@ -198,6 +198,29 @@ describe("reading a repository's Surfaces", () => {
   )
 })
 
+describe('naming the files a change deletes', () => {
+  it.live('names those asked for that the first commit has and the second lacks, a renamed one too', () =>
+    Effect.gen(function* () {
+      const { git, push, read } = yield* forge
+
+      yield* push('apps/web/gone.vue', '<template>gone</template>\n')
+      yield* push('apps/web/moved.vue', '<template>moved</template>\n')
+      const from = yield* push('apps/web/kept.vue', '<template>kept</template>\n')
+
+      yield* git('rm', '--quiet', 'apps/web/gone.vue')
+      yield* git('mv', 'apps/web/moved.vue', 'apps/web/renamed.vue')
+      const to = yield* push('apps/web/kept.vue', '<template>changed</template>\n')
+
+      const files = ['gone', 'moved', 'kept', 'never'].map(name => `apps/web/${name}.vue`)
+
+      expect((yield* read({ kind: 'deleted', from, to, files })).evidence?.surfaces).toEqual({
+        kind: 'deleted',
+        files: ['apps/web/gone.vue', 'apps/web/moved.vue']
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
 describe('naming the Surfaces a change touches', () => {
   it.live('names those whose paths match a file that differs between the two commits', () =>
     Effect.gen(function* () {
