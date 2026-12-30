@@ -690,4 +690,35 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
         expect(yield* fs.exists(claudeDir)).toBe(false)
       }).pipe(Effect.scoped, Effect.provide(services))
   )
+
+  it.live('forwards expectsPostgres from the base branch sandbox.services to runAgent', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const seen: (boolean | undefined)[] = []
+
+      const runWithConfig = (config: string) =>
+        Effect.gen(function* () {
+          yield* committed(origin, 'main', { 'kitman.config.ts': repositoryConfig(config) })
+          yield* agentStepExecutor({
+            rootDir,
+            heartbeat: () => Effect.succeed(submitted),
+            runAgent: hosted =>
+              Effect.sync(() => {
+                seen.push(hosted.expectsPostgres)
+
+                return { status: 'finished' as const }
+              })
+          })(work(origin, { baseline: 'origin/main' }))
+        })
+
+      yield* runWithConfig(
+        "{ checks: { test: 'true' }, sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] } }"
+      )
+      yield* runWithConfig("{ checks: { test: 'true' } }")
+
+      expect(seen).toEqual([true, undefined])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
 })

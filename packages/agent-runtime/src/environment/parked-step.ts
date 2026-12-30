@@ -2,6 +2,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { CheckEnvironments } from '../check-environments'
 import { endedBy, environmentRoot, lost } from '../environment-shell'
+import { RunningPostgres } from '../environment-snapshots'
 import type { EngineValue } from './engine'
 import type { EngineFiles } from './engine-files'
 import { copySessions } from './step-sessions'
@@ -17,7 +18,9 @@ const ParkedNote = Schema.Struct({
   /** The Harness's and `kitman`'s programs, and what they need, which the Environment keeps at their versions. */
   harness: Schema.String,
   kitman: Schema.String,
-  env: Schema.Record(Schema.String, Schema.String)
+  env: Schema.Record(Schema.String, Schema.String),
+  /** The Postgres running in the parked Environment, if any. */
+  postgres: Schema.optionalKey(RunningPostgres)
 })
 
 type ParkedNote = typeof ParkedNote.Type

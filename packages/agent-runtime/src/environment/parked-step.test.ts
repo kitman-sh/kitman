@@ -115,4 +115,50 @@ describe('a Step parked in its Environment', () => {
       })
     )
   )
+
+  it.effect('persists and restores RunningPostgres on a parked note, while legacy notes decode without it', () =>
+    provided(
+      Effect.gen(function* () {
+        const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
+        const environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+        const files = engineFiles('/nowhere', 'runner-1')
+        const work = { kind: 'agent', runId: 'run-1', workUnitId: 'attempt-pg', repoBindingId: undefined } as const
+
+        const postgres = {
+          id: 'pg-1',
+          container: 'kitman-pg-1',
+          hostPort: 54321,
+          user: 'kitman',
+          password: 'secret-password'
+        }
+
+        const environment = yield* Effect.gen(function* () {
+          const id = yield* environments.using(
+            { workUnitId: 'attempt-pg', kind: 'agent' },
+            Effect.map(
+              engine.create({ runnerId: 'runner-1', work, image: kitmanTestImage, cpus: 1, memory: GiB.make(2) }),
+              made => made.id
+            )
+          )
+
+          yield* engine.start(id)
+          yield* noteForParking({ engine, environments }, id, { ...note, postgres })
+          yield* environments.park(id)
+
+          return id
+        }).pipe(Effect.scoped)
+
+        expect(yield* parkedStep({ engine, files, environments }, 'attempt-pg')).toMatchObject({
+          ...note,
+          postgres,
+          environment
+        })
+
+        // Legacy note without postgres still decodes cleanly.
+        const { restarted } = yield* parked
+        const legacy = yield* parkedStep(restarted(), 'attempt-1')
+        expect(legacy?.postgres).toBeUndefined()
+      })
+    )
+  )
 })
