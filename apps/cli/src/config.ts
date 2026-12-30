@@ -228,6 +228,24 @@ export const runnerPodCheckedPath = configFile('runner-pod-checked.json')
 /** The hashes of the pairing codes Kitman refused a pod, each with why. */
 export const refusedPairingCodesPath = configFile('refused-pairing-codes.json')
 
+/** What this machine had before its first Runner joined it. */
+export const joinedPath = configFile('joined.json')
+
+/** Notes of the Runners `kitman runner remove` has begun to remove, by id. */
+export const removingRunnersDir = configFile('removing-runners')
+
+/** What each Runner that started on this machine noted of itself, by id. */
+export const startedRunnersDir = configFile('started-runners')
+
+/** The Runners `directory` has a `<runnerId>.json` of. */
+export const runnersNotedIn = (directory: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const files = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []))
+
+    return files.flatMap(file => /^([\w-]+)\.json$/u.exec(file)?.[1] ?? [])
+  })
+
 /** Present for a Runner that this machine keeps to deploys, whatever role Kitman says it has. */
 export const deployOnlyRunnerPath = (runnerId: string) => configFile(`deploy-only-runners/${runnerId}`)
 

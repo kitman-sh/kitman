@@ -33,7 +33,7 @@ import type * as Terminal from 'effect/Terminal'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { hostname } from 'node:os'
 import { acceptDeploy, dockerRootWarning, keepToDeploys, namedDeploy, withAcceptedDeploy } from './accepted-deploys'
-import { storeAgentCredential, storeSession, type StoredSession } from './auth'
+import { normalizeApiUrl, readAuthStore, storeAgentCredential, storeSession, type StoredSession } from './auth'
 import {
   browserSession,
   clientFor,
@@ -51,6 +51,7 @@ import {
   provisionHerdrRunnerCredential,
   writeRunnerCredentialFile
 } from './herdr-runner-credential'
+import { rememberMachine } from './joined-machine'
 import { installManagedKitman, managedKitmanPath, runningManagedInstall } from './managed-install'
 import { adoptRunnerServices } from './machine-runners'
 import { generateAgentKeyPair } from './mcp-auth'
@@ -295,6 +296,7 @@ export function pairCommand(given: readonly string[]) {
         )
       }
 
+      yield* rememberMachine()
       yield* storeAgentCredential(apiUrl, herdrRunnerCredentialName(redeemed.runnerId), credential)
       yield* writeUserConfig({ ...(yield* readUserConfig()), apiUrl })
       yield* step('Runner', 'set_up', redeemed.runnerId)
@@ -369,6 +371,7 @@ const pairForVms = (apiUrl: string, code: string | undefined, step: StepReport) 
       if ('runnerId' in redeemed) {
         const { agentIdentityId: agentId, credentialHostId: hostId, runnerId, role } = redeemed
 
+        yield* rememberMachine()
         yield* storeAgentCredential(apiUrl, herdrRunnerCredentialName(runnerId), { agentId, hostId, ...keys })
         yield* writeUserConfig({ ...(yield* readUserConfig()), apiUrl })
 
@@ -489,6 +492,8 @@ const storeRedeemedSession = (apiUrl: string, credentials: PairingCredentials) =
       ...(credentials.expiresIn === undefined ? undefined : { expires_in: credentials.expiresIn })
     })
 
+    const { sessions } = yield* readAuthStore()
+    yield* rememberMachine(sessions[normalizeApiUrl(apiUrl)] === undefined ? normalizeApiUrl(apiUrl) : undefined)
     yield* storeSession(apiUrl, session)
     yield* writeUserConfig({ ...(yield* readUserConfig()), apiUrl, activeWorkspaceId: credentials.workspaceId })
 
@@ -598,8 +603,10 @@ const registeredRunner = (client: KitmanEffectClient, input: RunnerRegistration,
 
     const keyed = check !== 'accepted'
 
-    if (keyed)
+    if (keyed) {
+      yield* rememberMachine()
       yield* provisionHerdrRunnerCredential({ apiUrl: input.apiUrl, accessToken: input.session.accessToken, runner })
+    }
 
     yield* step(
       'Runner',

@@ -204,12 +204,12 @@ const runnerStarts = (words: readonly string[]): readonly Started[] => {
   return runnerStarts(launcher.assignments === true ? dropWhile(operands, word => assignment.test(word)) : operands)
 }
 
-/** The `[Service]` `ExecStart=` commands a systemd unit runs; an empty assignment drops those before it. */
-const unitCommands = (definition: string) => {
+/** What a systemd unit assigns `key` in `[Service]`, in order; an empty assignment drops those before it. */
+const unitAssignments = (definition: string, key: string) => {
   const assignments: string[] = []
   let continued = false
 
-  for (const line of unitLines(definition, ['ExecStart']).filter(each => each.assigns)) {
+  for (const line of unitLines(definition, [key]).filter(each => each.assigns)) {
     const text = line.continues ? line.text.trimEnd().slice(0, -1) : line.text
 
     if (continued) assignments.push(`${assignments.pop() ?? ''} ${text}`)
@@ -217,9 +217,9 @@ const unitCommands = (definition: string) => {
     continued = line.continues
   }
 
-  const commands = assignments.map(text => text.slice(text.indexOf('=') + 1).trim())
+  const values = assignments.map(text => text.slice(text.indexOf('=') + 1).trim())
 
-  return commands.slice(commands.lastIndexOf('') + 1)
+  return values.slice(values.lastIndexOf('') + 1)
 }
 
 const systemdEscapes = new Map([
@@ -243,7 +243,7 @@ const systemdWords = (command: string) =>
 
 /** The words of the one command a systemd unit runs, its specifiers and `$$` as written; none when it runs several. */
 export const systemdCommand = (definition: string) => {
-  const [command = '', ...others] = unitCommands(definition)
+  const [command = '', ...others] = unitAssignments(definition, 'ExecStart')
   const words = systemdWords(command)
 
   // A lone semicolon separates several commands on one line.
@@ -282,6 +282,24 @@ const launchdCommand = (definition: string) => {
   return program === undefined ? words : [unescapeXml(program), ...words.slice(1)]
 }
 
+const launchdEnvironment = (definition: string) => {
+  const variables = /<key>EnvironmentVariables<\/key>\s*<dict>(.*?)<\/dict>/su.exec(definition)?.[1] ?? ''
+
+  return Array.from(
+    variables.matchAll(/<key>(.*?)<\/key>\s*<string>(.*?)<\/string>/gsu),
+    ([, name = '', value = '']) => [unescapeXml(name), unescapeXml(value)] as const
+  )
+}
+
+const systemdEnvironment = (definition: string, home: string) =>
+  unitAssignments(definition, 'Environment')
+    .flatMap(systemdWords)
+    .map(word => {
+      const [name = '', ...value] = word.split('=')
+
+      return [name, value.join('=').replace(/%([%h])/gu, (_, specifier) => (specifier === '%' ? '%' : home))] as const
+    })
+
 const withoutComments = (platform: NodeJS.Platform, definition: string) =>
   platform === 'darwin' ? definition.replace(/<!--.*?-->/gsu, '') : definition.replace(/^\s*[#;].*\n?/gmu, '')
 
@@ -314,4 +332,11 @@ export const serviceRunnerStart = (platform: NodeJS.Platform, definition: string
       starts.some(({ apiUrl }) => apiUrl !== started.apiUrl) ||
       (started.apiUrl === undefined && effective.includes('KITMAN_API_URL'))
   }
+}
+
+/** The variables a service's own definition sets for a user whose home is `home`; those of an `EnvironmentFile=` are not read. */
+export const serviceEnvironment = (platform: NodeJS.Platform, definition: string, home: string) => {
+  const effective = withoutComments(platform, definition)
+
+  return new Map(platform === 'darwin' ? launchdEnvironment(effective) : systemdEnvironment(effective, home))
 }

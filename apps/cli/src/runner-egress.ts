@@ -75,7 +75,7 @@ const unitSays = (definition: string | undefined) => {
 }
 
 /** Runner `runnerId`'s Egress on this machine: its unit, if written, and its files, where that unit says they are. */
-const egressOf = (runnerId: string) =>
+export const egressOf = (runnerId: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const name = egressServiceName(runnerId)

@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 import {
   ableRunners,
   agentStepCapabilities,
+  agentStepRunSandbox,
   claimantsOf,
   drainingForUpdate,
   pausedForDiskLow,
@@ -279,6 +280,7 @@ describe('why no online Runner can run a Work Unit', () => {
     verificationPlatform: null,
     buildPlatform: null,
     emulatesBuild: false,
+    runSandbox: null,
     namedDeploy: null,
     outOfMemory: null
   }
@@ -505,6 +507,120 @@ describe('why no online Runner can run a Work Unit', () => {
   })
 })
 
+describe('why no online Runner can run the work of a Run started in a chosen sandbox', () => {
+  const inTeam = { ...teamless, teamId: 'team-1' }
+  const step = { ...codexStep, choices: [{ harness: 'claude' }] }
+
+  const started = {
+    finishedWork: false,
+    onSubscription: false,
+    sandbox: null,
+    stepPlatform: null,
+    runSandbox: 'vm'
+  } as const
+
+  const inVm = { ...step, ...agentStepRunSandbox(started) }
+  const outsideVm = { ...step, ...agentStepRunSandbox({ ...started, runSandbox: 'current' }) }
+
+  const both = personal('ada', {
+    harnesses: ['claude'],
+    runSandboxes: { agents: { vm: ['claude'], current: ['claude', 'codex'] }, checks: ['vm', 'current'] }
+  })
+
+  const older = personal('bob', { harnesses: ['claude'] })
+
+  test('names one that runs none there, whatever its settings run', () => {
+    expect(unrunnable([both], inTeam, inVm)).toBeUndefined()
+    expect(unrunnable([both], inTeam, outsideVm)).toBeUndefined()
+    expect(unrunnable([{ ...older, inEnvironments: ['agents'] }], inTeam, inVm)?.why).toBe(
+      'Runner "bob-laptop" cannot run one Run\'s agents in vm, where the Run was started'
+    )
+    expect(unrunnable([older], inTeam, outsideVm)?.why).toBe(
+      'Runner "bob-laptop" cannot run one Run\'s agents outside vm, where the Run was started'
+    )
+  })
+
+  test('names the Harness that does not start there', () => {
+    const codex = { ...both, capabilities: { ...both.capabilities, harnesses: ['claude', 'codex'] } }
+
+    expect(unrunnable([codex], inTeam, { ...inVm, choices: [{ harness: 'codex' }] })?.why).toBe(
+      'Runner "ada-laptop" starts no agent on codex in vm, where the Run was started'
+    )
+  })
+
+  test('names the subscription, not the sandbox, where only that stands in the way', () => {
+    const login = { requestedByUserId: 'bob', secrets: [] }
+    const vmLogins = { waysIn: { claude: ['subscription'] }, ownerUserId: 'ada', recorded: ['claude'] } as const
+
+    for (const logins of [vmLogins, { ...vmLogins, onlyForVmRuns: true } as const]) {
+      const adas = { ...both, capabilities: { ...both.capabilities, vmLogins: logins } }
+
+      expect(unrunnable([adas], inTeam, { ...inVm, login })?.why).toBe(
+        'Runner "ada-laptop" signs in to claude in vm only with a subscription, which serves only Runs its owner requested'
+      )
+      expect(unrunnable([adas], inTeam, { ...outsideVm, login })).toBeUndefined()
+    }
+  })
+
+  test('says why a Step never runs in vm', () => {
+    const why = (more: Partial<Parameters<typeof agentStepRunSandbox>[0]>) =>
+      unrunnable([both], inTeam, { ...step, ...agentStepRunSandbox({ ...started, ...more }) })?.why
+
+    expect(why({ sandbox: 'docker' })).toContain('its Agent requires docker')
+    expect(why({ onSubscription: true })).toContain('it signs in with a Claude subscription')
+    expect(why({ stepPlatform: 'macos' })).toContain('its project needs macOS')
+    expect(why({ sandbox: 'docker', finishedWork: true })).toBeUndefined()
+  })
+
+  test('holds its checks to the same sandbox, and neither a deploy nor a Docker build', () => {
+    const checks = {
+      deploy: false,
+      deployCommand: false,
+      deployScriptFound: false,
+      measure: false,
+      resolve: false,
+      versions: false,
+      compare: false,
+      profileChange: false,
+      command: false,
+      profile: true,
+      heldWork: false,
+      profileOnly: false,
+      resourceClass: 'compute',
+      requestedByUserId: null,
+      verificationPlatform: null,
+      buildPlatform: null,
+      emulatesBuild: false,
+      runSandbox: 'vm',
+      namedDeploy: null,
+      outOfMemory: null
+    } as const
+
+    const reads = personal('bob', { profile: true, command: true })
+
+    expect(unrunnable([reads], inTeam, verificationNeed(checks))?.why).toBe(
+      'Runner "bob-laptop" cannot run one Run\'s checks in vm, where the Run was started'
+    )
+    expect(
+      unrunnable([{ ...both, capabilities: { ...both.capabilities, profile: true } }], inTeam, verificationNeed(checks))
+    ).toBeUndefined()
+    expect(
+      verificationNeed({ ...checks, command: true, deployCommand: true, profile: false }).runSandbox
+    ).toBeUndefined()
+    expect(verificationNeed({ ...checks, command: true, buildPlatform: 'linux/amd64' }).runSandbox).toBeUndefined()
+
+    const givesGib = (gib: number) => ({
+      ...both,
+      capabilities: { ...both.capabilities, profile: true, environmentMemoryMib: gib * 1024 }
+    })
+
+    const ranOut = verificationNeed({ ...checks, outOfMemory: { memoryMib: 8 * 1024 } })
+
+    expect(unrunnable([givesGib(16)], inTeam, ranOut)).toBeUndefined()
+    expect(unrunnable([givesGib(8)], inTeam, ranOut)?.why).toContain('no more than the 8 GiB of memory it ran out of')
+  })
+})
+
 describe('which work a Runner claims beside its slots', () => {
   const verification = {
     deploy: false,
@@ -524,6 +640,7 @@ describe('which work a Runner claims beside its slots', () => {
     verificationPlatform: null,
     buildPlatform: null,
     emulatesBuild: false,
+    runSandbox: null,
     namedDeploy: null,
     outOfMemory: null
   }

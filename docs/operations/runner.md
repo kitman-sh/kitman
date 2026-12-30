@@ -134,14 +134,54 @@ On a machine:
   slice on Linux: it sets only the unit's `Slice=` line, keeping every other
   line, such as its `Environment=` lines, and restarts it when that changed it;
   run again, it changes nothing.
-- `kitman runner remove [--runner <id>]` removes the Runner from Kitman, if it
-  still exists there, then stops and deletes its service and stored credential.
+- `kitman runner remove [--runner <id>] [--force]` takes the Runner off Kitman and
+  the machine, with [everything it made there](#remove-a-runner).
 
 - `kitman runner engine install|status|remove [--runner <id>]` installs, shows
   and removes the Runner's [Engine](#the-engine) and its [Egress](#egress) on
   Linux.
 
 `--runner` can be left out when the machine runs one Runner.
+
+### Remove a Runner
+
+`kitman runner remove` leaves nothing of the Runner on the machine:
+
+1. The Runner claims no more work. When it still holds some, the command says what
+   and asks before it ends it; `--force` does not ask. With no answer, or any but
+   yes, nothing is removed and the Runner claims again.
+2. It stops and deletes the Runner's service, or ends a Runner you started yourself,
+   and removes the Runner from Kitman.
+3. It ends what the Runner's Steps left running, deletes its Environments, and stops
+   and deletes the services of its [Engine](#the-engine) and [Egress](#egress), with
+   their units, drop-ins, sockets and slice.
+4. It deletes the data directory: snapshots, images, Harnesses, certificates, logins
+   and logs. Of a directory that `KITMAN_HERDR_ROOT_DIR` names it deletes only what a
+   Runner puts there.
+5. It deletes the Runner's credential and its files in `~/.config/kitman`.
+
+With the last Runner of the machine go the `kitman` program, its cache, and the
+sign-in and settings that joining made. A sign-in or a file that was there before
+joining stays. While another Runner is there, the program and what both use stay
+too, and so they do beside a service of the Runner's name that Kitman does not
+recognise. A Runner counts as there when it has a service, a stored credential or
+data on the machine, or once started there, also with `--credential-file`: each
+notes itself in `~/.config/kitman/started-runners` as it starts. The command names
+those it kept something for, and how to remove them.
+
+The command needs neither Kitman nor the Engine to answer. When it could not remove
+the Runner from Kitman, it says so; remove it on the Runners page then. It ends with
+a list of what it deleted and of what it could not delete, with the reason, and
+exits non-zero for the latter. It keeps a note in `~/.config/kitman/removing-runners`
+until it is done, so the same command finishes what an interrupted or failed one
+left. A Claude login that was on the machine is named by its kind, with how to revoke
+it, since deleting the file does not.
+
+It does not touch a file you gave with `--credential-file`, the KVM udev rule, or
+Harness settings that `kitman pair` synced. Those name `kitman` as an MCP server;
+`~/.config/kitman/harness-sync.json`, which lists them, stays with them. Nor does it
+touch whether your services run while you are signed out, which it tells you how to turn
+off. systemd keeps the services' journal for as long as it keeps any.
 
 ### The Engine
 
@@ -269,8 +309,8 @@ checkout pins none: it boots `images/environment.tar`, which
 
 `kitman runner engine remove` stops it, ends any Environment it left running,
 and deletes its unit, socket, state and every version, then does the same with
-the Runner's Egress. `kitman runner remove` leaves both and prints this command, which still works once the Runner is
-gone.
+the Runner's Egress. `kitman runner remove` does this too, with everything else
+the Runner made.
 
 #### Updates of the Engine and Egress
 
@@ -587,8 +627,8 @@ Engine could not start the VM. Kitman never changes the machine's udev rules.
 A Runner makes the same check when it starts, and each heartbeat opens the device
 again, so `no_kvm` opens and clears within one heartbeat. While [Egress](#egress)
 is down it starts no test VM, and reports `egress_down` instead. Both do so only for a
-Runner whose `sandbox` or `checkSandbox` is `vm`. A Runner set to `vm` while it runs
-starts its test VM when it next restarts.
+Runner whose `sandbox` or `checkSandbox` is `vm`. Any other Runner with an Engine tries the
+test VM once it has started, and offers `vm` to [one Run](#one-run-in-another-backend) while VMs start.
 
 When it starts, the Runner offers each of Pi, Claude Code, Codex and Antigravity
 whose binary (`pi`, `claude`, `codex`, `agy`) is on its `PATH` and which is logged
@@ -725,6 +765,24 @@ measures, `command` Steps and `after-merge`, and of the agents those on [Claude 
 missing, and the Runner reports `sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm),
 an [Engine](#the-engine), an image to boot, or for agents `ANTHROPIC_API_KEY` and a Kitman served over HTTPS. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
 `appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
+
+#### One Run in another backend
+
+A person can start one Run with `sandbox` `vm` or `current` (`runs.start`, `kitman run start --sandbox`), whatever its
+Runner is set to. Its agents and checks, and those of its Child Runs, then run in `vm`, or in the Runner's backend other
+than `vm`. So does a Step that applies a change, as a conflict starts an agent. Loop programs, Docker image builds, deploys
+and what only reads the repository run where they did, on any Runner that runs them.
+
+- A Runner reports what it offers such a Run in `capabilities.runSandboxes`: for `vm` and `current` the Harnesses it starts
+  agents on, and where it runs checks. It offers `current` on the host only when its own settings say `host`. A Runner that
+  does not report it, as one whose kitman is older, gets no agents or checks of such a Run.
+- It offers `vm` once its test VM has started, and not while KVM or Egress is gone, or for agents without
+  `ANTHROPIC_API_KEY` and a Kitman served over HTTPS. While the disk of its Environments is full or an update waits, the Run's work waits.
+- What cannot run in `vm` waits in a `vm` Run, and the Run names why: a Harness other than Claude Code, a subscription
+  login, an Agent that requires `docker` or a macOS project. A command with further repositories still runs outside `vm`.
+- The Run's page and `kitman run show` say what each Step ran in.
+
+#### Checks in `vm`
 
 In `vm`, the checks of one Verification, and their baseline, run in an Environment of their own, deleted when they end:
 

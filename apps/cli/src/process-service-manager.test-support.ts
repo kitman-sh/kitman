@@ -138,9 +138,17 @@ export const makeProcessServiceManager = (home: string) =>
 
         if (verb === 'disable') enabled.delete(name)
 
+        if (verb === 'kill') {
+          const running = pid(name)
+
+          if (running === undefined) return yield* new CommandFailed({ command, reason: 'No process to kill' })
+          process.kill(running, 'SIGKILL')
+        }
+
         if (verb === 'restart') yield* restart(name)
 
-        if (verb === 'stop') yield* Effect.forEach([...boundTo(name), name], end, { discard: true })
+        if (verb === 'stop' || (verb === 'disable' && rest.includes('--now')))
+          yield* Effect.forEach([...boundTo(name), name], end, { discard: true })
 
         return ''
       })
