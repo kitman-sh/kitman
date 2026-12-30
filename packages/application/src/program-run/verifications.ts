@@ -62,7 +62,7 @@ import {
 import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import { namedRunnersOfflineWords, type ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
-import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
+import { encodeUnknownJsonStringSync, storable, storableText } from '@kitman/core/json'
 import {
   changeRequests,
   events,
@@ -2027,14 +2027,16 @@ export const lockExpiredVerifications = (tx: Transaction, now: Date) =>
 const deployDetailLimit = 1200
 
 /** A deploy's outcome redacted of the Run's Secrets, cut again to its limits: a marker can be longer than a value. */
-const redactedDeployOutcome = (redact: Redact, outcome: DeployOutcome): DeployOutcome => {
+export const redactedDeployOutcome = (redact: Redact, outcome: DeployOutcome): DeployOutcome => {
   // SAFETY: redacting replaces only Secret values inside strings, so the outcome keeps its shape.
   const redacted = redact(outcome) as DeployOutcome
 
   return {
     ...redacted,
-    detail: redacted.detail.slice(-deployDetailLimit),
-    ...(redacted.outputTail === undefined ? undefined : { outputTail: redacted.outputTail.slice(-commandTextLimit) })
+    detail: storableText(redacted.detail.slice(-deployDetailLimit)),
+    ...(redacted.outputTail === undefined
+      ? undefined
+      : { outputTail: storableText(redacted.outputTail.slice(-commandTextLimit)) })
   }
 }
 

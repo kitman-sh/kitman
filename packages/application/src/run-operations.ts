@@ -603,7 +603,7 @@ const decodeCommandResult = Schema.decodeUnknownOption(CommandResult)
 
 const decodeDeployOutcome = Schema.decodeUnknownOption(DeployOutcome)
 
-const failedDeployTail = (raw: string) => storableText(redactCredentialText(raw)).slice(-commandTextLimit)
+const failedDeployTail = (raw: string) => storableText(redactCredentialText(raw).slice(-commandTextLimit))
 
 type CompletedDeployRow = Pick<
   typeof runVerifications.$inferSelect,

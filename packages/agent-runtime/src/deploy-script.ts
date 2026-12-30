@@ -182,7 +182,9 @@ const runDeploy = (
     const status = deployScriptStatus(result.exitCode, output)
 
     const outputTail =
-      status === 'failed' || status === 'rollback_failed' ? redactCredentialText(output).slice(-commandTextLimit) : ''
+      status === 'failed' || status === 'rollback_failed' || status === 'rolled_back' || status === 'export_failed'
+        ? redactCredentialText(output).slice(-commandTextLimit)
+        : ''
 
     const deployed: DeployOutcome = {
       status,

@@ -1199,7 +1199,7 @@ describe('kitman run show', () => {
                   step: 'run/command',
                   status: 'failed',
                   exitCode: 1,
-                  outputTail: 'step 1: building\nerror: rollout failed',
+                  outputTail: 'step 1: building\nerror: rollout failed\n',
                   recordedAt: '2026-10-09T00:00:00.000Z'
                 }
               ],

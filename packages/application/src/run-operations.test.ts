@@ -1,6 +1,8 @@
-import { commandTextLimit } from '@kitman/core'
+import { commandTextLimit, type DeployOutcome, type Redact } from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import { describe, expect, test } from 'vitest'
+import { redactedDeployOutcome } from './program-run/verifications'
 import { failedDeploysOf } from './run-operations'
 
 const at = toDate('2026-12-30T12:00:00.000Z')
@@ -124,5 +126,63 @@ describe('failedDeploysOf', () => {
       outputTail: 'rollback exploded',
       recordedAt: at.toISOString()
     })
+  })
+
+  test('redactedDeployOutcome redacts Run Secrets, re-slices after expansion, and drops split surrogate pairs', () => {
+    const replaceSecret = (value: RuntimeType.JsonValue): RuntimeType.JsonValue => {
+      if (RuntimeType.isString(value)) return value.replaceAll('SEKRIT', '[REDACTED:secret]')
+
+      if (RuntimeType.isJsonObject(value))
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, replaceSecret(v)]))
+
+      return value
+    }
+
+    // SAFETY: replacing string values keeps the JSON value's shape.
+    const redact: Redact = value => replaceSecret(value) as typeof value
+
+    const withSurrogateAtCut = `${'a'.repeat(commandTextLimit - 1)}\u{1F600}SEKRIT-end`
+
+    const outcome: DeployOutcome = {
+      status: 'failed',
+      exitCode: 1,
+      detail: `${'d'.repeat(1199)}\u{1F600}SEKRIT`,
+      outputTail: 'placeholder'
+    }
+
+    const redacted = redactedDeployOutcome(redact, { ...outcome, outputTail: withSurrogateAtCut })
+
+    expect(redacted.detail.length).toBeLessThanOrEqual(1200)
+    expect(redacted.detail).toContain('[REDACTED:secret]')
+    expect(redacted.detail).not.toContain('SEKRIT')
+    expect(redacted.detail).not.toMatch(/\p{Cs}/u)
+
+    expect(redacted.outputTail?.length).toBeLessThanOrEqual(commandTextLimit)
+    expect(redacted.outputTail).toContain('[REDACTED:secret]-end')
+    expect(redacted.outputTail).not.toContain('SEKRIT')
+    expect(redacted.outputTail).not.toMatch(/\p{Cs}/u)
+  })
+
+  test('failedDeploysOf drops a lone surrogate created by slicing at commandTextLimit', () => {
+    // Place an emoji straddling index (length - commandTextLimit) after redaction leaves it untouched.
+    const prefix = 'x'.repeat(2)
+    const raw = `${prefix}\u{1F600}${'y'.repeat(commandTextLimit - 1)}`
+
+    const [failed] = failedDeploysOf([
+      row({
+        id: 'v-surrogate',
+        commandJson: { run: 'deploy' },
+        resultJson: {
+          status: 'exited',
+          exitCode: 1,
+          lastLine: 'failed',
+          outputTail: raw.slice(-commandTextLimit),
+          durationMs: 100
+        }
+      })
+    ])
+
+    expect(failed?.outputTail).not.toMatch(/\p{Cs}/u)
+    expect(failed?.outputTail.length).toBeLessThanOrEqual(commandTextLimit)
   })
 })
