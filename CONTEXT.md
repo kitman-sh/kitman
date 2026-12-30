@@ -944,9 +944,27 @@ A structured update recorded during a Session, such as a note, finding, decision
 
 A layered, token-budgeted context snapshot for a human or Agent working on a Task, StepAttempt, or Step. A ContextPack includes compact must-read launch context plus a context index and retrieval references for deeper context instead of inlining every potentially relevant source.
 
-ContextPacks are assembled deterministically from structured relevance signals such as Task scope, Step requirements, the Kits of the Task's Owner chain, the repository and Loop, active Decisions, accepted Memory, Session handoffs, AgentEnvironment state, and authorized retrieval references. Semantic search or embeddings may help discover candidates, but explicit scope, permissions, and graph relationships remain authoritative. Stored ContextPacks are immutable snapshots.
+ContextPacks are assembled deterministically from structured relevance signals such as Task scope, Step requirements, the Kits of the Task's Owner chain, the repository and Loop, active Decisions, accepted Memory, Session handoffs, AgentEnvironment state, and authorized retrieval references. Related work found with [similar()](#similar) may add candidates, shown as attributed references and never as instructions, but explicit scope, permissions, and graph relationships remain authoritative. Stored ContextPacks are immutable snapshots.
 
 A program agent Step's ContextPack carries the newest artifact of each kind in its Run's lineage and, for a Run with a Task, the newest artifact of each kind the Task's earlier Runs kept, at most three. Each artifact's text is capped and marked where it was cut; the full artifact stays on the Run. It carries no artifacts matched by the Step's prompt, so its size stays flat however many rounds and Runs accumulate.
+
+## Embedder
+
+What turns a Workspace's text into vectors so Kitman can find related work by meaning. Runners embed: each Runner's owner configures embedders on the Runner (a local engine, their own provider key, or a self-hosted endpoint) and reports each as an [Embedder space](#embedder-space) with its `route`. The Workspace setting selects one reported space or `none`, which leaves finding by words only. Every install, cloud or self-hosted, starts at `none`. There is no mode managed by Kitman, no control-plane embedding call, and no embeddings key or provider Secret on the control plane. The selected space defines the Workspace's vector space, so changing it embeds the Workspace again while the old space keeps serving until the new one is ready. Settings list the reporting Runners' routes and which text leaves Kitman. A Private Team can opt out across claim, lease, settlement, and query, leaving its work found by words only ([ADR-0146](docs/adr/0146-find-related-work-by-meaning-with-runner-side-embedding-and-rank-fused-retrieval.md)).
+
+_Avoid_: embedding model (for the setting), vector store, Model Profile (for an Embedder)
+
+## Embedder space
+
+A `(model, revision, dimensions)` triple that a Runner reports for an embedder configured on that Runner, along with its `route` (on the Runner's host or sent to a named host). Two reports with the same `model`, `revision`, and `dimensions` describe the same vector space; a report without a `revision` is refused, and the name a Runner's owner gives the entry is a label only. Vectors of two spaces are never compared ([ADR-0146](docs/adr/0146-find-related-work-by-meaning-with-runner-side-embedding-and-rank-fused-retrieval.md)).
+
+_Avoid_: embedder name (as identity), model name (without revision and dimensions)
+
+## similar()
+
+How Kitman finds related work: the Tasks, Memory, Decisions, Review findings, Run outputs, and docs that say the same thing as a given source or text, in the same or other words. It combines finding by words with finding by meaning, and ranks by position, never by a similarity number. It says whether a result used both (`hybrid`) or words only (`lexical_only`). A lookup `to` a source uses stored vectors and keeps working with no Runner online; a lookup `to` text needs a capable Runner online or falls back to `lexical_only`. A caller sees only what it may read: a person their own work, and an agent what the person it acts for, or its grant, may see. A result is a reference to its source, never a copy, and retrieved text is untrusted. Nothing acts on how similar something is. A person, or a judge Step whose verdict a person accepts, decides whether something is a duplicate ([ADR-0146](docs/adr/0146-find-related-work-by-meaning-with-runner-side-embedding-and-rank-fused-retrieval.md)).
+
+_Avoid_: semantic search (for the whole), vector search, nearest neighbours (for a result that decides anything), similarity score
 
 ## MCP Server
 
