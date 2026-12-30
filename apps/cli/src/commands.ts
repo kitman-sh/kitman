@@ -50,6 +50,7 @@ import type {
   ProposalTargetType,
   RepoBindingCreate,
   BuildArchitecture,
+  HarnessProviders,
   HarnessWaysIn,
   ProjectPlatform,
   RepoBindingCredentialRef,
@@ -346,6 +347,7 @@ import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
 import { claudeKeyVariable } from '@kitman/agent-runtime/env'
+import { harnessKeysIn } from '@kitman/agent-runtime/harness-keys'
 import { runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
 import { environmentLostIn, type StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
@@ -4506,6 +4508,17 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* readWaysInVm
 
+    let harnessKeys: HarnessProviders = {}
+
+    // Its owner adds and removes keys, and moves its agents to another sandbox, while the Runner runs.
+    const readHarnessKeys = Effect.suspend(() => harnessKeysIn(live.sandbox, homedir())).pipe(
+      Effect.map(keys => void (harnessKeys = keys)),
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path)
+    )
+
+    yield* readHarnessKeys
+
     let sshAgent: SshAgentState = 'not_set'
 
     const checkSshAgent = Effect.map(readSshAgent(sshAuthSock), state => void (sshAgent = state))
@@ -4572,7 +4585,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         agentsInVm: agentsInVms(),
         ...(deploysOnly ? undefined : { runSandboxes: runSandboxesNow() }),
         projectPlatforms: projectPlatformsNow(),
-        ...(deploysOnly ? undefined : { waysInVm }),
+        ...(deploysOnly ? undefined : { waysInVm, harnessKeys }),
         harnessesInSrt: harnessesInSrtNow()
       }
 
@@ -6019,7 +6032,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         readAcceptedDeploys,
                         room?.problems ?? Effect.succeed([]),
                         refreshImageBuildHeld,
-                        readWaysInVm
+                        readWaysInVm,
+                        readHarnessKeys
                       ]),
                       ([unreaped, disk, stalled, , , , short]) =>
                         heartbeatReporting(

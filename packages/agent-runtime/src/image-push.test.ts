@@ -594,7 +594,13 @@ describe.skipIf(process.platform !== 'linux')('a `build` for one platform', () =
 
       expect(outcome.evidence?.commanded).toMatchObject({ lastLine: 'feature for linux/amd64' })
       expect(held).toEqual([
-        { file: 'kitman.config.ts', constraints: ['No new dependencies'], platform: 'linux', branch: 'main' }
+        {
+          file: 'kitman.config.ts',
+          constraints: ['No new dependencies'],
+          platform: 'linux',
+          subscriptionsBlocked: false,
+          branch: 'main'
+        }
       ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

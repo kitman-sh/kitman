@@ -3,9 +3,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { trustClaudeWorkspace } from './claude-workspace-trust'
 import type { HarnessAdapter } from './harness-adapters'
-
-/** Claude Code remembers an approved `ANTHROPIC_API_KEY` by its end. */
-const approvedKeyEnd = -20
+import { rememberedKeyEnd } from './harness-keys'
 
 /**
  * A docker attempt's home starts empty, and there Claude Code and Codex stop at a first-run screen, reporting no status,
@@ -30,7 +28,7 @@ export const prepareDockerHome = (input: {
           hasCompletedOnboarding: true,
           ...(anthropicKey === undefined
             ? undefined
-            : { customApiKeyResponses: { approved: [anthropicKey.slice(approvedKeyEnd)], rejected: [] } })
+            : { customApiKeyResponses: { approved: [anthropicKey.slice(rememberedKeyEnd)], rejected: [] } })
         }),
         { mode: 0o600 }
       )

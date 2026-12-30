@@ -241,6 +241,18 @@ The Workspace's takes an owner or admin, a Team's whoever may change its network
 
 The Runner switches off the search built into Claude Code, Codex or Antigravity with that Harness's own setting. Pi and OpenCode have none, so their Steps start as before and the Run's Transcript says so. An agent can still open pages on the hosts its sandbox reaches: block those as network hosts. A Runner too old to know policies ignores them, so update your Runners first. In `kitman run attach`, your own session follows the Workspace's, Team's, Run's and Agent's blocks, but not a repository's.
 
+#### Switch subscription logins off
+
+The same levels can keep their Runs off subscriptions, such as a Claude or ChatGPT plan, so that agents sign in with API keys only:
+
+```sh
+kitman policy block subscriptions --workspace   # or --team <team>, or --run <run>
+```
+
+A repository sets `sandbox: { subscriptions: 'blocked' }` in its `kitman.config.ts`. The same people may change it, and the same rules hold as for web search.
+
+Kitman then offers a Step only to a Runner with an API key for its Harness, and the Step uses that key, also on your own Runner for your own Run. In the `host` sandbox, and in `kitman run attach`, Claude Code's `ANTHROPIC_API_KEY` counts only once you approved it: start `claude` once with the key set and choose to use it. An Agent that requires `docker` needs a key among its own Secrets. OpenCode and Antigravity get none of these Steps. When no Runner has one, the Run says which policy stops it and at which level. A Step already running on a subscription finishes. Update your Runners first: one too old to report its API keys gets none of these Steps unless its agents run in `vm`. In `kitman run attach`, your own session follows the block too.
+
 Where every check one Runner runs needs another host, add it to the Runner's check hosts (see [Runner settings](#runner-settings)). Every check this Runner runs, for any Team, can then reach those hosts. Kitman's own checks need `github.com` there, because its release tests fetch pinned Kit sources from GitHub:
 
 ```sh

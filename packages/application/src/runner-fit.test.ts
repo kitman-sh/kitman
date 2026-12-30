@@ -1,4 +1,11 @@
-import { claimCapabilities, type HarnessWayIn, type RunnerCapabilities } from '@kitman/core'
+import {
+  claimCapabilities,
+  type AgentChoice,
+  type HarnessProviders,
+  type HarnessWayIn,
+  type RunnerCapabilities,
+  type StepNeeds
+} from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   ableRunners,
@@ -212,6 +219,108 @@ describe('a Harness its Runner signs in to in vm only with a subscription', () =
     const { login: _, ...elsewhere } = step
 
     expect(unrunnable([inVm('bob', ['subscription'])], adasRun, elsewhere)).toBeUndefined()
+  })
+})
+
+describe('a Step that subscription logins are blocked for', () => {
+  const signedIn = (owner: string, waysIn: readonly HarnessWayIn[]): OnlineRunner => {
+    const runner = personal(owner, { harnesses: ['claude'] })
+
+    return {
+      ...runner,
+      capabilities: {
+        ...runner.capabilities,
+        vmLogins: { waysIn: { claude: waysIn }, ownerUserId: owner, recorded: ['claude'] }
+      }
+    }
+  }
+
+  const blocked = (choice: AgentChoice, more: Partial<NonNullable<StepNeeds['keyOnly']>> = {}) =>
+    ({
+      kind: 'agent_step',
+      choices: [choice],
+      sandbox: null,
+      keyOnly: { level: 'workspace', secrets: [], inDocker: false, ...more }
+    }) as const
+
+  const claude = { harness: 'claude' }
+  const adasRun = { teamId: 'team-1', requestedByUserId: 'ada', heldFor: null }
+
+  test('names the policy and its level for its owner’s own Run in vm too, and none once a Runner has a key', () => {
+    expect(unrunnable([signedIn('ada', ['subscription'])], adasRun, blocked(claude))?.why).toBe(
+      'Runner "ada-laptop" has no API key for claude while the Workspace blocks subscription logins (policy "subscriptions")'
+    )
+    expect(
+      unrunnable([signedIn('ada', ['subscription'])], adasRun, blocked(claude, { level: 'repository' }))?.why
+    ).toContain('while the repository blocks subscription logins')
+    expect(unrunnable([signedIn('ada', ['api_key', 'subscription'])], adasRun, blocked(claude))).toBeUndefined()
+  })
+
+  test('goes by the keys a Runner reports where its agents run outside vm, and takes one that reports none to have none', () => {
+    const onHost = (harnessKeys?: HarnessProviders) =>
+      personal('ada', { harnesses: ['claude'], ...(harnessKeys === undefined ? undefined : { harnessKeys }) })
+
+    expect(unrunnable([onHost()], adasRun, blocked(claude))?.why).toContain('has no API key for claude')
+    expect(unrunnable([onHost({ codex: [] })], adasRun, blocked(claude))?.why).toContain('has no API key for claude')
+    expect(unrunnable([onHost({ claude: [] })], adasRun, blocked(claude))).toBeUndefined()
+  })
+
+  test('asks for a key of the provider its model names, where the keys are one provider’s each', () => {
+    const pi = personal('ada', { harnesses: ['pi'], harnessKeys: { pi: ['anthropic'] } })
+    const onPi = (model: string) => blocked({ harness: 'pi', model })
+
+    expect(unrunnable([pi], adasRun, onPi('anthropic/claude-opus-5-6'))).toBeUndefined()
+    expect(unrunnable([pi], adasRun, onPi('openai-codex/gpt-6'))?.why).toContain('no API key for openai-codex on pi')
+  })
+
+  test('needs nothing of its Runner for a Harness its own Secrets sign in', () => {
+    const runner = signedIn('ada', ['subscription'])
+
+    expect(unrunnable([runner], adasRun, blocked(claude, { secrets: ['ANTHROPIC_API_KEY'] }))).toBeUndefined()
+    expect(unrunnable([runner], adasRun, blocked(claude, { secrets: ['OTHER_TOKEN'] }))).toBeDefined()
+  })
+
+  test('takes a Secret of Pi’s for its own provider alone, beside the Runner’s keys', () => {
+    const pi = personal('ada', { harnesses: ['pi'], harnessKeys: { pi: ['anthropic'] } })
+
+    const onPi = (model: string) =>
+      unrunnable([pi], adasRun, blocked({ harness: 'pi', model }, { secrets: ['OPENAI_API_KEY'] }))
+
+    expect(onPi('openai/gpt-6')).toBeUndefined()
+    expect(onPi('anthropic/claude-opus-5-6')).toBeUndefined()
+    expect(onPi('google/gemini-4')?.why).toContain('no API key for google on pi')
+  })
+
+  test('needs a key of its own in docker, whatever keys its Runner has', () => {
+    const keyed = signedIn('ada', ['api_key'])
+
+    const inDocker = (harness: string, ...secrets: readonly string[]) =>
+      unrunnable(
+        [{ ...keyed, capabilities: { ...keyed.capabilities, harnesses: [harness], harnessKeys: { [harness]: [] } } }],
+        adasRun,
+        blocked({ harness }, { inDocker: true, secrets })
+      )?.why
+
+    expect(inDocker('claude')).toContain('no API key for claude while the Workspace blocks subscription logins')
+    expect(inDocker('claude', 'CLAUDE_CODE_OAUTH_TOKEN')).toContain('no API key for claude')
+    expect(inDocker('claude', 'ANTHROPIC_API_KEY')).toBeUndefined()
+    expect(inDocker('codex')).toContain('no API key for codex')
+    expect(inDocker('codex', 'OPENAI_API_KEY')).toBeUndefined()
+  })
+
+  test('goes by the keys outside vm for a macOS project, which runs in srt', () => {
+    const mac = signedIn('ada', ['api_key'])
+    const withPlatform = { ...mac, capabilities: { ...mac.capabilities, projectPlatforms: ['macos' as const] } }
+    const step = { ...blocked(claude), projectPlatform: 'macos' } as const
+
+    expect(unrunnable([withPlatform], adasRun, step)?.why).toContain('has no API key for claude')
+    expect(
+      unrunnable(
+        [{ ...withPlatform, capabilities: { ...withPlatform.capabilities, harnessKeys: { claude: [] } } }],
+        adasRun,
+        step
+      )
+    ).toBeUndefined()
   })
 })
 

@@ -49,6 +49,33 @@ describe('trustClaudeWorkspace', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect('approves a Step’s own API key beside the answers already there, and never one its owner refused', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const home = yield* fs.makeTempDirectoryScoped()
+      const key = 'sk-ant-api03-a-key-that-is-long-enough'
+      const end = key.slice(-20)
+
+      const save = (answers: RuntimeType.JsonObject) =>
+        Effect.flatMap(encodePrettyJsonString({ customApiKeyResponses: answers }), json =>
+          fs.writeFileString(`${home}/.claude.json`, json)
+        )
+
+      yield* save({ approved: ['one'], rejected: ['other'] })
+      yield* trustClaudeWorkspace(home, '/runs/attempt', key)
+      yield* trustClaudeWorkspace(home, '/runs/attempt', key)
+      expect(yield* readConfig(home)).toMatchObject({
+        customApiKeyResponses: { approved: ['one', end], rejected: ['other'] }
+      })
+
+      yield* save({ approved: [], rejected: [end] })
+      const refused = yield* Effect.flip(trustClaudeWorkspace(home, '/runs/other', key))
+
+      expect(String(refused)).toContain('refused')
+      expect(yield* readConfig(home)).toEqual({ customApiKeyResponses: { approved: [], rejected: [end] } })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   // KIT-458: Steps launching Claude together each wrote `.claude.json` from a read made before another's write.
   it.effect('keeps the trust of every workspace when Steps launch together', () =>
     Effect.gen(function* () {

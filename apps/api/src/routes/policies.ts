@@ -71,7 +71,7 @@ const runIn = <A, E, HandlerContext extends object>(
 }
 
 const rule =
-  "Name one level: `level: workspace`, `teamId` or `runId`. The Workspace's take an owner or admin, a Team's who may change its network hosts, and a Run's who may answer its Questions. Only a person may, never an agent. A repository sets its own in its kitman.config.ts, as `sandbox.webSearch: 'blocked'`."
+  "Name one level: `level: workspace`, `teamId` or `runId`. The Workspace's take an owner or admin, a Team's who may change its network hosts, and a Run's who may answer its Questions. Only a person may, never an agent. A repository sets its own in its kitman.config.ts, as `sandbox.webSearch: 'blocked'` or `sandbox.subscriptions: 'blocked'`."
 
 export const PolicyRoutes = new Elysia({ tags: ['Policies'] })
   .get(
@@ -122,7 +122,7 @@ export const PolicyRoutes = new Elysia({ tags: ['Policies'] })
       body: standard(PolicyQuery),
       response: { 200: standardResponse(PolicyBlockSummary) },
       detail: {
-        description: `Blocks a policy, such as \`webSearch\`, for the Runs of the Workspace, a Team or a Run, from each one's next Step on. No level below can lift it. ${rule} Audited.`
+        description: `Blocks a policy for the Runs of the Workspace, a Team or a Run: \`webSearch\`, or \`subscriptions\`, which leaves their agents only API keys to sign in with. It holds from each one's next Step on. No level below can lift it. ${rule} Audited.`
       }
     }
   )
