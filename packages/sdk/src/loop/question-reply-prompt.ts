@@ -134,7 +134,7 @@ export const formatReplyPrompt = ({
 
   if (decision.drafts !== undefined)
     sections.push(
-      `## Drafted options\n\nThis Question accepts drafted options. Draft one only when the person's reply asks for or implies an option not already offered, with its label, consequence, and an answer inside this schema:\n\n\`\`\`json\n${JSON.stringify(decision.drafts.schema, null, 2)}\n\`\`\``
+      `## Drafted options\n\nThis Question accepts drafted options. Draft one only when the person's reply asks for or implies an option not already offered, with its label and consequence (plus an optional preview block). The Question's drafts schema is:\n\n\`\`\`json\n${JSON.stringify(decision.drafts.schema, null, 2)}\n\`\`\``
     )
   else
     sections.push(

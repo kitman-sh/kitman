@@ -679,18 +679,29 @@ export const questionThreadStore = ({ db, noticed }: StoreContext): QuestionThre
 
         const { run } = yield* requireRunLease(tx, lease)
 
-        const [owner] = yield* tx
+        const [existing] = yield* tx
+          .select({
+            id: questions.id,
+            workspaceId: questions.workspaceId,
+            teamId: questions.teamId,
+            status: questions.status
+          })
+          .from(questions)
+          .where(and(eq(questions.id, decision.id), eq(questions.runId, run.id)))
+          .for('update')
+          .limit(1)
+
+        if (existing === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+        // A late or retried `started` after the Question settled or closed must never leave it stuck writing.
+        if (state === 'started' && existing.status !== 'open') return
+
+        yield* tx
           .update(questions)
           .set({ askerWriting: state === 'started', updatedAt: sql`${questions.updatedAt}` })
-          .where(and(eq(questions.id, decision.id), eq(questions.runId, run.id)))
-          .returning({ workspaceId: questions.workspaceId, teamId: questions.teamId })
+          .where(eq(questions.id, existing.id))
 
-        if (owner === undefined) return yield* new ApplicationNotFoundError('Question not found')
-
-        yield* announceIn(tx, decision, owner, {
-          type: LiveEventTypes.DecisionAskerWriting,
-          data: { kind: 'decision_asker_writing', operation: 'changed', ...payloadBase(owner), decision, state }
-        })
+        yield* announceQuestionWritingIn(tx, existing, state)
       })
     )
 })

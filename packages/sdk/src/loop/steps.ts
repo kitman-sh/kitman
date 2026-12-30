@@ -1262,19 +1262,56 @@ const readTaskForReply = Effect.map(Effect.serviceOption(LoopRunContext), ctx =>
 })
 
 const recordWriting = (replyStep: string, questionId: string, state: AskerWritingState) =>
-  namedActivity(
-    Activity.make({
-      name: `asker_writing/${replyStep}/${state === 'started' ? 'start' : 'end'}`,
-      success: Schema.Void,
-      error: StepFailed,
-      execute: Effect.flatMap(LoopHost, host =>
-        host.recordAskerWriting({
-          step: replyStep,
-          decision: { ref: 'question', id: questionId },
-          state
+  Effect.gen(function* () {
+    const exit = yield* Effect.exit(
+      namedActivity(
+        Activity.make({
+          name: `asker_writing/${replyStep}/${state === 'started' ? 'start' : 'end'}`,
+          success: Schema.Void,
+          error: StepFailed,
+          execute: Effect.flatMap(LoopHost, host =>
+            host.recordAskerWriting({
+              step: replyStep,
+              decision: { ref: 'question', id: questionId },
+              state
+            })
+          )
         })
       )
-    })
+    )
+
+    if (Exit.isFailure(exit)) {
+      const lost = journalLoss(exit.cause)
+
+      if (lost !== undefined) return yield* Effect.die(lost)
+
+      if (isUnfinished(exit))
+        return yield* Effect.failCause(Cause.fromReasons<never>(exit.cause.reasons.filter(Cause.isInterruptReason)))
+    }
+  })
+
+const storeAskerReply = (
+  replyStep: string,
+  activityName: string,
+  input: {
+    readonly questionId: string
+    readonly words: string
+    readonly draft?: OptionDraft
+    readonly idempotencyKey: string
+  }
+) =>
+  Effect.exit(
+    namedActivity(
+      Activity.make({
+        name: activityName,
+        success: Schema.Struct({
+          messageId: Schema.String,
+          draftedOptionId: Schema.optionalKey(Schema.String)
+        }),
+        error: StepFailed,
+        execute: Effect.flatMap(LoopHost, host => host.recordAskerReply({ step: replyStep, ...input }))
+      })
+    )
   )
 
 const runReplyAgentStep = <Out>(
@@ -1375,27 +1412,12 @@ const runReplyTurn = (options: {
           (agentExit.value as { readonly draft?: OptionDraft }).draft
         : undefined
 
-    const storeExit = yield* Effect.exit(
-      namedActivity(
-        Activity.make({
-          name: `asker_reply/${options.replyStep}`,
-          success: Schema.Struct({
-            messageId: Schema.String,
-            draftedOptionId: Schema.optionalKey(Schema.String)
-          }),
-          error: StepFailed,
-          execute: Effect.flatMap(LoopHost, host =>
-            host.recordAskerReply({
-              step: options.replyStep,
-              questionId: options.questionId,
-              words,
-              ...(draft === undefined ? undefined : { draft }),
-              idempotencyKey: `reply:${options.messageId}`
-            })
-          )
-        })
-      )
-    )
+    const storeExit = yield* storeAskerReply(options.replyStep, `asker_reply/${options.replyStep}`, {
+      questionId: options.questionId,
+      words,
+      ...(draft === undefined ? undefined : { draft }),
+      idempotencyKey: `reply:${options.messageId}`
+    })
 
     if (Exit.isFailure(storeExit)) {
       const lost = journalLoss(storeExit.cause)
@@ -1408,13 +1430,45 @@ const runReplyTurn = (options: {
         )
     }
 
-    options.conversation.push({
-      by: 'asker',
-      words,
-      ...(draft === undefined || !Exit.isSuccess(storeExit) || storeExit.value.draftedOptionId === undefined
-        ? undefined
-        : { draft })
-    })
+    let storedWords = words
+
+    let draftedAccepted =
+      draft !== undefined && Exit.isSuccess(storeExit) && storeExit.value.draftedOptionId !== undefined
+
+    // If storing the reply failed (e.g., draft limit refusal) on an open Question, record the fallback instead.
+    if (Exit.isFailure(storeExit)) {
+      const error = Cause.squash(storeExit.cause)
+      const isClosed = Schema.is(StepFailed)(error) && error.code === 'question_not_open'
+
+      if (!isClosed) {
+        const fallbackExit = yield* storeAskerReply(options.replyStep, `asker_reply_fallback/${options.replyStep}`, {
+          questionId: options.questionId,
+          words: fallbackReplyWords,
+          idempotencyKey: `reply-fallback:${options.messageId}`
+        })
+
+        if (Exit.isFailure(fallbackExit)) {
+          const lost = journalLoss(fallbackExit.cause)
+
+          if (lost !== undefined) return yield* Effect.die(lost)
+
+          if (isUnfinished(fallbackExit))
+            return yield* Effect.failCause(
+              Cause.fromReasons<never>(fallbackExit.cause.reasons.filter(Cause.isInterruptReason))
+            )
+        } else {
+          storedWords = fallbackReplyWords
+          draftedAccepted = false
+        }
+      }
+    }
+
+    if (Exit.isSuccess(storeExit) || storedWords === fallbackReplyWords)
+      options.conversation.push({
+        by: 'asker',
+        words: storedWords,
+        ...(draft === undefined || !draftedAccepted ? undefined : { draft })
+      })
 
     yield* recordWriting(options.replyStep, options.questionId, 'ended')
   })
@@ -1452,12 +1506,22 @@ const askDecision = (name: string, asked: AnyDecision) =>
     const conversation: ReplyConversationEntry[] = []
 
     for (let round = 1; ; round++) {
-      const answeredBefore = yield* Effect.provideService(engine.deferredResult(deferred), ParkSinks, [])
-
-      if (Option.isSome(answeredBefore)) return yield* settleDecisionAnswer(name, asked, yield* answeredBefore.value)
-
       const replyStep = `${name}/reply:${round}`
       const replyWait = eventDeferred(replyStep)
+      const answeredBefore = yield* Effect.provideService(engine.deferredResult(deferred), ParkSinks, [])
+
+      if (Option.isSome(answeredBefore)) {
+        const priorReply = yield* Effect.provideService(engine.deferredResult(replyWait), ParkSinks, [])
+
+        if (Option.isSome(priorReply) && Exit.isSuccess(priorReply.value)) {
+          const replyAgent = agentWorkDeferred(replyStep, 1)
+          const agentDone = yield* Effect.provideService(engine.deferredResult(replyAgent), ParkSinks, [])
+
+          if (Option.isNone(agentDone)) yield* stopReplyWait(name, replyStep, replyAgent.name)
+        }
+
+        return yield* settleDecisionAnswer(name, asked, yield* answeredBefore.value)
+      }
 
       yield* launch(
         replyWait,

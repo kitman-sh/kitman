@@ -196,7 +196,7 @@ const nextUnseenQuestionReply = (
 
     if (wait.event !== questionRepliedEvent || !RuntimeType.isString(questionId)) return undefined
 
-    const [next] = yield* tx
+    const candidates = yield* tx
       .select({ id: events.id, data: events.payloadJson, subject: events.subjectJson })
       .from(events)
       .where(
@@ -214,24 +214,26 @@ const nextUnseenQuestionReply = (
         )
       )
       .orderBy(asc(events.receivedAt), asc(events.sequence))
-      .limit(1)
+      .limit(50)
 
-    if (next === undefined) return undefined
+    for (const next of candidates) {
+      const data = RuntimeType.isJsonObject(next.data) ? next.data : {}
 
-    const data = RuntimeType.isJsonObject(next.data) ? next.data : {}
+      const visible = yield* eventSeenIn(
+        tx,
+        {
+          workspaceId: run.workspaceId,
+          eventType: questionRepliedEvent,
+          payload: { data: next.data },
+          ...(next.subject === null ? undefined : { subject: next.subject })
+        },
+        run.teamId
+      )
 
-    const visible = yield* eventSeenIn(
-      tx,
-      {
-        workspaceId: run.workspaceId,
-        eventType: questionRepliedEvent,
-        payload: { data: next.data },
-        ...(next.subject === null ? undefined : { subject: next.subject })
-      },
-      run.teamId
-    )
+      if (visible) return { id: next.id, type: questionRepliedEvent, data }
+    }
 
-    return visible ? { id: next.id, type: questionRepliedEvent, data } : undefined
+    return undefined
   })
 
 export const eventWaitsStore = ({ db, noticed }: StoreContext): EventWaitsStore => ({
