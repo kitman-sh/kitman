@@ -185,6 +185,7 @@ const entryText = (limit: number) => {
     when 'file' then concat(${event} ->> 'change', ' ', ${event} ->> 'path')
     when 'lifecycle' then ${event} ->> 'state'
     when 'secret_refused' then concat(${event} ->> 'host', ': ', ${event} ->> 'reason')
+    when 'command_out_of_memory' then concat('ran out of memory: ', ${event} ->> 'command')
     when 'network_host_refused' then concat('refused ', ${event} ->> 'host', ': ', ${event} ->> 'reason')
     when 'no_web_search' then concat('web search blocked at ', ${event} ->> 'level')
     when 'private_hosts_ignored' then concat('private hosts ignored by ', ${event} ->> 'sandbox')
@@ -195,7 +196,7 @@ const entryText = (limit: number) => {
 
 const entryError = sql<boolean>`(
   (${transcriptEntries.eventJson} ->> 'kind' = 'tool_result' and ${transcriptEntries.eventJson} ->> 'isError' = 'true')
-  or ${transcriptEntries.eventJson} ->> 'kind' in ('secret_refused', 'harness_error')
+  or ${transcriptEntries.eventJson} ->> 'kind' in ('secret_refused', 'command_out_of_memory', 'harness_error')
   or (${transcriptEntries.eventJson} ->> 'kind' = 'lifecycle' and ${transcriptEntries.eventJson} ->> 'state' = 'failed')
 )`
 

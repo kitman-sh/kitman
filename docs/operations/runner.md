@@ -239,8 +239,8 @@ the last 20 sizes, or, with fewer than 3, a careful default where that is larger
 what is expected and the highest seen, for the repositories you may read
 ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
 
-An Environment for a Verification, a measure or a `command` Step gets its share of the
-Runner's memory, or what its work is expected to need when that is more, in whole GiB.
+An Environment for a Verification, a measure, a `command` Step, an agent Step or an
+`after-merge` gets its share of the Runner's memory, or what its work is expected to need when that is more, in whole GiB.
 It never gets more than the machine's memory less what the Runner keeps free: 2 GiB or a
 tenth, whichever is more.
 
@@ -258,6 +258,21 @@ ran out of memory, which is no failed check:
 - A `command` Step is not run again, since it may have had effects outside. It ends
   `interrupted` with the reason `out_of_memory`, and a `build` with the `images` it had
   pushed. When its setup ran out, the command had not begun, and it is offered again.
+
+Agent Steps and Loop programs in `vm` go on with at least twice the memory too, up to
+three times in all, using none of their attempts. After that, or when no Runner gives
+more, they fail with `out_of_memory` and what they had:
+
+- An agent Step ran out when the kernel ended its Harness, or the machine ended its VM.
+  It goes on from its last checkpoint, which the Runner saves once more if the VM still runs.
+- A command of the agent that the kernel ended does not stop the Step. The Transcript
+  names the command and the memory the Environment has, and the next Step of that
+  repository is expected to need at least twice as much.
+- An `after-merge` starts again in a new Environment on the same Runner, from the same
+  merged checkout. One that still runs out counts as failed, and the Step's agent is told.
+- A Loop program goes on from its journal. Later programs of its Run start with the raised
+  memory. Those of other Runs start with 1 GiB, as nothing is learned from it. Resuming
+  or retrying a failed Run counts its three times anew, and keeps the raised memory.
 
 A container that hits a limit the project set on it fails its check, as anywhere else.
 
@@ -887,7 +902,7 @@ the machine needs none.
   as a FIFO are left out too. A change of over 100 MiB is not saved.
 - A Step that merges or applies a change starts over from the Runner's merge or apply, with a new session: its checkpoint
   cannot hold a merge that is open.
-- When the Environment is lost, the Step is given back and goes on as the same attempt from its last checkpoint, in a new
+- When the Environment is lost, or [ran out of memory](#the-engine), the Step is given back and goes on as the same attempt from its last checkpoint, in a new
   Environment, on any Runner that can run it. A lost Runner's Step does so as a new attempt. Neither uses one of the
   Step's attempts, but a Step lost on 3 different Runners, or 20 times, fails. An Output that was submitted before the
   loss and not delivered has to be submitted again. A Step whose Environment did not open, as while the Engine is away, is
@@ -935,7 +950,7 @@ A shared Runner whose `sandbox` is `vm` runs each Loop program in an Environment
 `docker` for them. While its VMs do not start, as `sandbox_missing` then says, it uses `docker` or `srt` where it has one. A personal Runner's programs stay
 a process of its owner.
 
-- The Environment has 1 GiB of memory and one processor, starts from the default image, and is deleted when the program ends. It
+- The Environment has 1 GiB of memory, or more once a program of the Run ran out of it, and one processor. It starts from the default image, and is deleted when the program ends. It
   has the `kitman` program and the Loop's bundle, both read-only, and no checkout, Snapshot, Docker or Harness. A Runner from a
   checkout needs the [`kitman` built for it](#harnesses-in-environments).
 - It reaches Kitman's API and storage and the hosts the Loop declares, through [Egress](#egress). A Loop that opens the network
@@ -949,7 +964,7 @@ a process of its owner.
   finds none has one made for it. The spare is used once, and until then it is no Environment that runs: an update does not wait
   for it, and one Environment may always start beside it.
 - A program waits for [memory](#memory-for-one-more-environment) as other work in an Environment does: it is expected to need
-  1 GiB.
+  1 GiB, or the raised memory of its Run, for which the spare is too small.
 - Before work is held back for memory, the Runner deletes the spare and asks Kitman again with the memory that frees. It makes
   another once nothing is held back and there is room for it beside the memory it keeps free. It keeps none while Egress is down, the disk is nearly
   full or its Environments are over their [budget](#disk-for-environments), an update has stopped its claims, or another

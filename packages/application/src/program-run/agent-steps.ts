@@ -145,8 +145,10 @@ import {
   type EnvironmentClaim,
   holdUnlessItFits,
   offeredOutsideEnvironments,
-  sizeInEnvironment
+  sizeInEnvironment,
+  unitFitsAfterOutOfMemory
 } from './environment-room'
+import { recordOutOfMemory } from './out-of-memory'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { resolveRunStepRouting, routedThatCanRun, runnerMeetsFleetBestForAttempt } from './model-routing'
 import {
@@ -836,6 +838,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
         ? sql`false`
         : inArray(sql`${stepAttempts.launchJson}->>'sandbox'`, [...input.sandboxBackends])
     ),
+    or(needsNoEnvironment, unitFitsAfterOutOfMemory(input, 'agents', startedIn('vm'))),
     // None of these runs in `vm`, as `agentStepRunSandbox` says of them.
     not(and(startedIn('vm'), or(requiresSandbox, agentStepNeedColumns.onSubscription, forcedIntoSrt)) ?? sql`false`),
     offeredOutsideEnvironments(input, 'agents', {
@@ -1113,7 +1116,7 @@ export const agentStepsStore = ({
               .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
 
           const sizeOf = (
-            attempt: StepAttempt,
+            { attempt, unit }: LeasedAgentStep,
             harness: string | undefined,
             {
               runSandbox,
@@ -1124,7 +1127,8 @@ export const agentStepsStore = ({
               ? sizeInEnvironment(tx, input, 'agents', {
                   work: { kind: 'agent' },
                   repoBindingId: attempt.repoBindingId,
-                  runSandbox
+                  runSandbox,
+                  ranOutAtMib: unit.outOfMemoryJson?.memoryMib
                 })
               : Effect.undefined
 
@@ -1234,7 +1238,7 @@ export const agentStepsStore = ({
             yield* holdUnlessItFits(
               input,
               { workUnitId, runId, step },
-              yield* sizeOf(offered.attempt, offer?.choice.harness ?? launchJson?.harness, {
+              yield* sizeOf(offered, offer?.choice.harness ?? launchJson?.harness, {
                 runSandbox,
                 subscriptionsBlockedBy
               })
@@ -1343,7 +1347,7 @@ export const agentStepsStore = ({
               : yield* baselineBranchIn(tx, { runId: run.id, repoBindingId: repoBinding.id })
 
           const claimedPlatform = yield* projectPlatformOf(tx, attempt)
-          const expected = yield* sizeOf(attempt, harness, { runSandbox: run.sandbox, subscriptionsBlockedBy })
+          const expected = yield* sizeOf(claimed, harness, { runSandbox: run.sandbox, subscriptionsBlockedBy })
 
           return {
             attempt,
@@ -1460,7 +1464,19 @@ export const agentStepsStore = ({
             const now = yield* currentDate
 
             if (attempt?.status === 'waiting') {
-              if (crashed?.environmentLost === true) {
+              if (crashed?.outOfMemory !== undefined) {
+                const unit = yield* requireLease(tx, lease, 'agent_step')
+                yield* forgetLostOutput(tx, attempt, now)
+                const failure = yield* recordOutOfMemory(tx, unit, crashed.outOfMemory, now)
+
+                if (failure !== undefined)
+                  return yield* settleAgentStep(
+                    tx,
+                    attempt,
+                    { status: 'failed', reason: failure, code: 'out_of_memory' },
+                    now
+                  )
+              } else if (crashed?.environmentLost === true) {
                 const unit = yield* requireLease(tx, lease, 'agent_step')
                 const failure = yield* environmentLost(tx, { attempt, unit }, now)
 
@@ -2259,6 +2275,17 @@ export const lockExpiredAgentSteps = (tx: Transaction, now: Date) =>
     .for('update', { skipLocked: true })
     .limit(100)
 
+/** Forgets an Output from the workspace that was lost, as the checkpoint does not have it. Finished work is at its ref. */
+const forgetLostOutput = (tx: Transaction, attempt: StepAttempt, now: Date) =>
+  attempt.submittedOutputJson === null || attempt.launchJson?.finishedWork === true
+    ? Effect.void
+    : Effect.asVoid(
+        tx
+          .update(stepAttempts)
+          .set({ submittedOutputJson: null, updatedAt: now })
+          .where(eq(stepAttempts.id, attempt.id))
+      )
+
 /**
  * Records that the attempt's Environment was lost, for which the attempt goes on elsewhere, and gives why the Step should
  * end instead, when its losses say so.
@@ -2267,12 +2294,7 @@ const environmentLost = (tx: Transaction, { attempt, unit }: LeasedAgentStep, no
   Effect.gen(function* () {
     if (unit.leaseOwnerId === null) return undefined
 
-    // An Output came from the workspace that was lost, not from the checkpoint. Finished work is at its ref.
-    if (attempt.submittedOutputJson !== null && attempt.launchJson?.finishedWork !== true)
-      yield* tx
-        .update(stepAttempts)
-        .set({ submittedOutputJson: null, updatedAt: now })
-        .where(eq(stepAttempts.id, attempt.id))
+    yield* forgetLostOutput(tx, attempt, now)
 
     return yield* recordLoss(tx, lossOf({ attempt, unit }, unit.leaseOwnerId), now, lostEnvironment)
   })
@@ -2358,7 +2380,12 @@ const startNextAttempt = (
     if (retry === undefined) return undefined
     const reset = launchJson === null ? undefined : nextReset(launchJson, now)
     const wakeAt = reset === undefined || (notBefore !== undefined && notBefore > reset) ? notBefore : reset
-    const [retryUnit] = yield* insertAgentStepUnit(tx, retry, { fencingToken: unit.fencingToken, wakeAt })
+
+    const [retryUnit] = yield* insertAgentStepUnit(tx, retry, {
+      fencingToken: unit.fencingToken,
+      wakeAt,
+      outOfMemoryJson: unit.outOfMemoryJson
+    })
 
     return retryUnit === undefined ? undefined : { attempt: retry, unit: retryUnit }
   })

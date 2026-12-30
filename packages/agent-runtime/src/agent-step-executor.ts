@@ -75,8 +75,9 @@ import {
   type Git,
   type RepositoryGit
 } from './checkout-git'
+import type { CommandOutOfMemory } from './agent-backend'
 import { type KeptLogins, LoginInCommit, loginGuard, type LoginGuard } from './login-guard'
-import { ChangeNotBroughtBack, type CheckEnvironmentLost } from './check-environment'
+import { ChangeNotBroughtBack, CheckEnvironmentLost } from './check-environment'
 import { preparing } from './checks-under-way'
 import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing } from './merged-change'
@@ -2284,7 +2285,9 @@ export type AgentStepRun = (
   /** Records in the Step's Transcript a request its proxy refused for carrying a Secret reference. */
   refused: (refusal: SecretRefusal) => Effect.Effect<void>,
   /** Marks that the Harness started. */
-  launched: Effect.Effect<void>
+  launched: Effect.Effect<void>,
+  /** Records in the Step's Transcript a command of the agent that its Environment had no memory for. */
+  outOfMemory: (ended: CommandOutOfMemory) => Effect.Effect<void>
 ) => Effect.Effect<
   | { readonly status: 'finished' }
   | {
@@ -3284,6 +3287,17 @@ const stepAttempt =
               )
             )
 
+      const endCheckpointing = checkpointing === undefined ? Effect.void : Fiber.interrupt(checkpointing)
+
+      // The retry continues from a last checkpoint, which Kitman records only while this attempt holds its lease.
+      const lastCheckpoint = Effect.uninterruptible(checkpoint(true)).pipe(
+        Effect.catch(error =>
+          controlFailureKind(error) === 'stale_lease'
+            ? Effect.logDebug('runner_last_checkpoint_skipped', error.message)
+            : Effect.logWarning('runner_last_checkpoint_failed', error.message)
+        )
+      )
+
       const transcripts = input.transcripts
       const earlierSend = resending.get(work.id)
       resending.delete(work.id)
@@ -3575,7 +3589,11 @@ const stepAttempt =
                     attemptScope
                   )
                 )
-          )
+          ),
+          ({ command, memoryMib }) =>
+            relay === undefined
+              ? Effect.void
+              : relay.record([{ kind: 'command_out_of_memory', command: command.slice(0, 1_000), memoryMib }])
         )
         .pipe(
           Effect.raceFirst(stalled),
@@ -3658,10 +3676,16 @@ const stepAttempt =
                 }).pipe(Effect.timeout('5 seconds'), Effect.ignore)
               )
             })
+          ),
+          // Only its Harness may have been ended for memory, and what the agent did is on this machine then.
+          Effect.tapError(error =>
+            error instanceof CheckEnvironmentLost && error.outOfMemoryMib !== undefined
+              ? Effect.andThen(endCheckpointing, lastCheckpoint)
+              : Effect.void
           )
         )
 
-      if (checkpointing !== undefined) yield* Fiber.interrupt(checkpointing)
+      yield* endCheckpointing
 
       const spent =
         tokens === undefined || !launched
@@ -3679,14 +3703,7 @@ const stepAttempt =
       const deliversOutput = refused !== undefined && (yield* outputSubmitted)
 
       if (ran.status !== 'finished' && !deliversOutput) {
-        // The retry continues from a last checkpoint, which Kitman records only while this attempt holds its lease.
-        yield* Effect.uninterruptible(checkpoint(true)).pipe(
-          Effect.catch(error =>
-            controlFailureKind(error) === 'stale_lease'
-              ? Effect.logDebug('runner_last_checkpoint_skipped', error.message)
-              : Effect.logWarning('runner_last_checkpoint_failed', error.message)
-          )
-        )
+        yield* lastCheckpoint
 
         // The host enforces no block, and a provider that names a limit was reached.
         const explained = (summary: string, hold: HarnessHold['reason'] | undefined) => {

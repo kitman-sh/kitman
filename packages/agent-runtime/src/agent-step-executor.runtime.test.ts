@@ -1372,10 +1372,8 @@ describe.concurrent('agentStepExecutor', () => {
           rootDir,
           checkpoints: kept,
           heartbeat: () => Effect.succeed({ settled: done }),
-          runAgent: (unit, worktree, session, steered, refused, launched) =>
-            runAgent(unit, worktree, session, steered, refused, launched).pipe(
-              Effect.tap(() => Effect.sync(() => (done = true)))
-            )
+          runAgent: (unit, worktree, session, ...hooks) =>
+            runAgent(unit, worktree, session, ...hooks).pipe(Effect.tap(() => Effect.sync(() => (done = true))))
         })(work(origin))
       }
 

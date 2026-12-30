@@ -23,6 +23,7 @@ import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Option from 'effect/Option'
+import * as Queue from 'effect/Queue'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
@@ -34,7 +35,7 @@ import * as Schema from 'effect/Schema'
 import { SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { TestClock } from 'effect/testing'
-import { AgentBackend, type AgentBackendRequest } from './agent-backend'
+import { AgentBackend, type AgentBackendRequest, type CommandOutOfMemory } from './agent-backend'
 import { kitmanTestImage } from './check-engine.test-support'
 import type { AgentForgeAccess } from './agent-forge'
 import { makeCheckEnvironments } from './check-environments'
@@ -42,6 +43,7 @@ import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-san
 import { Engine, GiB } from './environment/engine'
 import { engineFiles } from './environment/engine-files'
 import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
+import { makeFakeKernel } from './environment/memory-watch.test-support'
 import * as stepEnvironmentModule from './environment/step-environment'
 import type { StepEnvironments } from './environment/step-environment'
 import { harnessAdapter } from './harness-adapters'
@@ -233,8 +235,16 @@ const backendLayer = (
   fileSystem?: FileSystem.FileSystem,
   stepProcesses: Layer.Layer<StepProcesses> = stepProcessesLayer.pipe(Layer.provide(BunServices.layer)),
   overrides: Partial<Parameters<typeof herdrCoreAgentBackendLayer>[0]> = {}
-) =>
-  herdrCoreAgentBackendLayer({
+) => {
+  const services = Layer.merge(
+    BunServices.layer,
+    Layer.effect(
+      ChildProcessSpawner.ChildProcessSpawner,
+      Effect.map(ChildProcessSpawner.ChildProcessSpawner, core.reachedThrough)
+    ).pipe(Layer.provide(BunServices.layer))
+  )
+
+  return herdrCoreAgentBackendLayer({
     teardownDelayMs: 0,
     briefAckMs: 100,
     blockedGraceMs: 50,
@@ -256,8 +266,9 @@ const backendLayer = (
     Layer.provide(core.layer),
     Layer.provide(stepProcesses),
     Layer.provide(fileSystem === undefined ? Layer.empty : Layer.succeed(FileSystem.FileSystem, fileSystem)),
-    Layer.provide(BunServices.layer)
+    Layer.provide(services)
   )
+}
 
 const execute = (
   core: FakeCore,
@@ -3327,7 +3338,8 @@ describe("a Step's Secrets", () => {
   const ranInEnvironment = (
     { forge, ...launch }: Partial<AgentBackendRequest['launch']> & { readonly forge?: AgentForgeAccess },
     overrides: Partial<AgentBackendRequest> = {},
-    memory = makeInMemoryEngine()
+    memory = makeInMemoryEngine(),
+    core = fakeCore()
   ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -3347,15 +3359,15 @@ describe("a Step's Secrets", () => {
             harnesses: { claude: { version: '2.0.0', program: '/opt/kitman/claude' } },
             kitman: '/opt/kitman/kitman'
           }),
-        budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * 1024 ** 3 }),
+        budget: () => Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * 1024 ** 3 }),
         image: kitmanTestImage
       }
 
       const configDir = `${directory}/config`
       yield* fs.makeDirectory(configDir)
 
-      yield* executeWith(
-        fakeCore(),
+      const outcome = yield* executeWith(
+        core,
         withLaunch(
           {
             brief: { ...brief, harness: 'claude' },
@@ -3383,8 +3395,126 @@ describe("a Step's Secrets", () => {
         )
       )
 
-      return { memory, home: yield* fs.readFileString(`${configDir}/home/.claude.json`) }
+      return { memory, outcome, home: yield* fs.readFileString(`${configDir}/home/.claude.json`) }
     }).pipe(Effect.scoped)
+
+  it.live('records a command that its Environment had no memory for, once for its processes, and goes on', () =>
+    Effect.gen(function* () {
+      const kernel = makeFakeKernel()
+      const core = fakeCore({ holdsTurn: true })
+      const recorded = yield* Queue.unbounded<CommandOutOfMemory>()
+      const submitted = yield* Ref.make(false)
+
+      const attempt = yield* Effect.forkChild(
+        ranInEnvironment(
+          {},
+          {
+            executionTimeoutMs: 30_000,
+            settled: Ref.get(submitted),
+            recordOutOfMemory: ended => Effect.asVoid(Queue.offer(recorded, ended))
+          },
+          makeInMemoryEngine({ run: kernel.run }),
+          core
+        )
+      )
+
+      yield* core.answered('terminal.send')
+      yield* kernel.end({
+        pid: 200,
+        name: 'node',
+        command: 'node /usr/bin/tsc --token ghp_0123456789abcdefghijABCDEFGHIJ012345'
+      })
+      yield* kernel.end({ pid: 201, name: 'node', command: 'node worker.js' })
+      const { command, memoryMib } = yield* Queue.take(recorded)
+
+      expect(memoryMib).toBe(2048)
+      expect(command).toContain('node /usr/bin/tsc')
+      expect(command).not.toContain('ghp_0123456789')
+      expect(attempt.pollUnsafe()).toBeUndefined()
+
+      yield* Ref.set(submitted, true)
+      yield* core.report('t1', 'done')
+      expect(yield* Fiber.join(attempt)).toMatchObject({ outcome: { status: 'settled' } })
+      expect(yield* Queue.size(recorded)).toBe(0)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('records a command ended for memory just before its Step settled', () =>
+    Effect.gen(function* () {
+      const kernel = makeFakeKernel({ watchedAfter: '1 second' })
+      const core = fakeCore({ holdsTurn: true })
+      const recorded: CommandOutOfMemory[] = []
+
+      const attempt = yield* Effect.forkChild(
+        ranInEnvironment(
+          {},
+          {
+            executionTimeoutMs: 30_000,
+            settled: Effect.succeed(true),
+            recordOutOfMemory: ended => Effect.sync(() => void recorded.push(ended))
+          },
+          makeInMemoryEngine({ run: kernel.run }),
+          core
+        )
+      )
+
+      yield* core.answered('terminal.send')
+      yield* kernel.end({ pid: 200, name: 'node', command: 'node /usr/bin/tsc' })
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toMatchObject({ outcome: { status: 'settled' } })
+      expect(recorded).toEqual([{ command: 'node /usr/bin/tsc', memoryMib: 2048 }])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives a Step back whose Harness was ended for memory, with the memory it had, and records no command', () =>
+    Effect.gen(function* () {
+      const kernel = makeFakeKernel()
+      const core = fakeCore({ holdsTurn: true })
+      const recorded: CommandOutOfMemory[] = []
+
+      const attempt = yield* Effect.forkChild(
+        ranInEnvironment(
+          {},
+          {
+            executionTimeoutMs: 30_000,
+            settled: Effect.succeed(false),
+            recordOutOfMemory: ended => Effect.sync(() => void recorded.push(ended))
+          },
+          makeInMemoryEngine({ run: kernel.run }),
+          core
+        )
+      )
+
+      yield* core.answered('terminal.send')
+      yield* kernel.end({ pid: 100_001, name: 'claude', command: '/opt/kitman/claude' })
+      yield* core.exit('t1')
+
+      expect((yield* Fiber.join(attempt)).outcome).toEqual({
+        status: 'unreported',
+        reason: 'environment_lost: its Harness ran out of memory with 2 GiB',
+        outOfMemoryMib: 2048
+      })
+      expect(recorded).toEqual([])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives a Step back whose VM the machine ended for memory, with the memory it had', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const core = fakeCore({ holdsTurn: true })
+
+      const attempt = yield* Effect.forkChild(
+        ranInEnvironment({}, { executionTimeoutMs: 30_000, settled: Effect.succeed(false) }, memory, core)
+      )
+
+      yield* core.answered('terminal.send')
+      yield* memory.kill('environment-1', 'out_of_memory')
+      yield* core.exit('t1')
+
+      expect((yield* Fiber.join(attempt)).outcome).toMatchObject({ status: 'unreported', outOfMemoryMib: 2048 })
+    }).pipe(Effect.provide(BunServices.layer))
+  )
 
   it.live("has Egress swap the Runner's key at Anthropic's API alone, and the Step's Secrets at their own hosts", () =>
     Effect.gen(function* () {
@@ -3583,7 +3713,7 @@ describe("a Step's Secrets", () => {
                   harnesses: { claude: { version: '2.0.0', program: '/opt/kitman/claude' } },
                   kitman: '/opt/kitman/kitman'
                 }),
-              budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * 1024 ** 3 }),
+              budget: () => Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * 1024 ** 3 }),
               image: kitmanTestImage,
               snapshots: owner => {
                 seenOwners.push(owner)

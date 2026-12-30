@@ -356,7 +356,7 @@ const runSubscriptionStep = Effect.fnUntraced(function* (options: {
     environments,
     certificate: Effect.succeed(authority.certificate),
     harnesses,
-    budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 1024 ** 3 }),
+    budget: () => Effect.succeed({ nanoCpus: 2e9, memoryBytes: 1024 ** 3 }),
     image,
     login: { directory: loginDir, file: 'claude.json' }
   }

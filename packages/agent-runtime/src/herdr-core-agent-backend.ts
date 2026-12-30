@@ -92,6 +92,7 @@ import {
   verifyQueueUrlVariable,
   type VerificationQueueAccess
 } from './local-verification-queue'
+import type { EndedForMemory } from './environment/memory-watch'
 import { environmentLostOutcome, openStepEnvironment, type StepEnvironments } from './environment/step-environment'
 import { tempDirectoryScoped } from './temp-directory'
 import { parseSecretRefusals, type SecretRefusal, secretRefusalLog, type SecretRegistry } from './secret-proxy'
@@ -890,6 +891,7 @@ const openedEnvironment = (
       configDir: hostConfigDir,
       policy,
       secrets: secrets.held,
+      expectedMemoryMib: request.expectedMemoryMib,
       launch: { ...request.launch, secrets: referenced.references }
     })
 
@@ -1020,8 +1022,18 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     const environment = opened.success
 
+    /** The process of the Harness, once its terminal runs. */
+    let harnessPid: number | null | undefined
+
+    // The kernel keeps 15 characters of a program's name.
+    const isHarness = ({ pid, name }: EndedForMemory) =>
+      Predicate.isNumber(harnessPid) && pid !== undefined
+        ? pid === harnessPid
+        : name === environment?.harness.split('/').at(-1)?.slice(0, 15)
+
     /** `outcome`, unless the Environment was lost, which is the likelier cause of any failure in it. */
-    const unlessLost = (outcome: AgentBackendOutcome) => Effect.as(environment?.requireRunning ?? Effect.void, outcome)
+    const unlessLost = (outcome: AgentBackendOutcome) =>
+      Effect.as(environment?.requireRunning(isHarness) ?? Effect.void, outcome)
 
     const workspace = environment?.workspace ?? request.workspace.path
     const core = environment?.core ?? options.core
@@ -1539,11 +1551,13 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     )
 
     /** `outcome`, once what the agent did is on this machine. */
-    const finished = (outcome: AgentBackendOutcome) =>
+    const finished = (outcome: AgentBackendOutcome, waitForMemory = true) =>
       Effect.gen(function* () {
         if (environment === undefined || outcome.status === 'canceled') return outcome
 
-        if (outcome.status !== 'settled') yield* environment.requireRunning
+        if (outcome.status === 'settled') {
+          if (waitForMemory) yield* environment.endedForMemoryHandedOn
+        } else yield* environment.requireRunning(isHarness)
 
         return yield* environment.finish.pipe(
           Effect.as(outcome),
@@ -1559,7 +1573,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     if (environment?.isWorking === true && terminalAtWork === undefined && (yield* outputSubmitted)) {
       yield* Effect.ignore(removeLeftTerminals)
 
-      return yield* finished({ status: 'settled' })
+      return yield* finished({ status: 'settled' }, false)
     }
 
     const terminal = yield* Effect.result(
@@ -1578,6 +1592,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     const unseen: Seen = { status: null, turn: 0, end: undefined }
     let address = terminal.success.address
+    harnessPid = terminal.success.pid
 
     const seen = yield* SubscriptionRef.make<Seen>(
       terminalAtWork === undefined
@@ -1602,10 +1617,35 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       yield* stop
       live = false
       yield* SubscriptionRef.set(seen, unseen)
-      address = (yield* launchTerminal).address
+      const started = yield* launchTerminal
+      address = started.address
+      harnessPid = started.pid
       live = true
       following = yield* Effect.forkScoped(follow(core, attempt.id, address, seen))
     })
+
+    const recordEnded = Effect.gen(function* () {
+      if (environment === undefined) return
+      const { memoryMib } = environment
+      let lastEndedAt = Number.NEGATIVE_INFINITY
+
+      return yield* environment.followEndedForMemory(ended =>
+        Effect.gen(function* () {
+          if (isHarness(ended)) return
+          const command = redactCredentials(ended.command)
+          yield* Effect.logWarning('agent_command_out_of_memory', { attempt: attempt.id, command, memoryMib })
+          const now = yield* Clock.currentTimeMillis
+          const goesOn = now - lastEndedAt < options.memoryBurstMs
+          lastEndedAt = now
+
+          // One entry for the many that a command with many processes can lose.
+          if (!goesOn && request.recordOutOfMemory !== undefined)
+            yield* request.recordOutOfMemory({ command, memoryMib })
+        })
+      )
+    })
+
+    yield* Effect.forkScoped(recordEnded)
 
     // The terminal goes with the Step, so this is the only chance to see what stopped it.
     const readScreen = Effect.map(Effect.option(call(connection => connection.read(address))), screen =>

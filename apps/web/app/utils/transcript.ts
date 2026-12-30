@@ -1,5 +1,6 @@
 import type { AgentEvent, TranscriptEntry } from '@kitman/core'
 import {
+  commandOutOfMemoryLine,
   LiveEventTypes,
   loginRemovedLine,
   noWebSearchLine,
@@ -76,6 +77,7 @@ export type TranscriptRow =
   | Row<'answer', { readonly text: string }>
   | Row<'steer', { readonly text: string }>
   | Row<'secret_refused', { readonly reference?: string; readonly host: string; readonly reason: string }>
+  | Row<'command_out_of_memory', { readonly text: string }>
   | Row<'network_host_refused', { readonly text: string }>
   | Row<'no_web_search', { readonly text: string }>
   | Row<'private_hosts_ignored', { readonly text: string }>
@@ -166,6 +168,9 @@ export const transcriptRows = (entries: readonly TranscriptEntry[]): readonly Tr
           host: event.host,
           reason: event.reason
         })
+        break
+      case 'command_out_of_memory':
+        rows.push({ kind: 'command_out_of_memory', key, at, text: commandOutOfMemoryLine(event) })
         break
       case 'network_host_refused':
         rows.push({ kind: 'network_host_refused', key, at, text: refusedNetworkHostText(event) })

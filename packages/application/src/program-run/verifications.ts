@@ -178,6 +178,7 @@ import { manifestOf } from './admission'
 import {
   type EnvironmentClaim,
   holdUnlessItFits,
+  mostMemoryOf,
   offeredOutsideEnvironments,
   sizeInEnvironment,
   verificationSized
@@ -674,13 +675,14 @@ const isReleaseCommandJson = (verification: Pick<Verification, 'commandJson'>) =
  * The work that never ran out of memory, or did with less than the Runner gives an Environment for it: one for the
  * checks its settings run there, and for those `inVmRun` holds for.
  */
-const fitsAfterOutOfMemory = ({ inEnvironments, environmentMemoryMib = 0 }: EnvironmentClaim, inVmRun: SQL) => {
+const fitsAfterOutOfMemory = (claim: EnvironmentClaim, inVmRun: SQL) => {
   const ranOutWith = (mostMib: number) =>
     isVerification(sql`(${runVerifications.outOfMemoryJson}->>'memoryMib')::double precision >= ${mostMib}`)
 
-  return inEnvironments?.includes('checks') === true
-    ? not(ranOutWith(environmentMemoryMib))
-    : or(not(ranOutWith(0)), and(inVmRun, not(ranOutWith(environmentMemoryMib))))
+  return or(
+    not(ranOutWith(mostMemoryOf(claim, 'checks'))),
+    and(inVmRun, not(ranOutWith(claim.environmentMemoryMib ?? 0)))
+  )
 }
 
 const deploysTag = (verification: Pick<Verification, 'commandJson' | 'deployJson'>) =>

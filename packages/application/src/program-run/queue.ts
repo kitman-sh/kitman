@@ -85,6 +85,8 @@ import {
   poolOf,
   drainWaits,
   onlineRunnersIn,
+  openNetwork,
+  ranOutAtMib,
   runsHeldBy,
   takesBesideSlots,
   takesNeed,
@@ -118,9 +120,6 @@ export const launchable = sql<readonly AgentChoice[]>`CASE
   WHEN ${stepAttempts.startedAt} IS NOT NULL AND ${workUnits.leaseId} IS NULL THEN ${launchedChoice}
   ELSE coalesce(${stepAttempts.launchJson}->'choices', ${launchedChoice})
 END`
-
-/** The Run's Loop reaches the open network, so a shared Runner runs its orchestration only in docker. */
-const openNetwork = sql<boolean>`coalesce(jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)), false)`
 
 const stepLaunch = (row: {
   readonly choices: readonly AgentChoice[]
@@ -187,12 +186,17 @@ const workNeed = (
     readonly emulatesBuild: boolean
     readonly namedDeploy: Parameters<typeof verificationNeed>[0]['namedDeploy']
     readonly outOfMemory: Parameters<typeof verificationNeed>[0]['outOfMemory']
+    readonly ranOutAtMib: number | null
   }
 ): WorkNeed => {
+  const ranOut = row.ranOutAtMib === null ? undefined : { ranOutAtMib: row.ranOutAtMib }
+
   switch (row.kind) {
     case 'orchestration':
-      return { kind: 'orchestration', openNetwork: row.openNetwork, environment: 'programs' }
-    case 'agent_step':
+      return { kind: 'orchestration', openNetwork: row.openNetwork, environment: 'programs', ...ranOut }
+    case 'agent_step': {
+      const environment = agentStepEnvironment(row)
+
       return {
         kind: 'agent_step',
         pool: resourcePool(row.resourceClass),
@@ -200,10 +204,13 @@ const workNeed = (
         sandbox: row.sandbox,
         capabilities: agentStepCapabilities(row),
         projectPlatform: row.stepPlatform,
-        ...agentStepEnvironment(row),
+        ...(environment.environment === undefined ? undefined : ranOut),
+        ...environment,
         ...agentStepRunSandbox(row),
         ...loginNeeds(row)
       }
+    }
+
     case 'verification':
       return verificationNeed(row)
   }
@@ -293,6 +300,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           ...agentStepNeedColumns,
           toolless: sql<boolean | null>`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`,
           openNetwork,
+          ranOutAtMib,
           readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,
           readerIsMember,
           ...verificationNeedColumns

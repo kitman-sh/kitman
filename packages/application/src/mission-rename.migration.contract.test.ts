@@ -148,6 +148,9 @@ const missionDeliveryGrantsMigration = await Effect.runPromise(migrationNamed('m
 /** Adds the branch syncs the Mission's delivery reads. */
 const branchSyncsMigration = await Effect.runPromise(migrationNamed('branch_syncs'))
 
+/** Adds the Work Unit column an orchestration insert writes. */
+const workUnitOutOfMemoryMigration = await Effect.runPromise(migrationNamed('work_unit_out_of_memory'))
+
 /** Adds the Run column every read and write of a Run names, and the Verification column a retry reads. */
 const runSandboxMigration = await Effect.runPromise(migrationNamed('run_sandbox'))
 
@@ -389,7 +392,8 @@ contract('the Mission rename runbook', () => {
     runnerLoginsMigration,
     runSandboxMigration,
     blockPoliciesMigration,
-    subscriptionPolicyMigration
+    subscriptionPolicyMigration,
+    workUnitOutOfMemoryMigration
   ]
 
   const check = run(missionCutoverCheck([]))

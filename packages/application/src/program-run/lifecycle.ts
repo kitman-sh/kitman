@@ -57,7 +57,14 @@ import { runFromRow } from '../run.service'
 import { runSettledIn } from '../oversight'
 import { runSettledEventIn } from '../run-events'
 import { claimsSettledIn, dropClaimWaitsIn } from './claims'
-import { type EnvironmentClaim, holdUnlessItFits, leavesOut, sizeInEnvironment } from './environment-room'
+import {
+  type EnvironmentClaim,
+  holdUnlessItFits,
+  leavesOut,
+  sizeInEnvironment,
+  unitFitsAfterOutOfMemory
+} from './environment-room'
+import { releaseProgramOutOfMemory } from './out-of-memory'
 import { discardUploads } from '../run-file-uploads'
 import { claimableRun, leaseHolderServes, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, failRunSteers } from '../steering'
@@ -251,6 +258,7 @@ export const offeredOrchestration = (
     // One stuck on its last lease is left for the sweep, which fails its Run.
     or(isNull(workUnits.leaseExpiresAt), and(lte(workUnits.leaseExpiresAt, now), not(onLastLease))),
     leavesOut(input, 'programs') ? sql`false` : undefined,
+    unitFitsAfterOutOfMemory(input, 'programs'),
     input.personalOwnerUserId !== undefined ||
       ((input.sandboxBackends ?? []).includes('docker') && input.inEnvironments?.includes('programs') !== true)
       ? undefined
@@ -606,7 +614,8 @@ export const lifecycleStore = ({
                 const expected = yield* sizeInEnvironment(tx, input, 'programs', {
                   work: { kind: 'program' },
                   repoBindingId: null,
-                  runSandbox: null
+                  runSandbox: null,
+                  ranOutAtMib: candidate.outOfMemoryJson?.memoryMib
                 })
 
                 if (held === undefined)
@@ -693,13 +702,24 @@ export const lifecycleStore = ({
     heartbeat: (lease, leaseDurationSeconds) => heartbeatLease(db, lease, 'orchestration', leaseDurationSeconds),
     release: (lease, crashed) =>
       Effect.gen(function* () {
+        // Its own transaction, after the Work Unit's: the Run's lock comes before its orchestration Work Unit's.
+        const vacated = (runId: string) =>
+          db.transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, runId, now))).pipe(noticed)
+
+        const ranOut = crashed?.outOfMemory
+
+        if (ranOut !== undefined) {
+          const { runId, failure } = yield* db.transaction(tx => releaseProgramOutOfMemory(tx, lease, ranOut))
+
+          if (failure !== undefined) return { exhausted: true, failureSummary: failure }
+          yield* vacated(runId)
+
+          return { exhausted: false }
+        }
+
         const released = yield* releaseLease(db, lease, 'orchestration', crashed !== undefined)
 
-        // Its own transaction, after the Work Unit's: the Run's lock comes before its orchestration Work Unit's.
-        if (!released.exhausted)
-          yield* db
-            .transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, released.runId, now)))
-            .pipe(noticed)
+        if (!released.exhausted) yield* vacated(released.runId)
 
         if (!released.exhausted || crashed === undefined) return { exhausted: released.exhausted }
 

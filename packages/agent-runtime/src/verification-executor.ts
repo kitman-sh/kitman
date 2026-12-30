@@ -150,6 +150,7 @@ import {
   CheckEnvironmentLost,
   CheckRanOutOfMemory,
   checkRepository,
+  environmentMemoryMibOf,
   readingLockfile,
   setupScript,
   runFileVariables,
@@ -212,6 +213,8 @@ import type { DockerSandbox } from './docker-sandbox'
 import { type EngineValue, EnvironmentImage } from './environment/engine'
 import type { EngineFiles } from './environment/engine-files'
 import { setupCommandName } from './environment/reported-size'
+import { environmentBudget, mostEnvironmentMemoryMib } from './environment-memory'
+import { afterOutOfMemory } from '@kitman/core/runner-size'
 import {
   type EnvironmentSnapshots,
   secretNamedIn,
@@ -366,11 +369,11 @@ type ImageBuildPlace = EnvironmentSandbox | { readonly noVmNow: string } | undef
 /** What a command or check holds its Secrets as: values, or references that its sandbox's proxy or its Egress swaps. */
 type SecretsHeld = 'values' | 'for_proxy' | 'for_egress'
 
-/** Tells Kitman that an Environment for `work` is wanted, then waits until the Runner has room for it. */
-const wantedWithRoom = ({ reports, room }: EnvironmentSandbox, work: UnclaimedWork) =>
+/** Tells Kitman that `work` wants an Environment, then waits for room: `memoryMib` if that may exceed its claim's. */
+const wantedWithRoom = ({ reports, room }: EnvironmentSandbox, work: UnclaimedWork, memoryMib?: number) =>
   Effect.gen(function* () {
     const wanted = yield* reports?.want(work) ?? Effect.undefined
-    yield* room?.reserve(work) ?? Effect.void
+    yield* room?.reserve(memoryMib === undefined ? work : { ...work, memoryMib }) ?? Effect.void
 
     return wanted
   })
@@ -3314,12 +3317,23 @@ const removeUntracked = (worktree: string, files: readonly string[]) =>
     { discard: true }
   )
 
+/** What an Environment for `after-merge` may have of the machine's memory. */
+type AfterMergeMemory = {
+  /** What Kitman expects it to need for a repository; undefined while it does not say. */
+  readonly expectedMemoryMib: (repoBindingId: string) => Effect.Effect<number | undefined>
+  readonly machineMemoryBytes: number
+}
+
+/** An `after-merge` command that runs out of memory this many times counts as failed. */
+const afterMergeOutOfMemoryLimit = 3
+
 /**
  * Runs a base sync's `after-merge` command in its agent Step's worktree, in the sandbox and network a check gets, after
  * preparing it with the target's `setup` command or its own devcontainer or lockfiles, as `verify` does. Tracked files
  * the install changed are put back before the command, and what else it left that git does not ignore is removed after,
  * so the push commits only what the command changed. A shared Runner without a sandbox refuses it, as it refuses checks.
- * In an Environment all of that happens to a copy of the worktree, which gets only what a command that exits 0 changed.
+ * In an Environment all of that happens to a copy of the worktree, which gets only what a command that exits 0 changed. One
+ * that runs out of memory there runs again in another with more, as far as this machine has it.
  */
 export const afterMergeRunner =
   (
@@ -3329,124 +3343,152 @@ export const afterMergeRunner =
     budget?: VerificationBudget,
     systemdScope?: VerificationSystemdOptions,
     processes?: WorkProcesses,
-    followHosts?: FollowNetworkHosts
+    followHosts?: FollowNetworkHosts,
+    memory?: AfterMergeMemory
   ): AfterMergeRun =>
-  (work, repositoryNetwork, worktree, command, args, setup) =>
-    Effect.gen(function* () {
-      const { repoBinding } = work
+  (work, repositoryNetwork, worktree, command, args, setup) => {
+    const { repoBinding } = work
 
-      if (repoBinding === undefined) return yield* new AfterMergeUnrun({ message: 'The Step has no repository' })
+    if (repoBinding === undefined) return new AfterMergeUnrun({ message: 'The Step has no repository' })
 
-      const inEnvironment = vmOf(chosen)
-      const sandbox = inEnvironment === undefined ? outsideEnvironment(chosen) : undefined
+    const inEnvironment = vmOf(chosen)
 
-      if (sandbox !== undefined && sandbox.backend === undefined)
-        return yield* new AfterMergeUnrun({ message: 'A shared Runner runs commands only in `srt` or `docker`.' })
+    const ranWith = (budget: VerificationBudget | undefined, ranOut: boolean) =>
+      Effect.gen(function* () {
+        const sandbox = inEnvironment === undefined ? outsideEnvironment(chosen) : undefined
 
-      const fs = yield* FileSystem.FileSystem
-      const path = yield* Path.Path
-      const cache = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-cache-' })
-      const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-files-' })
-      const inherited = yield* inheritedEnvironment(srtInheritedEnv)
+        if (sandbox !== undefined && sandbox.backend === undefined)
+          return yield* new AfterMergeUnrun({ message: 'A shared Runner runs commands only in `srt` or `docker`.' })
 
-      const { hosts, privateHosts } = withHosts(work, repositoryNetwork)
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const cache = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-cache-' })
+        const filesDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-after-merge-files-' })
+        const inherited = yield* inheritedEnvironment(srtInheritedEnv)
 
-      const sandboxedWork = {
-        id: work.id,
-        runId: work.runId,
-        repoBinding,
-        ...(work.storageOrigin === undefined ? undefined : { storageOrigin: work.storageOrigin }),
-        ...(hosts === undefined ? undefined : { hosts }),
-        ...(privateHosts === undefined ? undefined : { privateHosts }),
-        ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
-      }
+        const { hosts, privateHosts } = withHosts(work, repositoryNetwork)
 
-      const wanted =
-        inEnvironment === undefined
-          ? undefined
-          : yield* wantedWithRoom(inEnvironment, {
-              kind: 'after_merge',
-              workUnitId: work.id,
-              repoBindingId: repoBinding.id
-            })
+        const sandboxedWork = {
+          id: work.id,
+          runId: work.runId,
+          repoBinding,
+          ...(work.storageOrigin === undefined ? undefined : { storageOrigin: work.storageOrigin }),
+          ...(hosts === undefined ? undefined : { hosts }),
+          ...(privateHosts === undefined ? undefined : { privateHosts }),
+          ...(work.blockedHosts === undefined ? undefined : { blockedHosts: work.blockedHosts })
+        }
 
-      const opened =
-        inEnvironment === undefined
-          ? undefined
-          : yield* openEnvironment(
-              inEnvironment,
-              'after_merge',
-              { ...work, repoBinding },
-              repositoryNetwork,
-              followHosts,
-              budget,
-              {
-                clone: (yield* gitAt(worktree)('rev-parse', '--path-format=absolute', '--git-common-dir')).trim(),
-                worktrees: [worktree],
-                branches: [
-                  repoBinding.defaultTargetBranch,
-                  ...(work.mergeTarget === undefined ? [] : [work.mergeTarget])
-                ]
-              },
-              { onStarted: wanted?.started }
-            )
+        const wanted =
+          inEnvironment === undefined
+            ? undefined
+            : yield* wantedWithRoom(
+                inEnvironment,
+                { kind: 'after_merge', workUnitId: work.id, repoBindingId: repoBinding.id },
+                ranOut && budget !== undefined ? environmentMemoryMibOf(budget) : undefined
+              )
 
-      const run = checkRunner(
-        sandboxedWork,
-        processes ?? (yield* workProcessesByEnvironment),
-        opened ?? sandbox,
-        cache,
-        inherited,
-        threadBudget,
-        hostDocker,
-        budget,
-        systemdScope
-      )(worktree)
+        const opened =
+          inEnvironment === undefined
+            ? undefined
+            : yield* openEnvironment(
+                inEnvironment,
+                'after_merge',
+                { ...work, repoBinding },
+                repositoryNetwork,
+                followHosts,
+                budget,
+                {
+                  clone: (yield* gitAt(worktree)('rev-parse', '--path-format=absolute', '--git-common-dir')).trim(),
+                  worktrees: [worktree],
+                  branches: [
+                    repoBinding.defaultTargetBranch,
+                    ...(work.mergeTarget === undefined ? [] : [work.mergeTarget])
+                  ]
+                },
+                { onStarted: wanted?.started }
+              )
 
-      const { script, env } = commandScript(command.command, args)
+        const run = checkRunner(
+          sandboxedWork,
+          processes ?? (yield* workProcessesByEnvironment),
+          opened ?? sandbox,
+          cache,
+          inherited,
+          threadBudget,
+          hostDocker,
+          budget,
+          systemdScope
+        )(worktree)
 
-      const afterMerge = run({
-        command: script,
-        cwd: path.join(worktree, command.workingDirectory ?? '.'),
-        filesDir,
-        env,
-        timeout: Duration.millis(commandTimeoutMillisDefault)
-      })
+        const { script, env } = commandScript(command.command, args)
 
-      if (opened !== undefined) {
-        const { environment } = opened
-        yield* setUp(worktree, run, setup, directoriesOf([command]), environment)
-        yield* environment.startChange(worktree)
+        const afterMerge = run({
+          command: script,
+          cwd: path.join(worktree, command.workingDirectory ?? '.'),
+          filesDir,
+          env,
+          timeout: Duration.millis(commandTimeoutMillisDefault)
+        })
+
+        if (opened !== undefined) {
+          const { environment } = opened
+          yield* setUp(worktree, run, setup, directoriesOf([command]), environment)
+          yield* environment.startChange(worktree)
+          const ran = yield* afterMerge
+
+          if (ran.exitCode === 0) yield* environment.bringChange(worktree)
+
+          return ran
+        }
+
+        yield* installIn(worktree, run, setup)
+        yield* gitAt(worktree)('reset', '--hard', '--quiet', 'HEAD')
+
+        const installed = yield* untrackedFiles(worktree)
         const ran = yield* afterMerge
 
-        if (ran.exitCode === 0) yield* environment.bringChange(worktree)
+        const left = new Set(yield* untrackedFiles(worktree))
+        yield* removeUntracked(
+          worktree,
+          installed.filter(file => left.has(file))
+        )
 
         return ran
+      }).pipe(
+        Effect.scoped,
+        Effect.mapError(error =>
+          error instanceof AfterMergeUnrun ||
+          error instanceof ChangeNotBroughtBack ||
+          error instanceof CheckEnvironmentLost ||
+          error instanceof CheckRanOutOfMemory
+            ? error
+            : new AfterMergeUnrun({ message: error.message })
+        )
+      )
+
+    if (inEnvironment === undefined) return Effect.catchTag(ranWith(budget, false), 'CheckRanOutOfMemory', Effect.die)
+
+    return Effect.gen(function* () {
+      let expected = yield* memory?.expectedMemoryMib(repoBinding.id) ?? Effect.undefined
+
+      for (let times = 1; ; times += 1) {
+        const given =
+          budget === undefined || memory === undefined
+            ? budget
+            : environmentBudget(budget, { expectedMemoryMib: expected, machineMemoryBytes: memory.machineMemoryBytes })
+
+        const ran = yield* ranWith(given, times > 1).pipe(Effect.catchTag('CheckRanOutOfMemory', Effect.succeed))
+
+        if (!(ran instanceof CheckRanOutOfMemory)) return ran
+        const mostMib = memory === undefined ? 0 : mostEnvironmentMemoryMib(memory.machineMemoryBytes)
+
+        if (times === afterMergeOutOfMemoryLimit || mostMib <= ran.memoryMib)
+          return { exitCode: undefined, output: ran.message }
+        yield* Effect.logWarning('after_merge_out_of_memory', { workUnitId: work.id, memoryMib: ran.memoryMib })
+        expected = afterOutOfMemory({ memoryMib: 0 }, ran.memoryMib).memoryMib
       }
-
-      yield* installIn(worktree, run, setup)
-      yield* gitAt(worktree)('reset', '--hard', '--quiet', 'HEAD')
-
-      const installed = yield* untrackedFiles(worktree)
-      const ran = yield* afterMerge
-
-      const left = new Set(yield* untrackedFiles(worktree))
-      yield* removeUntracked(
-        worktree,
-        installed.filter(file => left.has(file))
-      )
-
-      return ran
-    }).pipe(
-      Effect.scoped,
-      Effect.mapError(error =>
-        error instanceof AfterMergeUnrun ||
-        error instanceof ChangeNotBroughtBack ||
-        error instanceof CheckEnvironmentLost
-          ? error
-          : new AfterMergeUnrun({ message: error.message })
-      )
-    )
+    })
+  }
 
 /** Interpreters whose first operand is the file they run, and the options that give them code to run instead. */
 const interpreterInlineOptions = new Map<string, readonly string[]>([

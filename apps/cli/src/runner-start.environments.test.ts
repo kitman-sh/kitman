@@ -222,8 +222,9 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
   const kvmOpen = { kind: 'open' } as const
   const withKey = { ANTHROPIC_API_KEY: 'fake-key' }
 
-  for (const { runner, ownership = personal, env = withKey, kvm = kvmOpen, runs } of [
+  for (const { runner, ownership = personal, env = withKey, kvm = kvmOpen, checkSandbox = 'vm', runs } of [
     { runner: 'a personal Runner with the key', runs: ['agents', 'checks'] },
+    { runner: 'a Runner with the key whose checks are set to srt', checkSandbox: 'srt', runs: ['agents'] },
     { runner: 'a shared Runner with the key', ownership: team, runs: ['agents', 'checks'] },
     { runner: 'a Runner without the key', env: {}, runs: ['checks'] },
     { runner: 'a Runner on a subscription login', env: { CLAUDE_CODE_OAUTH_TOKEN: 'fake-login' }, runs: ['checks'] },
@@ -233,13 +234,14 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
     readonly ownership?: typeof personal | typeof team
     readonly env?: Readonly<Record<string, string>>
     readonly kvm?: KvmAccess
+    readonly checkSandbox?: 'vm' | 'srt'
     readonly runs: readonly RunnerVmWork[]
   }[])
     it.effect(`says what ${runner} runs in vm: ${runs.length === 0 ? 'nothing' : runs.join(' and ')}`, () =>
       cliTest(
         () =>
           Effect.gen(function* () {
-            const kitman = fakeKitman(withSettings(() => ({ sandbox: 'vm', checkSandbox: 'vm' }), { ownership }))
+            const kitman = fakeKitman(withSettings(() => ({ sandbox: 'vm', checkSandbox }), { ownership }))
             yield* storeRunnerCredential
             const rpc = yield* fakeRunnerRpc(undefined)
             const here = yield* engineRunningHere()
@@ -274,6 +276,7 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
               checkSandbox: inVm('checks') ? 'vm' : 'srt'
             })
             expect(last?.capabilities.sandboxBackends.includes('vm')).toBe(inVm('agents'))
+            expect(last?.capabilities.environmentMemoryMib !== undefined).toBe(runs.length > 0)
             expect(last?.capabilities.runs.sandboxBackends.includes('vm')).toBe(inVm('agents'))
             // It has no Claude Code of its own, which an Environment brings.
             expect(last?.capabilities.harnesses.includes('claude')).toBe(inVm('agents'))
@@ -363,6 +366,7 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
       harnesses: Schema.Array(Schema.String),
       sandboxBackends: Backends,
       harnessWaysInVm: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+      environmentMemoryMib: Schema.optionalKey(Schema.Finite),
       runs: Schema.Struct({ sandboxBackends: Backends })
     })
   })

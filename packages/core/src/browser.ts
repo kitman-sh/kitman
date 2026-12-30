@@ -62,6 +62,8 @@ export {
 
 export { noWebSearchLine } from './policy'
 
+export { commandOutOfMemoryLine } from './run-queue'
+
 export { loginRemovedLine } from './transcript'
 
 export { openNetworkIgnoredLine, privateHostsIgnoredLine, refusedNetworkHostText } from './network-host'

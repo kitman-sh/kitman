@@ -348,6 +348,9 @@ const environmentSize = (budget: VerificationBudget = verificationBudget({ compu
   memory: GiB.make(Math.min(1024, Math.max(2, Math.ceil(budget.memoryMaxBytes / gibibyte))))
 })
 
+/** The memory an Environment made with `budget` has. */
+export const environmentMemoryMibOf = (budget: VerificationBudget) => environmentSize(budget).memory * 1024
+
 /** What an Environment for `spec` may connect to by Kitman's newest list. */
 const networkNow = ({ network, listed }: Pick<CheckEnvironmentSpec, 'network' | 'listed'>) =>
   Effect.map(SubscriptionRef.get(listed), ({ allowed, blocked }): EnvironmentNetwork => {
@@ -1005,11 +1008,17 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     /** Whether Egress may still swap what an earlier attempt's script held. */
     let mayHoldSecrets = spec.left !== undefined
 
-    /** What of the Verification runs as `name`, when it is run again with more memory once it runs out of that. */
-    const runAgainWithMore = (name: string | undefined) =>
-      spec.work.kind === 'after_merge' || spec.work.kind === 'preparation'
-        ? undefined
-        : (sizedWork({ work: spec.work, name }) ?? { kind: 'setup' as const })
+    /** What runs as `name`, when it is run again with more memory once it runs out of that. */
+    const runAgainWithMore = (name: string | undefined): SizedWork | undefined => {
+      switch (spec.work.kind) {
+        case 'preparation':
+          return undefined
+        case 'after_merge':
+          return { kind: 'after_merge' }
+        default:
+          return sizedWork({ work: spec.work, name }) ?? { kind: 'setup' }
+      }
+    }
 
     const setupWork = runAgainWithMore(setupCommandName)
 

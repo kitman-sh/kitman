@@ -10,6 +10,7 @@ import {
   type ProgramCrash
 } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { inGib } from '@kitman/core/run-queue'
 import { programHostsEnv, undeclaredHostsEnv } from '@kitman-sh/sdk/program'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
@@ -45,7 +46,12 @@ export type KitWorkUnit = OrchestrationWorkUnit & {
 export type ProgramSandbox = { readonly runner: RunnerStatePaths } & (
   | { readonly backend: 'srt'; readonly srtCommand?: SrtCommand }
   | { readonly backend: 'docker'; readonly docker: DockerSandbox; readonly runnerId: string }
-  | { readonly backend: 'vm'; readonly environments: ProgramEnvironments }
+  | {
+      readonly backend: 'vm'
+      readonly environments: ProgramEnvironments
+      /** What the program is expected to need, where that is more than one gets by itself. */
+      readonly memoryMib?: number
+    }
   | { readonly backend: undefined }
 )
 
@@ -57,6 +63,13 @@ const keepEnd = (kept: KeptOutput, text: string): KeptOutput =>
   kept.text.length + text.length <= programCrashOutputChars
     ? { text: kept.text + text, cut: kept.cut }
     : { text: (kept.text + text).slice(-programCrashOutputChars), cut: true }
+
+type ProgramRan = {
+  readonly ended: { readonly code: number | undefined } | { readonly stopped: string }
+  readonly output: KeptOutput
+  /** The memory its Environment had, when the program ended because that had no more. */
+  readonly ranOutWithMib?: number | undefined
+}
 
 /** Kitman redacts `output` before it shows any of it, as only a whole Secret value or credential is recognised. */
 const crash = (reason: string, output: KeptOutput): ProgramCrash => {
@@ -79,6 +92,7 @@ const sandboxFailed = (error: Error) =>
 /** Runs a program in an Environment of its own. One that is lost under it stopped it, and still gives what it wrote. */
 const ranInEnvironment = (input: {
   readonly environments: ProgramEnvironments
+  readonly memoryMib: number | undefined
   readonly work: KitWorkUnit
   readonly file: string
   readonly network: EnvironmentNetwork
@@ -90,12 +104,14 @@ const ranInEnvironment = (input: {
     const { engine } = environments
     let output: KeptOutput = { text: '', cut: false }
     let hasStarted = false
+    let ranOutWithMib: number | undefined
 
     const ended = yield* Effect.gen(function* () {
-      const { id, kitman, bundle } = yield* environments.forProgram(
+      const { id, kitman, bundle, memoryMib } = yield* environments.forProgram(
         { runId: work.runId, workUnitId: work.id },
         input.network,
-        input.file
+        input.file,
+        input.memoryMib
       )
 
       yield* lost(engine.writeFile(id, stdinFile, new TextEncoder().encode(input.stdin)))
@@ -114,9 +130,22 @@ const ranInEnvironment = (input: {
       yield* Stream.runForEach(engine.follow(command), event =>
         Effect.sync(() => {
           if (CommandEvent.$is('Output')(event)) output = keepEnd(output, decoder.decode(event.bytes, { stream: true }))
-          else code = event.exit.exitCode
+          else {
+            code = event.exit.exitCode
+
+            if (event.exit.outOfMemory === true) ranOutWithMib = memoryMib
+          }
         })
-      ).pipe(lost)
+      ).pipe(
+        lost,
+        Effect.tapError(({ engineAway }) =>
+          engineAway === true
+            ? Effect.void
+            : Effect.map(environments.vmLoss(id), loss => {
+                if (loss === 'out_of_memory') ranOutWithMib = memoryMib
+              })
+        )
+      )
 
       return { code }
     }).pipe(
@@ -130,7 +159,7 @@ const ranInEnvironment = (input: {
 
     if (!('code' in ended) || ended.code !== 0) yield* Effect.logWarning('runner_program_output', output.text)
 
-    return { ended, output }
+    return { ended, output, ranOutWithMib }
   })
 
 /** Waits for the Runner's own output to take a chunk, so a slow sink holds the program back rather than filling memory. */
@@ -206,7 +235,7 @@ export const programProcessExecutor =
         [undeclaredHostsEnv]: sandbox === undefined ? 'warn' : 'fail'
       }
 
-      const { ended, output } =
+      const { ended, output, ranOutWithMib }: ProgramRan =
         sandbox === undefined
           ? yield* Effect.gen(function* () {
               const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -247,6 +276,7 @@ export const programProcessExecutor =
           : sandbox.backend === 'vm'
             ? yield* ranInEnvironment({
                 environments: sandbox.environments,
+                memoryMib: sandbox.memoryMib,
                 work,
                 file,
                 network: {
@@ -350,11 +380,18 @@ export const programProcessExecutor =
       yield* Effect.logWarning('runner_program_exited_unsettled', { workUnitId: work.id, ...ended })
 
       const reason =
-        'code' in ended
-          ? `it exited with code ${ended.code}${ended.code === 0 ? ' without settling its Work Unit' : ''}`
-          : `it stopped before it exited: ${ended.stopped}`.slice(0, 500)
+        ranOutWithMib !== undefined
+          ? `it ran out of memory with ${inGib(ranOutWithMib)}`
+          : 'code' in ended
+            ? `it exited with code ${ended.code}${ended.code === 0 ? ' without settling its Work Unit' : ''}`
+            : `it stopped before it exited: ${ended.stopped}`.slice(0, 500)
 
-      return { status: 'deferred' as const, crashed: crash(reason, output) }
+      const ranOut =
+        ranOutWithMib === undefined
+          ? undefined
+          : { outOfMemory: { work: { kind: 'program' as const }, memoryMib: ranOutWithMib } }
+
+      return { status: 'deferred' as const, crashed: { ...crash(reason, output), ...ranOut } }
     }).pipe(
       Effect.scoped,
       Effect.catch(error => {

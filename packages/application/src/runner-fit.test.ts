@@ -395,6 +395,29 @@ describe('why no online Runner can run a Work Unit', () => {
     outOfMemory: null
   }
 
+  test('an agent Step that ran out of memory lacks memory only on a Runner that would launch it in an Environment', () => {
+    const ranOut = {
+      kind: 'agent_step',
+      choices: [{ harness: 'claude' }, { harness: 'pi' }],
+      sandbox: null,
+      environment: 'agents',
+      ranOutAtMib: 8192
+    } as const
+
+    const inVm = {
+      ...personal('ada', { harnesses: ['claude'], environmentMemoryMib: 8192 }),
+      inEnvironments: ['agents']
+    } as const
+
+    const onPi = {
+      ...personal('ada', { harnesses: ['pi'], environmentMemoryMib: 8192 }),
+      inEnvironments: ['agents']
+    } as const
+
+    expect(unrunnable([inVm], teamless, ranOut)?.why).toContain('no more than the 8 GiB of memory it ran out of')
+    expect(unrunnable([onPi], teamless, ranOut)).toBeUndefined()
+  })
+
   test('a build for one platform waits for a Runner whose Docker builds on its architecture, which it names', () => {
     const build = { ...verification, deploy: false, deployScriptFound: false, command: true }
     const arm64 = verificationNeed({ ...build, buildPlatform: 'linux/arm64' })

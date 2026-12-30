@@ -551,50 +551,56 @@ describe('a Kit Run as its own process', () => {
       60_000
     )
 
-    it.live('in vm, reports a program whose Environment ends under it stopped, and its Environment lost', () =>
-      run(
-        Effect.gen(function* () {
-          const { runner, bundles } = yield* runnerState
-          const begun = yield* Deferred.make<string>()
+    it.live.each(['vm_exited', 'out_of_memory'] as const)(
+      'in vm, reports a program whose Environment ends under it stopped, and its Environment lost: %s',
+      loss =>
+        run(
+          Effect.gen(function* () {
+            const { runner, bundles } = yield* runnerState
+            const begun = yield* Deferred.make<string>()
 
-          const { engine, memory, process } = yield* programEngine({
-            before: ({ environment, print }) =>
-              print('about to work\n').pipe(
-                Effect.andThen(Deferred.succeed(begun, environment)),
-                Effect.andThen(Effect.never)
-              )
+            const { engine, memory, process } = yield* programEngine({
+              before: ({ environment, print }) =>
+                print('about to work\n').pipe(
+                  Effect.andThen(Deferred.succeed(begun, environment)),
+                  Effect.andThen(Effect.never)
+                )
+            })
+
+            const { environments, programs } = yield* process
+
+            const running = yield* Effect.forkChild(
+              programProcessExecutor({
+                bundles,
+                apiUrl: 'http://127.0.0.1:9',
+                isSettled: () => Effect.succeed(false),
+                sandbox: { backend: 'vm', environments: programs, runner }
+              })(workFor({ digest: built.digest, mode: 'hold' }))
+            )
+
+            const environment = yield* Deferred.await(begun)
+            yield* Effect.sleep('50 millis')
+            yield* memory.kill(environment, loss)
+
+            expect(yield* Fiber.join(running)).toEqual({
+              status: 'deferred',
+              crashed: {
+                reason:
+                  loss === 'vm_exited'
+                    ? expect.stringMatching(/^it stopped before it exited: its Environment was lost: /u)
+                    : 'it ran out of memory with 1 GiB',
+                output: 'about to work',
+                outputCut: false,
+                ...(loss === 'vm_exited' ? undefined : { outOfMemory: { work: { kind: 'program' }, memoryMib: 1024 } })
+              }
+            })
+            expect(yield* engine.list({})).toEqual([])
+
+            const told: unknown[] = []
+            yield* environments.report(ends => Effect.sync(() => void told.push(...ends)))
+            expect(told).toMatchObject([{ workUnitId: 'work-1', end: 'lost', loss }])
           })
-
-          const { environments, programs } = yield* process
-
-          const running = yield* Effect.forkChild(
-            programProcessExecutor({
-              bundles,
-              apiUrl: 'http://127.0.0.1:9',
-              isSettled: () => Effect.succeed(false),
-              sandbox: { backend: 'vm', environments: programs, runner }
-            })(workFor({ digest: built.digest, mode: 'hold' }))
-          )
-
-          const environment = yield* Deferred.await(begun)
-          yield* Effect.sleep('50 millis')
-          yield* memory.kill(environment, 'out_of_memory')
-
-          expect(yield* Fiber.join(running)).toEqual({
-            status: 'deferred',
-            crashed: {
-              reason: expect.stringMatching(/^it stopped before it exited: its Environment was lost: /u),
-              output: 'about to work',
-              outputCut: false
-            }
-          })
-          expect(yield* engine.list({})).toEqual([])
-
-          const told: unknown[] = []
-          yield* environments.report(ends => Effect.sync(() => void told.push(...ends)))
-          expect(told).toMatchObject([{ workUnitId: 'work-1', end: 'lost', loss: 'out_of_memory' }])
-        })
-      )
+        )
     )
 
     it.live(
@@ -679,6 +685,69 @@ describe('a Kit Run as its own process', () => {
             expect(made).toHaveLength(2)
           })
         )
+    )
+
+    it.live(
+      'in vm, replays a program that ran out of memory from its journal with twice the memory, to its Output',
+      () =>
+        run(
+          Effect.gen(function* () {
+            const { runner, bundles } = yield* runnerState
+
+            const { made, process } = yield* programEngine({
+              runsOutOfMemory: ({ environment }) => environment === 'environment-1'
+            })
+
+            const { programs } = yield* process
+            const before = yield* rpcServer
+
+            const attempt = (apiUrl: string, work: KitWorkUnit, settled: boolean, memoryMib?: number) =>
+              programProcessExecutor({
+                bundles,
+                apiUrl,
+                isSettled: () => Effect.succeed(settled),
+                sandbox: {
+                  backend: 'vm',
+                  environments: programs,
+                  runner,
+                  ...(memoryMib === undefined ? undefined : { memoryMib })
+                }
+              })(work)
+
+            const first = yield* attempt(before.apiUrl, workFor({ digest: built.digest, mode: 'write' }), false)
+
+            expect(first).toMatchObject({
+              status: 'deferred',
+              crashed: {
+                reason: 'it ran out of memory with 1 GiB',
+                outOfMemory: { work: { kind: 'program' }, memoryMib: 1024 }
+              }
+            })
+
+            const recorded = yield* Effect.forEach(
+              (yield* before.callsUntil('Suspend')).filter(call => call.rpc === 'RecordActivity'),
+              call => Schema.decodeUnknownEffect(RecordedActivity)(call.payload)
+            )
+
+            const after = yield* rpcServer
+
+            const again = workFor({
+              digest: built.digest,
+              mode: 'write',
+              journal: {
+                activities: Object.fromEntries(recorded.map(entry => [`${entry.name}/${entry.attempt}`, entry.exit])),
+                deferreds: { 'agent_work/write': journalSuccess({ text: 'written' }) }
+              }
+            })
+
+            expect(yield* attempt(after.apiUrl, again, true, 2048)).toEqual({ status: 'settled' })
+            const calls = yield* after.callsUntil('FinishProgram')
+            expect(calls.map(call => call.rpc)).toEqual(['FinishProgram'])
+            expect(calls[0]?.payload).toMatchObject({ outcome: { status: 'completed', output: { text: 'written' } } })
+            expect(made.map(({ memory }) => memory)).toEqual([1, 2])
+          })
+        ),
+      60_000
     )
 
     it.live(

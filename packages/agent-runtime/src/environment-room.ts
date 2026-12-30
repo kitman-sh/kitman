@@ -31,7 +31,11 @@ const answerTime = '2 seconds'
 const answerExpectedFor = roomRecheck
 
 /** Work whose Environment no claim counted memory for. A `command` has a claim, so its Environment is not reported. */
-type ReservedWork = Omit<UnclaimedWork, 'kind'> & { readonly kind: UnclaimedWork['kind'] | 'command' }
+type ReservedWork = Omit<UnclaimedWork, 'kind'> & {
+  readonly kind: UnclaimedWork['kind'] | 'command'
+  /** The memory it is given, when that is more than expected, as after it ran out of memory. */
+  readonly memoryMib?: number
+}
 
 type Served = Pick<EnvironmentWork, 'kind' | 'workUnitId' | 'repoBindingId'>
 
@@ -130,8 +134,8 @@ export const makeEnvironmentRoom = (options: {
     /** When each claim that is not answered was sent, by its key: what one brings is not known yet. */
     const unanswered = new Map<string, number>()
     let reservations = 0
-    /** Those that wait for memory, by their reservation. */
-    const waiting = new Set<string>()
+    /** The Work Unit of each that waits for memory, if it has one, by its reservation. */
+    const waiting = new Map<string, string | undefined>()
     /** Of Environments that neither gives, as those an earlier process of the Runner left, by their work. */
     const found = new Map<string, number>()
 
@@ -197,7 +201,7 @@ export const makeEnvironmentRoom = (options: {
             Effect.orElseSucceed(() => 0)
           )
 
-    /** The memory left for one more Environment, and whether any runs or is about to. */
+    /** The memory left for one more Environment, and the work that runs or is about to. */
     const measure = Effect.gen(function* () {
       const listed = yield* engine.list({ runnerId }).pipe(Effect.timeoutOption(answerTime), Effect.option)
 
@@ -253,8 +257,8 @@ export const makeEnvironmentRoom = (options: {
       const { availableBytes, totalBytes } = options.readMemory()
 
       return {
-        // An Engine that does not say what runs may run something.
-        runsNone: Option.isSome(Option.flatten(listed)) && running.length === 0,
+        /** Undefined when the Engine does not say what runs, as it may run something. */
+        running: Option.isSome(Option.flatten(listed)) ? running : undefined,
         freeMemoryMib: Math.max(
           0,
           Math.floor(
@@ -273,13 +277,24 @@ export const makeEnvironmentRoom = (options: {
         [...unanswered].some(([key, sentAt]) => key !== asker && now - sentAt < Duration.toMillis(answerExpectedFor))
       )
 
+    /** Whether all of `running` waits for memory, and so gives none back before one of them starts. */
+    const onlyWaits = (running: readonly string[]) => {
+      const waits = new Set(waiting.values())
+      const starts = new Set([...unclaimed.values()].map(({ key }) => key))
+
+      return running.every(key => waits.has(key) && !starts.has(key))
+    }
+
     /** What one more Environment may be expected to need now; undefined for no limit. */
-    const limitFor = (asker: string) =>
+    const limitFor = (asker: string, mayStartAlone = false) =>
       Effect.gen(function* () {
         if (yield* isTakenByOthers(asker)) return 0
-        const { runsNone, freeMemoryMib } = yield* measure
+        const { running, freeMemoryMib } = yield* measure
 
-        if (runsNone && [...unanswered.keys()].every(key => key === asker)) return undefined
+        const isNext =
+          running?.length === 0 || (mayStartAlone && running !== undefined && waiting.has(asker) && onlyWaits(running))
+
+        if (isNext && [...unanswered.keys()].every(key => key === asker)) return undefined
 
         return options.pressure().memoryThrottled === true ? 0 : freeMemoryMib
       })
@@ -331,12 +346,12 @@ export const makeEnvironmentRoom = (options: {
       })
 
     /** Why work without a claim, expected to need `memoryMib`, may not start now; undefined when it may. */
-    const waitsFor = (asker: string, kind: ReservedWork['kind'], memoryMib: number) =>
+    const waitsFor = (asker: string, kind: ReservedWork['kind'], memoryMib: number, mayStartAlone = false) =>
       Effect.gen(function* () {
         if (options.pressure().memorySaturated) return 'the host is under memory pressure'
 
         if (kind === 'preparation' && (yield* heldNow).length > 0) return 'claimed work waits for memory before it'
-        const most = yield* limitFor(asker)
+        const most = yield* limitFor(asker, mayStartAlone)
 
         return most === undefined || memoryMib <= most
           ? undefined
@@ -352,6 +367,8 @@ export const makeEnvironmentRoom = (options: {
       })
 
     return {
+      /** What Kitman expects work without a claim to need; undefined while it does not say. */
+      expectedMemoryMib: asked,
       /**
        * Sends a claim with the memory there is for what it may bring, one claim at a time, and keeps what it
        * answers. Work is held back only once the spare is gone too.
@@ -400,14 +417,20 @@ export const makeEnvironmentRoom = (options: {
       finished: (leaseId: string) => Effect.suspend(() => (claimed.delete(leaseId) ? roomChanged : Effect.void)),
       /**
        * Waits until an Environment for `work` fits, and counts what it is expected to need until the scope closes. A
-       * preparation also waits while a claim is held back.
+       * preparation also waits while a claim is held back. Work whose claim was given room needs only what it is given
+       * beyond that, and starts whatever is free once all other work waits too.
        */
-      reserve: ({ kind, ...work }: ReservedWork) =>
+      reserve: ({ kind, memoryMib: given, ...work }: ReservedWork) =>
         Effect.gen(function* () {
           const { workUnitId } = work
 
-          // Its claim was given room already.
-          if (workUnitId !== undefined && [...claimed.values()].some(({ key }) => key === workUnitId)) return
+          const ofClaim = [...claimed.values()].flatMap(({ key, memoryMib }) =>
+            workUnitId !== undefined && key === workUnitId ? [memoryMib] : []
+          )
+
+          const claimedMib = ofClaim.length === 0 ? undefined : Math.max(...ofClaim)
+
+          if (claimedMib !== undefined && (given === undefined || given <= claimedMib)) return
           reservations += 1
           const reservation = `reservation ${reservations}`
 
@@ -419,15 +442,21 @@ export const makeEnvironmentRoom = (options: {
             })
           )
 
-          const memoryMib = (yield* asked({ kind }, work.repoBindingId)) ?? defaultSizeOf({ kind }).memoryMib
+          const memoryMib =
+            claimedMib !== undefined && given !== undefined
+              ? given - claimedMib
+              : Math.max((yield* asked({ kind }, work.repoBindingId)) ?? defaultSizeOf({ kind }).memoryMib, given ?? 0)
 
           let logged = false
 
           const reserved = Effect.gen(function* () {
-            const reason = yield* waitsWithoutSpare(reservation, kind, memoryMib)
+            const hasClaim = claimedMib !== undefined
+
+            if (hasClaim) waiting.set(reservation, workUnitId)
+            const reason = yield* waitsWithoutSpare(reservation, kind, memoryMib, hasClaim)
 
             if (reason !== undefined) {
-              waiting.add(reservation)
+              if (!hasClaim) waiting.set(reservation, undefined)
 
               if (!logged) yield* Effect.logInfo('environment_waits_for_memory', { kind, ...work, reason })
               logged = true
