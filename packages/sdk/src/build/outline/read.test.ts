@@ -1413,6 +1413,26 @@ const raced = name => Effect.gen(function* () {
     expect(taking('yield* Effect.result(Effect.succeed(1))')).toBe('- end')
   })
 
+  it('follows a helper given to pipe that returns the function taking the Effect', () => {
+    const outline = outlineOf(
+      loopOf(`
+      yield* verify('gate', {}).pipe(endedOn('late'))`).replace(
+        'export default',
+        `const endedOn =
+  (name: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.catch(() => ask(name, { prompt: 'p', freeText: true, recommendationReason: 'r' }))
+    )
+
+export default`
+      )
+    )
+
+    expect(outlineText(outline)).toContain('- verify gate  (loop.ts:23)')
+    expect(outlineText(outline)).toContain('  - any failure:\n    - ask late  (loop.ts:9)')
+  })
+
   it('reads the callbacks of matchEffect as the paths its failure and its success take, in the order written', () => {
     const handlers = "{ onSuccess: () => verify('ok', {}), onFailure: () => verify('bad', {}) }"
 
