@@ -4,8 +4,8 @@ import { runJournalActivities, type runs } from '@kitman/db'
 import type { PgTable } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import {
-  blockedMillisDuring,
-  healthLimitMillis,
+  heldUpDuring,
+  heldUpLimit,
   journalRows,
   journalSize,
   kitOutlines,
@@ -53,7 +53,7 @@ describe('the graph of a long-lived PM Run', () => {
             () => outlines.get(loopId)
           ).pipe(Effect.map(drawn => drawn(runId)))
 
-        const { result: graphs, blocked } = yield* blockedMillisDuring(
+        const { result: graphs, heldUp } = yield* heldUpDuring(
           Effect.all(
             [
               graphOf('pm', visionPmJournal, 'vision-pm'),
@@ -66,7 +66,7 @@ describe('the graph of a long-lived PM Run', () => {
         expect(graphs.map(graph => [graph.columns.flat().length, graph.outline !== undefined])).toEqual(
           graphs.map(() => [journalSize, true])
         )
-        expect(blocked).toBeLessThan(healthLimitMillis)
+        expect(heldUp).toBeLessThan(heldUpLimit)
       }).pipe(Effect.provide(BunServices.layer)),
     120_000
   )
