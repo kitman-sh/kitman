@@ -45,7 +45,6 @@ import {
   deployCommandName,
   releaseCommandName,
   releaseCommandRefusal,
-  type ReleaseCommandSpec,
   type ReleaseShippedCommits,
   type Redact,
   type VerificationEvidence,
@@ -270,8 +269,6 @@ export interface VerificationsStore {
        * when its Repository Profile gives none.
        */
       readonly command?: CommandSpec
-      /** Release metadata for a `release` command, kept in `commandJson` without a DB migration. */
-      readonly release?: ReleaseCommandSpec
       /** Precomputed shipped commits for authorizing a `release` command's `act: 'tag'` lease check without forge HTTP calls in Postgres. */
       readonly releaseShips?: ReleaseShippedCommits
     }
@@ -1056,7 +1053,6 @@ export const verificationsStore = ({
                 ...(branch === undefined
                   ? undefined
                   : { branch, ...(runBase === undefined ? undefined : { runBase }) }),
-                ...(launch.release === undefined ? undefined : { release: launch.release }),
                 ...(launch.releaseShips === undefined ? undefined : { releaseShips: launch.releaseShips })
               }
             })

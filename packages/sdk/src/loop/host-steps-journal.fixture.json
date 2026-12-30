@@ -182,6 +182,20 @@
           "revision": "hand-tagged"
         }
       },
+      "prepare_command_release/prepared-release/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "none"
+        }
+      },
+      "verify_command_release/verified-release/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "published",
+          "tag": "1.0.0",
+          "revision": "1111111111111111111111111111111111111111"
+        }
+      },
       "transcripts/transcripts/1": {
         "_tag": "Success",
         "value": {
@@ -865,6 +879,14 @@
       "tag": "0.9.0",
       "revision": "hand-tagged"
     },
+    "preparedRelease": {
+      "status": "none"
+    },
+    "verifiedRelease": {
+      "status": "published",
+      "tag": "1.0.0",
+      "revision": "1111111111111111111111111111111111111111"
+    },
     "transcripts": {
       "runs": []
     },
@@ -1475,6 +1497,24 @@
       "result": {
         "tag": "0.9.0",
         "revision": "hand-tagged"
+      }
+    },
+    {
+      "name": "prepared-release",
+      "kind": "prepare_command_release",
+      "status": "succeeded",
+      "result": {
+        "status": "none"
+      }
+    },
+    {
+      "name": "verified-release",
+      "kind": "verify_command_release",
+      "status": "succeeded",
+      "result": {
+        "status": "published",
+        "tag": "1.0.0",
+        "revision": "1111111111111111111111111111111111111111"
       }
     },
     {
