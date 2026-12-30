@@ -82,6 +82,7 @@ import {
   resourceClaims,
   runFiles as runFileRows,
   runIntents,
+  runnerLogins,
   runnerReplicas,
   runners,
   runs,
@@ -6417,6 +6418,144 @@ contract('Runner RPC group against Postgres', () => {
 
         yield* reports({ opencode: ['opencode-go', 'google-ai-plan'] })
         expect(yield* claim('signed-in')).toBe(stepAttemptId)
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    'claims a Step a subscription signs in to only for the Runner’s owner, while Kitman has a record of their login',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-subscription`)
+        const { runnerId, workspaceId, replicaId } = mine.runner
+        const owner = `${runnerId}-owner`
+
+        const stepAttemptId = yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const store = yield* ProgramRunStore
+
+            yield* db.insert(users).values({ id: owner, name: 'Owner', email: `${owner}@example.com` })
+            yield* db.insert(members).values({
+              id: `${owner}-member`,
+              organizationId: workspaceId,
+              userId: owner,
+              createdAt: toDate(wallClockMillis())
+            })
+            yield* db
+              .update(runners)
+              .set({
+                scopeKind: 'personal',
+                ownerUserId: owner,
+                teamAccessMode: 'all',
+                capabilitiesJson: {
+                  ...capabilities,
+                  harnesses: ['claude'],
+                  harnessWaysInVm: { claude: ['subscription'] }
+                },
+                appliedSettingsJson: {
+                  sandbox: 'vm',
+                  dockerImage: null,
+                  checkHosts: [],
+                  checkDockerImage: null,
+                  checkRegistryImage: null,
+                  fullAccessAllowed: false
+                }
+              })
+              .where(eq(runners.id, runnerId))
+
+            const started = yield* store.startAgentStep(mine.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Build it',
+              outputSchema: { type: 'object' }
+            })
+
+            const choice = { harness: 'claude' }
+
+            yield* db
+              .update(stepAttempts)
+              .set({
+                launchJson: sql`${stepAttempts.launchJson} || ${encodeJsonStringSync({ ...choice, choices: [choice] })}::jsonb`
+              })
+              .where(eq(stepAttempts.id, started.stepAttemptId))
+            yield* store.suspend(mine.lease)
+
+            return started.stepAttemptId
+          })
+        )
+
+        const requestedBy = (metadata: { readonly requestedByUserId?: string }) =>
+          inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(runs)
+                .set({
+                  triggerJson: sql`jsonb_set(${runs.triggerJson}, '{metadata}', ${encodeJsonStringSync(metadata)}::jsonb)`
+                })
+                .where(eq(runs.id, mine.run.id))
+            )
+          )
+
+        const claim = (key: string) =>
+          Effect.map(
+            mine.as(
+              mine.rpc.Claim({
+                runnerReplicaId: replicaId,
+                capacitySlot: 'slot-2',
+                pool: 'io',
+                idempotencyKey: `${id}-subscription-${key}`,
+                leaseDurationSeconds: 60
+              })
+            ),
+            ({ workUnit }) => (workUnit?.kind === 'agent_step' ? workUnit : undefined)
+          )
+
+        yield* requestedBy({ requestedByUserId: owner })
+        expect(yield* claim('unrecorded')).toBeUndefined()
+
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db.insert(runnerLogins).values({
+              runnerId,
+              harness: 'claude',
+              kind: 'setup_token',
+              acceptedAt: toDate(wallClockMillis())
+            })
+          )
+        )
+
+        yield* requestedBy({ requestedByUserId: 'user-1' })
+        expect(yield* claim('teammate')).toBeUndefined()
+
+        yield* requestedBy({})
+        expect(yield* claim('nobody')).toBeUndefined()
+
+        yield* requestedBy({ requestedByUserId: owner })
+        const step = yield* claim('owner')
+
+        if (step === undefined) return yield* new TestFailure({ message: 'expected the agent Step' })
+        expect(step).toMatchObject({ id: stepAttemptId, wayIn: 'subscription' })
+
+        yield* mine.as(
+          mine.rpc.Heartbeat({
+            workUnitId: step.id,
+            lease: step.lease,
+            harnessStarted: true,
+            ranIn: 'vm',
+            wayIn: 'api_key'
+          })
+        )
+
+        const [stored] = yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db.select({ launch: stepAttempts.launchJson }).from(stepAttempts).where(eq(stepAttempts.id, step.id))
+          )
+        )
+
+        expect(stored?.launch?.wayIn).toBe('api_key')
       }).pipe(Effect.scoped),
     30_000
   )

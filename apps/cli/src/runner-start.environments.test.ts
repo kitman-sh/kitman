@@ -267,6 +267,10 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
             // It has no Claude Code of its own, which an Environment brings.
             expect(last?.capabilities.harnesses.includes('claude')).toBe(inVm('agents'))
 
+            expect(last?.capabilities.harnessWaysInVm).toEqual(
+              'ANTHROPIC_API_KEY' in env ? { claude: ['api_key'] } : undefined
+            )
+
             if (!inVm('agents'))
               expect(reported.flatMap(({ capabilities }) => capabilities.sandboxBackends)).not.toContain('vm')
           }),
@@ -339,6 +343,7 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
     capabilities: Schema.Struct({
       harnesses: Schema.Array(Schema.String),
       sandboxBackends: Backends,
+      harnessWaysInVm: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
       runs: Schema.Struct({ sandboxBackends: Backends })
     })
   })

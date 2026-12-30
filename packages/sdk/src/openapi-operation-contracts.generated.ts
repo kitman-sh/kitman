@@ -11358,6 +11358,13 @@ true
 "vm"
 ]
 },
+"wayIn": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
 "resumeNotes": {
 "type": "array",
 "items": {
@@ -41470,6 +41477,27 @@ false
 },
 "maxProperties": 10
 },
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
+},
+"maxProperties": 10
+},
 "defaultHarness": {
 "type": "string",
 "minLength": 1,
@@ -51915,6 +51943,27 @@ null
 },
 "maxProperties": 10
 },
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
+},
+"maxProperties": 10
+},
 "defaultHarness": {
 "type": "string",
 "minLength": 1,
@@ -53275,6 +53324,27 @@ null
 "maxLength": 160
 },
 "maxItems": 100
+},
+"maxProperties": 10
+},
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
 },
 "maxProperties": 10
 },
@@ -55073,6 +55143,13 @@ true
 "srt",
 "docker",
 "vm"
+]
+},
+"wayIn": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
 ]
 },
 "secrets": {
@@ -58389,6 +58466,27 @@ true
 "maxLength": 160
 },
 "maxItems": 100
+},
+"maxProperties": 10
+},
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
 },
 "maxProperties": 10
 },
@@ -69818,6 +69916,27 @@ true
 "maxLength": 160
 },
 "maxItems": 100
+},
+"maxProperties": 10
+},
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
 },
 "maxProperties": 10
 },
@@ -91101,6 +91220,27 @@ false
 },
 "maxProperties": 10
 },
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
+},
+"maxProperties": 10
+},
 "defaultHarness": {
 "type": "string",
 "minLength": 1,
@@ -96633,6 +96773,27 @@ false
 },
 "maxProperties": 10
 },
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
+},
+"maxProperties": 10
+},
 "defaultHarness": {
 "type": "string",
 "minLength": 1,
@@ -97545,6 +97706,27 @@ false
 "maxLength": 160
 },
 "maxItems": 100
+},
+"maxProperties": 10
+},
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
 },
 "maxProperties": 10
 },
@@ -105153,6 +105335,27 @@ true
 "maxLength": 160
 },
 "maxItems": 100
+},
+"maxProperties": 10
+},
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
 },
 "maxProperties": 10
 },
@@ -115605,6 +115808,27 @@ null
 "maxLength": 160
 },
 "maxItems": 100
+},
+"maxProperties": 10
+},
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
 },
 "maxProperties": 10
 },
@@ -133043,6 +133267,13 @@ false
 "vm"
 ]
 },
+"wayIn": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
 "runner": {
 "type": "object",
 "properties": {
@@ -144663,6 +144894,27 @@ true
 },
 "maxProperties": 10
 },
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
+},
+"maxProperties": 10
+},
 "defaultHarness": {
 "type": "string",
 "minLength": 1,
@@ -146429,6 +146681,27 @@ null
 "maxLength": 160
 },
 "maxItems": 100
+},
+"maxProperties": 10
+},
+"harnessWaysInVm": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"api_key",
+"subscription"
+]
+},
+"maxItems": 2
 },
 "maxProperties": 10
 },

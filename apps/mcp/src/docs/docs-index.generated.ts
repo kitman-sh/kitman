@@ -3902,6 +3902,8 @@ const sections = [
 "",
 "Then paste the token that `claude setup-token` prints. That login is made for scripts, and cannot open the connections to your mail and files that your Claude account has. A normal login works too: name Claude Code's own file with `--login-file ~/.claude/.credentials.json`.",
 "",
+"Your login is for your own work only: Kitman never gives it to a Run a teammate requested, or to one nobody requested. Those use the Runner's API key, or wait for another Runner if it has none, and the Run says why.",
+"",
 "The login stays in a file that only your user reads. Kitman gets that the Runner has one, its kind and when you accepted, never the login, and does not renew it. `kitman runner login list <runner>` shows the kind and date. `kitman runner login remove claude <runner>` deletes the file and Kitman's record, and says how to revoke the login at Anthropic, which deleting it does not do. A shared Runner takes no subscription login: use an API key there.",
 ]},
 { section: {"title":"Runner Operations Guide › What the sandbox cannot reach","path":"runner-operations#what-the-sandbox-cannot-reach","level":4,"link":"https://kitman.sh/docs/runner-operations#what-the-sandbox-cannot-reach"}, text: [

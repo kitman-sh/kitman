@@ -1047,7 +1047,7 @@ Something wrong with a Runner that only a person can fix, such as a refused cred
 
 ## Runner Login
 
-The subscription login a personal [Runner](#runner)'s owner put on it with `kitman runner login add`, after accepting what that risks. The login is in a file on the Runner's machine that only its user reads, and never reaches Kitman, which records that the Runner has one, its kind (`setup_token`, made for scripts, or `normal`) and when the owner accepted. Only the owner, in person, adds or removes it; the record ends when the Runner changes owner or stops being personal. A shared Runner takes API keys instead. Kitman does not renew it, and no Step uses it yet.
+The subscription login a personal [Runner](#runner)'s owner put on it with `kitman runner login add`, after accepting what that risks. The login is in a file on the Runner's machine that only its user reads, and never reaches Kitman, which records that the Runner has one, its kind (`setup_token`, made for scripts, or `normal`) and when the owner accepted. Only the owner, in person, adds or removes it; the record ends when the Runner changes owner or stops being personal. A shared Runner takes API keys instead. It serves only Runs its owner requested: a Run of anyone else, or of nobody, uses the Runner's API key, and without one goes to another Runner. A Runner reports which ways in it has for each Harness in `vm`, `api_key`, `subscription` or both, and each Step records which one it used. Kitman does not renew the login, and no Step signs in with it yet.
 
 _Avoid_: credential, which is a Runner's own towards Kitman; Secret, which Kitman keeps
 
