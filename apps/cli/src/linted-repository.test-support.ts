@@ -41,12 +41,18 @@ const lintedRepository = Effect.gen(function* () {
   return { url, feature: (yield* git('rev-parse', 'HEAD')).trim() }
 })
 
+/**
+ * Three of its shards at once, which `lint:code` runs with a budget of 6. With the 5 of a default budget it runs two,
+ * and more than half of the Environment's processor time stays idle.
+ */
+const lintCommand = 'GOMAXPROCS=6 bun run lint:code'
+
 /** Lints Kitman's own repository `where`, on what one Verification may use by default. */
 export const lintOfKitman = Effect.fnUntraced(function* (where: 'environment' | 'srt') {
   const { verify } = yield* verifications
 
   const work = {
-    ...checkedWork(yield* lintedRepository, [{ name: 'lint', command: 'bun run lint:code' }]),
+    ...checkedWork(yield* lintedRepository, [{ name: 'lint', command: lintCommand }]),
     // Another suite on this machine stops the processes of a Work Unit with the id it shares.
     id: `lint-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
   }

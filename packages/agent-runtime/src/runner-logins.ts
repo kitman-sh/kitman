@@ -1,0 +1,116 @@
+import type { RunnerLoginHarness } from '@kitman/core'
+import * as Data from 'effect/Data'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as Path from 'effect/Path'
+import * as Result from 'effect/Result'
+import * as Schema from 'effect/Schema'
+import { runnerDataLayout } from './runner-storage'
+
+const ClaudeAiOauth = Schema.StructWithRest(Schema.Struct({ accessToken: Schema.NonEmptyString }), [
+  Schema.Record(Schema.String, Schema.Json)
+])
+
+/** A Claude subscription login as a Runner's file keeps it. */
+export const ClaudeLogin = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('setup_token'), token: Schema.NonEmptyString }),
+  Schema.Struct({ kind: Schema.Literal('normal'), claudeAiOauth: ClaudeAiOauth })
+])
+
+export type ClaudeLogin = (typeof ClaudeLogin)['Type']
+
+/** Says what is wrong with a login without quoting it. */
+export class RunnerLoginInvalid extends Data.TaggedError('RunnerLoginInvalid')<{ readonly message: string }> {}
+
+const ClaudeLoginFile = Schema.fromJsonString(ClaudeLogin)
+
+const decodeCredentials = Schema.decodeUnknownResult(
+  Schema.fromJsonString(Schema.Struct({ claudeAiOauth: ClaudeAiOauth }))
+)
+
+const invalid = (message: string) => Result.fail(new RunnerLoginInvalid({ message }))
+
+/**
+ * The login in what `claude setup-token` printed, or in a `.credentials.json` of Claude Code. Such a file can hold the
+ * tokens of MCP servers too, which are left out.
+ */
+export const claudeLoginIn = (text: string): Result.Result<ClaudeLogin, RunnerLoginInvalid> => {
+  const given = text.trim()
+
+  if (given === '') return invalid('No login was given')
+
+  if (given.startsWith('sk-ant-api'))
+    return invalid('That is an API key, not a subscription login. Set it as ANTHROPIC_API_KEY for the Runner instead.')
+
+  if (/^sk-ant-oat\d+-[\w-]+$/u.test(given)) return Result.succeed({ kind: 'setup_token', token: given })
+
+  const credentials = decodeCredentials(given)
+
+  return Result.isSuccess(credentials)
+    ? Result.succeed({ kind: 'normal', claudeAiOauth: credentials.success.claudeAiOauth })
+    : invalid(
+        'That is no Claude login. Give the whole token `claude setup-token` prints, which starts with sk-ant-oat, or the .credentials.json of a Claude Code that is signed in.'
+      )
+}
+
+type KeptLogin = { readonly dataDir: string; readonly runnerId: string; readonly harness: RunnerLoginHarness }
+
+export const runnerLoginFile = ({ dataDir, runnerId, harness }: KeptLogin) =>
+  `${runnerDataLayout(dataDir).logins}/${runnerId}/${harness}.json`
+
+export const hasRunnerLogin = (kept: KeptLogin) =>
+  Effect.flatMap(FileSystem.FileSystem, fs => fs.exists(runnerLoginFile(kept)))
+
+/** Deletes the file; whether there was one. */
+export const removeRunnerLogin = (kept: KeptLogin) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const had = yield* hasRunnerLogin(kept)
+    yield* fs.remove(runnerLoginFile(kept), { force: true })
+
+    return had
+  })
+
+/** Replaces `file` whole, in a directory that only this user can open. */
+const replaceFile = (file: string, text: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const directory = (yield* Path.Path).dirname(file)
+    const next = `${file}.next`
+
+    yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 })
+    yield* fs.chmod(directory, 0o700)
+    yield* fs.remove(next, { force: true })
+    yield* fs.writeFileString(next, text, { mode: 0o600, flag: 'wx' }).pipe(
+      Effect.andThen(fs.rename(next, file)),
+      Effect.onError(() => Effect.ignore(fs.remove(next, { force: true })))
+    )
+  })
+
+/**
+ * Keeps `login` in the Runner's file while `record` succeeds: when it fails or is interrupted, the file is again what
+ * it was before.
+ */
+export const keepClaudeLogin = <A, E, R>(
+  kept: Omit<KeptLogin, 'harness'>,
+  login: ClaudeLogin,
+  record: Effect.Effect<A, E, R>
+) =>
+  Effect.uninterruptibleMask(restore =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const file = runnerLoginFile({ ...kept, harness: 'claude' })
+
+      const before = yield* fs
+        .readFileString(file)
+        .pipe(Effect.catchReason('PlatformError', 'NotFound', () => Effect.undefined))
+
+      yield* replaceFile(file, yield* Effect.orDie(Schema.encodeEffect(ClaudeLoginFile)(login)))
+
+      return yield* restore(record).pipe(
+        Effect.onError(() =>
+          Effect.ignore(before === undefined ? fs.remove(file, { force: true }) : replaceFile(file, before))
+        )
+      )
+    })
+  )

@@ -309,6 +309,7 @@ import {
   ServiceManager
 } from './init'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
+import { runnerLoginCommand } from './runner-login-command'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
 import { RunnerEgressProblem } from './runner-egress'
 import {
@@ -392,7 +393,7 @@ import { pmCommand } from './pm-commands'
 import { attachConversation, endConversation } from './converse-attach'
 import type * as TuiModule from './tui/index'
 
-type CommandFlags = {
+export type CommandFlags = {
   apiUrl?: string
   /** `loop input`'s Project, by id or name. */
   project?: string
@@ -509,6 +510,8 @@ type CommandFlags = {
   allowed?: string[]
   runnerId?: string
   credentialFile?: string
+  /** `runner login add`: the file that holds the login, instead of a prompt for it. */
+  loginFile?: string
   port?: number
   directory?: string
   iterations?: number
@@ -934,6 +937,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (!value) throw new Error('--allow requires variable names')
       flags.allowed = [...(flags.allowed ?? []), value]
+    } else if (group === 'runner' && action === 'login' && arg === '--login-file') {
+      const value = args[++index]
+
+      if (!value) throw new Error(`${arg} requires a value`)
+      flags.loginFile = value
     } else if (arg === '--runner' || arg === '--credential-file') {
       const value = args[++index]
 
@@ -2866,6 +2874,9 @@ function runnerCommand(args: readonly string[]) {
     }
 
     const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+
+    if (command.action === 'login')
+      return yield* runnerLoginCommand({ args: command.args, apiUrl, flags: command.flags })
 
     if (command.action === 'engine')
       return yield* machineEngineCommand(command.args[0], apiUrl, command.flags.runnerId ?? command.args[1])
@@ -9649,7 +9660,7 @@ function capitalize(value: string) {
   return value.length === 0 ? value : value.charAt(0).toUpperCase() + value.slice(1)
 }
 
-function resolveRunnerForCommand(client: KitmanEffectClient, workspaceId: string, runnerRef: string) {
+export function resolveRunnerForCommand(client: KitmanEffectClient, workspaceId: string, runnerRef: string) {
   return Effect.gen(function* () {
     const runners = yield* client.listRunners(workspaceId)
     const runner = resolveRunnerRef(runners.items, runnerRef)
@@ -10742,7 +10753,7 @@ function memoryContent(command: ParsedCommand) {
   })
 }
 
-function printRows(rows: readonly Record<string, string | number | boolean | undefined>[], json?: boolean) {
+export function printRows(rows: readonly Record<string, string | number | boolean | undefined>[], json?: boolean) {
   return Effect.gen(function* () {
     if (json) {
       yield* printJson({ items: rows })

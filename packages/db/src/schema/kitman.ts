@@ -119,6 +119,8 @@ import type {
   LoopLayer,
   SkippedChoice,
   HarnessHoldReason,
+  RunnerLoginHarness,
+  RunnerLoginKind,
   PassOverReason,
   StepRoutingProvenance,
   TaskOutcome,
@@ -1816,6 +1818,21 @@ export const runnerHarnessHolds = pgTable(
       foreignColumns: [runners.id, runners.workspaceId]
     }).onDelete('cascade')
   ]
+)
+
+/** That a personal Runner's machine keeps its owner's subscription login, which never reaches Kitman itself. */
+export const runnerLogins = pgTable(
+  'runner_logins',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    harness: text('harness').$type<RunnerLoginHarness>().notNull(),
+    kind: text('kind').$type<RunnerLoginKind>().notNull(),
+    /** When the owner accepted what it risks. */
+    acceptedAt: timestamp('accepted_at').notNull()
+  },
+  table => [primaryKey({ columns: [table.runnerId, table.harness] })]
 )
 
 /** Each lease a Runner lost: a Step's attempt or a verification it stopped responding in. */
