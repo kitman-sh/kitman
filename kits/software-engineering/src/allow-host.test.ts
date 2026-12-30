@@ -20,16 +20,22 @@ const added = { path: 'network["api.example.com"]', change: 'added' } as const
 
 const changing = (
   changed: ProfileChange['changed'],
-  files: readonly string[] = ['kitman.config.ts']
+  files: readonly string[] = ['kitman.config.ts'],
+  config = 'kitman.config.ts'
 ): ProfileChange => ({
   base: 'a'.repeat(40),
   head: 'b'.repeat(40),
   changed,
-  files: [...files]
+  files: [...files],
+  config
 })
 
 /** Runs the Loop on a change that a Runner reads as `checked`, with what its forge was asked to open. */
-const proposing = (checked: ProfileChange | ReturnType<typeof scriptedFailure>, given = input) =>
+const proposing = (
+  checked: ProfileChange | ReturnType<typeof scriptedFailure>,
+  given = input,
+  binding: { readonly pathPrefix?: string } = {}
+) =>
   Effect.gen(function* () {
     const requests: { readonly title: string; readonly body: string }[] = []
 
@@ -37,7 +43,7 @@ const proposing = (checked: ProfileChange | ReturnType<typeof scriptedFailure>, 
       input: given,
       context: {
         repository: {
-          repoBinding: { id: 'repo-1', provider: 'github', host: 'github.com', owner: 'acme', name: 'app' },
+          repoBinding: { id: 'repo-1', provider: 'github', host: 'github.com', owner: 'acme', name: 'app', ...binding },
           defaultBranch: 'main'
         },
         branch: 'kitman/run/run-1',
@@ -116,8 +122,20 @@ describe('allow-host', () => {
       expect(others).toEqual([])
       expect(launch).toMatchObject({ step: 'edited', agent: 'implementer' })
       expect(launch?.prompt).toContain(configAllowing('api.example.com'))
+      expect(launch?.prompt).toContain("run `kitman verify list --json` in the repository's root")
+      expect(launch?.prompt).not.toContain('workingDirectory')
       expect(launch?.prompt).toContain('kitman validate')
       expect(launch?.prompt).not.toContain('integration tests')
+    }).pipe(Effect.runPromise))
+
+  it("points its agent at the repository's path prefix, and at that package's tasks alone", () =>
+    Effect.gen(function* () {
+      const { run } = yield* proposing(changing([added]), input, { pathPrefix: 'apps/web' })
+      const prompt = run.agentLaunches[0]?.prompt
+
+      expect(prompt).toContain('the one in `apps/web`, else in the closest directory above it')
+      expect(prompt).toContain('run `kitman verify list --json` in `apps/web`')
+      expect(prompt).toContain('whose `workingDirectory` is not `apps/web`')
     }).pipe(Effect.runPromise))
 
   it('refuses a change that also edits a check, and names the check', () =>
@@ -133,6 +151,11 @@ describe('allow-host', () => {
     ['the host taken away', changing([{ ...added, change: 'removed' }]), 'removes network["api.example.com"]'],
     ['no host', changing([], []), 'does not add api.example.com to network'],
     ['another file', changing([added], ['kitman.config.ts', 'src/kitman.config.ts.bak']), 'src/kitman.config.ts.bak'],
+    [
+      'a config the Profile is not read from',
+      changing([added], ['apps/web/kitman.config.ts', 'kitman.config.ts']),
+      'changes the files apps/web/kitman.config.ts'
+    ],
     ['a config nobody can read', scriptedFailure('kitman.config.ts does not evaluate'), 'does not evaluate']
   ] as const)('refuses a change with %s', (_what, checked, named) =>
     Effect.gen(function* () {
@@ -142,7 +165,7 @@ describe('allow-host', () => {
 
   it('takes the host in a nested config, and one whose path needs no quotes', () =>
     Effect.gen(function* () {
-      const nested = yield* proposing(changing([added], ['apps/web/kitman.config.ts']))
+      const nested = yield* proposing(changing([added], ['apps/web/kitman.config.ts'], 'apps/web/kitman.config.ts'))
 
       const local = yield* proposing(
         changing([{ path: repositoryKeyPath(['network', 'localhost']), change: 'added' }]),

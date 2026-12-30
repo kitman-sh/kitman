@@ -57,14 +57,20 @@ const changedRepository = ({ base, changed, since = {} }: { base: Files; changed
     return { origin, forked, head }
   })
 
-const profileChangeOf = (files: Parameters<typeof changedRepository>[0], more: Partial<VerificationWorkUnit> = {}) =>
+const profileChangeOf = (
+  files: Parameters<typeof changedRepository>[0],
+  { pathPrefix, ...more }: Partial<VerificationWorkUnit> & { readonly pathPrefix?: string } = {}
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const repository = yield* changedRepository(files)
     const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-profile-change-replica-' })
 
+    const unit = work(repository.origin, 'origin/main')
+
     const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up') })({
-      ...work(repository.origin, 'origin/main'),
+      ...unit,
+      repoBinding: { ...unit.repoBinding, ...(pathPrefix === undefined ? undefined : { pathPrefix }) },
       checks: [],
       profileChange: { base: 'origin/main', head: 'origin/proposed' },
       ...more
@@ -93,7 +99,34 @@ describe('reading what a change does to the Repository Profile', () => {
         base: forked,
         head,
         changed: [{ path: 'network["b.example.com"]', change: 'added' }],
-        files: [config]
+        files: [config],
+        config
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('names the one config it read, beside a nested and a Kit config the change also edits', () =>
+    Effect.gen(function* () {
+      const kit = (name: string) =>
+        `import { defineKit } from '@kitman-sh/sdk/kit'\n\nexport default defineKit({ name: '${name}' })\n`
+
+      const { outcome } = yield* profileChangeOf({
+        base: {
+          [config]: repositoryConfig("{ checks: { test: 'true' } }"),
+          'apps/web/kitman.config.ts': repositoryConfig("{ checks: { test: 'true' } }"),
+          'kits/own/kitman.config.ts': kit('own')
+        },
+        changed: {
+          [config]: repositoryConfig("{ checks: { test: 'true' }, network: ['b.example.com'] }"),
+          'apps/web/kitman.config.ts': repositoryConfig("{ checks: { test: 'exit 0' } }"),
+          'kits/own/kitman.config.ts': kit('other')
+        }
+      })
+
+      expect(outcome.evidence?.profileChange).toMatchObject({
+        changed: [{ path: 'network["b.example.com"]', change: 'added' }],
+        files: ['apps/web/kitman.config.ts', config, 'kits/own/kitman.config.ts'],
+        config
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -156,6 +189,50 @@ describe('reading what a change does to the Repository Profile', () => {
       })
 
       expect(outcome.evidence?.profileChange?.changed).toContainEqual({ path: 'checks.test', change: 'removed' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  const packaged = {
+    'package.json': '{ "scripts": { "test": "vitest run", "lint": "oxlint", "setup": "true" } }\n',
+    'bun.lock': ''
+  }
+
+  const keepsTasks = repositoryConfig(`{
+    checks: {
+      test: { command: 'bun run test', changedCommand: 'bun run test --changed' },
+      lint: { command: 'bun run lint' }
+    },
+    commands: { setup: 'bun run setup' },
+    network: ['b.example.com']
+  }`)
+
+  it.live('finds only the host in a first config that keeps the conventional tasks', () =>
+    Effect.gen(function* () {
+      const { outcome } = yield* profileChangeOf({ base: packaged, changed: { [config]: keepsTasks } })
+
+      expect(outcome.evidence?.profileChange).toMatchObject({
+        changed: [{ path: 'network["b.example.com"]', change: 'added' }],
+        files: [config],
+        config
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("takes a package's tasks as kept only in a config of its own directory", () =>
+    Effect.gen(function* () {
+      const base = Object.fromEntries(Object.entries(packaged).map(([file, text]) => [`apps/web/${file}`, text]))
+
+      const changeIn = (file: string) =>
+        Effect.map(
+          profileChangeOf({ base, changed: { [file]: keepsTasks } }, { pathPrefix: 'apps/web' }),
+          ({ outcome }) => outcome.evidence?.profileChange
+        )
+
+      expect(yield* changeIn('apps/web/kitman.config.ts')).toMatchObject({
+        changed: [{ path: 'network["b.example.com"]', change: 'added' }],
+        config: 'apps/web/kitman.config.ts'
+      })
+      expect((yield* changeIn(config))?.changed).toContainEqual({ path: 'checks.lint', change: 'changed' })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

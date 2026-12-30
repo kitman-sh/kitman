@@ -1304,8 +1304,10 @@ The answer "This repository" allows the host for the Run and starts an `allow-ho
 adds the host to `network` in the repository's `kitman.config.ts` and opens a ChangeRequest. Only Kitman starts that Loop.
 When an unsettled `allow-host` Run or an open ChangeRequest of one proposes the same host for the repository, the
 Question links that instead. Its `checked` Step has a Runner read the Repository Profile at the base branch and at the
-change: when the change does more than add the host, the Run deletes its branch, ends `refused` and tells the person what
-else it did. The answer is offered only for a Run on a repository where Kitman opens ChangeRequests, and where the Loop
+change: when the change does more than add the host, or touches a file other than the one config that Profile is read
+from, the Run deletes its branch, ends `refused` and tells the person what else it did. A repository without a
+`kitman.config.ts` gets one that holds the host and the checks and commands its task runner gives already, since a config
+replaces those. The answer is offered only for a Run on a repository where Kitman opens ChangeRequests, and where the Loop
 resolves.
 
 OpenCode offers these tools through its own Code Mode, so its session records one `execute` call and nothing of what

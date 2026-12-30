@@ -685,7 +685,9 @@ export const ProfileChange = Schema.Struct({
     Schema.Struct({ path: ProfileChangeText, change: Schema.Literals(['added', 'removed', 'changed']) })
   ).check(Schema.isMaxLength(profileChangeMax.count)),
   /** The files changed, from the repository's root. */
-  files: Schema.Array(ProfileChangeText).check(Schema.isMaxLength(profileChangeMax.count))
+  files: Schema.Array(ProfileChangeText).check(Schema.isMaxLength(profileChangeMax.count)),
+  /** The one `kitman.config.ts` the Profile at `head` is read from; left out when none applies there. */
+  config: Schema.optionalKey(ProfileChangeText)
 })
 
 export type ProfileChange = (typeof ProfileChange)['Type']

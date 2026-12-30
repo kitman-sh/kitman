@@ -93,12 +93,12 @@ test('an answered plan review shows the changes it requested, not its raw answer
 })
 
 test.each([
-  ['the Run that proposes it', { runId: 'run-9' }, '/runs/run-9', 'this Run'],
+  ['the Run that proposes it', { runId: 'run-9' }, '/runs/run-9', 'another Run'],
   [
     'its open ChangeRequest',
     { runId: 'run-9', changeRequest: { id: 'cr-1', url: 'https://code.example/pull/1' } },
     'https://code.example/pull/1',
-    'an open ChangeRequest'
+    'a ChangeRequest'
   ]
 ])('an answer that proposed a host for the repository links %s', async (_what, networkHostProposal, href, words) => {
   const [question] = shown.questions

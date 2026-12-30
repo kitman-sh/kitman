@@ -292,8 +292,8 @@ const answered = computed(() => {
                   class="text-link hover:underline"
                   :to="question.networkHostProposal.changeRequest.url"
                   external
-                >an open ChangeRequest</NuxtLink>
-                <NuxtLink v-else class="text-link hover:underline" :to="`/runs/${encodeURIComponent(question.networkHostProposal.runId)}`">this Run</NuxtLink>.
+                >a ChangeRequest</NuxtLink>
+                <NuxtLink v-else class="text-link hover:underline" :to="`/runs/${encodeURIComponent(question.networkHostProposal.runId)}`">another Run</NuxtLink>.
               </p>
             </template>
           </div>

@@ -11,7 +11,8 @@ import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
 import type { RunCheckouts } from './agent-step-executor'
 import { gitAt } from './checkout-git'
-import { isConventions, profileAtHeadOf, type ReadRepository } from './repository-profile'
+import type { ConventionalTask } from './repository-conventions'
+import { configProfile, isConventions, profileAtHeadOf, type ReadRepository } from './repository-profile'
 
 /** Why a Repository Profile's change could not be read. */
 export class ProfileChangeUnread extends Data.TaggedError('ProfileChangeUnread')<{ readonly reason: string }> {
@@ -49,22 +50,52 @@ const leaves = (value: ProfileValue, path: readonly PropertyKey[]): readonly (re
 const networkLeaves = (network: readonly RepositoryNetworkEntry[]) =>
   network.map(entry => [repositoryKeyPath(['network', networkEntryKey(entry).toLowerCase()]), true] as const)
 
+/** A conventional check as a config declares it. */
+const declaredCheck = ({ command, changedCommand }: ConventionalTask): ProfileValue =>
+  changedCommand === undefined ? command : { command, changedCommand }
+
+/** `{ command }` and the bare command line declare the same task. */
+const shortest = (task: ProfileValue): ProfileValue =>
+  Predicate.isObject(task) && 'command' in task && Object.keys(task).length === 1 ? task.command : task
+
+/** A value read from the config's directory, which means something else in another one. */
+const valueIn = (directory: string, value: ProfileValue) => JSON.stringify([directory, value])
+
+/** Tasks by name: the same command line in another directory is another task. */
+const taskLeaves = (key: 'checks' | 'commands', tasks: Readonly<Record<string, ProfileValue>>, directory: string) =>
+  Object.entries(tasks).flatMap(([name, task]) =>
+    leaves(shortest(task), [key, name]).map(([path, value]) => [path, valueIn(directory, value)] as const)
+  )
+
 /** A repository without a config gives its conventional tasks, which a new config replaces. */
 const keyPathsOf = (read: Option.Option<ReadRepository>): KeyPaths => {
   if (Option.isNone(read)) return new Map()
+
+  const { directory } = read.value
 
   if (isConventions(read.value)) {
     const { checks, commands } = read.value.conventions
 
     return new Map([
-      ...checks.map(check => [repositoryKeyPath(['checks', check.name]), check.command] as const),
-      ...Object.entries(commands).map(([name, task]) => [repositoryKeyPath(['commands', name]), task.command] as const)
+      ...taskLeaves('checks', Object.fromEntries(checks.map(check => [check.name, declaredCheck(check)])), directory),
+      ...taskLeaves(
+        'commands',
+        Object.fromEntries(Object.entries(commands).map(([name, { command }]) => [name, command])),
+        directory
+      )
     ])
   }
 
-  const { network = [], ...profile } = read.value.profile
+  const { network = [], checks = {}, commands = {}, ...profile } = read.value.profile
 
-  return new Map([...leaves(profile, []).filter(([path]) => path !== ''), ...networkLeaves(network)])
+  return new Map([
+    ...leaves(profile, []).flatMap(([path, value]) =>
+      path === '' ? [] : [[path, path === 'sandbox.dockerfile' ? valueIn(directory, value) : value] as const]
+    ),
+    ...taskLeaves('checks', checks, directory),
+    ...taskLeaves('commands', commands, directory),
+    ...networkLeaves(network)
+  ])
 }
 
 const differences = (base: KeyPaths, head: KeyPaths): ProfileChange['changed'] =>
@@ -115,7 +146,7 @@ export const readProfileChange = (
         Effect.catchTag('RepositoryConfigInvalid', invalid =>
           Effect.fail(new ProfileChangeUnread({ reason: `At \`${spec[side]}\`, ${invalid.message}` }))
         ),
-        Effect.map(({ read }) => keyPathsOf(read))
+        Effect.map(({ read }) => ({ keyPaths: keyPathsOf(read), config: configProfile(read)?.file }))
       )
 
     const before = yield* readAt('base', base)
@@ -124,11 +155,12 @@ export const readProfileChange = (
     return {
       base,
       head,
-      changed: differences(before, after).slice(0, profileChangeMax.count),
+      changed: differences(before.keyPaths, after.keyPaths).slice(0, profileChangeMax.count),
       files: listed
         .split('\0')
         .filter(file => file !== '')
         .slice(0, profileChangeMax.count)
-        .map(file => file.slice(0, profileChangeMax.length))
+        .map(file => file.slice(0, profileChangeMax.length)),
+      ...(after.config === undefined ? undefined : { config: after.config.slice(0, profileChangeMax.length) })
     } satisfies ProfileChange
   })

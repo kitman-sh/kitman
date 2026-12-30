@@ -13415,6 +13415,10 @@ true
 "maxLength": 1000
 },
 "maxItems": 500
+},
+"config": {
+"type": "string",
+"maxLength": 1000
 }
 },
 "required": [
@@ -17326,6 +17330,10 @@ true
 "maxLength": 1000
 },
 "maxItems": 500
+},
+"config": {
+"type": "string",
+"maxLength": 1000
 }
 },
 "required": [

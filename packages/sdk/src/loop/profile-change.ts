@@ -12,7 +12,8 @@ export const profileChangeDeferred = (step: string) =>
  * How `head` changed the Repository Profile since it left `base`, read on a Runner with no agent, no checks and none of
  * its slots; each revision is anything git names a commit by, such as `origin/main` or a SHA. `changed` lists the key
  * paths that differ, such as `checks.test` or `network["api.example.com"]`, and `files` every file the change touches;
- * each stops at 500. Without a `kitman.config.ts` a side is read as its conventional tasks. A revision that names no
+ * each stops at 500. `config` is the one `kitman.config.ts` the Profile at `head` is read from; what the change does to
+ * another shows only in `files`. Without a `kitman.config.ts` a side is read as its conventional tasks. A revision that names no
  * commit, or a config that does not evaluate, fails the Step with why.
  */
 export const profileChange = (name: string, revisions: ProfileChangeLaunch) =>
