@@ -4291,6 +4291,13 @@ export class KitmanEffectClient {
     })
   }
 
+  drainRunner(runnerId: string): Effect.Effect<RunnerUpdateRequested, KitmanClientError> {
+    return this.request('drainRunner', `/runners/${segment(runnerId)}/drain`, {
+      method: 'POST',
+      headers: this.headers()
+    })
+  }
+
   removeRunner(runnerId: string): Effect.Effect<RunnerRemoveResult, KitmanClientError> {
     return this.request('removeRunner', `/runners/${segment(runnerId)}`, { method: 'DELETE', headers: this.headers() })
   }

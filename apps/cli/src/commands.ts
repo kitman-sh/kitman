@@ -268,7 +268,7 @@ import {
 import { noVmForImageBuild, type VmHold } from './image-build-vm'
 import { runRunnerSupervisor } from './runner-supervisor'
 import { takeWorkerEnvironment, type WorkerHeld } from './runner-supervisor-ipc'
-import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
+import { holdsUpdateDrain, RequiredRetryAfter, RunnerDrained, type RunnerUpdated, runnerUpdater } from './runner-update'
 
 import {
   acceptedDeploys,
@@ -566,6 +566,7 @@ export type CommandFlags = {
   out?: string
   once?: boolean
   drain?: boolean
+  noWait?: boolean
   force?: boolean
   allowReadinessRepair?: boolean
   fixFlowAction?: FixFlowRecoveryAction
@@ -796,6 +797,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--include-descendants') flags.includeDescendants = true
     else if (arg === '--once') flags.once = true
     else if (arg === '--drain') flags.drain = true
+    else if (group === 'runner' && action === 'drain' && arg === '--no-wait') flags.noWait = true
     else if (group === 'runner' && action === 'remove' && arg === '--force') flags.force = true
     else if (arg === '--allow-readiness-repair') flags.allowReadinessRepair = true
     else if (arg === '--yes' || arg === '-y') flags.yes = true
@@ -2975,6 +2977,61 @@ function runnerCommand(args: readonly string[]) {
       return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
     }
 
+    if (command.action === 'drain') {
+      const runner = yield* resolveRunnerForCommand(
+        client,
+        workspaceId,
+        command.flags.runnerId ?? requiredArg(command, 'Runner')
+      )
+
+      const before = yield* client.listRunnerReplicas(runner.id)
+
+      const liveReplicaIds = before.items
+        .filter(replica => replica.status === 'active' || replica.status === 'draining')
+        .map(replica => replica.id)
+
+      const drained = yield* client.drainRunner(runner.id)
+
+      if (command.flags.noWait === true || (liveReplicaIds.length === 0 && runner.state.kind === 'offline')) {
+        const status = liveReplicaIds.length === 0 && runner.state.kind === 'offline' ? 'offline' : 'draining'
+
+        if (command.flags.json)
+          return yield* printJson({ id: runner.id, name: runner.name, version: drained.version, status })
+
+        return yield* Console.log(
+          status === 'offline'
+            ? `${runner.name} is already offline; delete its pod to replace it.`
+            : `Draining ${runner.name} (to ${drained.version}). It takes no new work and stops once its work in flight ends.`
+        )
+      }
+
+      if (!command.flags.json)
+        yield* Console.log(
+          `Draining ${runner.name} (to ${drained.version}). Waiting for its work in flight to finish...`
+        )
+
+      const liveSet = new Set(liveReplicaIds)
+
+      while (true) {
+        const [current, replicas] = yield* Effect.all([
+          client.getRunner(runner.id),
+          client.listRunnerReplicas(runner.id)
+        ])
+
+        const stillLive = replicas.items.some(
+          replica => liveSet.has(replica.id) && (replica.status === 'active' || replica.status === 'draining')
+        )
+
+        if (!stillLive || current.state.kind === 'offline') break
+        yield* Effect.sleep('2 seconds')
+      }
+
+      if (command.flags.json)
+        return yield* printJson({ id: runner.id, name: runner.name, version: drained.version, status: 'drained' })
+
+      return yield* Console.log(`${runner.name} has drained and stopped.`)
+    }
+
     if (command.action === 'list') {
       const response = yield* client.listRunners(workspaceId)
 
@@ -5111,7 +5168,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
           >()
 
-          const updated = yield* Deferred.make<never, RunnerUpdated | RunnerStopped>()
+          const updated = yield* Deferred.make<never, RunnerUpdated | RunnerStopped | RunnerDrained>()
           const scope = yield* Effect.scope
 
           const runningWork = new Map<string, RunningWork>()
@@ -5312,7 +5369,15 @@ function startCanonicalHerdrRunnerCommand(input: {
             sweepEvery: '5 minutes',
             reconnectAfter: '2 seconds',
             update: (version, options) =>
-              container ? updater.cannotUpdate(version) : startUpdate(updater.update(version, options))
+              container
+                ? options.requested
+                  ? updater.drainAndStop(version, new RunnerDrained({ version })).pipe(
+                      Effect.catch(drained => Deferred.fail(updated, drained)),
+                      Effect.forkIn(scope),
+                      Effect.asVoid
+                    )
+                  : updater.cannotUpdate(version)
+                : startUpdate(updater.update(version, options))
           }).pipe(Effect.forkScoped)
 
           // Where a shared Runner runs what it does not run in vm: in docker or srt.
@@ -6301,7 +6366,11 @@ function startCanonicalHerdrRunnerCommand(input: {
         })
       )
     }).pipe(
-      Effect.ensuring(Effect.ignore(controlPlane.client.stopRunnerReplica(input.runnerId, replica.id))),
+      Effect.ensuring(
+        Effect.ignore(
+          controlPlane.client.stopRunnerReplica(input.runnerId, replica.id).pipe(Effect.timeout('10 seconds'))
+        )
+      ),
       Effect.provide(root)
     )
   }).pipe(Effect.scoped)
