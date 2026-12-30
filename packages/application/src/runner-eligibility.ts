@@ -1,6 +1,8 @@
 import {
   claimCapabilities,
   DefaultRunnerHeartbeatStaleAfterSeconds,
+  defaultRunnerSettings,
+  environmentWorkOf,
   harnessesThatCanRun,
   offeredChoice,
   runnerOwnershipFromStorage,
@@ -8,6 +10,7 @@ import {
   ProviderHarnessId,
   servesSelectedTeams,
   ToollessHarnessIds,
+  vmLoginsOf,
   type AgentChoice,
   type Run,
   type StepNeeds
@@ -15,6 +18,7 @@ import {
 import {
   kitVersions,
   members,
+  runnerLogins,
   runnerTeamGrants,
   runnerReplicas,
   runners,
@@ -25,6 +29,7 @@ import {
   teams
 } from '@kitman/db'
 import { readableTeam } from '@kitman/db/team-reader'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import {
   and,
@@ -306,6 +311,11 @@ const scopeColumns = {
   teamAccessMode: runners.teamAccessMode
 }
 
+/** The Harnesses Kitman has a Runner Login for, of a query that joins `runners`. */
+export const recordedLogins = sql<
+  readonly string[]
+>`(SELECT coalesce(jsonb_agg(login.harness), '[]'::jsonb) FROM ${runnerLogins} AS login WHERE login.runner_id = ${runners.id})`
+
 type ScopedRunner = { readonly [Column in keyof typeof scopeColumns]: (typeof runners.$inferSelect)[Column] }
 
 /** Whether `runner` serves a Run of Team `run.teamId`, or of no Team, that `run.requestedByUserId` requested. */
@@ -499,19 +509,37 @@ export const agentWorkClaimable = (
         ...scopeColumns,
         capabilities: runners.capabilitiesJson,
         preferredHarness: runners.preferredHarness,
-        settings: runners.settingsJson
+        settings: runners.settingsJson,
+        appliedSettings: runners.appliedSettingsJson,
+        recordedLogins
       })
       .from(runners)
       .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
       .where(and(liveIn(tx, run.workspaceId, input.now), offersAChoice(input.choices, input.needs)))
 
+    const requester = run.trigger.metadata?.requestedByUserId
+    const requestedByUserId = RuntimeType.isString(requester) ? requester : null
+    const needs = { ...input.needs, login: { requestedByUserId, secrets: [] } }
+
     for (const runner of live) {
       const ownership = runnerOwnershipFromStorage(runner)
+      const ownerUserId = ownership.kind === 'personal' ? ownership.ownerUserId : undefined
 
       const offered = offeredChoice(
         harnessesThatCanRun(
-          claimCapabilities(runner.capabilities, runner.preferredHarness, runner.settings?.disabledHarnesses),
-          input.needs ?? {}
+          {
+            ...claimCapabilities(runner.capabilities, runner.preferredHarness, runner.settings?.disabledHarnesses),
+            ...vmLoginsOf({
+              capabilities: runner.capabilities,
+              inEnvironments: environmentWorkOf({
+                settings: { ...defaultRunnerSettings(ownerUserId !== undefined), ...runner.settings },
+                appliedSettings: runner.appliedSettings ?? undefined
+              }),
+              ownerUserId,
+              recorded: runner.recordedLogins
+            })
+          },
+          needs
         ),
         choicesThatCanRun(input.choices, input.needs ?? {}),
         [],
@@ -520,8 +548,7 @@ export const agentWorkClaimable = (
 
       if (offered === undefined) continue
 
-      if (!(yield* runnerServes(tx, runner, { ...run, requestedByUserId: run.trigger.metadata?.requestedByUserId })))
-        continue
+      if (!(yield* runnerServes(tx, runner, { ...run, requestedByUserId }))) continue
 
       const claimable = yield* tx
         .select({ id: runs.id })
@@ -534,7 +561,7 @@ export const agentWorkClaimable = (
               input.runId,
               {
                 workspaceId: runner.workspaceId,
-                personalOwnerUserId: ownership.kind === 'personal' ? ownership.ownerUserId : undefined
+                personalOwnerUserId: ownerUserId
               },
               [run.status]
             )

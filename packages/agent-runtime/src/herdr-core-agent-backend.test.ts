@@ -238,6 +238,7 @@ const backendLayer = (
     blockedGraceMs: 50,
     idleGraceMs: 30,
     outputPollMs: 10,
+    memoryPollMs: 10,
     home: harnessHome,
     sandboxBackends: ['host', 'srt', 'docker'],
     srtCommand: ['/opt/srt/bin/srt'],
@@ -608,6 +609,71 @@ describe('herdr-core Agent Backend', () => {
         { messageId: 'message-1', delivered: true },
         { messageId: 'message-2', delivered: false }
       ])
+    })
+  )
+
+  it.live('tells the agent that the kernel ended commands of its for memory, once for those that end together', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const ended = [0, 1, 3]
+      let lastAt = 0
+      let endedLater = false
+      const logged: unknown[] = []
+
+      const stepProcesses = Layer.succeed(
+        StepProcesses,
+        StepProcesses.of({
+          scoped: true,
+          contain: (_runnerId, _attemptId, argv) => Effect.succeed(argv),
+          dockerEnvironment: () => Effect.succeed({}),
+          reapAttempt: () => Effect.succeed([]),
+          reapRunner: () => Effect.succeed([]),
+          attemptRunning: () => Effect.succeed(false),
+          watchCommands: () => () => Effect.succeed(false),
+          watchMemory: () =>
+            Effect.succeed({
+              limitBytes: 6.4 * 1024 ** 3,
+              ended: Effect.map(Clock.currentTimeMillis, now => {
+                const together = ended.shift()
+
+                if (together !== undefined) {
+                  lastAt = now
+
+                  return together
+                }
+
+                if (endedLater || now - lastAt < 1_500) return 0
+                endedLater = true
+
+                return 2
+              })
+            }),
+          problems: Effect.succeed([])
+        })
+      )
+
+      const attempt = yield* Effect.forkChild(
+        AgentBackend.use(backend =>
+          Effect.result(backend.execute(request({ settled: Effect.sync(() => endedLater && told()) })))
+        ).pipe(
+          Effect.map(Result.merge),
+          Effect.provide(backendLayer(core, undefined, undefined, stepProcesses, { memoryBurstMs: 1_000 })),
+          capturingLogs(logged)
+        )
+      )
+
+      const told = () => sentTexts(core).length > 2
+
+      yield* core.answered('terminal.send', 3)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([
+        start,
+        expect.stringContaining('6.4 GiB together'),
+        expect.stringContaining('6.4 GiB together')
+      ])
+      expect(logged).toContainEqual(['agent_command_out_of_memory', expect.objectContaining({ ended: 3 })])
     })
   )
 
@@ -2261,6 +2327,7 @@ describe('herdr-core Agent Backend', () => {
           reapRunner: () => Effect.succeed([]),
           attemptRunning: () => Effect.succeed(false),
           watchCommands: () => () => Effect.succeed(false),
+          watchMemory: () => Effect.undefined,
           problems: Effect.succeed([])
         })
       )
@@ -2384,6 +2451,7 @@ describe('herdr-core Agent Backend', () => {
             reapAttempt: (runnerId, attemptId) => Effect.sync(() => (reaped.push(`${runnerId} ${attemptId}`), [])),
             attemptRunning: () => Effect.succeed(false),
             watchCommands: () => () => Effect.succeed(false),
+            watchMemory: () => Effect.undefined,
             reapRunner: () => Effect.succeed([]),
             problems: Effect.succeed([])
           })

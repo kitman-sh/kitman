@@ -50,6 +50,7 @@ type Machine = {
   readonly name: string
   readonly image: string
   readonly mounts: readonly object[]
+  readonly memoryMb: number
   readonly env: Record<string, string>
   labels: Record<string, string>
   state: 'created' | 'running' | 'pausing' | 'paused' | 'stopped'
@@ -177,12 +178,13 @@ const stubEngine = (directory: string) => {
 
   const failure = (status: number, code: string, error: string) => ({ status, json: { error, code } })
 
-  const shown = ({ name, labels, mounts, state, mediationMachineId, pid }: Machine) => ({
+  const shown = ({ name, labels, mounts, memoryMb, state, mediationMachineId, pid }: Machine) => ({
     status: 200,
     json: {
       name,
       labels,
       mounts: mounts.map(mount => ({ tag: 'smolvm0', staged: false, ...mount })),
+      memoryMb,
       state,
       ...(state === 'running' ? { mediationMachineId, pid } : undefined)
     }
@@ -220,6 +222,7 @@ const stubEngine = (directory: string) => {
         name: given.name,
         image: from?.image ?? given.image,
         mounts: given.mounts ?? [],
+        memoryMb: from?.memoryMb ?? given.memoryMb,
         env: from?.env ?? given.env,
         labels: given.labels,
         state: 'created',
@@ -314,7 +317,9 @@ const stubEngine = (directory: string) => {
 
       return {
         status: 200,
-        bytes: Buffer.from(JSON.stringify({ directory: saved, image: machine.image, env: machine.env }))
+        bytes: Buffer.from(
+          JSON.stringify({ directory: saved, image: machine.image, env: machine.env, memoryMb: machine.memoryMb })
+        )
       }
     }
 

@@ -4,7 +4,7 @@ import * as Struct from 'effect/Struct'
 import { BuildPlatform } from './build-platform'
 import { CalverFormat } from './calver'
 import { CheckStall } from './check-stall'
-import { RunnerExecutionBackend } from './execution-backend'
+import { HarnessWayIn, RunnerExecutionBackend } from './execution-backend'
 import { Id, Timestamp } from './common'
 import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
@@ -19,7 +19,7 @@ import { SecretHosts, SecretName, SecretScope } from './secret'
 import { PushedImage, pushedImagesMax } from './registry-connection'
 import { RunContext } from './run-context'
 import { RunnerHostCause } from './runner-host-cause'
-import { WorkSize } from './runner-size'
+import { RanOutOfMemory, WorkSize } from './runner-size'
 
 /** The authoritative lease fields shared by every externally executed WorkUnit kind. */
 const WorkUnitLease = Schema.Struct({
@@ -235,6 +235,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   finishedWork: Schema.optionalKey(Schema.Literal(true)),
   /** What this attempt ran in before it was given back, such as to wait for an answer. */
   ranIn: Schema.optionalKey(RunnerExecutionBackend),
+  /** Which of the Runner's ways in its Harness is to use in `vm`: a subscription only for a Run its owner requested. */
+  wayIn: Schema.optionalKey(HarnessWayIn),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The steers sent while no Runner was there, for a Runner that takes again an agent still at work. */
@@ -815,7 +817,8 @@ const CommandText = Schema.String.check(Schema.isMaxLength(commandTextLimit))
 /**
  * What a `command` Step came to. exited: it ran and exited, its output redacted of the Run's Secrets and credentials,
  * its full log the Run File `logFileId`. missing: the repository has no command of that name, or the file it runs
- * is not in the checkout, so nothing ran. interrupted: its Runner stopped while it ran; Kitman does not run it again.
+ * is not in the checkout, so nothing ran. interrupted: its Runner stopped while it ran, or its Environment ran out of
+ * memory, which `reason` says; Kitman does not run it again.
  */
 export const CommandResult = Schema.Union([
   Schema.Struct({
@@ -829,7 +832,12 @@ export const CommandResult = Schema.Union([
     images: Schema.optionalKey(Schema.Array(PushedImage).check(Schema.isMaxLength(pushedImagesMax)))
   }),
   Schema.Struct({ status: Schema.Literal('missing') }),
-  Schema.Struct({ status: Schema.Literal('interrupted') })
+  Schema.Struct({
+    status: Schema.Literal('interrupted'),
+    reason: Schema.optionalKey(Schema.Literal('out_of_memory')),
+    /** The images a `build` that ran out of memory had pushed. */
+    images: Schema.optionalKey(Schema.Array(PushedImage).check(Schema.isMaxLength(pushedImagesMax)))
+  })
 ])
 
 /**
@@ -957,6 +965,8 @@ export const WorkUnitHeartbeatInput = Schema.Struct({
   harnessStarted: Schema.optionalKey(Schema.Literal(true)),
   /** With `harnessStarted`: what the Harness runs in. */
   ranIn: Schema.optionalKey(RunnerExecutionBackend),
+  /** With `ranIn` `vm`: what signed the Harness in. */
+  wayIn: Schema.optionalKey(HarnessWayIn),
   /** The Secrets an agent Step holds references to, and their versions, for Kitman to say which are revoked. */
   secrets: Schema.optionalKey(
     Schema.Array(
@@ -1005,7 +1015,8 @@ export const programCrashOutputChars = 4000
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
  * the Step's pane, a check that stalled with no progress, services a check needs that a Runner could not start — these
  * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
- * allow it, or a person refused its deploy files, or a merge, tag or deploy its Mission's delivery grant does not cover.
+ * allow it, or a person refused its deploy files, a merge, tag or deploy its Mission's delivery grant does not cover, or
+ * work that ran out of the most memory it can have.
  */
 export const WorkUnitFailureClass = Schema.Literals([
   'BranchConflict',
@@ -1015,6 +1026,7 @@ export const WorkUnitFailureClass = Schema.Literals([
   'NoChecks',
   'DeployRefused',
   'DeployNotApproved',
+  'out_of_memory',
   'DeliveryGrantRequired'
 ])
 
@@ -1272,7 +1284,9 @@ export const WorkUnitOutcome = Schema.Struct({
   /** A failure's cause on the Runner's own host, as the Runner found it, such as its disk being full. */
   hostCause: Schema.optionalKey(RunnerHostCause),
   /** The error class a failed Step failed with, when it tells why without reading its summary. */
-  failureClass: Schema.optionalKey(WorkUnitFailureClass)
+  failureClass: Schema.optionalKey(WorkUnitFailureClass),
+  /** What of a verification its Environment had too little memory for, which says nothing of the code it ran. */
+  outOfMemory: Schema.optionalKey(RanOutOfMemory)
 })
 
 export const WorkUnitCompletion = Schema.Struct({

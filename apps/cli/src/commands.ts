@@ -50,6 +50,7 @@ import type {
   ProposalTargetType,
   RepoBindingCreate,
   BuildArchitecture,
+  HarnessWaysIn,
   ProjectPlatform,
   RepoBindingCredentialRef,
   RepoTokenPurpose,
@@ -176,6 +177,7 @@ import type {
   RunnerReplicaControl,
   RunningWork,
   StepContainers,
+  ProcessTable,
   StepScopes,
   WorkProcesses
 } from '@kitman/agent-runtime'
@@ -331,6 +333,7 @@ import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
 import { claudeKeyVariable } from '@kitman/agent-runtime/env'
+import { runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
 import { environmentLostIn, type StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
 import type { CheckEnvironmentLost } from '@kitman/agent-runtime/environment-shell'
@@ -3307,6 +3310,8 @@ export type RunnerMachineValue = {
   readonly scopes: StepScopes | undefined
   readonly dockerRoot: string | undefined
   readonly applyPriority: typeof applyRunnerPriority
+  /** Where the Runner finds, and stops, the processes its Steps and checks left. */
+  readonly processTable: ProcessTable
 }
 
 /** Asks this machine's systemd and Docker, which can each take seconds to answer; tests substitute a machine. */
@@ -3319,7 +3324,8 @@ export const RunnerMachine = Context.Reference<
         {
           scopes: runtime.systemdScopes,
           dockerRoot: runtime.dockerRootDirectory,
-          applyPriority: Effect.succeed(runtime.applyRunnerPriority)
+          applyPriority: Effect.succeed(runtime.applyRunnerPriority),
+          processTable: runtime.systemProcessTable
         },
         { concurrency: 'unbounded' }
       )
@@ -3692,6 +3698,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       stepContainerBudget,
       cpuShares,
       verificationBudget,
+      environmentBudget,
+      mostEnvironmentMemoryMib,
       readBytes,
       runnerSlicePlacement,
       makeRunnerContainers,
@@ -3738,7 +3746,6 @@ function startCanonicalHerdrRunnerCommand(input: {
       WorkAvailable,
       StepProcesses,
       stepProcessesUncontained,
-      systemProcessTable,
       rpcCommandRepositories,
       rpcRegistryPush,
       rpcForgeAccess,
@@ -4131,7 +4138,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const hostDocker = stepContainers.checkEnvironment
 
-    const stepProcessesBase = makeStepProcesses(yield* systemProcessTable, {
+    const stepProcessesBase = makeStepProcesses(machine.processTable, {
       scopes,
       containers: stepContainers,
       herdrCores: yield* stepHerdrCores
@@ -4401,6 +4408,16 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* readAcceptedDeploys
 
+    let waysInVm: HarnessWaysIn = {}
+
+    // The owner adds and removes a login while the Runner runs.
+    const readWaysInVm = runnerWaysInVm({ dataDir: runnerDataDir, runnerId: input.runnerId, personal }).pipe(
+      Effect.map(ways => void (waysInVm = ways)),
+      Effect.provideService(FileSystem.FileSystem, fs)
+    )
+
+    yield* readWaysInVm
+
     let sshAgent: SshAgentState = 'not_set'
 
     const checkSshAgent = Effect.map(readSshAgent(sshAuthSock), state => void (sshAgent = state))
@@ -4466,6 +4483,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         agentSandbox: live.sandbox,
         agentsInVm: agentsInVms(),
         projectPlatforms: projectPlatformsNow(),
+        ...(deploysOnly ? undefined : { waysInVm }),
         harnessesInSrt: harnessesInSrtNow()
       }
 
@@ -4476,6 +4494,9 @@ function startCanonicalHerdrRunnerCommand(input: {
 
       return {
         ...advertised,
+        ...(!deploysOnly && checksNow().sandbox === 'vm'
+          ? { environmentMemoryMib: mostEnvironmentMemoryMib(hostResources().totalMemoryBytes) }
+          : undefined),
         resourceLimits: { ...advertised.resourceLimits, ...reportedCapacity(poolsOf(live.settings)) }
       }
     }
@@ -4691,6 +4712,8 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     /** By lease: a late answer may lease again a Work Unit that already runs under a newer one. */
     const activeWork = new Map<string, WorkUnit>()
+    /** The memory each lease's work is expected to need, where its claim said so. */
+    const expectedMemoryMib = new Map<string, number>()
     let claimsInFlight = 0
     let handOff: ((release: PreparedRelease) => Effect.Effect<void, HandoffFailed>) | undefined
     let releaseChannel = runner.releaseChannel
@@ -5527,7 +5550,16 @@ function startCanonicalHerdrRunnerCommand(input: {
                 }),
             heartbeat: heartbeatOf,
             harnessStarted: (work, ranIn) =>
-              Effect.asVoid(heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true, ranIn })),
+              Effect.asVoid(
+                heartbeat({
+                  workUnitId: work.id,
+                  lease: leaseOf(work),
+                  harnessStarted: true,
+                  ranIn,
+                  // An Environment takes no subscription login yet, whichever way in the claim chose.
+                  ...(ranIn === 'vm' ? { wayIn: 'api_key' as const } : undefined)
+                })
+              ),
             forgeAccess: rpcForgeAccess(rpc),
             repositoryAccess: rpcRunnerCredentials(rpc),
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
@@ -5701,6 +5733,10 @@ function startCanonicalHerdrRunnerCommand(input: {
               runsDeployScripts: personal || isNamedDeploy(work),
               threadBudget: computeThreadBudget(currentPools().compute, hostResources().cores),
               budget: currentVerificationBudget(),
+              environmentBudget: environmentBudget(currentVerificationBudget(), {
+                expectedMemoryMib: expectedMemoryMib.get(work.lease.leaseId),
+                machineMemoryBytes: hostResources().totalMemoryBytes
+              }),
               systemdScope: verificationSystemdScope,
               hostDocker,
               checksUnderWay,
@@ -5806,7 +5842,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                       )
                     )
 
-                    if (answer.workUnit !== undefined) activeWork.set(answer.workUnit.lease.leaseId, answer.workUnit)
+                    if (answer.workUnit !== undefined) {
+                      const { leaseId } = answer.workUnit.lease
+                      activeWork.set(leaseId, answer.workUnit)
+
+                      if (answer.expected !== undefined) expectedMemoryMib.set(leaseId, answer.expected.memoryMib)
+                    }
 
                     // Kitman offers a Runner under host pressure no compute work.
                     return {
@@ -5827,7 +5868,10 @@ function startCanonicalHerdrRunnerCommand(input: {
               },
               finished: (_workUnitId, leaseId) =>
                 Effect.andThen(
-                  Effect.sync(() => void activeWork.delete(leaseId)),
+                  Effect.sync(() => {
+                    activeWork.delete(leaseId)
+                    expectedMemoryMib.delete(leaseId)
+                  }),
                   room?.finished(leaseId) ?? Effect.void
                 ),
               heartbeatReplica: () =>
@@ -5844,7 +5888,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         measureOthers,
                         readAcceptedDeploys,
                         room?.problems ?? Effect.succeed([]),
-                        refreshImageBuildHeld
+                        refreshImageBuildHeld,
+                        readWaysInVm
                       ]),
                       ([unreaped, disk, stalled, , , , short]) =>
                         heartbeatReporting(

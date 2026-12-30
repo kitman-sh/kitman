@@ -20,6 +20,17 @@ export type QuestionSource = {
   readonly stepTo?: string
 }
 
+/** An agent's ask for a host, answered at one of the levels `answers` offers or refused. */
+export type NetworkHostRequestView = {
+  readonly workspaceId: string
+  readonly teamId?: string
+  readonly stepKey: string
+  readonly host: string
+  readonly reason: string
+  readonly answers: readonly string[]
+  readonly responders: Question['responderPolicy']
+}
+
 export type QuestionView = {
   readonly id: string
   readonly runId: string
@@ -38,6 +49,8 @@ export type QuestionView = {
   readonly split?: QuestionSplit
   /** The deploy files it asks to approve, shown in place of its prompt; only an owner or admin of the Workspace may. */
   readonly deploy?: { readonly workspaceId: string; readonly files: DeployFilesQuestion }
+  /** The host it asks to allow, shown in place of its prompt and options. */
+  readonly networkHost?: NetworkHostRequestView
   /** Only a person may answer it. */
   readonly humanOnly?: true
   /** What Kitman refused the asking agent, which made it human-only. */
@@ -56,10 +69,25 @@ const pmKindLabels: Record<NonNullable<Question['pm']>['kind'], string> = {
   deadline: 'A deadline'
 }
 
+/** None for a Question whose reason was never stored, which its prompt alone gives. */
+const networkHostRequestView = (question: Question): NetworkHostRequestView | undefined =>
+  question.networkHost?.reason === undefined
+    ? undefined
+    : {
+        workspaceId: question.workspaceId,
+        ...(question.teamId === undefined ? undefined : { teamId: question.teamId }),
+        stepKey: question.stepKey,
+        host: question.networkHost.host,
+        reason: question.networkHost.reason,
+        answers: question.options ?? [],
+        responders: question.responderPolicy
+      }
+
 export const questionView = (question: Question, source?: QuestionSource): QuestionView => {
   const labels = question.options ?? []
   const recommended = labels.includes(question.recommended ?? '') ? question.recommended : undefined
   const freeText = labels.length === 0 || question.freeText === true
+  const networkHost = networkHostRequestView(question)
 
   return {
     id: question.id,
@@ -88,6 +116,7 @@ export const questionView = (question: Question, source?: QuestionSource): Quest
     ...(question.deployFiles === undefined
       ? undefined
       : { deploy: { workspaceId: question.workspaceId, files: question.deployFiles } }),
+    ...(networkHost === undefined ? undefined : { networkHost }),
     ...(question.humanOnly === true ? { humanOnly: true } : undefined),
     ...(question.refusedOperation === undefined ? undefined : { refusedOperation: question.refusedOperation }),
     ...(question.pm?.askedByRunId === undefined

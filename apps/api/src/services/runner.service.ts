@@ -64,6 +64,7 @@ import {
   type ReportedSize,
   type RunnerSettingChange,
   environmentWorkOf,
+  vmLoginsOf,
   type WorkSize,
   type WorkToExpect,
   type WorkUnit,
@@ -2092,7 +2093,8 @@ export const RunnerServiceLive = Layer.effect(
           readsVersions,
           compares,
           runsCommands,
-          readsProfiles
+          readsProfiles,
+          environments
         } = yield* claimantOf(runnerRow, undefined)
 
         if (
@@ -2112,6 +2114,7 @@ export const RunnerServiceLive = Layer.effect(
         const waiting = yield* programs.workWaitingOnRunner({
           ...reach,
           ...capabilities,
+          ...environments,
           runnerId: runnerRow.id,
           measures,
           resolves,
@@ -2805,7 +2808,8 @@ export const RunnerServiceLive = Layer.effect(
             ? undefined
             : { applyChange: claimed.launch.applyChange }),
           ...(claimed.launch.finishedWork === true ? { finishedWork: true as const } : undefined),
-          ...(claimed.launch.ranIn === undefined ? undefined : { ranIn: claimed.launch.ranIn })
+          ...(claimed.launch.ranIn === undefined ? undefined : { ranIn: claimed.launch.ranIn }),
+          ...(claimed.launch.wayIn === undefined ? undefined : { wayIn: claimed.launch.wayIn })
         } satisfies AgentStepWorkUnit
       })
 
@@ -3159,8 +3163,18 @@ export const RunnerServiceLive = Layer.effect(
         // A claim for one Team stays in the Runner's own Workspace; the claim itself checks each attachment again.
         const attachedWorkspaceIds = teamId === undefined ? yield* attachedWorkspaceIdsOf(runnerRow) : []
 
-        const personalOwner =
-          runner.ownership.kind === 'personal' ? { personalOwnerUserId: runner.ownership.ownerUserId } : undefined
+        const ownerUserId = runner.ownership.kind === 'personal' ? runner.ownership.ownerUserId : undefined
+        const personalOwner = ownerUserId === undefined ? undefined : { personalOwnerUserId: ownerUserId }
+
+        const inEnvironments = environmentWorkOf({
+          settings: runnerSettingsOf(runnerRow),
+          appliedSettings: runnerRow.appliedSettingsJson ?? undefined
+        })
+
+        const recorded = yield* db
+          .select({ harness: runnerLogins.harness })
+          .from(runnerLogins)
+          .where(eq(runnerLogins.runnerId, runnerRow.id))
 
         return {
           runner,
@@ -3183,6 +3197,12 @@ export const RunnerServiceLive = Layer.effect(
             ...(runner.capabilities.harnessProviders === undefined
               ? undefined
               : { harnessProviders: runner.capabilities.harnessProviders }),
+            ...vmLoginsOf({
+              capabilities: runner.capabilities,
+              inEnvironments,
+              ownerUserId,
+              recorded: recorded.map(({ harness }) => harness)
+            }),
             sandboxBackends: runner.capabilities.sandboxBackends,
             appliesChanges: runner.capabilities.applyChange === true,
             pushesFinishedWork: runner.capabilities.finishedWork === true,
@@ -3204,10 +3224,10 @@ export const RunnerServiceLive = Layer.effect(
           compares: runner.capabilities.compare === true,
           runsCommands: runner.capabilities.command === true,
           readsProfiles: runner.capabilities.profile === true,
-          inEnvironments: environmentWorkOf({
-            settings: runnerSettingsOf(runnerRow),
-            appliedSettings: runnerRow.appliedSettingsJson ?? undefined
-          })
+          environments: {
+            inEnvironments,
+            environmentMemoryMib: runner.capabilities.environmentMemoryMib
+          }
         }
       })
 
@@ -5327,7 +5347,7 @@ export const RunnerServiceLive = Layer.effect(
             compares,
             runsCommands,
             readsProfiles,
-            inEnvironments
+            environments
           } = yield* claimantOf(runnerRow, input.teamId)
 
           const resolveOnly = input.resolveOnly === true
@@ -5358,7 +5378,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(input.withoutPrograms === true ? { withoutPrograms: true } : undefined),
               ...(input.withoutAgents === true ? { withoutAgents: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
-              inEnvironments,
+              ...environments,
               ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined
@@ -5580,7 +5600,10 @@ export const RunnerServiceLive = Layer.effect(
                   lease,
                   input.leaseDurationSeconds,
                   input.harnessStarted === true
-                    ? { ...(input.ranIn === undefined ? undefined : { ranIn: input.ranIn }) }
+                    ? {
+                        ...(input.ranIn === undefined ? undefined : { ranIn: input.ranIn }),
+                        ...(input.wayIn === undefined ? undefined : { wayIn: input.wayIn })
+                      }
                     : undefined
                 )
               )
@@ -5785,6 +5808,9 @@ export const RunnerServiceLive = Layer.effect(
                   : {
                       status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
                       failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`,
+                      ...(input.outcome.status === 'failed' && input.outcome.outOfMemory !== undefined
+                        ? { outOfMemory: input.outcome.outOfMemory }
+                        : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
                         ? { hostCause: input.outcome.hostCause }
                         : undefined),

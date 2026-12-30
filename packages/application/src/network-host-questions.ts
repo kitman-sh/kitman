@@ -1,4 +1,4 @@
-import type { NetworkHostScope } from '@kitman/core'
+import { networkHostReaches, refuseNetworkHost, type NetworkHostReach, type NetworkHostScope } from '@kitman/core'
 import { members, type questions, runs } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -15,43 +15,31 @@ import { steerAnswer } from './steering'
 
 type RunRow = typeof runs.$inferSelect
 
-type NetworkHostLevel = {
-  readonly answer: string
-  readonly description: string
-  /** Whose hosts the answer adds to; undefined where the Run has no such level. */
-  readonly scopeOf: (run: RunRow) => NetworkHostScope | undefined
-}
-
-export const thisRun = 'This Run'
-
-export const refuseHost = 'Refuse'
-
-const levels: readonly NetworkHostLevel[] = [
-  {
-    answer: thisRun,
-    description: 'Until it settles, for it and its Child Runs.',
-    scopeOf: run => ({ runId: run.id })
-  },
-  {
-    answer: 'This Team',
-    description:
-      "For all the Team's agent Steps and checks, until someone removes it. Takes a member of the Team, or a Workspace owner or admin.",
-    scopeOf: run => (run.teamId === null ? undefined : { teamId: run.teamId })
-  },
-  {
-    answer: 'This Workspace',
-    description:
-      "For all the Workspace's agent Steps and checks, until someone removes it. Takes a Workspace owner or admin.",
-    scopeOf: () => ({ level: 'workspace' })
+/** Whose hosts an answer adds to; undefined where the Run has no such level. */
+const scopeOf = (level: NetworkHostReach['level'], run: RunRow): NetworkHostScope | undefined => {
+  switch (level) {
+    case 'run':
+      return { runId: run.id }
+    case 'team':
+      return run.teamId === null ? undefined : { teamId: run.teamId }
+    case 'workspace':
+      return { level: 'workspace' }
   }
-]
+}
 
 /** The answers a Question about a host of the Run offers, each with what it does. */
 export const networkHostAnswers = (run: RunRow) => [
-  ...levels.flatMap(({ answer, description, scopeOf }) =>
-    scopeOf(run) === undefined ? [] : [{ answer, description }]
+  ...networkHostReaches.flatMap(reach =>
+    scopeOf(reach.level, run) === undefined
+      ? []
+      : [
+          {
+            answer: reach.answer,
+            description: 'takes' in reach ? `${reach.touches} ${reach.takes}` : reach.touches
+          }
+        ]
   ),
-  { answer: refuseHost, description: 'The agent goes on without it, and cannot ask for it again in this Run.' }
+  { answer: refuseNetworkHost, description: 'The agent goes on without it, and cannot ask for it again in this Run.' }
 ]
 
 /** The person who answers, with their role in the Workspace. */
@@ -70,7 +58,7 @@ const responderIn = (tx: Transaction, workspaceId: string, person: string) =>
   })
 
 const toldAgent = (host: string, answer: string) =>
-  answer === refuseHost
+  answer === refuseNetworkHost
     ? `A person refused ${host} for this Run. Go on without it, and do not ask for it again.`
     : `A person allowed ${host} for ${answer.replace('This', 'this')}. Your next connections to it go through, within a few seconds, unless its address is private: only the kitman.config.ts of the repository opens such a host.`
 
@@ -97,8 +85,9 @@ export const allowThroughQuestionIn = (
     const actor = yield* responderIn(tx, workspaceId, answer.answeredByUserId)
     yield* requireRunResponder(tx, { workspaceId, runId, actor }, 'network hosts')
 
-    if (answer.value !== refuseHost) {
-      const scope = levels.find(level => level.answer === answer.value)?.scopeOf(run)
+    if (answer.value !== refuseNetworkHost) {
+      const reach = networkHostReaches.find(offered => offered.answer === answer.value)
+      const scope = reach === undefined ? undefined : scopeOf(reach.level, run)
 
       if (scope === undefined)
         return yield* new ApplicationError('answer_not_offered', `${answer.value} is no level of this Run`)

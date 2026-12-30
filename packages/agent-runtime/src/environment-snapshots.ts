@@ -46,7 +46,17 @@ const SnapshotContent = Schema.Struct({
 /** What an Environment that starts from a snapshot finds in it. */
 export type SnapshotContent = typeof SnapshotContent.Type
 
-const About = Schema.fromJsonString(Schema.Struct({ key: Schema.String, content: SnapshotContent }))
+const SnapshotKey = Schema.Struct({
+  /** Of all but the size. */
+  madeOf: Schema.String,
+  /** The Engine gives what it restores the size it was saved with. */
+  size: Schema.String
+})
+
+/** Names all that an Environment and a snapshot must have in common for the one to start from the other. */
+export type SnapshotKey = typeof SnapshotKey.Type
+
+const About = Schema.fromJsonString(Schema.Struct({ key: SnapshotKey, content: SnapshotContent }))
 
 export type Snapshot = SnapshotContent & {
   /** What the Engine saved. */
@@ -178,33 +188,32 @@ const imageDigest = (image: EnvironmentImage) =>
     return digest
   })
 
-/** Names all that an Environment and a snapshot must have in common for the one to start from the other. */
 export const snapshotKey = (made: {
   readonly engine: EngineValue
   readonly owner: SnapshotOwner
   readonly image: EnvironmentImage
-  /** The Engine gives what it restores the size it was saved with. */
   readonly size: { readonly cpus: number; readonly memory: number }
   readonly base: SnapshotBase
 }) =>
   Effect.gen(function* () {
     const { engine, owner, image, size, base } = made
 
-    return digestOf([
-      layout,
-      owner.workspaceId,
-      owner.repoBindingId,
-      yield* imageDigest(image),
-      size.cpus,
-      size.memory,
-      base.setup,
-      base.lockfiles,
-      base.versions,
-      base.services,
-      base.secrets,
-      yield* engine.version,
-      cpus()[0]?.model ?? ''
-    ])
+    return {
+      madeOf: digestOf([
+        layout,
+        owner.workspaceId,
+        owner.repoBindingId,
+        yield* imageDigest(image),
+        base.setup,
+        base.lockfiles,
+        base.versions,
+        base.services,
+        base.secrets,
+        yield* engine.version,
+        cpus()[0]?.model ?? ''
+      ]),
+      size: `${size.cpus} CPUs, ${size.memory} GiB`
+    } satisfies SnapshotKey
   })
 
 /** Written last, so a directory without one is of a build that did not end. */
@@ -213,8 +222,8 @@ export const snapshotAboutFile = 'about.json'
 export type EnvironmentSnapshots = Effect.Success<ReturnType<typeof makeEnvironmentSnapshots>>
 
 /**
- * The snapshots of a Runner in `directory`, at most one for each owner, built in the background until the scope closes.
- * One process has one of these.
+ * The snapshots of a Runner in `directory`, at most one of each size for each owner, built in the background until the
+ * scope closes. One process has one of these.
  */
 export const makeEnvironmentSnapshots = ({
   directory,
@@ -234,7 +243,7 @@ export const makeEnvironmentSnapshots = ({
     const services = yield* Effect.context<HostServices>()
     const runners: (work: Context.Context<never>) => typeof services = () => services
     const building = new Set<string>()
-    /** What each owner's last build was of, when it came to nothing, and until when another is not tried. */
+    /** What each owner's last build of a size was of, when it came to nothing, and until when another is not tried. */
     const futile = new Map<string, { readonly of: string; readonly until: number }>()
 
     /** How often in a row each snapshot, by its directory, was started from in vain. */
@@ -255,20 +264,40 @@ export const makeEnvironmentSnapshots = ({
 
     const entriesOf = (at: string) => fs.readDirectory(at).pipe(Effect.orElseSucceed((): readonly string[] => []))
 
+    /** What the snapshot in `entry` says of itself, if it is whole. */
+    const aboutOf = (entry: string) =>
+      fs
+        .readFileString(path.join(entry, snapshotAboutFile))
+        .pipe(Effect.flatMap(Schema.decodeEffect(About)), Effect.option)
+
+    /** Deletes what `owner` has, but for those that differ from `key` only in size. */
+    const makeWay = (owner: SnapshotOwner, key: SnapshotKey) =>
+      Effect.gen(function* () {
+        const at = directoryOf(owner)
+
+        for (const name of yield* entriesOf(at)) {
+          const entry = path.join(at, name)
+          const about = yield* aboutOf(entry)
+
+          const isOfAnotherSize =
+            Option.isSome(about) && about.value.key.madeOf === key.madeOf && about.value.key.size !== key.size
+
+          if (!isOfAnotherSize) yield* remove(entry)
+        }
+      })
+
     return {
       /** The one of `owner` that has `key`. */
-      find: (owner: SnapshotOwner, key: string) =>
+      find: (owner: SnapshotOwner, key: SnapshotKey) =>
         Effect.gen(function* () {
           const at = directoryOf(owner)
 
           for (const name of yield* entriesOf(at)) {
             const found = path.join(at, name)
 
-            const about = yield* fs
-              .readFileString(path.join(found, snapshotAboutFile))
-              .pipe(Effect.flatMap(Schema.decodeEffect(About)), Effect.option)
+            const about = yield* aboutOf(found)
 
-            if (Option.isSome(about) && about.value.key === key) {
+            if (Option.isSome(about) && about.value.key.madeOf === key.madeOf && about.value.key.size === key.size) {
               const nowSeconds = (yield* Clock.currentTimeMillis) / 1000
               // Those used last are the last to be deleted for room.
               yield* Effect.ignore(fs.utimes(found, nowSeconds, nowSeconds))
@@ -301,20 +330,22 @@ export const makeEnvironmentSnapshots = ({
           return false
         }),
       /**
-       * Deletes what `owner` has and has `build` save another to the file it is given, in the background. Does nothing
-       * beside another process of the Runner, without room, while one is being built for `owner`, or once a build of the
-       * same came to nothing: for good after a `SnapshotNotMade`, and for `snapshotRetryTime` after any other failure.
+       * Has `build` save a snapshot to the file it is given, in the background, in place of all that `owner` has but
+       * those of other sizes that `key` otherwise names. Does nothing beside another process of the Runner, without
+       * room, while one is being built for `owner`, or once a build of the same came to nothing: for good after a
+       * `SnapshotNotMade`, and for `snapshotRetryTime` after any other failure.
        */
       build: (
         owner: SnapshotOwner,
-        key: string,
+        key: SnapshotKey,
         revision: string,
         build: (file: string) => Effect.Effect<SnapshotContent, Error, HostServices>
       ) =>
         Effect.gen(function* () {
           const at = directoryOf(owner)
-          const of = `${key} ${revision}`
-          const failed = futile.get(at)
+          const of = `${key.madeOf} ${revision}`
+          const ofSize = `${at} ${key.size}`
+          const failed = futile.get(ofSize)
           const now = yield* Clock.currentTimeMillis
 
           if (!isAlone() || !hasRoom() || building.has(at) || (failed?.of === of && now < failed.until)) return
@@ -327,13 +358,13 @@ export const makeEnvironmentSnapshots = ({
                   ? Number.POSITIVE_INFINITY
                   : failedAt + Duration.toMillis(snapshotRetryTime)
 
-              futile.set(at, { of, until })
+              futile.set(ofSize, { of, until })
             })
 
           yield* Effect.gen(function* () {
             yield* fs.makeDirectory(at, { recursive: true, mode: 0o700 })
 
-            for (const name of yield* entriesOf(at)) yield* remove(path.join(at, name))
+            yield* makeWay(owner, key)
 
             const made = yield* fs.makeTempDirectory({ directory: at, prefix: 'snapshot-' })
 
