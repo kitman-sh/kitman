@@ -7797,6 +7797,14 @@ const runShowLines = (shown: RunShow) => [
   ]),
   ...evidenceLines(shown.evidence),
   ...(shown.stalledChecks ?? []).map(stall => terminalText(checkStallWords(stall))),
+  ...(shown.failedDeploys ?? []).flatMap(deploy => {
+    const tail = deploy.outputTail.replace(/\n+$/u, '')
+
+    return [
+      `Deploy ${terminalText(deploy.step)}: ${deploy.status}${deploy.exitCode === undefined ? '' : ` (exit code ${deploy.exitCode})`}`,
+      ...(tail === '' ? [] : tail.split('\n').map(line => `  ${terminalText(line)}`))
+    ]
+  }),
   ...shown.steers.map(
     steer => `Steer ${steer.delivery}${steer.step === undefined ? '' : ` in ${steer.step}`}: ${steer.text}`
   ),

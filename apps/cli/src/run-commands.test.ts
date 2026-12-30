@@ -1193,6 +1193,16 @@ describe('kitman run show', () => {
                   stalledAt: '2026-10-09T00:00:00.000Z'
                 }
               ],
+              failedDeploys: [
+                {
+                  id: 'verification-deploy-1',
+                  step: 'run/command',
+                  status: 'failed',
+                  exitCode: 1,
+                  outputTail: 'step 1: building\nerror: rollout failed\n',
+                  recordedAt: '2026-10-09T00:00:00.000Z'
+                }
+              ],
               steers: [],
               waiting: [],
               closures: []
@@ -1211,7 +1221,10 @@ describe('kitman run show', () => {
             '  Never ran: socket.test.ts > decodes (ran on the base branch)',
             'Evidence verify-head lint: failed (pre-existing) at tree tree-1 (abc123, 300ms)',
             '  Failed: a.test.ts > adds',
-            'verify-head integration: ended as stalled on try 2, after 10m with no output and no CPU time'
+            'verify-head integration: ended as stalled on try 2, after 10m with no output and no CPU time',
+            'Deploy run/command: failed (exit code 1)',
+            '  step 1: building',
+            '  error: rollout failed'
           ].join('\n')
         )
       })

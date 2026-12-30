@@ -28,6 +28,7 @@ import {
   type ProfileRead,
   type ProfileSpec,
   type ResolveSpec,
+  type DeployOutcome,
   type DeploySpec,
   type HeldVerification,
   type RefusedPush,
@@ -61,7 +62,7 @@ import {
 import type { ResourceClass, ResourcePool } from '@kitman/core/resource-class'
 import { namedRunnersOfflineWords, type ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
-import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
+import { encodeUnknownJsonStringSync, storable, storableText } from '@kitman/core/json'
 import {
   changeRequests,
   events,
@@ -1707,13 +1708,16 @@ export const verificationsStore = ({
           if (deployed === undefined)
             return yield* new ApplicationError('evidence_missing', 'A deploy came back without what the script did')
 
+          const redact = yield* redactorFor(verification.runId)
+          const redacted = redactedDeployOutcome(redact, deployed)
+
           yield* tx
             .update(runVerifications)
-            .set({ status: 'completed', resultJson: deployed, completedAt: now, updatedAt: now })
+            .set({ status: 'completed', resultJson: redacted, completedAt: now, updatedAt: now })
             .where(eq(runVerifications.id, verification.id))
-          yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(deployed), now)
+          yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(redacted), now)
 
-          return yield* settleDeployAct(tx, verification, scriptedDeployEnd(verification, deployed))
+          return yield* settleDeployAct(tx, verification, scriptedDeployEnd(verification, redacted))
         }
 
         if (verification.commandJson !== null) {
@@ -2019,6 +2023,22 @@ export const lockExpiredVerifications = (tx: Transaction, now: Date) =>
     .orderBy(asc(runVerifications.id))
     .for('update', { skipLocked: true })
     .limit(100)
+
+const deployDetailLimit = 1200
+
+/** A deploy's outcome redacted of the Run's Secrets, cut again to its limits: a marker can be longer than a value. */
+export const redactedDeployOutcome = (redact: Redact, outcome: DeployOutcome): DeployOutcome => {
+  // SAFETY: redacting replaces only Secret values inside strings, so the outcome keeps its shape.
+  const redacted = redact(outcome) as DeployOutcome
+
+  return {
+    ...redacted,
+    detail: storableText(redacted.detail.slice(-deployDetailLimit)),
+    ...(redacted.outputTail === undefined
+      ? undefined
+      : { outputTail: storableText(redacted.outputTail.slice(-commandTextLimit)) })
+  }
+}
 
 /** A command's result redacted of the Run's Secrets, cut again to its limits: a marker can be longer than a value. */
 const redactedCommandResult = (redact: Redact, result: CommandResult): CommandResult => {
