@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { availableParallelism, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
 import { KeptJUnitReporter } from './scripts/vitest-kept-report.ts'
+import { RecordedTimesReporter } from './scripts/vitest-recorded-times.ts'
 import { WeightedShardSequencer } from './scripts/vitest-shard-sequencer.ts'
 import { workersToStart } from './scripts/vitest-workers.ts'
 
@@ -51,8 +52,11 @@ export default defineConfig({
         }
       }
     ],
-    ...(runFiles === undefined || runFiles === ''
-      ? undefined
-      : { reporters: ['default', new KeptJUnitReporter(`${runFiles}/vitest-junit.xml`)] })
+    reporters: [
+      ...(runFiles === undefined || runFiles === ''
+        ? configDefaults.reporters
+        : ['default', new KeptJUnitReporter(`${runFiles}/vitest-junit.xml`)]),
+      ...(process.env.GITHUB_ACTIONS === 'true' ? [new RecordedTimesReporter()] : [])
+    ]
   }
 })
