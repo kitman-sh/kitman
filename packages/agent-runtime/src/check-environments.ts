@@ -112,6 +112,8 @@ export const makeCheckEnvironments = ({
   const atWork = new Set<string>()
   /** Those kept idle between Steps of a Run (running for 2 minutes, then paused until the Run settles or 24 hours). */
   const runIdle = new Map<string, IdleRun>()
+  /** Idle Run Environments discovered after a Runner restart; kept for sweeping without assuming reuse metadata. */
+  const restartedIdle = new Map<string, { readonly runId: string; readonly idleSince: number; pausedAt?: number }>()
   /** Maps an Environment designated as its Run's reusable Environment to that Run's id. */
   const runOwners = new Map<string, string>()
   /** The agent Steps whose agent may be at work in one with no attempt that follows it. */
@@ -178,6 +180,7 @@ export const makeCheckEnvironments = ({
       parked.delete(environment)
       atWork.delete(environment)
       runIdle.delete(environment)
+      restartedIdle.delete(environment)
       runOwners.delete(environment)
     }).pipe(
       Effect.andThen(engine.remove(environment)),
@@ -248,13 +251,23 @@ export const makeCheckEnvironments = ({
       inUse.delete(environment)
     })
 
+  const isIdleRun = (environment: Environment) =>
+    runIdle.has(environment.id) || (environment.work.kind === 'agent' && environment.work.idle === true)
+
   /** Whether an attempt at an agent Step, by whichever process of the Runner, can carry on in one. */
-  const isParked = ({ id, state, work }: Environment) =>
-    work.kind === 'agent' && !notRemoved.has(id) && !runIdle.has(id) && (state === 'paused' || parked.has(id))
+  const isParked = (environment: Environment) =>
+    environment.work.kind === 'agent' &&
+    !notRemoved.has(environment.id) &&
+    !isIdleRun(environment) &&
+    (environment.state === 'paused' || parked.has(environment.id))
 
   /** Whether an agent may work on in one, which its note then says. */
-  const mayWork = ({ id, state, work }: Environment) =>
-    work.kind === 'agent' && !notRemoved.has(id) && !runIdle.has(id) && state === 'running' && !parked.has(id)
+  const mayWork = (environment: Environment) =>
+    environment.work.kind === 'agent' &&
+    !notRemoved.has(environment.id) &&
+    !isIdleRun(environment) &&
+    environment.state === 'running' &&
+    !parked.has(environment.id)
 
   const removeUnused = (found: readonly Environment[]) =>
     Effect.forEach(
@@ -354,9 +367,22 @@ export const makeCheckEnvironments = ({
       environment: string,
       info: { readonly runId: string; readonly repoBindingId: string | undefined; readonly hasLogin: boolean }
     ) =>
-      Effect.map(Clock.currentTimeMillis, idleSince => {
+      Effect.gen(function* () {
+        const workUnitId = inUse.get(environment)?.workUnitId
+
+        if (workUnitId !== undefined)
+          yield* engine.assign(environment, {
+            kind: 'agent',
+            runId: info.runId,
+            workUnitId,
+            repoBindingId: info.repoBindingId,
+            idle: true
+          })
+
+        const idleSince = yield* Clock.currentTimeMillis
         parked.delete(environment)
         atWork.delete(environment)
+        restartedIdle.delete(environment)
         runOwners.set(environment, info.runId)
         runIdle.set(environment, { ...info, idleSince })
       }),
@@ -579,14 +605,18 @@ export const makeCheckEnvironments = ({
           }
         }
 
+        for (const id of restartedIdle.keys()) {
+          if (!listedIds.has(id)) restartedIdle.delete(id)
+        }
+
         yield* removeUnused(yield* leftTestVms(listed))
 
         const found = listed.filter(
           environment => ownEnvironmentKinds.some(kind => kind === environment.work.kind) && isUnused(environment)
         )
 
-        const idleRuns = found.filter(environment => runIdle.has(environment.id))
-        const others = found.filter(environment => !runIdle.has(environment.id))
+        const idleRuns = found.filter(isIdleRun)
+        const others = found.filter(environment => !isIdleRun(environment))
 
         const mayCarryOn = (environment: Environment) =>
           isCarriedOn(environment.work.kind) && !notRemoved.has(environment.id)
@@ -626,8 +656,30 @@ export const makeCheckEnvironments = ({
 
         const now = yield* Clock.currentTimeMillis
 
+        const idleStateOf = (environment: Environment) => {
+          const tracked = runIdle.get(environment.id)
+
+          if (tracked !== undefined) return tracked
+          const existing = restartedIdle.get(environment.id)
+
+          if (existing !== undefined) return existing
+          const runId = environment.work.runId
+
+          if (runId === undefined) return undefined
+
+          const created = {
+            runId,
+            idleSince: now,
+            ...(environment.state === 'paused' ? { pausedAt: now } : undefined)
+          }
+
+          restartedIdle.set(environment.id, created)
+
+          return created
+        }
+
         const isExpiredIdle = (environment: Environment) => {
-          const idle = runIdle.get(environment.id)
+          const idle = idleStateOf(environment)
 
           if (idle === undefined) return false
 
@@ -643,7 +695,7 @@ export const makeCheckEnvironments = ({
 
         yield* Effect.forEach(
           idleRuns.filter(environment => {
-            const idle = runIdle.get(environment.id)
+            const idle = idleStateOf(environment)
 
             return (
               environment.state === 'running' &&
@@ -654,13 +706,13 @@ export const makeCheckEnvironments = ({
           }),
           environment =>
             Effect.gen(function* () {
-              const idle = runIdle.get(environment.id)
+              const idle = runIdle.get(environment.id) ?? restartedIdle.get(environment.id)
 
               if (!isUnused(environment) || idle === undefined) return
               inUse.set(environment.id, { workUnitId: environment.work.workUnitId, carriedOn: false })
               const didPause = yield* paused(environment.id)
 
-              if (didPause && runIdle.has(environment.id)) idle.pausedAt = now
+              if (didPause && (runIdle.has(environment.id) || restartedIdle.has(environment.id))) idle.pausedAt = now
             }).pipe(Effect.uninterruptible, parking.withPermits(1)),
           { discard: true }
         )

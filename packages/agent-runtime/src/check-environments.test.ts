@@ -674,7 +674,12 @@ describe("a Runner's check Environments", () => {
       Effect.gen(function* () {
         const { engine, make, spec } = yield* left
         const resumedWith: unknown[] = []
-        const assigned: { readonly id: string; readonly workUnitId: string | undefined }[] = []
+
+        const assigned: {
+          readonly id: string
+          readonly workUnitId: string | undefined
+          readonly idle?: true
+        }[] = []
 
         const tracked = makeCheckEnvironments({
           engine: {
@@ -687,7 +692,11 @@ describe("a Runner's check Environments", () => {
               }),
             assign: (environment, work) =>
               Effect.suspend(() => {
-                assigned.push({ id: environment, workUnitId: work.workUnitId })
+                assigned.push({
+                  id: environment,
+                  workUnitId: work.workUnitId,
+                  ...('idle' in work && work.idle === true ? { idle: true as const } : undefined)
+                })
 
                 return engine.assign(environment, work)
               })
@@ -754,7 +763,10 @@ describe("a Runner's check Environments", () => {
 
             expect(taken).toEqual({ id, wasPaused: true })
             expect(resumedWith).toEqual([{ allowed: [], blocked: [] }])
-            expect(assigned).toEqual([{ id, workUnitId: 'step-2' }])
+            expect(assigned).toEqual([
+              { id, workUnitId: 'step-1', idle: true },
+              { id, workUnitId: 'step-2' }
+            ])
             expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([
               { id, state: 'running', work: { workUnitId: 'step-2' } }
             ])
@@ -827,6 +839,94 @@ describe("a Runner's check Environments", () => {
           )
         ).toBeUndefined()
         expect(second).not.toBe(id)
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect(
+    'does not misreport or reclaim idle Run Environments after a Runner restart, and sweeps them by Run settlement',
+    () =>
+      Effect.gen(function* () {
+        const { engine, make, environments } = yield* left
+
+        const runningIdle = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const env = yield* environments.using(
+              { workUnitId: 'step-1', kind: 'agent' },
+              Effect.tap(make('step-1', 'runner-1', 'agent'), engine.start)
+            )
+
+            yield* environments.tryClaimForRun('run-1', env)
+            yield* environments.idleForRun(env, { runId: 'run-1', repoBindingId: 'repo-1', hasLogin: false })
+
+            return env
+          })
+        )
+
+        const pausedIdle = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const env = yield* environments.using(
+              { workUnitId: 'step-2', kind: 'agent' },
+              Effect.tap(make('step-2', 'runner-1', 'agent'), engine.start)
+            )
+
+            yield* environments.tryClaimForRun('run-2', env)
+            yield* environments.idleForRun(env, { runId: 'run-2', repoBindingId: 'repo-1', hasLogin: false })
+
+            return env
+          })
+        )
+
+        yield* engine.pause(pausedIdle)
+
+        // Simulate a Runner restart with fresh in-memory state.
+        const restarted = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+
+        expect(yield* restarted.left).toEqual([])
+        expect(restarted.isLeftAtWork('step-1')).toBe(false)
+        expect(restarted.isLeftAtWork('step-2')).toBe(false)
+        expect(yield* Effect.scoped(restarted.resumed('step-1'))).toBeUndefined()
+        expect(yield* Effect.scoped(restarted.resumed('step-2'))).toBeUndefined()
+
+        // Step holds being settled must not cause sweep to delete idle Run Environments.
+        yield* restarted.sweep(
+          () =>
+            Effect.succeed([
+              { workUnitId: 'step-1', state: 'settled' },
+              { workUnitId: 'step-2', state: 'settled' }
+            ]),
+          () => Effect.succeed([])
+        )
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([
+          { id: runningIdle, state: 'running', work: { idle: true } },
+          { id: pausedIdle, state: 'paused', work: { idle: true } }
+        ])
+
+        // After 2 minutes, the running idle Environment is paused.
+        yield* TestClock.adjust(runEnvironmentPauseTime)
+        yield* restarted.sweep(
+          () => Effect.succeed([]),
+          () => Effect.succeed([])
+        )
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([
+          { id: runningIdle, state: 'paused', work: { idle: true } },
+          { id: pausedIdle, state: 'paused', work: { idle: true } }
+        ])
+
+        // Settling run-1 deletes runningIdle; pausedIdle remains until run-2 settles or 24 hours elapse.
+        yield* restarted.sweep(
+          () => Effect.succeed([]),
+          () => Effect.succeed(['run-1'])
+        )
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([
+          { id: pausedIdle, state: 'paused', work: { idle: true } }
+        ])
+
+        yield* TestClock.adjust('24 hours')
+        yield* restarted.sweep(
+          () => Effect.succeed([]),
+          () => Effect.succeed([])
+        )
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toEqual([])
       }).pipe(Effect.scoped)
   )
 })

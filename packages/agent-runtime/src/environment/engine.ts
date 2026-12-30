@@ -54,6 +54,8 @@ export type EnvironmentWork =
       readonly workUnitId: string
       /** `undefined` only for a Run without a repository. */
       readonly repoBindingId: string | undefined
+      /** Set on an agent Environment kept idle between Steps of its Run, so a restarted Runner does not treat it as a Step's. */
+      readonly idle?: true
     }
   | {
       /** What is prepared may be for a Run's work, or for all of a repository's to come. */

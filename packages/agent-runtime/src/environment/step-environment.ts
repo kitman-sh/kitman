@@ -38,6 +38,7 @@ import {
   GiB,
   noNetwork
 } from './engine'
+import { readCommandScript } from './engine-commands'
 import type { EngineFiles } from './engine-files'
 import { environmentExec } from './environment-exec'
 import { defaultEnvironmentImage } from './environment-image'
@@ -154,17 +155,51 @@ const RunNoteJson = Schema.fromJsonString(RunNote)
  */
 const endStepProcesses = `set -u
 if [ -x "$1" ]; then "$1" server stop >/dev/null 2>&1 || :; fi
+read_script=\${2-}
+sep=$(printf '\\037')
+self_uid=$(id -u)
 ancestors=" "
 p=$$
 while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
   ancestors="$ancestors$p "
   p=$(sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null | cut -d' ' -f2 || echo 1)
 done
-is_engine_cmd() {
-  case "$1" in
-    *"/var/tmp/kitman-"[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-*) return 0 ;;
+is_engine_read() {
+  [ -n "$read_script" ] || return 1
+  d=$1
+  uid=
+  if [ -r "$d/status" ]; then
+    while read -r k v _; do
+      if [ "$k" = "Uid:" ]; then uid=$v; break; fi
+    done <"$d/status" 2>/dev/null || :
+  fi
+  [ "$uid" = "$self_uid" ] || return 1
+  cmd=$(tr '\\0' '\\037' <"$d/cmdline" 2>/dev/null || :)
+  case "$cmd" in *"$sep") ;; *) return 1 ;; esac
+  a0=\${cmd%%"$sep"*}; r=\${cmd#*"$sep"}
+  [ "$a0" = "sh" ] || [ "$a0" = "/bin/sh" ] || return 1
+  case "$r" in *"$sep"*) ;; *) return 1 ;; esac
+  a1=\${r%%"$sep"*}; r=\${r#*"$sep"}
+  [ "$a1" = "-c" ] || return 1
+  case "$r" in *"$sep"*) ;; *) return 1 ;; esac
+  a2=\${r%%"$sep"*}; r=\${r#*"$sep"}
+  [ "$a2" = "$read_script" ] || return 1
+  case "$r" in *"$sep"*) ;; *) return 1 ;; esac
+  a3=\${r%%"$sep"*}; r=\${r#*"$sep"}
+  [ "$a3" = "kitman" ] || return 1
+  case "$r" in *"$sep"*) ;; *) return 1 ;; esac
+  a4=\${r%%"$sep"*}; r=\${r#*"$sep"}
+  case "$a4" in
+    /var/tmp/kitman-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) return 1 ;;
   esac
-  return 1
+  case "$r" in *"$sep"*) ;; *) return 1 ;; esac
+  a5=\${r%%"$sep"*}; r=\${r#*"$sep"}
+  [ -z "$r" ] || return 1
+  case "$a5" in
+    ""|*[!0-9]*) return 1 ;;
+  esac
+  return 0
 }
 targets() {
   for d in /proc/[0-9]*; do
@@ -173,11 +208,10 @@ targets() {
     case "$ancestors" in *" $pid "*) continue ;; esac
     cmd=$(tr '\\0' ' ' <"$d/cmdline" 2>/dev/null || :)
     [ -n "$cmd" ] || continue
-    is_engine_cmd "$cmd" && continue
+    is_engine_read "$d" && continue
     ppid=$(sed 's/^.*) //' "$d/stat" 2>/dev/null | cut -d' ' -f2 || echo 0)
-    if [ "$ppid" -gt 1 ] 2>/dev/null; then
-      pcmd=$(tr '\\0' ' ' <"/proc/$ppid/cmdline" 2>/dev/null || :)
-      is_engine_cmd "$pcmd" && continue
+    if [ "$ppid" -gt 1 ] 2>/dev/null && is_engine_read "/proc/$ppid"; then
+      continue
     fi
     cgroup=$(cat "$d/cgroup" 2>/dev/null || :)
     case "$cgroup" in */docker/*|*/containerd/*|*docker-*) continue ;; esac
@@ -758,54 +792,25 @@ export const openStepEnvironment = (
 
     const isLeft = (exit: Exit.Exit<unknown, unknown>) => environments.isLeft(step.attemptId, exit)
 
-    // An attempt that is stopped may have its Output in, and its workspace delivered.
-    yield* Effect.addFinalizer(exit =>
+    const bringBackOnExit = (exit: Exit.Exit<unknown, unknown>) =>
       Effect.gen(function* () {
         if (!isFinished && session?.parks !== undefined && (yield* session.parks)) {
           yield* checkpointsRead(undefined)
           yield* updateSessions
+          yield* environments.park(environment)
 
-          return yield* environments.park(environment)
+          return false
         }
 
-        if (environments.isKept(environment) || isLeft(exit)) return yield* checkpointsRead(undefined)
+        if (environments.isKept(environment) || isLeft(exit)) {
+          yield* checkpointsRead(undefined)
+
+          return false
+        }
 
         yield* finished
 
-        if (isFinished && isRunEnvironment && keepAfterFinish && Exit.isSuccess(exit)) {
-          yield* Fiber.interrupt(secretsFiber)
-          yield* executed(environment, {
-            command: ['sh', '-c', endStepProcesses, 'sh', herdrCore],
-            user: '0'
-          })
-          yield* own(environment, cleanStepFiles, environmentRoot, guestHome)
-
-          const note = {
-            runId: step.runId,
-            ...(step.repoBindingId === undefined ? undefined : { repoBindingId: step.repoBindingId }),
-            hasLogin: subscription !== undefined,
-            harness,
-            kitman,
-            env,
-            ...(parkedPostgres === undefined ? undefined : { postgres: parkedPostgres })
-          }
-
-          const noteText = yield* Effect.orDie(Schema.encodeEffect(RunNoteJson)(note))
-          yield* lost(
-            engine.writeFile(
-              environment,
-              runNoteFile,
-              new TextEncoder().encode(environments.sign(environment, noteText))
-            )
-          )
-          yield* lost(engine.setSecrets(environment, {}))
-          yield* lost(engine.setNetwork(environment, noNetwork))
-          yield* environments.idleForRun(environment, {
-            runId: step.runId,
-            repoBindingId: step.repoBindingId,
-            hasLogin: subscription !== undefined
-          })
-        }
+        return true
       }).pipe(
         Effect.catch(error =>
           Effect.andThen(
@@ -815,9 +820,57 @@ export const openStepEnvironment = (
             }),
             // Without the change nothing may push this workspace as the Step's.
             Effect.andThen(checkpointsRead(undefined), forgetCheckouts(step.worktree))
-          )
+          ).pipe(Effect.as(false))
         )
       )
+
+    const idleRunEnvironment = Effect.gen(function* () {
+      yield* Fiber.interrupt(secretsFiber)
+      yield* executed(environment, {
+        command: ['sh', '-c', endStepProcesses, 'sh', herdrCore, readCommandScript],
+        user: '0'
+      })
+      yield* own(environment, cleanStepFiles, environmentRoot, guestHome)
+
+      const note = {
+        runId: step.runId,
+        ...(step.repoBindingId === undefined ? undefined : { repoBindingId: step.repoBindingId }),
+        hasLogin: subscription !== undefined,
+        harness,
+        kitman,
+        env,
+        ...(parkedPostgres === undefined ? undefined : { postgres: parkedPostgres })
+      }
+
+      const noteText = yield* Effect.orDie(Schema.encodeEffect(RunNoteJson)(note))
+      yield* lost(
+        engine.writeFile(environment, runNoteFile, new TextEncoder().encode(environments.sign(environment, noteText)))
+      )
+      yield* lost(engine.setSecrets(environment, {}))
+      yield* lost(engine.setNetwork(environment, noNetwork))
+      yield* environments.idleForRun(environment, {
+        runId: step.runId,
+        repoBindingId: step.repoBindingId,
+        hasLogin: subscription !== undefined
+      })
+    }).pipe(
+      Effect.catch(error =>
+        Effect.logWarning('run_environment_not_idled', {
+          attempt: step.attemptId,
+          environment,
+          reason: error.message
+        })
+      )
+    )
+
+    // An attempt that is stopped may have its Output in, and its workspace delivered.
+    yield* Effect.addFinalizer(exit =>
+      Effect.gen(function* () {
+        const broughtBack = yield* bringBackOnExit(exit)
+
+        if (broughtBack && isFinished && isRunEnvironment && keepAfterFinish && Exit.isSuccess(exit))
+          yield* idleRunEnvironment
+      })
     )
 
     yield* checkpointsRead(checkout.treeNow)

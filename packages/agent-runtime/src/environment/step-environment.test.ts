@@ -16,11 +16,11 @@ import { kitmanTestImage } from '../check-engine.test-support'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- each test's own, as its Runner's would be
 import { makeCheckEnvironments } from '../check-environments'
 import { CheckEnvironmentLost } from '../environment-shell'
-import { settleCheckout } from '../checkout-git'
+import { gitAt, settleCheckout } from '../checkout-git'
 import { runCommand } from '../command'
 import { EgressUnavailable } from '../egress/control'
 import type { EnvironmentSecrets } from '../egress/policy'
-import { Engine, type EngineValue, GiB } from './engine'
+import { Engine, EngineRefused, type EngineValue, GiB } from './engine'
 import { engineFiles } from './engine-files'
 import { HarnessUnavailable } from './harnesses'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
@@ -1141,7 +1141,12 @@ describe('an Environment for a Step', () => {
 
         let resumedCount = 0
         let trustCount = 0
-        const assigned: { readonly id: string; readonly workUnitId: string | undefined }[] = []
+
+        const assigned: {
+          readonly id: string
+          readonly workUnitId: string | undefined
+          readonly idle?: true
+        }[] = []
 
         const spied: EngineValue = {
           ...engine,
@@ -1159,7 +1164,11 @@ describe('an Environment for a Step', () => {
             }),
           assign: (id, work) =>
             Effect.suspend(() => {
-              assigned.push({ id, workUnitId: work.workUnitId })
+              assigned.push({
+                id,
+                workUnitId: work.workUnitId,
+                ...('idle' in work && work.idle === true ? { idle: true as const } : undefined)
+              })
 
               return engine.assign(id, work)
             })
@@ -1184,7 +1193,7 @@ describe('an Environment for a Step', () => {
               environments,
               certificate: Effect.succeed('certificate of runner-1'),
               harnesses: mountedHarnesses,
-              budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
+              budget: () => Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
               image: kitmanTestImage
             },
             {
@@ -1277,7 +1286,10 @@ describe('an Environment for a Step', () => {
             expect(listed).toMatchObject([{ id: env1Id, state: 'running', work: { workUnitId: 'attempt-2' } }])
             expect(resumedCount).toBe(1)
             expect(trustCount).toBe(1)
-            expect(assigned).toEqual([{ id: env1Id, workUnitId: 'attempt-2' }])
+            expect(assigned).toEqual([
+              { id: env1Id, workUnitId: 'attempt-1', idle: true },
+              { id: env1Id, workUnitId: 'attempt-2' }
+            ])
             expect(memory.spec(env1Id)?.network).toEqual({
               allowed: ['two.example.com'],
               blocked: []
@@ -1301,7 +1313,6 @@ describe('an Environment for a Step', () => {
             // Concurrent Environment deleted; Run's Environment still active.
             expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: env1Id, state: 'running' }])
 
-            // Different repoBindingId does not reuse the Run's Environment.
             yield* env2.finish
           })
         )
@@ -1343,5 +1354,113 @@ describe('an Environment for a Step', () => {
           })
         )
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('preserves brought-back checkout and checkpoint state when post-finish Run Environment cleanup fails', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine({
+        run: command =>
+          command.command.join(' ').includes('patch')
+            ? Effect.as(command.print('0\n'), { exitCode: 0 })
+            : Effect.succeed({ exitCode: 0 })
+      })
+
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      const worktree = yield* temporaryDirectory
+      yield* runCommand('git', ['init', '--quiet', '-b', 'main', worktree])
+      yield* fs.writeFileString(`${worktree}/file.txt`, 'hello\n')
+      yield* runCommand('git', ['-C', worktree, 'add', 'file.txt'])
+      yield* runCommand('git', ['-C', worktree, 'remote', 'add', 'origin', 'https://example.test/repo.git'])
+      yield* runCommand('git', [
+        '-C',
+        worktree,
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.test',
+        'commit',
+        '--quiet',
+        '-m',
+        'init'
+      ])
+      yield* settleCheckout(worktree)
+      const envLayer = ConfigProvider.fromEnv({ env: { PATH: programs } })
+      let runNoteAttempts = 0
+
+      const failingCleanup: EngineValue = {
+        ...engine,
+        writeFile: (id, path, bytes) => {
+          if (path === '/var/tmp/kitman-checks/run') {
+            runNoteAttempts += 1
+
+            return Effect.fail(new EngineRefused({ operation: 'write a file', reason: 'transient disk error' }))
+          }
+
+          return engine.writeFile(id, path, bytes)
+        }
+      }
+
+      const environments = makeCheckEnvironments({ engine: failingCleanup, runnerId: 'runner-1', noteKey: 'note-key' })
+      const secrets = yield* SubscriptionRef.make<EnvironmentSecrets>({})
+      const reportedTrees: unknown[] = []
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const env = yield* openStepEnvironment(
+            {
+              engine: failingCleanup,
+              files: engineFiles('/nowhere', 'runner-1'),
+              environments,
+              certificate: Effect.succeed('certificate of runner-1'),
+              harnesses: mountedHarnesses,
+              budget: () => Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
+              image: kitmanTestImage
+            },
+            {
+              runnerId: 'runner-1',
+              attemptId: 'attempt-cleanup-fail',
+              runId: 'run-cleanup-fail',
+              repoBindingId: 'repo-1',
+              worktree,
+              configDir: '/nowhere/config',
+              policy: { network: { hosts: [] }, privateHosts: [], blockedHosts: [], writablePaths: [] },
+              secrets,
+              launch: {
+                brief: {
+                  stepAttemptId: 'attempt-cleanup-fail',
+                  harness: 'claude',
+                  prompt: 'Do the Task.',
+                  outputSchema: {}
+                },
+                stepCredential: 'ksa1.attempt-cleanup-fail',
+                apiUrl: 'https://kitman.test',
+                kitmanMcp: { command: 'kitman', args: ['mcp', 'run'] },
+                preflight: () => Effect.void,
+                session: {
+                  id: 'session-cleanup-fail',
+                  workspaceRestored: false,
+                  checkpointsRead: tree => Effect.sync(() => void reportedTrees.push(tree))
+                }
+              }
+            }
+          ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, envLayer))
+
+          yield* env.finish
+        })
+      )
+
+      // Post-finish cleanup actually ran and failed.
+      expect(runNoteAttempts).toBe(1)
+      // Cleanup failed after finish succeeded: checkpoint state was never cleared with `undefined`.
+      expect(reportedTrees.length).toBeGreaterThan(0)
+      expect(reportedTrees).not.toContain(undefined)
+      // Checkout was NOT forgotten by forgetCheckouts(worktree).
+      expect((yield* gitAt(worktree)('rev-parse', '--is-inside-work-tree')).trim()).toBe('true')
+      // Because idleForRun was skipped, release deleted the Environment (fail-safe isolation).
+      expect(yield* engine.list({ runnerId: 'runner-1', runId: 'run-cleanup-fail' })).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
