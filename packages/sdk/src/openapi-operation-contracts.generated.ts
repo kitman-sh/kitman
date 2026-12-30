@@ -11924,6 +11924,16 @@ true
 "minimum": 1000,
 "maximum": 10800000
 },
+"platform": {
+"type": "string",
+"enum": [
+"linux/amd64",
+"linux/arm64"
+]
+},
+"emulate": {
+"type": "boolean"
+},
 "branch": {
 "type": "string",
 "minLength": 1
@@ -41999,6 +42009,27 @@ false
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [
@@ -52423,6 +52454,27 @@ null
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [
@@ -53765,6 +53817,27 @@ null
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [
@@ -58847,6 +58920,27 @@ true
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [
@@ -70203,6 +70297,27 @@ true
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [
@@ -91444,6 +91559,27 @@ false
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [
@@ -96917,6 +97053,27 @@ false
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [
@@ -97811,6 +97968,27 @@ false
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [
@@ -105370,6 +105548,27 @@ true
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [
@@ -115801,6 +116000,27 @@ null
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [
@@ -144765,6 +144985,27 @@ true
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [
@@ -146513,6 +146754,27 @@ null
 },
 "finishedWork": {
 "type": "boolean"
+},
+"dockerBuild": {
+"type": "object",
+"properties": {
+"architecture": {
+"type": "string",
+"enum": [
+"amd64",
+"arm64"
+]
+}
+},
+"required": [
+"architecture"
+],
+"additionalProperties": false
+},
+"dockerBuildUnavailable": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
 }
 },
 "required": [

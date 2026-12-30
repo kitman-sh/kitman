@@ -7,6 +7,7 @@ import {
   type RunnerCapabilities,
   type RunnerExecutionBackend
 } from '@kitman/core'
+import type { DockerBuildSupport } from './docker-build-probe'
 import type { HarnessDetection } from './harness-detection'
 import { herdrNativeExtensionIds } from './native-extensions'
 import { deployProjectPlatforms, hostProjectPlatforms, type SandboxHost } from './sandbox-host'
@@ -36,6 +37,8 @@ type HerdrRunnerProfile = {
   readonly harnessesInSrt?: readonly string[]
   /** The deploys its machine accepts. */
   readonly acceptedDeploys?: readonly AcceptedDeploy[]
+  /** What it found of Docker in its Environments; left out until it has tried. */
+  readonly dockerBuild?: DockerBuildSupport
 }
 
 const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnessesUnsupportedInDocker, vm: [] }
@@ -122,6 +125,14 @@ const reportedRepoBinding = ({ repoBinding, reachable }: RepositoryReached, sshA
   authenticated: reachable && !(needsSshAgent(repoBinding) && (sshAgent === 'empty' || sshAgent === 'unreachable'))
 })
 
+const reportedDockerBuild = (support: DockerBuildSupport | undefined) => {
+  if (support === undefined) return undefined
+
+  return 'unavailable' in support
+    ? { dockerBuildUnavailable: support.unavailable }
+    : { dockerBuild: { architecture: support.architecture } }
+}
+
 export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabilities {
   const bunVersion = process.versions.bun
   const sandboxBackends = (input.sandbox?.backends ?? []).filter(backend => backend !== 'host')
@@ -184,6 +195,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     deployUnderMemoryPressure: true,
     deployFromRelease: true,
     deploySecrets: true,
+    ...reportedDockerBuild(input.dockerBuild),
     ...(input.acceptedDeploys === undefined ? undefined : { acceptedDeploys: input.acceptedDeploys }),
     versions: true,
     compare: true,

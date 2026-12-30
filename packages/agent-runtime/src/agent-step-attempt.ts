@@ -118,6 +118,8 @@ export type AgentWorkspace = {
   readonly path: string
   /** The RepoBinding's path prefix in the checkout; skills fit what is under it. */
   readonly pathPrefix?: string
+  /** The repository it is a checkout of; none for a Step without one. */
+  readonly repoBindingId?: string
   readonly cleanup?: Effect.Effect<void>
 }
 
@@ -227,8 +229,13 @@ export type PreparedHarness = {
 export const prepareHarness = (input: {
   readonly attempt: RunnerStepAttempt
   readonly agent: AgentStepLaunch
+  /** Where the Harness finds its workspace. */
   readonly workspace: string
+  /** The workspace on this machine, where that is another path. */
+  readonly checkout?: string
   readonly pathPrefix?: string
+  /** Where the Harness finds its config directory; the session's by default, or a new one. */
+  readonly configDir?: string
   /** The operator's home directory. */
   readonly home: string
   /** The Harness's binary in place of its adapter's, such as the install that starts in srt. */
@@ -262,11 +269,14 @@ export const prepareHarness = (input: {
     const effort = input.agent.brief.effort
 
     const configDir =
+      input.configDir ??
       input.agent.session?.configDir ??
       (yield* tempDirectoryScoped(fs, { prefix: 'kitman-harness-' }).pipe(Effect.orDie))
 
     const fitting =
-      kitSetup === undefined ? [] : yield* fittingSkills(input.workspace, kitSetup.fitRules, input.pathPrefix)
+      kitSetup === undefined
+        ? []
+        : yield* fittingSkills(input.checkout ?? input.workspace, kitSetup.fitRules, input.pathPrefix)
 
     const mcp: KitmanMcpLaunch = {
       ...input.agent.kitmanMcp,

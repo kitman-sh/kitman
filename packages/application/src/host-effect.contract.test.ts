@@ -4301,6 +4301,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
             if (planTask?.missionId == null) return
 
+            yield* db.update(tasks).set({ missionId: planTask.missionId }).where(eq(tasks.id, ticket))
             yield* db.insert(missionDeliveryGrants).values({
               id: createId(),
               workspaceId,

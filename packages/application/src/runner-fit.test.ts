@@ -225,8 +225,40 @@ describe('why no online Runner can run a Work Unit', () => {
     resourceClass: 'compute' as const,
     requestedByUserId: null,
     verificationPlatform: null,
+    buildPlatform: null,
+    emulatesBuild: false,
     namedDeploy: null
   }
+
+  test('a build for one platform waits for a Runner whose Docker builds on its architecture, which it names', () => {
+    const build = { ...verification, deploy: false, deployScriptFound: false, command: true }
+    const arm64 = verificationNeed({ ...build, buildPlatform: 'linux/arm64' })
+    const emulated = verificationNeed({ ...build, buildPlatform: 'linux/arm64', emulatesBuild: true })
+    const amd64 = verificationNeed({ ...build, buildPlatform: 'linux/amd64', emulatesBuild: true })
+
+    const reporting = (dockerBuild?: RunnerCapabilities['dockerBuild']) =>
+      personal('ada', { command: true, profile: true, ...(dockerBuild === undefined ? undefined : { dockerBuild }) })
+
+    const none = reporting()
+    const onAmd64 = reporting({ architecture: 'amd64' })
+    const onArm64 = reporting({ architecture: 'arm64' })
+    const inTeam = { ...teamless, teamId: 'team-1' }
+    const why = (runner: typeof none, need: typeof arm64) => unrunnable([runner], inTeam, need)?.why
+
+    expect(why(onAmd64, arm64)).toBe('Runner "ada-laptop" does not build Docker images on arm64')
+    expect(why(none, arm64)).toBe('Runner "ada-laptop" does not build Docker images on arm64')
+    expect(why(onArm64, arm64)).toBeUndefined()
+    expect(unrunnable([onAmd64, onArm64], inTeam, arm64)).toBeUndefined()
+
+    expect(why(none, emulated)).toBe('Runner "ada-laptop" does not build Docker images on arm64 or amd64')
+    expect(why(onAmd64, emulated)).toBeUndefined()
+
+    // Emulating amd64 on arm64 was never tried.
+    expect(why(onArm64, amd64)).toBe('Runner "ada-laptop" does not build Docker images on amd64')
+    expect(why(onAmd64, amd64)).toBeUndefined()
+
+    expect(why(none, verificationNeed(build))).toBeUndefined()
+  })
 
   test('a command, or a verify Kitman selects checks for, waits for a Runner that reads the Repository Profile', () => {
     const command = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, command: true })
@@ -436,6 +468,8 @@ describe('which work a Runner claims beside its slots', () => {
     resourceClass: 'compute' as const,
     requestedByUserId: 'ada',
     verificationPlatform: null,
+    buildPlatform: null,
+    emulatesBuild: false,
     namedDeploy: null
   }
 

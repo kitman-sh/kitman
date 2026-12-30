@@ -98,6 +98,36 @@ describe('command', () => {
     })
   )
 
+  it.effect('sends a build for one platform with its revision, and refuses a platform of any other command', () =>
+    Effect.gen(function* () {
+      const building = (request: Parameters<typeof command>[1]) =>
+        testLoop(
+          defineLoop({
+            ...changelog(),
+            run: () =>
+              command('build', request).pipe(
+                Effect.map(result => result.status),
+                Effect.catchTag('StepFailed', error => Effect.succeed(error.reason))
+              )
+          }),
+          { input: {}, commands: { build: exited } }
+        )
+
+      const build = { run: 'build', revision: 'v1.4.0', platform: 'linux/arm64', emulate: true } as const
+      const built = yield* building(build)
+      const other = yield* building({ run: 'changelog', platform: 'linux/arm64' })
+      const alone = yield* building({ run: 'build', emulate: true })
+
+      expect(built.result).toEqual(Exit.succeed('exited'))
+      expect(built.commandLaunches).toEqual([{ step: 'build', ...build }])
+      expect(other.result).toEqual(
+        Exit.succeed('Only the `build` command takes a `platform`, and this Step runs `changelog`')
+      )
+      expect(alone.result).toEqual(Exit.succeed('`emulate` needs the `platform` to emulate beside it'))
+      expect([...other.commandLaunches, ...alone.commandLaunches]).toEqual([])
+    })
+  )
+
   it.effect('refuses a Secret its Loop does not declare, and passes on one it does', () =>
     Effect.gen(function* () {
       const naming = (secrets: readonly string[]) =>

@@ -49,6 +49,7 @@ import type {
   Proposal,
   ProposalTargetType,
   RepoBindingCreate,
+  BuildArchitecture,
   ProjectPlatform,
   RepoBindingCredentialRef,
   RepoTokenPurpose,
@@ -251,7 +252,7 @@ import {
   type RunnerSiblings,
   supervisedSiblings
 } from './runner-siblings'
-import { noVmForImageBuild } from './image-build-vm'
+import { noVmForImageBuild, type VmHold } from './image-build-vm'
 import { runRunnerSupervisor } from './runner-supervisor'
 import { takeWorkerEnvironment, type WorkerHeld } from './runner-supervisor-ipc'
 import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
@@ -322,8 +323,10 @@ import {
 import { joinedUpdateFailures, servicesUpdater } from './services-update'
 import { environmentsRow, unclaimedEnvironmentsRow } from './runner-environments'
 import { sizeRows } from './runner-sizes'
+import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime/docker-build-probe'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
+import { environmentLostIn } from '@kitman/agent-runtime/environment/step-environment'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
 import type { KitWorkUnit, ProgramSandbox } from '@kitman/agent-runtime/program-process'
 import type { LocalVerificationQueueServer } from '@kitman/agent-runtime/local-verification-queue'
@@ -3274,6 +3277,13 @@ export const RunnerKvmDevice = Context.Reference<
   defaultValue: () => Effect.flatMap(agentRuntime, runtime => runtime.kvmDevice)
 })
 
+/** Tries a Docker build in an Environment; tests substitute what it finds. */
+export const RunnerDockerBuildProbe = Context.Reference<
+  (options: Parameters<typeof probeDockerBuild>[0]) => Effect.Effect<DockerBuildSupport>
+>('kitman/cli/RunnerDockerBuildProbe', {
+  defaultValue: () => options => Effect.flatMap(agentRuntime, runtime => runtime.probeDockerBuild(options))
+})
+
 /** How this machine contains a Runner's Steps and gives its slice a Priority. */
 export type RunnerMachineValue = {
   readonly scopes: StepScopes | undefined
@@ -3680,6 +3690,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       vmSupport,
       withVm,
       probeDocker,
+      dockerBuildUnavailable,
       kitmanBundles,
       kitmanMcpPreflight,
       lacksLoginSecret,
@@ -4323,12 +4334,32 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* checkSshAgent
 
+    let dockerBuild: DockerBuildSupport | undefined
+
+    /** What has kept an image build from starting since its test build worked, as the last heartbeat found it. */
+    let imageBuildHeld: VmHold | undefined
+
+    const dockerBuildNow = () =>
+      imageBuildHeld === undefined ? dockerBuild : dockerBuildUnavailable(imageBuildHeld.reason)
+
+    const buildArchitectureNow = () => {
+      const builds = dockerBuildNow()
+
+      return builds !== undefined && 'architecture' in builds ? builds.architecture : undefined
+    }
+
+    /** `buildArchitectureNow` as Kitman last heard it: it offers the builds that wait for one only from then on. */
+    let heardBuildArchitecture: BuildArchitecture | undefined
+
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
+
+      const builds = dockerBuildNow()
 
       const profile = {
         harnesses,
         reached,
+        ...(builds === undefined ? undefined : { dockerBuild: builds }),
         fullAccess,
         sshAgent,
         // A deploy runs on the machine itself, whatever sandboxes it has.
@@ -4506,18 +4537,23 @@ function startCanonicalHerdrRunnerCommand(input: {
     /** Heartbeats with the update its services wait to make and where its programs run, as far as Kitman takes them. */
     const heartbeatReporting = <A, E, R>(
       heartbeat: (reported: NewerReports) => Effect.Effect<A, E, R>,
-      onProgramsHeardAnew: Effect.Effect<void>
+      onOfferedMore: Effect.Effect<void>
     ) =>
       Effect.suspend(() => {
         const programsInVm = programsInVms()
+        const buildArchitecture = buildArchitectureNow()
         const reports = { servicesUpdate: services?.report(), programsInVm: keepsSettings && programsInVm }
 
         return reportingNewer(reports, heartbeat).pipe(
           Effect.tap(() => {
-            const isNew = heardProgramsInVms !== programsInVm
-            heardProgramsInVms = programsInVm
+            const offeredMore =
+              heardProgramsInVms !== programsInVm ||
+              (buildArchitecture !== undefined && heardBuildArchitecture !== buildArchitecture)
 
-            return isNew ? onProgramsHeardAnew : Effect.void
+            heardProgramsInVms = programsInVm
+            heardBuildArchitecture = buildArchitecture
+
+            return offeredMore ? onOfferedMore : Effect.void
           })
         )
       })
@@ -5100,7 +5136,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           const checkSandboxOrVm = (projectPlatform: ProjectPlatform | undefined) =>
             (checksNow().sandbox === 'vm' ? checkVm(projectPlatform) : undefined) ?? checksOutsideVm(projectPlatform)
 
-          /** Looked at for each `build`: heartbeats look at KVM and Egress only where the settings use `vm`. */
+          /** Looked at apart from `live.vmProblem`, which holds KVM and Egress only where the settings use `vm`. */
           const imageBuildHold = Effect.gen(function* () {
             // Egress may not answer until its switch ends.
             if (services?.claiming() === false)
@@ -5123,6 +5159,46 @@ function startCanonicalHerdrRunnerCommand(input: {
 
               return noVmNow === undefined ? vm : { noVmNow }
             })
+
+          /** Tries a Docker build until one works; what keeps it from trying is why it reports none meanwhile. */
+          const tryDockerBuild = Effect.gen(function* () {
+            if (deploysOnly || runnerEngine === undefined || environments === undefined) return
+
+            if (environments.image === undefined) {
+              dockerBuild = dockerBuildUnavailable(environments.imageMissing)
+
+              return
+            }
+
+            const probe = yield* RunnerDockerBuildProbe
+
+            while (true) {
+              const held = yield* imageBuildHold
+
+              dockerBuild =
+                held === undefined
+                  ? yield* probe({
+                      engine: runnerEngine,
+                      runnerId: input.runnerId,
+                      image: environments.image,
+                      processor: process.arch
+                    })
+                  : dockerBuildUnavailable(held.reason)
+
+              if ('architecture' in dockerBuild) return
+              yield* Effect.logWarning('runner_docker_build_unavailable', dockerBuild.unavailable)
+              yield* Effect.sleep(held?.passes === true ? '1 minute' : '15 minutes')
+            }
+          })
+
+          /** Has Kitman offer the builds it could not start now to other Runners, until it can again. */
+          const refreshImageBuildHeld = Effect.gen(function* () {
+            if (dockerBuild === undefined || 'unavailable' in dockerBuild) return
+            imageBuildHeld = yield* imageBuildHold
+          })
+
+          // Making an Environment outlasts the start of a Runner, which reports what it finds with its next heartbeat.
+          yield* Effect.forkScoped(tryDockerBuild)
 
           let preparingSrt = false
 
@@ -5369,7 +5445,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         path: worktree,
                         ...(work.repoBinding?.pathPrefix === undefined
                           ? undefined
-                          : { pathPrefix: work.repoBinding.pathPrefix })
+                          : { pathPrefix: work.repoBinding.pathPrefix }),
+                        ...(work.repoBinding === undefined ? undefined : { repoBindingId: work.repoBinding.id })
                       },
                       launch: {
                         ...agentLaunch(work.brief, work.stepCredential),
@@ -5413,14 +5490,14 @@ function startCanonicalHerdrRunnerCommand(input: {
                       }
                     })
                     .pipe(
-                      Effect.map(outcome =>
-                        agentStepRunOutcome(outcome, {
+                      Effect.flatMap(outcome =>
+                        agentStepRan(outcome, {
                           sandbox: sandboxOf(work),
                           lacksLoginSecret: lacksLoginSecret(work.brief.harness, work.secrets)
                         })
                       ),
                       // A refusal holds no Harness: it says nothing about whether the Harness can run.
-                      Effect.catch(refusal =>
+                      Effect.catchTag('AgentBackendRefusal', refusal =>
                         Effect.succeed({
                           status: 'failed' as const,
                           summary: refusal.summary,
@@ -5634,7 +5711,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         refreshVmProblem,
                         measureOthers,
                         readAcceptedDeploys,
-                        room?.problems ?? Effect.succeed([])
+                        room?.problems ?? Effect.succeed([]),
+                        refreshImageBuildHeld
                       ]),
                       ([unreaped, disk, stalled, , , , short]) =>
                         heartbeatReporting(
@@ -9924,6 +10002,7 @@ function runnerDoctorRow(runner: Runner) {
     executionBackends: runner.capabilities.executionBackends?.join(',') ?? '',
     sandboxes: runner.capabilities.sandboxBackends.join(','),
     agentSteps: runner.capabilities.runs?.stepKinds.includes('agent') === true,
+    dockerBuild: runner.capabilities.dockerBuild?.architecture ?? '',
     unavailableSandboxes: (runner.capabilities.sandboxUnavailable ?? [])
       .map(entry => `${entry.backend}: ${entry.missing.join(', ')}`)
       .join('; '),
@@ -10067,19 +10146,28 @@ const printDiagnoses = (
         ...(json === true && vms?.problem !== undefined
           ? { vmsMessage: vms.problem.message, vmsFix: vms.problem.fix }
           : undefined),
-        ...sshAgentRow(runner, json)
+        ...sshAgentRow(runner, json),
+        ...(json === true && runner.capabilities.dockerBuildUnavailable !== undefined
+          ? { dockerBuildUnavailable: runner.capabilities.dockerBuildUnavailable }
+          : undefined)
       })),
       json
     )
 
     if (json === true) return
 
-    for (const { runner, vms } of diagnoses)
+    for (const { runner, vms } of diagnoses) {
       for (const problem of [vms?.problem, sshAgentProblem(runner.capabilities.sshAgent)])
         if (problem !== undefined)
           yield* Console.log(
             `${runner.name} (${runner.id}): ${problem.code}: ${problem.message}\n  fix: ${problem.fix}`
           )
+
+      const { dockerBuildUnavailable } = runner.capabilities
+
+      if (dockerBuildUnavailable !== undefined)
+        yield* Console.log(`${runner.name} (${runner.id}): gets no \`build\` for a platform: ${dockerBuildUnavailable}`)
+    }
   })
 
 function taskRow(task: Task) {
@@ -10657,6 +10745,14 @@ export function agentStepRunOutcome(
       }
   }
 }
+
+/** `agentStepRunOutcome`, or the failure that has a Step given back whose attempt lost its Environment. */
+export const agentStepRan = (...[outcome, step]: Parameters<typeof agentStepRunOutcome>) =>
+  Effect.suspend(() => {
+    const lost = environmentLostIn(outcome)
+
+    return lost === undefined ? Effect.succeed(agentStepRunOutcome(outcome, step)) : Effect.fail(lost)
+  })
 
 const failedToStart = (reason: string | undefined) =>
   reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'

@@ -1,5 +1,6 @@
+import type { BuildPlatform } from '@kitman/core/build-platform'
 import type { ResourceClass } from '@kitman/core/resource-class'
-import { CommandResult, commandTimeoutMillisLimit } from '@kitman/core/work-unit'
+import { CommandResult, commandTimeoutMillisLimit, platformRefusal } from '@kitman/core/work-unit'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import { DurableDeferred } from 'effect/workflow'
@@ -23,6 +24,12 @@ export const commandDeferred = (step: string) =>
  * not in the checkout, is `missing` and runs nothing. One that does not exit within `timeout` (30 minutes by default,
  * 3 hours at most) fails the Step. A `build` with `platforms` runs in an Environment, and its result lists the `images`
  * it pushed.
+ *
+ * `platform` runs the `build` for that one of its `platforms`, which the command reads in `KITMAN_BUILD_PLATFORM`, on a
+ * Runner that builds on that CPU architecture, and waits for one. With `emulate` a Runner known to emulate the platform may
+ * take it too, when the `build` also says `emulate: true`. The command and its `platforms` are those of the
+ * `kitman.config.ts` at `revision`, not at the base branch; one that does not list `platform` fails the Step. It pushes no
+ * change to the Run's branch.
  */
 export const command = (
   name: string,
@@ -35,6 +42,10 @@ export const command = (
     readonly timeout?: Duration.Input
     /** What the command mostly uses; `compute` when left out. */
     readonly resourceClass?: ResourceClass
+    /** Which of the `platforms` of the `build` command to build for. */
+    readonly platform?: BuildPlatform
+    /** Lets a Runner that emulates `platform` take it. */
+    readonly emulate?: boolean
   }
 ) =>
   takeStep(name, 'command', 'run_command', name =>
@@ -58,6 +69,13 @@ export const command = (
           reason: 'A command may run for between a second and 3 hours'
         })
 
+      const misplaced = platformRefusal(request)
+
+      if (misplaced !== undefined) return yield* new StepFailed({ step: name, reason: misplaced })
+
+      if (request.platform === undefined && request.emulate !== undefined)
+        return yield* new StepFailed({ step: name, reason: '`emulate` needs the `platform` to emulate beside it' })
+
       const deferred = commandDeferred(name)
 
       const command: CommandLaunch = {
@@ -66,7 +84,9 @@ export const command = (
         ...(request.revision === undefined ? undefined : { revision: request.revision }),
         ...(request.env === undefined ? undefined : { env: request.env }),
         ...(request.secrets === undefined ? undefined : { secrets: request.secrets }),
-        ...(timeoutMillis === undefined ? undefined : { timeoutMillis })
+        ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
+        ...(request.platform === undefined ? undefined : { platform: request.platform }),
+        ...(request.emulate === undefined ? undefined : { emulate: request.emulate })
       }
 
       const inClass = yield* resourceClassSent(request.resourceClass)
