@@ -1,5 +1,5 @@
 import { AgentBackend } from '@kitman/agent-runtime/agent-backend'
-import { agentStepExecutor } from '@kitman/agent-runtime/agent-step-executor'
+import { agentStepExecutor, type ForgeAccess } from '@kitman/agent-runtime/agent-step-executor'
 import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
 import { runCommand } from '@kitman/agent-runtime/command'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
@@ -26,6 +26,7 @@ import { mintStepCredential } from '@kitman/core/step-brief'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
+import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
@@ -79,7 +80,8 @@ export const fakeStepKitman = (credential: string) => {
 
 /**
  * Runs agent Steps on this machine as a Runner of its own does, with Claude Code as its maker ships it and a model and
- * a Kitman that are fake. An Environment finds the two at `model.test` and `kitman.test`.
+ * a Kitman that are fake. An Environment finds the two at `model.test` and `kitman.test`, and at `forge.test` and
+ * `other.test` what a test serves on this machine with a certificate of `hostsAuthority`.
  */
 export const agentStepsOn = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
@@ -99,7 +101,9 @@ export const agentStepsOn = Effect.gen(function* () {
     authorities: `${directory}/authority`,
     upstreamCA: hostsAuthority.certPem,
     lookup: host =>
-      ['model.test', 'kitman.test'].includes(host) ? Effect.succeed(['127.0.0.1']) : machineLookup(host),
+      ['model.test', 'kitman.test', 'forge.test', 'other.test'].includes(host)
+        ? Effect.succeed(['127.0.0.1'])
+        : machineLookup(host),
     // The servers listen on this machine's loopback, which Egress otherwise never reaches.
     addressGuard: { allowedDomains: ['127.0.0.1'] },
     report: () => Effect.void
@@ -139,6 +143,8 @@ export const agentStepsOn = Effect.gen(function* () {
       helpers = {},
       steering,
       executionTimeoutMs,
+      forgeAccess,
+      renewForgeEvery,
       until = Effect.never
     }: {
       readonly in?: AgentSandbox
@@ -157,6 +163,10 @@ export const agentStepsOn = Effect.gen(function* () {
       readonly executionTimeoutMs?: number
       /** Has the Runner cancel the Step once it ends. */
       readonly until?: Effect.Effect<void>
+      /** Kitman's answers for credentials to the repository's forge. */
+      readonly forgeAccess?: ForgeAccess
+      /** How often the agent's own is renewed, in the place of the Runner's interval. */
+      readonly renewForgeEvery?: Duration.Input
     }
   ) {
     const stepCredential = mintStepCredential('secret-of-the-test', {
@@ -247,6 +257,7 @@ export const agentStepsOn = Effect.gen(function* () {
         sandbox: backend,
         parkedStep: attemptId => parkedStep(kept, attemptId),
         parkCheckEvery: '1 second',
+        ...(forgeAccess === undefined ? undefined : { forgeAccess }),
         heartbeat: () =>
           Effect.map(settled, outputSubmitted => ({
             settled: false,
@@ -277,7 +288,17 @@ export const agentStepsOn = Effect.gen(function* () {
                   Effect.andThen(kitmanMcpPreflight(mcp, { cache: false })),
                   Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
                 ),
-              session: stepSession
+              session: {
+                ...stepSession,
+                ...(stepSession.forge === undefined || renewForgeEvery === undefined
+                  ? undefined
+                  : {
+                      forge: {
+                        ...stepSession.forge,
+                        renewing: hold => stepSession.forge?.renewing(hold, renewForgeEvery) ?? Effect.never
+                      }
+                    })
+              }
             },
             launched,
             ...(executionTimeoutMs === undefined ? undefined : { executionTimeoutMs }),
@@ -322,7 +343,7 @@ export const agentStepsOn = Effect.gen(function* () {
     }
   })
 
-  return { run, engine, environments, image, machines, runnerId, directory, files, egressFiles }
+  return { run, engine, environments, image, machines, runnerId, directory, files, egressFiles, hostsAuthority }
 })
 
 /** An agent Step in a checkout of the origin's `feature`, which pushes what it does to `worked`. */

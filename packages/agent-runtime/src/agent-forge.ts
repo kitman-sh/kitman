@@ -1,0 +1,156 @@
+import type { AgentStepWorkUnit } from '@kitman/core'
+import { redactCredentials } from '@kitman/core/redaction'
+import { secretReference } from '@kitman/core/secret'
+import type * as Duration from 'effect/Duration'
+import * as Effect from 'effect/Effect'
+import * as Predicate from 'effect/Predicate'
+import * as Schedule from 'effect/Schedule'
+import type { GitCredential } from './agent-step-executor'
+import { controlFailureKind } from './runner-replica'
+import type { SecretRegistryEntry } from './secret-proxy'
+
+type RepoBinding = NonNullable<AgentStepWorkUnit['repoBinding']>
+
+/** How an agent in an Environment reaches its forge: by a reference that stays the same while its value is renewed. */
+export type AgentForgeAccess = {
+  readonly reference: string
+  readonly entry: SecretRegistryEntry
+  /** Has `git` and the forge's own command use the reference. */
+  readonly env: Readonly<Record<string, string>>
+  /** Gives `hold` each new value before the last one ends; one that cannot be renewed is kept, since the forge ends it. */
+  readonly renewing: (
+    hold: (reference: string, entry: SecretRegistryEntry) => Effect.Effect<void>,
+    every?: Duration.Input
+  ) => Effect.Effect<never>
+}
+
+export type AgentForge = {
+  /** What the Step's brief says of it. */
+  readonly note: string
+  readonly access?: AgentForgeAccess
+}
+
+/** Shorter than what is left of the shortest-lived token a forge may answer with. */
+const renewEvery: Duration.Input = '4 minutes'
+
+/** The host of GitHub.com's or GitLab.com's own, which their commands use unless told of another. */
+const publicHosts: ReadonlySet<string> = new Set(['github.com', 'gitlab.com'])
+
+const forges = {
+  github: {
+    command: 'gh',
+    change: 'pull requests',
+    hosts: (host: string) => (host === 'github.com' ? [host, 'api.github.com'] : [host]),
+    env: (host: string, reference: string) => ({
+      GH_TOKEN: reference,
+      ...(publicHosts.has(host) ? undefined : { GH_ENTERPRISE_TOKEN: reference, GH_HOST: host })
+    })
+  },
+  gitlab: {
+    command: 'glab',
+    change: 'merge requests',
+    hosts: (host: string) => [host],
+    env: (host: string, reference: string) => ({
+      GITLAB_TOKEN: reference,
+      ...(publicHosts.has(host) ? undefined : { GITLAB_HOST: host })
+    })
+  }
+} as const
+
+const isServed = (provider: string): provider is keyof typeof forges => provider in forges
+
+/**
+ * Git configuration that sends the reference to the one repository its token reaches, over HTTPS, also where a remote
+ * names it over SSH: Egress passes no SSH on.
+ */
+const gitConfig = ({ host, owner, name, repositoryUrl }: RepoBinding, username: string, reference: string) => {
+  const page = `https://${host}/${owner}/${name}`
+  const url = `${page}.git`
+  const header = `Authorization: Basic ${Buffer.from(`${username}:${reference}`).toString('base64')}`
+
+  const others = new Set([
+    `git@${host}:${owner}/${name}.git`,
+    `ssh://git@${host}/${owner}/${name}.git`,
+    ...(repositoryUrl === undefined || repositoryUrl.startsWith('https://') ? [] : [repositoryUrl])
+  ])
+
+  const entries = [
+    ...[page, url].map(at => [`http.${at}.extraHeader`, header]),
+    ...[...others].map(other => [`url.${url}.insteadOf`, other])
+  ]
+
+  return Object.fromEntries([
+    ['GIT_CONFIG_COUNT', String(entries.length)],
+    ...entries.flatMap(([key, value], index) => [
+      [`GIT_CONFIG_KEY_${index}`, key],
+      [`GIT_CONFIG_VALUE_${index}`, value]
+    ])
+  ])
+}
+
+const asError = (cause: unknown) =>
+  Predicate.isError(cause) ? cause : new Error('Kitman could not answer for a token to its forge')
+
+/**
+ * The access of an agent to the forge of its Step's repository, with what `ask` answers: a token that reads the
+ * repository and comments there. Without one the note says why, and the agent works on without its forge. Fails only
+ * when the Runner no longer holds the Step.
+ */
+export const agentForge = (repoBinding: RepoBinding, ask: Effect.Effect<GitCredential | undefined, Error>) =>
+  Effect.gen(function* () {
+    const { host, owner, name, provider } = repoBinding
+    const repository = `${owner}/${name}`
+
+    const without = (change: string, reason: string): AgentForge => ({
+      note: redactCredentials(
+        `You have no access to ${repository} at ${host}: ${reason.replaceAll(/\s+/gu, ' ').replace(/\.$/u, '')}. Kitman pushes, and opens, edits and merges its ${change}.`
+      )
+    })
+
+    if (!isServed(provider)) return without('change requests', `Kitman gives agents none at ${provider}`)
+    const forge = forges[provider]
+
+    const answered = yield* ask.pipe(
+      // A Kitman from before agents were given one cannot read the question.
+      Effect.catchDefect(cause => Effect.fail(asError(cause))),
+      Effect.retry({
+        times: 2,
+        schedule: Schedule.exponential('1 second'),
+        while: error => controlFailureKind(error) === 'transient'
+      }),
+      Effect.catchIf(
+        error => controlFailureKind(error) !== 'stale_lease',
+        error =>
+          Effect.as(
+            Effect.logWarning('agent_forge_access_unavailable', redactCredentials(error.message)),
+            without(forge.change, error.message)
+          )
+      )
+    )
+
+    if (answered === undefined) return without(forge.change, `Kitman has no connection to ${host}`)
+
+    if ('note' in answered) return answered
+
+    const reference = secretReference('forge', provider)
+    const entryOf = ({ password }: GitCredential) => ({ value: password, hosts: forge.hosts(host) })
+
+    return {
+      note: `You may read ${repository} at ${host} and comment there with \`git\` and \`${forge.command}\`; only Kitman pushes, and opens, edits, approves and merges its ${forge.change}.`,
+      access: {
+        reference,
+        entry: entryOf(answered),
+        env: { ...forge.env(host, reference), ...gitConfig(repoBinding, answered.username, reference) },
+        renewing: (hold, every = renewEvery) =>
+          Effect.sleep(every).pipe(
+            Effect.andThen(ask),
+            Effect.catchDefect(cause => Effect.fail(asError(cause))),
+            Effect.flatMap(renewed => (renewed === undefined ? Effect.void : hold(reference, entryOf(renewed)))),
+            Effect.catch(error =>
+              Effect.logWarning('agent_forge_access_not_renewed', redactCredentials(error.message))
+            ),
+            Effect.forever
+          )
+      }
+    } satisfies AgentForge
+  })

@@ -1,4 +1,4 @@
-import { createId, type ForgeAccessPurpose, repoTokenSetCommand } from '@kitman/core'
+import { createId, type ForgeAccessPurpose, githubAgentPermissions, repoTokenSetCommand } from '@kitman/core'
 import { isJsonObject, isString } from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
 import { forgeTokens, integrations, repoBindings, runners } from '@kitman/db'
@@ -24,11 +24,11 @@ type ConnectionRow = typeof integrations.$inferSelect
 
 type RepoBindingRow = typeof repoBindings.$inferSelect
 
-/** Whose transfers a token is for, and what they do; without a `purpose`, for a Runner that does not say. */
+/** Whose Runner a token is for, and what it does; without a `purpose`, for a Runner that does not say. */
 export type ForgeTokenRequest = {
   readonly runnerId: string
   readonly purpose?: ForgeAccessPurpose | undefined
-  /** Refuses the request where only the connection's own token would serve it. */
+  /** Refuses the request where only the connection's own token would serve it, as one for an agent always does. */
   readonly narrowOnly?: boolean
   /** A push may change workflow files, as a person allowed the Run. */
   readonly workflows?: boolean
@@ -36,10 +36,10 @@ export type ForgeTokenRequest = {
 
 interface ForgeTokensValue {
   /**
-   * The token a Runner's git transfers of the binding's repository use. For GitLab: the one a person entered for that
-   * project and purpose, else one a GitLab of 19.2 or newer makes, else the request fails, naming the command that
-   * enters one. An older GitLab's own connection token goes to a Runner only in the 30 days after its people were told,
-   * and never for a `narrowOnly` request.
+   * The token a Runner's git transfers of the binding's repository use, or its agent. For GitLab: the one a person
+   * entered for that project and purpose, else one a GitLab of 19.2 or newer makes, else the request fails, naming the
+   * command that enters one. An older GitLab's own connection token goes to a Runner only in the 30 days after its people were told,
+   * and never for a `narrowOnly` request or an agent.
    * GitLab emails its user about each token made and each revoked, always, so a Runner's transfers share one Kitman made
    * until it expires, at the next midnight UTC.
    */
@@ -64,12 +64,16 @@ export class ForgeTokens extends Context.Service<ForgeTokens, ForgeTokensValue>(
 
 const minuteMs = 60_000
 
+const { contents: _contents, ...agentPermissions } = githubAgentPermissions
+
 const revokeRetryMs = minuteMs
 
 const revokeBatch = 100
 
 /** A self-managed GitLab ends a token by its own time zone, so by a day after its expiry it has ended anywhere. */
 const expiredEverywhereMs = 24 * 60 * minuteMs
+
+const isNarrowOnly = ({ narrowOnly, purpose }: ForgeTokenRequest) => narrowOnly === true || purpose === 'agent'
 
 /** A Runner that names no purpose cannot use a token entered for one. */
 const enterInstead = (binding: RepoBindingRow, purpose: ForgeAccessPurpose | undefined) => {
@@ -214,7 +218,8 @@ export const ForgeTokensLive = Layer.effect(
         )
 
         if (Result.isSuccess(outcome)) {
-          if (wasRefused(binding, request.purpose)) yield* recordRefusal(binding, request.purpose, null)
+          if (request.purpose !== 'agent' && wasRefused(binding, request.purpose))
+            yield* recordRefusal(binding, request.purpose, null)
 
           return outcome.success
         }
@@ -231,8 +236,11 @@ export const ForgeTokensLive = Layer.effect(
         )
       })
 
+    /** Only of transfers: `runnerAccess` tells people of those, and an agent's Step says itself that it has no token. */
     const recordRefusal = (binding: RepoBindingRow, purpose: ForgeAccessPurpose | undefined, at: Date | null) =>
-      db.update(repoBindings).set(refusalRecord(purpose, at)).where(eq(repoBindings.id, binding.id))
+      purpose === 'agent'
+        ? Effect.void
+        : db.update(repoBindings).set(refusalRecord(purpose, at)).where(eq(repoBindings.id, binding.id))
 
     const makesTokens = (connection: ConnectionRow) =>
       Effect.gen(function* () {
@@ -266,10 +274,17 @@ export const ForgeTokensLive = Layer.effect(
         if (shared !== undefined) return shared
 
         if (yield* makesTokens(connection)) return yield* made(connection, binding, request)
-        const until = request.narrowOnly === true ? null : yield* graceEndsAt(connection)
+        const until = isNarrowOnly(request) ? null : yield* graceEndsAt(connection)
 
         if (until !== null && until > (yield* currentDate)) return (yield* connections.access(connection)).token
         const repository = `${binding.owner}/${binding.name}`
+
+        if (request.purpose === 'agent')
+          return yield* new HttpError(
+            400,
+            'forge_token_missing',
+            `The GitLab at ${binding.host} is older than 19.2, so no token of ${repository} can be limited to what an agent may do`
+          )
 
         return yield* new HttpError(
           400,
@@ -314,7 +329,7 @@ export const ForgeTokensLive = Layer.effect(
         Effect.gen(function* () {
           if (connection.provider === 'gitlab') return yield* forGitlabRunner(connection, binding, request)
 
-          if (request.narrowOnly === true && forgeConnectionSettings(connection).authKind !== 'github_app')
+          if (isNarrowOnly(request) && forgeConnectionSettings(connection).authKind !== 'github_app')
             return yield* new HttpError(
               400,
               'forge_token_missing',
@@ -329,7 +344,8 @@ export const ForgeTokensLive = Layer.effect(
                   owner: binding.owner,
                   name: binding.name,
                   contents: request.purpose === 'push' ? 'write' : 'read',
-                  ...(request.purpose === 'push' && request.workflows === true ? { workflows: true } : undefined)
+                  ...(request.purpose === 'push' && request.workflows === true ? { workflows: true } : undefined),
+                  ...(request.purpose === 'agent' ? { also: agentPermissions } : undefined)
                 }
           )
 

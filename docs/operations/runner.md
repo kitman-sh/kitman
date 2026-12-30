@@ -185,8 +185,8 @@ Run these commands with the same `KITMAN_HOME` or `KITMAN_HERDR_ROOT_DIR` as the
 Runner's service, if it sets one.
 
 A project that names no image gets Kitman's own: Debian stable with Docker Engine,
-buildx and Compose, git, Git LFS, mise, curl and a resolver for [Egress](#egress), and no project toolchain. Work in
-it runs as the user `kitman`, who may use Docker, and starts once Docker answers.
+buildx and Compose, git, Git LFS, mise, `gh`, `glab`, curl and a resolver for [Egress](#egress), and no project
+toolchain. Work in it runs as the user `kitman`, who may use Docker, and starts once Docker answers.
 mise fetches the tools a project names in `mise.toml`, `.tool-versions` or another
 tool's version file, such as `.nvmrc`, `.python-version` or `.bun-version`. Each
 `kitman` release pins that image by digest, and a Runner refuses one named without
@@ -737,6 +737,27 @@ the machine needs none.
 - An Agent with `network: 'open'` gets no open network in `vm`. Its Step reaches what any other does, and the first such
   Step of a Run says so in its Transcript.
 - A Step reports what it ran in as its Harness starts. The Run's graph has it as the agent's `sandbox`.
+
+#### An agent's access to its forge
+
+An agent in `vm` reads its Step's repository on GitHub or GitLab, and comments there, with `git` and `gh` or `glab`.
+Kitman alone pushes, and opens, edits, approves and merges: the forge itself refuses the agent that with a 403. The Step's
+brief says so in one line.
+
+- The Runner asks Kitman for a token of that one repository: on GitHub with contents, pull requests, checks and actions to
+  read and issues to write; on GitLab with `read_project`, `download_code`, `read_merge_request` and `create_work_item`.
+  A project image needs `gh` or `glab` of its own; the default one has both.
+- The Environment holds [a reference](#secrets-in-an-environment), in `GH_TOKEN` or `GITLAB_TOKEN` and in git's
+  configuration for that repository. The Runner asks for the token again every 4 minutes and puts a new one behind the
+  same reference. The reference ends with the Environment. A Secret of the Step's own named `GH_TOKEN` or
+  `GITLAB_TOKEN` takes the place of the variable, not of git's configuration.
+- There is none on a GitLab older than 19.2, on one that refuses to make the token until a person
+  [enters it](forge-apps.md#where-kitman-cannot-make-a-token), on GitHub connected with an access token, or for a GitHub
+  App without its [Issues permission](forge-apps.md#github-app-connect-githubcom). The brief then gives the reason, and
+  the Step goes on.
+- The forge is a Secret's host in such an Environment: a step of a Docker build that reaches it, such as a download from
+  `github.com`, needs [the `kitman_ca` mount](../../apps/web/content/docs/runner-operations.md#docker-builds-that-need-a-secret).
+- A forge on a private network is reached only where `network` of `kitman.config.ts` lists it with `private: true`.
 
 ### Loop programs in `vm`
 

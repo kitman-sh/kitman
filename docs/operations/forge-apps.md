@@ -66,6 +66,8 @@ settings → GitHub Apps**, installable on any account:
   - Commit statuses: read-only, to read the checks that report as statuses;
   - Contents: read and write, to fetch and push code, create and delete
     branches, merge and publish Releases;
+  - Issues: read and write, for agents in virtual machines to read and comment on issues and pull requests. Without it
+    those agents get no access to GitHub; everything else goes on;
   - Metadata: read-only, which GitHub requires of every App, to find
     repositories and read their branch rules;
   - Pull requests: read and write, to open, update, comment on and review pull
@@ -93,6 +95,10 @@ settings → GitHub Apps**, installable on any account:
 Each connection then uses an installation token, so it needs no personal token
 and its webhook belongs to the App.
 
+An App registered before Kitman asked for a permission gets it under its
+**Permissions & events**, and each installation once its owner accepts the change
+GitHub then emails them about.
+
 ## GitLab OAuth application (sign-in and connect GitLab.com)
 
 Register a confidential application under GitLab's **Edit profile →
@@ -118,7 +124,8 @@ web offers **Reconnect GitLab**.
 On any GitLab of 19.2 or newer, however it was connected, a Runner never gets the connection's own token. Unless a
 person [entered one](#where-kitman-cannot-make-a-token), Kitman makes it a
 fine-grained personal access token for the one repository, named
-`kitman-…`, that may only download or only push code. All the Runner's work in
+`kitman-…`, that may only download code, only push it, or, for
+[agents](runner.md#an-agents-access-to-its-forge), only read the project and create work items. All the Runner's work in
 that repository shares it until it expires, at the next midnight UTC; Kitman revokes it sooner when the Runner is removed. After
 GitLab is disconnected or the Workspace is deleted, the tokens made that day
 live until the next midnight UTC, unless someone revokes them at GitLab.
@@ -151,7 +158,8 @@ kitman repo token remove <owner/name> --purpose push
 | 19.2 or newer   | A fine-grained personal access token for that project | Code: Download    | Code: Push         |
 
 On 19.2 or newer, `--purpose agent` takes a fine-grained token with Project: Read, Code: Download, Merge Request: Read
-and Work Item: Create. Kitman keeps it, and nothing uses it yet.
+and Work Item: Create, for [agents in virtual machines](runner.md#an-agents-access-to-its-forge). An older GitLab can
+limit no token to that, so agents there have no access to it.
 
 Give every fine-grained token the user permission **Personal Access Token: Read** too: GitLab lets a token without it
 say nothing of itself. From 19.2 until 19.5 GitLab tells only a token's own user what it may do, so make the token as

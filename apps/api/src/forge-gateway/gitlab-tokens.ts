@@ -3,7 +3,6 @@ import {
   type ForgeAccessPurpose,
   gitlabPermissionLabels,
   gitlabTokenReadsItself,
-  gitlabTransferPermissions,
   type RepoTokenPurpose
 } from '@kitman/core'
 import { parseDate, toDate } from '@kitman/core/time'
@@ -154,7 +153,7 @@ export const gitlabProjectTokens = (provider: ForgeProvider) => {
     make: ({ name, repository, purposes, expiresOn }: ProjectTokenInput) =>
       Effect.gen(function* () {
         const project = yield* projectOf(repository)
-        const asked = purposes.map(purpose => gitlabTransferPermissions[purpose])
+        const asked = purposes.flatMap(purpose => enteredTokenNeeds[purpose].permissions)
 
         const made = yield* read(MadeToken, 'GitLab token request', () =>
           provider.request<unknown>('POST', '/user/personal_access_tokens', {

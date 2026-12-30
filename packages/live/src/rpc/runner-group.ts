@@ -396,6 +396,8 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   /**
    * A short-lived credential for git transfers of the repository of a Work Unit the Runner holds, with no more access
    * than `purpose` needs; none when no connection reaches the repository's host, and the Runner's own git auth is used.
+   * For `agent`, only of an agent Step: a token that reads the repository and comments there, or a failure where the
+   * forge can make none as narrow and no person entered one.
    * With `repository`, for that one of the command's `CommandRepositories`: a token for it alone, or a failure.
    */
   Rpc.make('ForgeAccess', {

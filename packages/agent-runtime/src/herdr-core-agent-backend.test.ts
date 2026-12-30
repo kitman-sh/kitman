@@ -36,6 +36,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import { TestClock } from 'effect/testing'
 import { AgentBackend, type AgentBackendRequest } from './agent-backend'
 import { kitmanTestImage } from './check-engine.test-support'
+import type { AgentForgeAccess } from './agent-forge'
 import { makeCheckEnvironments } from './check-environments'
 import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
 import { Engine } from './environment/engine'
@@ -3249,7 +3250,7 @@ describe("a Step's Secrets", () => {
 
   /** Runs a Claude Code Step with `secrets` in an Environment that no agent can start in, on a Runner with a key. */
   const ranInEnvironment = (
-    launch: Partial<AgentBackendRequest['launch']>,
+    { forge, ...launch }: Partial<AgentBackendRequest['launch']> & { readonly forge?: AgentForgeAccess },
     overrides: Partial<AgentBackendRequest> = {},
     memory = makeInMemoryEngine()
   ) =>
@@ -3283,7 +3284,12 @@ describe("a Step's Secrets", () => {
         withLaunch(
           {
             brief: { ...brief, harness: 'claude' },
-            session: { id: 'session-1', configDir, workspaceRestored: false },
+            session: {
+              id: 'session-1',
+              configDir,
+              workspaceRestored: false,
+              ...(forge === undefined ? undefined : { forge })
+            },
             ...launch
           },
           {
@@ -3320,6 +3326,39 @@ describe("a Step's Secrets", () => {
       // Claude Code asks about a key it was not told to use, by the end of what it holds.
       expect(home).toContain('secret://runner/ANTHROPIC_API_KEY'.slice(-20))
       expect(home).not.toContain('planted')
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live("has Egress swap the reference to an agent's forge there alone, and gives it each renewed token", () =>
+    Effect.gen(function* () {
+      const reference = 'secret://forge/github'
+      const hosts = ['github.com', 'api.github.com']
+      const memory = makeInMemoryEngine()
+
+      yield* ranInEnvironment(
+        {
+          forge: {
+            reference,
+            entry: { value: 'first', hosts },
+            env: { GH_TOKEN: reference },
+            renewing: hold => Effect.andThen(hold(reference, { value: 'second', hosts }), Effect.never)
+          },
+          preflight: () =>
+            Effect.suspend(() => (memory.secretsGiven.length > 1 ? Effect.void : Effect.fail('not renewed'))).pipe(
+              Effect.retry({ schedule: Schedule.spaced('20 millis'), times: 100 }),
+              Effect.orDie
+            )
+        },
+        {},
+        memory
+      )
+
+      const given = memory.secretsGiven.map(secrets => secrets[reference])
+
+      expect([given[0], given.at(-1)]).toEqual([
+        { value: 'first', hosts },
+        { value: 'second', hosts }
+      ])
     }).pipe(Effect.provide(BunServices.layer))
   )
 

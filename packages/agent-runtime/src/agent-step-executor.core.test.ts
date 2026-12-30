@@ -23,12 +23,14 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import {
   type AfterMergeRun,
   type AgentStepRun,
+  type GitCredential,
   gitRemote,
   gitTransfer,
   listenForSignals,
   repositoryClone,
   rpcStepCheckpoints,
   runCheckouts,
+  type PlacedSession,
   type StepSession
 } from './agent-step-executor'
 import { gitAlone } from './checkout-git'
@@ -139,6 +141,98 @@ describe('agentStepExecutor', () => {
         yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
       )
       expect([...new Set(asked)]).toEqual(['attempt-2 lease-1 fetch'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  /** What a Step in `sandbox` is started with where Kitman answers `agent` for its forge, and what it asked for that. */
+  const startedWith = (
+    sandbox: 'host' | 'srt' | 'docker' | 'vm',
+    agent: Effect.Effect<GitCredential | undefined, Error>,
+    overrides: Partial<AgentStepWorkUnit> = {}
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      let asked = 0
+      let session: PlacedSession | undefined
+
+      const outcome = yield* agentStepExecutor({
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+        sandbox,
+        heartbeat: () => Effect.succeed(submitted),
+        transcripts: () => Effect.void,
+        forgeAccess: (_work, purpose) => {
+          if (purpose !== 'agent') return Effect.undefined
+          asked += 1
+
+          return agent
+        },
+        runAgent: (_work, _worktree, given) =>
+          Effect.sync(() => {
+            session = given
+
+            return { status: 'finished' as const }
+          })
+      })(
+        work(origin, {
+          brief: { ...work(origin).brief, harness: 'claude' },
+          repoBinding: {
+            id: 'repo-1',
+            provider: 'gitlab',
+            host: 'gitlab.example.com',
+            owner: 'kitman',
+            name: 'demo',
+            repositoryUrl: origin,
+            defaultTargetBranch: 'main'
+          },
+          ...overrides
+        })
+      )
+
+      expect(outcome).toMatchObject({ status: 'completed' })
+
+      return { asked, forge: session?.forge, notes: session?.notes ?? [] }
+    })
+
+  it.live('gives an agent in an Environment a reference to its forge, and says that only Kitman merges', () =>
+    Effect.gen(function* () {
+      const started = yield* startedWith('vm', Effect.succeed({ username: 'oauth2', password: 'the-value' }))
+
+      expect(started).toMatchObject({
+        asked: 1,
+        forge: { env: { GITLAB_TOKEN: 'secret://forge/gitlab' }, entry: { hosts: ['gitlab.example.com'] } },
+        notes: [expect.stringContaining('only Kitman pushes, and opens, edits, approves and merges')]
+      })
+      expect(started.notes.join()).not.toContain('the-value')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('starts a Step on a GitLab older than 19.2 without a reference, and its brief says so', () =>
+    Effect.gen(function* () {
+      const refused = new KitmanAnswer({
+        message: 'The GitLab at gitlab.example.com is older than 19.2, so no token can be limited',
+        code: 'forge_token_missing',
+        status: 400
+      })
+
+      expect(yield* startedWith('vm', Effect.fail(refused))).toEqual({
+        asked: 1,
+        forge: undefined,
+        notes: [expect.stringMatching(/^You have no access to kitman\/demo .*older than 19\.2.*Kitman pushes/u)]
+      })
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live.each([
+    { name: 'on its host', sandbox: 'host', overrides: {} },
+    { name: 'in srt', sandbox: 'srt', overrides: {} },
+    { name: 'in docker', sandbox: 'docker', overrides: {} },
+    { name: 'without a checkout', sandbox: 'vm', overrides: { checkout: 'none' } }
+  ] as const)('asks for no access to its forge for an agent $name', ({ sandbox, overrides }) =>
+    Effect.gen(function* () {
+      const started = yield* startedWith(sandbox, Effect.die('never asked'), overrides)
+
+      expect(started).toEqual({ asked: 0, forge: undefined, notes: [] })
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
