@@ -29,6 +29,7 @@ import {
   questions,
   runFiles,
   runnerHarnessHolds,
+  runnerLosses,
   runners,
   runJournalClocks,
   runs,
@@ -52,7 +53,7 @@ import {
 } from './program-run.store'
 import { maxUnrecordedLeases } from './program-run/shared'
 import { launchedColumns } from './run-displays'
-import { failedRunner, lossesLimit, recordLoss } from './program-run/lost-runners'
+import { failedRunner, lossesLimit, lostEnvironment, recordLoss } from './program-run/lost-runners'
 import { RunService } from './run.service'
 import { ObjectStorage } from './object-storage'
 import { RunFileStore } from './run-file.store'
@@ -2785,6 +2786,118 @@ contract('ProgramRunStore journal against Postgres', () => {
       expect(yield* run(RunFileStore.use(store => store.list(files, {})))).toEqual([])
       expect(yield* run(RunFileStore.use(store => store.count(files, {})))).toBe(0)
       expect(yield* failure(RunFileStore.use(store => store.urls(files, [file.id])))).toBe('not_found')
+    })
+  )
+
+  const lostItsEnvironment = {
+    reason: 'The Environment was lost: its VM ended: killed',
+    environmentLost: true
+  } as const
+
+  it.live('goes on with the same attempt on another Runner, from its checkpoint, once its Environment was lost', () =>
+    Effect.gen(function* () {
+      const first = yield* run(claimedBuild)
+      const bytes = yield* session('half of the work')
+      const file = yield* run(keepSession(first, bytes))
+      const ref = `refs/kitman/checkpoints/${first.run.id}/${first.attempt.id}`
+
+      yield* run(
+        withStore(store =>
+          store.recordCheckpoint(stepLease(first), {
+            ref,
+            revision: 'rev-1',
+            session: { harness: 'claude', id: 'session-1', name: 'session-1.jsonl', fileId: file.id }
+          })
+        )
+      )
+      // Handed in from the workspace that is lost, so the Step has to hand it in again.
+      yield* run(
+        withDb(db =>
+          db
+            .update(stepAttempts)
+            .set({ submittedOutputJson: { summary: 'drafted' } })
+            .where(eq(stepAttempts.id, first.attempt.id))
+        )
+      )
+      yield* run(withStore(store => store.releaseAgentStep(stepLease(first), undefined, undefined, lostItsEnvironment)))
+
+      const second = yield* run(claimStepOf(first.run.id, { runner: `${runnerId}-personal` }))
+
+      expect(second.attempt).toMatchObject({ id: first.attempt.id, attempt: 1, submittedOutputJson: null })
+      expect(yield* buildAttemptsOf(first.run.id)).toEqual([{ status: 'waiting', failure: null }])
+
+      const resumed = yield* run(withStore(store => store.resumePoint(stepLease(second))))
+
+      expect(resumed).toMatchObject({ ref, revision: 'rev-1', session: { id: 'session-1' } })
+      expect(yield* run(download(resumed?.session?.url ?? ''))).toEqual(bytes)
+      expect(
+        yield* run(
+          withDb(db =>
+            db
+              .select({ runnerId: runnerLosses.runnerId })
+              .from(runnerLosses)
+              .where(eq(runnerLosses.workUnitId, first.attempt.id))
+          )
+        )
+      ).toEqual([{ runnerId }])
+    })
+  )
+
+  it.live('fails a Step whose Environment is lost on three different Runners, and says why it was the last time', () =>
+    Effect.gen(function* () {
+      const first = yield* run(claimedBuild)
+      const runId = first.run.id
+
+      const loseEnvironment = (claimed: ClaimedAgentStep) =>
+        withStore(store => store.releaseAgentStep(stepLease(claimed), undefined, undefined, lostItsEnvironment))
+
+      yield* run(
+        withDb(db =>
+          db.insert(runnerLosses).values({
+            id: createId(),
+            runnerId: `${runnerId}-third`,
+            workspaceId,
+            runId,
+            deferredName: 'agent_work/build',
+            workUnitId: first.attempt.id,
+            lostAt: toDate(wallClockMillis() - 60_000)
+          })
+        )
+      )
+      yield* run(loseEnvironment(first))
+      yield* run(loseEnvironment(yield* run(claimStepOf(runId, { runner: `${runnerId}-personal` }))))
+
+      expect(yield* buildAttemptsOf(runId)).toEqual([
+        {
+          status: 'failed',
+          failure: `${lostEnvironment}, on 3 different Runners, so the Step may be what stops them. The last time: ${lostItsEnvironment.reason}`
+        }
+      ])
+    })
+  )
+
+  it.live('offers a Step whose Environment never opened again, however often, with no loss recorded', () =>
+    Effect.gen(function* () {
+      let claimed = yield* run(claimedBuild)
+
+      const {
+        run: { id: runId },
+        attempt
+      } = claimed
+
+      for (let release = 0; release < lossesLimit; release += 1) {
+        yield* run(
+          withStore(store =>
+            store.releaseAgentStep(stepLease(claimed), undefined, undefined, { reason: 'The Engine is away' })
+          )
+        )
+        claimed = yield* run(claimStepOf(runId))
+      }
+
+      expect(claimed.attempt).toMatchObject({ id: attempt.id, attempt: 1 })
+      expect(
+        yield* run(withDb(db => db.select().from(runnerLosses).where(eq(runnerLosses.workUnitId, attempt.id))))
+      ).toEqual([])
     })
   )
 
