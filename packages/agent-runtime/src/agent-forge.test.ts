@@ -97,6 +97,18 @@ describe('how an agent in an Environment reaches its forge', () => {
       ])
         expect(yield* git(env, 'ls-remote', '--get-url', remote)).toBe(url)
 
+      for (const remote of [
+        'git@github.com:acme/platform',
+        'ssh://git@github.com/acme/platform',
+        'ssh://git@github.com:22/acme/platform'
+      ])
+        expect(yield* git(env, 'ls-remote', '--get-url', remote)).toBe('https://github.com/acme/platform')
+
+      const neighbour = yield* git(env, 'ls-remote', '--get-url', 'git@github.com:acme/platform-docs.git')
+
+      expect(neighbour).toBe('https://github.com/acme/platform-docs.git')
+      expect(yield* headerFor(`${neighbour}/info/refs`)).toBe('')
+
       const header = yield* headerFor(`${url}/info/refs`)
 
       expect(yield* headerFor('https://github.com/acme/platform/info/refs')).toBe(header)
@@ -159,8 +171,38 @@ describe('how an agent in an Environment reaches its forge', () => {
 
       expect(atGitlab.access?.entry).toHaveProperty('use', 'gitlab_agent')
       expect(atGitlab.note).toContain('no line may start with a slash')
+      expect(atGitlab.note).toContain('Git LFS files that git fetches there stay pointers')
+      expect(atGitlab.access?.env).toHaveProperty('GIT_LFS_SKIP_SMUDGE', '1')
       expect(atGithub.access?.entry).not.toHaveProperty('use')
+      expect(atGithub.access?.env).not.toHaveProperty('GIT_LFS_SKIP_SMUDGE')
       expect(atGithub.note).not.toContain('slash')
+    })
+  )
+
+  it.effect.each([
+    { blocked: { host: 'github.com', level: 'workspace' }, says: 'the Workspace blocks github.com' },
+    { blocked: { host: '*.github.com', level: 'team' }, says: 'the Team blocks api.github.com' }
+  ] as const)('is none where $says, and Kitman is not asked', ({ blocked, says }) =>
+    Effect.gen(function* () {
+      const forge = yield* agentForge(binding, Effect.die('never asked'), { blockedHosts: [blocked] })
+
+      expect(forge).not.toHaveProperty('access')
+      expect(forge.note).toContain(`You have no access to acme/platform at github.com: ${says}.`)
+    })
+  )
+
+  it.effect('says when a forge of its own may be out of reach, unless it is listed as private', () =>
+    Effect.gen(function* () {
+      const ask = Effect.succeed(token('the-value'))
+
+      const noteFor = (at: typeof binding | typeof gitlab, reach = {}) =>
+        Effect.map(agentForge(at, ask, reach), ({ note }) => note)
+
+      const other = { blockedHosts: [{ host: 'gitlab.example.com:22', level: 'team' }] }
+
+      expect(yield* noteFor(gitlab, other)).toContain('If gitlab.example.com is on a private network')
+      expect(yield* noteFor(gitlab, { privateHosts: ['gitlab.example.com:443'] })).not.toContain('private network')
+      expect(yield* noteFor(binding)).not.toContain('private network')
     })
   )
 

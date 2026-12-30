@@ -748,7 +748,9 @@ GitLab runs a line of a comment that starts with a slash, such as `/approve` or 
 of the token's user, whatever the token itself may do. So the GitLab reference works only to read, to fetch with `git`, and to
 comment on an issue or merge request with `glab issue note`, `glab mr note create --resolvable=false` or `glab api`. The
 comment is sent as JSON with a `body` and nothing else, up to 1 MiB, and no line of it starts with a slash, not even in a code
-block. Egress answers any other request that carries the reference with a 403 that says why, and sends nothing on. An Egress
+block. A read is of the REST API or of git's refs. GitLab answers a Git LFS batch and `/jwt/auth` with new credentials, so
+Egress refuses both, and Git LFS files that the agent's git fetches stay pointers; the files of the Step's own checkout are
+there. Egress answers any other request that carries the reference with a 403 that says why, and sends nothing on. An Egress
 from before it could do this takes no such reference: that Step is given back until the Runner has
 [switched it](#updates-of-the-engine-and-egress).
 
@@ -765,7 +767,9 @@ from before it could do this takes no such reference: that Step is given back un
   the Step goes on.
 - The forge is a Secret's host in such an Environment: a step of a Docker build that reaches it, such as a download from
   `github.com`, needs [the `kitman_ca` mount](../../apps/web/content/docs/runner-operations.md#docker-builds-that-need-a-secret).
-- A forge on a private network is reached only where `network` of `kitman.config.ts` lists it with `private: true`.
+- A forge on a private network is reached only where `network` of `kitman.config.ts` lists it with `private: true`. The
+  brief says so for a self-managed forge that is not listed. Where the Workspace or Team blocks the forge, the agent gets no
+  reference, and the brief says who blocks it.
 
 ### Loop programs in `vm`
 

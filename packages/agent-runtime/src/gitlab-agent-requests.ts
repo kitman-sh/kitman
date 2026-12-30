@@ -9,7 +9,18 @@ export type GitlabAgentRequest = {
 
 const commentPath = /^\/api\/v4\/projects\/(?:\d+|[\w.-]+(?:%2f[\w.-]+)+)\/(?:issues|merge_requests)\/\d+\/notes$/i
 
-const fetchPath = /^\/[\w.~/-]+\.git\/(?:git-upload-pack|info\/lfs\/objects\/batch)$/
+const fetchPath = /^\/[\w.~/-]+\.git\/git-upload-pack$/
+
+/** GitLab answers a Git LFS batch, and a read of `/jwt/auth`, with a new credential that is not held to these rules. */
+const readPath = /^\/(?:api\/v4\/.+|[\w.~/-]+\/info\/refs\?service=git-upload-pack)$/
+
+/** Whether a server could resolve the path of `target` to another one. */
+const isAmbiguousPath = (target: string) => {
+  const [path = ''] = target.split('?', 1)
+  const decoded = path.replaceAll(/%2e/gi, '.').replaceAll(/%2f|%5c|\\/gi, '/')
+
+  return /\/\/|\/\.{1,2}(?:\/|$)/.test(decoded)
+}
 
 const only =
   'The reference works at GitLab only to read, to fetch with git, and to comment on an issue or merge request. Kitman pushes, and opens, edits, approves and merges'
@@ -52,7 +63,11 @@ export const gitlabAgentRefusal = (request: GitlabAgentRequest) => {
     const hasBody =
       values(/^transfer-encoding$/i).length > 0 || values(/^content-length$/i).some(length => length.trim() !== '0')
 
-    return hasBody ? `${only}. A read has no body.` : undefined
+    if (hasBody) return `${only}. A read has no body.`
+
+    return readPath.test(request.target) && !isAmbiguousPath(request.target)
+      ? undefined
+      : `${only}. A read is of the REST API or of git's refs.`
   }
 
   if (request.method === 'POST' && fetchPath.test(request.target)) return undefined

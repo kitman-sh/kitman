@@ -6,6 +6,8 @@ import * as Effect from 'effect/Effect'
 import * as Predicate from 'effect/Predicate'
 import * as Schedule from 'effect/Schedule'
 import type { GitCredential } from './agent-step-executor'
+import { egressAllowed, egressBlocked } from './egress-proxy'
+import type { WithPrivateHosts } from './repository-profile'
 import { controlFailureKind } from './runner-replica'
 import type { SecretRegistryEntry } from './secret-proxy'
 
@@ -27,6 +29,9 @@ export type AgentForgeAccess = {
   ) => Effect.Effect<never>
 }
 
+/** What decides whether the Step's Environment reaches a forge. */
+export type ForgeReach = Pick<AgentStepWorkUnit, 'blockedHosts'> & WithPrivateHosts
+
 export type AgentForge = {
   /** What the Step's brief says of it. */
   readonly note: string
@@ -46,6 +51,7 @@ const forges = {
     command: 'gh',
     change: 'pull requests',
     commenting: '',
+    fetching: '',
     bound: {},
     hosts: (host: string) => (host === 'github.com' ? [host, 'api.github.com'] : [host]),
     env: (host: string, reference: string) => ({
@@ -57,10 +63,13 @@ const forges = {
     command: 'glab',
     change: 'merge requests',
     commenting: ' (`glab issue note`, or `glab mr note create --resolvable=false`; no line may start with a slash)',
+    fetching: ' Git LFS files that git fetches there stay pointers.',
     bound: { use: 'gitlab_agent' },
     hosts: (host: string) => [host],
     env: (host: string, reference: string) => ({
       GITLAB_TOKEN: reference,
+      // Egress refuses their download, which would fail a checkout.
+      GIT_LFS_SKIP_SMUDGE: '1',
       ...(publicHosts.has(host) ? undefined : { GITLAB_HOST: host })
     })
   }
@@ -70,22 +79,23 @@ const isServed = (provider: string): provider is keyof typeof forges => provider
 
 /**
  * Git configuration that sends the reference to the one repository its token reaches, over HTTPS, also where a remote
- * names it over SSH: Egress passes no SSH on.
+ * names it over SSH: Egress passes no SSH on. Git rewrites by prefix, so an address without `.git` stands for both.
  */
 const gitConfig = ({ host, owner, name, repositoryUrl }: RepoBinding, username: string, reference: string) => {
   const page = `https://${host}/${owner}/${name}`
-  const url = `${page}.git`
   const header = `Authorization: Basic ${Buffer.from(`${username}:${reference}`).toString('base64')}`
 
   const others = new Set([
-    `git@${host}:${owner}/${name}.git`,
-    `ssh://git@${host}/${owner}/${name}.git`,
-    ...(repositoryUrl === undefined || repositoryUrl.startsWith('https://') ? [] : [repositoryUrl])
+    `git@${host}:${owner}/${name}`,
+    `ssh://git@${host}/${owner}/${name}`,
+    ...(repositoryUrl === undefined || repositoryUrl.startsWith('https://')
+      ? []
+      : [repositoryUrl.replace(/\.git$/u, '')])
   ])
 
   const entries = [
-    ...[page, url].map(at => [`http.${at}.extraHeader`, header]),
-    ...[...others].map(other => [`url.${url}.insteadOf`, other])
+    ...[page, `${page}.git`].map(at => [`http.${at}.extraHeader`, header]),
+    ...[...others].map(other => [`url.${page}.insteadOf`, other])
   ]
 
   return Object.fromEntries([
@@ -97,15 +107,41 @@ const gitConfig = ({ host, owner, name, repositoryUrl }: RepoBinding, username: 
   ])
 }
 
+const endpointOf = (host: string) => {
+  const { hostname, port } = new URL(`https://${host}`)
+
+  return [hostname, port === '' ? 443 : Number(port)] as const
+}
+
+/** The first of `hosts` that is blocked, and by whom. */
+const blockAmong = (hosts: readonly string[], blockedHosts: ForgeReach['blockedHosts'] = []) =>
+  hosts.flatMap(host =>
+    blockedHosts.flatMap(({ host: blocked, level }) =>
+      egressBlocked([blocked], ...endpointOf(host))
+        ? [`the ${level === 'workspace' ? 'Workspace' : 'Team'} blocks ${host}`]
+        : []
+    )
+  )[0]
+
+/** Whether `host` has a private address is known only as it is reached, so the note gives the condition. */
+const privateNote = (host: string, privateHosts: readonly string[] = []) =>
+  publicHosts.has(host) || egressAllowed(privateHosts, ...endpointOf(host))
+    ? ''
+    : ` If ${host} is on a private network, you reach it only once \`network\` in \`kitman.config.ts\` lists it with \`private: true\`.`
+
 const asError = (cause: unknown) =>
   Predicate.isError(cause) ? cause : new Error('Kitman could not answer for a token to its forge')
 
 /**
  * The access of an agent to the forge of its Step's repository, with what `ask` answers: a token that reads the
- * repository and comments there. Without one the note says why, and the agent works on without its forge. Fails only
- * when the Runner no longer holds the Step.
+ * repository and comments there. Without one, or where `reach` blocks the forge, the note says why, and the agent works
+ * on without its forge. Fails only when the Runner no longer holds the Step.
  */
-export const agentForge = (repoBinding: RepoBinding, ask: Effect.Effect<GitCredential | undefined, Error>) =>
+export const agentForge = (
+  repoBinding: RepoBinding,
+  ask: Effect.Effect<GitCredential | undefined, Error>,
+  reach: ForgeReach = {}
+) =>
   Effect.gen(function* () {
     const { host, owner, name, provider } = repoBinding
     const repository = `${owner}/${name}`
@@ -118,6 +154,9 @@ export const agentForge = (repoBinding: RepoBinding, ask: Effect.Effect<GitCrede
 
     if (!isServed(provider)) return without('change requests', `Kitman gives agents none at ${provider}`)
     const forge = forges[provider]
+    const block = blockAmong(forge.hosts(host), reach.blockedHosts)
+
+    if (block !== undefined) return without(forge.change, block)
 
     const answered = yield* ask.pipe(
       // A Kitman from before agents were given one cannot read the question.
@@ -150,7 +189,7 @@ export const agentForge = (repoBinding: RepoBinding, ask: Effect.Effect<GitCrede
     })
 
     return {
-      note: `You may read ${repository} at ${host} and comment there with \`git\` and, where it is installed, \`${forge.command}\`${forge.commenting}; only Kitman pushes, and opens, edits, approves and merges its ${forge.change}.`,
+      note: `You may read ${repository} at ${host} and comment there with \`git\` and, where it is installed, \`${forge.command}\`${forge.commenting}; only Kitman pushes, and opens, edits, approves and merges its ${forge.change}.${forge.fetching}${privateNote(host, reach.privateHosts)}`,
       access: {
         reference,
         entry: entryOf(answered),

@@ -24,10 +24,24 @@ describe("what an agent's reference may do at GitLab", () => {
       ['GET', '/api/v4/projects/acme%2Fplatform/merge_requests?state=opened'],
       ['HEAD', '/api/v4/projects/42'],
       ['GET', '/acme/platform.git/info/refs?service=git-upload-pack'],
-      ['POST', '/acme/group/platform.git/git-upload-pack'],
-      ['POST', '/acme/platform.git/info/lfs/objects/batch']
+      ['GET', '/acme/platform/info/refs?service=git-upload-pack'],
+      ['GET', '/api/v4/projects/42/repository/files/src%2F.config%2Fmain..ts/raw?ref=a//b'],
+      ['POST', '/acme/group/platform.git/git-upload-pack']
     ] as const)
       expect(asking(method, target)).toBeUndefined()
+  })
+
+  it.each([
+    ['POST', '/acme/platform.git/info/lfs/objects/batch'],
+    ['GET', '/jwt/auth?service=container_registry&scope=repository:acme/platform:push,pull'],
+    ['GET', '/api/v4/../../jwt/auth?service=container_registry'],
+    ['GET', '/api/v4/%2e%2e/..%2fjwt/auth?service=container_registry'],
+    ['GET', '/api/v4/..%5c..%5cjwt/auth'],
+    ['GET', '//api/v4/projects/42'],
+    ['GET', '/jwt/auth?/info/refs?service=git-upload-pack'],
+    ['GET', '/acme/platform.git/info/refs?service=git-receive-pack']
+  ])('reaches nothing that answers with a credential of its own, nor a push: %s %s', (method, target) => {
+    expect(asking(method, target)).toContain('works at GitLab only to read')
   })
 
   it('comments on an issue or merge request', () => {

@@ -2816,7 +2816,8 @@ const stepAttempt =
           ? undefined
           : yield* agentForge(
               repoBinding,
-              Effect.suspend(() => forgeAccess(work, 'agent'))
+              Effect.suspend(() => forgeAccess(work, 'agent')),
+              agentWork
             )
 
       // An agent that carries on where it was has had the notes of its workspace.

@@ -69,6 +69,12 @@ const fakeForge = Effect.fnUntraced(function* (
 
     if (path.startsWith('/kitman/demo.git/')) return answerAsGit({ root, path, query }, request, response)
 
+    // As GitLab answers a remote without `.git`.
+    if (path.startsWith('/kitman/demo/'))
+      return response
+        .writeHead(301, { location: `https://${host}${path.replace('/kitman/demo/', '/kitman/demo.git/')}?${query}` })
+        .end()
+
     return path.endsWith('/comments') || path.endsWith('/notes')
       ? said(201, { body: 'commented' })
       : said(200, { full_name: 'kitman/demo' })
@@ -192,6 +198,7 @@ realEngineTests(it => {
                 'glab api projects/kitman%2Fdemo/merge_requests/1/notes -f body=hello',
                 'glab api projects/kitman%2Fdemo/merge_requests/1/notes -f body=/approve',
                 'glab api -X PUT projects/kitman%2Fdemo/merge_requests/1/merge',
+                `echo "lfs $(curl -s -o /dev/null -w '%{http_code}' -u "oauth2:$GITLAB_TOKEN" -d '{}' https://${forge.host}/kitman/demo.git/info/lfs/objects/batch)"`,
                 `curl -s -H 'Authorization: Bearer secret://forge/github' https://${forge.host}/api/v4/user`
               ].join('\n')
             ),
@@ -205,6 +212,7 @@ realEngineTests(it => {
         expect(later.toolOutputs[0]).toContain('commented')
         expect(later.toolOutputs[0]).toContain('GitLab would run it as a quick action')
         expect(later.toolOutputs[0]).toContain('works at GitLab only to read')
+        expect(later.toolOutputs[0]).toContain('lfs 403')
         expect(later.toolOutputs[0]).toContain('The reference is unknown or revoked.')
         expect(new Set(forge.tokens)).toEqual(new Set([second]))
       }).pipe(Effect.provide(BunServices.layer)),
