@@ -6787,6 +6787,10 @@
         "properties": {
           "changeRequestId": {
             "type": "string"
+          },
+          "logs": {
+            "type": "boolean",
+            "enum": [true]
           }
         },
         "required": ["changeRequestId"],
@@ -6827,6 +6831,49 @@
                 "type": "string"
               },
               "failedChecks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "failedJobs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": ["running", "success", "failed", "skipped"]
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "logTail": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["name", "status"],
+                  "additionalProperties": true
+                }
+              },
+              "failedAhead": {
                 "type": "array",
                 "items": {
                   "type": "string"

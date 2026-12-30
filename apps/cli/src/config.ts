@@ -219,6 +219,15 @@ export const acceptedDeploysPath = configFile('accepted-deploys.json')
 /** What this machine noted of the Pairing Code it is joining with. */
 export const joiningPath = configFile('joining.json')
 
+/** The one Runner a pod is, with its credential. */
+export const runnerPodIdentityPath = configFile('runner-pod.json')
+
+/** Present once a pod's first check passed. */
+export const runnerPodCheckedPath = configFile('runner-pod-checked.json')
+
+/** The hashes of the pairing codes Kitman refused a pod, each with why. */
+export const refusedPairingCodesPath = configFile('refused-pairing-codes.json')
+
 /** What this machine had before its first Runner joined it. */
 export const joinedPath = configFile('joined.json')
 

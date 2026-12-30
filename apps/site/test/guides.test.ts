@@ -36,6 +36,10 @@ const guideFiles = filesIn(new URL('../../web/content/docs/', import.meta.url), 
 
 const publicFolder = new URL('../public/', import.meta.url)
 
+const manifestsFolder = new URL('../../../deploy/kubernetes/', import.meta.url)
+
+const manifestsAddress = 'https://raw.githubusercontent.com/kitman-sh/kitman/master/deploy/kubernetes/'
+
 /** Files the server writes. */
 const written = ['/changelog.xml', '/llms-full.txt', '/llms.txt', '/robots.txt', '/sitemap.xml']
 
@@ -128,12 +132,11 @@ describe('the Compose file', () => {
   })
 
   test('is the one the guides tell people to get and to start', () => {
-    const told = [...guides.values()].flatMap(({ markdown }) => [
-      ...markdown.matchAll(/curl \S+ (https:\/\/\S+\.ya?ml)$/gmu)
-    ])
+    const told = [...guides.values()]
+      .flatMap(({ markdown }) => [...markdown.matchAll(/curl \S+ (https:\/\/\S+\.ya?ml)$/gmu)])
+      .flatMap(([, address = '']) => (address.startsWith(manifestsAddress) ? [] : [address]))
 
-    expect(told.length).toBeGreaterThan(0)
-    expect(new Set(told.map(([, address]) => address))).toEqual(new Set([`${site.url}/${file}`]))
+    expect(new Set(told)).toEqual(new Set([`${site.url}/${file}`]))
     expect(
       problems(
         ({ markdown }) =>
@@ -142,6 +145,16 @@ describe('the Compose file', () => {
           ) ?? []
       )
     ).toEqual([])
+  })
+})
+
+describe('the Kubernetes manifests', () => {
+  test('are each one the guides tell people to get or to apply, and no other', () => {
+    const told = [...guides.values()]
+      .flatMap(({ markdown }) => [...markdown.matchAll(/https:\/\/\S+\.ya?ml$/gmu)])
+      .flatMap(([address]) => (address.startsWith(manifestsAddress) ? [address.slice(manifestsAddress.length)] : []))
+
+    expect(new Set(told)).toEqual(new Set(readdirSync(manifestsFolder)))
   })
 })
 

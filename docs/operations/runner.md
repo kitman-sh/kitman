@@ -35,6 +35,29 @@ that mounts the file runs `kitman runner start --credential-file <path>`, or
 sets `KITMAN_RUNNER_CREDENTIAL_FILE`. They all run as one Runner, each its own
 RunnerReplica.
 
+### A Runner in a Kubernetes pod
+
+`kitman runner pod` is what the image `ghcr.io/kitman-sh/runner` starts, under `tini`. [The guide](../../apps/web/content/docs/run/kubernetes.md)
+sets it up with the manifests in [`deploy/kubernetes`](../../deploy/kubernetes). Each pod of the StatefulSet is a Runner of its own:
+
+- **Joining.** While its volume holds no identity, it reads `$KITMAN_PAIRING_CODES_DIR/<ordinal>` every 10 s; the ordinal
+  is the end of `KITMAN_POD_NAME`. It [tests access to KVM](#access-to-kvm) before it spends a code, and redeems it with
+  `sandbox: vm`. A code Kitman refused is kept as a hash with the reason in `refused-pairing-codes.json`, so neither this
+  process nor a later one sends it again. A network error, a 429 or a 5xx refuses nothing: it tries again a minute later. So does
+  a machine that starts no VM.
+- **Identity.** `runner-pod.json` in Kitman's config directory, with mode 0600, in the format of `--credential-file`. Once
+  it is there no code is read.
+- **Services.** It writes the same units for the [Engine](#the-engine) and [Egress](#egress) as a machine has, and runs them
+  itself, since a pod has no systemd: each is a process of its own that is started again alone when it ends, after its unit's
+  `RestartSec=`, doubled up to `RestartMaxDelaySec=` while it keeps ending within a minute. VMs outlive the Engine, as on a
+  machine. The Runner is a third, `kitman runner start --credential-file`, started again also after a Problem that stopped
+  it. The Engine and Egress get none of the pod's API keys.
+- **Readiness.** `$KITMAN_POD_STATE_DIR/ready` exists while the Runner takes work and the Engine and Egress answer. The first
+  time it needs the first check to pass; `runner-pod-checked.json` notes that it did.
+- **Stopping.** On SIGTERM the Runner ends first, within 100 s, then Egress and the Engine.
+
+It never updates itself, as [no Runner in a container does](#updates).
+
 ### Join a machine for VMs
 
 `kitman pair <code> --vm`, or the install command with `--vm` after its code, joins a Linux machine whose Runner works in
@@ -1454,8 +1477,8 @@ processes, with `docker exec`, as Docker may run it in a virtual machine the Run
 ends holds the Step until its `timeout`, or, where its Loop sets none, until someone stops the Run.
 
 Without a scope, a process that starts a session of its own and clears its environment is out of the Runner's reach:
-it is neither stopped nor listed. srt on Linux runs the agent in a PID namespace that ends with the Step, and docker in
-a container, so both still hold it. Where neither holds it, on `host` without a systemd user manager or on srt
+it is neither stopped nor listed. srt on Linux runs the agent in a PID namespace that ends with the Step, docker in
+a container and `vm` in a VM, so each still holds it. Where neither holds it, on `host` without a systemd user manager or on srt
 outside Linux, the Runner shows the standing `processes_uncontained` Runner Problem. The Runner cannot stop a process of
 another user, such as one started through `sudo`. Outside a scope it never lists one; in a scope it lists one as
 `processes_unreaped`, to stop with `sudo kill -9`.

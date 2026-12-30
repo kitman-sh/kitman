@@ -47,7 +47,7 @@ The same settings are on the Runner's page in the web, with a history of who cha
 
 ## One for the team
 
-A Workspace admin can pair a shared Runner, on a server or in a cluster: **Runners → Shared Runner**. In a container, keep its credential in a file:
+A Workspace admin can pair a shared Runner, on a server or in a cluster: **Runners → Shared Runner**. On Kubernetes, [each pod is one](/docs/run/kubernetes). In a container of your own, keep its credential in a file:
 
 ```sh
 kitman pair <code> --credential-file /run/kitman/runner.json

@@ -365,10 +365,35 @@ const aheadInQueue = (client: ForgeClient, { number, targetBranch }: QueueTarget
   )
 
 /**
+ * The jobs of `failed` on the queue's commit `revision`, with the end of each log, and which of them fail on the commit
+ * the queue built it on too: its first parent, which is the entry ahead of it, or else the target.
+ */
+const queueFailuresOn = (client: ForgeClient, revision: string, failed: readonly string[]) =>
+  Effect.gen(function* () {
+    const { jobs, ahead } = yield* Effect.all(
+      {
+        jobs: client.checksWithLogs(revision, check => statusOf(check) === 'failed'),
+        ahead: client.commitParents(revision).pipe(
+          Effect.flatMap(([parent]) => (parent === undefined ? Effect.succeed([]) : checksOn(client, parent))),
+          Effect.catch(error => Effect.as(Effect.logWarning('merge_queue_ahead_unread', error.message), []))
+        )
+      },
+      { concurrency: 2 }
+    )
+
+    const failedAhead = failed.filter(name => ahead.some(check => check.name === name && check.status === 'failed'))
+
+    return {
+      failedJobs: jobs.map(({ state, ...job }) => ({ ...job, status: jobStatus(state) })),
+      failedAhead
+    }
+  }).pipe(Effect.catch(error => Effect.as(Effect.logWarning('merge_queue_logs_unread', error.message), undefined)))
+
+/**
  * Why the forge's merge queue last let the ChangeRequest go, and the checks that failed there. It only explains what
  * the queue's own read says, so what cannot be read is left out.
  */
-const queueRemovalOn = (client: ForgeClient, target: QueueTarget) =>
+const queueRemovalOn = (client: ForgeClient, target: QueueTarget, logs: boolean) =>
   Effect.gen(function* () {
     const removal = yield* client.queueRemoval(target)
 
@@ -382,14 +407,21 @@ const queueRemovalOn = (client: ForgeClient, target: QueueTarget) =>
       Effect.catch(error => Effect.as(Effect.logWarning('merge_queue_checks_unread', error.message), []))
     )
 
-    return { ...removed, ...(failedChecks.length === 0 ? undefined : { failedChecks }) }
+    if (failedChecks.length === 0) return removed
+
+    return {
+      ...removed,
+      failedChecks,
+      ...(logs ? yield* queueFailuresOn(client, revision, failedChecks) : undefined)
+    }
   }).pipe(Effect.catch(error => Effect.as(Effect.logWarning('merge_queue_removal_unread', error.message), undefined)))
 
 /**
  * Whether the ChangeRequest's target lands through the forge's merge queue, whether it is in it, whether it conflicts
- * there and with what ahead of it, why it last left, and if it is a draft.
+ * there and with what ahead of it, why it last left, with `logs` also what its failed checks printed there, and if it is
+ * a draft.
  */
-export const mergeQueueOn = (forge: DeliveryForge, number: string) =>
+export const mergeQueueOn = (forge: DeliveryForge, number: string, logs = false) =>
   Effect.gen(function* () {
     const request = yield* openRequest(forge, number)
     const open = request.state === 'opened'
@@ -408,7 +440,7 @@ export const mergeQueueOn = (forge: DeliveryForge, number: string) =>
         : { available: true, queued: true, draft }
 
     const [removed, order] = yield* Effect.all(
-      [queueRemovalOn(forge.client, target), aheadInQueue(forge.client, target)],
+      [queueRemovalOn(forge.client, target, logs), aheadInQueue(forge.client, target)],
       { concurrency: 2 }
     )
 
@@ -625,7 +657,7 @@ export const ForgeWritesLive = Layer.effect(
             includes: ({ source, target }) => includes(source, target),
             merge: ({ number, head, rebase }) => mergeOn(forge, number, head, rebase === true),
             findMerge: ({ number }) => findMergeOn(forge, number),
-            mergeQueue: ({ number }) => mergeQueueOn(forge, number),
+            mergeQueue: ({ number, logs }) => mergeQueueOn(forge, number, logs),
             enqueue: ({ number, head }) => enqueueOn(forge, number, head),
             dequeue: ({ number }) => dequeueOn(forge, number),
             pipeline: request => pipelineOn(client, request),

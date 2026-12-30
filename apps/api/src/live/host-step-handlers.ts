@@ -264,8 +264,8 @@ export const hostStepHandlersFor = ({
       withHostEffects(options, lease, effects => effects.blockersInBase(lease, ticket === undefined ? {} : { ticket })),
     branchPipeline: (request, { lease, options }) =>
       withHostEffects(options, lease, effects => effects.branchPipeline(lease, request)),
-    mergeQueue: ({ changeRequestId }, { lease, options }) =>
-      withHostEffects(options, lease, effects => effects.mergeQueue(lease, { changeRequestId })),
+    mergeQueue: (request, { lease, options }) =>
+      withHostEffects(options, lease, effects => effects.mergeQueue(lease, request)),
     enqueueChangeRequest: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.enqueue(lease, { step, ...request })),
     dequeueChangeRequest: (request, { lease, step, options }) =>
