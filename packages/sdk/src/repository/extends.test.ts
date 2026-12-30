@@ -344,6 +344,14 @@ describe('extends', () => {
       { webSearch: 'first/kitman.config.ts', platform: 'kitman.config.ts' }
     ],
     [
+      'an inherited block of subscription logins, which the config cannot lift',
+      "{ platform: 'linux' }",
+      "{ subscriptions: 'blocked' }",
+      '{}',
+      { subscriptions: 'blocked', platform: 'linux' },
+      { subscriptions: 'first/kitman.config.ts', platform: 'kitman.config.ts' }
+    ],
+    [
       "the config's own registry in place of an inherited one",
       "{ registry: 'own' }",
       "{ registry: 'shared', platform: 'macos' }",

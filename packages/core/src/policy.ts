@@ -2,7 +2,7 @@ import * as Schema from 'effect/Schema'
 import { ActorType, Id, Timestamp } from './common'
 
 /** What a level may switch off for its own Runs. */
-export const PolicyName = Schema.Literals(['webSearch'])
+export const PolicyName = Schema.Literals(['webSearch', 'subscriptions'])
 
 export type PolicyName = (typeof PolicyName)['Type']
 
@@ -35,7 +35,10 @@ export const PolicyBlock = Schema.Struct({ level: Schema.Literals(PolicyLevels) 
 export type PolicyBlock = (typeof PolicyBlock)['Type']
 
 /** The policies blocked for a Step; one left out is allowed. */
-export const BlockedPolicies = Schema.Struct({ webSearch: Schema.optionalKey(PolicyBlock) })
+export const BlockedPolicies = Schema.Struct({
+  webSearch: Schema.optionalKey(PolicyBlock),
+  subscriptions: Schema.optionalKey(PolicyBlock)
+})
 
 export type BlockedPolicies = (typeof BlockedPolicies)['Type']
 

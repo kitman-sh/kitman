@@ -28,6 +28,7 @@ import {
   organizations,
   questions,
   releases,
+  policyBlocks,
   repoBindings,
   resourceClaims,
   runnerHarnessHolds,
@@ -83,6 +84,7 @@ import {
 } from './program-run/shared'
 import { recordDeployNeedsSshAgent, unusableDeploySshAgents } from './deploy-ssh-agents'
 import { recordProjectPlatform } from './project-platform'
+import { recordSubscriptionsBlocked } from './subscription-policy'
 import { runDisplays } from './run-displays'
 import { runHeaderOf } from './run-header'
 import { listRuns } from './run-list'
@@ -484,6 +486,7 @@ const runner = (
     readonly second?: true
     readonly personalOwnerUserId?: string
     readonly vmLogins?: VmLogins
+    readonly harnessKeys?: HarnessProviders
     readonly runSandboxes?: RunnerRunSandboxes
   } = {}
 ) => {
@@ -509,6 +512,7 @@ const runner = (
     ...(overrides.harnessesInSrt === undefined ? undefined : { harnessesInSrt: overrides.harnessesInSrt }),
     ...(overrides.harnessProviders === undefined ? undefined : { harnessProviders: overrides.harnessProviders }),
     ...(overrides.vmLogins === undefined ? undefined : { vmLogins: overrides.vmLogins }),
+    ...(overrides.harnessKeys === undefined ? undefined : { harnessKeys: overrides.harnessKeys }),
     ...(overrides.runSandboxes === undefined ? undefined : { runSandboxes: overrides.runSandboxes }),
     ...(overrides.appliesChanges === undefined ? undefined : { appliesChanges: overrides.appliesChanges }),
     ...(overrides.pushesFinishedWork === undefined ? undefined : { pushesFinishedWork: overrides.pushesFinishedWork })
@@ -5237,6 +5241,375 @@ contract('Claiming the oldest Run first', () => {
           skipped: [{ harness: 'claude', reason: 'not_on_runner' }]
         })
         expect(yield* run(wayInOf(id))).toBeUndefined()
+      })
+    )
+  })
+
+  describe('while a level blocks subscription logins', () => {
+    const owner = 'user-1'
+
+    const blockedAt = (space: Workspace, scope: { readonly teamId?: string; readonly runId?: string } = {}) =>
+      Effect.flatMap(KitmanDb, db =>
+        db.insert(policyBlocks).values({
+          id: createId(),
+          workspaceId: space.id,
+          ...scope,
+          policy: 'subscriptions',
+          blockedByActorType: 'human',
+          blockedByActorId: owner,
+          blockedAt: hoursAgo(1)
+        })
+      )
+
+    /** The Workspace's Runner as `owner`'s, its agents on the host and Claude Code signed in with a key there or not. */
+    const onHost = (space: Workspace, harnessKeys?: HarnessProviders) =>
+      Effect.gen(function* () {
+        const keys = harnessKeys === undefined ? undefined : { harnessKeys }
+
+        yield* belongsTo(space, owner)
+        yield* reports(space, { harnesses: ['claude'], ...keys })
+
+        return runner(space, { harnesses: ['claude'], personalOwnerUserId: owner, ...keys })
+      })
+
+    /** The same in `vm`, by `ways`. */
+    const inVm = (space: Workspace, ways: readonly HarnessWayIn[]) =>
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const runnerId = `${space.id}-runner`
+
+        yield* belongsTo(space, owner)
+        yield* reports(space, { harnesses: ['claude'], harnessWaysInVm: { claude: ways } })
+        yield* db
+          .update(runners)
+          .set({
+            settingsJson: { sandbox: 'vm' },
+            appliedSettingsJson: {
+              sandbox: 'vm',
+              dockerImage: null,
+              checkHosts: [],
+              checkDockerImage: null,
+              checkRegistryImage: null,
+              fullAccessAllowed: false
+            }
+          })
+          .where(eq(runners.id, runnerId))
+        yield* db
+          .insert(runnerLogins)
+          .values({ runnerId, harness: 'claude', kind: 'setup_token', acceptedAt: hoursAgo(1) })
+
+        return runner(space, {
+          harnesses: ['claude'],
+          personalOwnerUserId: owner,
+          vmLogins: { waysIn: { claude: ways }, ownerUserId: owner, recorded: ['claude'] }
+        })
+      })
+
+    const claudeStep = (
+      space: Workspace,
+      options: Parameters<typeof agentStep>[2] = {},
+      runOptions: Parameters<typeof openRun>[2] = {}
+    ) =>
+      Effect.gen(function* () {
+        const runId = yield* openRun(space, hoursAgo(1), { requestedByUserId: owner, ...runOptions })
+        const id = yield* agentStep(space, runId, { harness: 'claude', ...options })
+
+        return { runId, id }
+      })
+
+    const launchOf = (stepAttemptId: string) => Effect.map(attemptRow(stepAttemptId), row => row?.launchJson)
+
+    const noKey = (level: string) =>
+      `Runner "One-slot runner" has no API key for claude while ${level} blocks subscription logins (policy "subscriptions")`
+
+    it.live(
+      'offers a Step to no Runner with only a subscription, and names the policy and its level as the reason',
+      () =>
+        Effect.gen(function* () {
+          for (const signedIn of [onHost, (space: Workspace) => inVm(space, ['subscription'])]) {
+            const space = yield* run(workspace)
+            const { claim } = yield* run(signedIn(space))
+            const { runId, id } = yield* run(claudeStep(space))
+            yield* run(blockedAt(space))
+
+            expect(yield* run(claim())).toBeUndefined()
+            expect(yield* run(queuedOf(runId))).toMatchObject([{ unrunnable: noKey('the Workspace') }])
+
+            yield* run(
+              Effect.flatMap(KitmanDb, db => db.delete(policyBlocks).where(eq(policyBlocks.workspaceId, space.id)))
+            )
+
+            expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
+            expect(yield* run(claim())).toMatchObject({ id })
+          }
+        })
+    )
+
+    it.live('offers the Step to a Runner with an API key for its Harness, outside vm and in it', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const { claim } = yield* run(onHost(space, { claude: [] }))
+        const { runId, id } = yield* run(claudeStep(space))
+        yield* run(blockedAt(space))
+
+        expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
+        expect(yield* run(claim())).toMatchObject({ id })
+
+        const other = yield* run(workspace)
+        const inEnvironments = yield* run(inVm(other, ['api_key']))
+        const step = yield* run(claudeStep(other))
+        yield* run(blockedAt(other))
+
+        expect(yield* run(inEnvironments.claim())).toMatchObject({ id: step.id })
+      })
+    )
+
+    it.live('asks for a key where the Run was started, whatever the Runner’s settings say', () =>
+      Effect.gen(function* () {
+        const runSandboxes = { agents: { vm: ['claude'], current: ['claude'] }, checks: [] }
+
+        // The Runner's own agents run outside vm, and its Harnesses there leave out what vm alone starts.
+        const signedIn = (space: Workspace, ways: readonly HarnessWayIn[], harnessKeys: HarnessProviders) =>
+          Effect.gen(function* () {
+            const reported = { harnesses: ['codex'], harnessKeys, runSandboxes }
+
+            yield* belongsTo(space, owner)
+            yield* reports(space, { ...reported, harnessWaysInVm: { claude: ways } })
+
+            return runner(space, {
+              ...reported,
+              personalOwnerUserId: owner,
+              vmLogins: { waysIn: { claude: ways }, ownerUserId: owner, recorded: ['claude'], onlyForVmRuns: true }
+            })
+          })
+
+        for (const [keyed, other] of [
+          ['vm', 'current'],
+          ['current', 'vm']
+        ] as const) {
+          const space = yield* run(workspace)
+          const ways = keyed === 'vm' ? (['api_key'] as const) : (['subscription'] as const)
+          const { claim } = yield* run(signedIn(space, ways, keyed === 'vm' ? {} : { claude: [] }))
+          yield* run(blockedAt(space))
+
+          const refused = yield* run(claudeStep(space, {}, { runSandbox: other }))
+          expect(yield* run(claim())).toBeUndefined()
+          expect(yield* run(queuedOf(refused.runId))).toMatchObject([{ unrunnable: noKey('the Workspace') }])
+
+          const { runId, id } = yield* run(claudeStep(space, {}, { runSandbox: keyed }))
+          expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
+          expect(yield* run(claim())).toMatchObject({ id })
+        }
+      })
+    )
+
+    it.live('has the owner’s own Run use the API key on a Runner with both', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const { claim } = yield* run(inVm(space, ['api_key', 'subscription']))
+        const before = yield* run(claudeStep(space))
+
+        expect(yield* run(claim())).toMatchObject({ id: before.id })
+        expect(yield* run(launchOf(before.id))).toMatchObject({ wayIn: 'subscription' })
+        yield* run(complete(before.id))
+
+        yield* run(blockedAt(space))
+        const { id } = yield* run(claudeStep(space))
+
+        expect(yield* run(claim())).toMatchObject({ id })
+        expect(yield* run(launchOf(id))).toMatchObject({ wayIn: 'api_key', subscriptionsBlockedBy: 'workspace' })
+      })
+    )
+
+    it.live('goes by the Team, the Run and every Run above it, and names the highest level that blocks', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const { claim } = yield* run(onHost(space))
+        const parent = yield* run(openRun(space, hoursAgo(2)))
+        const { runId } = yield* run(claudeStep(space, {}, { parent }))
+
+        yield* run(blockedAt(space, { runId: parent }))
+        expect(yield* run(queuedOf(runId))).toMatchObject([{ unrunnable: noKey('the Run') }])
+
+        yield* run(blockedAt(space, { teamId: space.teamId }))
+        expect(yield* run(queuedOf(runId))).toMatchObject([{ unrunnable: noKey('the Team') }])
+        expect(yield* run(claim())).toBeUndefined()
+      })
+    )
+
+    it.live('applies the block a Runner read in the Profile of the repository’s base branch', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const { repoBindingId } = space
+        const { claim } = yield* run(onHost(space))
+        const { runId, id } = yield* run(claudeStep(space, { repoBindingId }))
+        const noCheckout = yield* run(claudeStep(space))
+
+        const read = (branch: string, blocked: boolean | undefined, ofRun?: string) =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              recordSubscriptionsBlocked(db, { runId: ofRun, repoBindingId, branch, blocked })
+            )
+          )
+
+        yield* read('release/next', true)
+        expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
+
+        yield* read('main', true)
+        yield* read('main', undefined)
+        expect(yield* run(claim())).toBeUndefined()
+        expect(yield* run(queuedOf(runId))).toMatchObject([{ unrunnable: noKey('the repository') }])
+        expect(yield* run(queuedOf(noCheckout.runId))).toMatchObject([{ unrunnable: noKey('the repository') }])
+
+        // The Run's own base says otherwise than the default branch, for that Run alone.
+        yield* read('release/next', false, runId)
+        expect(yield* run(claim())).toMatchObject({ id })
+        expect(yield* run(queuedOf(noCheckout.runId))).toMatchObject([{ unrunnable: noKey('the repository') }])
+
+        yield* run(complete(id))
+        yield* read('main', false)
+        expect(yield* run(claim())).toMatchObject({ id: noCheckout.id })
+      })
+    )
+
+    it.live('lets a Step already claimed go on as it was, and holds it to the block from its next claim', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const { claim } = yield* run(onHost(space))
+        const { id } = yield* run(claudeStep(space))
+        const key = createId()
+
+        expect(yield* run(claim(key))).toMatchObject({ id })
+        yield* run(blockedAt(space))
+        expect(yield* run(claim(key, true))).toMatchObject({ id })
+        expect(yield* run(launchOf(id))).not.toHaveProperty('subscriptionsBlockedBy')
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(workUnits).set({ leaseId: null, leaseExpiresAt: null }).where(eq(workUnits.id, id))
+          )
+        )
+        expect(yield* run(claim())).toBeUndefined()
+      })
+    )
+
+    it.live('takes a key among the Step’s own Secrets, and never its subscription token', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(onHost(space))
+        yield* run(blockedAt(space))
+        yield* run(claudeStep(space, { secrets: ['CLAUDE_CODE_OAUTH_TOKEN'] }))
+
+        const claimed = run(
+          withStep(store =>
+            store.claimAgentStep({
+              workspaceId: space.id,
+              teamIds: [space.teamId],
+              personalOwnerUserId: owner,
+              runnerId: `${space.id}-runner`,
+              runnerReplicaId: `${space.id}-replica`,
+              pool: 'io',
+              capacitySlot: 'slot-secrets',
+              idempotencyKey: createId(),
+              harnesses: ['claude'],
+              sandboxBackends: ['host']
+            })
+          )
+        )
+
+        expect(yield* claimed).toBeUndefined()
+
+        const { id } = yield* run(claudeStep(space, { secrets: ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'] }))
+
+        expect(yield* claimed).toMatchObject({ attempt: { id }, launch: { secrets: ['ANTHROPIC_API_KEY'] } })
+      })
+    )
+
+    it.live('offers a Step that runs in docker to a Runner only with a key among its own Secrets', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const dockerRunner = { harnesses: ['claude', 'codex'], harnessKeys: { claude: [], codex: [] } }
+
+        yield* run(reports(space, { ...dockerRunner, sandboxBackends: ['host', 'docker'] }))
+
+        const claim = () =>
+          run(
+            withStep(store =>
+              store.claimAgentStep({
+                workspaceId: space.id,
+                teamIds: [space.teamId],
+                runnerId: `${space.id}-runner`,
+                runnerReplicaId: `${space.id}-replica`,
+                pool: 'io',
+                capacitySlot: createId(),
+                idempotencyKey: createId(),
+                sandboxBackends: ['host', 'docker'],
+                ...dockerRunner
+              })
+            )
+          )
+
+        const docker = (harness: string, ...secrets: readonly string[]) =>
+          run(claudeStep(space, { harness, sandbox: 'docker', secrets }))
+
+        yield* run(blockedAt(space))
+        const { runId } = yield* docker('claude', 'CLAUDE_CODE_OAUTH_TOKEN')
+        yield* docker('codex')
+
+        expect(yield* claim()).toBeUndefined()
+        expect(yield* run(queuedOf(runId))).toMatchObject([{ unrunnable: noKey('the Workspace') }])
+
+        for (const [harness, secret] of [
+          ['claude', 'ANTHROPIC_API_KEY'],
+          ['codex', 'OPENAI_API_KEY']
+        ] as const) {
+          const { id } = yield* docker(harness, secret)
+
+          expect(yield* claim()).toMatchObject({ attempt: { id } })
+        }
+      })
+    )
+
+    it.live('takes a Secret of Pi’s for its own provider alone', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(reports(space, { harnesses: ['pi'] }))
+        yield* run(blockedAt(space))
+
+        const onPi = (model: string) =>
+          run(claudeStep(space, { choices: [{ harness: 'pi', model }], secrets: ['OPENAI_API_KEY'] }))
+
+        const { claim } = runner(space, { harnesses: ['pi'] })
+
+        yield* onPi('anthropic/claude-opus-5-6')
+        expect(yield* run(claim())).toBeUndefined()
+
+        const { id } = yield* onPi('openai/gpt-6')
+
+        expect(yield* run(claim())).toMatchObject({ id })
+      })
+    )
+
+    it.live('launches a Step on its next choice, for the provider the Runner has a key of', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const keys = { harnesses: ['claude', 'pi'], harnessKeys: { pi: ['anthropic'] } }
+        yield* run(reports(space, keys))
+        yield* run(blockedAt(space))
+
+        const { id } = yield* run(
+          claudeStep(space, {
+            choices: [
+              { harness: 'claude' },
+              { harness: 'pi', model: 'openai-codex/gpt-6' },
+              { harness: 'pi', model: 'anthropic/claude-opus-5-6' }
+            ]
+          })
+        )
+
+        expect(yield* run(runner(space, { ...keys, harnessKeys: { pi: ['google'] } }).claim())).toBeUndefined()
+        expect(yield* run(runner(space, keys).claim())).toMatchObject({ id })
+        expect(yield* run(launchOf(id))).toMatchObject({ harness: 'pi', model: 'anthropic/claude-opus-5-6' })
       })
     )
   })

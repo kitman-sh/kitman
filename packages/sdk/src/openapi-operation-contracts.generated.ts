@@ -9474,7 +9474,8 @@ false
 "policy": {
 "type": "string",
 "enum": [
-"webSearch"
+"webSearch",
+"subscriptions"
 ]
 },
 "scope": {
@@ -9505,7 +9506,8 @@ false
 "policy": {
 "type": "string",
 "enum": [
-"webSearch"
+"webSearch",
+"subscriptions"
 ]
 },
 "level": {
@@ -11379,6 +11381,25 @@ true
 "level"
 ],
 "additionalProperties": false
+},
+"subscriptions": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"workspace",
+"team",
+"repository",
+"run",
+"agent"
+]
+}
+},
+"required": [
+"level"
+],
+"additionalProperties": false
 }
 },
 "additionalProperties": false
@@ -11392,6 +11413,12 @@ true
 ]
 },
 "deployNeedsSshAgent": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"subscriptionsBlocked": {
 "type": "boolean",
 "enum": [
 true
@@ -11698,6 +11725,12 @@ true
 ]
 },
 "deployNeedsSshAgent": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"subscriptionsBlocked": {
 "type": "boolean",
 "enum": [
 true
@@ -42123,6 +42156,25 @@ false
 },
 "maxProperties": 10
 },
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
+},
+"maxProperties": 10
+},
 "defaultHarness": {
 "type": "string",
 "minLength": 1,
@@ -52643,6 +52695,25 @@ null
 },
 "maxProperties": 10
 },
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
+},
+"maxProperties": 10
+},
 "defaultHarness": {
 "type": "string",
 "minLength": 1,
@@ -54078,6 +54149,25 @@ null
 ]
 },
 "maxItems": 2
+},
+"maxProperties": 10
+},
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
 },
 "maxProperties": 10
 },
@@ -59286,6 +59376,25 @@ true
 ]
 },
 "maxItems": 2
+},
+"maxProperties": 10
+},
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
 },
 "maxProperties": 10
 },
@@ -66905,7 +67014,8 @@ false
 "policy": {
 "type": "string",
 "enum": [
-"webSearch"
+"webSearch",
+"subscriptions"
 ]
 },
 "level": {
@@ -70849,6 +70959,25 @@ true
 ]
 },
 "maxItems": 2
+},
+"maxProperties": 10
+},
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
 },
 "maxProperties": 10
 },
@@ -87364,6 +87493,25 @@ false
 "level"
 ],
 "additionalProperties": false
+},
+"subscriptions": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"workspace",
+"team",
+"repository",
+"run",
+"agent"
+]
+}
+},
+"required": [
+"level"
+],
+"additionalProperties": false
 }
 },
 "additionalProperties": false
@@ -92360,6 +92508,25 @@ false
 ]
 },
 "maxItems": 2
+},
+"maxProperties": 10
+},
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
 },
 "maxProperties": 10
 },
@@ -98068,6 +98235,25 @@ false
 },
 "maxProperties": 10
 },
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
+},
+"maxProperties": 10
+},
 "defaultHarness": {
 "type": "string",
 "minLength": 1,
@@ -99055,6 +99241,25 @@ false
 ]
 },
 "maxItems": 2
+},
+"maxProperties": 10
+},
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
 },
 "maxProperties": 10
 },
@@ -106745,6 +106950,25 @@ true
 ]
 },
 "maxItems": 2
+},
+"maxProperties": 10
+},
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
 },
 "maxProperties": 10
 },
@@ -117302,6 +117526,25 @@ null
 ]
 },
 "maxItems": 2
+},
+"maxProperties": 10
+},
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
 },
 "maxProperties": 10
 },
@@ -144538,7 +144781,8 @@ false
 "policy": {
 "type": "string",
 "enum": [
-"webSearch"
+"webSearch",
+"subscriptions"
 ]
 },
 "scope": {
@@ -144569,7 +144813,8 @@ false
 "unblocked": {
 "type": "string",
 "enum": [
-"webSearch"
+"webSearch",
+"subscriptions"
 ]
 }
 },
@@ -147020,6 +147265,25 @@ true
 },
 "maxProperties": 10
 },
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
+},
+"maxProperties": 10
+},
 "defaultHarness": {
 "type": "string",
 "minLength": 1,
@@ -148861,6 +149125,25 @@ null
 ]
 },
 "maxItems": 2
+},
+"maxProperties": 10
+},
+"harnessKeys": {
+"type": "object",
+"propertyNames": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"additionalProperties": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 160
+},
+"maxItems": 100
 },
 "maxProperties": 10
 },

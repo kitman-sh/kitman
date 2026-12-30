@@ -1,4 +1,5 @@
 import { redactSecretValues, type RunnerExecutionBackend } from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { redactCredentials, redactCredentialText } from '@kitman/core/redaction'
 import { resourcePool } from '@kitman/core/resource-class'
 import { availableParallelism, homedir, loadavg } from 'node:os'
@@ -47,6 +48,7 @@ import type { EnvironmentSecretRefusal } from './egress/secret-refusals'
 import { claudeKeyVariable, claudeSubscriptionVariable, optionalEnv } from './env'
 import { type HarnessAdapter, providerKeyHosts, referencedLoginSecrets, sandboxedLaunch } from './harness-adapters'
 import { prepareDockerHome } from './docker-home'
+import { lacksHarnessKey, withoutSubscriptionToken } from './harness-keys'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
 import {
   dockerExecArgv,
@@ -794,13 +796,21 @@ const refusedByEgress = ({ reference, host, port, detail }: EnvironmentSecretRef
 
 /**
  * What signs `adapter` in from the Runner's environment: its provider `keys`, and its owner's subscription token where
- * neither those nor the Step's `secrets` hold a key.
+ * neither those nor the Step's `secrets` hold a key, unless subscription logins are blocked for the Step.
  */
-const runnerLogin = (adapter: HarnessAdapter, secrets: Readonly<Record<string, string>>) =>
+const runnerLogin = (
+  adapter: HarnessAdapter,
+  { secrets = {}, policies }: Pick<AgentBackendRequest['launch'], 'secrets' | 'policies'>
+) =>
   Effect.gen(function* () {
     const names = referencedLoginSecrets(adapter)
     const keys = yield* inheritedEnvironment(names)
-    const accepted = names.some(name => name in keys || name in secrets) ? undefined : adapter.subscription
+
+    const accepted =
+      policies?.subscriptions !== undefined || names.some(name => name in keys || name in secrets)
+        ? undefined
+        : adapter.subscription
+
     const token = accepted === undefined ? undefined : yield* optionalEnv(accepted.variable)
 
     return {
@@ -888,12 +898,51 @@ const openedEnvironment = (
     }
   })
 
+/** The request without a subscription token among its Secrets, while subscription logins are blocked for the Step. */
+const withoutBlockedLogin = (request: AgentBackendRequest): AgentBackendRequest => {
+  const { policies, secrets, secretDestinations } = request.launch
+
+  if (policies?.subscriptions === undefined || secrets === undefined) return request
+
+  return {
+    ...request,
+    launch: {
+      ...request.launch,
+      secrets: withoutSubscriptionToken(secrets),
+      ...(secretDestinations === undefined
+        ? undefined
+        : { secretDestinations: withoutSubscriptionToken(secretDestinations) })
+    }
+  }
+}
+
+/** Why the Step may not start, as subscription logins are blocked for it and nothing else signs its Harness in here. */
+const missingKey = ({ launch, attempt, sandbox }: AgentBackendRequest, home: string) => {
+  const blocked = launch.policies?.subscriptions
+
+  if (blocked === undefined) return Effect.undefined
+  const model = launch.brief.model ?? attempt.attempt.execution.metadata.model
+
+  return lacksHarnessKey({
+    level: blocked.level,
+    harness: launch.brief.harness,
+    model: RuntimeType.isString(model) ? model : undefined,
+    backend: sandbox.backend,
+    home,
+    secrets: launch.secrets ?? {}
+  })
+}
+
 const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
   Effect.gen(function* () {
     if (!herdrAttemptLeased(request.runnerId, request.attempt))
       return failed('lease_invalid', 'Parent LoopStep lease or runtime was invalid.')
 
     if (request.signal?.aborted === true) return canceled
+
+    const keyless = yield* missingKey(request, options.home)
+
+    if (keyless !== undefined) return failed('subscriptions_blocked', keyless)
 
     const { attempt } = request.attempt
     const secrets = request.launch.secrets ?? {}
@@ -1058,7 +1107,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             })
 
           const sessions = worktreeSessionDirectory(adapter, options.home, workspace)
-          const { keys, subscription } = yield* runnerLogin(adapter, secrets)
+          const { keys, subscription } = yield* runnerLogin(adapter, request.launch)
 
           const loginReferences = Object.fromEntries(
             Object.keys(keys).map(name => [name, secretReference(runnerSecretOwner, name)])
@@ -1293,7 +1342,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
           const verifyQueue = yield* grantedQueue
 
-          const { keys, subscription, takesSubscription } = yield* runnerLogin(adapter, secrets)
+          const { keys, subscription, takesSubscription } = yield* runnerLogin(adapter, request.launch)
 
           // herdr-core gives the terminal the environment `herdr-core serve` started with, which may lack the Runner's
           // agent and login, and may hold a subscription token this Step may not have.
@@ -1358,8 +1407,13 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       // Claude Code asks to trust a directory it is given with --add-dir as it does the workspace.
       const directories = addsDirectory(launch.args, configDir) ? [workspace, configDir] : [workspace]
 
+      const ownKey =
+        request.sandbox.backend === 'host' && request.launch.policies?.subscriptions !== undefined
+          ? secrets[claudeKeyVariable]
+          : undefined
+
       const trusted = yield* Effect.result(
-        Effect.forEach(directories, directory => trustClaudeWorkspace(home, directory), { discard: true })
+        Effect.forEach(directories, directory => trustClaudeWorkspace(home, directory, ownKey), { discard: true })
       )
 
       if (Result.isFailure(trusted)) {
@@ -1972,7 +2026,7 @@ export const herdrCoreAgentBackendLayer = (options: {
 
           if (refused !== undefined) return Effect.fail(refused)
 
-          return runAttempt(request, attemptOptions).pipe(
+          return runAttempt(withoutBlockedLogin(request), attemptOptions).pipe(
             Effect.provideService(FileSystem.FileSystem, fs),
             Effect.provideService(Path.Path, path),
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)

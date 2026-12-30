@@ -1,0 +1,106 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "28ab3ee2-9987-4366-a2cc-adfb2f5db9a9",
+  "prevIds": [
+    "a666524a-1a4d-47d3-aab0-7237d6aa7a10"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repo_bindings",
+        "subscriptions_blocked"
+      ],
+      "writes": [
+        "s|col|public.repo_bindings.subscriptions_blocked",
+        "n|col|public.repo_bindings.subscriptions_blocked",
+        "e|col|public.repo_bindings.subscriptions_blocked"
+      ],
+      "reads": [
+        "n|tbl|public.repo_bindings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "subscriptions_blocked"
+      ],
+      "writes": [
+        "s|col|public.runs.subscriptions_blocked",
+        "n|col|public.runs.subscriptions_blocked",
+        "e|col|public.runs.subscriptions_blocked"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "policy_blocks"
+      ],
+      "writes": [
+        "s|ck|public.policy_blocks.policy_blocks_policy_check"
+      ],
+      "reads": [
+        "n|tbl|public.policy_blocks",
+        "n|sch|public",
+        "n|col|public.policy_blocks.policy",
+        "e|col|public.policy_blocks.policy"
+      ],
+      "sqlHash": "2d9bcee48bc75cc6"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_bindings",
+        "name": "subscriptions_blocked",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "subscriptions_blocked",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"policy_blocks\",\"policy_blocks_policy_check\"]",
+      "set": {
+        "value": "\"policy\" IN ('webSearch', 'subscriptions')"
+      }
+    }
+  ]
+}

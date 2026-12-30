@@ -3,6 +3,7 @@ import {
   type DetectedHarnessId,
   DetectedHarnessIds,
   harnessRunsInVm,
+  type HarnessProviders,
   type HarnessWaysIn,
   runnerDefaultHarness,
   type SshAgentState,
@@ -43,6 +44,8 @@ type HerdrRunnerProfile = {
   readonly runSandboxes?: { readonly agents: readonly RunSandbox[]; readonly checks: readonly RunSandbox[] }
   /** What it can sign each Harness in with in `vm`. */
   readonly waysInVm?: HarnessWaysIn
+  /** The Harnesses an API key signs in where its agents run outside `vm`. */
+  readonly harnessKeys?: HarnessProviders
   /** The platforms whose projects it runs; what its host runs by default. */
   readonly projectPlatforms?: readonly ProjectPlatform[]
   /** The Harnesses that start in srt, which it reports when it runs macOS projects. */
@@ -196,6 +199,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     ...(input.waysInVm === undefined || Object.keys(input.waysInVm).length === 0
       ? undefined
       : { harnessWaysInVm: input.waysInVm }),
+    ...(input.harnessKeys === undefined ? undefined : { harnessKeys: input.harnessKeys }),
     ...(input.harnessesInSrt === undefined || !projectPlatforms.includes('macos')
       ? undefined
       : { harnessesInSrt: [...input.harnessesInSrt] }),

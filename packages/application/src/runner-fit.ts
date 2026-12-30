@@ -64,6 +64,7 @@ import type { Transaction } from './program-journal'
 import { givesMoreThan } from './program-run/environment-room'
 import { runRequester } from './program-run/shared'
 import { stepPlatform, verificationPlatform } from './project-platform'
+import { subscriptionsBlockedBy } from './subscription-policy'
 import {
   attachedToWorkspace,
   drainsUnderMemoryPressure,
@@ -371,6 +372,8 @@ export type WorkNeed = {
         readonly sandbox: string | null
         /** Left out for a Step that never signs in with its Runner's logins. */
         readonly login?: StepNeeds['login']
+        /** Set for a Step that subscription logins are blocked for. */
+        readonly keyOnly?: StepNeeds['keyOnly']
       }
     /**
      * A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. A
@@ -389,11 +392,15 @@ export type WorkNeed = {
 
 export const poolOf = (need: WorkNeed): ResourcePool => need.pool ?? 'io'
 
-/** What `agentStepCapabilities` reads of an agent Step. */
+const stepSubscriptionsBlockedBy = subscriptionsBlockedBy(stepAttempts.runId, stepAttempts.repoBindingId)
+
+/** What `agentStepCapabilities` and `loginNeeds` read of an agent Step. */
 export const agentStepNeedColumns = {
   appliesChange: sql<boolean>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
   finishedWork: sql<boolean>`${stepAttempts.launchJson}->'finishedWork' IS NOT NULL`,
-  onSubscription: sql<boolean>`coalesce(${stepAttempts.launchJson}->'secrets' ? ${claudeSubscriptionVariable}, false)`,
+  /** It signs in with a subscription token of its own Secrets, which a block leaves out. */
+  onSubscription: sql<boolean>`(coalesce(${stepAttempts.launchJson}->'secrets' ? ${claudeSubscriptionVariable}, false) AND ${stepSubscriptionsBlockedBy} IS NULL)`,
+  subscriptionsBlockedBy: stepSubscriptionsBlockedBy,
   inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`,
   secrets: sql<readonly string[]>`coalesce(${stepAttempts.launchJson}->'secrets', '[]'::jsonb)`,
   stepPlatform,
@@ -593,12 +600,29 @@ const choicesLack = (lacks: readonly ChoiceLack[]): RunnerLack => {
   const models = new Set(lacks.flatMap(lack => (lack.kind === 'model' ? [lack.model] : [])))
   const subscriptions = new Set(lacks.flatMap(lack => (lack.kind === 'subscription' ? [lack.harness] : [])))
 
+  const keyless = new Map(
+    lacks.flatMap(lack => (lack.kind === 'api_key' ? [[`${lack.harness}/${lack.provider ?? ''}`, lack] as const] : []))
+  )
+
+  const [firstKeyless] = keyless.values()
+
   return {
     kind: 'harness',
     harnesses: [...new Set(lacks.flatMap(lack => (lack.kind === 'harness' ? [lack.harness] : [])))],
     ...(signIns.size === 0 ? undefined : { signIns: [...signIns.values()] }),
     ...(models.size === 0 ? undefined : { models: [...models] }),
-    ...(subscriptions.size === 0 ? undefined : { subscriptions: [...subscriptions] })
+    ...(subscriptions.size === 0 ? undefined : { subscriptions: [...subscriptions] }),
+    ...(firstKeyless === undefined
+      ? undefined
+      : {
+          apiKeys: {
+            blockedBy: firstKeyless.level,
+            harnesses: [...keyless.values()].map(({ harness, provider }) => ({
+              harness,
+              ...(provider === undefined ? undefined : { provider })
+            }))
+          }
+        })
   }
 }
 
@@ -652,7 +676,7 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
       if (missing !== undefined) return { kind: 'capability', capability: missing }
 
-      const needs = { ...projectNeeds(projectPlatform), login: need.login }
+      const needs = { ...projectNeeds(projectPlatform), login: need.login, keyOnly: need.keyOnly }
 
       const supply = harnessesThatCanRun(capabilities, {
         ...needs,
@@ -662,7 +686,7 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
       const lacks = need.choices.map(choice => choiceLack(supply, choice))
 
       if (!lacks.includes(undefined)) {
-        const refused = lacks.filter(lack => lack?.kind === 'subscription')
+        const refused = lacks.filter(lack => lack?.kind === 'subscription' || lack?.kind === 'api_key')
 
         // It starts these where the Run was started, so the sandbox is not what it lacks.
         if (need.runSandbox !== undefined && refused.length > 0) return choicesLack(refused)
