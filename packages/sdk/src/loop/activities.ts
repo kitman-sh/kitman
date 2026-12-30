@@ -707,6 +707,76 @@ export const RecordReleaseResult = Schema.Struct({
 
 export type RecordReleaseResult = typeof RecordReleaseResult.Type
 
+/** How a Runner release command ended before post-run forge verification ran. */
+export const CommandReleaseStatus = Schema.Literals(['succeeded', 'failed', 'interrupted'])
+
+export type CommandReleaseStatus = typeof CommandReleaseStatus.Type
+
+/** A forge-state integrity violation detected after a release command ran. */
+export const CommandReleaseViolation = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('wrong-revision'),
+    tag: Schema.String,
+    expectedRevision: Schema.String,
+    actualRevision: Schema.String
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('branch-moved'),
+    branch: Schema.String,
+    expectedHead: Schema.NullOr(Schema.String),
+    actualHead: Schema.NullOr(Schema.String)
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('extra-tag'),
+    tags: Schema.Array(Schema.Struct({ name: Schema.String, revision: Schema.String }))
+  })
+])
+
+export type CommandReleaseViolation = typeof CommandReleaseViolation.Type
+
+/** Post-run forge verification outcome for a command-published release tag. */
+export const CommandReleaseVerificationResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal('published'),
+    tag: Schema.String,
+    revision: Schema.String,
+    url: Schema.optionalKey(Schema.String),
+    title: Schema.optionalKey(Schema.String),
+    notes: Schema.optionalKey(Schema.String),
+    prerelease: Schema.optionalKey(Schema.Boolean)
+  }),
+  Schema.Struct({
+    status: Schema.Literal('command-failed-after-push'),
+    commandStatus: Schema.Literals(['failed', 'interrupted']),
+    tag: Schema.String,
+    revision: Schema.String,
+    url: Schema.optionalKey(Schema.String),
+    title: Schema.optionalKey(Schema.String),
+    notes: Schema.optionalKey(Schema.String),
+    prerelease: Schema.optionalKey(Schema.Boolean),
+    reason: Schema.String
+  }),
+  Schema.Struct({
+    status: Schema.Literal('tag-missing'),
+    tag: Schema.String,
+    reason: Schema.String
+  }),
+  Schema.Struct({
+    status: Schema.Literal('violation'),
+    tag: Schema.String,
+    violations: Schema.Array(CommandReleaseViolation),
+    reason: Schema.String
+  }),
+  Schema.Struct({
+    status: Schema.Literal('unverifiable'),
+    tag: Schema.String,
+    reason: Schema.String,
+    detail: Schema.String
+  })
+])
+
+export type CommandReleaseVerificationResult = typeof CommandReleaseVerificationResult.Type
+
 /** A ChangeRequest in the Run's Team, which need not be the Run's own. */
 export const ChangeRequestReadRequest = Schema.Struct({ changeRequestId: Schema.String })
 

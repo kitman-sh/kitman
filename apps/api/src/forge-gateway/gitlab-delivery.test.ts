@@ -1771,4 +1771,48 @@ describe('DeliveryForge on GitLab', () => {
       expect(opened[0]?.description).toBe('More evidence\n\n<!-- kitman-effect:marker-1 -->')
     })
   )
+
+  it.effect('lists GitLab tags using peeled commit.id rather than annotated tag target across pages', () =>
+    Effect.gen(function* () {
+      const page1 = Array.from({ length: 100 }, (_, index) => ({
+        name: `v0.${index}.0`,
+        target: C,
+        commit: { id: index.toString(16).padStart(40, '0') }
+      }))
+
+      const { forge, sent } = gitlab(request => {
+        if (request.method === 'GET' && at(request, '/repository/tags')) {
+          const page = request.url.searchParams.get('page')
+
+          return page === '1'
+            ? page1
+            : [
+                { name: 'v1.0.0', target: A, commit: { id: A } },
+                { name: 'v1.1.0', target: C, commit: { id: B }, message: 'Annotated release' }
+              ]
+        }
+
+        return undefined
+      })
+
+      const listed = yield* forge.listTags()
+
+      expect(Object.keys(listed)).toHaveLength(102)
+      expect(listed['v1.0.0']).toBe(A)
+      expect(listed['v1.1.0']).toBe(B)
+      expect(
+        sent.filter(request => at(request, '/repository/tags')).map(request => request.url.searchParams.get('page'))
+      ).toEqual(['1', '2'])
+    })
+  )
+
+  it.effect('fails closed when a GitLab tag listing omits commit.id', () =>
+    Effect.gen(function* () {
+      const { forge } = gitlab(request =>
+        request.method === 'GET' && at(request, '/repository/tags') ? [{ name: 'v1.0.0', target: C }] : undefined
+      )
+
+      expect(yield* Effect.flip(forge.listTags())).toMatchObject({ code: 'MALFORMED_PROVIDER_RESPONSE' })
+    })
+  )
 })

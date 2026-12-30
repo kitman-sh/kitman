@@ -879,6 +879,11 @@ export class ForgeClient {
     return rawSupported(this.provider, 'tagHead') ? this.raw().tagHead(this.repo, tag) : Effect.undefined
   }
 
+  /** Every tag on the repository mapped to its peeled commit SHA. */
+  listTags() {
+    return this.raw().listTags(this.repo)
+  }
+
   release(tag: string) {
     return Effect.andThen(requireVerb(this.provider, 'releases.getByTag', 'reading a release'), () =>
       forgeRead(this.provider, 'release_read', () => this.provider.releases.getByTag(this.repo, tag))

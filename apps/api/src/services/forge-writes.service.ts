@@ -741,7 +741,8 @@ export const ForgeWritesLive = Layer.effect(
               })
             }),
           find: input => forge.findRelease(input),
-          tagged: input => forge.readTagged(input)
+          tagged: input => forge.readTagged(input),
+          listTags: () => forge.listTags()
         }))
     })
   })

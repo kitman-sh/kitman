@@ -108,6 +108,60 @@ describe('DeliveryForge on Forgejo', () => {
       expect(pullsOpened(sent)).toHaveLength(1)
     })
   )
+
+  it.effect('lists lightweight and annotated tags, peeling tag objects when commit.sha is absent', () =>
+    Effect.gen(function* () {
+      const commitA = 'a'.repeat(40)
+      const commitB = 'b'.repeat(40)
+      const commitC = 'c'.repeat(40)
+      const tagObj1 = '1'.repeat(40)
+      const tagObj2 = '2'.repeat(40)
+      const tagObj3 = '3'.repeat(40)
+
+      const { forge } = forgejo(
+        documented('GET', `${api}/tags?page=1`, 200, [
+          { name: 'v1.0.0', id: commitA, commit: { sha: commitA } },
+          { name: 'v1.1.0', id: tagObj1, message: 'Annotated', commit: { sha: commitB } },
+          { name: 'v1.2.0', id: tagObj2, message: 'Nested annotated' }
+        ]),
+        documented('GET', `${api}/tags?page=2`, 200, []),
+        documented('GET', `${api}/git/tags/${tagObj2}`, 200, { object: { type: 'tag', sha: tagObj3 } }),
+        documented('GET', `${api}/git/tags/${tagObj3}`, 200, { object: { type: 'commit', sha: commitC } })
+      )
+
+      expect(yield* forge.listTags()).toEqual({
+        'v1.0.0': commitA,
+        'v1.1.0': commitB,
+        'v1.2.0': commitC
+      })
+    })
+  )
+
+  it.effect('reads a single annotated tag by peeling its object when commit.sha is absent', () =>
+    Effect.gen(function* () {
+      const tagObj = '4'.repeat(40)
+      const commit = '5'.repeat(40)
+
+      const { forge } = forgejo(
+        documented('GET', `${api}/releases/tags/v2.0.0`, 404, { message: 'Not Found' }),
+        documented('GET', `${api}/tags/v2.0.0`, 200, { name: 'v2.0.0', id: tagObj, message: 'Release 2.0.0' }),
+        documented('GET', `${api}/git/tags/${tagObj}`, 200, { object: { type: 'commit', sha: commit } })
+      )
+
+      expect(yield* forge.readTagged({ tag: 'v2.0.0' })).toEqual({ revision: commit })
+    })
+  )
+
+  it.effect('fails closed when a Forgejo tag listing omits both commit.sha and id', () =>
+    Effect.gen(function* () {
+      const { forge } = forgejo(
+        documented('GET', `${api}/tags?page=1`, 200, [{ name: 'v1.0.0' }]),
+        documented('GET', `${api}/tags?page=2`, 200, [])
+      )
+
+      expect(yield* Effect.flip(forge.listTags())).toMatchObject({ code: 'MALFORMED_PROVIDER_RESPONSE' })
+    })
+  )
 })
 
 describe('a forge with neither a verb nor a raw call for an operation', () => {
