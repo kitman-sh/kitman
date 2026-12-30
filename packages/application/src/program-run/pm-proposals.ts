@@ -1,5 +1,4 @@
 import type {
-  MeasureNoValue,
   MissionProposalDiff,
   ProposalRenderedDiff,
   ProposalRiskSummary,
@@ -24,8 +23,8 @@ import {
   visions
 } from '@kitman/db'
 import { readableMission, readableTeam, readableVision, type TeamReaderValue } from '@kitman/db/team-reader'
-import { Notifications } from '@kitman/tasks/application'
-import { UserId } from '@kitman/tasks/domain'
+import { Notifications, noValueOf, type CatalogAwait } from '@kitman/tasks/application'
+import { allCatalogMeasures, catalogMeasures, UserId } from '@kitman/tasks/domain'
 import { valueSeen } from '@kitman/tasks/infrastructure'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -413,31 +412,32 @@ export const measuresOf = (tx: Transaction, visionId: string) =>
     return measures
   })
 
-/** The Vision's measures, each without a value saying why it has none. */
+/** The Vision's measures, each catalog measure saying what it counts and each without a value why it has none. */
 export const groundsMeasures = (tx: Transaction, visionId: string) =>
   Effect.gen(function* () {
     const measures = yield* measuresOf(tx, visionId)
 
-    if (measures.every(measure => measure.values.length > 0)) return measures
-
-    const awaited = yield* catalogMeasuresIn(tx, catalog => catalog.awaited(visionId))
+    const awaited = measures.every(measure => measure.values.length > 0)
+      ? new Map<string, CatalogAwait>()
+      : yield* catalogMeasuresIn(tx, catalog => catalog.awaited(visionId))
 
     const kept = yield* tx
       .select({ id: visionMeasures.id, source: visionMeasures.source, valueCount: visionMeasures.valueCount })
       .from(visionMeasures)
       .where(eq(visionMeasures.visionId, visionId))
 
-    const reasonOf = (measureId: string): MeasureNoValue => {
-      const row = kept.find(measure => measure.id === measureId)
+    return measures.map((measure): VisionRecordMeasure => {
+      const row = kept.find(found => found.id === measure.id)
+      const catalogKey = allCatalogMeasures.find(key => key === row?.source)
 
-      if (row !== undefined && row.valueCount > 0) return 'hidden'
-
-      return row?.source === 'recorded' ? 'unrecorded' : (awaited.get(measureId) ?? 'no_change')
-    }
-
-    return measures.map(measure =>
-      measure.values.length > 0 ? measure : { ...measure, noValue: reasonOf(measure.id) }
-    )
+      return {
+        ...measure,
+        ...(catalogKey === undefined ? undefined : { counts: catalogMeasures[catalogKey].counts }),
+        ...(measure.values.length > 0
+          ? undefined
+          : noValueOf(catalogKey ?? 'recorded', (row?.valueCount ?? 0) > 0, awaited.get(measure.id)))
+      }
+    })
   })
 
 /** The Vision's Missions the reader may see, each with the Promise it was accepted with. */

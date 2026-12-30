@@ -1,3 +1,4 @@
+import { BuildPlatform } from '@kitman/core/build-platform'
 import {
   furtherRepositoriesMax,
   FurtherRepository,
@@ -137,9 +138,9 @@ export type RepositoryDeployCommand = typeof RepositoryDeployCommand.Type
 
 const Names = Schema.Array(NonEmptyString)
 
-export const RepositoryBuildPlatform = Schema.Literals(['linux/amd64', 'linux/arm64'])
+export const RepositoryBuildPlatform = BuildPlatform
 
-export type RepositoryBuildPlatform = typeof RepositoryBuildPlatform.Type
+export type RepositoryBuildPlatform = BuildPlatform
 
 /** The `build` command. `platforms` makes it the one that builds and pushes the repository's images, for each of them. */
 export const RepositoryBuildCommand = Schema.Union([

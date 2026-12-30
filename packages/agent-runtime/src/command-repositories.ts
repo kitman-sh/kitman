@@ -1,4 +1,4 @@
-import type { ForgeAccessPurpose, FurtherRepository, HeldRepository, VerificationWorkUnit } from '@kitman/core'
+import type { ForgeTransferPurpose, FurtherRepository, HeldRepository, VerificationWorkUnit } from '@kitman/core'
 import { secretReference } from '@kitman/core/secret'
 import { programLease } from '@kitman-sh/sdk/program'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
@@ -32,7 +32,7 @@ export type CommandRepositories = {
   readonly access: (
     work: VerificationWorkUnit,
     repository: string,
-    purpose: ForgeAccessPurpose
+    purpose: ForgeTransferPurpose
   ) => Effect.Effect<GitCredential | undefined, Error>
 }
 
@@ -56,14 +56,16 @@ const renewEvery: Duration.Input = '4 minutes'
 const naming = (repository: string, message: string) =>
   message.includes(repository) ? message : `${repository}: ${message}`
 
-const listedNames = (listed: readonly FurtherRepository[]) => listed.map(entry => entry.repository).join(', ')
+export const listedNames = (listed: readonly FurtherRepository[]) => listed.map(entry => entry.repository).join(', ')
+
+/** Something only code merged to the default `branch` may use, and what a refusal calls it. */
+export type MergedUse = { readonly uses: string; readonly branch: string }
 
 /** What a merge to the repository's default branch approved for a command: its command line and further repositories. */
-export type ApprovedCommand = {
+export type ApprovedCommand = MergedUse & {
   readonly line: RepositoryCommandLine
   readonly listed: readonly FurtherRepository[]
   readonly network: RepositoryNetwork
-  readonly branch: string
 }
 
 /**
@@ -92,12 +94,13 @@ export const approvedCommand = (
       line,
       listed: approved,
       network: profileNetwork(config.profile),
+      uses: listedNames(approved),
       branch
     } satisfies ApprovedCommand
   })
 
 /** Fails unless the default branch, as `checkout` last fetched it, holds its HEAD and each of the `tags` it deploys. */
-export const requireMerged = ({ listed, branch }: ApprovedCommand, checkout: string, tags: readonly string[]) =>
+export const requireMerged = ({ uses, branch }: MergedUse, checkout: string, tags: readonly string[]) =>
   Effect.forEach(
     ['HEAD', ...tags.map(tag => `refs/tags/${tag}`)],
     revision =>
@@ -109,7 +112,7 @@ export const requireMerged = ({ listed, branch }: ApprovedCommand, checkout: str
 
         if (!merged)
           return yield* refused(
-            `it may use ${listedNames(listed)} only for what the default branch ${branch} holds, and ${revision} is not merged there`
+            `it may use ${uses} only for what the default branch ${branch} holds, and ${revision} is not merged there`
           )
       }),
     { discard: true }
@@ -119,27 +122,24 @@ export const requireMerged = ({ listed, branch }: ApprovedCommand, checkout: str
 const programVariables: ReadonlySet<string> = new Set(['KITMAN_DEPLOY_TARGET'])
 
 /** Fails when the Loop program chose the command's `env`: a variable such as `BASH_ENV` can make it run other code. */
-export const requireNoProgramEnvironment = (
-  { listed }: ApprovedCommand,
-  env: Readonly<Record<string, string>> = {}
-) => {
+export const requireNoProgramEnvironment = ({ uses }: MergedUse, env: Readonly<Record<string, string>> = {}) => {
   const chosen = Object.keys(env).filter(name => !programVariables.has(name))
 
   return chosen.length === 0
     ? Effect.void
-    : refused(`it may use ${listedNames(listed)}, so its Step may not set ${chosen.join(', ')} in its env; use args`)
+    : refused(`it may use ${uses}, so its Step may not set ${chosen.join(', ')} in its env; use args`)
 }
 
 /** One credential of a held repository; `index` tells its reference from another's. */
 type Transfer = {
   readonly index: number
   readonly repository: HeldRepository
-  readonly purpose: ForgeAccessPurpose
+  readonly purpose: ForgeTransferPurpose
   readonly credential: GitCredential
 }
 
 /** GitLab's tokens fetch or push, never both; a GitHub token that pushes also fetches. */
-const purposesOf = ({ access, provider }: HeldRepository): readonly ForgeAccessPurpose[] =>
+const purposesOf = ({ access, provider }: HeldRepository): readonly ForgeTransferPurpose[] =>
   access === 'read' ? ['fetch'] : provider === 'gitlab' ? ['fetch', 'push'] : ['push']
 
 const transferReference = ({ index, purpose }: Transfer) => secretReference('repository', `${index}-${purpose}`)

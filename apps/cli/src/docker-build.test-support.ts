@@ -1,113 +1,33 @@
-import { runCommand } from '@kitman/agent-runtime/command'
-import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
-import * as Effect from 'effect/Effect'
-import * as FileSystem from 'effect/FileSystem'
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- the host is a real TLS server
-import { createServer } from 'node:https'
-
-const buildHost = 'packages.test'
-
-const answer = 'answer-of-the-test-host'
-
-const caSubject = 'Kitman build test CA'
-
-/** An HTTPS server for `buildHost` behind a certificate of a test CA, and the credentials it was sent. */
-export const hostBehindTestCa = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
-  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-build-host-' })
-  const file = (name: string) => `${directory}/${name}`
-  const certificate = 'req -x509 -newkey rsa:2048 -nodes -days 1'.split(' ')
-
-  yield* runCommand('openssl', [
-    ...certificate,
-    '-subj',
-    `/CN=${caSubject}`,
-    '-keyout',
-    file('ca-key.pem'),
-    '-out',
-    file('ca.pem')
-  ])
-  yield* runCommand('openssl', [
-    ...certificate,
-    '-subj',
-    `/CN=${buildHost}`,
-    '-addext',
-    `subjectAltName=DNS:${buildHost}`,
-    '-addext',
-    'basicConstraints=critical,CA:FALSE',
-    '-CA',
-    file('ca.pem'),
-    '-CAkey',
-    file('ca-key.pem'),
-    '-keyout',
-    file('key.pem'),
-    '-out',
-    file('cert.pem')
-  ])
-
-  const received: (string | undefined)[] = []
-
-  const server = yield* listening(
-    createServer(
-      { key: yield* fs.readFileString(file('key.pem')), cert: yield* fs.readFileString(file('cert.pem')) },
-      ({ headers }, response) => {
-        received.push(headers.authorization)
-        response.end(answer)
-      }
-    )
-  )
-
-  return { port: yield* portOf(server), ca: yield* fs.readFileString(file('ca.pem')), received }
-})
-
-/** Starts the image's own buildx, and gives each build the secret `kitman-ca`. */
-const buildxPlugin = `#!/bin/sh
-real=/usr/libexec/docker/cli-plugins/docker-buildx
-secret="id=kitman-ca,src=$HOME/kitman-ca.pem"
-[ "$1" != docker-cli-plugin-metadata ] || exec "$real" "$@"
-# The subcommand is the first word that is neither a flag, a flag's value nor buildx itself.
-found= skip=
-for word do
-  shift; set -- "$@" "$word"
-  [ -z "$found" ] || continue
-  if [ -n "$skip" ]; then skip=; continue; fi
-  case $word in
-    --config|--context|-c|--host|-H|--log-level|-l|--tlscacert|--tlscert|--tlskey|--builder) skip=1 ;;
-    -*|buildx) ;;
-    build|b) found=1; set -- "$@" --secret "$secret" ;;
-    bake|f) found=1; set -- "$@" --set "*.secrets+=$secret" ;;
-    *) found=1 ;;
-  esac
-done
-exec "$real" "$@"`
-
-const pluginFile = '~/.docker/cli-plugins/docker-buildx'
-
-export const removePlugin = `rm ${pluginFile}`
+import { certificateMount, certificateSecret } from '@kitman/agent-runtime/environment/environment-builds'
+import { environmentBundle } from '@kitman/agent-runtime/environment/environment-trust'
 
 const bundle = '/etc/ssl/certs/ca-certificates.crt'
 
-const askForCertificate = `--mount=type=secret,id=kitman-ca,target=${bundle},mode=0444`
+const imageBuildx = '/usr/libexec/docker/cli-plugins/docker-buildx'
 
-const reachHost = `--mount=type=secret,id=token,env=TOKEN,required=true \
-  /usr/bin/curl -fsS -o /answer -H "Authorization: Bearer $TOKEN" https://${buildHost}/`
+const reachHost = (host: string) => `--mount=type=secret,id=token,env=TOKEN,required=true \
+  /usr/bin/curl -fsS -o /answer -H "Authorization: Bearer $TOKEN" https://${host}/`
 
-const dockerfiles = {
-  asks: `RUN ${askForCertificate} ${reachHost}`,
-  silent: `RUN ${reachHost}`,
-  leaks: `ARG GIVEN
-RUN ${askForCertificate} ${reachHost} \
-  && /usr/bin/curl -fsS -o /kept file://${bundle} && echo "$TOKEN" >/token`
+const projects = ['asks', 'silent', 'leaks', 'argues'] as const
+
+type Project = (typeof projects)[number]
+
+const steps: Readonly<Record<Project, (host: string) => string>> = {
+  asks: host => `RUN ${certificateMount} ${reachHost(host)}`,
+  silent: host => `RUN ${reachHost(host)}`,
+  leaks: host => `ARG GIVEN
+RUN ${certificateMount} ${reachHost(host)} \
+  && /usr/bin/curl -fsS -o /kept file://${bundle} && echo "$TOKEN" >/token`,
+  argues: () => 'ARG TOKEN'
 }
 
-type Project = keyof typeof dockerfiles
-
 /** Two targets, told apart by an argument: BuildKit runs a step they share only once. */
-const bakeFile = (project: Project) => `group "default" { targets = ["one", "two"] }
+const bakeFile = (project: Project) => `variable "TOKEN" { default = "" }
+group "default" { targets = ["one", "two"] }
 target "one" {
-  args = { TARGET = "one" }
+  args = { TARGET = "one"${project === 'argues' ? ', TOKEN = TOKEN' : ''} }
   no-cache = true
-  secret = ["id=token,env=TOKEN"]
+  secret = ["id=token,env=API_TOKEN"]
   tags = ["${project}-bake-one"]
 }
 target "two" {
@@ -121,9 +41,13 @@ services:
   app:
     image: ${project}-$TAG
     command: ["/usr/bin/curl", "--version"]
-    build: { context: ., no_cache: true, secrets: [token] }
+    build:
+      context: .
+      no_cache: true
+      secrets: [token]
+      args: { TARGET: app${project === 'argues' ? ', TOKEN: $TOKEN' : ''} }
 secrets:
-  token: { environment: TOKEN }`
+  token: { environment: API_TOKEN }`
 
 const writeFile = (file: string, content: string) => `mkdir -p "$(dirname ${file})"
 cat >${file} <<'EOF'
@@ -131,30 +55,29 @@ ${content.trimEnd()}
 EOF`
 
 /**
- * Installs the plugin with `ca` as its certificate, and makes a project of each Dockerfile. Their base image is made of the
- * Environment's own files, so no build needs a registry.
+ * Makes a project of each Dockerfile, whose steps reach `host`. Their base image is made of the Environment's own files, so
+ * no build needs a registry, and holds the public certificates alone.
  */
-export const prepareBuilds = (ca: string) =>
+export const prepareBuilds = (host: string) =>
   [
     'set -e',
-    writeFile('~/ca.pem', ca),
-    `cat ${bundle} ~/ca.pem >~/kitman-ca.pem`,
-    writeFile(pluginFile, buildxPlugin),
-    `chmod +x ${pluginFile}`,
-    `tar -chC / $(for program in /bin/sh /usr/bin/curl; do ldd $program; done | grep -o '/[^ ]*' | sort -u) bin/sh usr/bin/curl ${bundle.slice(1)} 2>/dev/null | docker import - build-base >/dev/null`,
-    ...(['asks', 'silent', 'leaks'] as const).flatMap(project => [
+    'mkdir -p ~/base/etc/ssl/certs',
+    `tar -chC / $(for program in /bin/sh /usr/bin/curl; do ldd $program; done | grep -o '/[^ ]*' | sort -u) bin/sh usr/bin/curl 2>/dev/null | tar -xC ~/base`,
+    `cat /usr/share/ca-certificates/mozilla/*.crt >~/base${bundle}`,
+    'tar -cC ~/base . | docker import - build-base >/dev/null',
+    ...projects.flatMap(project => [
       writeFile(
         `~/${project}/Dockerfile`,
         `FROM build-base
 ARG TARGET
-${dockerfiles[project]}`
+${steps[project](host)}`
       ),
       writeFile(`~/${project}/docker-bake.hcl`, bakeFile(project)),
       writeFile(`~/${project}/compose.yaml`, composeFile(project))
     ])
   ].join('\n')
 
-const flags = '--no-cache --secret id=token,env=TOKEN'
+const flags = '--no-cache --secret id=token,env=API_TOKEN'
 
 /** Each command that builds, and the tags of its images after the project's name. */
 export const buildCommands = [
@@ -169,36 +92,96 @@ export const buildCommands = [
   { name: 'docker compose up --build', run: () => 'TAG=up docker compose up --build', tags: ['up'] }
 ] as const
 
-/** Runs `command` in `project` and prints `built`, or how curl failed, or else the end of what it said. */
-const build = (project: Project, command: string, token: string) => `cd ~/${project}
-export TOKEN='${token}'
-if ${command} >~/log 2>&1 </dev/null; then echo built; else grep -om1 'curl: ([0-9]*)' ~/log || tail -n 5 ~/log; fi`
+type BuildCommand = (typeof buildCommands)[number]
 
-export const buildWith = (command: (typeof buildCommands)[number], project: Project, token: string) =>
-  build(project, command.run(project), token)
+const succeeds = (project: Project, command: string) => `cd ~/${project}
+${command} >~/log 2>&1 </dev/null || { tail -n 20 ~/log; exit 1; }`
 
-/** Builds the image `leaks`, which keeps the certificate and `token` in a layer and has both in its history. */
-export const buildLeak = (token: string) =>
-  build('leaks', `docker build ${flags} --build-arg "GIVEN=$TOKEN ${caSubject}" -t leaks .`, token)
+/** What the certificate of a Runner's authority says it is for: text in DER too, but not in PEM. */
+const certificateSubject = 'Kitman Runner'
 
 /**
- * Prints where `image` holds the host's answer, the certificate or `token`: its layers, the rest of its archive or its
- * history. The answer has to be in a layer, or the layers were not read.
+ * Defines `look`, which prints where an image holds what the host answered, the certificate or the reference: its layers,
+ * the rest of its archive or its history. The answer has to be in a layer, or the layers were not read.
  */
-export const findInImage = (image: string, token: string) => `set -e
-rm -rf ~/scan && mkdir -p ~/scan/saved && cd ~/scan
-docker save ${image} | tar -xC saved
-: >layers; docker image inspect ${image} >metadata; docker history --no-trunc ${image} >history
-for blob in $(find saved -type f); do
-  gzip -dc <$blob >blob 2>/dev/null || cp $blob blob
-  if tar -tf blob >/dev/null 2>&1; then cat blob >>layers; else cat blob >>metadata; fi
-done
-echo '${answer}' >answer
-echo '${token}' >reference
-# In DER the subject is still text; in PEM it is not.
-{ echo '${caSubject}'; grep -x '.\\{64\\}' ~/ca.pem; } >certificate
-for place in layers metadata history; do
-  for what in answer certificate reference; do
-    if grep -aqF -f $what $place; then echo "$place: $what"; fi
+const lookFor = (certificate: string) => `look() (
+  export LC_ALL=C
+  rm -rf ~/scan; mkdir -p ~/scan/saved; cd ~/scan
+  docker save "$1" | tar -xC saved
+  : >layers; docker image inspect "$1" >metadata; docker history --no-trunc "$1" >history
+  for blob in $(find saved -type f); do
+    gzip -dc <$blob >blob 2>/dev/null || cp $blob blob
+    if tar -tf blob >/dev/null 2>&1; then cat blob >>layers; else cat blob >>metadata; fi
   done
-done`
+  echo 'secret.test answers' >answer
+  echo "$API_TOKEN" >reference
+  cat >certificate <<'EOF'
+${certificateSubject}
+${certificate
+  .split(/\r?\n/u)
+  .filter(line => /^.{64}$/u.test(line))
+  .join('\n')}
+EOF
+  for place in layers metadata history; do
+    for what in answer certificate reference; do
+      if grep -aqF -f $what $place; then echo "$place: $what"; fi
+    done
+  done
+)`
+
+/** Builds the project `asks`, and prints where each image has what. */
+export const buildAndLook = ({ run, tags }: BuildCommand, certificate: string) =>
+  [
+    'set -e',
+    succeeds('asks', run('asks')),
+    lookFor(certificate),
+    ...tags.map(tag => `echo "${tag}: $(look asks-${tag})"`)
+  ].join('\n')
+
+/** Builds `project`, which has to fail, and prints the first match in what it said of each of `patterns`. */
+export const buildAndFail = (project: Project, command: string, patterns: readonly string[]) => `cd ~/${project}
+! ${command} >~/log 2>&1 </dev/null || { echo built; exit 1; }
+${patterns.map(pattern => `grep -oFm1 -e '${pattern}' ~/log || tail -n 20 ~/log`).join('\n')}`
+
+/** Has the image's own buildx build an image that keeps the certificate and the reference, and prints where. */
+export const leakAndLook = (certificate: string) =>
+  [
+    'set -e',
+    succeeds(
+      'leaks',
+      `${imageBuildx} build ${flags} --secret id=${certificateSecret},src=${environmentBundle} --build-arg "GIVEN=$API_TOKEN ${certificateSubject}" --load -t leaks .`
+    ),
+    lookFor(certificate),
+    'look leaks'
+  ].join('\n')
+
+const printingBuildx = `#!/bin/sh
+[ "$1" != docker-cli-plugin-metadata ] || exec ${imageBuildx} "$@"
+echo own "$@"`
+
+/** Puts a buildx of the user's own before the image's, which prints what it is given. */
+export const ownBuildx = [
+  'set -e',
+  writeFile('~/.docker/cli-plugins/docker-buildx', printingBuildx),
+  'chmod +x ~/.docker/cli-plugins/docker-buildx'
+].join('\n')
+
+const pluginPlaces = {
+  user: '~kitman/.docker/cli-plugins/docker-buildx',
+  shared: '/usr/local/lib/docker/cli-plugins/docker-buildx'
+}
+
+/** Has the image, as before Kitman's plugin, keep the buildx that prints in `place`, and a link to it in the other. */
+export const linkedBuildx = (place: keyof typeof pluginPlaces) => {
+  const kept = pluginPlaces[place]
+  const link = pluginPlaces[place === 'user' ? 'shared' : 'user']
+
+  return [
+    'set -e',
+    `rm -rf /etc/kitman/buildx /etc/kitman/image-buildx ${kept} ${link}`,
+    writeFile(kept, printingBuildx),
+    `chmod +x ${kept}`,
+    `mkdir -p "$(dirname ${link})"`,
+    `ln -s ${kept} ${link}`
+  ].join('\n')
+}

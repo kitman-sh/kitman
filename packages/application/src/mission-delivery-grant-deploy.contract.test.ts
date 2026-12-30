@@ -1015,6 +1015,21 @@ contract('deploys under a Mission delivery grant', () => {
     )
 
     it.effect.each([
+      { step: 'run', target: 'production' },
+      { step: 'promote[staging]/run', target: 'staging' }
+    ])(
+      "deploys on the retry a person approves after $step was refused, as Deploy's fallback asks",
+      ({ step, target }) =>
+        Effect.gen(function* () {
+          const deploying = yield* deployOf(yield* shippable())
+
+          yield* expectRefused(deploying, { step: `${step}/command`, target })
+          yield* answered(deploying.runId, `${step}/grant-fallback:${target}`, `Deploy to ${target}`)
+          yield* expectAdmitted(deploying, { step: `${step}/command:2`, target })
+        })
+    )
+
+    it.effect.each([
       { name: 'an agent', by: byThePm },
       { name: 'full auto', by: byAuto },
       { name: 'its default', by: { answeredByUserId: person, byDefault: true } }

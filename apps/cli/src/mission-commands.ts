@@ -1,4 +1,5 @@
 import {
+  branchSyncWords,
   changeRequestReference,
   deliveryStateWords,
   inputSourceWords,
@@ -90,6 +91,7 @@ const missionRepositoryLines = (repository: MissionRepository) => {
   return [
     repository.repository,
     branchLine,
+    ...(repository.branchSyncs ?? []).map(sync => `  ${sync.branch} ${branchSyncWords(sync)}`),
     ...(repository.unreleased.length === 0
       ? [`  Nothing merged into ${repository.branch} waits for a Release`]
       : [

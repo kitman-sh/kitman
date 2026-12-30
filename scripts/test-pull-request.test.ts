@@ -7,11 +7,13 @@ import {
   choosePullRequestTests,
   everyTest,
   maxShards,
+  recordedContractTests,
   shardSeconds,
   vitestArguments,
   wholeRepositoryTests,
   wholeRunShards
 } from './test-pull-request'
+import { DEFAULT_FILE_WEIGHT, shardWeightOf } from './vitest-shard-sequencer'
 
 const root = `${import.meta.dir}/..`
 
@@ -36,6 +38,13 @@ const distanceOf = new Map([
   [far, 3]
 ])
 
+/** The recorded time of one of the files above that take `share` of a shard. */
+const shardsOf = (share: number) => {
+  const [start, second] = [shardWeightOf(near, {}), shardWeightOf(near, { [near]: DEFAULT_FILE_WEIGHT + 1 })]
+
+  return DEFAULT_FILE_WEIGHT + (share * shardSeconds - start) / (second - start)
+}
+
 const choose = (options: Partial<Parameters<typeof choosePullRequestTests>[0]> = {}) =>
   choosePullRequestTests({ tests, distanceOf, changed, weights: {}, ...options })
 
@@ -45,14 +54,14 @@ describe('the tests of a pull request', () => {
   })
 
   test('take as many shards as their recorded time needs, and never more than files', () => {
-    const weights = { [near]: shardSeconds, [middle]: shardSeconds, [far]: shardSeconds / 2 }
+    const weights = { [near]: shardsOf(1), [middle]: shardsOf(1), [far]: shardsOf(0.5) }
 
     expect(choose({ weights })).toMatchObject({ run: [always, near, middle, far], shards: 3 })
-    expect(choose({ tests: [near], weights: { [near]: 3 * shardSeconds } })).toMatchObject({ run: [near], shards: 1 })
+    expect(choose({ tests: [near], weights: { [near]: shardsOf(3) } })).toMatchObject({ run: [near], shards: 1 })
   })
 
   test('are the nearest that fit when the change reaches more, and name what is left', () => {
-    const weights = { [near]: 2.5 * shardSeconds, [middle]: 2.5 * shardSeconds, [far]: shardSeconds }
+    const weights = { [near]: shardsOf(2.5), [middle]: shardsOf(2.5), [far]: shardsOf(1) }
 
     expect(choose({ weights })).toEqual({ kind: 'some', run: [always, near, far], left: [middle], shards: 3 })
   })
@@ -64,7 +73,7 @@ describe('the tests of a pull request', () => {
   })
 
   test('have every changed test file, however long', () => {
-    const weights = { [far]: 2 * maxShards * shardSeconds }
+    const weights = { [far]: shardsOf(2 * maxShards) }
     const own = new Map([...distanceOf, [far, 0]])
 
     expect(choose({ changed: [...changed, far], distanceOf: own, weights })).toMatchObject({
@@ -97,16 +106,26 @@ describe('the tests of a pull request', () => {
     })
   })
 
-  test('name only files Vitest runs as those that read the whole repository', () =>
+  test('are always those of a recorded contract, also when nearer ones fill the shards', () => {
+    const weights = { [near]: shardsOf(maxShards) }
+
+    const distances = new Map([...distanceOf, ...recordedContractTests.map(file => [file, 4] as const)])
+
+    expect(choose({ tests: [...tests, ...recordedContractTests], distanceOf: distances, weights })).toMatchObject({
+      run: expect.arrayContaining([...recordedContractTests]),
+      left: [near]
+    })
+  })
+
+  test('name only files Vitest runs as those that always run', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
+      const always = [...wholeRepositoryTests, ...recordedContractTests]
 
-      const missing = yield* Effect.filter(wholeRepositoryTests, file =>
-        Effect.map(fs.exists(`${root}/${file}`), exists => !exists)
-      )
+      const missing = yield* Effect.filter(always, file => Effect.map(fs.exists(`${root}/${file}`), exists => !exists))
 
       expect(missing).toEqual([])
-      expect(vitestFilesOf(wholeRepositoryTests)).toEqual([...wholeRepositoryTests])
+      expect(vitestFilesOf(always)).toEqual(always)
     }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 })
 

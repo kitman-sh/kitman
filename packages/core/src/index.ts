@@ -70,6 +70,8 @@ export * from './further-repository'
 
 export * from './resource-class'
 
+export * from './execution-backend'
+
 export * from './runner'
 
 export * from './projected-status'
@@ -287,6 +289,8 @@ export * from './policy'
 export * from './pinned-image'
 
 export * from './project-platform'
+
+export * from './build-platform'
 
 export * from './registry-connection'
 

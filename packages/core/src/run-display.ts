@@ -26,7 +26,7 @@ export type RunDisplayInput = SlotWait &
     /** Open Questions of unsettled Runs below it, reached through unsettled Runs, oldest first. */
     readonly questionsBelow?: readonly {
       readonly name: string
-      readonly question: Pick<Question, 'id' | 'runId' | 'prompt'>
+      readonly question: Pick<Question, 'id' | 'runId' | 'prompt' | 'networkHost'>
     }[]
   }
 
@@ -81,8 +81,18 @@ export const turnWords = (entry: Extract<RunWaiting, { readonly kind: 'claim' }>
     ? `Waiting for its turn on ${entry.resource}, held by ${entry.heldBy.name ?? entry.heldBy.actorId} since ${entry.heldBy.since}: ${entry.heldBy.reason}`
     : `Waiting for its turn on ${entry.resource}, held by ${entry.holder === undefined ? 'a Run of a private Team' : `Run ${entry.holder.runId} of ${entry.holder.loopId}`}`
 
-/** The Step a forge that did not answer holds up, and when it asks again; undefined for a wait on anything else. */
+/**
+ * The branch behind its base that holds the Run up, or the Step a forge that did not answer holds up and when it asks
+ * again; undefined for a wait on anything else.
+ */
 export const forgeWaitWords = (entry: RunWaiting) => {
+  if (entry.kind === 'clock' && entry.behind !== undefined) {
+    const { branch, base, runId, reason } = entry.behind
+    const how = runId === undefined ? '' : `, in Run ${runId}`
+
+    return `Waiting until Kitman takes ${base} into ${branch}${reason === undefined ? how : `: ${reason}`}`
+  }
+
   const step = entry.kind === 'clock' ? unconfirmedStepOf(entry.name) : undefined
 
   return entry.kind === 'clock' && step !== undefined
@@ -182,6 +192,9 @@ export const missingParts = (input: RunDisplayInput) => {
   ]
 }
 
+/** Whether the Run waits for the answer. An agent that asked for a host works on. `displayFacts` in run-list.ts reads the same. */
+export const holdsRun = ({ networkHost }: Pick<Question, 'networkHost'>) => networkHost === undefined
+
 /** The one display state every surface shows for a Run (ADR-0072). */
 export const runDisplay = (shown: RunDisplayInput): RunDisplay => {
   const { run } = shown
@@ -196,11 +209,11 @@ export const runDisplay = (shown: RunDisplayInput): RunDisplay => {
   if (unsettled.includes(run.status)) {
     if (run.pausedAt !== undefined) return display('paused', summaryOf('Paused', inSteps(input)))
 
-    const asked = input.questions.find(question => question.status === 'open')
+    const asked = input.questions.find(question => question.status === 'open' && holdsRun(question))
 
     if (asked !== undefined) return display('needs_you', asked.prompt)
 
-    const [below] = input.questionsBelow ?? []
+    const below = input.questionsBelow?.find(({ question }) => holdsRun(question))
 
     if (below !== undefined)
       return {

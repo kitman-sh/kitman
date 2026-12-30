@@ -113,7 +113,7 @@ export const repositoryAccessRows = (
 export const purposeDescriptions: Readonly<Record<RepoTokenPurpose, string>> = {
   fetch: 'Runners clone and fetch the code with it',
   push: 'Runners push their branches with it',
-  agent: 'For agents to read the project and create work items; nothing uses it yet'
+  agent: 'Agents in virtual machines read the project and create work items with it'
 }
 
 interface TokenInstructions {
@@ -150,9 +150,10 @@ export const removalConsequence = (
   token: EnteredToken,
   fineGrained: boolean | undefined
 ) => {
-  if (token.purpose === 'agent') return 'Nothing uses this token yet, so nothing stops.'
-
   if (token.ended) return 'This token has ended already, so nothing more stops.'
+
+  if (token.purpose === 'agent')
+    return `Kitman makes a token for agents instead. If this GitLab refuses to, agents can no longer read ${repository} at its forge.`
 
   const transfer = `${token.purpose === 'push' ? 'push to' : 'fetch'} ${repository} until someone enters another`
 

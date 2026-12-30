@@ -1,5 +1,4 @@
 import { ForgeProviderError } from '@kitman/application'
-import { redactedOutputTail } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
 import * as Option from 'effect/Option'
@@ -42,7 +41,11 @@ import {
   type QueueRemoval,
   type QueueTarget
 } from './raw'
+import { jobLogTail } from './job-log'
 import { isSignedOff } from './sign-off'
+
+/** A job whose log `ci.log` reads: GitLab's own, or a check run of GitHub Actions, whose id is its job's. */
+const isCiJob = ({ ref, run }: Check) => ref.type === 'job' || (ref.type === 'check_run' && run !== undefined)
 
 /** A ChangeRequest as the forge reports it, in Kitman's terms. */
 export interface ChangeRequestRecord {
@@ -671,9 +674,23 @@ export class ForgeClient {
     )
   }
 
-  /** The ChangeRequest's head checks, read whole: a forge that leaves some out (a 403 on one endpoint) fails the read. */
+  /** The checks on commit `sha`, read whole. */
+  allChecks(sha: string) {
+    return Effect.andThen(requireVerb(this.provider, 'checks.list', 'reading checks'), () =>
+      this.wholeChecks(() => this.provider.checks.list(this.repo, sha)).pipe(
+        Effect.map(page => page.items.map(toCheck))
+      )
+    )
+  }
+
+  /** The ChangeRequest's head checks, read whole. */
   private headChecks(number: string) {
-    return forgeCall(this.provider, 'read_checks', false, () => this.provider.threads.checks(this.thread(number))).pipe(
+    return this.wholeChecks(() => this.provider.threads.checks(this.thread(number)))
+  }
+
+  /** Fails a read of checks that the forge left some out of, as for an endpoint that answers 403. */
+  private wholeChecks(read: () => ReturnType<ForgeProvider['checks']['list']>) {
+    return forgeCall(this.provider, 'read_checks', false, read).pipe(
       Effect.filterOrFail(
         page => (page.warnings ?? []).length === 0,
         () =>
@@ -691,8 +708,38 @@ export class ForgeClient {
    * the forge still names the previous commit's pipeline, which says nothing about the head.
    */
   pipeline(number: string, head: string) {
-    const logTail = (check: Check) =>
-      check.state !== 'failure' || check.ref.type !== 'job' || !fullySupported(this.provider, 'ci.log')
+    return Effect.andThen(requireVerb(this.provider, 'threads.checks', 'reading a pipeline'), () =>
+      this.headChecks(number).pipe(
+        Effect.flatMap(page =>
+          Effect.forEach(
+            page.items.filter(check => (checkCommit(check.raw) ?? head) === head),
+            check => this.withLogTail(check)
+          )
+        )
+      )
+    )
+  }
+
+  /**
+   * The checks on commit `sha` that `wanted` takes, each failed CI job with the end of its log, longer than `pipeline`
+   * gives it where few failed.
+   */
+  checksWithLogs(sha: string, wanted: (check: CheckRecord) => boolean) {
+    return Effect.andThen(requireVerb(this.provider, 'checks.list', 'reading checks'), () =>
+      this.wholeChecks(() => this.provider.checks.list(this.repo, sha)).pipe(
+        Effect.flatMap(page => {
+          const checks = page.items.filter(check => wanted(toCheck(check)))
+          const maxChars = Math.min(12_000, Math.max(4_000, Math.floor(40_000 / checks.length)))
+
+          return Effect.forEach(checks, check => this.withLogTail(check, maxChars), { concurrency: 4 })
+        })
+      )
+    )
+  }
+
+  private withLogTail(check: Check, maxChars?: number) {
+    const logTail =
+      check.state !== 'failure' || !isCiJob(check) || !fullySupported(this.provider, 'ci.log')
         ? Effect.undefined
         : forgeCall(this.provider, 'read_job_log', false, () =>
             this.provider.ci
@@ -705,27 +752,17 @@ export class ForgeClient {
               })
               .then(log => new Response(log).text())
           ).pipe(
-            Effect.map(log => redactedOutputTail(log)),
+            Effect.map(log => jobLogTail(log, maxChars)),
             // A job whose log cannot be read is still reported, without a tail.
             Effect.orElseSucceed(() => undefined)
           )
 
-    return Effect.andThen(requireVerb(this.provider, 'threads.checks', 'reading a pipeline'), () =>
-      this.headChecks(number).pipe(
-        Effect.flatMap(page =>
-          Effect.forEach(
-            page.items.filter(check => (checkCommit(check.raw) ?? head) === head),
-            check =>
-              Effect.map(logTail(check), tail => ({
-                name: check.name,
-                state: check.state,
-                ...(check.url === undefined ? undefined : { url: check.url }),
-                ...(tail === undefined ? undefined : { logTail: tail })
-              }))
-          )
-        )
-      )
-    )
+    return Effect.map(logTail, tail => ({
+      name: check.name,
+      state: check.state,
+      ...(check.url === undefined ? undefined : { url: check.url }),
+      ...(tail === undefined ? undefined : { logTail: tail })
+    }))
   }
 
   /** Runs the failed jobs of each pipeline at `head` again, and says how many pipelines that was. */
@@ -934,8 +971,22 @@ export class ForgeClient {
     return this.raw().enqueueMerge(this.repo, target)
   }
 
+  dequeueMerge(target: QueueTarget) {
+    return this.raw().dequeueMerge(this.repo, target)
+  }
+
+  /** The ChangeRequest's place in the forge's merge queue; undefined for one not in it. */
+  queueEntry(target: QueueTarget) {
+    return this.raw().queueEntry(this.repo, target)
+  }
+
   isQueued(target: QueueTarget) {
-    return this.raw().isQueued(this.repo, target)
+    return Effect.map(this.queueEntry(target), entry => entry !== undefined)
+  }
+
+  /** The numbers of the ChangeRequests in `branch`'s merge queue, in order; undefined on a forge that does not say. */
+  queueOrder(branch: string): Effect.Effect<readonly string[] | undefined, ForgeCallError> {
+    return rawSupported(this.provider, 'queueOrder') ? this.raw().queueOrder(this.repo, branch) : Effect.undefined
   }
 
   /** The last time the forge's merge queue let the ChangeRequest go; undefined on a forge that does not say. */

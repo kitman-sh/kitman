@@ -1,11 +1,14 @@
 import {
   firstHoldToEnd,
   harnessesThatCanRun,
+  loginNeeds,
   JudgementNeeds,
   offeredChoice,
   projectNeeds,
   type AgentChoice,
+  type BuildPlatform,
   type ProjectPlatform,
+  type RunSandbox,
   type RunWaiting,
   type StepNeeds
 } from '@kitman/core'
@@ -73,6 +76,7 @@ import {
   agentStepCapabilities,
   agentStepEnvironment,
   agentStepNeedColumns,
+  agentStepRunSandbox,
   captureNeed,
   claimantsOf,
   drainingForUpdate,
@@ -131,12 +135,17 @@ const stepLaunch = (row: {
   ...(row.cannotServe === null ? undefined : { cannotServe: row.cannotServe })
 })
 
-const needsOf = (row: {
-  readonly toolless: boolean | null
-  readonly stepPlatform: ProjectPlatform | null
-}): StepNeeds => ({
+const needsOf = (
+  row: Parameters<typeof loginNeeds>[0] & {
+    readonly toolless: boolean | null
+    readonly stepPlatform: ProjectPlatform | null
+    readonly runSandbox: RunSandbox | null
+  }
+): StepNeeds => ({
   ...(row.toolless === true ? JudgementNeeds : undefined),
-  ...projectNeeds(row.stepPlatform)
+  ...projectNeeds(row.stepPlatform),
+  ...(row.runSandbox === null || row.finishedWork ? undefined : { sandbox: row.runSandbox }),
+  ...loginNeeds(row)
 })
 
 const heldUnder = ({
@@ -155,6 +164,8 @@ const workNeed = (
     readonly appliesChange: boolean
     readonly usesSurfaces: boolean
     readonly finishedWork: boolean
+    readonly onSubscription: boolean
+    readonly secrets: readonly string[]
     readonly inRepository: boolean
     readonly captures: boolean
     readonly openNetwork: boolean
@@ -166,6 +177,7 @@ const workNeed = (
     readonly versions: boolean
     readonly compare: boolean
     readonly surfaces: boolean
+    readonly profileChange: boolean
     readonly command: boolean
     readonly profile: boolean
     readonly heldWork: boolean
@@ -174,7 +186,11 @@ const workNeed = (
     readonly requestedByUserId: string | null
     readonly stepPlatform: ProjectPlatform | null
     readonly verificationPlatform: ProjectPlatform | null
+    readonly runSandbox: RunSandbox | null
+    readonly buildPlatform: BuildPlatform | null
+    readonly emulatesBuild: boolean
     readonly namedDeploy: Parameters<typeof verificationNeed>[0]['namedDeploy']
+    readonly outOfMemory: Parameters<typeof verificationNeed>[0]['outOfMemory']
   }
 ): WorkNeed => {
   switch (row.kind) {
@@ -190,7 +206,9 @@ const workNeed = (
             sandbox: row.sandbox,
             capabilities: agentStepCapabilities(row),
             projectPlatform: row.stepPlatform,
-            ...agentStepEnvironment(row)
+            ...agentStepEnvironment(row),
+            ...agentStepRunSandbox(row),
+            ...loginNeeds(row)
           }
     case 'verification':
       return verificationNeed(row)

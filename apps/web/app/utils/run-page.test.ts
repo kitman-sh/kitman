@@ -14,6 +14,7 @@ import { describe, expect, test } from 'vitest'
 import {
   graphOffers,
   graphNodesById,
+  hostRequestBanner,
   runOutlineNodeView,
   runBanner,
   runFindings,
@@ -126,6 +127,12 @@ describe('runHeaderFacts', () => {
     const shown = shownAs('running', { header: { loopTitle: 'Build', isolationNotice: 'Weaker than a VM.' } })
 
     expect(runHeaderFacts(shown, undefined, now)).toMatchObject({ isolationNotice: 'Weaker than a VM.' })
+  })
+
+  test('says which sandbox a person started the Run in', () => {
+    const shown = shownAs('running', { run: { ...run, sandbox: 'vm' } })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({ startedIn: 'Started in: vm' })
   })
 
   test('falls back to the Loop title for a Run with no Task, and names the event that started it', () => {
@@ -454,6 +461,30 @@ describe('runBanner', () => {
     expect(runBanner(shown, 'q-child')).toMatchObject({ questions: [{ id: 'q-child' }, { id: 'q-own' }] })
   })
 
+  test('leaves an agent’s ask for a host to a banner of its own, whatever the Run does', () => {
+    const own = question({ id: 'q-own', networkHost: { host: 'docs.example.com', reason: 'Docs.' } })
+    const below = question({ id: 'q-below', runId: 'run-child', networkHost: { host: 'example.com', reason: 'Docs.' } })
+    const other = question({ id: 'q-other' })
+    const asking = { questions: [own], questionsBelow: [{ name: 'review', question: below }] }
+
+    expect(runBanner(shownAs('running', asking))).toBeUndefined()
+    expect(runBanner(shownAs('needs_you', { ...asking, questions: [own, other] }))).toMatchObject({
+      questions: [other]
+    })
+    expect(hostRequestBanner(shownAs('running', asking))).toEqual({
+      kind: 'question',
+      title: 'Agents ask to reach 2 hosts',
+      questions: [own, below]
+    })
+    expect(hostRequestBanner(shownAs('needs_you', { ...asking, questions: [own, other] }), 'q-below')).toMatchObject({
+      questions: [below, own]
+    })
+    expect(hostRequestBanner(shownAs('running', { questions: [own] }))?.title).toBe('fix:1 asks')
+    expect(
+      hostRequestBanner(shownAs('running', { questions: [{ ...own, status: 'answered' }, other] }))
+    ).toBeUndefined()
+  })
+
   test('says a paused Run keeps its work, and that steers wait', () => {
     expect(runBanner(shownAs('paused', { questions: [question()] }))).toEqual({
       kind: 'paused',
@@ -757,6 +788,29 @@ describe('runBanner', () => {
       kind: 'queued',
       title: 'Waiting for the forge',
       items: [`The forge did not answer looked#7/pipeline, asking again at ${firesAt}`]
+    })
+  })
+
+  test('says a running Run waits until its base branch has the default branch’s recent work', () => {
+    const behind = { branch: 'integration/inbox', base: 'master', runId: 'run-7' }
+
+    expect(
+      runBanner(
+        shownAs('running', {
+          waiting: [
+            {
+              kind: 'clock',
+              name: 'kitman:target-branch/unconfirmed/2',
+              firesAt: '2026-12-29T09:16:23.000Z',
+              behind
+            }
+          ]
+        })
+      )
+    ).toEqual({
+      kind: 'queued',
+      title: 'Waiting for its branch',
+      items: ['Waiting until Kitman takes master into integration/inbox, in Run run-7']
     })
   })
 

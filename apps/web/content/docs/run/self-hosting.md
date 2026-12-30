@@ -132,6 +132,8 @@ On Kubernetes, or with a Postgres you already have, run the images yourself. Use
 | `ghcr.io/kitman-sh/worker`  | Background work                                      |
 | `ghcr.io/kitman-sh/migrate` | Updates the database. Run it before each new version |
 
+Runners in the cluster are [another image](/docs/run/kubernetes).
+
 You also need Postgres with pgvector (Kitman runs on 18), and a place for files: S3-compatible storage, or with one `api` a folder it shares with `worker`, named in `KITMAN_ASSET_LOCAL_DIR`.
 
 Give `api`, `worker` and `migrate` the same settings. Each can also be a file of that name in `/run/secrets`:

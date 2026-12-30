@@ -253,16 +253,18 @@ const nulSeparated = (output: string) => output.split('\0').filter(entry => entr
 
 const gitlink = '160000'
 
-/** What `git diff-files -z --raw` says changed: each path's mode in the index and in the checkout, and an id for none. */
+const symbolicLink = '120000'
+
+/** What a `-z --raw` diff says changed: each path's mode and id before and after, and an id for none. */
 const rawChanges = (output: string) => {
   const fields = output.split('\0')
 
   return fields.flatMap((field, at) => {
-    const [from, to, blob, , status] = field.startsWith(':') ? field.slice(1).split(' ') : []
+    const [from, to, blob, id = '', status] = field.startsWith(':') ? field.slice(1).split(' ') : []
     const path = fields[at + 1]
 
     return at % 2 === 0 && blob !== undefined && status !== undefined && path !== undefined
-      ? [{ from, to, status, path, none: blob.replaceAll(/./gu, '0') }]
+      ? [{ from, to, blob, id, status, path, none: blob.replaceAll(/./gu, '0') }]
       : []
   })
 }
@@ -340,6 +342,316 @@ export const stageAll = (worktree: string, scratchIndex?: string) =>
     })
   )
 
+/** Whether git may run in `worktree`, as in a checkout this Runner made. */
+export const isCheckout = (worktree: string) => Effect.sync(() => settled.has(worktree))
+
+/** The tree of what `stageAll` would stage, without a change to the checkout's index. */
+export const checkoutTree = (worktree: string) =>
+  withScratchIndex(worktree, 'copy', (scratch, index) =>
+    Effect.andThen(
+      stageAll(worktree, index),
+      Effect.map(scratch('write-tree'), tree => tree.trim())
+    )
+  )
+
+const partsOf = (path: string) => path.split('/').filter(part => part !== '' && part !== '.')
+
+/** As many links as Linux follows for one path. */
+const linksFollowed = 40
+
+/**
+ * Whether the link at `path` of a checkout may lead out of it, through the others in `links` too, which has the target
+ * of each by its path. The checkout is at `root` for whoever made the links.
+ */
+const leadsOut = (root: string, path: string, links: ReadonlyMap<string, string>) => {
+  const top = partsOf(root)
+  const names = [...top, ...partsOf(path)]
+  /** The names still to follow, the next one last. */
+  const ahead: string[] = []
+  let isBelow = false
+  const isInside = () => top.every((name, at) => names[at] === name)
+  const target = () => (isInside() ? links.get(names.slice(top.length).join('/')) : undefined)
+
+  for (let followed = 0, to = target(); ; to = target()) {
+    if (to !== undefined) {
+      followed += 1
+
+      if (followed > linksFollowed) return false
+
+      if (to.startsWith('/')) names.length = 0
+      else names.pop()
+      ahead.push(...partsOf(to).toReversed())
+      isBelow = false
+    }
+
+    const name = ahead.pop()
+
+    if (name === undefined) return !isInside()
+
+    // What it names before a `..` may be a link git ignores, whose parent is anywhere.
+    if (name === '..' && isBelow) return true
+
+    if (name === '..') names.pop()
+    else {
+      isBelow = true
+      names.push(name)
+    }
+  }
+}
+
+/** What `git cat-file --batch` printed for `count` blobs, in order. */
+const batchedBlobs = (output: string, count: number) => {
+  const contents: string[] = []
+  let at = 0
+
+  while (contents.length < count) {
+    const start = output.indexOf('\n', at) + 1
+    const size = Number(output.slice(at, start).trim().split(' ')[2])
+    contents.push(output.slice(start, start + size))
+    at = start + size + 1
+  }
+
+  return contents
+}
+
+/** Git's batches of objects are read at most this many bytes at once, or one larger object alone. */
+const largestBatch = 32 * 1024 ** 2
+
+const objectTypes = ['blob', 'tree', 'commit', 'tag'] as const
+
+export type HeldObject = { readonly id: string; readonly type: (typeof objectTypes)[number]; readonly path: string }
+
+/**
+ * The objects that `git rev-list --objects` lists for `reach` and whose bytes, one character each, `holds` is true of. The
+ * others are added to `passed`, and what is in it is not read again. A path is in such characters too.
+ */
+export const objectsHolding = (
+  worktree: string,
+  reach: readonly string[],
+  holds: (bytes: string) => boolean,
+  passed: Set<string>
+) =>
+  Effect.gen(function* () {
+    const at = yield* settledAt(worktree)
+
+    const git = (command: GitCommand, args: readonly string[], input?: string) =>
+      gitBytes(at, worktree, `${at.gitDir}/index`, command, args, input)
+
+    const listed = (yield* git('rev-list', ['--objects', ...reach])).split('\n').flatMap(line => {
+      const named = line.indexOf(' ')
+      const id = named < 0 ? line : line.slice(0, named)
+
+      return id === '' || passed.has(id) ? [] : [{ id, path: named < 0 ? '' : line.slice(named + 1) }]
+    })
+
+    const holding: HeldObject[] = []
+
+    if (listed.length === 0) return holding
+
+    const about = (yield* git(
+      'cat-file',
+      ['--batch-check=%(objecttype) %(objectsize)'],
+      listed.map(({ id }) => `${id}\n`).join('')
+    )).split('\n')
+
+    const batches: (HeldObject & { readonly size: number })[][] = []
+    let batched = largestBatch
+
+    for (const [index, { id, path }] of listed.entries()) {
+      const [named, size] = (about[index] ?? '').split(' ')
+      const type = objectTypes.find(known => known === named)
+
+      if (type === undefined)
+        return yield* new CommandFailed({ command: 'git', reason: `object ${id} of the checkout cannot be read` })
+
+      if (batched + Number(size) > largestBatch) {
+        batches.push([])
+        batched = 0
+      }
+
+      batched += Number(size)
+      batches.at(-1)?.push({ id, path, type, size: Number(size) })
+    }
+
+    for (const batch of batches) {
+      const output = yield* git('cat-file', ['--batch'], batch.map(({ id }) => `${id}\n`).join(''))
+
+      for (const [index, bytes] of batchedBlobs(output, batch.length).entries()) {
+        const object = batch[index]
+
+        if (object === undefined) continue
+
+        if (holds(bytes)) holding.push(object)
+        else passed.add(object.id)
+      }
+    }
+
+    return holding
+  })
+
+/** `tree` with what differs from `base` at `out`, and below it, as `base` has it. */
+const asInBase = (
+  scratch: RepositoryGit,
+  git: (command: GitCommand, args: readonly string[], input?: string) => ReturnType<typeof runCommand>,
+  tree: string,
+  changes: ReturnType<typeof rawChanges>,
+  out: ReturnType<typeof rawChanges>
+) =>
+  Effect.gen(function* () {
+    const outPaths = new Set(out.map(({ path }) => path))
+
+    const isAtOrBelowOut = (path: string) =>
+      path.split('/').some((_name, at, names) => outPaths.has(names.slice(0, at + 1).join('/')))
+
+    const had = changes.filter(({ blob, none, path }) => blob !== none && isAtOrBelowOut(path))
+
+    yield* scratch('read-tree', tree)
+    // What is out goes first, as it is in the way of a directory that `base` has there.
+    yield* git(
+      'update-index',
+      ['-z', '--index-info'],
+      nulEnded([
+        ...out.map(({ none, path }) => `0 ${none}\t${path}`),
+        ...had.map(({ from, blob, path }) => `${from} ${blob}\t${path}`)
+      ])
+    )
+
+    return (yield* scratch('write-tree')).trim()
+  })
+
+/**
+ * `tree` with each file that `holds` is true of the content or path of, and that `base` does not have, as `base` has its
+ * path. `passed` is as in `objectsHolding`.
+ */
+export const treeWithout = (
+  worktree: string,
+  base: string,
+  tree: string,
+  holds: (bytes: string) => boolean,
+  passed: Set<string>
+) =>
+  withScratchIndex(worktree, 'empty', (scratch, index) =>
+    Effect.gen(function* () {
+      const at = yield* settledAt(worktree)
+
+      const git = (command: GitCommand, args: readonly string[], input?: string) =>
+        gitBytes(at, worktree, index, command, args, input)
+
+      const holding = yield* objectsHolding(worktree, [tree, '--not', `${base}^{tree}`], holds, passed)
+
+      if (holding.length === 0) return tree
+
+      const held = new Set(holding.map(({ id }) => id))
+
+      const changes = rawChanges(
+        yield* git('diff', ['-z', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', base, tree])
+      )
+
+      const out = changes.filter(({ id, none, path }) => id !== none && (held.has(id) || holds(path)))
+
+      return yield* asInBase(scratch, git, tree, changes, out)
+    })
+  )
+
+/**
+ * `tree` with each link that leads out of the checkout, and that `base` does not have, as `base` has its path, also when
+ * that is a directory. The checkout is at `root` for whoever made the links.
+ */
+export const withoutLinksOut = (worktree: string, root: string, base: string, tree: string) =>
+  withScratchIndex(worktree, 'empty', (scratch, index) =>
+    Effect.gen(function* () {
+      const at = yield* settledAt(worktree)
+
+      const git = (command: GitCommand, args: readonly string[], input?: string) =>
+        gitBytes(at, worktree, index, command, args, input)
+
+      /** What each of `links` leads to, by its path. */
+      const targetsOf = (links: readonly { readonly id: string; readonly path: string }[]) =>
+        Effect.map(git('cat-file', ['--batch'], links.map(({ id }) => `${id}\n`).join('')), output => {
+          const targets = batchedBlobs(output, links.length)
+
+          return new Map(links.map(({ path }, link) => [path, targets[link] ?? '']))
+        })
+
+      const linksIn = (tree: string) =>
+        Effect.map(git('ls-tree', ['-r', '-z', tree]), output =>
+          nulSeparated(output).flatMap(entry => {
+            const named = entry.indexOf('\t')
+            const [mode, , id = ''] = entry.slice(0, named).split(' ')
+
+            return mode === symbolicLink ? [{ id, path: entry.slice(named + 1) }] : []
+          })
+        )
+
+      const without = (tree: string, through: 'itself' | 'every link') =>
+        Effect.gen(function* () {
+          const changes = rawChanges(
+            yield* git('diff', ['-z', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', base, tree])
+          )
+
+          const added = changes.filter(({ to }) => to === symbolicLink)
+
+          if (added.length === 0) return tree
+
+          const targets = yield* targetsOf(through === 'itself' ? added : yield* linksIn(tree))
+
+          const out = added.filter(({ path }) =>
+            leadsOut(root, path, through === 'itself' ? new Map([[path, targets.get(path) ?? '']]) : targets)
+          )
+
+          if (out.length === 0) return tree
+
+          return yield* asInBase(scratch, git, tree, changes, out)
+        })
+
+      // A link to a path that `base` gives back leads there, not where the link that was in its place did.
+      return yield* without(yield* without(tree, 'itself'), 'every link')
+    })
+  )
+
+/** The tree that `base` with `patch` is; it fails for a patch that does not fit, and writes to no checkout. */
+export const patchedTree = (worktree: string, base: string, patch: Uint8Array) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const file = `${yield* tempDirectoryScoped(fs, { prefix: 'kitman-patch-' })}/patch`
+      yield* fs.writeFile(file, patch)
+
+      return yield* withScratchIndex(worktree, 'empty', scratch =>
+        Effect.gen(function* () {
+          yield* scratch('read-tree', base)
+          yield* scratch('apply', '--cached', '--whitespace=nowarn', '--no-ignore-whitespace', file)
+
+          return (yield* scratch('write-tree')).trim()
+        })
+      )
+    })
+  )
+
+/** Gives a checkout that is as its HEAD has it the files of `tree`, as changes nobody staged. */
+export const takeTree = (worktree: string, tree: string) =>
+  Effect.gen(function* () {
+    const git = gitAt(worktree)
+    yield* git('read-tree', '-u', '--reset', tree)
+    yield* git('reset', '--quiet')
+  })
+
+/**
+ * Gives a checkout the change in `patch`, made to its files as they are now, and leaves its index and an open merge
+ * alone. The patch may be anyone's, as for `applyPatch`.
+ */
+export const applyPatchOver = (worktree: string, patch: Uint8Array) =>
+  withScratchIndex(worktree, 'copy', (scratch, index) =>
+    Effect.gen(function* () {
+      yield* stageAll(worktree, index)
+      const before = (yield* scratch('write-tree')).trim()
+      const after = yield* patchedTree(worktree, before, patch)
+      const git = scratch.with({ env: { GIT_LFS_SKIP_SMUDGE: '1' } })
+      yield* git('update-index', '-q', '--ignore-submodules', '--refresh')
+      yield* git('read-tree', '-m', '-u', before, after)
+    })
+  )
+
 /**
  * Gives a checkout that is as its HEAD has it the change in `patch`, uncommitted. The patch may be anyone's: git applies
  * it to an index first, so one that does not fit HEAD, or names a path outside the checkout, writes nothing.
@@ -347,18 +659,7 @@ export const stageAll = (worktree: string, scratchIndex?: string) =>
 export const applyPatch = (worktree: string, patch: Uint8Array) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const file = `${yield* tempDirectoryScoped(fs, { prefix: 'kitman-patch-' })}/patch`
-      yield* fs.writeFile(file, patch)
-
-      const tree = yield* withScratchIndex(worktree, 'empty', scratch =>
-        Effect.gen(function* () {
-          yield* scratch('read-tree', 'HEAD')
-          yield* scratch('apply', '--cached', '--whitespace=nowarn', '--no-ignore-whitespace', file)
-
-          return (yield* scratch('write-tree')).trim()
-        })
-      )
+      const tree = yield* patchedTree(worktree, 'HEAD', patch)
 
       // The Git LFS objects of new pointers are not in this repository.
       const git = gitAt(worktree).with({ env: { GIT_LFS_SKIP_SMUDGE: '1' } })

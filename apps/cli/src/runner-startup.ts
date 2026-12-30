@@ -71,7 +71,7 @@ const sandboxInstall = {
       : 'Install what it needs with `sudo apt install bubblewrap socat ripgrep` (or your distribution’s packages)',
   docker:
     'Install and start Docker (https://docs.docker.com/engine/install/), and give the Runner a Docker image pinned by digest in its settings',
-  vm: 'Follow the fix of its `no_kvm` Problem if it has one, install an Engine with `kitman runner engine install`, and update to a kitman that runs this work in VMs'
+  vm: 'Follow the fix of its `no_kvm` Problem if it has one, install an Engine with `kitman runner engine install`, and set ANTHROPIC_API_KEY in the Runner’s environment for agents to run in it'
 }
 
 export const sandboxMissing = (

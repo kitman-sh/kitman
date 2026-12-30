@@ -71,9 +71,10 @@ const answered = (changed: JsonObject): Exchange => {
 describe('a GitLab token for one project', () => {
   for (const { purposes, step, id } of [
     { purposes: ['fetch'], step: 'make-download', id: '2001' },
-    { purposes: ['push'], step: 'make-push', id: '2002' }
+    { purposes: ['push'], step: 'make-push', id: '2002' },
+    { purposes: ['agent'], step: 'make-forge', id: '2003' }
   ] as const)
-    it.effect(`is made for ${purposes[0]} with only that permission`, () =>
+    it.effect(`is made for ${purposes[0]} with only what that needs`, () =>
       Effect.gen(function* () {
         const recordedCall = recordedTokenCall(step)
         const { provider, sent } = replayedProvider('gitlab', [project, recordedCall])

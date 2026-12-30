@@ -101,5 +101,7 @@ test('says what removing a token stops', () => {
     "Runners use the connection's own token until Mar 10, 2020. After that they can no longer fetch acme/api until someone enters another."
   )
   expect(removalConsequence(row, { ...token, ended: true }, false)).toContain('ended already')
-  expect(removalConsequence(row, { ...token, purpose: 'agent' }, true)).toContain('nothing stops')
+  expect(removalConsequence(row, { ...token, purpose: 'agent' }, true)).toBe(
+    'Kitman makes a token for agents instead. If this GitLab refuses to, agents can no longer read acme/api at its forge.'
+  )
 })

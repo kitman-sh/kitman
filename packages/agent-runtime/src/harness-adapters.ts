@@ -905,9 +905,9 @@ function ownHomeLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch
 
 /**
  * The launch as a sandbox runs it. Only srt carries the operator's files, so only it moves the global config to its
- * copy; a container's HOME is attempt-local, so its harness keeps its config there.
+ * copy; the HOME of a container or VM is attempt-local, so its harness keeps its config there.
  */
-export const sandboxedLaunch = (launch: HarnessLaunch, backend: 'srt' | 'docker'): HarnessLaunch => {
+export const sandboxedLaunch = (launch: HarnessLaunch, backend: 'srt' | 'docker' | 'vm'): HarnessLaunch => {
   const sandboxed = launch.sandboxed
 
   if (sandboxed === undefined) return launch

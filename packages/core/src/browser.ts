@@ -61,9 +61,11 @@ export {
 
 export { noWebSearchLine } from './policy'
 
-export { privateHostsIgnoredLine, refusedNetworkHostText } from './network-host'
+export { loginRemovedLine } from './transcript'
 
-export { writtenFromText } from './notification'
+export { openNetworkIgnoredLine, privateHostsIgnoredLine, refusedNetworkHostText } from './network-host'
+
+export { changeDiscarded, writtenFromText } from './notification'
 
 export type {
   TeamSelectorItem,
@@ -119,6 +121,7 @@ export { baseBranchLayerWords, isBranchName } from './target-branch'
 export { changeRequestReference, releaseDeployState, releaseTasks } from './release'
 
 export {
+  branchSyncWords,
   deliveryStateWords,
   missionBranchWords,
   releasePlanDeployWords,
@@ -127,6 +130,7 @@ export {
 } from './mission-delivery'
 
 export type {
+  BranchSyncState,
   DeliveryState,
   MissionDelivery,
   MissionReleasePlan,

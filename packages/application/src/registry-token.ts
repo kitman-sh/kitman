@@ -1,3 +1,4 @@
+import { registryApiHost } from '@kitman/core'
 import { currentDate, toDate } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -20,9 +21,6 @@ export type RegistryPushToken = {
   readonly token: Redacted.Redacted<string>
   readonly expiresAt: Date
 }
-
-/** Docker Hub's image references name one host and its API answers on another. */
-const apiHost = (host: string) => (host === 'docker.io' ? 'registry-1.docker.io' : host)
 
 const neededActions = ['pull', 'push']
 
@@ -83,7 +81,7 @@ export const requestPushToken = (
   repository: string
 ) =>
   Effect.gen(function* () {
-    const challenged = yield* send(http, host, HttpClientRequest.get(`https://${apiHost(host)}/v2/`))
+    const challenged = yield* send(http, host, HttpClientRequest.get(`https://${registryApiHost(host)}/v2/`))
     const endpoint = tokenEndpoint(challenged.headers['www-authenticate'])
 
     if (endpoint === undefined)

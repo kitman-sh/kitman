@@ -184,16 +184,23 @@ const defaultWaitTimeout = Effect.gen(function* () {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 1000) : defaultVerifyWaitTimeoutMs
 })
 
-/** `kitman verify list [--json]`: each check the working tree resolves, and where it comes from. */
+/**
+ * `kitman verify list [--json]`: each check the working tree resolves, and where it comes from. The JSON of a repository
+ * without a `kitman.config.ts` also has its conventional commands.
+ */
 export const verifyListCommand = (args: readonly string[]) =>
   Effect.gen(function* () {
     const { names, json } = yield* options(args, ['--json'])
 
     if (names.length > 0) return yield* new CliError({ message: 'verify list takes no names' })
 
-    const { checks } = yield* resolvedChecks
+    const { checks, conventionalCommands } = yield* resolvedChecks
 
-    if (json) return yield* printJson({ checks })
+    if (json)
+      return yield* printJson({
+        checks,
+        ...(conventionalCommands === undefined ? undefined : { conventionalCommands })
+      })
 
     if (checks.length === 0) return yield* Console.log('This repository resolves no checks')
 

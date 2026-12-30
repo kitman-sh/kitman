@@ -57,6 +57,7 @@ import { eventSeenIn } from './event-audience'
 import { EventService, occurrenceFromRow } from './event.service'
 import { MeasureSchedulesLive } from './measure-schedules'
 import { makeLocalObjectStorage, ObjectStorage } from './object-storage'
+import { groundsMeasures } from './program-run/pm-proposals'
 import { admitIn, ProgramRunStore, ProgramRunStoreLive, type ProgramLease } from './program-run.store'
 import { ScheduleDispatcherLive } from './schedule-dispatcher'
 import { ScheduleHost, ScheduleHostLive } from './schedule-host'
@@ -490,11 +491,11 @@ contract('Catalog measures from Kitman’s own facts on Postgres', () => {
         )
       )
 
-      expect(yield* awaited).toEqual({ [rate.id]: 'no_change', [lead.id]: 'no_change' })
+      expect(yield* awaited).toEqual({ [rate.id]: { reason: 'no_change' }, [lead.id]: { reason: 'no_change' } })
 
       yield* build(work.id, 'succeeded')
 
-      expect(yield* awaited).toEqual({ [lead.id]: 'no_change' })
+      expect(yield* awaited).toEqual({ [lead.id]: { reason: 'no_change' } })
 
       // As if Kitman had missed the Build's end.
       yield* run(
@@ -506,7 +507,124 @@ contract('Catalog measures from Kitman’s own facts on Postgres', () => {
         )
       )
 
-      expect(yield* awaited).toEqual({ [rate.id]: 'overdue', [lead.id]: 'no_change' })
+      expect(yield* awaited).toEqual({
+        [rate.id]: {
+          reason: 'overdue',
+          overdueReason:
+            "A finished Build of a Task in this Vision's visible Missions fell in the window, so a value should have been recorded."
+        },
+        [lead.id]: { reason: 'no_change' }
+      })
+    })
+  )
+
+  it.live('tells the PM and the Vision’s readers alike what each measure counts and why one has no value', () =>
+    Effect.gen(function* () {
+      const space = yield* run(vision('Grounds'))
+      const measures = yield* run(VisionMeasures)
+      const of = { workspaceId, visionId: space.visionId, actor }
+      const schedule = { cron: '0 * * * *', timezone: 'UTC' }
+      const people = { unit: 'people', direction: 'up', target: 10 } as const
+
+      const add = (name: string, source: CatalogMeasureKey) => run(measures.add({ ...of, name, target: 1, source }))
+
+      const lose = (measureId: string) =>
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.andThen(
+              db.delete(visionMeasureValues).where(eq(visionMeasureValues.measureId, measureId)),
+              db.update(visionMeasures).set({ valueCount: 0 }).where(eq(visionMeasures.id, measureId))
+            )
+          )
+        )
+
+      const grounds = run(
+        Effect.flatMap(KitmanDb, db => db.transaction(tx => groundsMeasures(tx, space.visionId))).pipe(
+          Effect.map(found =>
+            found.map(({ name, counts, noValue, overdueReason }) => ({ name, counts, noValue, overdueReason }))
+          )
+        )
+      )
+
+      const listed = run(
+        measures
+          .list(of)
+          .pipe(
+            Effect.map(({ items }) =>
+              items.map(({ name, counts, noValue, overdueReason }) => ({ name, counts, noValue, overdueReason }))
+            )
+          )
+      )
+
+      const hidden = yield* add('Hidden', 'open_bugs')
+      const missedBugs = yield* add('Missed bugs', 'open_bugs')
+      const missedRelease = yield* add('Missed release', 'released_tasks')
+      const work = yield* run(taskIn(space.missionId))
+
+      yield* run(shipped(work.id))
+
+      // Added after the only release, so nothing it counts has happened since.
+      const missedZero = yield* add('Missed zero', 'released_tasks')
+
+      yield* run(taskIn(space.missionId))
+
+      for (const missed of [missedBugs, missedRelease, missedZero]) yield* lose(missed.id)
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(visionMeasureValues)
+            .set({ sources: [{ kind: 'mission', id: space.secretId, private: true }] })
+            .where(eq(visionMeasureValues.measureId, hidden.id))
+        )
+      )
+
+      yield* add('Unchanged', 'task_lead_time')
+
+      const awaiting = yield* add('Awaiting', 'build_finish_rate')
+
+      yield* run(measures.update({ ...of, measureId: awaiting.id, record: schedule }))
+      yield* run(measures.add({ ...of, ...people, name: 'Unrecorded' }))
+
+      const recorded = yield* run(measures.add({ ...of, ...people, name: 'Recorded' }))
+
+      yield* run(measures.record({ ...of, measureId: recorded.id, value: 3 }))
+
+      const handled = 'Kitman handled a change or Schedule fire for this measure, but recorded no value.'
+      const openBugs = "Open Bug Tasks in this Vision's visible Missions (ignores window)."
+
+      const releasedTasks =
+        "Tasks in this Vision's visible Missions shipped in a full Release in window (excluding prereleases) once every linked merged ChangeRequest is released."
+
+      const expected = [
+        { name: 'Hidden', counts: openBugs, noValue: 'hidden' },
+        { name: 'Missed bugs', counts: openBugs, noValue: 'overdue', overdueReason: handled },
+        {
+          name: 'Missed release',
+          counts: releasedTasks,
+          noValue: 'overdue',
+          overdueReason:
+            "A full Release of a Task in this Vision's visible Missions fell in the window, so a value should have been recorded."
+        },
+        { name: 'Missed zero', counts: releasedTasks, noValue: 'overdue', overdueReason: handled },
+        {
+          name: 'Unchanged',
+          counts:
+            "Median hours from latest pickup move to completion for Tasks in this Vision's visible Missions completed in window.",
+          noValue: 'no_change'
+        },
+        {
+          name: 'Awaiting',
+          counts:
+            "Succeeded vs failed Builds of Tasks in this Vision's visible Missions in window (excluding partial and stopped Builds).",
+          noValue: 'awaiting_schedule'
+        },
+        { name: 'Unrecorded', noValue: 'unrecorded' },
+        { name: 'Recorded' }
+      ]
+
+      expect(yield* grounds).toEqual(expected)
+      expect(yield* listed).toEqual(expected)
     })
   )
 

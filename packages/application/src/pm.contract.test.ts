@@ -2,7 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { members, missions, organizations, pmRuns, runs, users, visions } from '@kitman/db'
+import { branchSyncs, members, missions, organizations, pmRuns, repoBindings, runs, users, visions } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { MissionCommands, VisionCommands } from '@kitman/tasks/application'
@@ -28,6 +28,7 @@ import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationNotFoundError } from './errors'
 import { deployedLoop } from './deployed-loop.test-support'
+import { isPersonStartedRun } from './mission-delivery-grant'
 import { MissionEventsLive } from './mission-events'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
 import { runSettledEventIn } from './run-events'
@@ -361,6 +362,32 @@ contract('a PM turned on for a Vision or a standalone Mission, against Postgres'
       })
   )
 
+  it.live('counts as started by a person when they turn it on themselves, and not when their agent does', () =>
+    Effect.gen(function* () {
+      const byPerson = yield* run(start({ kind: 'vision', id: yield* run(visionOf('Turned on')) }))
+
+      const byAgent = yield* run(
+        Effect.flatMap(visionOf('Turned on through an agent'), visionId =>
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startPm({
+              workspaceId,
+              subject: { kind: 'vision', id: visionId },
+              personId: owner,
+              idempotencyKey: createId(),
+              through: { personId: owner, agentId: 'agent-1', agentName: 'Claude', words: 'Turn it on' }
+            })
+          )
+        )
+      )
+
+      const startedByPerson = (runId: string) =>
+        Effect.map(run(runRow(runId)), row => row !== undefined && isPersonStartedRun(row))
+
+      expect(yield* startedByPerson(byPerson.runId)).toBe(true)
+      expect(yield* startedByPerson(byAgent.runId)).toBe(false)
+    })
+  )
+
   it.live('starts a PM for each of two subjects turned on at once with one key', () =>
     Effect.gen(function* () {
       const visionId = yield* run(visionOf('One key, first'))
@@ -420,6 +447,91 @@ contract('a PM turned on for a Vision or a standalone Mission, against Postgres'
       expect(yield* failure(Effect.flatMap(RunOperations, operations => operations.resume(failed.runId)))).toEqual(
         new PmMissionInVision({ missionId, visionId })
       )
+    })
+  )
+
+  it.live('has the branches synced again once a PM is turned on, and once its Vision or Mission is active again', () =>
+    Effect.gen(function* () {
+      const branch = `integration/${createId()}`
+      const missionId = yield* run(missionOf('Synced'))
+      const visionId = yield* run(visionOf('Synced'))
+
+      const synced = Effect.gen(function* () {
+        const db = yield* KitmanDb
+
+        yield* db.update(missions).set({ targetBranch: branch }).where(eq(missions.id, missionId))
+        const now = toDate(wallClockMillis())
+        const row = { workspaceId, repoBindingId: `${id}-repo`, branch, baseBranch: 'main' }
+
+        yield* db
+          .insert(repoBindings)
+          .values({
+            id: row.repoBindingId,
+            workspaceId,
+            provider: 'github',
+            host: 'github.com',
+            owner: 'acme',
+            name: 'app',
+            defaultTargetBranch: 'main'
+          })
+          .onConflictDoNothing()
+        yield* db
+          .insert(branchSyncs)
+          .values({ ...row, checkedAt: now, syncedAt: now })
+          .onConflictDoUpdate({
+            target: [branchSyncs.repoBindingId, branchSyncs.branch],
+            set: { checkedAt: now, syncedAt: now }
+          })
+      })
+
+      const isDue = Effect.flatMap(KitmanDb, db =>
+        Effect.map(
+          db.select().from(branchSyncs).where(eq(branchSyncs.branch, branch)),
+          ([row]) => row?.checkedAt === null && row.syncedAt === null
+        )
+      )
+
+      const missionBecomes = (status: 'paused' | 'active') =>
+        Effect.flatMap(MissionCommands, commands =>
+          commands.update({ workspaceId, projectId: missionId, status, actor: as(owner) })
+        )
+
+      const visionBecomes = (status: 'paused' | 'active') =>
+        Effect.flatMap(VisionCommands, commands =>
+          commands.update({ workspaceId, visionId: VisionId.make(visionId), status, actor: as(owner) })
+        )
+
+      yield* run(synced)
+      expect(yield* run(isDue)).toBe(false)
+
+      yield* run(start({ kind: 'mission', id: missionId }))
+      expect(yield* run(isDue)).toBe(true)
+
+      yield* run(synced)
+      yield* run(missionBecomes('paused'))
+      expect(yield* run(isDue)).toBe(false)
+      yield* run(missionBecomes('active'))
+      expect(yield* run(isDue)).toBe(true)
+
+      yield* run(stop({ kind: 'mission', id: missionId }))
+      yield* run(
+        Effect.flatMap(VisionCommands, commands =>
+          commands.linkProject({
+            workspaceId,
+            visionId: VisionId.make(visionId),
+            projectId: missionId,
+            actor: as(owner)
+          })
+        )
+      )
+      yield* run(synced)
+      yield* run(start({ kind: 'vision', id: visionId }))
+      expect(yield* run(isDue)).toBe(true)
+
+      yield* run(synced)
+      yield* run(visionBecomes('paused'))
+      yield* run(visionBecomes('active'))
+      expect(yield* run(isDue)).toBe(true)
     })
   )
 

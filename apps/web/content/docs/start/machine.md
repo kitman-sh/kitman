@@ -15,6 +15,8 @@ kitman pair <pairing code> --api-url http://localhost:3002
 
 The code works once, for 10 minutes. The web makes another whenever you ask.
 
+On a Linux machine with KVM, switch on **Run work in virtual machines (new)** to add `--vm`: its work then runs in [virtual machines](/docs/cli#join-a-machine-for-virtual-machines).
+
 > [!NOTE]
 > **Another machine than the one Kitman runs on?** It can't reach `localhost`. Put Kitman [on a server](/docs/run/self-hosting#on-a-server) first.
 

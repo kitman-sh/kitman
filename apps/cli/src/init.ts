@@ -1,6 +1,7 @@
 import type {
   AcceptedDeploy,
   PairingCredentials,
+  PairingRedeem,
   RepoBinding,
   RunnerCredentialProvisionInput,
   RunnerRole
@@ -32,7 +33,7 @@ import type * as Terminal from 'effect/Terminal'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { hostname } from 'node:os'
 import { acceptDeploy, dockerRootWarning, keepToDeploys, namedDeploy, withAcceptedDeploy } from './accepted-deploys'
-import { storeAgentCredential, storeSession, type StoredSession } from './auth'
+import { normalizeApiUrl, readAuthStore, storeAgentCredential, storeSession, type StoredSession } from './auth'
 import {
   browserSession,
   clientFor,
@@ -50,11 +51,13 @@ import {
   provisionHerdrRunnerCredential,
   writeRunnerCredentialFile
 } from './herdr-runner-credential'
+import { rememberMachine } from './joined-machine'
 import { installManagedKitman, managedKitmanPath, runningManagedInstall } from './managed-install'
 import { adoptRunnerServices } from './machine-runners'
 import { generateAgentKeyPair } from './mcp-auth'
 import { toStoredSession } from './oauth'
 import { type RunnerStart, serviceRunnerStart } from './runner-service-command'
+import { joinForVms, rememberSpentPairing, spentPairing } from './vm-joining'
 import { Git, parseGitRemote, repoBindingInputFromCurrentRepo } from './repo-binding-setup'
 
 type Outcome = 'set_up' | 'already' | 'repaired' | 'skipped'
@@ -64,6 +67,12 @@ type Ask = (prompt: string, fallback: string) => Effect.Effect<string, Error, Te
 type Confirm = (prompt: string, fallback: boolean) => Effect.Effect<boolean, Error, Terminal.Terminal>
 
 type Step = { readonly name: string; readonly outcome: Outcome; readonly detail: string }
+
+/** Prints what one step of setting up a machine came to. */
+export type StepReport = (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
+
+/** The person signed in on this machine, and the Workspace its Runner is for. */
+type Pairing = { readonly session: StoredSession; readonly workspaceId: string; readonly userId: string }
 
 type RunnerServiceSpec = {
   readonly runnerId: string
@@ -222,18 +231,28 @@ export function initCommand(args: readonly string[]) {
 }
 
 /**
- * `kitman pair [<code>] [--credential-file <path>]`: signs this machine in with a Pairing Code, or resumes with its
+ * `kitman pair [<code>] [--vm] [--credential-file <path>]`: signs this machine in with a Pairing Code, or resumes with its
  * stored session, keeps its Runner running and syncs its Harnesses. A code minted for a Runner pairs that Runner alone.
  * With `--deploy <repository> <target> [--allow <name>,<name>]` that Runner has the role deploy, and this machine accepts
- * that deploy, setting those variables.
+ * that deploy, setting those variables. With `--vm` the machine is first checked for VMs, and then runs its checks in them.
  */
-export function pairCommand(args: readonly string[]) {
+export function pairCommand(given: readonly string[]) {
   return Effect.gen(function* () {
+    const args = given.filter(arg => arg !== '--vm')
+    const vm = args.length < given.length
     const code = args[0]?.startsWith('-') === false ? args[0] : undefined
     const deployFlag = yield* deployOfFlag(code === undefined ? args : args.slice(1))
     const { deploy } = deployFlag
     const { credentialFile, rest } = credentialFileFlag(deployFlag.rest)
     const flags = parseInitFlags(rest)
+
+    if (vm && (deploy !== undefined || credentialFile !== undefined))
+      return yield* new CliError({
+        message:
+          deploy === undefined
+            ? '--vm installs the Runner on this machine, and --credential-file starts it elsewhere; use one of them'
+            : '--vm runs checks and agents in VMs, and --deploy joins a machine that runs none; use one of them'
+      })
 
     if (deploy !== undefined) {
       if (credentialFile !== undefined)
@@ -251,6 +270,8 @@ export function pairCommand(args: readonly string[]) {
     const step = (name: string, outcome: Outcome, detail: string) =>
       Console.log(`${name}: ${outcomeLabel[outcome]} (${detail})`)
 
+    if (vm) return yield* pairForVms(apiUrl, code, step)
+
     if (code === undefined) {
       if (credentialFile !== undefined)
         return yield* new CliError({ message: '--credential-file needs a Pairing Code minted for a Runner' })
@@ -260,15 +281,7 @@ export function pairCommand(args: readonly string[]) {
 
     yield* requireOpenApi(apiUrl)
 
-    const keys = yield* generateAgentKeyPair
-    const anonymous = new KitmanEffectClient({ baseUrl: apiUrl, fetch: yield* FetchHttpClient.Fetch })
-
-    const redeemed = yield* anonymous.redeemPairingCode({
-      code,
-      // SAFETY: generateAgentKeyPair returns an Ed25519 public JWK.
-      publicKey: keys.publicKeyJwk as RunnerCredentialProvisionInput['publicKey'],
-      ...(deploy === undefined ? undefined : { role: 'deploy' })
-    })
+    const { redeemed, keys } = yield* redeemPairingCode(apiUrl, code, deploy === undefined ? {} : { role: 'deploy' })
 
     if ('runnerId' in redeemed) {
       const credential = { agentId: redeemed.agentIdentityId, hostId: redeemed.credentialHostId, ...keys }
@@ -283,6 +296,7 @@ export function pairCommand(args: readonly string[]) {
         )
       }
 
+      yield* rememberMachine()
       yield* storeAgentCredential(apiUrl, herdrRunnerCredentialName(redeemed.runnerId), credential)
       yield* writeUserConfig({ ...(yield* readUserConfig()), apiUrl })
       yield* step('Runner', 'set_up', redeemed.runnerId)
@@ -303,6 +317,94 @@ export function pairCommand(args: readonly string[]) {
     yield* pairAsOwner(apiUrl, pairing, 'set_up', deploy, step)
   })
 }
+
+/** Spends `code`, giving Kitman the public key of `keys` for a Runner it may name. */
+export const redeemPairingCode = (apiUrl: string, code: string, asked: Pick<PairingRedeem, 'role' | 'sandbox'>) =>
+  Effect.gen(function* () {
+    const keys = yield* generateAgentKeyPair
+    const anonymous = new KitmanEffectClient({ baseUrl: apiUrl, fetch: yield* FetchHttpClient.Fetch })
+
+    const redeemed = yield* anonymous.redeemPairingCode({
+      code,
+      // SAFETY: generateAgentKeyPair returns an Ed25519 public JWK.
+      publicKey: keys.publicKeyJwk as RunnerCredentialProvisionInput['publicKey'],
+      ...asked
+    })
+
+    return { redeemed, keys }
+  })
+
+/** `kitman pair [<code>] --vm`. The code is only spent once this machine has started a VM. */
+const pairForVms = (apiUrl: string, code: string | undefined, step: StepReport) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux')
+      return yield* new CliError({ message: 'kitman pair --vm needs Linux: only there does Kitman start VMs' })
+
+    // What no check of the machine would change fails first.
+    const signedIn = code === undefined ? yield* storedPairing(apiUrl) : undefined
+
+    if (code !== undefined) yield* requireOpenApi(apiUrl)
+
+    const asOwner = (pairing: Pairing, login: Outcome) =>
+      Effect.gen(function* () {
+        yield* step('Login', login, apiUrl)
+        const client = yield* clientFor(apiUrl, pairing.session)
+        const { runnerId, role } = yield* registeredRunner(client, { apiUrl, ...pairing }, step)
+
+        return { runnerId, role, owner: client }
+      })
+
+    const asRunner = (runnerId: string, role: RunnerRole | undefined, outcome: Outcome) =>
+      Effect.as(step('Runner', outcome, runnerId), { runnerId, role, owner: undefined })
+
+    const register = Effect.gen(function* () {
+      if (code === undefined) return yield* asOwner(signedIn ?? (yield* storedPairing(apiUrl)), 'already')
+      const before = yield* spentPairing(code)
+
+      if (before !== undefined)
+        return before.runnerId === undefined
+          ? yield* asOwner(yield* storedPairing(apiUrl), 'already')
+          : yield* asRunner(before.runnerId, undefined, 'already')
+
+      const { redeemed, keys } = yield* redeemPairingCode(apiUrl, code, { sandbox: 'vm' })
+
+      if ('runnerId' in redeemed) {
+        const { agentIdentityId: agentId, credentialHostId: hostId, runnerId, role } = redeemed
+
+        yield* rememberMachine()
+        yield* storeAgentCredential(apiUrl, herdrRunnerCredentialName(runnerId), { agentId, hostId, ...keys })
+        yield* writeUserConfig({ ...(yield* readUserConfig()), apiUrl })
+
+        if (role !== 'deploy') yield* rememberSpentPairing(code, runnerId)
+
+        return yield* asRunner(runnerId, role, 'set_up')
+      }
+
+      const pairing = yield* storeRedeemedSession(apiUrl, redeemed)
+      yield* rememberSpentPairing(code, undefined)
+
+      return yield* asOwner(pairing, 'set_up')
+    })
+
+    yield* joinForVms({
+      apiUrl,
+      code,
+      register,
+      startService: ({ runnerId, owner }) =>
+        Effect.gen(function* () {
+          const skipped = yield* runnerServiceStep(apiUrl, runnerId, { fresh: true, keyed: true }, step)
+
+          if (skipped !== undefined) return yield* new CliError({ message: `The Runner has no service: ${skipped}` })
+
+          if (owner === undefined) return
+          yield* adoptRunnerServices(apiUrl)
+
+          if ((yield* detectHarnesses).harnesses.length > 0)
+            yield* step('Harness', 'set_up', `${(yield* harnessSync(['sync'])).join(', ')} synced`)
+        }),
+      step
+    })
+  })
 
 /** Keeps the Runner to deploys on this machine, which accepts `deploy`, and says when its user is root here. */
 const joinForDeploys = (
@@ -327,7 +429,7 @@ const joinForDeploys = (
 /** Keeps the owner's Runner on this machine running and syncs its Harnesses, which one that only deploys needs none of. */
 const pairAsOwner = (
   apiUrl: string,
-  pairing: { readonly session: StoredSession; readonly workspaceId: string; readonly userId: string },
+  pairing: Pairing,
   login: Outcome,
   deploy: AcceptedDeploy | undefined,
   step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
@@ -390,6 +492,8 @@ const storeRedeemedSession = (apiUrl: string, credentials: PairingCredentials) =
       ...(credentials.expiresIn === undefined ? undefined : { expires_in: credentials.expiresIn })
     })
 
+    const { sessions } = yield* readAuthStore()
+    yield* rememberMachine(sessions[normalizeApiUrl(apiUrl)] === undefined ? normalizeApiUrl(apiUrl) : undefined)
     yield* storeSession(apiUrl, session)
     yield* writeUserConfig({ ...(yield* readUserConfig()), apiUrl, activeWorkspaceId: credentials.workspaceId })
 
@@ -454,17 +558,19 @@ const matchesRemote = (binding: RepoBinding, remoteUrl: string) =>
   repositoryKey(binding.repositoryUrl ?? `https://${binding.host}/${binding.owner}/${binding.name}`) ===
     repositoryKey(remoteUrl)
 
-const runnerStep = (
-  client: KitmanEffectClient,
-  input: {
-    readonly apiUrl: string
-    readonly session: StoredSession
-    readonly workspaceId: string
-    readonly userId: string
-    readonly deploy?: AcceptedDeploy | undefined
-  },
-  step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
-) =>
+type RunnerRegistration = Pairing & { readonly apiUrl: string; readonly deploy?: AcceptedDeploy | undefined }
+
+const runnerStep = (client: KitmanEffectClient, input: RunnerRegistration, step: StepReport) =>
+  Effect.gen(function* () {
+    const { runnerId, role, fresh, keyed } = yield* registeredRunner(client, input, step)
+
+    if (role === 'deploy') yield* joinForDeploys(runnerId, input.deploy, step)
+
+    yield* runnerServiceStep(input.apiUrl, runnerId, { fresh, keyed }, step)
+  })
+
+/** This machine's Runner, registered unless it is, with a credential Kitman accepts. */
+const registeredRunner = (client: KitmanEffectClient, input: RunnerRegistration, step: StepReport) =>
   Effect.gen(function* () {
     const name = yield* machineName
     const role: RunnerRole | undefined = input.deploy === undefined ? undefined : 'deploy'
@@ -497,8 +603,10 @@ const runnerStep = (
 
     const keyed = check !== 'accepted'
 
-    if (keyed)
+    if (keyed) {
+      yield* rememberMachine()
       yield* provisionHerdrRunnerCredential({ apiUrl: input.apiUrl, accessToken: input.session.accessToken, runner })
+    }
 
     yield* step(
       'Runner',
@@ -506,20 +614,22 @@ const runnerStep = (
       `${name}${check === undefined ? '' : credentialNote[check]}`
     )
 
-    if ((listed?.role ?? role) === 'deploy') yield* joinForDeploys(runner.id, input.deploy, step)
-
-    yield* runnerServiceStep(input.apiUrl, runner.id, { fresh: listed === undefined, keyed }, step)
+    return { runnerId: runner.id, role: listed?.role ?? role, fresh: listed === undefined, keyed }
   })
 
-/** Installs the managed `kitman` and keeps Runner `runnerId`'s service running, restarting it onto a new key. */
+/**
+ * Installs the managed `kitman` and keeps Runner `runnerId`'s service running, restarting it onto a new key. Gives why
+ * it left the service out, if it did.
+ */
 const runnerServiceStep = (
   apiUrl: string,
   runnerId: string,
   change: { readonly fresh: boolean; readonly keyed: boolean },
-  step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
+  step: StepReport
 ) =>
   Effect.gen(function* () {
     const manager = yield* ServiceManager
+    const skipped = (why: string) => Effect.as(step('Runner service', 'skipped', why), why)
 
     if (manager.platform === 'linux' || manager.platform === 'darwin') {
       const managed = (yield* runningManagedInstall(manager.platform))
@@ -527,9 +637,7 @@ const runnerServiceStep = (
         : yield* installManagedKitman(apiUrl, manager.platform)
 
       if (managed === undefined)
-        return yield* step(
-          'Runner service',
-          'skipped',
+        return yield* skipped(
           `${apiUrl} serves no kitman to install; start it yourself with kitman runner start --runner ${runnerId}`
         )
 
@@ -539,20 +647,23 @@ const runnerServiceStep = (
     const spec = yield* managedRunnerService(runnerId, apiUrl)
     const service = yield* runnerService(spec)
 
-    if (service.state === 'unsupported')
-      return yield* step('Runner service', 'skipped', `start it yourself with kitman runner start ${runnerId}`)
+    if (service.state === 'unsupported') return yield* skipped(`start it yourself with kitman runner start ${runnerId}`)
 
     if (service.state === 'foreign')
-      return yield* step(
-        'Runner service',
-        'skipped',
+      return yield* skipped(
         `${foreignRunnerServiceNote(service.file, runnerId)}; remove it and run this again, or start the Runner yourself with kitman runner start ${runnerId}`
       )
 
-    if (service.state === 'running' && !change.keyed) return yield* step('Runner service', 'already', 'running')
+    if (service.state === 'running' && !change.keyed) {
+      yield* step('Runner service', 'already', 'running')
+
+      return undefined
+    }
 
     if (service.state === 'running') yield* restartRunnerService(spec.name)
     yield* step('Runner service', change.fresh ? 'set_up' : 'repaired', 'started')
+
+    return undefined
   })
 
 const credentialNote = { missing: ', credential restored', refused: ', credential re-keyed', accepted: '' } as const

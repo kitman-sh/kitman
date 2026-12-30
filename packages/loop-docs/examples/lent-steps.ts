@@ -21,6 +21,7 @@ import {
   releasesOn,
   runContext,
   runDeploy,
+  startChild,
   StepFailed,
   surface,
   surfaces,
@@ -83,6 +84,15 @@ export const changelog = (previousTag: string, tag: string) =>
 
     return { status: 'written' }
   })
+
+// #region platform-build
+export const buildForArm64 = (tag: string) =>
+  Effect.gen(function* () {
+    const built = yield* command('build-arm64', { run: 'build', args: [tag], revision: tag, platform: 'linux/arm64' })
+
+    return built.status === 'exited' ? built.images : undefined
+  })
+// #endregion
 
 export const screenshot = Effect.gen(function* () {
   // #region file
@@ -180,6 +190,16 @@ export const reviewedAndOpened = (target: string, title: string, body: string, c
     // #endregion
 
     return { changeRequest, approval }
+  })
+
+export const builtInBoth = (taskId: string, copyId: string) =>
+  Effect.gen(function* () {
+    // #region both-sandboxes
+    const inVm = yield* startChild('in-vm', { id: 'build' }, { taskId }, { sandbox: 'vm' })
+    const inCurrent = yield* startChild('in-current', { id: 'build' }, { taskId: copyId }, { sandbox: 'current' })
+    // #endregion
+
+    return [inVm.runId, inCurrent.runId]
   })
 
 export const releaseQuestions = (previousTag: string, revision: string, running: string, changeRequestId: string) =>

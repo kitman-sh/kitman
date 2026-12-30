@@ -29,7 +29,7 @@ export type { RepositoryProfileSources, ResolvedRepositoryConfig } from './exten
 
 export { EvaluationTime, repositorySdkModule } from './sandbox'
 
-export { networkEntryKey, profilePlatform, repositoryAccessKey } from './schema'
+export { networkEntryKey, profilePlatform, repositoryAccessKey, type RepositoryNetworkEntry } from './schema'
 
 const moduleLimit = 256
 
@@ -167,7 +167,7 @@ const issueFormatter = SchemaIssue.makeFormatterStandardSchemaV1()
 const identifier = /^[A-Za-z_$][\w$]*$/u
 
 /** The key path the guest also writes: `checks["unit.api"].directory`, `sandbox.services[0].kind`. */
-const keyPath = (path: readonly PropertyKey[]) =>
+export const repositoryKeyPath = (path: readonly PropertyKey[]) =>
   path.reduce<string>((joined, key) => {
     if (Predicate.isNumber(key)) return `${joined}[${key}]`
 
@@ -184,7 +184,10 @@ const keyPath = (path: readonly PropertyKey[]) =>
 export const refusals = (error: Schema.SchemaError) => [
   ...new Set(
     issueFormatter(error.issue).issues.map(issue => {
-      const at = keyPath((issue.path ?? []).map(segment => (Predicate.isPropertyKey(segment) ? segment : segment.key)))
+      const at = repositoryKeyPath(
+        (issue.path ?? []).map(segment => (Predicate.isPropertyKey(segment) ? segment : segment.key))
+      )
+
       const message = issue.message === 'Expected no excess property' ? 'is not a key Kitman knows' : issue.message
 
       return at === '' ? message : `${at}: ${message}`
