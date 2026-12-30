@@ -3,6 +3,7 @@ import {
   CheckName,
   PolicyName,
   ProfileChecks,
+  releaseCommandName,
   RepositoryCheck,
   withPolicyBlock,
   type AgentStepWorkUnit,
@@ -515,3 +516,10 @@ export const setupCommand = (read: Option.Option<ReadRepository>) =>
   Effect.gen(function* () {
     return Option.isNone(read) ? undefined : yield* profileCommand(read.value, 'setup')
   })
+
+/** The repository's `release` command, read from `kitman.config.ts` only; never from conventional task runners. */
+export const releaseCommand = (read: Option.Option<ReadRepository>) => {
+  const config = configProfile(read)
+
+  return config === undefined ? Effect.undefined : profileCommand(config, releaseCommandName)
+}

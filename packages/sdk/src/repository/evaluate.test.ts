@@ -129,7 +129,7 @@ describe('evaluateRepositoryConfig', () => {
           start: { command: 'go run .', url: 'http://localhost:8080' },
           seed: 'go run ./seed'
         },
-        constraints: ['Reserved commands: setup, start, after-merge, deploy'],
+        constraints: ['Reserved commands: setup, start, after-merge, deploy, release'],
         network: ['proxy.golang.org'],
         sandbox: { services: [{ kind: 'postgres', checks: ['test'] }], registry: 'images' }
       })
@@ -545,6 +545,47 @@ describe('evaluateRepositoryConfig', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('accepts commands.release in string and object form', () =>
+    Effect.gen(function* () {
+      const asString = yield* checkout({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ commands: { release: '.kitman/release' } })`
+      })
+
+      expect((yield* evaluateRepositoryConfig(asString, 'kitman.config.ts')).commands).toEqual({
+        release: '.kitman/release'
+      })
+
+      const asObject = yield* checkout({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ commands: { release: { command: '.kitman/release', directory: 'ops' } } })`
+      })
+
+      expect((yield* evaluateRepositoryConfig(asObject, 'kitman.config.ts')).commands).toEqual({
+        release: { command: '.kitman/release', directory: 'ops' }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, string, string]>([
+    [
+      'sshAgent on commands.release',
+      'release: { command: ".kitman/release", sshAgent: true }',
+      'commands.release.sshAgent: is not a key Kitman knows'
+    ],
+    [
+      'inline repositories on commands.release',
+      'release: { command: ".kitman/release", repositories: [{ repository: "acme/site", access: "push" }] }',
+      'commands.release.repositories: is not a key Kitman knows'
+    ]
+  ])('refuses %s', ([, command, reason]) =>
+    Effect.gen(function* () {
+      const error = yield* failure({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ commands: { ${command} } })`
+      })
+
+      expect(error.reason).toBe(reason)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('fails when another command carries a URL', () =>
     Effect.gen(function* () {
       const error = yield* failure({
@@ -610,6 +651,11 @@ describe('further repositories', () => {
       'a command agent Steps and checks run',
       "{ commands: { setup: 'make setup' }, repositories: [{ repository: 'acme/site', access: 'read', command: 'setup' }] }",
       /repositories\[0\]\.command: Kitman runs setup for agent Steps and checks/u
+    ],
+    [
+      'further repositories on commands.release',
+      "{ commands: { release: '.kitman/release' }, repositories: [{ repository: 'acme/site', access: 'push', command: 'release' }] }",
+      /repositories\[0\]\.command: commands\.release does not support further repositories yet/u
     ],
     [
       'the same repository twice for one command',
