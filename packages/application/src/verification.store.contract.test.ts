@@ -1134,6 +1134,91 @@ contract('Evidence against Postgres', () => {
     })
   )
 
+  it.live(
+    'settles a profileChange Step with what a Runner that reads those found, and refuses evidence without it',
+    () =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* run(orchestrate())
+        const profileChange = { base: 'origin/main', head: 'origin/feature' }
+
+        const { verificationId } = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, { step: 'checked', deferredName: 'profile_change/checked', profileChange })
+          )
+        )
+
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+        const claimedBy = (readsProfileChanges: boolean) =>
+          run(
+            Effect.gen(function* () {
+              const store = yield* ProgramRunStore
+
+              const claim = Effect.suspend(() =>
+                store.claimVerification({
+                  workspaceId,
+                  teamIds: [teamId],
+                  runnerId,
+                  runnerReplicaId: replica,
+                  capacitySlot: 'slot-1',
+                  idempotencyKey: createId(),
+                  pool: 'io',
+                  resolves: true,
+                  resolveOnly: true,
+                  readsProfileChanges
+                })
+              )
+
+              let claimed = yield* claim
+
+              while (claimed !== undefined && claimed.verification.id !== verificationId) {
+                yield* store.releaseVerification(verificationLease(claimed))
+                claimed = yield* claim
+              }
+
+              return claimed
+            })
+          )
+
+        expect(yield* claimedBy(false)).toBeUndefined()
+
+        const claimed = yield* claimedBy(true)
+
+        if (claimed === undefined) return yield* Effect.die('no verification claimed')
+        expect(claimed.verification.profileChangeJson).toEqual(profileChange)
+
+        const head = { revision: 'b'.repeat(40), tree: tree('main'), checks: [] }
+
+        const found = {
+          base: 'a'.repeat(40),
+          head: 'b'.repeat(40),
+          changed: [{ path: 'network["api.example.com"]', change: 'added' as const }],
+          files: ['kitman.config.ts']
+        }
+
+        const complete = (evidence: VerificationEvidence) =>
+          Effect.flatMap(ProgramRunStore, store =>
+            store.completeVerification(verificationLease(claimed), { status: 'completed', evidence })
+          )
+
+        expect(yield* failure(complete({ head }))).toBe('evidence_missing')
+        yield* run(complete({ head, profileChange: found }))
+
+        const [settled] = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select()
+              .from(runJournalDeferreds)
+              .where(
+                and(eq(runJournalDeferreds.runId, admitted.id), eq(runJournalDeferreds.name, 'profile_change/checked'))
+              )
+          )
+        )
+
+        expect(yield* Effect.orDie(decodeJournalExit(settled?.exitJson ?? null))).toEqual(Exit.succeed(found))
+      })
+  )
+
   it.live('fails a compare Step naming the revision that names no commit', () =>
     Effect.gen(function* () {
       const { run: admitted, lease } = yield* run(orchestrate())

@@ -196,6 +196,7 @@ const forge = () => {
     close: unused,
     rerunFailed: unused,
     rerunAt: unused,
+    deleteBranch: unused,
     branchHead: unused,
     ensureBranch: unused,
     openBetween: unused,

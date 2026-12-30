@@ -1481,8 +1481,10 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
 
     const now = yield* currentDate
 
-    if (question.networkHost !== null)
-      yield* allowThroughQuestionIn(tx, { ...question, networkHost: question.networkHost }, answer, now)
+    const networkHostProposal =
+      question.networkHost === null
+        ? undefined
+        : yield* allowThroughQuestionIn(tx, { ...question, networkHost: question.networkHost }, answer, now)
 
     const answeringAgent = answer.answeredByAgent ?? (answer.byAgent === true ? delegatedAgent : undefined)
 
@@ -1511,6 +1513,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
           answeredAt: now.toISOString(),
           idempotencyKey: answer.idempotencyKey
         },
+        ...(networkHostProposal === undefined ? undefined : { networkHostProposalJson: networkHostProposal }),
         ...(question.pmTurn === 'open' ? endedPmTurn(now) : undefined),
         resolvedAt: now,
         updatedAt: now

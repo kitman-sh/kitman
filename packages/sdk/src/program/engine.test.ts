@@ -240,6 +240,8 @@ const controlPlane = () => {
         return hostEffect(step, { status: 'merged', revision: 'merged' })
       case 'closeChangeRequest':
         return hostEffect(step, { closed: true })
+      case 'discardBranch':
+        return hostEffect(step, { deleted: true })
       case 'approveChangeRequest':
         return hostEffect(step, { approved: true, reviewId: `review-${step}` })
       case 'rerunPipeline':

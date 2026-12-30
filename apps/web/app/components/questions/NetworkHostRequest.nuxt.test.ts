@@ -136,6 +136,26 @@ describe('the Question of an agent that asks for a host', () => {
     expect(levelText(wrapper, 'This repository')).toMatch(/ChangeRequest.*kitman\.config\.ts/u)
   })
 
+  test('lets who may answer the Run allow it for the repository where the Question offers that', async () => {
+    const wrapper = await mountFor({
+      ...request,
+      options: ['This Run', 'This repository', 'This Team', 'This Workspace', 'Refuse']
+    })
+
+    expect(levels(wrapper).map(({ level }) => level)).toEqual([
+      'This Run',
+      'This repository',
+      'This Team',
+      'This Workspace'
+    ])
+    expect(levelText(wrapper, 'This repository')).toMatch(/ChangeRequest.*kitman\.config\.ts/u)
+
+    await wrapper.get('[role="radio"][value="This repository"]').trigger('click')
+    await button(wrapper, 'Allow').trigger('click')
+
+    expect(wrapper.emitted('answer')).toEqual([['This repository']])
+  })
+
   test('refuses with one press, whatever level is chosen', async () => {
     const wrapper = await mountFor()
 

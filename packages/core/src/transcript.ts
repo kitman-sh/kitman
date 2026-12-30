@@ -64,6 +64,8 @@ export const AgentEvent = Schema.Union([
   }),
   /** `sandbox` opens no network, which the Agent asked for. A Run keeps the first of these alone. */
   Schema.Struct({ kind: Schema.Literal('open_network_ignored'), sandbox: Schema.Literal('vm') }),
+  /** The Runner's subscription login was in what the Step left, and was taken out. A Run keeps the first of these alone. */
+  Schema.Struct({ kind: Schema.Literal('login_removed') }),
   /** What the Harness said of the error that stopped it, from its session and its own log. */
   Schema.Struct({ kind: Schema.Literal('harness_error'), text: Text }),
   Schema.Struct({
@@ -73,6 +75,15 @@ export const AgentEvent = Schema.Union([
 ])
 
 export type AgentEvent = (typeof AgentEvent)['Type']
+
+/** What stands where the text of a subscription login was. */
+export const loginRemoved = '[login removed]'
+
+/** What the owner of a login that was found does about it. */
+export const revokeLoginAdvice =
+  'Revoke that login where you signed in, such as in your Claude account, then add a new one with `kitman runner login add`.'
+
+export const loginRemovedLine = `The Runner’s subscription login was in what this Run left. Kitman kept its text out. ${revokeLoginAdvice}`
 
 /** What replaces the words of an erased person's steers and answers. */
 export const removedText = 'removed'
@@ -165,16 +176,8 @@ export const transcriptExcerpt = (text: string, query: string, width = 160) => {
 /** A redaction keeps the JSON's shape. */
 export type Redact = <T extends JsonValue>(json: T) => T
 
-/** Replaces every exact occurrence of `values` in the strings of JSON, longest first so none is left in part. */
-export const redactSecretValues = (values: readonly (readonly [name: string, value: string])[]): Redact => {
-  const longestFirst = [...values].sort(([, left], [, right]) => right.length - left.length)
-
-  const redact = (text: string) =>
-    longestFirst.reduce(
-      (redacted, [name, value]) => (value === '' ? redacted : redacted.replaceAll(value, `[Secret ${name}]`)),
-      text
-    )
-
+/** Applies `redact` to every string of JSON, keys included. */
+export const redactStrings = (redact: (text: string) => string): Redact => {
   const walk = (value: JsonValue): JsonValue =>
     RuntimeType.isString(value)
       ? redact(value)
@@ -186,6 +189,18 @@ export const redactSecretValues = (values: readonly (readonly [name: string, val
 
   // SAFETY: `walk` maps strings to strings, arrays to arrays and objects to objects.
   return <T extends JsonValue>(json: T) => walk(json) as T
+}
+
+/** Replaces every exact occurrence of `values` in the strings of JSON, longest first so none is left in part. */
+export const redactSecretValues = (values: readonly (readonly [name: string, value: string])[]): Redact => {
+  const longestFirst = [...values].sort(([, left], [, right]) => right.length - left.length)
+
+  return redactStrings(text =>
+    longestFirst.reduce(
+      (redacted, [name, value]) => (value === '' ? redacted : redacted.replaceAll(value, `[Secret ${name}]`)),
+      text
+    )
+  )
 }
 
 /** As `redactSecretValues`, for text cut from the end of a longer one: it also drops the end of a value it starts with. */

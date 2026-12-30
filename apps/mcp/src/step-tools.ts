@@ -14,6 +14,7 @@ import {
   type RunFilePartUrl,
   type RunFileRecord,
   type RunFileUpload,
+  revokeLoginAdvice,
   runFileContentBytes,
   runFileTryWords,
   type StepBrief,
@@ -30,6 +31,7 @@ import {
 import { makeCompression, sniffCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { loginBytesRedaction, loginRedaction, loginTextsIn } from '@kitman/core/login-redaction'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { CallToolResult } from '@modelcontextprotocol/server'
@@ -64,6 +66,8 @@ export type StepToolsInput = {
   readonly skillsDir?: string
   /** The loadable skills that fit the checkout, which `skills` lists first. */
   readonly fittingSkills?: readonly string[]
+  /** The subscription login the Harness runs on, which is kept out of what these tools send. */
+  readonly loginFile?: string
 }
 
 class StepToolRequestError extends Data.TaggedError('StepToolRequestError')<{ readonly message: string }> {}
@@ -478,7 +482,50 @@ export function registerStepTools(
 ) {
   const stepAttemptId = stepCredentialAttemptId(input.stepCredential) ?? ''
 
+  const logins = new Set<string>()
+
+  /** Read for each request, as the owner may replace the login meanwhile; the one before is still kept out. */
+  const login = Effect.gen(function* () {
+    if (input.loginFile === undefined) return loginRedaction([])
+
+    const unread = new StepToolRequestError({
+      message: 'Nothing was sent: the subscription login could not be read, so its text could not be looked for.'
+    })
+
+    const texts = yield* (yield* FileSystem.FileSystem).readFileString(input.loginFile).pipe(
+      Effect.map(loginTextsIn),
+      Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed([])),
+      Effect.mapError(() => unread)
+    )
+
+    if (texts === undefined) return yield* unread
+
+    for (const text of texts) logins.add(text)
+
+    return loginRedaction([...logins])
+  })
+
+  let isLoginTold = false
+
+  const tellOfLogin = Effect.suspend(() =>
+    isLoginTold
+      ? Effect.void
+      : post('/session-updates', { kind: 'login_found', content: revokeLoginAdvice, loginFound: true }).pipe(
+          Effect.tap(response => Effect.sync(() => (isLoginTold = response.ok))),
+          Effect.ignore
+        )
+  )
+
   const send = (path: string, body?: JsonValue) =>
+    Effect.gen(function* () {
+      const { holds, text, json } = yield* login
+
+      if (holds(path) || (body !== undefined && holds(encodeJsonStringSync(body)))) yield* tellOfLogin
+
+      return yield* post(text(path), body === undefined ? undefined : json(body))
+    })
+
+  const post = (path: string, body?: JsonValue) =>
     Effect.tryPromise({
       try: () =>
         (input.fetch ?? fetch)(new URL(`/v1/step-attempts/${encodeURIComponent(stepAttemptId)}${path}`, input.apiUrl), {
@@ -541,7 +588,7 @@ export function registerStepTools(
   )
 
   /** The Question once a person answers it or it is closed with its Run. */
-  const closed = (question: Question): Effect.Effect<Question, StepToolRequestError> =>
+  const closed = (question: Question): Effect.Effect<Question, StepToolRequestError, FileSystem.FileSystem> =>
     Effect.gen(function* () {
       let current = question
       const interval = Duration.fromInputUnsafe(input.answerPollInterval ?? '2 seconds')
@@ -578,7 +625,7 @@ export function registerStepTools(
       run(
         Effect.flatMap(
           request<StepOutputSubmissionResult>('/output', { output: submittedOutput(args) }),
-          (result): Effect.Effect<CallToolResult, StepToolRequestError> => {
+          (result): Effect.Effect<CallToolResult, StepToolRequestError, FileSystem.FileSystem> => {
             switch (result.status) {
               case 'accepted':
                 return Effect.succeed({
@@ -633,7 +680,7 @@ export function registerStepTools(
       )
   )
 
-  const answerOf = (question: Question): Effect.Effect<CallToolResult, StepToolRequestError> =>
+  const answerOf = (question: Question): Effect.Effect<CallToolResult, StepToolRequestError, FileSystem.FileSystem> =>
     Effect.map(closed(question), current =>
       current.answer === undefined
         ? failure(`The Question was closed without an answer (${current.status}). Stop and submit what you have.`)
@@ -1150,6 +1197,30 @@ export function registerStepTools(
           })
         )
 
+  /** `file`, or a copy of it without the login where it holds one. */
+  const withoutLogin = (file: string, path: string) =>
+    Effect.gen(function* () {
+      const redaction = yield* login
+
+      if (redaction.longest === 0) return file
+      const fs = yield* FileSystem.FileSystem
+      const bytes = loginBytesRedaction(redaction)
+      const copy = yield* fs.makeTempFileScoped({ prefix: 'kitman-attach-' })
+
+      yield* fs
+        .stream(file)
+        .pipe(
+          Stream.map(bytes.next),
+          Stream.concat(Stream.suspend(() => Stream.make(bytes.end()))),
+          Stream.run(fs.sink(copy))
+        )
+
+      if (!bytes.found()) return file
+      yield* tellOfLogin
+
+      return copy
+    }).pipe(Effect.mapError(error => (error instanceof StepToolRequestError ? error : unreadable(path)())))
+
   server.registerTool(
     'attach_file',
     {
@@ -1167,9 +1238,10 @@ export function registerStepTools(
           const fs = yield* FileSystem.FileSystem
           const name = (yield* Path.Path).basename(real)
           const contentType = runFileContentType(name)
-          const rawSize = Number((yield* fs.stat(real).pipe(Effect.mapError(unreadable(path)))).size)
+          const source = yield* withoutLogin(real, path)
+          const rawSize = Number((yield* fs.stat(source).pipe(Effect.mapError(unreadable(path)))).size)
 
-          let uploadPath = real
+          let uploadPath = source
           let byteSize = rawSize
           let encoding: { readonly encoding: 'zstd'; readonly contentBytes: number } | undefined
 
@@ -1180,7 +1252,7 @@ export function registerStepTools(
 
             let contentBytes = 0
 
-            yield* fs.stream(real).pipe(
+            yield* fs.stream(source).pipe(
               Stream.tap(chunk => Effect.sync(() => (contentBytes += chunk.byteLength))),
               makeCompression().zstd.compressFramed(),
               Stream.run(fs.sink(compressed)),

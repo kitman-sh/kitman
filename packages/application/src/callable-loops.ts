@@ -8,6 +8,9 @@ import type { Transaction } from './program-journal'
 import { servesLoop } from './kit-compatibility'
 import { secretsWithoutValue } from './secret.store'
 
+/** The Loop that proposes a host a person allowed as a change to a repository's `kitman.config.ts`; only Kitman starts it. */
+export const allowHostLoop = 'allow-host'
+
 const inputProperties = (manifest: JsonValue) => {
   const schema = RuntimeType.isJsonObject(manifest) ? manifest.input : undefined
 
@@ -40,7 +43,7 @@ export const callableLoops = (
       const found = resolveLayered(id, listings)
       const manifest = found?.entry.manifest
 
-      if (found === undefined || !RuntimeType.isJsonObject(manifest)) return []
+      if (id === allowHostLoop || found === undefined || !RuntimeType.isJsonObject(manifest)) return []
 
       return manifestCapabilities(manifest).every(capability => scope.granted.includes(capability))
         ? [{ loop: callableLoopOf(id, manifest), layer: found.layer, manifest }]
