@@ -21,6 +21,7 @@ import {
   resolvedRunnerProblems,
   summarizeRunners,
   type ProjectedRunner,
+  type RunnerProjectedStatus,
   type RunnerSummary,
   type HeldVerification,
   type RefusedPush,
@@ -477,6 +478,12 @@ export interface RunnerServiceValue {
   ) => Effect.Effect<RunnerListValue, Error>
   /** How many of the active Runners the caller can see are in each projected kind, and the line that says so. */
   readonly summary: (actor: ActorContext, workspaceId: string) => Effect.Effect<RunnerSummary, Error>
+  /** The projected status of each of these Runners the caller can see, by its id. */
+  readonly projectedStatuses: (
+    actor: ActorContext,
+    workspaceId: string,
+    runnerIds: readonly string[]
+  ) => Effect.Effect<ReadonlyMap<string, RunnerProjectedStatus>, Error>
   /** The work each Runner the caller can see holds a live lease for, and its replicas' slots. */
   readonly activity: (actor: ActorContext, workspaceId: string) => Effect.Effect<RunnerActivityList, Error>
   /**
@@ -1437,6 +1444,14 @@ type RunnerStatusRow = Pick<
   RunnerRow,
   'problemsJson' | 'lastHeartbeatAt' | 'onlineSince' | 'problemResolvedAt' | 'personFixableProblemResolvedAt'
 >
+
+const runnerStatusColumns = {
+  problemsJson: runners.problemsJson,
+  lastHeartbeatAt: runners.lastHeartbeatAt,
+  onlineSince: runners.onlineSince,
+  problemResolvedAt: runners.problemResolvedAt,
+  personFixableProblemResolvedAt: runners.personFixableProblemResolvedAt
+}
 
 const projectedStatusOf = (row: RunnerStatusRow, now: Date) =>
   projectRunnerStatus(
@@ -3693,19 +3708,30 @@ export const RunnerServiceLive = Layer.effect(
           const { userId, snapshot } = yield* requireWorkspaceOperatorAccess(actor, workspaceId)
 
           const rows = yield* db
-            .select({
-              problemsJson: runners.problemsJson,
-              lastHeartbeatAt: runners.lastHeartbeatAt,
-              onlineSince: runners.onlineSince,
-              problemResolvedAt: runners.problemResolvedAt,
-              personFixableProblemResolvedAt: runners.personFixableProblemResolvedAt
-            })
+            .select(runnerStatusColumns)
             .from(runners)
             .where(and(runnersVisibleTo(workspaceId, userId, snapshot.workspaceRole), eq(runners.status, 'active')))
 
           const now = yield* currentDate
 
           return summarizeRunners(rows.map(row => projectedStatusOf(row, now)))
+        }),
+      projectedStatuses: (actor, workspaceId, runnerIds) =>
+        Effect.gen(function* () {
+          const { userId, snapshot } = yield* requireWorkspaceOperatorAccess(actor, workspaceId)
+
+          if (runnerIds.length === 0) return new Map()
+
+          const rows = yield* db
+            .select({ id: runners.id, ...runnerStatusColumns })
+            .from(runners)
+            .where(
+              and(runnersVisibleTo(workspaceId, userId, snapshot.workspaceRole), inArray(runners.id, [...runnerIds]))
+            )
+
+          const now = yield* currentDate
+
+          return new Map(rows.map(row => [row.id, projectedStatusOf(row, now)]))
         }),
       activity: (actor, workspaceId) =>
         Effect.gen(function* () {
