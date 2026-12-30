@@ -38,6 +38,8 @@ import {
   OpenQuestionStep,
   WithdrawQuestionStep,
   WithdrawStep,
+  AskerReplyStep,
+  AskerWritingStep,
   StartChildStep,
   StartRunStep,
   type HostStepHandlers,
@@ -629,6 +631,26 @@ export const hostStepHandlersFor = ({
     openConversation: (request, { lease, step, options }) =>
       journal(options.clientId, lease, store =>
         store.openConversation(lease, { step, deferredName: conversationDeferred(step).name, ...request })
+      ),
+    askerReply: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(AskerReplyStep.request, request), ({ questionId, words, draft, idempotencyKey }) =>
+        journal(options.clientId, lease, store =>
+          Effect.map(
+            store.askerReply(lease, {
+              step,
+              questionId,
+              reply: { words, ...(draft === undefined ? undefined : { draft }), idempotencyKey }
+            }),
+            message => ({
+              messageId: message.id,
+              ...(message.draftedOptionId === undefined ? undefined : { draftedOptionId: message.draftedOptionId })
+            })
+          )
+        )
+      ),
+    askerWriting: (request, { lease, options }) =>
+      Effect.flatMap(checked(AskerWritingStep.request, request), ({ decision, state }) =>
+        journal(options.clientId, lease, store => Effect.as(store.recordRunAskerWriting(lease, decision, state), {}))
       )
   } satisfies HostStepHandlers<KitmanHostStep, StepCaller, never>
 }

@@ -39,7 +39,7 @@ import type { Transaction } from '../program-journal'
 import { questionRepliedIn } from '../run-events'
 import { workspaceDecisionLimits } from '../workspace-preferences'
 import { acceptsDrafts, draftedAnswerOf, refuseRecordsIn } from './decision-questions'
-import type { StoreContext } from './shared'
+import { type ProgramLease, requireRunLease, type StoreContext } from './shared'
 
 type QuestionRow = typeof questions.$inferSelect
 
@@ -60,6 +60,17 @@ export interface QuestionThreadStore {
   ) => Effect.Effect<QuestionMessagePage, Error>
   /** Records whether the asker of a Question or Proposal is writing, and tells the decision's live subscribers. */
   readonly recordAskerWriting: (decision: DecisionRef, state: AskerWritingState) => Effect.Effect<void, Error>
+  /** Records an asker reply from a leased program Run on one of its own Questions. */
+  readonly askerReply: (
+    lease: ProgramLease,
+    input: { readonly step: string; readonly questionId: string; readonly reply: AskerReplyCreate }
+  ) => Effect.Effect<QuestionMessage, Error>
+  /** Records `decision.asker_writing` from a leased program Run on one of its own Questions. */
+  readonly recordRunAskerWriting: (
+    lease: ProgramLease,
+    decision: DecisionRef,
+    state: AskerWritingState
+  ) => Effect.Effect<void, Error>
 }
 
 const defaultPageSize = 50
@@ -650,5 +661,36 @@ const messagesOf = (
 export const questionThreadStore = ({ db, noticed }: StoreContext): QuestionThreadStore => ({
   replyToQuestion: reply => db.transaction(tx => replyToQuestionIn(tx, reply)).pipe(noticed),
   questionMessages: (questionId, page) => messagesOf(db, questionId, page),
-  recordAskerWriting: (decision, state) => db.transaction(tx => recordAskerWritingIn(tx, decision, state))
+  recordAskerWriting: (decision, state) => db.transaction(tx => recordAskerWritingIn(tx, decision, state)),
+  askerReply: (lease, { step, questionId, reply }) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const { run } = yield* requireRunLease(tx, lease)
+
+          return yield* askerReplyIn(tx, { runId: run.id, stepKey: step }, questionId, reply)
+        })
+      )
+      .pipe(noticed),
+  recordRunAskerWriting: (lease, decision, state) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        if (decision.ref !== 'question') return yield* new ApplicationNotFoundError('Question not found')
+
+        const { run } = yield* requireRunLease(tx, lease)
+
+        const [owner] = yield* tx
+          .update(questions)
+          .set({ askerWriting: state === 'started', updatedAt: sql`${questions.updatedAt}` })
+          .where(and(eq(questions.id, decision.id), eq(questions.runId, run.id)))
+          .returning({ workspaceId: questions.workspaceId, teamId: questions.teamId })
+
+        if (owner === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+        yield* announceIn(tx, decision, owner, {
+          type: LiveEventTypes.DecisionAskerWriting,
+          data: { kind: 'decision_asker_writing', operation: 'changed', ...payloadBase(owner), decision, state }
+        })
+      })
+    )
 })

@@ -48,6 +48,8 @@ export {
 
 export { conversationDeferred, OpenConversationStep } from './converse'
 
+export { AskerReplyStep, AskerWritingStep, fallbackReplyWords } from './question-reply'
+
 export { fitActivity } from './fit-activity'
 
 export { definedSteps, outsideVisits, stepDefinedTwice, stepManifests } from './step'

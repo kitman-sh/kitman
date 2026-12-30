@@ -286,6 +286,7 @@ export default defineKit({
       instructions: { file: 'agents/researcher.md' }
     },
     writer: { role: 'writer', effort: 'medium', instructions: { file: 'agents/writer.md' } },
+    replier: { role: 'writer', effort: 'medium', instructions: { file: 'agents/replier.md' } },
     pm: {
       role: 'pm',
       effort: 'high',

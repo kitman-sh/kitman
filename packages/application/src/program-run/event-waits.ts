@@ -1,9 +1,9 @@
-import { journalSuccess } from '@kitman/core'
+import { journalSuccess, questionRepliedEvent } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, parseDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { changeRequests, events, runEventWaits, type EventWaitAlternative } from '@kitman/db'
-import { and, desc, eq, gte, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { eventSeenIn } from '../event-audience'
 import { awaitsPersonApproval, closedEvent, filterMatches, lockLeasedEventWaits } from '../event-waits'
@@ -185,6 +185,55 @@ const settledBefore = (
     return undefined
   })
 
+/** Finds the oldest unhandled `question.replied` Event for `questionId` not already consumed by a wait of `run.id`. */
+const nextUnseenQuestionReply = (
+  tx: Transaction,
+  run: { readonly id: string; readonly workspaceId: string; readonly teamId: string | null },
+  wait: { readonly event: string; readonly filter?: JsonValue }
+) =>
+  Effect.gen(function* () {
+    const questionId = RuntimeType.isJsonObject(wait.filter) ? wait.filter.questionId : undefined
+
+    if (wait.event !== questionRepliedEvent || !RuntimeType.isString(questionId)) return undefined
+
+    const [next] = yield* tx
+      .select({ id: events.id, data: events.payloadJson, subject: events.subjectJson })
+      .from(events)
+      .where(
+        and(
+          eq(events.workspaceId, run.workspaceId),
+          eq(events.eventType, questionRepliedEvent),
+          run.teamId === null ? isNull(events.teamId) : or(isNull(events.teamId), eq(events.teamId, run.teamId)),
+          sql`${events.payloadJson} ->> 'questionId' = ${questionId}`,
+          sql`NOT EXISTS (
+            SELECT 1 FROM ${runEventWaits}
+            WHERE ${runEventWaits.runId} = ${run.id}
+              AND ${runEventWaits.eventType} = ${questionRepliedEvent}
+              AND ${runEventWaits.eventId} = ${events.id}
+          )`
+        )
+      )
+      .orderBy(asc(events.receivedAt), asc(events.sequence))
+      .limit(1)
+
+    if (next === undefined) return undefined
+
+    const data = RuntimeType.isJsonObject(next.data) ? next.data : {}
+
+    const visible = yield* eventSeenIn(
+      tx,
+      {
+        workspaceId: run.workspaceId,
+        eventType: questionRepliedEvent,
+        payload: { data: next.data },
+        ...(next.subject === null ? undefined : { subject: next.subject })
+      },
+      run.teamId
+    )
+
+    return visible ? { id: next.id, type: questionRepliedEvent, data } : undefined
+  })
+
 export const eventWaitsStore = ({ db, noticed }: StoreContext): EventWaitsStore => ({
   awaitEvent: (lease, wait) =>
     db
@@ -211,6 +260,8 @@ export const eventWaitsStore = ({ db, noticed }: StoreContext): EventWaitsStore 
           if (inserted.length === 0) return
 
           let found: { readonly id?: string; readonly type: string; readonly data: JsonValue } | undefined
+
+          if (wait.event === questionRepliedEvent) found = yield* nextUnseenQuestionReply(tx, run, wait)
 
           if (wait.event.startsWith('change_request.') || wait.event === branchPipelineEvent) {
             const watches: readonly Watch[] = [

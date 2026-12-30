@@ -1545,6 +1545,38 @@ describe('Runner RPC group', () => {
             ],
             answer: {},
             result: {}
+          },
+          askerReply: {
+            request: {
+              questionId: 'q-1',
+              words: 'Here is why.',
+              idempotencyKey: 'reply:m-1'
+            },
+            reaches: [
+              'askerReply',
+              {
+                step: 's',
+                questionId: 'q-1',
+                reply: { words: 'Here is why.', idempotencyKey: 'reply:m-1' }
+              }
+            ],
+            answer: {
+              id: 'm-2',
+              questionId: 'q-1',
+              author: { kind: 'asker', runId: 'run-1', stepKey: 's' },
+              words: 'Here is why.',
+              createdAt: '2026-01-01T00:00:00.000Z'
+            },
+            result: { messageId: 'm-2' }
+          },
+          askerWriting: {
+            request: {
+              decision: { ref: 'question', id: 'q-1' },
+              state: 'started'
+            },
+            reaches: ['recordRunAskerWriting', { ref: 'question', id: 'q-1' }, 'started'],
+            answer: undefined,
+            result: {}
           }
         } satisfies { readonly [Id in KitmanHostStep['id']]: Case }
 
