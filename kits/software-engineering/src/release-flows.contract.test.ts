@@ -301,7 +301,7 @@ const released = async (
       versions: { 'cut/version': tags },
       verifications: { 'gate/verify': { revision: 'gated-1', tree: 't1', passed: true, checks: [] } },
       outputs: { 'notes/draft': { title: 'Release', notes: '- Faster order totals' } },
-      answers: { 'approve/ask': 'Approve' },
+      answers: { 'approve/ask': 'release' },
       children: { 'deploy/deploy': { status: 'deployed', reason: 'deployed', tag: 'any', target: 'production' } },
       activities: {
         artifact: { run: () => Effect.succeed({ artifactId: 'artifact-1' }) },

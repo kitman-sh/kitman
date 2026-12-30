@@ -1,5 +1,6 @@
 import {
   agent,
+  Answer,
   artifact,
   ask,
   auto,
@@ -60,6 +61,7 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { DurableClock } from 'effect/workflow'
+import { clipDecisionText, decisionTable, optionIdSegment } from './decision-table'
 import { DeliveryFields, deliveryLayerWords, epicOf } from './delivery'
 import { deriveGrantDeployPlan } from './delivery-grant-plan'
 import { isGrantRefusal } from './delivery-grant-refusal'
@@ -466,8 +468,6 @@ const takenWords = (read: Versions, bump: Bump, where: string) => {
 
   return `A ${bump} release would be ${read.taken?.[bump] ?? 'a version'}, which is tagged where ${where} does not reach it. Give \`tag\`${free.length === 0 ? '' : `, or a \`bump\` whose tag is free: ${free.join(', ')}`}.`
 }
-
-const approval = ['Approve', 'Edit notes', 'Reject'] as const
 
 const outcomeWords: Record<DeployOutput['status'], string> = {
   deployed: 'deployed',
@@ -1005,9 +1005,78 @@ export const notes = step('notes', {
     )
 })
 
+const RejectReason = Answer.describe(
+  Answer.struct({
+    reason: Answer.describe(Answer.string({ minLength: 1, maxLength: 4000 }), 'Why this release should not go out.')
+  }),
+  'The reason for rejecting this release.'
+)
+
+const EditNotes = Answer.describe(
+  Answer.struct({
+    notes: Answer.describe(
+      Answer.string({ minLength: 1, maxLength: 4000 }),
+      'The edited notes or changes to make to the notes.'
+    )
+  }),
+  'The edited notes or what should change in them.'
+)
+
+const ApprovalTask = Schema.Struct({ key: Schema.String, title: Schema.String })
+
+const approvalBlocks = (params: {
+  readonly tag: string
+  readonly head: string
+  readonly review: string | undefined
+  readonly previousTag: string | null | undefined
+  readonly lands: { readonly source: string; readonly target: string } | undefined
+  readonly changeRequests: readonly ComparedChange[] | undefined
+  readonly tasks: readonly (typeof ApprovalTask.Type)[] | undefined
+}) => {
+  const { tag, head, review, previousTag, lands, changeRequests = [], tasks = [] } = params
+
+  const summary = decisionTable(
+    ['Field', 'Value'],
+    [
+      ['Version', tag],
+      ['Head', head],
+      ...(review === undefined ? [] : [['Review', review]]),
+      ...(previousTag === undefined ? [] : [['Previous tag', previousTag ?? 'none']]),
+      ...(lands === undefined ? [] : [['Lands', `${lands.source} into ${lands.target}`]])
+    ]
+  )
+
+  const seenTasks = new Set<string>()
+
+  const shippedRows: (readonly string[])[] = []
+
+  for (const change of changeRequests) {
+    if (change.tasks.length === 0) {
+      shippedRows.push(['—', change.number, change.title])
+      continue
+    }
+
+    for (const task of change.tasks) {
+      seenTasks.add(task.key)
+      shippedRows.push([task.key, change.number, task.title])
+    }
+  }
+
+  for (const task of tasks) {
+    if (seenTasks.has(task.key)) continue
+    seenTasks.add(task.key)
+    shippedRows.push([task.key, '—', task.title])
+  }
+
+  return shippedRows.length === 0
+    ? [summary]
+    : [summary, decisionTable(['Task', 'ChangeRequest', 'Title'], shippedRows)]
+}
+
 /**
- * The one Question: whether to release `tag` with these notes, with no default. A full-auto Team answers Approve. Edit
- * notes asks what to change, which `notes` redrafts; Reject asks why, and nothing is tagged.
+ * The one Question: whether to release `tag` with these notes, waiting for a person unless full auto applies. A
+ * full-auto Team answers `release`. `edit` asks for the edited notes or changes to make, which `notes` redrafts;
+ * `reject` asks why, and nothing is tagged.
  */
 export const approve = step('approve', {
   payload: {
@@ -1018,61 +1087,112 @@ export const approve = step('approve', {
       description: 'The branch an approval lands, and where, before the merge is tagged.'
     }),
     review: Schema.optional(ApprovalRef),
-    head: Schema.String.annotate({ description: 'The revision it releases: the one the gate proved, or the merge.' })
+    head: Schema.String.annotate({ description: 'The revision it releases: the one the gate proved, or the merge.' }),
+    previousTag: Schema.optional(Schema.NullOr(Schema.String)).annotate({
+      description: 'The previous release tag, null when this is the first release.'
+    }),
+    changeRequests: Schema.optional(Schema.Array(ComparedChange)).annotate({
+      description: 'The ChangeRequests the release ships, shown in the decision body.'
+    }),
+    tasks: Schema.optional(Schema.Array(ApprovalTask)).annotate({
+      description: 'The Tasks the release ships, shown in the decision body.'
+    })
   },
   success: Schema.Union([Approved, Edit]),
   error: Rejected,
-  run: ({ tag, notes: text, intro, lands, review, head }) =>
+  run: ({ tag, notes: text, intro, lands, review, head, previousTag, changeRequests, tasks }) =>
     Effect.gen(function* () {
       const landing =
         lands === undefined ? '' : ` Approving lands ${lands.source} into ${lands.target} first, and tags the merge.`
 
-      // The question has no default: a release goes out only when someone says so.
+      const body = approvalBlocks({ tag, head, review, previousTag, lands, changeRequests, tasks })
+
+      // The decision waits for a person: a release goes out only when someone says so (or full auto approves it).
       for (let round = 1; ; round++) {
         const answer = yield* ask(round === 1 ? 'ask' : `ask:${round}`, {
-          prompt: `${intro ?? ''}Release ${tag} with these notes?${landing}\n\n${text}`,
+          question: `${intro ?? ''}Release ${tag} with these notes?${landing}\n\n${text}`,
+          body,
           options: [
             {
-              value: 'Approve',
-              description:
-                lands === undefined ? 'Tags, publishes and deploys it.' : 'Lands, tags, publishes and deploys it.'
+              id: 'release',
+              label: 'Approve',
+              action: clipDecisionText(`Release ${tag}`, 60),
+              consequence:
+                lands === undefined
+                  ? `Tags ${tag}, publishes the release, and deploys it.`
+                  : `Lands ${lands.source} into ${lands.target}, tags ${tag}, publishes the release, and deploys it.`
             },
-            { value: 'Edit notes', description: 'Say what to change; the notes are redrafted.' },
-            { value: 'Reject', description: 'Keeps the draft and releases nothing.' }
-          ] satisfies { readonly value: (typeof approval)[number]; readonly description: string }[],
-          recommended: 'Approve',
-          recommendationReason: 'The release is proved: its checks pass.',
-          default: null,
+            {
+              id: 'edit',
+              label: 'Edit notes',
+              consequence: 'Asks what to change in the notes, redrafts them, and asks again.'
+            },
+            {
+              id: 'reject',
+              label: 'Reject',
+              consequence: 'Keeps the draft and releases nothing.'
+            }
+          ],
+          recommendation: {
+            option: 'release',
+            why: 'The release is proved: its checks pass.'
+          },
+          kind: 'irreversible',
+          unanswered: { waits: true },
           // A full-auto Team has handed releasing a proved change to Kitman.
-          auto: 'Approve',
-          evidence: { ...(review === undefined ? undefined : { review }), head }
+          auto: 'release'
         })
 
-        if (answer === 'Approve') return new Approved()
+        switch (answer) {
+          case 'release':
+            return new Approved()
 
-        if (answer === 'Reject') {
-          const why = yield* ask('reject-why', {
-            prompt: `Why not release ${tag}? The draft is kept.`,
-            freeText: true,
-            informationOnly: true,
-            recommendationReason: 'Only you know why you rejected it.',
-            default: 'No reason given',
-            timeout: '1 day'
-          })
+          case 'reject': {
+            const why = yield* ask('reject-why', {
+              question: `Why not release ${tag}? The draft is kept.`,
+              options: [
+                {
+                  id: 'no_reason',
+                  label: 'No reason given',
+                  consequence: 'Keeps the draft, releases nothing, and records "No reason given".'
+                }
+              ],
+              answer: RejectReason,
+              recommendation: {
+                option: 'no_reason',
+                why: 'Only you know why you rejected it.'
+              },
+              unanswered: { waits: true }
+            })
 
-          return yield* new Rejected({ reason: why.text })
+            if (why === 'no_reason') return yield* new Rejected({ reason: 'No reason given' })
+
+            return yield* new Rejected({ reason: why.reason })
+          }
+
+          case 'edit': {
+            const edit = yield* ask(round === 1 ? 'edit' : `edit:${round}`, {
+              question: 'What should change in the notes?',
+              options: [
+                {
+                  id: 'keep_notes',
+                  label: 'Keep these notes',
+                  consequence: 'Returns to the release decision with the current notes unchanged.'
+                }
+              ],
+              answer: EditNotes,
+              recommendation: {
+                option: 'keep_notes',
+                why: 'You chose to edit them, so only you know what should change.'
+              },
+              unanswered: { waits: true }
+            })
+
+            if (edit === 'keep_notes') continue
+
+            return new Edit({ edit: edit.notes })
+          }
         }
-
-        const edit = yield* ask(round === 1 ? 'edit' : `edit:${round}`, {
-          prompt: 'What should change in the notes?',
-          freeText: true,
-          informationOnly: true,
-          recommendationReason: 'You chose to edit them, so only you know what should change.',
-          default: '',
-          timeout: '1 day'
-        })
-
-        if (!edit.blank) return new Edit({ edit: edit.text })
       }
     })
 })
@@ -1186,20 +1306,44 @@ export const deployReady = step('ready', {
 const tagAgreed = (tag: string, revision: string, ungranted: StepFailed) =>
   Effect.gen(function* () {
     const answer = yield* ask(`grant-fallback:${tag}`, {
-      prompt: `Kitman refused to tag ${revision} as ${tag}: ${ungranted.reason}\n\nPublish ${tag} anyway?`,
-      options: [
-        { value: 'Approve', description: 'Tags and publishes it on your word.' },
-        { value: 'Reject', description: 'Keeps the draft and releases nothing.' }
+      question: `Kitman refused to tag ${revision} as ${tag}: ${ungranted.reason}\n\nPublish ${tag} anyway?`,
+      body: [
+        decisionTable(
+          ['Field', 'Value'],
+          [
+            ['Tag', tag],
+            ['Head', revision]
+          ]
+        )
       ],
-      recommended: 'Approve',
-      recommendationReason: 'The release is proved and its notes are ready; only the approval is missing.',
-      default: null,
+      options: [
+        {
+          id: 'approve',
+          label: 'Approve',
+          action: clipDecisionText(`Publish ${tag}`, 60),
+          consequence: `Tags and publishes ${tag} at ${revision} on your word.`
+        },
+        {
+          id: 'reject',
+          label: 'Reject',
+          consequence: 'Keeps the draft and releases nothing.'
+        }
+      ],
+      recommendation: {
+        option: 'approve',
+        why: 'The release is proved and its notes are ready; only the approval is missing.'
+      },
+      kind: 'person_approval',
       humanOnly: true,
-      evidence: { head: revision }
+      unanswered: { waits: true }
     })
 
-    if (answer === 'Reject')
-      return yield* new Rejected({ reason: `A person chose not to publish ${tag}: ${ungranted.reason}` })
+    switch (answer) {
+      case 'approve':
+        return
+      case 'reject':
+        return yield* new Rejected({ reason: `A person chose not to publish ${tag}: ${ungranted.reason}` })
+    }
   })
 
 /**
@@ -1331,33 +1475,74 @@ type DeployPlan = { readonly byGrant?: true } & (
   | { readonly deploy: true; readonly target: string; readonly promote?: boolean | undefined }
 )
 
-const publishAlone = 'Publish without deploying'
+const publishAloneId = 'publish_only'
+
+/** Deterministic, unique option id for a granted deploy target. */
+const deployTargetOptionIds = (granted: readonly string[]) => {
+  const used = new Set<string>([publishAloneId])
+
+  return granted.map((target, index) => {
+    const base = `deploy_to_${optionIdSegment(target, `target_${index + 1}`)}`.slice(0, 56).replace(/_+$/u, '')
+    let id = base
+    let suffix = 2
+
+    while (used.has(id)) {
+      id = `${base}_${suffix}`
+      suffix++
+    }
+
+    used.add(id)
+
+    return { id, target }
+  })
+}
 
 /** Asks a person where to deploy when the grant's targets do not say, offering only those the grant names. */
 const grantedTargetAsked = (granted: readonly string[], order: readonly string[], why: string) =>
   Effect.gen(function* () {
-    const targets = granted.map(target => ({ value: `Deploy to ${target}`, target }))
+    const targets = deployTargetOptionIds(granted)
 
     const answer = yield* ask('grant-deploy-target', {
-      prompt: [
+      question: [
         `Kitman cannot tell where to deploy this release: ${why}.`,
         `The repository's Deploy Targets, in order: ${order.join(', ') || 'none listed'}.\nThe delivery grant's Deploy Targets: ${granted.join(', ') || 'none'}.`,
         'Where should it deploy?'
       ].join('\n\n'),
-      options: [
-        ...targets.map(({ value, target }) => ({
-          value,
-          description: `Deploys to ${target} alone, passing no target before it. Kitman asks you once more if the grant does not cover this deploy.`
-        })),
-        { value: publishAlone, description: 'Tags and publishes it, and deploys it nowhere.' }
+      body: [
+        decisionTable(
+          ['Source', 'Deploy Targets'],
+          [
+            ['Repository order', order.join(', ') || 'none listed'],
+            ['Delivery grant', granted.join(', ') || 'none']
+          ]
+        )
       ],
-      recommended: publishAlone,
-      recommendationReason: 'The published tag can still be deployed later, once it is clear where it should go first.',
-      default: null,
-      humanOnly: true
+      options: [
+        ...targets.map(({ id, target }) => ({
+          id,
+          label: `Deploy to ${target}`,
+          action: clipDecisionText(`Deploy to ${target}`, 60),
+          consequence: `Deploys to ${target} alone, passing no target before it. Kitman asks you once more if the grant does not cover this deploy.`
+        })),
+        {
+          id: publishAloneId,
+          label: 'Publish without deploying',
+          consequence: 'Tags and publishes it, and deploys it nowhere.'
+        }
+      ],
+      recommendation: {
+        option: publishAloneId,
+        why: 'The published tag can still be deployed later, once it is clear where it should go first.'
+      },
+      kind: 'person_approval',
+      humanOnly: true,
+      unanswered: { waits: true }
     })
 
-    const picked = targets.find(({ value }) => value === answer)
+    if (answer === publishAloneId)
+      return { deploy: false, reason: 'a person chose to publish it without deploying' } satisfies DeployPlan
+
+    const picked = targets.find(({ id }) => id === answer)
 
     return picked === undefined
       ? ({ deploy: false, reason: 'a person chose to publish it without deploying' } satisfies DeployPlan)
@@ -1851,7 +2036,12 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
                 ...(intro === undefined ? undefined : { intro }),
                 ...(landing === undefined ? undefined : { lands: landing }),
                 ...(input.review === undefined || revision !== gated ? undefined : { review: input.review }),
-                head: revision
+                head: revision,
+                previousTag: from.previousTag,
+                changeRequests: from.changeRequests,
+                ...(input.releaseScope === undefined
+                  ? undefined
+                  : { tasks: input.releaseScope.tasks.map(task => ({ key: task.key, title: task.title })) })
               }).pipe(Effect.catchTag('Rejected', rejected => Effect.succeed(rejected)))
 
               if (answer._tag === 'Approved') return { outcome: 'approved', draft } as const

@@ -10,6 +10,7 @@ import {
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { clipDecisionText, decisionTable } from './decision-table'
 import releaseLoop, { ReleaseDraft } from './release'
 
 /** One repository a closed Milestone or Mission ships, as `release.due` names it for the set. */
@@ -185,9 +186,9 @@ export const setReleased = step('setReleased', {
     )
 })
 
-const approval = ['Approve', 'Reject'] as const
+const approval = ['approve', 'reject'] as const
 
-/** The one Question for the whole set, with every repository's notes; a full-auto Team answers Approve. */
+/** The one Question for the whole set, with every repository's notes; a full-auto Team answers `approve`. */
 export const setApproved = step('setApproved', {
   payload: {
     drafts: Schema.Array(
@@ -202,23 +203,53 @@ export const setApproved = step('setApproved', {
   success: Schema.Literals(approval),
   run: ({ drafts }) =>
     ask('ask', {
-      prompt: [
+      question: [
         `Release these ${drafts.length} repositories together, tagging and deploying them in this order? Every gate passed.`,
         ...drafts.map(
           (draft, index) =>
             `## ${index + 1}. ${draft.name}: ${draft.tag}${draft.lands === undefined ? '' : ` (lands ${draft.lands} first)`}\n\n${draft.notes}`
         )
       ].join('\n\n'),
+      body: [
+        decisionTable(
+          ['Order', 'Repository', 'Tag', 'Lands first'],
+          drafts.map((draft, index) => [String(index + 1), draft.name, draft.tag, draft.lands ?? '—'])
+        )
+      ],
       options: [
-        { value: 'Approve', description: 'Tags and deploys each repository in turn.' },
-        { value: 'Reject', description: 'Releases none of them.' }
-      ] satisfies { readonly value: (typeof approval)[number]; readonly description: string }[],
-      recommended: 'Approve',
-      recommendationReason: "Every repository's checks pass.",
-      default: null,
+        {
+          id: 'approve',
+          label: 'Approve',
+          action: clipDecisionText(
+            `Release ${drafts.length} ${drafts.length === 1 ? 'repository' : 'repositories'}`,
+            60
+          ),
+          consequence: 'Tags and deploys each repository in turn.'
+        },
+        {
+          id: 'reject',
+          label: 'Reject',
+          consequence: 'Releases none of them.'
+        }
+      ],
+      recommendation: {
+        option: 'approve',
+        why: "Every repository's checks pass."
+      },
+      kind: 'irreversible',
+      unanswered: { waits: true },
       // A full-auto Team has handed releasing a proved change to Kitman.
-      auto: 'Approve'
-    }).pipe(Effect.map(answer => (answer === 'Approve' ? 'Approve' : 'Reject')))
+      auto: 'approve'
+    }).pipe(
+      Effect.map((answer): (typeof approval)[number] => {
+        switch (answer) {
+          case 'approve':
+            return 'approve'
+          case 'reject':
+            return 'reject'
+        }
+      })
+    )
 })
 
 const resultOf = (repository: SetRepository, release: ReleaseEnd): RepositoryResult => ({
@@ -338,12 +369,16 @@ const releaseSet = defineLoop({
         }))
       })
 
-      if (answer === 'Reject')
-        return {
-          status: 'rejected',
-          reason: 'The release was rejected: nothing was tagged in any repository',
-          repositories: ready.map(({ repository }) => untagged(repository, 'rejected', 'Rejected with the set'))
-        } satisfies Output
+      switch (answer) {
+        case 'reject':
+          return {
+            status: 'rejected',
+            reason: 'The release was rejected: nothing was tagged in any repository',
+            repositories: ready.map(({ repository }) => untagged(repository, 'rejected', 'Rejected with the set'))
+          } satisfies Output
+        case 'approve':
+          break
+      }
 
       const results: RepositoryResult[] = []
 

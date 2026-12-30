@@ -15,6 +15,7 @@ import { implementer } from './agents'
 import { verifyHead } from './change-request-body'
 import conductor from './conductor'
 import { ConductorOutput, unlandedOutput, UnlandedFields } from './conductor-output'
+import { clipDecisionText, decisionTable } from './decision-table'
 import { conducted } from './landed'
 import { OneSentence } from './text-limits'
 
@@ -125,6 +126,21 @@ const dependentWords = (dependents: readonly Dependent[]) =>
     ? 'No later ChangeRequest Kitman knows of changed them.'
     : `Later changes depend on it: ${dependents.map(dependent => `${dependent.reference} (${dependent.files.join(', ')})`).join('; ')}.`
 
+const dependentsTable = (dependents: readonly Dependent[]) =>
+  dependents.length === 0
+    ? []
+    : [
+        decisionTable(
+          ['ChangeRequest', 'Files', 'URL'],
+          dependents.map(dependent => [dependent.reference, dependent.files.join(', '), dependent.url])
+        )
+      ]
+
+const revertDecisionBlocks = (rows: readonly (readonly [string, string])[], dependents: readonly Dependent[]) => [
+  decisionTable(['Field', 'Value'], rows),
+  ...dependentsTable(dependents)
+]
+
 /** Its first full version, and the prereleases that had it, in words. */
 const shippedWords = (original: MergedChangeRequest) => {
   const full = original.releases.find(release => !release.prerelease)
@@ -221,67 +237,141 @@ const revert = defineLoop({
       if (applied.status === 'conflict') {
         const dependents = yield* dependentsOf(original, applied.files, false)
 
-        yield* ask('conflict', {
-          prompt: `Reverting ${ref} conflicts with what ${original.targetBranch} did since, in ${applied.files.join(', ')}, and the agent could not settle them: ${applied.reason}. ${dependentWords(dependents)} ${original.targetBranch} is as it was. ${shippedWords(original)}`,
+        const choice = yield* ask('conflict', {
+          question: `Reverting ${ref} conflicts with what ${original.targetBranch} did since, in ${applied.files.join(', ')}, and the agent could not settle them: ${applied.reason}. ${dependentWords(dependents)} ${original.targetBranch} is as it was. ${shippedWords(original)}`,
+          body: revertDecisionBlocks(
+            [
+              ['Original', ref],
+              ['Branch', original.targetBranch],
+              ['Conflicting files', applied.files.join(', ')],
+              ['Shipped in', shippedWords(original)]
+            ],
+            dependents
+          ),
           options: [
-            { value: 'Revert by hand', description: 'A person reverts it and settles those files from here.' },
-            { value: 'Leave it in', description: `${ref}'s change stays on ${original.targetBranch}.` }
+            {
+              id: 'revert_by_hand',
+              label: 'Revert by hand',
+              action: 'Revert by hand',
+              consequence: 'A person reverts it and settles those files from here.'
+            },
+            {
+              id: 'leave_in',
+              label: 'Leave it in',
+              consequence: `${ref}'s change stays on ${original.targetBranch}.`
+            }
           ],
-          recommended: 'Revert by hand',
-          recommendationReason: 'Only a person can say how the later changes should work without it.',
-          default: null
+          recommendation: {
+            option: 'revert_by_hand',
+            why: 'Only a person can say how the later changes should work without it.'
+          },
+          unanswered: { waits: true }
         })
 
-        return {
-          status: 'conflict',
-          reason: `Reverting ${ref} conflicts in ${applied.files.join(', ')}: ${applied.reason}`,
-          dependents,
-          ...shippedIn
-        } satisfies Output
+        switch (choice) {
+          case 'revert_by_hand':
+          case 'leave_in':
+            return {
+              status: 'conflict',
+              reason: `Reverting ${ref} conflicts in ${applied.files.join(', ')}: ${applied.reason}`,
+              dependents,
+              ...shippedIn
+            } satisfies Output
+        }
       }
 
       const dependents = applied.settled.length === 0 ? [] : yield* dependentsOf(original, applied.settled, true)
 
       if (applied.settled.length > 0) {
         const going = yield* ask('dependents', {
-          prompt: `Reverting ${ref} conflicted with later changes to ${original.targetBranch} in ${applied.settled.join(', ')}, and the agent settled them so that work stays. ${dependentWords(dependents)} ${shippedWords(original)} Open the revert?`,
+          question: `Reverting ${ref} conflicted with later changes to ${original.targetBranch} in ${applied.settled.join(', ')}, and the agent settled them so that work stays. ${dependentWords(dependents)} ${shippedWords(original)} Open the revert?`,
+          body: revertDecisionBlocks(
+            [
+              ['Original', ref],
+              ['Branch', original.targetBranch],
+              ['Settled files', applied.settled.join(', ')],
+              ['Shipped in', shippedWords(original)]
+            ],
+            dependents
+          ),
           options: [
-            { value: 'Open the revert', description: 'Verifies it, opens its ChangeRequest and lands it.' },
-            { value: 'Stop', description: `Nothing is opened, and ${ref}'s change stays on ${original.targetBranch}.` }
+            {
+              id: 'open_revert',
+              label: 'Open the revert',
+              action: clipDecisionText(`Revert ${ref}`, 60),
+              consequence: 'Verifies it, opens its ChangeRequest and lands it.'
+            },
+            {
+              id: 'stop',
+              label: 'Stop',
+              consequence: `Nothing is opened, and ${ref}'s change stays on ${original.targetBranch}.`
+            }
           ],
-          recommended: 'Open the revert',
-          recommendationReason: 'The agent kept the later work, and its checks and review still run before it merges.',
-          default: null
+          recommendation: {
+            option: 'open_revert',
+            why: 'The agent kept the later work, and its checks and review still run before it merges.'
+          },
+          unanswered: { waits: true }
         })
 
-        if (going === 'Stop')
-          return { status: 'stopped', reason: 'A person stopped the revert', dependents, ...shippedIn } satisfies Output
+        switch (going) {
+          case 'stop':
+            return {
+              status: 'stopped',
+              reason: 'A person stopped the revert',
+              dependents,
+              ...shippedIn
+            } satisfies Output
+          case 'open_revert':
+            break
+        }
       }
 
       const head = yield* verifyHead('verify', applied.revision)
 
       if (head.failing.length > 0) {
         const going = yield* ask('checks-failed', {
-          prompt: `With ${ref}'s change out, ${head.failing.join(', ')} fail on ${original.targetBranch}. Open the revert anyway?`,
+          question: `With ${ref}'s change out, ${head.failing.join(', ')} fail on ${original.targetBranch}. Open the revert anyway?`,
+          body: revertDecisionBlocks(
+            [
+              ['Original', ref],
+              ['Branch', original.targetBranch],
+              ['Failing checks', head.failing.join(', ')],
+              ['Shipped in', shippedWords(original)]
+            ],
+            dependents
+          ),
           options: [
             {
-              value: 'Open it anyway',
-              description: 'Opens its ChangeRequest; Conductor fixes what its pipeline fails.'
+              id: 'open_anyway',
+              label: 'Open it anyway',
+              action: 'Open revert',
+              consequence: 'Opens its ChangeRequest; Conductor fixes what its pipeline fails.'
             },
-            { value: 'Stop', description: `Nothing is opened, and ${ref}'s change stays on ${original.targetBranch}.` }
+            {
+              id: 'stop',
+              label: 'Stop',
+              consequence: `Nothing is opened, and ${ref}'s change stays on ${original.targetBranch}.`
+            }
           ],
-          recommended: 'Stop',
-          recommendationReason: 'Failing checks may mean later changes need the change, which a person should look at.',
-          default: null
+          recommendation: {
+            option: 'stop',
+            why: 'Failing checks may mean later changes need the change, which a person should look at.'
+          },
+          unanswered: { waits: true }
         })
 
-        if (going === 'Stop')
-          return {
-            status: 'stopped',
-            reason: `A person stopped the revert: ${head.failing.join(', ')} fail without ${ref}'s change`,
-            dependents,
-            ...shippedIn
-          } satisfies Output
+        switch (going) {
+          case 'stop':
+            return {
+              status: 'stopped',
+              reason: `A person stopped the revert: ${head.failing.join(', ')} fail without ${ref}'s change`,
+              dependents,
+              ...shippedIn
+            } satisfies Output
+          case 'open_anyway':
+            break
+        }
       }
 
       const opened = yield* changeRequest('change-request', {
