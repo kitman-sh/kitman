@@ -11,7 +11,7 @@ import {
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { deploys, releaseCommits, releases, runs } from '@kitman/db'
 import { readableRunAs, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
-import { and, desc, eq, exists, gte, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, exists, gte, inArray, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
@@ -122,6 +122,17 @@ const deployRunAlias = alias(runs, 'deployed_deploy_run')
 
 const deployParentAlias = alias(runs, 'deployed_deploy_parent')
 
+const laterDeployAlias = alias(deploys, 'deployed_later_rollback')
+
+/** Whether a Release Run's own Input or Output names `revision`. */
+export const releaseMentionsRevision = (run: typeof runs.$inferSelect, revision: string) => {
+  const input = RuntimeType.isJsonObject(run.inputJson) ? run.inputJson : {}
+  const output = RuntimeType.isJsonObject(run.outputJson) ? run.outputJson : {}
+  const continues = RuntimeType.isJsonObject(input.continues) ? input.continues : undefined
+
+  return input.revision === revision || continues?.revision === revision || output.revision === revision
+}
+
 /**
  * Finds the newest readable Release containing any of `revisions` that has deployed to any of `targets`, excluding
  * `excludeRunId` (and its direct child deploy Runs). Any Release or Deploy Run the reader may not see is skipped so
@@ -200,7 +211,23 @@ export const revisionDeployedBy = (
               ),
           or(isNull(releases.runId), readableRunAs('deployed_release_run', reader)),
           or(isNull(deploys.runId), readableRunAs('deployed_deploy_run', reader)),
-          or(isNull(deployRunAlias.parentRunId), readableRunAs('deployed_deploy_parent', reader))
+          or(isNull(deployRunAlias.parentRunId), readableRunAs('deployed_deploy_parent', reader)),
+          notExists(
+            tx
+              .select({ id: laterDeployAlias.id })
+              .from(laterDeployAlias)
+              .where(
+                and(
+                  eq(laterDeployAlias.workspaceId, workspaceId),
+                  eq(laterDeployAlias.repoBindingId, repoBindingId),
+                  eq(laterDeployAlias.target, deploys.target),
+                  eq(laterDeployAlias.status, 'rolled_back'),
+                  ne(laterDeployAlias.tag, releases.tag),
+                  sql`(${laterDeployAlias.deployedAt}, ${laterDeployAlias.id}) > (${deploys.deployedAt}, ${deploys.id})`,
+                  readableTeam(laterDeployAlias.teamId, reader)
+                )
+              )
+          )
         )
       )
       .orderBy(desc(deploys.deployedAt), desc(deploys.id))
@@ -216,12 +243,8 @@ export const revisionDeployedBy = (
       row.deployParentLoopId !== null &&
       isReleaseRun({ role: row.deployParentRole, loopId: row.deployParentLoopId })
 
-    const deployRunId =
-      row.deployRunId !== null && row.deployRunId !== excludeRunId && row.deployParentId !== excludeRunId
-        ? row.deployRunId
-        : undefined
-
-    const runId = releaseRunId ?? (parentIsRelease ? row.deployParentId : deployRunId)
+    // Only report a Release Run ID; a standalone Deploy Run is not a Release Run.
+    const runId = releaseRunId ?? (parentIsRelease ? row.deployParentId : undefined)
 
     return {
       ...(runId == null ? undefined : { runId }),

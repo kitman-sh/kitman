@@ -405,6 +405,16 @@ const replacementFacts = (tx: Transaction, row: typeof runs.$inferSelect) =>
     }
   })
 
+const nonFailedReleaseOutputs = new Set([
+  'deployed',
+  'published',
+  'already_released',
+  'rejected',
+  'gate_failed',
+  'not_due',
+  'nothing_to_release'
+])
+
 export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStore => ({
   startRun: (lease, request) =>
     db
@@ -488,11 +498,12 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
         const deployedBy =
           settled &&
           isReleaseRun(row) &&
-          !(
-            row.status === 'completed' &&
-            RuntimeType.isJsonObject(row.outputJson) &&
-            row.outputJson.status === 'deployed'
-          )
+          (row.status !== 'completed' ||
+            !(
+              RuntimeType.isJsonObject(row.outputJson) &&
+              RuntimeType.isString(row.outputJson.status) &&
+              nonFailedReleaseOutputs.has(row.outputJson.status)
+            ))
             ? yield* failedReleaseDeployedBy(tx, row, { person: reader.person })
             : undefined
 

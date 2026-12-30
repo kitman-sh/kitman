@@ -484,6 +484,35 @@ describe('conductor', () => {
     expect(run.steps.map(step => step.name)).toContain('released/release-failed-target')
   })
 
+  it('names the tag without a Run id when a forge-discovered Release deployed via CI event', async () => {
+    const run = await Effect.runPromise(
+      conductorOn([green('h1')], {
+        fullAuto: true,
+        events: {
+          'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
+          'looked/approved': event('change_request.approval', {
+            changeRequestId: 'cr-1',
+            approved: true,
+            source: 'kitman'
+          })
+        },
+        children: { 'released/release': { status: 'deploy_failed', reason: 'Deploy exited 1', tag: 'v1.4.0' } },
+        hostSteps: {
+          'released/release-failed-target': {
+            target: 'production',
+            deployedBy: { tag: 'v1.4.1', target: 'production' }
+          }
+        },
+        answers: { 'released/release-failed': 'Taken over' }
+      })
+    )
+
+    const asked = run.questions.find(question => question.step === 'released/release-failed')
+
+    expect(asked?.prompt).toContain('A later Release (v1.4.1) already deployed this merge to production.')
+    expect(asked?.prompt).not.toContain('undefined')
+  })
+
   it('asks a person when the Release it started did not deploy, and still reports the merge', async () => {
     const run = await Effect.runPromise(
       conductorOn([green('h1')], {
