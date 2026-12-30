@@ -1,7 +1,7 @@
 import { createMitmCA, disposeMitmCA, type MitmCA } from '@anthropic-ai/sandbox-runtime/dist/sandbox/mitm-ca.js'
 import { secureContextFor } from '@anthropic-ai/sandbox-runtime/dist/sandbox/mitm-leaf.js'
 import { serverTlsOn } from '@anthropic-ai/sandbox-runtime/dist/sandbox/tls-terminate-proxy.js'
-import { type RefusedNetworkHost, refusedNetworkHostText } from '@kitman/core'
+import { type RefusedNetworkHost, refusedNetworkHostText, refusedNetworkHostTextForAgent } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import type { Socket } from 'node:net'
 import { runnerAuthorityTrusted } from '../runner-authority'
@@ -19,8 +19,8 @@ const readAnswerWithin = '5 seconds'
 
 const headEnd = '\r\n\r\n'
 
-const answerTo = (request: Buffer, refused: RefusedNetworkHost) => {
-  const text = `${refusedNetworkHostText(refused)}\n`
+const answerTo = (request: Buffer, refused: RefusedNetworkHost, toAgent: boolean) => {
+  const text = `${toAgent ? refusedNetworkHostTextForAgent(refused) : refusedNetworkHostText(refused)}\n`
 
   const head = [
     'HTTP/1.1 403 Forbidden',
@@ -78,12 +78,15 @@ export const refusalAnswers = (authorities: string) => {
     received,
     refused,
     trusted,
+    toAgent,
     accept
   }: {
     readonly socket: Socket
     readonly received: Buffer
     readonly refused: RefusedNetworkHost
     readonly trusted: string | undefined
+    /** The program is in an agent Step's Environment. */
+    readonly toAgent: boolean
     readonly accept: Effect.Effect<void>
   }) =>
     Effect.gen(function* () {
@@ -99,7 +102,7 @@ export const refusalAnswers = (authorities: string) => {
       yield* Effect.callback<void>(resume => {
         if (socket.destroyed) return resume(Effect.void)
         socket.once('close', () => resume(Effect.void))
-        program.end(answerTo(request, refused))
+        program.end(answerTo(request, refused, toAgent))
         program.resume()
       }).pipe(Effect.timeoutOption(readAnswerWithin))
     }).pipe(

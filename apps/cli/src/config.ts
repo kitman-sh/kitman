@@ -1,7 +1,7 @@
 import { guard } from '@kitman/core/schema'
 import { createId } from '@kitman/core/id'
 import { decodeJsonString, encodePrettyJsonString } from '@kitman/core/json'
-import type { UserAgentPreferences as UserAgentPreferencesValue } from '@kitman/core'
+import { RunnerExecutionBackend, type UserAgentPreferences as UserAgentPreferencesValue } from '@kitman/core'
 import { UserAgentPreferences } from '@kitman/core/agent-environment'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -10,6 +10,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
+import * as Schema from 'effect/Schema'
 import { CliError } from './errors'
 
 const UserAgentPreferencesValidator = guard(UserAgentPreferences)
@@ -159,6 +160,13 @@ export const stepFittingSkillsFromEnv = Config.String('KITMAN_STEP_FITTING_SKILL
 export const stepOutputOnlyFromEnv = Config.String('KITMAN_STEP_TOOLS').pipe(
   Config.option,
   Effect.map(tools => Option.getOrUndefined(tools) === 'output')
+)
+
+/** KITMAN_STEP_SANDBOX, what a Runner started the agent's Step in. */
+export const stepSandboxFromEnv = Config.String('KITMAN_STEP_SANDBOX').pipe(
+  Config.option,
+  Effect.map(Option.flatMap(Schema.decodeUnknownOption(RunnerExecutionBackend))),
+  Effect.map(Option.getOrUndefined)
 )
 
 /** KITMAN_MCP_CREDENTIAL_NAME, when set. */

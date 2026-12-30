@@ -184,14 +184,16 @@ const toStepAttempt = (stepAttemptId: string) =>
 
 /**
  * The agent Step whose Session is live: claimed by a Runner and not settled. A judge's Session, an `applyChange`
- * Step's and one's launched to leave steers are never steered. `writes` narrows it to a Step with a write checkout of that branch.
+ * Step's and one's launched to leave steers are never steered, unless the agent `asked` for this one. `writes` narrows
+ * it to a Step with a write checkout of that branch.
  */
 export const liveStepAttempt = (
   tx: Transaction,
   runId: string,
   now: Date,
   stepAttemptId?: string,
-  writes?: { readonly repoBindingId: string; readonly branch: string }
+  writes?: { readonly repoBindingId: string; readonly branch: string },
+  asked = false
 ) =>
   tx
     .select({ id: stepAttempts.id })
@@ -211,11 +213,15 @@ export const liveStepAttempt = (
         eq(stepAttempts.status, 'waiting'),
         isNotNull(workUnits.leaseOwnerId),
         gt(workUnits.leaseExpiresAt, now),
-        sql`${stepAttempts.launchJson}->>'steers' IS DISTINCT FROM 'leave'`,
-        or(
-          isNull(stepAttempts.deferredName),
-          and(notLike(stepAttempts.deferredName, 'judgement/%'), notLike(stepAttempts.deferredName, 'apply/%'))
-        )
+        ...(asked
+          ? []
+          : [
+              sql`${stepAttempts.launchJson}->>'steers' IS DISTINCT FROM 'leave'`,
+              or(
+                isNull(stepAttempts.deferredName),
+                and(notLike(stepAttempts.deferredName, 'judgement/%'), notLike(stepAttempts.deferredName, 'apply/%'))
+              )
+            ])
       )
     )
     .orderBy(desc(stepAttempts.createdAt))
@@ -288,6 +294,8 @@ export const sendSteer = (
      * of a Run below it on the same branch. It can wait on a Run that is not running yet, or is blocked.
      */
     readonly branchWriters?: boolean
+    /** It answers what the agent of `stepAttemptId` asked, so it reaches that agent even in a Step that leaves steers. */
+    readonly asked?: boolean
   }
 ) =>
   Effect.gen(function* () {
@@ -344,7 +352,7 @@ export const sendSteer = (
     const live =
       held?.paused === true || waits
         ? undefined
-        : yield* liveStepAttempt(tx, run.id, input.now, input.stepAttemptId, writes)
+        : yield* liveStepAttempt(tx, run.id, input.now, input.stepAttemptId, writes, input.asked)
 
     const [last] = yield* tx
       .select({ sequence: runMessages.sequence })

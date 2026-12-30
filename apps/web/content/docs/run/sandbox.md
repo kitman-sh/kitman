@@ -44,6 +44,17 @@ Or in the repository, reviewed like any change: `network: ['docs.example.com']` 
 
 In a virtual machine, a program that asks for another host over HTTP or HTTPS gets a `403` that names the host, says whether it is not listed or who blocks it, and where a person can allow it. A check's output names each such host too.
 
+An agent in a virtual machine can ask for the host itself, and works on while it waits. You get a Question on its Run with the host and its reason:
+
+| Answer         | Who may give it                                               |
+| -------------- | ------------------------------------------------------------- |
+| This Run       | Whoever may answer the Run's Questions                        |
+| This Team      | Of those, a member of the Team, or a Workspace owner or admin |
+| This Workspace | Of those, a Workspace owner or admin                          |
+| Refuse         | Whoever may answer the Run's Questions                        |
+
+Only a person can answer, in a full-auto Team too. The host opens within seconds, and Kitman tells the agent. A host you refuse isn't asked for again in that Run.
+
 ## Block one
 
 Blocks win over everything:

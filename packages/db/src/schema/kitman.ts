@@ -2894,6 +2894,10 @@ export const questions = pgTable(
     refusedPush: text('refused_push').$type<'working' | 'finished'>(),
     /** The verification whose finished work waits for the answer to its `refused_push`. */
     heldVerificationId: text('held_verification_id'),
+    /** The host an agent asked to reach, which the answer allows or refuses. */
+    networkHost: text('network_host'),
+    /** The attempt that asked for `network_host`, which works on meanwhile and is told the answer. */
+    networkHostStepAttemptId: text('network_host_step_attempt_id'),
     pmMissionId: text('pm_mission_id'),
     /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
     pmTargetDate: date('pm_target_date', { mode: 'string' }),
@@ -2927,6 +2931,9 @@ export const questions = pgTable(
     uniqueIndex('questions_open_deploy_approval_uidx')
       .on(table.approvesDeployId)
       .where(sql`${table.status} = 'open' AND ${table.approvesDeployId} IS NOT NULL`),
+    uniqueIndex('questions_open_network_host_uidx')
+      .on(table.runId, table.networkHost)
+      .where(sql`${table.status} = 'open' AND ${table.networkHost} IS NOT NULL`),
     uniqueIndex('questions_open_held_verification_uidx')
       .on(table.heldVerificationId)
       .where(sql`${table.status} = 'open' AND ${table.heldVerificationId} IS NOT NULL`),

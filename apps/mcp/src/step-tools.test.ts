@@ -13,7 +13,7 @@ import { sha256Hasher } from '@kitman/core/crypto'
 import pm from '../../../kits/software-engineering/src/pm'
 import { McpPlatformLive } from './platform'
 import { createStepMcpServer } from './server'
-import { registerStepTools } from './step-tools'
+import { registerStepTools, type StepToolsInput } from './step-tools'
 import { jsonText } from './test-support'
 
 const credential = mintStepCredential('secret', { stepAttemptId: 'attempt-1', leaseId: 'lease-1', fencingToken: '1' })
@@ -30,7 +30,8 @@ function tools(
   fileRoots?: readonly string[],
   skillsDir?: string,
   fittingSkills?: readonly string[],
-  logDir?: string
+  logDir?: string,
+  sandbox?: StepToolsInput['sandbox']
 ) {
   const requests: Request[] = []
   const handlers = new Map<string, (args: JsonObject) => Promise<CallToolResult>>()
@@ -53,6 +54,7 @@ function tools(
     ...(skillsDir === undefined ? undefined : { skillsDir }),
     ...(fittingSkills === undefined ? undefined : { fittingSkills }),
     ...(logDir === undefined ? undefined : { logDir }),
+    ...(sandbox === undefined ? undefined : { sandbox }),
     fetch: (input, init) => {
       const request = new Request(input, init)
       requests.push(request)
@@ -78,6 +80,58 @@ const question = (status: string, answer?: string) => ({
   prompt: 'Which identity provider?',
   options: ['Okta', 'Entra'],
   ...(answer === undefined ? undefined : { answer: { value: answer } })
+})
+
+describe('request_network_host', () => {
+  const inSandbox = (sandbox: StepToolsInput['sandbox'], respond: (request: Request) => Response) =>
+    tools(respond, undefined, undefined, undefined, undefined, sandbox)
+
+  it.each(['srt', 'docker', 'host', undefined] as const)('is no tool of a Step in %s', sandbox => {
+    const { options } = inSandbox(sandbox, () => Response.json({}))
+
+    expect([...options.keys()]).not.toContain('request_network_host')
+    expect([...options.keys()]).toContain('ask')
+  })
+
+  it.effect.each([
+    [{ result: 'requested' }, 'go on with other work'],
+    [{ result: 'already_allowed' }, 'already reach docs.example.com'],
+    [{ result: 'blocked', level: 'team' }, 'The Team blocks docs.example.com'],
+    [{ result: 'refused' }, 'refused docs.example.com'],
+    [{ result: 'not_available' }, 'cannot ask for a host']
+  ] as const)('asks Kitman once in vm and returns %j without waiting', ([answer, said]) =>
+    Effect.gen(function* () {
+      const { call, requests } = inSandbox('vm', () => Response.json(answer))
+
+      const result = yield* call('request_network_host', {
+        host: 'docs.example.com',
+        reason: 'It holds the API reference.'
+      })
+
+      expect(result.structuredContent).toEqual({ ...answer, next: expect.stringContaining(said) })
+      expect(result.isError).toBeUndefined()
+      expect(result.content).toEqual([{ type: 'text', text: jsonText(result.structuredContent) }])
+      expect(requests.map(request => [request.method, request.url])).toEqual([
+        ['POST', 'https://kitman.test/v1/step-attempts/attempt-1/network-hosts']
+      ])
+      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve())).toEqual({
+        host: 'docs.example.com',
+        reason: 'It holds the API reference.'
+      })
+    })
+  )
+
+  it.effect('says why Kitman takes no such host', () =>
+    Effect.gen(function* () {
+      const { call } = inSandbox('vm', () =>
+        Response.json({ error: { code: 'bad_request', message: 'No such host.' } }, { status: 400 })
+      )
+
+      const result = yield* call('request_network_host', { host: 'https://docs.example.com/x', reason: 'Docs.' })
+
+      expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('No such host.') }] })
+    })
+  )
 })
 
 describe('StepAttempt MCP tools', () => {
