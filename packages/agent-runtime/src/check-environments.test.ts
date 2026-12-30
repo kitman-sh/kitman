@@ -138,6 +138,32 @@ describe("a Runner's check Environments", () => {
     }).pipe(Effect.scoped)
   )
 
+  it.effect('stay left at work when the Engine cannot list them for the next attempt', () =>
+    Effect.gen(function* () {
+      const { engine, make } = yield* left
+      let isAway = false
+
+      const environments = makeCheckEnvironments({
+        engine: {
+          ...engine,
+          list: filter => (isAway ? Effect.fail(new EngineUnavailable({ reason: 'it restarts' })) : engine.list(filter))
+        },
+        runnerId: 'runner-1',
+        noteKey: 'note-key'
+      })
+
+      yield* environments
+        .using({ workUnitId: 'working', kind: 'agent' }, Effect.tap(make('working', 'runner-1', 'agent'), engine.start))
+        .pipe(Effect.tap(environments.carriesOn), Effect.tap(environments.leave('working')), Effect.scoped)
+
+      isAway = true
+      yield* Effect.exit(Effect.scoped(environments.resumed('working')))
+
+      expect(environments.isLeftAtWork('working')).toBe(true)
+      expect(yield* engine.list({})).toMatchObject([{ state: 'running' }])
+    }).pipe(Effect.scoped)
+  )
+
   it.effect('run on while the Engine is away, and end when the attempt of the agent in them is canceled', () =>
     Effect.gen(function* () {
       const { engine, environments, id } = yield* leftAtWork

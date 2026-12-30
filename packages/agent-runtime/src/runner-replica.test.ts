@@ -4059,6 +4059,51 @@ describe('replica signals', () => {
     })
   )
 
+  it.effect.each([
+    { ends: 'its Runner stops', left: true, heartbeat: undefined },
+    { ends: 'Kitman cannot be reached', left: true, heartbeat: new ControlFault({ message: 'unreachable' }) },
+    { ends: 'its lease is revoked', left: false, heartbeat: undefined },
+    { ends: 'Kitman refuses its lease', left: false, heartbeat: staleLease() }
+  ])(
+    'leaves the agent of a Step at work only while its Runner may take it again, when $ends',
+    ({ ends, left, heartbeat }) =>
+      Effect.gen(function* () {
+        const calls: string[] = []
+        const signals = yield* makeReplicaSignals
+
+        const control: RunnerReplicaControl = {
+          heartbeatReplica: () => Effect.void,
+          // SAFETY: a partial WorkUnit fixture; runReplica reads only its id, lease and kind.
+          claim: () => Effect.succeed({ workUnit: { ...work, kind: 'agent_step' } as WorkUnit }),
+          heartbeatWork: () => (heartbeat === undefined ? Effect.void : Effect.fail(heartbeat)),
+          complete: () => Effect.void,
+          releaseUnstarted: () => Effect.void,
+          release: () => Effect.void
+        }
+
+        const run = yield* Effect.forkChild(
+          runReplica(
+            control,
+            {
+              execute: () => Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => void calls.push('stopped')))),
+              leave: workUnitId => Effect.sync(() => void calls.push(`left ${workUnitId}`))
+            },
+            signals
+          )
+        )
+
+        yield* Effect.yieldNow
+
+        if (ends === 'its Runner stops') yield* Fiber.interrupt(run)
+
+        if (ends === 'its lease is revoked') yield* signals.push(LeaseRevoked.make({ workUnitId: 'work-1' }))
+        yield* TestClock.adjust('5 minutes')
+        yield* Effect.exit(Fiber.join(run))
+
+        expect(calls).toEqual(left ? ['left work-1', 'stopped'] : ['stopped'])
+      })
+  )
+
   describe('of a check whose lease was lost', () => {
     const underLease = (leaseId: string) => ({ ...work, lease: { ...work.lease, leaseId } })
 
