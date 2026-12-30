@@ -172,6 +172,26 @@ find "$1" -mindepth 1 -maxdepth 1 ! -path "$2" -exec rm -rf {} +
 cp -a "$3/." "$1/"
 rm -rf "$3"`
 
+/** Bind-mounts the Runner's normal login $2 onto $1/.claude/.credentials.json, once, without following symlinks. */
+const mountLogin = `set -e
+if [ -L "$1/.claude" ]; then
+  echo "refusing symlink at $1/.claude" >&2
+  exit 1
+fi
+if [ ! -L "$1/.claude/.credentials.json" ] && mountpoint -q "$1/.claude/.credentials.json" 2>/dev/null; then
+  exit 0
+fi
+mkdir -p "$1/.claude"
+if [ -L "$1/.claude/.credentials.json" ]; then
+  rm -f "$1/.claude/.credentials.json"
+fi
+if [ ! -e "$1/.claude/.credentials.json" ]; then
+  : >"$1/.claude/.credentials.json"
+  chown -h "$(stat -c %u:%g "$1")" "$1/.claude/.credentials.json"
+fi
+chown -h "$(stat -c %u:%g "$1")" "$1/.claude"
+mount --bind "$2" "$1/.claude/.credentials.json"`
+
 const isCommand = 'p=$(command -v -- "$1") && [ -f "$p" ] && [ -x "$p" ]'
 
 /** A failure of this machine's own, such as of git, loses no Environment, and would recur each time the Step is given back. */
@@ -604,14 +624,7 @@ export const openStepEnvironment = (
 
         if (subscription?.kind === 'normal')
           yield* executed(environment, {
-            command: [
-              'sh',
-              '-c',
-              'set -e; mkdir -p "$1/.claude" && : >"$1/.claude/.credentials.json" && chown "$(stat -c %u:%g "$1")" "$1/.claude" "$1/.claude/.credentials.json" && mount --bind "$2" "$1/.claude/.credentials.json"',
-              'sh',
-              guestHome,
-              `${guestLogin}/${subscription.file}`
-            ],
+            command: ['sh', '-c', mountLogin, 'sh', guestHome, `${guestLogin}/${subscription.file}`],
             user: '0'
           }).pipe(
             Effect.filterOrFail(

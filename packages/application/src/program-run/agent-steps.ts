@@ -2313,6 +2313,7 @@ const holdHarness = (
           reason: sql`CASE WHEN ${end} > ${runnerHarnessHolds.until} THEN excluded.reason ELSE ${runnerHarnessHolds.reason} END`,
           until: sql`greatest(${end}, ${runnerHarnessHolds.until})`,
           quotaResetsAt: sql`greatest(excluded.quota_resets_at, ${runnerHarnessHolds.quotaResetsAt})`,
+          createdAt: sql`CASE WHEN ${lte(runnerHarnessHolds.until, now)} THEN excluded.created_at ELSE ${runnerHarnessHolds.createdAt} END`,
           updatedAt: now
         }
       })

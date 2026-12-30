@@ -524,6 +524,7 @@ grep -rlsF --exclude-dir=proc --exclude-dir=sys --exclude-dir=kitman-login --dev
         expect(outcome).toMatchObject({ status: 'completed' })
         expect(outputs).toEqual(['{"output":{"done":true}}'])
         expect(oauthBodies.some(call => call.includes('/oauth/token') && call.includes(oldRefresh))).toBe(true)
+        expect(seenHeaders.length).toBeGreaterThan(0)
         expect(seenHeaders.every(header => header.auth === `Bearer ${newAccess}` && header.apiKey === undefined)).toBe(
           true
         )

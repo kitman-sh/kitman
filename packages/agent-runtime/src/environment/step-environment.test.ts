@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as Context from 'effect/Context'
+import * as Config from 'effect/Config'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -269,6 +270,7 @@ describe('an Environment for a Step', () => {
           worktree: yield* temporaryDirectory,
           login: { directory: loginDir, file: 'claude.json' },
           launch: { wayIn: 'subscription' },
+          workspaceId: 'workspace-1',
           repoBindingId: 'repo-1',
           snapshots: () => {
             throw new Error('a snapshot was looked for')
@@ -327,6 +329,122 @@ describe('an Environment for a Step', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect('binds a normal login once, skips truncation when already mounted, and rejects or replaces symlinks', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      const loginDir = yield* temporaryDirectory
+      const configDir = yield* temporaryDirectory
+      const stubs = yield* temporaryDirectory
+      const loginFile = `${loginDir}/claude.json`
+      const mountLog = `${stubs}/mounts.log`
+
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      yield* fs.writeFileString(
+        loginFile,
+        encodeJsonStringSync({
+          kind: 'normal',
+          claudeAiOauth: { accessToken: 'sk-ant-oat01-access', refreshToken: 'sk-ant-ort01-refresh' }
+        })
+      )
+      yield* fs.writeFileString(
+        `${stubs}/mountpoint`,
+        '#!/bin/sh\n[ "$1" = "-q" ] && [ -n "$MOUNTED_TARGET" ] && [ "$2" = "$MOUNTED_TARGET" ]\n',
+        { mode: 0o755 }
+      )
+      yield* fs.writeFileString(`${stubs}/mount`, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$MOUNT_LOG"\n', { mode: 0o755 })
+
+      const { bringConfig } = yield* opening(engine, {
+        harnesses: mountedHarnesses,
+        worktree: configDir,
+        configDir,
+        login: { directory: loginDir, file: 'claude.json' },
+        launch: { wayIn: 'subscription' }
+      }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } })))
+
+      yield* bringConfig.pipe(
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+      )
+
+      const script = memory.ran.find(({ command }) => command.join(' ').includes('.claude/.credentials.json'))
+        ?.command[2]
+
+      expect(script).toBeDefined()
+
+      const systemPath = yield* Config.String('PATH')
+
+      const runScript = (home: string, mountedTarget = '') =>
+        Effect.gen(function* () {
+          yield* fs.writeFileString(mountLog, '')
+
+          const error = yield* runCommand('sh', ['-c', script ?? '', 'sh', home, loginFile], {
+            env: {
+              PATH: `${stubs}:${systemPath}`,
+              MOUNTED_TARGET: mountedTarget,
+              MOUNT_LOG: mountLog
+            }
+          }).pipe(Effect.match({ onFailure: failure => failure, onSuccess: () => undefined }))
+
+          const logged = (yield* fs.readFileString(mountLog)).trim()
+
+          return { error, logged }
+        })
+
+      // Fresh home: creates regular mountpoint file and bind-mounts login.
+      const freshHome = yield* temporaryDirectory
+      const fresh = yield* runScript(freshHome)
+      expect(fresh.error).toBeUndefined()
+      expect(yield* fs.stat(`${freshHome}/.claude/.credentials.json`)).toMatchObject({ type: 'File' })
+      expect(fresh.logged).toBe(`--bind ${loginFile} ${freshHome}/.claude/.credentials.json`)
+
+      // Already mounted (parked resume): leaves file contents untouched and does not re-mount.
+      const resumedHome = yield* temporaryDirectory
+      const resumedTarget = `${resumedHome}/.claude/.credentials.json`
+      yield* fs.makeDirectory(`${resumedHome}/.claude`)
+      yield* fs.writeFileString(resumedTarget, 'keep-me')
+      const resumed = yield* runScript(resumedHome, resumedTarget)
+      expect(resumed.error).toBeUndefined()
+      expect(yield* fs.readFileString(resumedTarget)).toBe('keep-me')
+      expect(resumed.logged).toBe('')
+
+      // Existing unmounted regular file: does not truncate it before mounting.
+      const existingHome = yield* temporaryDirectory
+      const existingTarget = `${existingHome}/.claude/.credentials.json`
+      yield* fs.makeDirectory(`${existingHome}/.claude`)
+      yield* fs.writeFileString(existingTarget, 'existing')
+      const existing = yield* runScript(existingHome)
+      expect(existing.error).toBeUndefined()
+      expect(yield* fs.readFileString(existingTarget)).toBe('existing')
+      expect(existing.logged).toBe(`--bind ${loginFile} ${existingTarget}`)
+
+      // Symlink at .credentials.json (even when mountpoint would match): removes symlink, preserves target, mounts.
+      const symlinkHome = yield* temporaryDirectory
+      const outside = yield* temporaryDirectory
+      const sentinel = `${outside}/sentinel`
+      const symlinkTarget = `${symlinkHome}/.claude/.credentials.json`
+      yield* fs.makeDirectory(`${symlinkHome}/.claude`)
+      yield* fs.writeFileString(sentinel, 'sentinel')
+      yield* fs.symlink(sentinel, symlinkTarget)
+      const replaced = yield* runScript(symlinkHome, symlinkTarget)
+      expect(replaced.error).toBeUndefined()
+      expect(yield* fs.readFileString(sentinel)).toBe('sentinel')
+      expect(yield* Effect.flip(fs.readLink(symlinkTarget))).toBeDefined()
+      expect(yield* fs.stat(symlinkTarget)).toMatchObject({ type: 'File' })
+      expect(replaced.logged).toBe(`--bind ${loginFile} ${symlinkTarget}`)
+
+      // Symlink at .claude: refuses without touching target or mounting.
+      const dirSymlinkHome = yield* temporaryDirectory
+      const outsideDir = yield* temporaryDirectory
+      yield* fs.symlink(outsideDir, `${dirSymlinkHome}/.claude`)
+      const refusedDir = yield* runScript(dirSymlinkHome)
+      expect(refusedDir.error?.message).toContain('refusing symlink')
+      expect(yield* fs.readDirectory(outsideDir)).toEqual([])
+      expect(refusedDir.logged).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('mounts no login and looks for a snapshot when the Step does not use a subscription', () =>
     Effect.gen(function* () {
       const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
@@ -340,6 +458,7 @@ describe('an Environment for a Step', () => {
         worktree: yield* temporaryDirectory,
         login: { directory: '/nowhere/logins/runner-1', file: 'claude.json' },
         launch: { wayIn: 'api_key' },
+        workspaceId: 'workspace-1',
         repoBindingId: 'repo-1',
         snapshots: () => {
           looked = true
