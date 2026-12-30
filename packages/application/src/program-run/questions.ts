@@ -50,6 +50,12 @@ import { type DeliveryGrantRow, liveDeliveryGrantIn } from '../mission-delivery-
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
+import {
+  answerUndeliverableFeedbackIn,
+  isUndeliverableFeedbackDeferred,
+  parseUndeliverableFeedbackDeferred,
+  undeliverableFeedbackKind
+} from '../undeliverable-feedback-questions'
 import { allowThroughQuestionIn } from '../network-host-questions'
 import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
 import { drivingPmIn, runningRun } from './driving-pm'
@@ -731,7 +737,13 @@ const declaredSchema = (question: Parameters<QuestionsStore['putQuestion']>[1]) 
     return problem === undefined ? read.schema : yield* declarationRefused(problem)
   })
 
-export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: StoreContext): QuestionsStore => ({
+export const questionsStore = ({
+  db,
+  noticed,
+  feedbackFiler,
+  taskCommands,
+  ...context
+}: StoreContext): QuestionsStore => ({
   putQuestion: (lease, question) =>
     db
       .transaction(tx =>
@@ -740,6 +752,12 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           const run = yield* requireGranted(tx, lease, 'ask')
 
           if (question.questions === 'refuse') return yield* needsDecision(question.prompt)
+
+          if (isUndeliverableFeedbackDeferred(question.deferredName))
+            return yield* new ApplicationError(
+              'reserved_deferred_name',
+              `The deferred name prefix "${undeliverableFeedbackKind}/" is reserved for Kitman`
+            )
 
           const requestedBy = run.triggerJson.metadata.requestedByUserId
           const now = yield* currentDate
@@ -906,7 +924,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
       .pipe(noticed),
   openQuestion: (lease, step, { timeoutMillis, ...question }) =>
     Effect.map(
-      questionsStore({ db, noticed, feedbackFiler, ...context }).putQuestion(lease, {
+      questionsStore({ db, noticed, feedbackFiler, taskCommands, ...context }).putQuestion(lease, {
         ...question,
         step,
         deferredName: `open_question/${step}`,
@@ -928,7 +946,8 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
               ...(input.byAgent === true ? { byAgent: true } : undefined),
               idempotencyKey: input.idempotencyKey
             },
-            feedbackFiler
+            feedbackFiler,
+            taskCommands
           )
         )
         .pipe(noticed)
@@ -938,7 +957,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
       // After the answer commits, so a retry with its idempotency key files what a failure here left unfiled.
       if (answered.split !== undefined)
-        yield* planTasksStore({ db, noticed, feedbackFiler, ...context }).fileApprovedSplit(answered.id)
+        yield* planTasksStore({ db, noticed, feedbackFiler, taskCommands, ...context }).fileApprovedSplit(answered.id)
 
       return answered
     }),
@@ -1407,7 +1426,13 @@ const movesTargetDate = (question: QuestionRow, answer: string) => {
 }
 
 /** Answers the Question, resolving its deferred and offering its Run again. */
-const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackFiler?: ConfirmedFeedbackFilerValue) =>
+const answerIn = (
+  tx: Transaction,
+  questionId: string,
+  answer: Answer,
+  feedbackFiler?: ConfirmedFeedbackFilerValue,
+  taskCommands?: StoreContext['taskCommands']
+) =>
   Effect.gen(function* () {
     const [asked] = yield* tx
       .select({
@@ -1548,6 +1573,21 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
       confirms === null
         ? undefined
         : yield* confirmThroughQuestionIn(tx, { ...question, confirmsFeedbackDraftId: confirms }, answer, feedbackFiler)
+
+    const undeliverable =
+      question.stepKey === undeliverableFeedbackKind && question.deferredName !== null
+        ? parseUndeliverableFeedbackDeferred(question.deferredName)
+        : undefined
+
+    if (undeliverable !== undefined) {
+      if (taskCommands === undefined)
+        return yield* new ApplicationError(
+          'task_commands_unavailable',
+          'Task commands are required to answer an undeliverable Feedback Question'
+        )
+
+      yield* answerUndeliverableFeedbackIn(tx, question, undeliverable, answer, taskCommands)
+    }
 
     const now = yield* currentDate
 
