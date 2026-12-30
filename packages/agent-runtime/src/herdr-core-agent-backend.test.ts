@@ -3362,6 +3362,18 @@ describe("a Step's Secrets", () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.live('tells Kitman MCP that the Step is in an Environment', () =>
+    Effect.gen(function* () {
+      const started: (readonly string[])[] = []
+
+      yield* ranInEnvironment({
+        preflight: ({ args }) => Effect.sync(() => void started.push(args))
+      })
+
+      expect(started).toEqual([expect.arrayContaining(['KITMAN_STEP_SANDBOX=vm'])])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
   it.live("gives a Step in an Environment its own key in the place of the Runner's", () =>
     Effect.gen(function* () {
       const { memory } = yield* ranInEnvironment({
@@ -4211,6 +4223,7 @@ describe('herdr-core Agent Backend Kit setup', () => {
             KITMAN_STEP_CREDENTIAL: 'ksa1.credential',
             KITMAN_API_URL: 'https://kitman.test',
             KITMAN_STEP_WORKSPACE: '/runner/worktree/task-1',
+            KITMAN_STEP_SANDBOX: 'host',
             KITMAN_STEP_LOG_DIR: expect.stringMatching(/\/kitman-harness-[^/]+\/tmp$/u)
           },
           {

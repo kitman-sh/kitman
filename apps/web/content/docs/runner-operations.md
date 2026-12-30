@@ -106,6 +106,8 @@ kitman network-host list --run <run>
 kitman network-host remove docs.example.com --run <run>
 ```
 
+An agent Step in `vm` can ask for a host it was refused, with a reason, and goes on with other work. Its Run then shows a Question that only a person can answer: allow the host for this Run, this Team or this Workspace, by the rules above, or refuse it. The Question closes when the Run settles.
+
 A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a Run's, a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. Neither a repository nor a Run can block. Kitman's own hosts can't be blocked, nor can the model hosts of the Harnesses your Runners offer: Kitman refuses and says why. For a Harness that works with many model providers, such as Pi, that is every provider Kitman supports in it. Remove a block of a model host before you add a Harness that needs it.
 
 In `srt` and `docker`, a change to what Kitman allows or blocks holds from the next Step or check on. Work that runs in `vm` has it from its next connection: a connection that is already open goes on when its host is removed, and is closed when its host is blocked.

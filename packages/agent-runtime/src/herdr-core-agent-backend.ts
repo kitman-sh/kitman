@@ -958,6 +958,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         attempt: request.attempt,
         agent,
         workspace,
+        sandbox: request.sandbox.backend,
         ...(request.workspace.pathPrefix === undefined ? undefined : { pathPrefix: request.workspace.pathPrefix }),
         home: options.home,
         ...(environment === undefined
