@@ -1,8 +1,11 @@
 import { describe, expect, it } from '@effect/vitest'
-import type { WorkUnitHold } from '@kitman/core'
+import { NetworkHost, type WorkUnitHold } from '@kitman/core'
 import type { ReportedEnvironmentEnd } from '@kitman/core/runner-environment'
 import * as Context from 'effect/Context'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as TestClock from 'effect/testing/TestClock'
 import { makeCheckEnvironments } from './check-environments'
@@ -43,6 +46,7 @@ const left = Effect.gen(function* () {
     engine,
     make,
     kill: memory.kill,
+    spec: memory.spec,
     environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
     units: Effect.map(engine.list({}), found => found.map(({ work }) => work.workUnitId))
   }
@@ -132,7 +136,7 @@ describe("a Runner's check Environments", () => {
       return { ...context, id }
     })
 
-  it.effect('are resumed for the attempt that carries on, and deleted as it ends', () =>
+  it.effect('are resumed for the attempt whose agent carries on, and deleted as it ends', () =>
     Effect.gen(function* () {
       const { engine, environments, id, units } = yield* parked('answered')
 
@@ -143,9 +147,136 @@ describe("a Runner's check Environments", () => {
         expect(yield* environments.resumed('answered')).toBeUndefined()
         yield* environments.sweep(() => Effect.succeed([{ workUnitId: 'answered', state: 'settled' }]))
         expect(yield* units).toEqual(['answered'])
+        yield* environments.carriesOn(id)
       }).pipe(Effect.scoped)
 
       expect(yield* units).toEqual([])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect.each([
+    { name: 'is given back', end: Effect.void },
+    { name: 'fails', end: Effect.fail('the Engine is away') }
+  ])('are paused again when the attempt $name before its agent started', ({ end }) =>
+    Effect.gen(function* () {
+      const { engine, environments, id } = yield* parked('answered')
+      yield* Effect.exit(Effect.scoped(Effect.andThen(environments.resumed('answered'), end)))
+
+      expect(yield* engine.list({})).toMatchObject([{ id, state: 'paused' }])
+      expect(yield* environments.resumed('answered')).toBe(id)
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect.each([
+    { name: 'deleted when the attempt is canceled', isLeft: false, states: [] },
+    { name: 'paused again when its Runner stops', isLeft: true, states: ['paused'] }
+  ])('are $name before its agent started', ({ isLeft, states }) =>
+    Effect.gen(function* () {
+      const { engine, environments } = yield* parked('answered')
+      const isResumed = yield* Deferred.make<void>()
+
+      const attempt = yield* environments
+        .resumed('answered')
+        .pipe(
+          Effect.andThen(Deferred.succeed(isResumed, undefined)),
+          Effect.andThen(Effect.never),
+          Effect.scoped,
+          Effect.forkChild
+        )
+
+      yield* Deferred.await(isResumed)
+
+      if (isLeft) yield* environments.leave('answered')
+      yield* Fiber.interrupt(attempt)
+
+      expect((yield* engine.list({})).map(({ state }) => state)).toEqual(states)
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('reach nothing from before they are resumed until they are given a network', () =>
+    Effect.gen(function* () {
+      const { engine, id, spec } = yield* parked('answered')
+      yield* engine.setNetwork(id, { allowed: [NetworkHost.make('removed.test')], blocked: [] })
+      let resumedWith: unknown
+
+      const environments = makeCheckEnvironments({
+        engine: {
+          ...engine,
+          resume: environment =>
+            Effect.suspend(() => {
+              resumedWith = spec(environment)?.network
+
+              return engine.resume(environment)
+            })
+        },
+        runnerId: 'runner-1',
+        noteKey: 'note-key'
+      })
+
+      yield* environments.resumed('answered')
+      expect(resumedWith).toEqual({ allowed: [], blocked: [] })
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are kept running when they cannot be paused, until a sweep pauses them', () =>
+    Effect.gen(function* () {
+      const { engine, make, units } = yield* left
+      let isFull = true
+
+      const environments = makeCheckEnvironments({
+        engine: {
+          ...engine,
+          pause: environment =>
+            isFull
+              ? Effect.fail(new EngineRefused({ operation: 'pause an Environment', reason: 'the disk is full' }))
+              : engine.pause(environment)
+        },
+        runnerId: 'runner-1',
+        noteKey: 'note-key'
+      })
+
+      const work = { workUnitId: 'asking', kind: 'agent' } as const
+
+      yield* environments
+        .using(work, Effect.tap(make('asking', 'runner-1', 'agent'), engine.start))
+        .pipe(Effect.flatMap(environments.park), Effect.scoped)
+      const sweep = environments.sweep(() => Effect.succeed([{ workUnitId: 'asking', state: 'held' }]))
+      yield* sweep
+      expect(yield* units).toEqual(['asking'])
+      expect(yield* engine.list({})).toMatchObject([{ state: 'running' }])
+
+      isFull = false
+      yield* sweep
+      expect(yield* engine.list({})).toMatchObject([{ state: 'paused' }])
+      expect(yield* environments.resumed('asking')).toBeDefined()
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are reported lost, with why, when they end while an agent carries on in them', () =>
+    Effect.gen(function* () {
+      const { environments, id, kill } = yield* parked('answered')
+      const reported: ReportedEnvironmentEnd[] = []
+
+      yield* Effect.gen(function* () {
+        yield* environments.resumed('answered')
+
+        const work = yield* Effect.exit(
+          Effect.scoped(
+            Effect.gen(function* () {
+              yield* environments.takeUp('answered', id)
+              yield* environments.carriesOn(id)
+              yield* kill(id, 'out_of_memory')
+
+              return yield* new CheckEnvironmentLost({ reason: 'its VM ended' })
+            })
+          )
+        )
+
+        expect(Exit.isFailure(work)).toBe(true)
+      }).pipe(Effect.scoped)
+
+      yield* environments.report(ends => Effect.sync(() => void reported.push(...ends)))
+      expect(reported).toMatchObject([{ environment: id, end: 'lost', loss: 'out_of_memory', carriedOn: true }])
     }).pipe(Effect.scoped)
   )
 

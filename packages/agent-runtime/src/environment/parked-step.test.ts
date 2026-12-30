@@ -6,10 +6,10 @@ import * as Layer from 'effect/Layer'
 import { kitmanTestImage } from '../check-engine.test-support'
 import { makeCheckEnvironments } from '../check-environments'
 import { environmentRoot } from '../environment-shell'
-import { Engine, GiB } from './engine'
+import { Engine, EngineUnavailable, GiB } from './engine'
 import { engineFiles } from './engine-files'
 import { makeInMemoryEngine } from './in-memory-engine.test-support'
-import { parkedStep, parkStep } from './parked-step'
+import { noteForParking, parkedStep } from './parked-step'
 
 const note = {
   sessionId: 'session-1',
@@ -44,7 +44,8 @@ const parked = Effect.gen(function* () {
     )
 
     yield* engine.start(id)
-    yield* parkStep(runner, id, note)
+    yield* noteForParking(runner, id, note)
+    yield* runner.environments.park(id)
 
     return id
   }).pipe(Effect.scoped)
@@ -65,6 +66,22 @@ describe('a Step parked in its Environment', () => {
         expect(yield* parkedStep(restarted(), 'attempt-2')).toBeUndefined()
         expect(yield* parkedStep(restarted(), 'attempt-1')).toMatchObject({ ...note, environment })
         expect(yield* engine.list({})).toMatchObject([{ id: environment, state: 'running' }])
+      })
+    )
+  )
+
+  it.effect('is parked still, with its work, when its note cannot be read as the Engine is away', () =>
+    provided(
+      Effect.gen(function* () {
+        const { engine, environment, restarted } = yield* parked
+        const runner = restarted()
+        const away = { ...engine, readFile: () => Effect.fail(new EngineUnavailable({ reason: 'it restarts' })) }
+
+        expect(yield* Effect.flip(Effect.scoped(parkedStep({ ...runner, engine: away }, 'attempt-1')))).toMatchObject({
+          engineAway: true
+        })
+        expect(yield* engine.list({})).toMatchObject([{ id: environment, state: 'paused' }])
+        expect(yield* parkedStep(restarted(), 'attempt-1')).toMatchObject({ environment })
       })
     )
   )

@@ -13,8 +13,9 @@ import {
   submitted,
   work
 } from './agent-step-executor.test-support'
-import { CommandFailed, runCommand } from './command'
+import { runCommand } from './command'
 import type { ParkedStep } from './environment/parked-step'
+import { CheckEnvironmentLost } from './environment-shell'
 
 const answer = 'You asked: “Which one?” The answer: “The blue one.”'
 
@@ -172,12 +173,7 @@ describe.concurrent('a Step in an Environment that waits on a person', () => {
 
   it.live.each([
     { name: 'its files are not those it began with', tree: 'another tree', copySessions: undefined },
-    { name: 'its session is not in it', tree: undefined, copySessions: () => Effect.void },
-    {
-      name: 'its session cannot be read',
-      tree: undefined,
-      copySessions: () => Effect.fail(new CommandFailed({ command: 'docker', reason: 'exit code 1' }))
-    }
+    { name: 'its session is not in it', tree: undefined, copySessions: () => Effect.void }
   ])('starts over, and its Environment is deleted, when $name', ({ tree, copySessions }) =>
     Effect.gen(function* () {
       const origin = yield* forge
@@ -195,6 +191,25 @@ describe.concurrent('a Step in an Environment that waits on a person', () => {
       expect(session?.notes).toEqual([answer])
       expect(session).not.toHaveProperty('transcript')
       expect(session).not.toHaveProperty('parkedIn')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('is given back, and its Environment is not deleted, when its session cannot be read now', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      const revision = (yield* runCommand('git', ['-C', origin, 'rev-parse', 'HEAD'])).trim()
+      const discarded: string[] = []
+      const unread = new CheckEnvironmentLost({ reason: 'exit code 1' })
+
+      const error = yield* Effect.flip(
+        answered(origin, {
+          ...kept({ revision, tree: yield* treeAt(origin) }, discarded),
+          copySessions: () => Effect.fail(unread)
+        })
+      )
+
+      expect(error).toBe(unread)
+      expect(discarded).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 })

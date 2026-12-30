@@ -1363,7 +1363,7 @@ export type StepSession = {
   readonly configDir?: string
   /** What the agent is told on carrying on, after what it is told first. */
   readonly notes?: readonly string[]
-  /** Asked as the agent is stopped: whether its Environment is kept, paused, until a person answered. */
+  /** Asked once the agent was stopped: whether its Environment is kept, paused, until a person answered. */
   readonly parks?: Effect.Effect<boolean>
   /** The commit the workspace was checked out at. */
   readonly revision?: string
@@ -2617,10 +2617,9 @@ const carriedOnIn = (
 
     const home = dockerHome(configDir)
 
-    const transcript = yield* parked.copySessions(home).pipe(
-      Effect.andThen(findSession(adapter, { home, confinedTo: configDir, worktree, id: parked.sessionId })),
-      Effect.catch(({ message }) => Effect.as(Effect.logWarning('parked_session_unread', message), undefined))
-    )
+    yield* parked.copySessions(home)
+
+    const transcript = yield* findSession(adapter, { home, confinedTo: configDir, worktree, id: parked.sessionId })
 
     if (transcript === undefined) return yield* Effect.as(parked.discard('its session is not in it'), undefined)
 
@@ -3143,8 +3142,8 @@ const stepAttempt =
 
       const canPark = backend === 'vm' ? input.parkedStep !== undefined : checkpoints !== undefined
 
-      // Stopping an agent to park it is the Runner's choice, so it stays running until a checkpoint holds its work, or in
-      // `vm`, where its Environment does, for as long as it asks.
+      // Stopping an agent to park it is the Runner's choice, so it stays running until a checkpoint holds its work. In
+      // `vm` its Environment holds it.
       const parks = Effect.gen(function* () {
         const kept = yield* Effect.uninterruptible(takeCheckpoint(false)).pipe(
           Effect.as(true),

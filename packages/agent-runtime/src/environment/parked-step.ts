@@ -1,7 +1,7 @@
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { CheckEnvironments } from '../check-environments'
-import { endedBy, environmentRoot } from '../environment-shell'
+import { endedBy, environmentRoot, lost } from '../environment-shell'
 import type { EngineValue } from './engine'
 import type { EngineFiles } from './engine-files'
 import { copySessions } from './step-sessions'
@@ -30,17 +30,16 @@ const noteMax = 64 * 1024
 
 type Kept = { readonly engine: EngineValue; readonly environments: CheckEnvironments }
 
-/** Pauses the Environment of an agent Step that waits on a person, and keeps it for its next attempt. */
-export const parkStep = ({ engine, environments }: Kept, environment: string, note: ParkedNote) =>
+/** Notes in the Environment of an agent Step what its next attempt needs, before there is any work in it to lose. */
+export const noteForParking = ({ engine, environments }: Kept, environment: string, note: ParkedNote) =>
   Effect.gen(function* () {
-    const text = yield* Schema.encodeEffect(ParkedNoteJson)(note)
-    yield* engine.writeFile(environment, noteFile, new TextEncoder().encode(environments.sign(environment, text)))
-    yield* environments.park(environment)
+    const text = yield* Effect.orDie(Schema.encodeEffect(ParkedNoteJson)(note))
+    yield* lost(engine.writeFile(environment, noteFile, new TextEncoder().encode(environments.sign(environment, text))))
   })
 
 /**
- * Resumes the Environment an attempt's Step was parked in, which is deleted as the scope ends unless the Step is parked
- * again. Undefined when it is gone, so the Step starts over.
+ * Resumes the Environment an attempt's Step was parked in, which stays parked until the attempt's agent starts in it.
+ * Undefined when it is gone, so the Step starts over.
  */
 export const parkedStep = (
   { engine, environments, files }: Kept & { readonly files: EngineFiles },
@@ -78,7 +77,7 @@ export const parkedStep = (
       ...note,
       environment,
       /** Copies the Harness's sessions to `home` of this machine. */
-      copySessions: (home: string) => copySessions({ files, environment, guestHome: note.home, home }),
+      copySessions: (home: string) => lost(copySessions({ files, environment, guestHome: note.home, home })),
       /** Deletes it, so that the Step starts over. */
       discard
     }

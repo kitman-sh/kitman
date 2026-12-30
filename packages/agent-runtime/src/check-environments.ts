@@ -6,6 +6,7 @@ import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
+import * as Semaphore from 'effect/Semaphore'
 import type { WorkUnitHold } from '@kitman/core'
 import {
   type EnvironmentLoss,
@@ -13,7 +14,7 @@ import {
   reportedEnvironmentEndsMax
 } from '@kitman/core/runner-environment'
 import { CheckEnvironmentLost, checkEnvironmentKinds } from './check-environment'
-import type { EngineValue, Environment, EnvironmentKind } from './environment/engine'
+import { type EngineValue, type Environment, type EnvironmentKind, noNetwork } from './environment/engine'
 import { endedBy } from './environment-shell'
 
 /**
@@ -67,12 +68,12 @@ const isAbandoned = (hold: WorkUnitHold | undefined, waits: Duration.Duration) =
 
 export type CheckEnvironments = ReturnType<typeof makeCheckEnvironments>
 
-/** Whether a later attempt carries on in an Environment of `kind`; work of any other kind starts over. */
+/** Whether a later attempt carries on in any Environment of `kind` that is left, not only in one it was parked in. */
 const isCarriedOn = (kind: Environment['work']['kind']) => kind === 'check'
 
 /**
- * The Environments of a Runner's checks, commands, agents and programs. Those of checks outlive the process that made
- * them. One process has one of these.
+ * The Environments of a Runner's checks, commands, agents and programs. Those of checks, and of parked agent Steps,
+ * outlive the process that made them. One process has one of these.
  */
 export const makeCheckEnvironments = ({
   engine,
@@ -86,8 +87,13 @@ export const makeCheckEnvironments = ({
 }) => {
   const inUse = new Map<string, Use>()
   const leaving = new Set<string>()
-  /** Those paused for an agent Step that waits on a person, until an attempt at it has resumed them. */
-  const parked = new Set<string>()
+  /**
+   * Those that alone hold the work of an agent Step that waited on a person: `waiting` for an attempt at it, or
+   * `resumed` by one whose agent has yet to start.
+   */
+  const parked = new Map<string, 'waiting' | 'resumed'>()
+  /** Held while a sweep pauses one, and while an attempt looks for its own. */
+  const parking = Semaphore.makeUnsafe(1)
   /** How many Environments of each kind are being made for whom: the Engine may list one before `inUse` has it. */
   const making = new Map<string, number>()
   /** When a sweep first found each test VM, by its Environment. */
@@ -144,9 +150,9 @@ export const makeCheckEnvironments = ({
         )
 
   const deleted = (environment: string) =>
-    engine.remove(environment).pipe(
+    Effect.sync(() => void parked.delete(environment)).pipe(
+      Effect.andThen(engine.remove(environment)),
       Effect.tap(() => Effect.sync(() => notRemoved.delete(environment))),
-      Effect.andThen(Effect.sync(() => void parked.delete(environment))),
       Effect.catch(({ message }) => {
         notRemoved.add(environment)
 
@@ -165,6 +171,20 @@ export const makeCheckEnvironments = ({
       undefined
     )
 
+  /** Ends the use of one that is parked by pausing it. When it cannot be paused it runs on, and a sweep tries again. */
+  const paused = (environment: string) =>
+    engine.pause(environment).pipe(
+      Effect.catchTag('EnvironmentLost', () => remove(environment)),
+      Effect.catch(({ message }) =>
+        Effect.logWarning('parked_environment_not_paused', { environment, reason: message })
+      ),
+      Effect.ensuring(Effect.sync(() => inUse.delete(environment)))
+    )
+
+  /** Whether an attempt was canceled, rather than stopped with its Runner, before its agent started in a parked one. */
+  const isCanceled = (workUnitId: string | undefined, environment: string, exit: Exit.Exit<unknown, unknown>) =>
+    parked.get(environment) === 'resumed' && Exit.hasInterrupts(exit) && !isLeft(workUnitId, exit)
+
   /** Ends the use of one, unless it was removed before. */
   const release = (
     { workUnitId, kind }: { readonly workUnitId: string | undefined; readonly kind: OwnEnvironmentKind },
@@ -174,7 +194,7 @@ export const makeCheckEnvironments = ({
     Effect.gen(function* () {
       if (!inUse.has(environment)) return
 
-      if (parked.has(environment)) return void inUse.delete(environment)
+      if (parked.has(environment) && !isCanceled(workUnitId, environment, exit)) return yield* paused(environment)
 
       const lost = lossIn(exit)
       const left = isCarriedOn(kind) && isLeft(workUnitId, exit)
@@ -186,7 +206,8 @@ export const makeCheckEnvironments = ({
     })
 
   /** Whether an attempt at an agent Step, by whichever process of the Runner, can carry on in one. */
-  const isParked = ({ id, state, work }: Environment) => work.kind === 'agent' && (state === 'paused' || parked.has(id))
+  const isParked = ({ id, state, work }: Environment) =>
+    work.kind === 'agent' && !notRemoved.has(id) && (state === 'paused' || parked.has(id))
 
   const removeUnused = (found: readonly Environment[]) =>
     Effect.forEach(
@@ -246,41 +267,37 @@ export const makeCheckEnvironments = ({
         found.filter(isUnused).flatMap(({ state, work }) => (state === 'running' ? (work.workUnitId ?? []) : []))
       )
     ]),
-    /** Pauses one in use by an agent Step, which is then kept as its use ends, for the attempt that carries on in it. */
-    park: (environment: string) =>
-      Effect.andThen(
-        engine.pause(environment),
-        Effect.sync(() => void parked.add(environment))
-      ),
+    /** Has one in use by an agent Step paused as its use ends, and kept for the attempt that carries on in it. */
+    park: (environment: string) => Effect.sync(() => void parked.set(environment, 'waiting')),
     /**
-     * Resumes the one an agent Step was parked in, in use as those of `using` are; undefined when there is none, or it
-     * cannot be resumed. It stays parked while the Engine or Egress is away.
+     * Resumes the one an agent Step was parked in, for the scope; undefined when there is none, or it cannot be resumed.
+     * It reaches nothing until it is given a network, and stays parked until `carriesOn`: a scope that ends before
+     * pauses it again, unless the attempt was canceled.
      */
     resumed: (workUnitId: string) =>
       Effect.uninterruptibleMask(restore =>
         Effect.gen(function* () {
-          const listed = yield* restore(engine.list({ runnerId, kind: 'agent', workUnitId })).pipe(
-            Effect.mapError(endedBy)
-          )
+          leaving.delete(workUnitId)
 
-          const found = listed.find(environment => isUnused(environment) && isParked(environment))
+          const id = yield* Effect.map(
+            restore(engine.list({ runnerId, kind: 'agent', workUnitId })).pipe(Effect.mapError(endedBy)),
+            listed => {
+              const found = listed.find(environment => isUnused(environment) && isParked(environment))
 
-          if (found === undefined) return undefined
+              if (found === undefined) return undefined
+              inUse.set(found.id, { workUnitId, carriedOn: true })
+              parked.set(found.id, 'resumed')
 
-          const { id } = found
+              return found.id
+            }
+          ).pipe(parking.withPermits(1))
 
-          inUse.set(id, { workUnitId, carriedOn: true })
-          parked.add(id)
+          if (id === undefined) return undefined
           yield* Effect.addFinalizer(exit => release({ workUnitId, kind: 'agent' }, id, exit))
 
-          return yield* restore(engine.resume(id)).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                parked.delete(id)
-
-                return id
-              })
-            ),
+          // What an earlier attempt left running in it may not reach what only that attempt was allowed.
+          return yield* restore(Effect.andThen(engine.setNetwork(id, noNetwork), engine.resume(id))).pipe(
+            Effect.as(id),
             Effect.catchTags({
               EngineUnavailable: endedBy,
               EgressUnavailable: endedBy,
@@ -290,6 +307,13 @@ export const makeCheckEnvironments = ({
           )
         })
       ),
+    /** Ends the use of one that `resumed` gave with this scope, if that ends first: it sees how the agent's work ended. */
+    takeUp: (workUnitId: string, environment: string) =>
+      Effect.addFinalizer(exit => release({ workUnitId, kind: 'agent' }, environment, exit)),
+    /** Says that the agent of an attempt started in one that `resumed` gave, which is then deleted as its use ends. */
+    carriesOn: (environment: string) => Effect.sync(() => void parked.delete(environment)),
+    /** Whether one is kept as its use ends. */
+    isKept: (environment: string) => parked.has(environment),
     remove,
     /** Deletes one that no work ran in, and reports no end of it. */
     discard: deleted,
@@ -377,13 +401,24 @@ export const makeCheckEnvironments = ({
         if (carriedOn.length === 0) return
         const holds = yield* holdsOf([...new Set(carriedOn.flatMap(({ work }) => work.workUnitId ?? []))])
 
-        yield* removeUnused(
-          carriedOn.filter(({ work }) =>
-            isAbandoned(
-              holds.find(hold => hold.workUnitId === work.workUnitId),
-              work.kind === 'agent' ? parkedEnvironmentTime : unclaimedEnvironmentTime
-            )
+        const isGivenUp = ({ work }: Environment) =>
+          isAbandoned(
+            holds.find(hold => hold.workUnitId === work.workUnitId),
+            work.kind === 'agent' ? parkedEnvironmentTime : unclaimedEnvironmentTime
           )
+
+        yield* removeUnused(carriedOn.filter(isGivenUp))
+
+        yield* Effect.forEach(
+          carriedOn.filter(environment => environment.state === 'running' && !isGivenUp(environment)),
+          environment =>
+            Effect.suspend(() => {
+              if (!isUnused(environment) || !parked.has(environment.id)) return Effect.void
+              inUse.set(environment.id, { workUnitId: environment.work.workUnitId, carriedOn: false })
+
+              return paused(environment.id)
+            }).pipe(Effect.uninterruptible, parking.withPermits(1)),
+          { discard: true }
         )
       })
   }

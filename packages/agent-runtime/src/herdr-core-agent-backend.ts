@@ -1333,7 +1333,13 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           : ({ status: 'unreported', reason: 'herdr_unavailable' } as const)
       )
 
-    const terminal = yield* Effect.result(launchTerminal)
+    // A launch whose answer was lost may have left a Harness in the Environment that the Step was parked in.
+    const removeLeftTerminals =
+      request.launch.session?.parkedIn === undefined
+        ? Effect.void
+        : call(connection => removeAttemptTerminals(connection, attempt.id, options.teardownDelayMs))
+
+    const terminal = yield* Effect.result(Effect.andThen(removeLeftTerminals, launchTerminal))
 
     if (Result.isFailure(terminal))
       return yield* Effect.flatMap(
@@ -1530,6 +1536,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       if (Result.isFailure(first)) return first.failure
 
       // The Harness's first status, not its terminal, shows it started.
+      if (environment !== undefined) yield* environment.started
+
       if (request.launched !== undefined) yield* request.launched
 
       const brief = firstMessage(request.launch, workspace, launch.systemBrief === true)

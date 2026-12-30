@@ -27,7 +27,7 @@ import { defaultEnvironmentImage } from './environment-image'
 import { environmentBundle } from './environment-trust'
 import { type EnvironmentHarnesses, HarnessArchiveChanged, HarnessUnavailable } from './harnesses'
 import { herdrCoreProgram } from './herdr-core-program'
-import { type ParkedStep, parkStep } from './parked-step'
+import { noteForParking, type ParkedStep } from './parked-step'
 import { stepCheckout, stepCheckoutIn } from './step-checkout'
 import { followSessions, sessions } from './step-sessions'
 
@@ -120,6 +120,13 @@ const settle = `set -e
 mkdir -p "$2" "$1/home"
 cp -a "$1/home/." "$HOME/"
 rm -rf "$1/home"`
+
+/** Gives the config directory $1 the files of $3, and keeps the agent's temporary files in $2, which its session names. */
+const replaceConfig = `set -e
+mkdir -p "$1"
+find "$1" -mindepth 1 -maxdepth 1 ! -path "$2" -exec rm -rf {} +
+cp -a "$3/." "$1/"
+rm -rf "$3"`
 
 const isCommand = 'p=$(command -v -- "$1") && [ -f "$p" ] && [ -x "$p" ]'
 
@@ -277,9 +284,14 @@ export const openStepEnvironment = (
 
     /** The Environment an earlier attempt was parked in, with the hosts this one may reach. */
     const keptIn = (parked: ParkedStep) =>
-      Effect.as(lost(engine.setNetwork(parked.environment, network)), {
-        ...parked,
-        checkout: stepCheckoutIn(engine, shell, parked.environment, step.worktree).changedFrom(parked.checkout?.tree)
+      Effect.gen(function* () {
+        yield* environments.takeUp(step.attemptId, parked.environment)
+        yield* lost(engine.setNetwork(parked.environment, network))
+
+        return {
+          ...parked,
+          checkout: stepCheckoutIn(engine, shell, parked.environment, step.worktree).changedFrom(parked.checkout?.tree)
+        }
       })
 
     const { session } = step.launch
@@ -287,6 +299,19 @@ export const openStepEnvironment = (
     const { environment, checkout, harness, kitman, env } = yield* parkedIn === undefined ? made : keptIn(parkedIn)
 
     const [guestHome = '', guestPath = ''] = (yield* own(environment, prepare, environmentRoot)).split('\n')
+
+    if (session?.parks !== undefined && parkedIn === undefined)
+      yield* noteForParking({ engine, environments }, environment, {
+        sessionId: session.id,
+        ...(session.revision === undefined || checkout.tree === undefined
+          ? undefined
+          : { checkout: { revision: session.revision, tree: checkout.tree } }),
+        home: guestHome,
+        harness,
+        kitman,
+        env
+      })
+
     // The core has to outlive each connection to it, so none of them may be what starts it.
     yield* own(environment, '"$1" ls --json >/dev/null 2>&1', herdrCore)
 
@@ -349,32 +374,17 @@ export const openStepEnvironment = (
 
     let isFinished = false
 
-    /** Whether the Environment is kept for the Step's next attempt, with what the agent changed in it. */
-    const isParked = Effect.gen(function* () {
-      if (isFinished || session?.parks === undefined || !(yield* session.parks)) return false
-      yield* updateSessions
-
-      yield* parkStep({ engine, environments }, environment, {
-        sessionId: session.id,
-        ...(session.revision === undefined || checkout.tree === undefined
-          ? undefined
-          : { checkout: { revision: session.revision, tree: checkout.tree } }),
-        home: guestHome,
-        harness,
-        kitman,
-        env
-      })
-
-      return true
-    }).pipe(
-      Effect.catch(({ message }) =>
-        Effect.as(Effect.logWarning('step_not_parked', { attempt: step.attemptId, reason: message }), false)
-      )
-    )
-
     // An attempt that is stopped may have its Output in, and its workspace delivered.
     yield* Effect.addFinalizer(() =>
-      Effect.flatMap(isParked, parked => (parked ? Effect.void : finished)).pipe(
+      Effect.gen(function* () {
+        if (!isFinished && session?.parks !== undefined && (yield* session.parks)) {
+          yield* updateSessions
+
+          return yield* environments.park(environment)
+        }
+
+        if (!environments.isKept(environment)) yield* finished
+      }).pipe(
         Effect.catch(error =>
           Effect.andThen(
             Effect.logWarning('environment_change_not_brought_back', {
@@ -395,6 +405,8 @@ export const openStepEnvironment = (
       harness,
       launch,
       core: connection,
+      /** Says that the agent started, which has the Environment deleted as the attempt ends unless it is parked again. */
+      started: environments.carriesOn(environment),
       setHosts: (allowed: readonly string[]) =>
         allowed.every(host => hosts.includes(host))
           ? Effect.void
@@ -415,15 +427,19 @@ export const openStepEnvironment = (
       }),
       /** Brings the Step's config directory and its home in, and has the Harness's sessions followed from then on. */
       bringConfig: Effect.gen(function* () {
-        if (parkedIn !== undefined) yield* own(environment, 'rm -rf "$1"', guestConfigDir)
+        const name = guestConfigDir.slice(environmentRoot.length + 1)
 
-        yield* bringDirectory(
-          environment,
-          step.configDir,
-          guestConfigDir.slice(environmentRoot.length + 1),
+        if (parkedIn === undefined) yield* bringDirectory(environment, step.configDir, name)
+        else {
+          const [parts, next] = [`${environmentRoot}/parts`, `${guestConfigDir}-next`]
+          // An attempt that could not start its agent may have left part of a transfer.
+          yield* own(environment, 'rm -rf "$@"', parts, next)
           // The kept Environment has the sessions themselves, and these are copies of them.
-          parkedIn === undefined ? [] : [`--exclude=.${homeHere.slice(step.configDir.length)}/${sessions}`]
-        )
+          yield* bringDirectory(environment, step.configDir, `${name}-next`, [
+            `--exclude=.${homeHere.slice(step.configDir.length)}/${sessions}`
+          ])
+          yield* own(environment, replaceConfig, guestConfigDir, attemptTempDirectory(guestConfigDir), next)
+        }
 
         yield* own(environment, settle, guestConfigDir, attemptTempDirectory(guestConfigDir))
         updateSessions = (yield* followSessions({ files, environment, guestHome, home: homeHere })).lastUpdate

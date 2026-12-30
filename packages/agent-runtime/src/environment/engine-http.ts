@@ -27,6 +27,7 @@ import {
   EnvironmentKind,
   EnvironmentLost,
   type EnvironmentNetwork,
+  noNetwork,
   type EnvironmentSpec,
   type EnvironmentState,
   type EnvironmentWork,
@@ -79,8 +80,6 @@ const Machine = Schema.Struct({
 })
 
 type Machine = typeof Machine.Type
-
-const noNetwork: EnvironmentNetwork = { allowed: [], blocked: [] }
 
 const Machines = Schema.Struct({ machines: Schema.Array(Machine) })
 
