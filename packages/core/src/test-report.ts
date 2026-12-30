@@ -851,7 +851,7 @@ type CommandWord = {
 
 const escapableInDoubleQuotes = new Set(['"', '\\', '$', '`', '\n'])
 
-const operatorChars = new Set([';', '|', '&'])
+const operatorChars = new Set([';', '|', '&', '\n', '(', ')'])
 
 const isOperatorAt = (command: string, at: number) => {
   const char = command[at] ?? ''
@@ -861,8 +861,8 @@ const isOperatorAt = (command: string, at: number) => {
   return char !== '&' || (!/[<>]/u.test(command[at - 1] ?? '') && command[at + 1] !== '>')
 }
 
-/** Splits `command` into POSIX shell words with their exact source spans. */
-const commandWordsOf = (command: string): readonly CommandWord[] => {
+/** Splits `command` into POSIX shell words with their exact source spans; undefined on unclosed quotes or comments. */
+const commandWordsOf = (command: string): readonly CommandWord[] | undefined => {
   const found: CommandWord[] = []
   let value: string | undefined
   let start = 0
@@ -890,13 +890,7 @@ const commandWordsOf = (command: string): readonly CommandWord[] => {
       continue
     }
 
-    if (char === undefined || /\s/u.test(char)) {
-      ended(at)
-
-      continue
-    }
-
-    if (isOperatorAt(command, at)) {
+    if (char !== undefined && isOperatorAt(command, at)) {
       ended(at)
       const opStart = at
       let operator = char
@@ -906,6 +900,14 @@ const commandWordsOf = (command: string): readonly CommandWord[] => {
 
       continue
     }
+
+    if (char === undefined || /\s/u.test(char)) {
+      ended(at)
+
+      continue
+    }
+
+    if (value === undefined && char === '#') return undefined
 
     const starting = value === undefined
 
@@ -920,12 +922,28 @@ const commandWordsOf = (command: string): readonly CommandWord[] => {
     else value += char
   }
 
-  return found
+  return quote !== undefined ? undefined : found
 }
 
-const titleFilterFlags = new Set(['-t', '--testNamePattern', '--test-name-pattern', '-g', '--grep', '-k', '-run'])
+type TestRunner = 'vitest' | 'jest' | 'bun' | 'mocha' | 'pytest' | 'go'
 
-const goTitleFilterFlags = new Set(['-run', '--run'])
+const runnerFilterFlags: Record<TestRunner, ReadonlySet<string>> = {
+  vitest: new Set(['-t', '--testNamePattern', '--test-name-pattern']),
+  jest: new Set(['-t', '--testNamePattern', '--test-name-pattern']),
+  bun: new Set(['-t', '--test-name-pattern', '--testNamePattern']),
+  mocha: new Set(['-g', '--grep']),
+  pytest: new Set(['-k']),
+  go: new Set(['-run', '--run'])
+}
+
+const directRunnerPatterns: readonly (readonly [TestRunner, RegExp])[] = [
+  ['vitest', /^vitest(?:\.(?:sh|[cm]?[jt]s))?$/u],
+  ['jest', /^jest(?:\.(?:sh|[cm]?[jt]s))?$/u],
+  ['mocha', /^mocha(?:\.(?:sh|[cm]?[jt]s))?$/u],
+  ['pytest', /^(?:pytest|py\.test)(?:\.sh)?$/u]
+]
+
+const scriptRunnerPattern = /(?<![A-Za-z0-9])(vitest|jest|mocha|pytest)(?![A-Za-z0-9])/gu
 
 const testCommandValueFlags = new Set([
   '--filter',
@@ -993,13 +1011,161 @@ const isSingleTestFile = (word: CommandWord) => {
 
 const commandProgramName = (word: CommandWord | undefined) => word?.value.split('/').at(-1)
 
-const commandArgsFrom = (words: readonly CommandWord[]) => {
+const runnerFromName = (name: string | undefined): TestRunner | undefined =>
+  name === undefined ? undefined : directRunnerPatterns.find(([, pattern]) => pattern.test(name))?.[0]
+
+const runnerFromScript = (script: string | undefined): TestRunner | undefined => {
+  if (script === undefined) return undefined
+  const direct = runnerFromName(script)
+
+  if (direct !== undefined) return direct
+
+  const matches = new Set(
+    [...script.matchAll(scriptRunnerPattern)].flatMap(match => {
+      const runner = runnerFromName(match[1])
+
+      return runner === undefined ? [] : [runner]
+    })
+  )
+
+  return matches.size === 1 ? [...matches][0] : undefined
+}
+
+const skipFlags = (words: readonly CommandWord[], from: number, valueFlags: ReadonlySet<string>) => {
+  let at = from
+
+  while (at < words.length) {
+    const word = words[at]
+
+    if (word === undefined || !isCommandFlag(word)) return at
+
+    if (word.value === '--') return at + 1
+    at += !word.value.includes('=') && valueFlags.has(word.value) ? 2 : 1
+  }
+
+  return at
+}
+
+type CommandRunner = { readonly runner: TestRunner; readonly from: number; readonly viaScript: boolean }
+
+const testRunnerOf = (words: readonly CommandWord[]): CommandRunner | undefined => {
   const program = words.findIndex(word => !/^[A-Za-z_]\w*=/u.test(word.value))
 
-  if (!commandShells.has(commandProgramName(words[program]) ?? '')) return program + 1
-  const script = words.findIndex((word, index) => index > program && !isCommandFlag(word))
+  if (program === -1) return undefined
+  const name = commandProgramName(words[program])
 
-  return script === -1 ? words.length : script + 1
+  if (name === undefined) return undefined
+
+  if (commandShells.has(name)) {
+    let at = program + 1
+
+    while (at < words.length) {
+      const word = words[at]
+
+      if (word === undefined || !isCommandFlag(word)) break
+
+      if (/^-[^-]*c/u.test(word.value)) return undefined
+      at++
+    }
+
+    const runner = runnerFromName(commandProgramName(words[at]))
+
+    return runner === undefined ? undefined : { runner, from: at + 1, viaScript: false }
+  }
+
+  if (name === 'go') {
+    const next = words[program + 1]
+
+    return next !== undefined && !next.quoted && next.value === 'test'
+      ? { runner: 'go', from: program + 2, viaScript: false }
+      : undefined
+  }
+
+  const direct = runnerFromName(name)
+
+  if (direct !== undefined) return { runner: direct, from: program + 1, viaScript: false }
+
+  if (name === 'bun') {
+    const at = skipFlags(words, program + 1, testCommandValueFlags)
+    const sub = words[at]
+
+    if (sub === undefined || sub.quoted) return undefined
+
+    if (sub.value === 'test') return { runner: 'bun', from: at + 1, viaScript: false }
+
+    if (sub.value === 'run' || sub.value === 'run-script') {
+      const script = skipFlags(words, at + 1, testCommandValueFlags)
+      const runner = runnerFromScript(words[script]?.value)
+
+      return runner === undefined ? undefined : { runner, from: script + 1, viaScript: true }
+    }
+
+    if (sub.value === 'x') {
+      const target = skipFlags(words, at + 1, testCommandValueFlags)
+      const runner = runnerFromName(commandProgramName(words[target]))
+
+      return runner === undefined ? undefined : { runner, from: target + 1, viaScript: false }
+    }
+
+    const runner = runnerFromName(commandProgramName(sub))
+
+    return runner === undefined ? undefined : { runner, from: at + 1, viaScript: false }
+  }
+
+  if (name === 'bunx' || name === 'npx' || name === 'node') {
+    const target = skipFlags(words, program + 1, testCommandValueFlags)
+    const runner = runnerFromName(commandProgramName(words[target]))
+
+    return runner === undefined ? undefined : { runner, from: target + 1, viaScript: false }
+  }
+
+  if (name === 'npm' || name === 'pnpm' || name === 'yarn') {
+    const at = skipFlags(words, program + 1, testCommandValueFlags)
+    const sub = words[at]
+
+    if (sub === undefined || sub.quoted) return undefined
+
+    if (sub.value === 'run' || sub.value === 'run-script') {
+      const script = skipFlags(words, at + 1, testCommandValueFlags)
+      const runner = runnerFromScript(words[script]?.value)
+
+      return runner === undefined ? undefined : { runner, from: script + 1, viaScript: true }
+    }
+
+    if (sub.value === 'exec' || sub.value === 'dlx') {
+      const target = skipFlags(words, at + 1, testCommandValueFlags)
+      const runner = runnerFromName(commandProgramName(words[target]))
+
+      return runner === undefined ? undefined : { runner, from: target + 1, viaScript: false }
+    }
+
+    const runner = runnerFromScript(sub.value)
+
+    if (runner === undefined) return undefined
+
+    return { runner, from: at + 1, viaScript: runnerFromName(sub.value) === undefined }
+  }
+
+  if (/^python3?(?:\.\d+)?$/u.test(name)) {
+    const flag = words[program + 1]
+    const mod = words[program + 2]
+
+    return flag !== undefined && !flag.quoted && flag.value === '-m' && runnerFromName(mod?.value) === 'pytest'
+      ? { runner: 'pytest', from: program + 3, viaScript: false }
+      : undefined
+  }
+
+  if (name === 'uv' || name === 'poetry') {
+    const sub = words[program + 1]
+
+    if (sub === undefined || sub.quoted || sub.value !== 'run') return undefined
+    const target = skipFlags(words, program + 2, testCommandValueFlags)
+    const runner = runnerFromName(commandProgramName(words[target]))
+
+    return runner === undefined ? undefined : { runner, from: target + 1, viaScript: false }
+  }
+
+  return undefined
 }
 
 const withoutSpan = (command: string, start: number, end: number) => {
@@ -1013,23 +1179,48 @@ type FoundTitleFilter = { readonly words: readonly number[]; readonly start: num
 
 const findTitleFilter = (
   words: readonly CommandWord[],
-  flags: ReadonlySet<string>
+  from: number,
+  flags: ReadonlySet<string>,
+  valueFlags: ReadonlySet<string>,
+  allowAfterDoubleDash = false
 ): FoundTitleFilter | null | undefined => {
-  const found = words.flatMap((word, index): (FoundTitleFilter | null)[] => {
+  const found: FoundTitleFilter[] = []
+  let seenDoubleDash = false
+
+  for (let index = from; index < words.length; index++) {
+    const word = words[index]
+
+    if (word === undefined) continue
+
+    if (!word.quoted && word.value === '--') {
+      if (!allowAfterDoubleDash || seenDoubleDash) break
+      seenDoubleDash = true
+
+      continue
+    }
+
+    if (!word.quoted && !word.value.includes('=') && valueFlags.has(word.value)) {
+      index++
+
+      continue
+    }
+
     const flag = flagNameOf(word.value)
 
-    if (word.quoted || !flags.has(flag)) return []
+    if (word.quoted || !flags.has(flag)) continue
     const inline = word.value.includes('=')
     const value = inline ? { ...word, value: word.value.slice(flag.length + 1) } : words[index + 1]
 
-    return value === undefined || value.operator || value.value.trim() === '' || (!inline && isCommandFlag(value))
-      ? [null]
-      : [{ words: inline ? [index] : [index, index + 1], start: word.start, end: value.end }]
-  })
+    if (value === undefined || value.operator || value.value.trim() === '' || (!inline && isCommandFlag(value))) {
+      return null
+    }
 
-  const [only] = found
+    found.push({ words: inline ? [index] : [index, index + 1], start: word.start, end: value.end })
 
-  return found.length > 1 ? null : only
+    if (!inline) index++
+  }
+
+  return found.length > 1 ? null : found[0]
 }
 
 const commandOperands = (
@@ -1052,19 +1243,24 @@ const commandOperands = (
 
 /**
  * `command` with its test-name filter removed, so the whole test file (or Go package) it names runs; undefined when
- * `command` runs no single filtered test file, has shell operators, or already has no filter to remove.
+ * `command` runs no single filtered test file, has shell operators, comments, unclosed quotes, an unrecognized runner,
+ * or already has no filter to remove.
  */
 export const unfilteredTestCommand = (command: string): string | undefined => {
   const words = commandWordsOf(command)
 
-  if (words.some(word => word.operator)) return undefined
-  const from = commandArgsFrom(words)
+  if (words === undefined || words.some(word => word.operator)) return undefined
+  const detected = testRunnerOf(words)
 
-  if (commandProgramName(words[from - 1]) === 'go' && words[from]?.value === 'test') {
-    const filter = findTitleFilter(words, goTitleFilterFlags)
+  if (detected === undefined) return undefined
+  const { runner, from, viaScript } = detected
+  const flags = runnerFilterFlags[runner]
+
+  if (runner === 'go') {
+    const filter = findTitleFilter(words, from, flags, goCommandValueFlags)
 
     if (filter == null) return undefined
-    const packages = commandOperands(words, from + 1, filter, goCommandValueFlags).filter(word => !isCommandFlag(word))
+    const packages = commandOperands(words, from, filter, goCommandValueFlags).filter(word => !isCommandFlag(word))
     const [only] = packages
 
     return only === undefined || packages.length !== 1 || only.value.includes('...')
@@ -1072,7 +1268,7 @@ export const unfilteredTestCommand = (command: string): string | undefined => {
       : withoutSpan(command, filter.start, filter.end)
   }
 
-  const filter = findTitleFilter(words, titleFilterFlags)
+  const filter = findTitleFilter(words, from, flags, testCommandValueFlags, viaScript)
 
   if (filter === null) return undefined
   const files = commandOperands(words, from, filter, testCommandValueFlags).filter(isSingleTestFile)
@@ -1086,7 +1282,7 @@ export const unfilteredTestCommand = (command: string): string | undefined => {
     return next === '' || next === command ? undefined : next
   }
 
-  if (fileWord.quoted || !fileWord.value.includes('::')) return undefined
+  if (runner !== 'pytest' || fileWord.quoted || !fileWord.value.includes('::')) return undefined
   const at = command.indexOf('::', fileWord.start)
   const filePart = fileWord.value.slice(0, fileWord.value.indexOf('::'))
 

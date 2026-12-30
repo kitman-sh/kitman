@@ -1101,7 +1101,9 @@ describe('unfilteredTestCommand', () => {
     ["pytest tests/test_a.py -k 'test_foo'", 'pytest tests/test_a.py'],
     ['pytest tests/test_a.py::TestSuite::test_foo -v', 'pytest tests/test_a.py -v'],
     ["go test ./pkg -run '^TestRefund$'", 'go test ./pkg'],
-    ["FOO=1 sh vitest.sh pkg/totals.test.ts -t 'counts a refund'", 'FOO=1 sh vitest.sh pkg/totals.test.ts']
+    ["FOO=1 sh vitest.sh pkg/totals.test.ts -t 'counts a refund'", 'FOO=1 sh vitest.sh pkg/totals.test.ts'],
+    ["bun run test:vitest pkg/totals.test.ts -- -t 'foo'", 'bun run test:vitest pkg/totals.test.ts --'],
+    ["python3 -m pytest tests/test_a.py -k 'test_foo'", 'python3 -m pytest tests/test_a.py']
   ])('removes the test-name filter from %s', (command, expected) => {
     expect(unfilteredTestCommand(command)).toBe(expected)
   })
@@ -1114,6 +1116,19 @@ describe('unfilteredTestCommand', () => {
     'vitest run pkg/totals.test.ts -t --bail',
     "vitest run pkg/totals.test.ts -t 'a' -t 'b'",
     "bun run db:migrate && vitest run pkg/totals.test.ts -t 'a'",
+    "vitest run pkg/totals.test.ts -t 'foo'\necho done",
+    "(vitest run pkg/totals.test.ts -t 'foo')",
+    'vitest run pkg/totals.test.ts # -t foo',
+    "vitest run pkg/totals.test.ts -t 'foo",
+    'vitest run pkg/totals.test.ts -t "foo',
+    'mocha test/a.test.js -t 5000',
+    'rspec spec/a_spec.rb -t slow',
+    'node tool.mjs -t 5000 fixtures/test.json',
+    'vitest run pkg/totals.test.ts -g foo',
+    'vitest run pkg/totals.test.ts -k foo',
+    'bun run --filter -t test:vitest pkg/totals.test.ts',
+    'vitest run pkg/totals.test.ts -- -t foo',
+    'node tool.mjs fixtures/test_a.py::test_foo',
     "git grep 'foo'",
     "go test ./... -run '^TestFoo$'",
     "vitest run pkg/a.test.ts pkg/b.test.ts -t 'a'"
