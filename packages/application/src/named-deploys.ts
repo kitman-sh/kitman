@@ -11,7 +11,7 @@ import {
 } from '@kitman/db'
 import { sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
-import { existsPerRow, resolvesRevisions, runnerServesRepository } from './runner-eligibility'
+import { existsPerRow, runnerServesRepository, takenBesideSlots } from './runner-eligibility'
 
 /** Leaves a cut-off Runner time to stop its deploy. */
 const deployLossGraceMillis = 30_000
@@ -66,7 +66,7 @@ export const isNamedDeploy = (workUnitId: AnyPgColumn | SQL, runnerId?: AnyPgCol
 export const runsBesideSlots = (workUnitId: AnyPgColumn | SQL, replicaId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
   SELECT 1 FROM ${runnerReplicas} JOIN ${runners} ON ${runners.id} = ${runnerReplicas.runnerId}
   WHERE ${runnerReplicas.id} = ${replicaId} AND (
-    ((${runners.capabilitiesJson}->>'resolveBesideSlots')::boolean IS TRUE AND ${resolvesRevisions(workUnitId)})
+    ((${runners.capabilitiesJson}->>'resolveBesideSlots')::boolean IS TRUE AND ${takenBesideSlots(workUnitId)})
     OR ((${runners.capabilitiesJson}->>'unnamedDeployBesideSlots')::boolean IS TRUE AND ${isDeploy(workUnitId)})
     OR ${isNamedDeploy(workUnitId, runners.id)}
   )

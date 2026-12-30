@@ -65,6 +65,14 @@ export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) =>
     WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
   `)
 
+/** The Work Unit `workUnitId` names is a `resolveRevisions` or `profileChange` Step, which takes none of a Runner's slots. */
+export const takenBesideSlots = (workUnitId: AnyPgColumn | SQL) =>
+  existsPerRow(sql`
+    SELECT 1 FROM ${runVerifications}
+    WHERE ${runVerifications.id} = ${workUnitId}
+      AND (${runVerifications.resolveJson} IS NOT NULL OR ${runVerifications.profileChangeJson} IS NOT NULL)
+  `)
+
 /** Runner `runnerId` takes any work, rather than only what its role names. */
 export const takesAnyWork = (runnerId: string) => sql<boolean>`NOT EXISTS (
   SELECT 1 FROM ${runners} AS claiming WHERE claiming.id = ${runnerId} AND claiming.role IS NOT NULL

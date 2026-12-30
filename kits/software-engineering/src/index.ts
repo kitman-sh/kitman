@@ -1,3 +1,4 @@
+import allowHost from './allow-host'
 import { Approved, ApprovalRefused, approved, ChangesWanted, LeftToPerson } from './approved'
 import backport from './backport'
 import {
@@ -298,6 +299,7 @@ import tidy, { NothingWorthIt, Surveyed, surveyed, Tidied, tidied } from './tidy
 
 /** The Kit's Loops, by id; a fork spreads the one it replaces. */
 export const loops = {
+  'allow-host': allowHost,
   backport,
   build,
   deploy,
@@ -681,6 +683,7 @@ export {
 }
 
 export {
+  allowHost,
   backport,
   build,
   deploy,

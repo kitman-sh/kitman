@@ -294,6 +294,7 @@ export type RunnerCapability =
   | 'versions'
   | 'command'
   | 'profile'
+  | 'profileChange'
   | 'isolate'
   | 'applyChange'
   | 'finishedWork'
@@ -352,6 +353,7 @@ const capabilityWords: Record<RunnerCapability, string> = {
   versions: 'version reads',
   command: 'commands',
   profile: 'work that reads kitman.config.ts',
+  profileChange: 'reads of what a change does to kitman.config.ts',
   isolate: 'isolated checks',
   applyChange: 'applyChange Steps',
   finishedWork: 'Steps whose finished work waits to be pushed'

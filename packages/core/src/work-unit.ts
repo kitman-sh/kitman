@@ -669,6 +669,37 @@ export const Train = Schema.Struct({
 /** Compares two revisions' histories, running no checks. */
 export const CompareSpec = Schema.Struct({ base: CompareRevision, head: CompareRevision })
 
+/** Reads how the Repository Profile differs between two revisions, running no checks. */
+export const ProfileChangeSpec = Schema.Struct({ base: CompareRevision, head: CompareRevision })
+
+export type ProfileChangeSpec = (typeof ProfileChangeSpec)['Type']
+
+/** The most key paths, and the most files, a profile change lists, and the most characters of each. */
+export const profileChangeMax = { count: 500, length: 1000 } as const
+
+const ProfileChangeText = Schema.String.check(Schema.isMaxLength(profileChangeMax.length))
+
+/**
+ * How `head` changed the Repository Profile since it left the base branch. `base` is the commit it left at, so what
+ * the base branch gained since is no part of it.
+ */
+export const ProfileChange = Schema.Struct({
+  base: FullCommitSha,
+  head: FullCommitSha,
+  /** The key paths that differ, such as `checks.test`; a host is `network["host"]`, wherever it is listed. */
+  changed: Schema.Array(
+    Schema.Struct({ path: ProfileChangeText, change: Schema.Literals(['added', 'removed', 'changed']) })
+  ).check(Schema.isMaxLength(profileChangeMax.count)),
+  /** The files changed, from the repository's root. */
+  files: Schema.Array(ProfileChangeText).check(Schema.isMaxLength(profileChangeMax.count)),
+  /** The one `kitman.config.ts` the Profile at `head` is read from; left out when none applies there. */
+  config: Schema.optionalKey(ProfileChangeText),
+  /** The Kit's config at `base` that is where the repository's own would go, or that `config` replaced. */
+  kitConfig: Schema.optionalKey(ProfileChangeText)
+})
+
+export type ProfileChange = (typeof ProfileChange)['Type']
+
 /** The most commits two compared revisions may differ by, both sides together, so a Runner's report stays small. */
 export const compareCommitMax = 100_000
 
@@ -846,8 +877,9 @@ export const CommandResult = Schema.Union([
  * Runs the repository's checks at a revision with no agent, and where it left `baseline`, the default branch when left
  * out; or, with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
- * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `command`, runs one
- * of the repository's commands at the revision.
+ * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `profileChange`, reads how
+ * the Repository Profile differs between two revisions; or, with `command`, runs one of the repository's commands at the
+ * revision.
  */
 export const VerificationWorkUnit = Schema.Struct({
   kind: Schema.Literal('verification'),
@@ -873,6 +905,7 @@ export const VerificationWorkUnit = Schema.Struct({
   deploy: Schema.optionalKey(DeployWork),
   versions: Schema.optionalKey(VersionsSpec),
   compare: Schema.optionalKey(CompareSpec),
+  profileChange: Schema.optionalKey(ProfileChangeSpec),
   train: Schema.optionalKey(TrainSpec),
   command: Schema.optionalKey(CommandWork),
   /** Its command or train is finished and held, as the forge refused the push: the Runner pushes it and runs nothing. */
@@ -1182,6 +1215,7 @@ export const VerificationEvidence = Schema.Struct({
   /** The Run's whole change once a command's change is pushed, as Oversight reads an agent Step's. */
   boundary: Schema.optionalKey(BoundaryChange),
   history: Schema.optionalKey(CommitHistory),
+  profileChange: Schema.optionalKey(ProfileChange),
   train: Schema.optionalKey(Train)
 })
 

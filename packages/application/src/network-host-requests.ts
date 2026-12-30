@@ -14,7 +14,7 @@ import { and, eq, isNotNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { lockEventWaits } from './event-waits'
-import { networkHostAnswers } from './network-host-questions'
+import { networkHostAnswersIn } from './network-host-questions'
 import { blockingLevelOf, effectiveNetworkHosts } from './network-host.store'
 import type { Transaction } from './program-journal'
 import { announceQuestionWithPmTurnIn } from './program-run/questions'
@@ -35,7 +35,7 @@ const askIn = (tx: Transaction, run: RunRow, attempt: Asker, { host, reason }: N
     const id = createId()
     const deferredName = `network-host/${id}`
     const requestedBy = run.triggerJson.metadata.requestedByUserId
-    const answers = networkHostAnswers(run)
+    const answers = yield* networkHostAnswersIn(tx, run)
     const inOneLine = reason.trim().replace(/\s+/gu, ' ')
 
     const [stored] = yield* tx

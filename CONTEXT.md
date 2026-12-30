@@ -834,7 +834,7 @@ What a Work Unit mostly uses, which decides the Runner slots it takes. `io` work
 
 ## Verification
 
-A Work Unit that runs a repository's checks against a head, and its baseline when needed, and records the evidence. A Verification takes a `compute` slot of its Runner unless it declares another [Resource Class](#resource-class). A `resolveRevisions` Step is leased as one but runs no check: a Runner claims it beside its slots, so it never waits behind checks. So is a [Deploy](#deploy), whether or not its [Deploy Target](#deploy-target) names Runners ([ADR-0137](docs/adr/0137-run-every-deploy-beside-a-runners-slots.md)).
+A Work Unit that runs a repository's checks against a head, and its baseline when needed, and records the evidence. A Verification takes a `compute` slot of its Runner unless it declares another [Resource Class](#resource-class). A `resolveRevisions` or `profileChange` Step is leased as one but runs no check: a Runner claims it beside its slots, so it never waits behind checks. So is a [Deploy](#deploy), whether or not its [Deploy Target](#deploy-target) names Runners ([ADR-0137](docs/adr/0137-run-every-deploy-beside-a-runners-slots.md)).
 
 _Avoid_: check run, verify step
 
@@ -894,7 +894,7 @@ _Avoid_: capacity, slots, for a Runner that starts work by its size
 
 ## Network Host
 
-An address an Environment, or a sandboxed Step or check, may reach beyond Kitman's defaults, or one a Workspace or Team blocks. It is allowed for one Run, a repository, a Team or a Workspace. Allowed adds up over these levels, and blocked wins over all of them. Only a repository can mark one private, which lets its Environments reach that one host at a private address. An agent may ask for one; only a person approves it, and chooses its level. A change applies to a running Environment from its next connection. A connection already open goes on when its host is removed, and is closed when it is blocked; `srt` and `docker` read the list at the start of a Step.
+An address an Environment, or a sandboxed Step or check, may reach beyond Kitman's defaults, or one a Workspace or Team blocks. It is allowed for one Run, a repository, a Team or a Workspace. Allowed adds up over these levels, and blocked wins over all of them. Only a repository can mark one private, which lets its Environments reach that one host at a private address. An agent may ask for one; only a person approves it, and chooses its level. For the repository, that approval opens a ChangeRequest that adds the host to its `kitman.config.ts`, and the host counts for later Runs once a person merges it. A change applies to a running Environment from its next connection. A connection already open goes on when its host is removed, and is closed when it is blocked; `srt` and `docker` read the list at the start of a Step.
 
 ## Policy
 

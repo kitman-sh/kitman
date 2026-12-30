@@ -214,6 +214,7 @@ export const kitmanErrorClasses = [
   'PmSubjectMissing',
   'PrepareFailed',
   'ProcessLockFailed',
+  'ProfileChangeUnread',
   'ProgramRefused',
   'ProgramSandboxFailed',
   'ProjectChanged',
