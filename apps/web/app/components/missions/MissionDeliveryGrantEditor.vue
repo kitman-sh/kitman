@@ -13,7 +13,7 @@ import {
   type ActiveDeliveryGrant,
   type DeliveryCeiling
 } from '~/utils/missions'
-import { deployTargetsAtom } from '~/utils/settings-atoms'
+import { deployTargetsAtom, releaseCommandAtom } from '~/utils/settings-atoms'
 
 const props = defineProps<{
   workspaceId: string
@@ -66,6 +66,61 @@ const targets = computed(() => [
     ...entered.value
   ])
 ])
+
+const allowsRelease = computed(() => ceiling.value === 'tag' || ceiling.value === 'deploy')
+
+const releaseCommandReadsAtom = computed(() => {
+  const { workspaceId, repositories } = props
+
+  return allowsRelease.value
+    ? Atom.make(get =>
+        repositories.map(({ repoBindingId, repository }) => ({
+          repository,
+          read: get(releaseCommandAtom(workspaceId)(repoBindingId))
+        }))
+      )
+    : Atom.make(() => [])
+})
+
+const releaseCommandReads = useAtomValue(() => releaseCommandReadsAtom.value)
+
+const releaseCommandViews = computed(() =>
+  releaseCommandReads.value.map(({ repository, read }) => ({ repository, view: readView(read) }))
+)
+
+const configuredReleaseCommands = computed(() =>
+  releaseCommandViews.value.flatMap(({ repository, view }) => {
+    const command = readValue(view)?.releaseCommand
+
+    return command?.status === 'configured'
+      ? [{ repository, command: command.command, directory: command.directory, configFile: command.configFile }]
+      : []
+  })
+)
+
+const unreadReleaseCommands = computed(() =>
+  releaseCommandViews.value.flatMap(({ repository, view }) => {
+    if (view.state === 'failed') return [{ repository, reason: view.message }]
+
+    const command = readValue(view)?.releaseCommand
+
+    return command?.status === 'unread' ? [{ repository, reason: command.reason }] : []
+  })
+)
+
+const releaseCommandDisclosure = computed(() => {
+  const entries = configuredReleaseCommands.value.map(({ repository, command, directory, configFile }) => {
+    const where = directory === undefined ? `from ${configFile}` : `in ${directory}, from ${configFile}`
+
+    return `${repository} runs \`${command}\` (${where})`
+  })
+
+  return `${entries.join('; ')}. Activating this ${ceiling.value} grant allows running commands.release without asking.`
+})
+
+const unreadReleaseCommandText = computed(() =>
+  unreadReleaseCommands.value.map(({ repository, reason }) => `${repository} (${reason})`).join('; ')
+)
 
 const choose = (target: string, on: boolean) => {
   const others = chosen.value.filter(name => name !== target)
@@ -211,6 +266,24 @@ onMounted(() => form.value?.querySelector<HTMLElement>('[role="radio"][data-stat
     <UFormField label="End date (optional)" name="delivery-grant-end" help="It lasts through this day." :error="endDayError">
       <UInput v-model="endDay" type="date" :min="localDay(new Date())" :disabled="save.pending.value" />
     </UFormField>
+    <UAlert
+      v-if="allowsRelease && configuredReleaseCommands.length > 0"
+      color="warning"
+      variant="soft"
+      icon="i-lucide-terminal"
+      title="This grant allows running commands.release"
+      :description="releaseCommandDisclosure"
+      data-release-command-disclosure
+    />
+    <UAlert
+      v-if="allowsRelease && unreadReleaseCommands.length > 0"
+      color="warning"
+      variant="soft"
+      icon="i-lucide-circle-alert"
+      title="Could not check commands.release"
+      :description="`Kitman could not read commands.release for ${unreadReleaseCommandText}.`"
+      data-release-command-unread
+    />
     <UAlert
       color="warning"
       variant="soft"

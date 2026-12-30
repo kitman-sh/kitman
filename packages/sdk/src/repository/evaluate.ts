@@ -10,6 +10,7 @@ import { isRelativeSpecifier, locateInCheckout, readInCheckout, resolveInCheckou
 import { RepositoryConfigInvalid } from './errors'
 import { importRefused, repositorySdkModule, runInSandbox, type GuestModule } from './sandbox'
 import {
+  anchorCommand,
   anchorDeployCommand,
   anchorExtendedPaths,
   extendsCache,
@@ -22,7 +23,12 @@ import {
   resolveExtended,
   type ResolvedRepositoryConfig
 } from './extends'
-import { RepositoryConfigFile, undefinedCommandAccess, type RepositoryDeployCommand } from './schema'
+import {
+  RepositoryConfigFile,
+  undefinedCommandAccess,
+  type RepositoryCommand,
+  type RepositoryDeployCommand
+} from './schema'
 import { scanImports, scriptLanguages, transpile } from './transpile'
 
 export { configDeclaration, findRepositoryConfig, repositoryConfigFile } from './discover'
@@ -428,6 +434,89 @@ export const listedDeployFiles = (root: string, file: string) =>
     const { directory, files = [] } = declared.command
 
     return { files, ...(directory === undefined ? undefined : { directory }) }
+  })
+
+/** Where a config's `release` command comes from: a config of the checkout, or an entry it extends from `elsewhere`. */
+type ReleaseDeclaration = { readonly command: RepositoryCommand } | { readonly elsewhere: string }
+
+/**
+ * Where the `release` command of the config at `located` comes from, as `resolveConfig` merges it. It reads every
+ * config of the checkout that one extends, and none from elsewhere, whose pinned entry says what it is.
+ */
+const releaseDeclaration = (
+  located: Located,
+  consumerDir: string,
+  chain: readonly Located[]
+): Effect.Effect<ReleaseDeclaration | undefined, string, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+
+    const own = yield* evaluateFile(located.root, located.file).pipe(
+      Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`))
+    )
+
+    const visited = [...chain, located]
+
+    const inherited = yield* Effect.forEach(own.extends ?? [], entry =>
+      Effect.gen(function* () {
+        const source = yield* parseExtendsEntry(entry)
+
+        if (isMovable(source))
+          return yield* Effect.fail(`it extends ${entry}, a tag, which can move; pin it to a commit`)
+
+        if (source.kind !== 'relative') return { elsewhere: entry }
+        const next = yield* locateRelative(located, entry)
+
+        yield* requireNoCycle(visited, next)
+
+        return yield* releaseDeclaration(next, consumerDir, visited)
+      })
+    )
+
+    if (own.commands?.release === undefined) return inherited.find(declaration => declaration !== undefined)
+
+    const command =
+      chain.length === 0
+        ? own.commands.release
+        : yield* anchorCommand(own.commands.release, 'release', {
+            checkout: located.root,
+            declaringDir: path.dirname(located.file),
+            consumerDir
+          }).pipe(Effect.mapError(reason => `${located.label}: ${reason}`))
+
+    return { command }
+  })
+
+/**
+ * The `commands.release` command the config at `file`, a path in the checkout at `root`, declares (including through
+ * relative `extends`). Returns `undefined` when no `commands.release` is declared, and fails when it may come from a
+ * source outside the checkout that is not read here.
+ */
+export const declaredReleaseCommand = (root: string, file: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const { checkout, entry } = yield* openCheckout(root, file)
+    const fail = (reason: string) => new RepositoryConfigInvalid({ file, reason })
+
+    const declared = yield* releaseDeclaration(
+      { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
+      path.dirname(entry),
+      []
+    ).pipe(Effect.mapError(fail))
+
+    if (declared === undefined) return undefined
+
+    if ('elsewhere' in declared)
+      return yield* fail(
+        `its release command may come from ${declared.elsewhere}, which Kitman does not read here; declare commands.release in this repository`
+      )
+
+    return Predicate.isString(declared.command)
+      ? { command: declared.command }
+      : {
+          command: declared.command.command,
+          ...(declared.command.directory === undefined ? undefined : { directory: declared.command.directory })
+        }
   })
 
 /** The Repository Profile that `file`, a path in the checkout at `root`, resolves to, as `resolveRepositoryConfig`. */

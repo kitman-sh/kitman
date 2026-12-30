@@ -534,7 +534,8 @@ const anchorCommandObject = <T extends { readonly directory?: string }>(
         directory
       }))
 
-const anchorCommand = <T extends { readonly directory?: string }>(
+/** Rebase a command's `directory` from an extended local config onto the consumer config directory. */
+export const anchorCommand = <T extends { readonly directory?: string }>(
   command: string | T,
   name: string,
   ctx: AnchorContext

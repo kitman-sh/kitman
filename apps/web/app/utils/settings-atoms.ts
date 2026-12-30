@@ -299,6 +299,15 @@ export const deployTargetsAtom = Atom.family((workspaceId: string) =>
   )
 )
 
+/** A repository's configured `commands.release`, read from its default branch `kitman.config.ts` via the forge. */
+export const releaseCommandAtom = Atom.family((workspaceId: string) =>
+  innerFamily((repoBindingId: string) =>
+    kitmanRuntime.atom(
+      repoBindingId === '' ? Effect.undefined : withApi(api => api.getRepoReleaseCommand(workspaceId, repoBindingId))
+    )
+  )
+)
+
 export const deployTargetsChangeAtom = kitmanRuntime.fn(
   (change: RepositoryScope & { readonly targets: readonly string[] }) =>
     withApi(api => api.setDeployTargets(change.workspaceId, change.repoBindingId, change.targets)).pipe(

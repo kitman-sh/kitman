@@ -4,6 +4,7 @@ import {
   ForgeProviderError,
   ForgeWrites,
   ReleaseHistories,
+  repositoryOf,
   type ReleaseHistory,
   type ChangeRequestRepository,
   type MergeRefusal,
@@ -13,6 +14,7 @@ import { canonicalSha256 } from '@kitman/core'
 import { integrations } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import type { BranchRules } from 'forges'
+import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
 import * as Option from 'effect/Option'
@@ -27,7 +29,7 @@ import { DeliveryForge, type ChangeRequestSnapshot } from '../forge-gateway/forg
 import { forgeProvider } from '../forge-gateway/provider'
 import type { QueueEntry, QueueTarget } from '../forge-gateway/raw'
 import { mergeBlockers } from '../forge-gateway/refresh'
-import { deployFilesAt } from './deploy-files'
+import { deployFilesAt, releaseCommandAt, ReleaseCommandReader } from './deploy-files'
 import { forgeConnectionSettings, ForgeConnectionService } from './forge-connection.service'
 import { forgeFetch } from './forge-http'
 import { integrationSettings } from './delivery-operation.service'
@@ -776,6 +778,55 @@ export const DeployFileReaderLive = Layer.effect(
 
     return DeployFileReader.of({
       at: (repository, commit) => Effect.flatMap(connect(repository), ({ client }) => deployFilesAt(client, commit))
+    })
+  })
+)
+
+const releaseCommandReadLimit: Duration.Input = '30 seconds'
+
+/** A repository's configured `commands.release` on its default branch, read via the Workspace's forge connection. */
+export const ReleaseCommandReaderLive = Layer.effect(
+  ReleaseCommandReader,
+  Effect.gen(function* () {
+    const connect = forgeConnector(yield* Db, yield* ForgeConnectionService)
+
+    return ReleaseCommandReader.of({
+      forBinding: binding => {
+        const repository = repositoryOf(binding)
+
+        if (repository === undefined)
+          return Effect.succeed({
+            status: 'unread' as const,
+            reason: 'Kitman has no connected forge to read it from'
+          })
+
+        return Effect.gen(function* () {
+          const { client } = yield* connect(repository)
+          const head = yield* client.resolveRef(binding.defaultTargetBranch)
+
+          if (head === null)
+            return {
+              status: 'unread' as const,
+              reason: `Could not resolve branch "${binding.defaultTargetBranch}"`
+            }
+
+          return yield* releaseCommandAt(client, {
+            revision: head,
+            ...(binding.pathPrefix === null ? undefined : { pathPrefix: binding.pathPrefix })
+          })
+        }).pipe(
+          Effect.timeoutOption(releaseCommandReadLimit),
+          Effect.map(
+            Option.getOrElse(() => ({ status: 'unread' as const, reason: 'the forge did not answer in time' }))
+          ),
+          Effect.catch(error =>
+            Effect.as(Effect.logWarning('release_command_unread', binding.id, error.message), {
+              status: 'unread' as const,
+              reason: error.message
+            })
+          )
+        )
+      }
     })
   })
 )
