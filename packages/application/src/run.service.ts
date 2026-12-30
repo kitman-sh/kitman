@@ -989,15 +989,15 @@ export const RunServiceLive = Layer.effect(
             return yield* new ApplicationError(needsDecisionCode, reason)
           }
 
-          const refused = recommendationProblem(input)
-
-          if (refused !== undefined)
-            return yield* new ApplicationError('question_needs_recommendation', `Question not asked. ${refused}`)
-
           const optionsRefusal = input.options === undefined ? undefined : questionOptionsProblem(input.options)
 
           if (optionsRefusal !== undefined)
             return yield* new ApplicationError('question_declaration_invalid', `Question not asked. ${optionsRefusal}`)
+
+          const refused = recommendationProblem(input)
+
+          if (refused !== undefined)
+            return yield* new ApplicationError('question_needs_recommendation', `Question not asked. ${refused}`)
 
           const splitRefusal =
             input.split === undefined ? undefined : splitEntriesProblem(input.split, input.options, input.freeText)
