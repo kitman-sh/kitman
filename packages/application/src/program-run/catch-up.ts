@@ -1,7 +1,5 @@
 import { runFailureStep } from '@kitman/core/bug-evidence'
-import type { RunStatus } from '@kitman/core'
-import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
-import { decodeJournalExit, isReleaseRun, releaseSetLoop } from '@kitman/core'
+import { decodeJournalExit, isReleaseRun, releaseSetLoop, type DeployedByRelease, type RunStatus } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { missions, questions, releases, runJournalActivities, runs, tasks } from '@kitman/db'
 import { parseDate } from '@kitman/core/time'
@@ -13,8 +11,16 @@ import * as Option from 'effect/Option'
 import { ApplicationNotFoundError } from '../errors'
 import { openChangeRequestOf } from '../notifications'
 import type { Transaction } from '../program-journal'
+import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { releaseOvertaking } from '../release-overtaken'
-import { continuedRunId, isReleaseRunRow, releaseScopeKey, releaseScopeMissionId, releaseSetKey } from '../release-runs'
+import {
+  continuedRunId,
+  failedReleaseDeployedBy,
+  isReleaseRunRow,
+  releaseScopeKey,
+  releaseScopeMissionId,
+  releaseSetKey
+} from '../release-runs'
 import { failedHostFactsIn, runFailureCauseIn, runSubjectsIn } from '../run-events'
 import { readRunFailure } from '../run-failure'
 import { readerOf, visibleMissions } from './missions'
@@ -62,6 +68,7 @@ export type FailureStanding = {
   readonly needed: boolean
   readonly why?: FailureSettled
   readonly byRunId?: string
+  readonly deployedBy?: DeployedByRelease
 }
 
 const runTakingWorkOn: readonly RunStatus[] = ['pending', 'running', 'blocked', 'completed']
@@ -431,14 +438,22 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
               byRunId === undefined ? undefined : { byRunId }
             )
 
-        if (takenBy !== undefined) return { needed: false, why: 'superseded', ...takenBy } as const
+        const deployedBy = release ? yield* failedReleaseDeployedBy(tx, failed, { person: reader.person }) : undefined
+
+        if (takenBy !== undefined)
+          return {
+            needed: false,
+            why: 'superseded',
+            ...takenBy,
+            ...(deployedBy === undefined ? undefined : { deployedBy })
+          } as const
 
         const readUntil = yield* readUntilBeforeMove(tx, run)
 
         if (readUntil !== undefined && Date.parse(failedAt) < readUntil)
           return { needed: false, why: 'before_version' } as const
 
-        return { needed: true }
+        return { needed: true, ...(deployedBy === undefined ? undefined : { deployedBy }) }
       })
     )
 })

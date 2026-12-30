@@ -399,8 +399,10 @@ export const hostStepHandlersFor = ({
         journal(options.clientId, lease, store => store.recordDeploy(lease, { step, ...deploy }))
       ),
     deployTarget: (request, { lease, options }) =>
-      Effect.flatMap(checked(DeployTargetStep.request, request), ({ target }) =>
-        journal(options.clientId, lease, store => store.deployTarget(lease, target))
+      Effect.flatMap(checked(DeployTargetStep.request, request), ({ target, revision }) =>
+        journal(options.clientId, lease, store =>
+          store.deployTarget(lease, target, revision === undefined ? undefined : { revision })
+        )
       ),
     mergedChangeRequest: (request, { lease, options }) =>
       Effect.flatMap(checked(MergedChangeRequestStep.request, request), ({ changeRequestId }) =>

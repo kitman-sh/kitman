@@ -587,4 +587,6 @@ export {
 
 export { DeliveryTarget, EpicDelivery, ResolvedDeliveryTarget } from '@kitman/core/delivery-target'
 
+export { DeployedByRelease } from '@kitman/core/deploy'
+
 export { CallableLoop, LoopEnd } from '@kitman/core/kit-declarations'

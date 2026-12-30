@@ -11,6 +11,7 @@ import {
   Conflict,
   comment,
   defineLoop,
+  deployTarget,
   dequeueChangeRequest,
   enqueueChangeRequest,
   EpicDelivery,
@@ -73,6 +74,8 @@ import { landingTier } from './change-request-body'
 import { ConductorInput } from './conductor-input'
 import { epicOf, ownDeliveryTarget } from './delivery'
 import { isGrantRefusal, mergeGrantFallback } from './delivery-grant-refusal'
+import { defaultTarget } from './deploy'
+import { deployedByLine } from './deployed-by'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
 import { OutOfScopeFinding } from './out-of-scope'
 import release, { approvalRef } from './release'
@@ -2586,15 +2589,28 @@ export const released = step('released', {
         releasing.status !== 'gate_failed' &&
         releasing.status !== 'not_due' &&
         releasing.status !== 'nothing_to_release'
-      )
+      ) {
+        const deployed = yield* deployTarget('release-failed-target', { target: defaultTarget, revision }).pipe(
+          Effect.catchTag('StepFailed', () => Effect.undefined)
+        )
+
+        const later = deployed?.deployedBy
+
         yield* ask('release-failed', {
-          prompt: `Merged at ${revision}, but its Release ended ${releasing.status}: ${releasing.reason}`,
+          prompt: [
+            `Merged at ${revision}, but its Release ended ${releasing.status}: ${releasing.reason}`,
+            ...(later === undefined ? [] : [deployedByLine(later)])
+          ].join('\n\n'),
           options: [{ value: 'Taken over', description: 'A person looks at the release and production from here.' }],
           recommended: 'Taken over',
-          recommendationReason: 'The merge is in, but production may not run it, or may be broken.',
+          recommendationReason:
+            later === undefined
+              ? 'The merge is in, but production may not run it, or may be broken.'
+              : `${deployedByLine(later)} No retry is needed unless you want to inspect it.`,
           // No default: full auto runs unattended, and would take it at once and finish as merged.
           default: null
         })
+      }
 
       return {
         ...done(charge, at, fixRounds, 'merged', `Merged at ${revision}; Release: ${releasing.reason}`, revision),

@@ -1,3 +1,4 @@
+import { DeployedByRelease } from '@kitman/core/deploy'
 import { RunStatuses } from '@kitman/core/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -63,6 +64,8 @@ export const RunResult = Schema.Struct({
   published: Schema.optionalKey(PublishedByRun),
   /** It published, in a Team the Delivery Owner may not see. */
   publishedHidden: Schema.optionalKey(Schema.Literal(true)),
+  /** For a failed Release Run: the later Release that contains its merge revision and deployed to the same target. */
+  deployedBy: Schema.optionalKey(DeployedByRelease),
   output: ChildSettled.fields.output,
   outputTooLarge: ChildSettled.fields.outputTooLarge,
   failure: ChildSettled.fields.failure,

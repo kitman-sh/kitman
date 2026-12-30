@@ -1,4 +1,11 @@
-import { isReleaseRun, journalEntryBytes, journalEntryMaxBytes, journalSuccess, type Run } from '@kitman/core'
+import {
+  isReleaseRun,
+  journalEntryBytes,
+  journalEntryMaxBytes,
+  journalSuccess,
+  type DeployedByRelease,
+  type Run
+} from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import {
@@ -25,7 +32,7 @@ import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { deliveryOwnerOf } from '../notifications'
 import type { Transaction } from '../program-journal'
-import { publicationsOf } from '../release-runs'
+import { failedReleaseDeployedBy, publicationsOf } from '../release-runs'
 import { settledResultOf } from '../run-events'
 import {
   admitIn,
@@ -89,6 +96,8 @@ export type RunResult = {
   }
   /** It published, in a Team the Delivery Owner may not see. */
   readonly publishedHidden?: true
+  /** For a failed Release Run: the later Release that contains its merge revision and deployed to the same target. */
+  readonly deployedBy?: DeployedByRelease
   readonly output?: JsonValue
   readonly outputTooLarge?: boolean
   readonly failure?: { readonly summary?: string; readonly code?: string }
@@ -474,6 +483,18 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
         const { run: row, caller, reader } = yield* readRunOf(tx, lease, runId)
         const settled = !unsettledStatuses.includes(row.status)
         const published = yield* publishedBy(tx, row, { person: reader.person })
+        const settledResult = settled ? yield* settledResultOf(tx, row) : undefined
+
+        const deployedBy =
+          settled &&
+          isReleaseRun(row) &&
+          !(
+            row.status === 'completed' &&
+            RuntimeType.isJsonObject(row.outputJson) &&
+            row.outputJson.status === 'deployed'
+          )
+            ? yield* failedReleaseDeployedBy(tx, row, { person: reader.person })
+            : undefined
 
         return {
           runId: row.id,
@@ -486,7 +507,8 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
           ...(row.inputJson === null ? undefined : { input: row.inputJson }),
           ...(row.repoBindingId === null ? undefined : { repoBindingId: row.repoBindingId }),
           ...published,
-          ...(settled ? yield* settledResultOf(tx, row) : undefined),
+          ...(deployedBy === undefined ? undefined : { deployedBy }),
+          ...settledResult,
           ...(settled && row.parentRunId === caller.id ? yield* replacementFacts(tx, row) : undefined)
         }
       })

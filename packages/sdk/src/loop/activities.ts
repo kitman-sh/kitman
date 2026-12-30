@@ -1,5 +1,6 @@
 import { DeliveryMode, WorkDomain } from '@kitman/core'
 import {
+  DeployedByRelease,
   DeployRef,
   DeployStatus,
   DeployTargetName,
@@ -1081,12 +1082,18 @@ export const RecordDeployResult = Schema.Struct({
 
 export type RecordDeployResult = typeof RecordDeployResult.Type
 
-export const DeployTargetRequest = Schema.Struct({ target: DeployTargetName })
+export const DeployTargetRequest = Schema.Struct({
+  target: DeployTargetName,
+  /** When set, checks whether a later Release containing this revision already deployed to the same target. */
+  revision: Schema.optionalKey(Schema.String)
+})
 
 export const DeployTargetResult = Schema.Struct({
   target: Schema.String,
   /** Absent until a Deploy left it running a tag Kitman knows. */
   running: Schema.optionalKey(DeployTargetRunning),
+  /** Set when a later Release containing the requested revision already deployed to the same target. */
+  deployedBy: Schema.optionalKey(DeployedByRelease),
   /** The repository's ordered list of Deploy Targets; absent or empty when it lists none. */
   order: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Whether an Input Default has a Deploy this Run calls `promote` where the call does not say; absent when none does. */
@@ -2385,7 +2392,9 @@ export const FailureStanding = Schema.Struct({
   needed: Schema.Boolean,
   why: Schema.optionalKey(FailureSettled),
   /** The later Run that took its work on, when `why` is `superseded`. */
-  byRunId: Schema.optionalKey(Schema.String)
+  byRunId: Schema.optionalKey(Schema.String),
+  /** The later Release that contains the failed Release's merge revision and deployed to the same target. */
+  deployedBy: Schema.optionalKey(DeployedByRelease)
 })
 
 export type FailureStanding = typeof FailureStanding.Type
