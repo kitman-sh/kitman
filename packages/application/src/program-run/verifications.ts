@@ -137,6 +137,7 @@ import {
   reachesEveryTeam,
   reachedWorkUnit,
   requestedBy,
+  requesterOf,
   heldByClaim,
   isAttached,
   inPool,
@@ -1193,7 +1194,7 @@ export const verificationsStore = ({
                 deploys &&
                 (input.deployOnly === true ||
                   (input.personalOwnerUserId !== undefined &&
-                    (yield* requester(tx, claimed.verification.runId)) === input.personalOwnerUserId))
+                    (yield* requesterOf(tx, claimed.verification.runId)) === input.personalOwnerUserId))
 
               if (runsDeployScript)
                 yield* noticed(resolveDeployWait(claimed.verification.runId, claimed.verification.id))
@@ -1854,12 +1855,6 @@ const noticeIfNoDeployRunner = (tx: Transaction, verification: Verification, now
         : "no personal Runner online to run the repository's deploy command"
     })
   })
-
-const requester = (tx: Transaction, runId: string) =>
-  Effect.map(
-    tx.select({ trigger: runs.triggerJson }).from(runs).where(eq(runs.id, runId)).limit(1),
-    ([run]) => run?.trigger.metadata?.requestedByUserId
-  )
 
 const countAttempt = (tx: Transaction, verification: Verification, now: Date) =>
   tx

@@ -104,6 +104,8 @@ export const notify = (
     readonly waitsFor?: { readonly runnerId: string; readonly recipients: readonly string[] }
     /** Why a Mission's PM passed the Question on, or which Runners the Run waits for. */
     readonly reason?: string
+    /** The network host the Question asks for, beside which the Run works on. */
+    readonly requestedHost?: string
   }
 ) =>
   Effect.gen(function* () {
@@ -146,7 +148,8 @@ export const notify = (
       ...(task === undefined ? undefined : { taskKey: task.taskKey, taskTitle: task.title }),
       cause: input.shown ?? input.cause,
       ...(input.reason === undefined ? undefined : { reason: input.reason }),
-      ...(changeRequest === undefined ? undefined : { changeRequestUrl: changeRequest.url })
+      ...(changeRequest === undefined ? undefined : { changeRequestUrl: changeRequest.url }),
+      ...(input.requestedHost === undefined ? undefined : { requestedHost: input.requestedHost })
     }
 
     const about = {
