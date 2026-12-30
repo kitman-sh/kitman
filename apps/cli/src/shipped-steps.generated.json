@@ -62,6 +62,10 @@
       "exported": "steps.surfaceLooked"
     },
     {
+      "name": "surfaceRebuttalsJudged",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
       "name": "fixed",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.fixed"
@@ -212,6 +216,10 @@
       "name": "surfaceLooked",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.surfaceLooked"
+    },
+    {
+      "name": "surfaceRebuttalsJudged",
+      "from": "@kitman-sh/software-engineering"
     },
     {
       "name": "fixed",

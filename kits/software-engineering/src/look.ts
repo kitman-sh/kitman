@@ -12,6 +12,8 @@ import {
   linkToRunFile,
   MergedFinding,
   mergeFindings,
+  Rebuttal,
+  RebuttalVerdict,
   Severity,
   step,
   surface,
@@ -62,6 +64,9 @@ type UnprovenAbsence = typeof UnprovenAbsence.Type
 /** What a Look at one Surface came to. */
 export const SurfaceLook = Schema.Struct({
   surface: Schema.String,
+  commit: Schema.optionalKey(Schema.String).annotate({
+    description: 'The head commit this Look looked at.'
+  }),
   outcome: Schema.Literals(['no-targets', 'no-capture', 'not-up', 'unsupported', 'capture-failed', 'looked']),
   reason: Schema.optionalKey(Schema.String),
   pairs: Schema.Array(LookPair),
@@ -420,6 +425,100 @@ const absences = (
     return { proven: new Set(claimed.flatMap(({ id }) => (left.has(id) ? [] : [id]))), unproven }
   })
 
+const RebuttalJudgement = (rebuttals: readonly Rebuttal[]) => {
+  const ids = new Set(rebuttals.map(({ findingId }) => findingId))
+
+  return Schema.Struct({
+    verdicts: Schema.Array(RebuttalVerdict).check(
+      Schema.makeFilter(verdicts => {
+        const seen = new Set<string>()
+
+        for (const { findingId } of verdicts) {
+          if (!ids.has(findingId)) return `finding ${findingId} was not rebutted on this Surface`
+
+          if (seen.has(findingId)) return `finding ${findingId} has more than one verdict`
+
+          seen.add(findingId)
+        }
+
+        const missing = [...ids].filter(id => !seen.has(id))
+
+        return missing.length === 0 ? undefined : `give a verdict for every rebutted finding: ${missing.join(', ')}`
+      })
+    )
+  })
+}
+
+const rebuttalPrompt = (
+  declared: DescribedSurfaces['surfaces'][number],
+  previous: SurfaceLook,
+  to: string,
+  disputed: readonly { readonly finding: MergedFinding; readonly rebuttal: Rebuttal }[]
+) =>
+  [
+    `Judge the rebuttals of findings on the Surface \`${declared.name}\` after the fix \`git diff ${previous.commit ?? 'unknown'} ${to}\`. No file under its paths changed since \`${previous.commit ?? 'unknown'}\`, so Kitman did not bring the Surface up or capture it again; open the reused captures with Kitman's \`run_file\` tool, by their ids.`,
+    ...(previous.pairs.length === 0
+      ? []
+      : [
+          [
+            'Reused pairs:',
+            ...previous.pairs.map(
+              ({ target, variant, before, after, cause }) =>
+                `- target ${target}, variant ${variant}: ${before === undefined ? 'no `before`' : `before \`${before}\``}, ${after === undefined ? `no \`after\`${cause === undefined ? '' : ` (${cause})`}` : `after \`${after}\``}`
+            )
+          ].join('\n')
+        ]),
+    [
+      'For each disputed finding, give a verdict: accepted if the rebuttal is right and the finding should be dropped.',
+      ...disputed.map(
+        ({ finding, rebuttal }) =>
+          `- ${finding.severity} \`${finding.id}\`: ${finding.detail}\n  Rebutted: ${rebuttal.reason}`
+      )
+    ].join('\n'),
+    guideOf(declared)
+  ].join('\n\n')
+
+/**
+ * Has the looker judge rebuttals of open findings on a Surface whose paths did not change since its last Look, over
+ * the reused pairs and the fix diff, without bringing the Surface up or capturing it again.
+ */
+export const surfaceRebuttalsJudged = step('surfaceRebuttalsJudged', {
+  payload: {
+    surface: Schema.String,
+    described: DescribedSurfaces,
+    looker: Schema.String,
+    previous: SurfaceLook,
+    to: Schema.String,
+    open: Schema.Array(MergedFinding),
+    rebuttals: Schema.Array(Rebuttal)
+  },
+  success: Schema.Array(RebuttalVerdict),
+  key: ({ surface }) => surface,
+  run: ({ surface: name, described, looker, previous, to, open, rebuttals }) =>
+    Effect.gen(function* () {
+      const [declared] = described.surfaces.filter(candidate => candidate.name === name)
+
+      if (declared === undefined) return yield* Effect.die(new Error(`No Surface ${name} is described`))
+
+      const disputed = open.flatMap(finding => {
+        const rebuttal = rebuttals.find(entry => entry.findingId === finding.id)
+
+        return rebuttal === undefined ? [] : [{ finding, rebuttal }]
+      })
+
+      if (disputed.length === 0) return []
+
+      const { verdicts } = yield* leavingSteers(
+        agent(looker)('rebuttals', {
+          prompt: rebuttalPrompt(declared, previous, to, disputed),
+          output: RebuttalJudgement(disputed.map(({ rebuttal }) => rebuttal))
+        })
+      )
+
+      return verdicts
+    })
+})
+
 /**
  * Looks at one Surface a change touches: the looker names the targets, Kitman captures them at both commits, and the
  * looker judges the pairs. Each failure is decided by its typed cause, never by a message.
@@ -452,7 +551,7 @@ export const surfaceLooked = step('surfaceLooked', {
         })
       )
 
-      const unlooked = { surface: name, pairs: [], findings: [] }
+      const unlooked = { surface: name, commit: to, pairs: [], findings: [] }
 
       if (targets.length === 0) return { ...unlooked, outcome: 'no-targets' as const, reason }
 
@@ -484,6 +583,7 @@ export const surfaceLooked = step('surfaceLooked', {
         findings: readonly Finding[]
       ): SurfaceLook => ({
         surface: name,
+        commit: to,
         outcome,
         reason: why,
         pairs,
