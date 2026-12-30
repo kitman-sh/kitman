@@ -107,6 +107,9 @@ export type AgentStepLaunch = {
 export const firstMessage = (agent: AgentStepLaunch, worktree: string, systemBrief = false) => {
   const notes = (agent.session?.notes ?? []).map(note => `\n\n${note}`).join('')
 
+  if (agent.session?.parkedIn?.isWorking === true)
+    return `Your last session stopped while Kitman's Runner restarted. Your conversation, your workspace and its machine are as you left them; only the programs of your last turn were stopped. Continue where you left off; read the brief again with step_brief if you need it.${notes}`
+
   if (agent.session?.parkedIn !== undefined)
     return `Kitman paused this Step while it waited for an answer from a person. Your conversation, your workspace and its machine are as you left them; only the programs of your last turn were stopped. Continue where you left off; read the brief again with step_brief if you need it.${notes}`
 

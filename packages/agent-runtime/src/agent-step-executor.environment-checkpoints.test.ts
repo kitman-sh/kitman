@@ -255,6 +255,7 @@ describe.concurrent('checkpoints of a Step in an Environment', () => {
         2,
         {
           environment: 'environment-1',
+          isWorking: false,
           sessionId: 'session-1',
           ...(begun === undefined ? undefined : { checkout: begun }),
           home: '/root',

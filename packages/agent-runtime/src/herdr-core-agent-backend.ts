@@ -339,6 +339,13 @@ export const removeRunnerTerminals = (connection: HerdrCoreConnection, runnerId:
 export const removeAttemptTerminals = (connection: HerdrCoreConnection, attemptId: string, teardownDelayMs = 250) =>
   removeLabelledTerminals(connection, { 'kitman.attempt': attemptId }, teardownDelayMs)
 
+/** Whether an agent that was given its brief is still in `terminal`. */
+export const isAtWork = ({ state, status, turn = 0 }: Pick<HerdrCoreTerminal, 'state' | 'status' | 'turn'>) =>
+  state === 'live' &&
+  status !== null &&
+  status !== undefined &&
+  (turn > 0 || status.state === 'working' || status.state === 'blocked')
+
 const until = (seen: SubscriptionRef.SubscriptionRef<Seen>, done: (seen: Seen) => boolean) =>
   SubscriptionRef.changes(seen).pipe(
     Stream.filter(done),
@@ -894,9 +901,14 @@ const openedEnvironment = (
       /** The Runner's key for Claude Code, and how its forge is reached, each with the reference it is swapped for. */
       references: secrets.variables,
       registry: secrets,
-      /** One that was parked had its earlier refusals recorded by the attempt that they were of. */
+      /**
+       * One that was parked had its earlier refusals recorded by the attempt that they were of; an agent at work may have
+       * more since then.
+       */
       refusals: environment.secretRefusals.pipe(
-        Effect.map(refusals => refusals.filter(({ lastAt }) => lastAt >= openedAt).map(refusedByEgress)),
+        Effect.map(refusals =>
+          refusals.filter(({ lastAt }) => environment.isWorking || lastAt >= openedAt).map(refusedByEgress)
+        ),
         Effect.orElseSucceed(() => [])
       )
     }
@@ -1022,11 +1034,27 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           : { ...request.launch, secrets: referenced.references }
 
     const pool = resourcePool(request.resourceClass ?? 'io')
+    const call = requester(core, yield* Effect.scope)
+
+    const foundTerminals = yield* Effect.result(
+      environment?.isWorking === true
+        ? call(connection => connection.list({ labels: { 'kitman.attempt': attempt.id }, all: true }))
+        : Effect.succeed([])
+    )
+
+    if (Result.isFailure(foundTerminals)) {
+      yield* Effect.logWarning('agent_not_found_again', { attempt: attempt.id, error: foundTerminals.failure.message })
+
+      return yield* unlessLost({ status: 'unreported', reason: 'herdr_unavailable' })
+    }
+
+    const terminalAtWork = foundTerminals.success.find(isAtWork)
 
     const prepared = yield* Effect.result(
       prepareHarness({
         attempt: request.attempt,
-        agent,
+        // One that is at work has reached Kitman already.
+        agent: terminalAtWork === undefined ? agent : { ...agent, preflight: () => Effect.void },
         workspace,
         sandbox: request.sandbox.backend,
         ...(request.workspace.pathPrefix === undefined ? undefined : { pathPrefix: request.workspace.pathPrefix }),
@@ -1410,7 +1438,11 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
               : Effect.flatMap(loggedRefusals(registry), refusals =>
                   watchSecrets(refusals, registry, request, options.secretRevocationMs)
                 )
-        ).pipe(Effect.andThen(environment?.bringConfig ?? Effect.void))
+        ).pipe(
+          Effect.andThen(
+            (terminalAtWork === undefined ? environment?.bringConfig : environment?.followSessions) ?? Effect.void
+          )
+        )
       )
     )
 
@@ -1444,8 +1476,6 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         )
       }
     }
-
-    const call = requester(core, yield* Effect.scope)
 
     const run =
       (argv: readonly string[]): Request<HerdrCoreTerminal> =>
@@ -1496,7 +1526,47 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         ? Effect.void
         : call(connection => removeAttemptTerminals(connection, attempt.id, options.teardownDelayMs))
 
-    const terminal = yield* Effect.result(Effect.andThen(removeLeftTerminals, launchTerminal))
+    // Once seen, acceptance holds: a later failing check must not lose it.
+    let accepted = false
+
+    const outputSubmitted = Effect.suspend(() =>
+      accepted
+        ? Effect.succeed(true)
+        : request.settled.pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.tap(settled => Effect.sync(() => (accepted ||= settled)))
+          )
+    )
+
+    /** `outcome`, once what the agent did is on this machine. */
+    const finished = (outcome: AgentBackendOutcome) =>
+      Effect.gen(function* () {
+        if (environment === undefined || outcome.status === 'canceled') return outcome
+
+        if (outcome.status !== 'settled') yield* environment.requireRunning
+
+        return yield* environment.finish.pipe(
+          Effect.as(outcome),
+          Effect.catchTag('ChangeNotBroughtBack', error =>
+            outcome.status === 'settled'
+              ? Effect.succeed(failed('change_not_brought_back', error.message))
+              : Effect.succeed(outcome)
+          )
+        )
+      })
+
+    // It submitted its Output and ended while no Runner was there.
+    if (environment?.isWorking === true && terminalAtWork === undefined && (yield* outputSubmitted)) {
+      yield* Effect.ignore(removeLeftTerminals)
+
+      return yield* finished({ status: 'settled' })
+    }
+
+    const terminal = yield* Effect.result(
+      terminalAtWork === undefined
+        ? Effect.andThen(removeLeftTerminals, launchTerminal)
+        : Effect.succeed(terminalAtWork)
+    )
 
     if (Result.isFailure(terminal))
       return yield* Effect.flatMap(
@@ -1508,7 +1578,13 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     const unseen: Seen = { status: null, turn: 0, end: undefined }
     let address = terminal.success.address
-    const seen = yield* SubscriptionRef.make<Seen>(unseen)
+
+    const seen = yield* SubscriptionRef.make<Seen>(
+      terminalAtWork === undefined
+        ? unseen
+        : { status: terminalAtWork.status?.state ?? null, turn: terminalAtWork.turn ?? 0, end: undefined }
+    )
+
     let following = yield* Effect.forkScoped(follow(core, attempt.id, address, seen))
 
     // False between a removed pane and its replacement, so the removed one is not stopped twice.
@@ -1530,18 +1606,6 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       live = true
       following = yield* Effect.forkScoped(follow(core, attempt.id, address, seen))
     })
-
-    // Once seen, acceptance holds: a later failing check must not lose it.
-    let accepted = false
-
-    const outputSubmitted = Effect.suspend(() =>
-      accepted
-        ? Effect.succeed(true)
-        : request.settled.pipe(
-            Effect.orElseSucceed(() => false),
-            Effect.tap(settled => Effect.sync(() => (accepted ||= settled)))
-          )
-    )
 
     // The terminal goes with the Step, so this is the only chance to see what stopped it.
     const readScreen = Effect.map(Effect.option(call(connection => connection.read(address))), screen =>
@@ -1687,15 +1751,37 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       return Result.succeed(ready.value)
     })
 
-    const ending = Effect.gen(function* () {
+    const started = Effect.andThen(environment?.started ?? Effect.void, request.launched ?? Effect.void)
+
+    /** Goes on with the agent that works in the terminal, and gives the turn whose end is the next to count. */
+    const takenAgain = Effect.gen(function* () {
+      yield* started
+      yield* Effect.logInfo('agent_taken_again', { attempt: attempt.id, address })
+      const { turn } = yield* SubscriptionRef.get(seen)
+      // A turn that ended while no Runner was there counts too.
+      let promptTurn = turn - 1
+
+      for (const steer of request.launch.session?.steers ?? [])
+        yield* call(connection => connection.send(address, steer), 'fail').pipe(
+          Effect.retry({ times: 30, schedule: Schedule.spaced('1 second') }),
+          Effect.matchEffect({
+            onSuccess: reply => Effect.sync(() => void (promptTurn = reply.turn)),
+            onFailure: error =>
+              Effect.logWarning('agent_steer_undelivered', { attempt: attempt.id, address, error: error.message })
+          })
+        )
+
+      return Result.succeed(promptTurn)
+    })
+
+    /** Launches the agent and gives it its brief, in the turn it returns; how the attempt ended where that failed. */
+    const briefed = Effect.gen(function* () {
       const first = yield* firstStatus
 
-      if (Result.isFailure(first)) return first.failure
+      if (Result.isFailure(first)) return Result.fail(first.failure)
 
       // The Harness's first status, not its terminal, shows it started.
-      if (environment !== undefined) yield* environment.started
-
-      if (request.launched !== undefined) yield* request.launched
+      yield* started
 
       const launchForBrief =
         environment?.environmentNotice === undefined || request.launch.session === undefined
@@ -1764,18 +1850,20 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         const repaned = yield* Effect.result(repane)
 
         if (Result.isFailure(repaned))
-          return ended('pane_unsettled')(
-            yield* launchFailed(repaned.failure, message =>
-              failed(
-                'terminal_unsettled',
-                `The brief could not be sent: the Harness's pane never settled within ${Math.round(firstSettleMs / 1000)} s, and herdr-core refused to start it in a fresh one (${message}). This was a failure of the Runner's infrastructure, not of the Step's work, so starting it again may well pass.`
+          return Result.fail(
+            ended('pane_unsettled')(
+              yield* launchFailed(repaned.failure, message =>
+                failed(
+                  'terminal_unsettled',
+                  `The brief could not be sent: the Harness's pane never settled within ${Math.round(firstSettleMs / 1000)} s, and herdr-core refused to start it in a fresh one (${message}). This was a failure of the Runner's infrastructure, not of the Step's work, so starting it again may well pass.`
+                )
               )
             )
           )
         else {
           const again = yield* firstStatus
 
-          if (Result.isFailure(again)) return again.failure
+          if (Result.isFailure(again)) return Result.fail(again.failure)
 
           memory = yield* watchMemory
 
@@ -1784,10 +1872,12 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           sent = yield* deliver(briefTries, again.success.turn, settleMs)
 
           if (Result.isFailure(sent) && unsettled(sent))
-            return ended('pane_unsettled')(
-              failed(
-                'terminal_unsettled',
-                `The brief could not be sent: the Harness's pane never settled, in the first pane within ${Math.round(firstSettleMs / 1000)} s nor in a fresh one within ${Math.round(settleMs / 1000)} s (${sent.failure.message}). This was a failure of the Runner's infrastructure, not of the Step's work, so starting it again may well pass.`
+            return Result.fail(
+              ended('pane_unsettled')(
+                failed(
+                  'terminal_unsettled',
+                  `The brief could not be sent: the Harness's pane never settled, in the first pane within ${Math.round(firstSettleMs / 1000)} s nor in a fresh one within ${Math.round(settleMs / 1000)} s (${sent.failure.message}). This was a failure of the Runner's infrastructure, not of the Step's work, so starting it again may well pass.`
+                )
               )
             )
         }
@@ -1797,15 +1887,25 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         const last = yield* SubscriptionRef.get(seen)
 
         if (Predicate.isTagged(sent.failure, 'HerdrCoreConnectionLost'))
-          return ended('connection_lost')(yield* judge({ ...last, end: 'unreachable' }))
+          return Result.fail(ended('connection_lost')(yield* judge({ ...last, end: 'unreachable' })))
 
         if (Predicate.isTagged(sent.failure, 'HerdrCoreRpcError') && sent.failure.kind === 'blocked')
-          return ended('blocked')(yield* judge({ ...last, status: 'blocked' }))
+          return Result.fail(ended('blocked')(yield* judge({ ...last, status: 'blocked' })))
 
-        return ended('prompt_failed')(
-          failed('harness_prompt_failed', `The brief could not be sent: ${sent.failure.message}`)
+        return Result.fail(
+          ended('prompt_failed')(
+            failed('harness_prompt_failed', `The brief could not be sent: ${sent.failure.message}`)
+          )
         )
       }
+
+      return Result.succeed(sent.success.turn)
+    })
+
+    const ending = Effect.gen(function* () {
+      const begun = yield* terminalAtWork === undefined ? briefed : takenAgain
+
+      if (Result.isFailure(begun)) return begun.failure
 
       const steering = request.steering
 
@@ -1879,7 +1979,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
       const stop = lastingStop({
         seen,
-        promptTurn: sent.success.turn,
+        promptTurn: begun.success,
         blockedGraceMs: options.blockedGraceMs,
         idleGraceMs: options.idleGraceMs,
         outputSubmitted,
@@ -1935,19 +2035,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       return outcome
     })
 
-    const outcome = yield* Effect.ensuring(drive, stop)
-
-    if (environment === undefined || outcome.status === 'canceled') return outcome
-
-    if (outcome.status !== 'settled') yield* environment.requireRunning
-
-    return yield* environment.finish.pipe(
-      Effect.as(outcome),
-      Effect.catchTag('ChangeNotBroughtBack', error =>
-        outcome.status === 'settled'
-          ? Effect.succeed(failed('change_not_brought_back', error.message))
-          : Effect.succeed(outcome)
-      )
+    return yield* finished(
+      yield* Effect.onExit(drive, exit => (environment?.isLeft(exit) === true ? Effect.void : stop))
     )
   }).pipe(
     Effect.ensuring(Effect.asVoid(options.stepProcesses.reapAttempt(request.runnerId, request.attempt.attempt.id))),

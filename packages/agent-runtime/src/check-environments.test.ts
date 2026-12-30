@@ -74,14 +74,80 @@ describe("a Runner's check Environments", () => {
     }).pipe(Effect.scoped)
   )
 
-  it.effect('are deleted when an agent was left in them, since no Step carries on in one', () =>
+  it.effect('are kept while their Runner may take again the Step whose agent works on in them', () =>
     Effect.gen(function* () {
-      const { make, environments, units } = yield* left
-      yield* environments.using({ workUnitId: 'working', kind: 'agent' }, make('working', 'runner-1', 'agent'))
-      yield* make('an-agent', 'runner-1', 'agent')
-      yield* environments.sweep(() => Effect.succeed([{ workUnitId: 'an-agent', state: 'held' }]))
+      const { engine, make, environments, units } = yield* left
 
-      expect(yield* units).toEqual(['working'])
+      const holds: readonly WorkUnitHold[] = [
+        { workUnitId: 'elsewhere', state: 'held_elsewhere' },
+        { workUnitId: 'retried', state: 'settled' },
+        { workUnitId: 'waiting', state: 'unclaimed', unclaimedMillis: minutes(9) }
+      ]
+
+      yield* Effect.forEach([...holds.map(({ workUnitId }) => workUnitId), 'gone'], unit =>
+        Effect.flatMap(make(unit, 'runner-1', 'agent'), engine.start)
+      )
+      yield* environments.sweep(() => Effect.succeed(holds))
+
+      expect(yield* units).toEqual(['waiting'])
+      expect(yield* engine.list({})).toMatchObject([{ state: 'running' }])
+    }).pipe(Effect.scoped)
+  )
+
+  /** One whose agent started, and which its Runner then left as it stopped. */
+  const leftAtWork = Effect.gen(function* () {
+    const context = yield* left
+    const { engine, environments, make } = context
+    const work = { workUnitId: 'working', kind: 'agent' } as const
+
+    const id = yield* environments
+      .using(work, Effect.tap(make('working', 'runner-1', 'agent'), engine.start))
+      .pipe(Effect.tap(environments.carriesOn), Effect.tap(environments.leave('working')), Effect.scoped)
+
+    return { ...context, id }
+  })
+
+  it.effect('run on as their Runner stops once an agent started in them, and are given to its next attempt', () =>
+    Effect.gen(function* () {
+      const { engine, environments, id } = yield* leftAtWork
+
+      expect(yield* engine.list({})).toMatchObject([{ id, state: 'running' }])
+      expect(environments.isLeftAtWork('working')).toBe(true)
+      expect(yield* environments.left).toEqual(['working'])
+
+      const restarted = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      yield* restarted.left
+      expect(restarted.isLeftAtWork('working')).toBe(true)
+
+      yield* Effect.gen(function* () {
+        expect(yield* environments.resumed('working')).toEqual({ id, isWorking: true })
+        expect(environments.isLeftAtWork('working')).toBe(false)
+        expect(yield* environments.resumed('working')).toBeUndefined()
+      }).pipe(Effect.scoped)
+
+      expect(yield* engine.list({})).toEqual([])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('run on again when their Runner stops before it follows the agent in them', () =>
+    Effect.gen(function* () {
+      const { engine, environments, id } = yield* leftAtWork
+      yield* Effect.scoped(Effect.andThen(environments.resumed('working'), environments.leave('working')))
+
+      expect(yield* engine.list({})).toMatchObject([{ id, state: 'running' }])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('run on while the Engine is away, and end when the attempt of the agent in them is canceled', () =>
+    Effect.gen(function* () {
+      const { engine, environments, id } = yield* leftAtWork
+      const away = new CheckEnvironmentLost({ reason: 'the Engine is away', engineAway: true })
+      yield* Effect.exit(Effect.scoped(Effect.andThen(environments.resumed('working'), Effect.fail(away))))
+      expect(yield* engine.list({})).toMatchObject([{ id, state: 'running' }])
+      expect(environments.isLeftAtWork('working')).toBe(true)
+
+      yield* Effect.exit(Effect.scoped(Effect.andThen(environments.resumed('working'), Effect.interrupt)))
+      expect(yield* engine.list({})).toEqual([])
     }).pipe(Effect.scoped)
   )
 
@@ -142,7 +208,7 @@ describe("a Runner's check Environments", () => {
 
       yield* Effect.gen(function* () {
         expect(yield* environments.resumed('another')).toBeUndefined()
-        expect(yield* environments.resumed('answered')).toBe(id)
+        expect(yield* environments.resumed('answered')).toEqual({ id, isWorking: false })
         expect(yield* engine.list({})).toMatchObject([{ id, state: 'running' }])
         expect(yield* environments.resumed('answered')).toBeUndefined()
         yield* environments.sweep(() => Effect.succeed([{ workUnitId: 'answered', state: 'settled' }]))
@@ -163,7 +229,7 @@ describe("a Runner's check Environments", () => {
       yield* Effect.exit(Effect.scoped(Effect.andThen(environments.resumed('answered'), end)))
 
       expect(yield* engine.list({})).toMatchObject([{ id, state: 'paused' }])
-      expect(yield* environments.resumed('answered')).toBe(id)
+      expect(yield* environments.resumed('answered')).toEqual({ id, isWorking: false })
     }).pipe(Effect.scoped)
   )
 
@@ -328,7 +394,7 @@ describe("a Runner's check Environments", () => {
       expect(yield* units).toEqual(['answered'])
 
       isAway = false
-      expect(yield* environments.resumed('answered')).toBe(id)
+      expect(yield* environments.resumed('answered')).toEqual({ id, isWorking: false })
     }).pipe(Effect.scoped)
   )
 
@@ -448,7 +514,7 @@ describe("a Runner's check Environments", () => {
     }).pipe(Effect.scoped)
   )
 
-  it.effect('name the work whose checks run on, or whose agent Step is parked, and that no attempt follows', () =>
+  it.effect('name the work whose checks run on and that no attempt follows, and that of every agent in them', () =>
     Effect.gen(function* () {
       const { engine, make, environments } = yield* left
       const running = (...given: Parameters<typeof make>) => Effect.tap(make(...given), engine.start)
@@ -467,7 +533,7 @@ describe("a Runner's check Environments", () => {
         .pipe(Effect.tap(environments.park), Effect.scoped)
       yield* environments.using({ workUnitId: 'an-agent', kind: 'agent' }, running('an-agent', 'runner-1', 'agent'))
 
-      expect(yield* environments.left).toEqual(['left', 'parked'])
+      expect(yield* environments.left).toEqual(['left', 'parked', 'an-agent'])
     }).pipe(Effect.scoped)
   )
 

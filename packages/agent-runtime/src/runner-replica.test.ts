@@ -4305,6 +4305,71 @@ describe('replica signals', () => {
     })
   )
 
+  it.effect.each([
+    { ends: 'its Runner stops', execute: Effect.never },
+    { ends: 'its Engine is away', execute: Effect.succeed({ status: 'deferred' as const, unstarted: true as const }) }
+  ])('says that the agent of a Step works on, rather than give the Step back, when $ends', ({ execute }) =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+
+      const control: RunnerReplicaControl = {
+        heartbeatReplica: () => Effect.void,
+        claim: () => Effect.succeed({ workUnit: work }),
+        heartbeatWork: () => Effect.void,
+        complete: () => Effect.void,
+        releaseUnstarted: () => Effect.sync(() => void calls.push('gave back')),
+        release: () => Effect.sync(() => void calls.push('released')),
+        leave: (workUnitId, { leaseId }) => Effect.sync(() => void calls.push(`left ${workUnitId} of ${leaseId}`))
+      }
+
+      const run = yield* Effect.forkChild(
+        runReplica(control, { execute: () => execute, leftAtWork: workUnitId => workUnitId === work.id })
+      )
+
+      yield* Effect.yieldNow
+      yield* Fiber.interrupt(run)
+
+      expect(calls).toEqual(['left work-1 of lease-1'])
+    })
+  )
+
+  it.effect.each([
+    { kind: 'agent_step', calls: ['stopped'] },
+    { kind: 'verification', calls: ['left', 'stopped'] }
+  ])('ends the agent of a Step that is settled, which has no later attempt, as of a $kind', ({ kind, calls }) =>
+    Effect.gen(function* () {
+      const said: string[] = []
+      const signals = yield* makeReplicaSignals
+
+      const control: RunnerReplicaControl = {
+        heartbeatReplica: () => Effect.void,
+        // SAFETY: a partial WorkUnit fixture; runReplica reads only its id, lease and kind.
+        claim: () => Effect.succeed({ workUnit: { ...work, kind, checks: [] } as WorkUnit }),
+        heartbeatWork: () => Effect.void,
+        complete: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
+        release: () => Effect.void
+      }
+
+      const run = yield* Effect.forkChild(
+        runReplica(
+          control,
+          {
+            execute: () => Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => void said.push('stopped')))),
+            leave: () => Effect.sync(() => void said.push('left'))
+          },
+          signals
+        )
+      )
+
+      yield* Effect.yieldNow
+      yield* signals.push(Settled.make({ workUnitId: 'work-1' }))
+      yield* Fiber.join(run)
+
+      expect(said).toEqual(calls)
+    })
+  )
+
   describe('of a check whose lease was lost', () => {
     const underLease = (leaseId: string) => ({ ...work, lease: { ...work.lease, leaseId } })
 

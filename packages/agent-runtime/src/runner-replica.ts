@@ -101,6 +101,8 @@ export type WorkExecutor = {
    * carry on with what the execution left running.
    */
   readonly leave?: (workUnitId: string) => Effect.Effect<void>
+  /** Whether the Work Unit's agent works on with no execution that follows it, for this Runner's next claim of it. */
+  readonly leftAtWork?: (workUnitId: string) => boolean
   /** Stops every process the Work Unit started; runs once its slot is done with it, however it ended. */
   readonly reap?: (work: WorkUnit) => Effect.Effect<void>
   /**
@@ -180,6 +182,8 @@ export type RunnerReplicaControl = {
     /** The model that Harness ran. */
     ranModel?: string
   ) => Effect.Effect<void, Error>
+  /** Says that the Work Unit's agent works on without this Runner, which may claim it again. */
+  readonly leave?: (workUnitId: string, lease: WorkUnitLeaseInput) => Effect.Effect<void, Error>
   /** Gives back work that never started, to be offered again: as if never claimed, unless `crashed` says why it did not. */
   readonly releaseUnstarted: (
     workUnitId: string,
@@ -645,7 +649,8 @@ export function runReplica(
                 stop === 'canceled'
                   ? Effect.fail(new RunnerReplicaCancellation())
                   : lettingGo({ reason: stop === 'revoked' ? 'lease_revoked' : 'settled' }).pipe(
-                      Effect.andThen(leave),
+                      // The agent of a settled Step has nothing left to do.
+                      Effect.andThen(stop === 'settled' && work.kind === 'agent_step' ? Effect.void : leave),
                       Effect.as({ status: 'settled' as const })
                     )
               ),
@@ -796,10 +801,20 @@ export function runReplica(
                   // An interrupted Runner left before reading what the cut-off Harness spent.
                   const cutOff = tokens === undefined && ranModel === undefined ? yield* takeSpent : undefined
 
+                  const leaveAtWork = executor.leftAtWork?.(work.id) === true ? control.leave : undefined
+
                   yield* call('release', () =>
-                    unstarted || !started
-                      ? control.releaseUnstarted(work.id, lease, crashed)
-                      : control.release(work.id, lease, crashed, cutOff?.tokens ?? tokens, cutOff?.ranModel ?? ranModel)
+                    leaveAtWork !== undefined
+                      ? leaveAtWork(work.id, lease)
+                      : unstarted || !started
+                        ? control.releaseUnstarted(work.id, lease, crashed)
+                        : control.release(
+                            work.id,
+                            lease,
+                            crashed,
+                            cutOff?.tokens ?? tokens,
+                            cutOff?.ranModel ?? ranModel
+                          )
                   )
                 }).pipe(
                   // A call waits for the API to come back, and a Runner stopped while it is away must still exit;

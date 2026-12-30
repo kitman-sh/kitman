@@ -12,7 +12,7 @@ import {
   type ClaimTurn
 } from '@kitman/core/run-queue'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
-import { currentDate } from '@kitman/core/time'
+import { currentDate, toDate } from '@kitman/core/time'
 import {
   changeRequests,
   kits,
@@ -970,6 +970,18 @@ const ranOut = (now: Date) => lte(workUnits.leaseExpiresAt, now)
 /** A held lease to take back: it ran out, or its Runner no longer serves the Work Unit. */
 export const lapsedLease = (now: Date) =>
   and(isNotNull(workUnits.leaseId), or(ranOut(now), not(leaseHolderServes(workUnits))))
+
+/** How long a Step whose agent works on in an Environment is kept for its Runner, from when that was last heard from. */
+const awaitedRunnerMillis = 10 * 60_000
+
+/** Whether an agent Step whose lease ran out is kept for the Runner of that lease, in whose Environment its agent works on. */
+export const awaitsItsRunner = (now: Date) => sql<boolean>`(
+  ${workUnits.leaseId} IS NOT NULL
+  AND ${stepAttempts.launchJson}->>'ranIn' IS NOT DISTINCT FROM 'vm'
+  AND ${workUnits.lastHeartbeatAt} IS NOT NULL
+  AND ${workUnits.lastHeartbeatAt} > ${toDate(now.getTime() - awaitedRunnerMillis).toISOString()}::timestamp
+  AND ${leaseHolderServes(workUnits)}
+)`
 
 /** A held lease that ran out and was the last its program is given. */
 export const lastLeaseRanOut = (now: Date) => and(isNotNull(workUnits.leaseId), ranOut(now), onLastLease)

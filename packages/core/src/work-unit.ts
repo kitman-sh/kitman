@@ -246,6 +246,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   wayIn: Schema.optionalKey(HarnessWayIn),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The steers sent while no Runner was there, for a Runner that takes again an agent still at work. */
+  steers: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
   transcriptSequence: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   storageOrigin: StorageOrigin
@@ -1043,8 +1045,10 @@ export const WorkUnitClaimInput = Schema.Struct({
   /** `true` to be offered no work of a Run started in `vm`, as while the Runner can start no Environment. */
   withoutVmRuns: Schema.optionalKey(Schema.Boolean),
   /**
-   * Verify Steps whose checks run on in an Environment of this Runner, and agent Steps it has one paused for: a claim
-   * `withoutChecks`, `withoutAgents` or `withoutVmRuns` is offered them too.
+   * Verify Steps whose checks run on in an Environment of this Runner, and agent Steps whose agent works on or is paused
+   * in one: a claim `withoutChecks`, `withoutAgents` or `withoutVmRuns` is offered them too. An agent Step whose lease
+   * ran out goes on in its Environment when named, and starts from its checkpoint when it is not. Left out while the
+   * Runner cannot say.
    */
   carriesOn: Schema.optionalKey(Schema.Array(Id).check(Schema.isMaxLength(MaxCarriedOnWorkUnits))),
   /** The memory the Runner has for one more Environment; no limit when left out, as while it runs none. */
@@ -1197,6 +1201,11 @@ export const WorkUnitReleaseInput = Schema.Struct({
    * why, as when its repository could not be fetched: a verification then waits first, and fails once it keeps happening.
    */
   unstarted: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * The agent works on in an Environment of the stopping Runner: its credential still holds, and the Step is offered to
+   * that Runner alone until it has been gone for 10 minutes.
+   */
+  left: Schema.optionalKey(Schema.Literal(true)),
   /** What a parked agent Step's Harness reported it spent before the Runner gave it back. */
   tokens: Schema.optionalKey(AttemptTokens),
   /** The model an agent Step's Harness ran, as its session named it. */

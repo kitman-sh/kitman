@@ -26,7 +26,7 @@ import {
   verificationNeedColumns,
   type WorkNeed
 } from '../runner-fit'
-import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent-steps'
+import { offeredFinishedJudgement, offeredStep, requireStepLease, takesAgain } from './agent-steps'
 import { type EnvironmentClaim, WorkHeldBack } from './environment-room'
 import { offeredOrchestration } from './lifecycle'
 import { launchable } from './queue'
@@ -350,7 +350,15 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
         .map(head => ({ ...head, rank: claimRankOf(head.claimRank, head.ships) }))
         .toSorted((a, b) => compareClaimOrder(a, b, turn))
 
-      const kinds: readonly ClaimKind[] = heads.map(head => head.kind)
+      // Its agent works on in an Environment here, and goes to another Runner unless this one takes it in time.
+      const [takenAgain] =
+        input.carriesOn === undefined || input.carriesOn.length === 0
+          ? []
+          : yield* oldestStep(db, input, now, turn, and(offeredStep(db, input, now), takesAgain(input, now)))
+
+      const kinds: readonly ClaimKind[] = [
+        ...new Set([...(takenAgain === undefined ? [] : [takenAgain]), ...heads].map(head => head.kind))
+      ]
 
       return { kinds: judgement.length > 0 ? [...kinds, 'finished_judgement'] : kinds, turn }
     }),
