@@ -90,7 +90,7 @@ import {
   unsettledStatuses
 } from './shared'
 import { maxUnrecordedClaims } from './unrecorded-claims'
-import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
+import { closeCompletedMissionGrantIfDoneIn, settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { endRunIn, readJournal } from './journal'
 import { endedPmTurnIfOpen } from './pm-turn'
 import { cancelOpenQuestionsIn } from './questions'
@@ -959,6 +959,7 @@ export const stopIn = (
       yield* settleDeploysOfEndedRunIn(tx, stopped)
       yield* deployFinishedIn(tx, stopped)
       yield* releaseFinishedIn(tx, stopped)
+      yield* closeCompletedMissionGrantIfDoneIn(tx, stopped, now)
       yield* runSettledEventIn(tx, stopped)
     }
 

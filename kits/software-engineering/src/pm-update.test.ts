@@ -510,8 +510,18 @@ describe('a Mission Update whose Mission cannot be read', () => {
     const waits: (string | undefined)[] = []
 
     const nextEvents = {
-      run: ({ after, until }: { readonly after: number; readonly until?: string | undefined }) =>
+      run: ({
+        after,
+        types,
+        until
+      }: {
+        readonly after: number
+        readonly types?: readonly string[]
+        readonly until?: string | undefined
+      }) =>
         Effect.sync(() => {
+          if (types?.length === 1 && types[0] === 'mission.land_merged') return { events: [], cursor: after }
+
           if (after === 0) return { events: [milestoneClosed], cursor: 101 }
           waits.push(until)
 
@@ -652,8 +662,18 @@ describe('a Mission Update when time alone changes health', () => {
     return {
       untils,
       nextEvents: {
-        run: ({ until }: { readonly until?: string | undefined }) =>
+        run: ({
+          after,
+          types,
+          until
+        }: {
+          readonly after: number
+          readonly types?: readonly string[]
+          readonly until?: string | undefined
+        }) =>
           Effect.sync(() => {
+            if (types?.length === 1 && types[0] === 'mission.land_merged') return { events: [], cursor: after }
+
             untils.push(until)
 
             if (untils.length > rounds) return { events: [completed], cursor: completed.sequence }

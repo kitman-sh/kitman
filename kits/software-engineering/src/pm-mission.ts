@@ -2151,12 +2151,27 @@ export default defineLoop({
           landings.later
         )
 
-        for (const event of read.events) {
+        for (const [index, event] of read.events.entries()) {
           yield* handleEvent(event)
           yield* followHealth(`${event.sequence}:${event.type}`, { _tag: 'Event', event })
 
-          if (event.type === 'mission.completed')
+          if (event.type === 'mission.completed') {
+            for (const trailing of read.events.slice(index + 1))
+              if (trailing.type === 'mission.land_merged')
+                yield* releaseLanded(missionId, trailing, releasedRevisions, { journalSkipped: true })
+
+            const landed = yield* nextEvents(`landed:${event.sequence}`, {
+              types: ['mission.land_merged'],
+              correlate: { missionId },
+              after,
+              until: event.occurredAt
+            })
+
+            for (const merged of landed.events)
+              yield* releaseLanded(missionId, merged, releasedRevisions, { journalSkipped: true })
+
             return { missionId, status: 'completed' as const, reason: 'Its Mission completed' }
+          }
         }
       }
     })

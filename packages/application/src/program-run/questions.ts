@@ -46,7 +46,7 @@ import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questio
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
 import { type DeliverySettings, deliverySettingsIn } from '../delivery-settings'
-import { type DeliveryGrantRow, liveDeliveryGrantIn } from '../mission-delivery-grant'
+import { type DeliveryGrantRow, completedScopeForRunIn, liveDeliveryGrantIn } from '../mission-delivery-grant'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
@@ -1162,11 +1162,14 @@ export const questionsStore = ({
 
         const { prompt, options, answerSchema, recommended, recommendationReason } = questionFromRow(question)
 
+        const completedScope = yield* completedScopeForRunIn(tx, asking)
+
         const grant = yield* liveDeliveryGrantIn(tx, {
           workspaceId: mission.workspaceId,
           missionId: mission.id,
           now: yield* currentDate,
-          lock: false
+          lock: false,
+          completedScope
         })
 
         return {

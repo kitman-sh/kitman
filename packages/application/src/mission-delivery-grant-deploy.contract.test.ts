@@ -45,6 +45,7 @@ import { recordDeployOfEventIn } from './deploy-records'
 import { deployedLoop } from './deployed-loop.test-support'
 import { MissionReleases, MissionReleasesLive } from './mission-delivery'
 import { ProgramRunStore, ProgramRunStoreLive, type ProgramLease, type VerificationClaim } from './program-run.store'
+import { releaseFinishedIn } from './release-events'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -1603,6 +1604,152 @@ contract('deploys under a Mission delivery grant', () => {
         const stopping = yield* started()
         yield* inStore(store => store.stop(stopping.deploying.runId, 'No longer wanted'))
         yield* expectSettled(stopping.missionId, 'failed', 'No longer wanted')
+      })
+    )
+  })
+
+  describe('completing merge on a completed Mission', () => {
+    const setupCompletingDeploy = (grantValues: Partial<typeof missionDeliveryGrants.$inferInsert> = {}) =>
+      Effect.gen(function* () {
+        const at = yield* shippable({ targets: ['staging', 'production'] })
+
+        yield* running(at.repoBindingId, 'v0.9.0', 'staging')
+
+        const grantId = yield* grantOf(at.missionId, {
+          ceiling: 'deploy',
+          deployTargetsJson: ['staging'],
+          ...grantValues
+        })
+
+        const revision = sha('v1.0.0')
+
+        const pm = yield* admitted({ loop: 'release', missionId: at.missionId, repoBindingId: at.repoBindingId })
+
+        yield* changeRun(pm.runId, { loopId: 'pm-mission', inputJson: {} })
+        yield* changeRun(at.publisherId, {
+          purpose: 'pm:release',
+          startedByRunId: pm.runId,
+          startKey: `owner:${person}:pm-release:${at.missionId}:${at.repoBindingId}:${revision}`,
+          inputJson: { repoBindingId: at.repoBindingId, revision }
+        })
+
+        const deploying = yield* deployOf(at)
+
+        yield* below(deploying.runId, at.publisherId)
+        yield* inDb(db =>
+          db
+            .update(missions)
+            .set({ status: 'completed', releaseTrigger: 'manual' })
+            .where(eq(missions.id, at.missionId))
+        )
+
+        return { ...at, grantId, deploying, revision }
+      })
+
+    it.effect(
+      'deploys to granted target, refuses ungranted target, and closes the grant when the Release settles',
+      () =>
+        Effect.gen(function* () {
+          const { missionId, grantId, publisherId, deploying } = yield* setupCompletingDeploy()
+
+          yield* expectAdmitted(deploying, { target: 'staging', step: 'run/staging' })
+          yield* expectRefused(
+            deploying,
+            { target: 'production', step: 'run/production' },
+            'does not cover the Deploy Target production'
+          )
+
+          const now = toDate(wallClockMillis())
+
+          const ended = yield* inDb(db =>
+            db
+              .update(runs)
+              .set({ status: 'completed', outputJson: { status: 'deployed', tag: 'v1.0.0' }, completedAt: now })
+              .where(eq(runs.id, publisherId))
+              .returning()
+          )
+
+          const [finishedRun] = ended
+
+          if (finishedRun === undefined) throw new Error('Publisher run missing')
+
+          yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => releaseFinishedIn(tx, finishedRun))))
+
+          const [closed] = yield* inDb(db =>
+            db.select().from(missionDeliveryGrants).where(eq(missionDeliveryGrants.id, grantId))
+          )
+
+          expect(closed).toMatchObject({ revokedByUserId: null, revokedReason: 'The Mission ended' })
+          expect(closed?.revokedAt).not.toBeNull()
+          expect(yield* actsOf(missionId)).toMatchObject([
+            { act: 'deploy', deployTarget: 'staging', outcome: 'started' },
+            { act: 'deploy', deployTarget: 'production', outcome: 'refused' }
+          ])
+        })
+    )
+
+    it.effect('refuses a standalone deploy or a canceled/revoked/expired completing deploy', () =>
+      Effect.gen(function* () {
+        const standalone = yield* setupCompletingDeploy()
+        const unrelated = yield* deployOf(standalone)
+
+        yield* expectRefused(unrelated, { target: 'staging' }, 'the Mission is completed')
+
+        const canceled = yield* setupCompletingDeploy()
+
+        yield* inDb(db => db.update(missions).set({ status: 'canceled' }).where(eq(missions.id, canceled.missionId)))
+        yield* expectRefused(canceled.deploying, { target: 'staging' }, 'the Mission is canceled')
+
+        const revoked = yield* setupCompletingDeploy()
+
+        yield* inDb(db =>
+          db
+            .update(missionDeliveryGrants)
+            .set({ revokedAt: ago(0), revokedReason: 'Changed my mind' })
+            .where(eq(missionDeliveryGrants.id, revoked.grantId))
+        )
+        yield* expectRefused(revoked.deploying, { target: 'staging' }, "the Mission's delivery grant was revoked")
+
+        const expired = yield* setupCompletingDeploy({ expiresAt: ago(1) })
+
+        yield* expectRefused(expired.deploying, { target: 'staging' }, "the Mission's delivery grant has expired")
+      })
+    )
+
+    it.effect('refuses a deploy with a wrong tag, missing tag, or wrong repository, and closes on store.stop', () =>
+      Effect.gen(function* () {
+        const at = yield* setupCompletingDeploy()
+
+        // Wrong tag (v0.9.0 was not published by publisherId).
+        yield* expectRefused(
+          at.deploying,
+          { tag: 'v0.9.0', target: 'staging', step: 'run/wrong-tag' },
+          'the Mission is completed'
+        )
+
+        // Empty tag.
+        yield* expectRefused(
+          at.deploying,
+          { tag: '', target: 'staging', step: 'run/empty-tag' },
+          'the Mission is completed'
+        )
+
+        // Wrong repository.
+        const otherRepo = yield* repositoryOf(['staging'])
+        const wrongRepoDeploy = yield* deployOf({ repoBindingId: otherRepo, missionId: at.missionId })
+
+        yield* below(wrongRepoDeploy.runId, at.publisherId)
+        yield* expectRefused(wrongRepoDeploy, { target: 'staging' }, 'the Mission is completed')
+
+        // Stopping the parent pm:release closes the grant immediately.
+        yield* inStore(store => store.stop(at.publisherId, 'Canceled by operator'))
+
+        const [closed] = yield* inDb(db =>
+          db.select().from(missionDeliveryGrants).where(eq(missionDeliveryGrants.id, at.grantId))
+        )
+
+        expect(closed).toMatchObject({ revokedByUserId: null, revokedReason: 'The Mission ended' })
+        expect(closed?.revokedAt).not.toBeNull()
       })
     )
   })

@@ -46,8 +46,15 @@ const deployOf = (grant: Grant, order: readonly string[] | undefined) => {
 /**
  * Starts a Release at a merge into the default branch under a `manual` release trigger, when the Mission's delivery grant
  * covers tagging it, and journals it. `released` holds what this PM already started a Release at.
+ * When `journalSkipped` is true (e.g. draining after `mission.completed`), journals `release_not_started` if no live
+ * delivery grant covers tagging the merge.
  */
-export const releaseLanded = (missionId: string, event: RecordedEvent, released: Set<string>) =>
+export const releaseLanded = (
+  missionId: string,
+  event: RecordedEvent,
+  released: Set<string>,
+  options?: { readonly journalSkipped?: boolean }
+) =>
   Effect.gen(function* () {
     const landed = Option.getOrUndefined(decodeUnreleasedLand(event.data))
 
@@ -58,13 +65,6 @@ export const releaseLanded = (missionId: string, event: RecordedEvent, released:
 
     if (released.has(key)) return
 
-    const { deliveryGrant, repositoryDeployTargets = [] } = yield* getMission(`mission:${event.sequence}`, missionId)
-
-    if (deliveryGrant === undefined || deliveryGrant.ceiling === 'merge') return
-
-    const order = repositoryDeployTargets.find(repository => repository.repoBindingId === repoBindingId)?.deployTargets
-    const { input, words } = deployOf(deliveryGrant, order)
-
     const record = (kind: 'release_started' | 'release_not_started', reason: string) =>
       action(`${kind}:${event.sequence}`, {
         v: 1,
@@ -73,6 +73,23 @@ export const releaseLanded = (missionId: string, event: RecordedEvent, released:
         subject: { type: 'mission', id: missionId },
         reason: clipped(reason)
       })
+
+    const { deliveryGrant, repositoryDeployTargets = [] } = yield* getMission(`mission:${event.sequence}`, missionId)
+
+    if (deliveryGrant === undefined || deliveryGrant.ceiling === 'merge') {
+      if (options?.journalSkipped === true)
+        yield* record(
+          'release_not_started',
+          deliveryGrant === undefined
+            ? `Not started a Release of ${revision}: no live delivery grant covers tagging it`
+            : `Not started a Release of ${revision}: the Mission's delivery grant goes up to merge, not tag`
+        )
+
+      return
+    }
+
+    const order = repositoryDeployTargets.find(repository => repository.repoBindingId === repoBindingId)?.deployTargets
+    const { input, words } = deployOf(deliveryGrant, order)
 
     yield* startRun(
       `landed_release:${event.sequence}`,
