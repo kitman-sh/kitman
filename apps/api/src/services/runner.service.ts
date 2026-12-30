@@ -64,6 +64,7 @@ import {
   type ReportedSize,
   type RunnerSettingChange,
   environmentWorkOf,
+  vmLoginsOf,
   type WorkSize,
   type WorkToExpect,
   type WorkUnit,
@@ -2807,7 +2808,8 @@ export const RunnerServiceLive = Layer.effect(
             ? undefined
             : { applyChange: claimed.launch.applyChange }),
           ...(claimed.launch.finishedWork === true ? { finishedWork: true as const } : undefined),
-          ...(claimed.launch.ranIn === undefined ? undefined : { ranIn: claimed.launch.ranIn })
+          ...(claimed.launch.ranIn === undefined ? undefined : { ranIn: claimed.launch.ranIn }),
+          ...(claimed.launch.wayIn === undefined ? undefined : { wayIn: claimed.launch.wayIn })
         } satisfies AgentStepWorkUnit
       })
 
@@ -3161,8 +3163,18 @@ export const RunnerServiceLive = Layer.effect(
         // A claim for one Team stays in the Runner's own Workspace; the claim itself checks each attachment again.
         const attachedWorkspaceIds = teamId === undefined ? yield* attachedWorkspaceIdsOf(runnerRow) : []
 
-        const personalOwner =
-          runner.ownership.kind === 'personal' ? { personalOwnerUserId: runner.ownership.ownerUserId } : undefined
+        const ownerUserId = runner.ownership.kind === 'personal' ? runner.ownership.ownerUserId : undefined
+        const personalOwner = ownerUserId === undefined ? undefined : { personalOwnerUserId: ownerUserId }
+
+        const inEnvironments = environmentWorkOf({
+          settings: runnerSettingsOf(runnerRow),
+          appliedSettings: runnerRow.appliedSettingsJson ?? undefined
+        })
+
+        const recorded = yield* db
+          .select({ harness: runnerLogins.harness })
+          .from(runnerLogins)
+          .where(eq(runnerLogins.runnerId, runnerRow.id))
 
         return {
           runner,
@@ -3185,6 +3197,12 @@ export const RunnerServiceLive = Layer.effect(
             ...(runner.capabilities.harnessProviders === undefined
               ? undefined
               : { harnessProviders: runner.capabilities.harnessProviders }),
+            ...vmLoginsOf({
+              capabilities: runner.capabilities,
+              inEnvironments,
+              ownerUserId,
+              recorded: recorded.map(({ harness }) => harness)
+            }),
             sandboxBackends: runner.capabilities.sandboxBackends,
             appliesChanges: runner.capabilities.applyChange === true,
             pushesFinishedWork: runner.capabilities.finishedWork === true,
@@ -3207,10 +3225,7 @@ export const RunnerServiceLive = Layer.effect(
           runsCommands: runner.capabilities.command === true,
           readsProfiles: runner.capabilities.profile === true,
           environments: {
-            inEnvironments: environmentWorkOf({
-              settings: runnerSettingsOf(runnerRow),
-              appliedSettings: runnerRow.appliedSettingsJson ?? undefined
-            }),
+            inEnvironments,
             environmentMemoryMib: runner.capabilities.environmentMemoryMib
           }
         }
@@ -5585,7 +5600,10 @@ export const RunnerServiceLive = Layer.effect(
                   lease,
                   input.leaseDurationSeconds,
                   input.harnessStarted === true
-                    ? { ...(input.ranIn === undefined ? undefined : { ranIn: input.ranIn }) }
+                    ? {
+                        ...(input.ranIn === undefined ? undefined : { ranIn: input.ranIn }),
+                        ...(input.wayIn === undefined ? undefined : { wayIn: input.wayIn })
+                      }
                     : undefined
                 )
               )
