@@ -1,3 +1,4 @@
+import type { PlatformDigests } from '@kitman/core/build-digests'
 import type { BuildPlatform } from '@kitman/core/build-platform'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import { CommandResult, commandTimeoutMillisLimit, platformRefusal } from '@kitman/core/work-unit'
@@ -36,6 +37,9 @@ export const commandDeferred = (step: string) =>
  * Release's commit is not `revision`. The command pushes by digest and writes a JSON object from image name to digest to
  * the file `KITMAN_BUILD_DIGESTS` names; one that exits 0 without it fails the Step. Kitman keeps those digests on the
  * tag's Release, where `releaseBuild` reads them, and never overwrites those a platform has.
+ *
+ * `digests` is for `deploy` alone: Kitman checks them against the digests kept on the tag's Release and writes them as
+ * JSON, by platform and image name, to the file `KITMAN_BUILD_DIGESTS` names.
  */
 export const command = (
   name: string,
@@ -54,6 +58,8 @@ export const command = (
     readonly emulate?: boolean
     /** The release tag whose images it builds, whose Release is at `revision`. */
     readonly tag?: string
+    /** The image digests kept on the Release being deployed, by platform, for `deploy` in `KITMAN_BUILD_DIGESTS`. */
+    readonly digests?: PlatformDigests
   }
 ) =>
   takeStep(name, 'command', 'run_command', name =>
@@ -95,7 +101,8 @@ export const command = (
         ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
         ...(request.platform === undefined ? undefined : { platform: request.platform }),
         ...(request.emulate === undefined ? undefined : { emulate: request.emulate }),
-        ...(request.tag === undefined ? undefined : { tag: request.tag })
+        ...(request.tag === undefined ? undefined : { tag: request.tag }),
+        ...(request.digests === undefined ? undefined : { digests: request.digests })
       }
 
       const inClass = yield* resourceClassSent(request.resourceClass)

@@ -213,6 +213,19 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | `Cleared` | result | `takesAway` |
 | `Held` | result | `takesAway`, `truncated` |
 
+### `built`
+
+Not exported: another Step of [`kits/software-engineering/src/deploy.ts`](../../kits/software-engineering/src/deploy.ts) calls it. Called by Deploy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tag` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `BuiltImages` | result | `digests`, `unchecked?` |
+| `NotBuilt` | result | `reason` |
+
 ### `claim`
 
 `steps.claim` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/deploy.ts`](../../kits/software-engineering/src/deploy.ts). Called by Deploy.
@@ -236,6 +249,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | `tag` | `string` | yes |  |
 | `previous` | `string` | no |  |
 | `target` | `string` | yes |  |
+| `digests` | `{ linux/amd64?, linux/arm64? }` | no |  |
 | `deployEvent` | `string` | yes |  |
 | `timeoutMinutes` | `number` | yes |  |
 
@@ -288,6 +302,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | `rollback` | `boolean` | yes |  |
 | `repository` | `string` | yes |  |
 | `previous` | `string` | no |  |
+| `images` | `BuiltImages` | no |  |
 | `deployEvent` | `string` | yes |  |
 | `timeoutMinutes` | `number` | yes |  |
 

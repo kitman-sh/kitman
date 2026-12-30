@@ -81,9 +81,18 @@ describe('testFilesCheck', () => {
 })
 
 describe('platformRefusal', () => {
-  test('takes a platform and a tag together, and for `build` alone', () => {
+  test('takes a platform and a tag together for `build`, and digests for `deploy` alone', () => {
+    const digests = { 'linux/amd64': { api: `sha256:${'a'.repeat(64)}` } }
+
     expect(platformRefusal({ run: 'smoke' })).toBeUndefined()
     expect(platformRefusal({ run: 'build', platform: 'linux/arm64', tag: 'v1' })).toBeUndefined()
+    expect(platformRefusal({ run: 'deploy', digests })).toBeUndefined()
+    expect(platformRefusal({ run: 'smoke', digests })).toBe(
+      'Only the `deploy` command takes `digests`, and this Step runs `smoke`'
+    )
+    expect(platformRefusal({ run: 'build', platform: 'linux/arm64', tag: 'v1', digests })).toBe(
+      'Only the `deploy` command takes `digests`, and this Step runs `build`'
+    )
     expect(platformRefusal({ run: 'smoke', platform: 'linux/arm64', tag: 'v1' })).toBe(
       'Only the `build` command takes a `platform`, and this Step runs `smoke`'
     )

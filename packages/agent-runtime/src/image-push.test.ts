@@ -1,7 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import type { ProfileConstraints, RegistryPushAccess } from '@kitman/core'
-import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toIso, wallClockMillis } from '@kitman/core/time'
 import { TestFailure } from '@kitman/core/test-failure'
 import { Compression } from '@kitman/core/compression'
@@ -740,6 +740,36 @@ describe.skipIf(process.platform !== 'linux')('a `build` for one platform', () =
       })
       expect(asked).toEqual([])
       expect(here.memory.ran).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives a `deploy` command its Release digests as JSON in the file `KITMAN_BUILD_DIGESTS` names', () =>
+    Effect.gen(function* () {
+      const { options } = yield* runner()
+      const digests = { 'linux/amd64': { api: digest }, 'linux/arm64': { api: `sha256:${'b'.repeat(64)}` } }
+
+      const origin = yield* checkedOrigin({
+        main: config({ commands: { deploy: 'cat "$KITMAN_BUILD_DIGESTS" #' } }),
+        feature: {}
+      })
+
+      const work = commanding(origin, 'deploy')
+
+      const outcome = yield* verifying(options, {
+        ...work,
+        command: { ...work.command, args: ['v1.4.0'], env: { KITMAN_DEPLOY_TARGET: 'production' }, digests }
+      })
+
+      expect(outcome).toMatchObject({
+        status: 'completed',
+        evidence: { commanded: { status: 'exited', exitCode: 0, outputTail: encodeUnknownJsonStringSync(digests) } }
+      })
+      expect(
+        decodeJsonStringSync(
+          outcome.evidence?.commanded?.status === 'exited' ? outcome.evidence.commanded.outputTail : ''
+        )
+      ).toEqual(digests)
+      expect(outcome.evidence).not.toHaveProperty('buildDigests')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

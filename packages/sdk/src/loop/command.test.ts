@@ -135,6 +135,16 @@ describe('command', () => {
       expect(alone.result).toEqual(Exit.succeed('`emulate` needs the `platform` to emulate beside it'))
       expect(untagged.result).toEqual(Exit.succeed('A `platform` needs the `tag` whose images it builds beside it'))
       expect(unplaced.result).toEqual(Exit.succeed('A `tag` needs the `platform` it builds images for beside it'))
+      const digests = { 'linux/amd64': { api: `sha256:${'b'.repeat(64)}` } }
+      const deployed = yield* building({ run: 'deploy', args: ['v1.4.0'], digests })
+      const wrongDigests = yield* building({ run: 'smoke', digests })
+
+      expect(deployed.result).toEqual(Exit.succeed('exited'))
+      expect(deployed.commandLaunches).toEqual([{ step: 'build', run: 'deploy', args: ['v1.4.0'], digests }])
+      expect(wrongDigests.result).toEqual(
+        Exit.succeed('Only the `deploy` command takes `digests`, and this Step runs `smoke`')
+      )
+      expect(wrongDigests.commandLaunches).toEqual([])
       expect([other, untagged, unplaced, alone].flatMap(refused => refused.commandLaunches)).toEqual([])
     })
   )

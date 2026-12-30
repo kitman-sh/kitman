@@ -1,5 +1,5 @@
 import { expect, it } from '@effect/vitest'
-import type { BuildDigests, BuildPlatform, TagBuild } from '@kitman/core'
+import type { BuildDigests, BuildPlatform, PlatformDigests, TagBuild } from '@kitman/core'
 import { releaseBuildDigests, releases, runVerifications, workUnits } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -233,6 +233,35 @@ contract('The images built of a Release', () => {
       )
 
       expect(unit?.status).toBe('completed')
+    })
+  )
+
+  it.live('refuses deploy digests that do not match what Kitman keeps on the Release', () =>
+    Effect.gen(function* () {
+      const commit = '9'.repeat(40)
+      yield* released('v9.0.0', commit)
+      yield* built('v9.0.0', commit, 'linux/amd64', { api: digest('a') })
+
+      const { lease } = yield* begin
+
+      const deploy = (step: string, args: readonly string[], digests: PlatformDigests) =>
+        start(lease, {
+          step,
+          deferredName: `command/${step}`,
+          revision: commit,
+          command: { run: 'deploy', args, digests }
+        })
+
+      expect(yield* run(deploy('match', ['v9.0.0'], { 'linux/amd64': { api: digest('a') } }))).toBeDefined()
+      expect(yield* failure(deploy('mismatch', ['v9.0.0'], { 'linux/amd64': { api: digest('b') } }))).toBe(
+        'step_refused'
+      )
+      expect(yield* failure(deploy('missing-platform', ['v9.0.0'], { 'linux/arm64': { api: digest('a') } }))).toBe(
+        'step_refused'
+      )
+      expect(yield* failure(deploy('unreleased', ['v9.9.9'], { 'linux/amd64': { api: digest('a') } }))).toBe(
+        'step_refused'
+      )
     })
   )
 })
