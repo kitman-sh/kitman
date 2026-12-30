@@ -419,6 +419,36 @@ contract('ProgramRunStore journal against Postgres', () => {
           })
         )
 
+        it.live('is never overtaken by one repository when it is a Release Set with a repository recorded', () =>
+          Effect.gen(function* () {
+            const lease = yield* run(pmLease)
+            const target = `set-${createId()}`
+
+            const set = yield* run(
+              releaseRun({
+                loopId: 'release-set',
+                role: null,
+                inputJson: {
+                  repositories: [{ repoBindingId: `${id}-repo` }, { repoBindingId: `${id}-other-repo` }],
+                  deployTarget: target
+                },
+                outputJson: { status: 'partly_released' }
+              })
+            )
+
+            const later = yield* run(
+              releaseRun({
+                inputJson: { ...milestone(createId()), deployTarget: target },
+                outputJson: { status: 'deployed' },
+                publishes: `${id}-set-1.0.0`
+              })
+            )
+
+            yield* run(deployOf(later, { tag: `${id}-set-1.0.0`, target, status: 'deployed' }))
+            expect(yield* run(standing(lease, set))).toEqual({ needed: true })
+          })
+        )
+
         it.live('tells Releases with no scope apart by the branch they release', () =>
           Effect.gen(function* () {
             const lease = yield* run(pmLease)

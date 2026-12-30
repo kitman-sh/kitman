@@ -1,4 +1,4 @@
-import { defaultDeployTarget, releasedBefore } from '@kitman/core'
+import { defaultDeployTarget, releasedBefore, releaseSetLoop } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { releases, runs } from '@kitman/db'
 import { readableRun, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
@@ -83,7 +83,7 @@ export const releaseOvertaking = (
   Effect.gen(function* () {
     const { repoBindingId } = failed
 
-    if (repoBindingId === null) return undefined
+    if (repoBindingId === null || failed.loopId === releaseSetLoop) return undefined
 
     const targets = yield* targetsLeft(tx, failed)
     const published = yield* publishedTagOf(tx, repoBindingId, failed, continuedRunId)
