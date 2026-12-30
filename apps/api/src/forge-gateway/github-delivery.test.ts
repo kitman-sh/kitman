@@ -1,4 +1,4 @@
-import { ForgeLostResponseError } from '@kitman/application'
+import { ForgeLostResponseError, type MergeQueueState } from '@kitman/application'
 import { GitHubDeliveryCertificationFixtures, canonicalSha256 } from '@kitman/core'
 import { encodeJsonStringSync, decodeJsonStringSync } from '@kitman/core/json'
 import { isJsonObject, isString, type JsonObject, type JsonValue } from '@kitman/core/runtime-type'
@@ -714,13 +714,21 @@ describe('DeliveryForge on GitHub', () => {
     })
   )
 
-  const thrownOut = (checks: Answer) => {
+  /** Thrown out after `checks` on the queue's commit, built on `A`, whose own checks are `ahead`; each job printed `log`. */
+  const thrownOut = (checks: Answer, ahead?: Answer, log?: string) => {
     const queueCommit = 'c'.repeat(40)
 
     return github(request => {
       if (ends(request, '/pulls/7')) return pullRequest({ node_id: 'PR_node_7' })
 
       if (request.url.pathname.endsWith(`/commits/${queueCommit}/check-runs`)) return checks
+
+      if (request.url.pathname.endsWith(`/commits/${A}/check-runs`)) return ahead
+
+      if (log !== undefined && /\/actions\/jobs\/\d+\/logs$/u.test(request.url.pathname)) return new Response(log)
+
+      if (ends(request, `/commits/${queueCommit}`))
+        return { sha: queueCommit, commit: { message: 'Merge' }, parents: [{ sha: A }, { sha: B }] }
 
       if (!ends(request, '/graphql')) return undefined
       const query = text(request.body.query)
@@ -770,6 +778,71 @@ describe('DeliveryForge on GitHub', () => {
         draft: false,
         removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
       })
+    })
+  )
+
+  const checkRun = (id: number, name: string, conclusion: string, sha: string) => ({
+    id,
+    name,
+    status: 'completed',
+    conclusion,
+    head_sha: sha,
+    html_url: `https://github.example.test/group/kitman/actions/runs/70/job/${id}`,
+    app: { slug: 'github-actions' }
+  })
+
+  it.effect(
+    'gives the failed jobs of the queue, and which of them fail on the commit it built on too, when asked',
+    () =>
+      Effect.gen(function* () {
+        const queueCommit = 'c'.repeat(40)
+
+        const { forge } = thrownOut(
+          {
+            total_count: 3,
+            check_runs: [
+              checkRun(1, 'tests (3)', 'failure', queueCommit),
+              checkRun(2, 'lint', 'failure', queueCommit),
+              checkRun(3, 'images', 'cancelled', queueCommit)
+            ]
+          },
+          {
+            total_count: 2,
+            check_runs: [checkRun(4, 'tests (3)', 'success', A), checkRun(5, 'lint', 'failure', A)]
+          },
+          `${'x'.repeat(20_000)}\nFAIL src/a.test.ts\n##[error]Process completed with exit code 1.\nPost job cleanup.`
+        )
+
+        const queueRead: MergeQueueState = yield* mergeQueueOn(forge, '7', true)
+        const removed = queueRead.removed
+
+        const logTail = expect.stringMatching(
+          /^x+\nFAIL src\/a\.test\.ts\n##\[error\]Process completed with exit code 1\.$/u
+        )
+
+        expect(removed).toMatchObject({
+          failedChecks: ['tests (3)', 'lint'],
+          failedJobs: [
+            { name: 'tests (3)', status: 'failed', logTail },
+            { name: 'lint', status: 'failed', logTail }
+          ],
+          failedAhead: ['lint']
+        })
+        expect(removed?.failedJobs?.map(job => job.logTail?.length)).toEqual([12_000, 12_000])
+      })
+  )
+
+  it.effect('names no check as failing ahead when the commit the queue built on cannot be read', () =>
+    Effect.gen(function* () {
+      const { forge } = thrownOut(
+        { total_count: 1, check_runs: [checkRun(1, 'tests (3)', 'failure', 'c'.repeat(40))] },
+        new Response('{"message":"No commit found"}', { status: 422 })
+      )
+
+      const queueRead: MergeQueueState = yield* mergeQueueOn(forge, '7', true)
+      const removed = queueRead.removed
+
+      expect(removed).toMatchObject({ failedJobs: [{ name: 'tests (3)' }], failedAhead: [] })
     })
   )
 

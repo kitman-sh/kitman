@@ -456,6 +456,14 @@ export const MergeResult = Schema.Union([
 
 export type MergeResult = typeof MergeResult.Type
 
+export const PipelineJob = Schema.Struct({
+  name: Schema.String,
+  status: Schema.Literals(['running', 'success', 'failed', 'skipped']),
+  url: Schema.optional(Schema.String),
+  /** The redacted end of a failed job's log up to where it failed, at most 4000 characters unless its read says more, where the forge serves job logs. */
+  logTail: Schema.optional(Schema.String)
+})
+
 /**
  * Whether the ChangeRequest's target lands through the forge's own merge queue, whether it is in it now, and whether
  * it could be: a forge neither queues nor merges a draft.
@@ -482,7 +490,17 @@ export const MergeQueue = Schema.Struct({
       reason: Schema.String,
       at: Schema.String,
       /** The checks that failed in the queue; left out where none did or they could not be read. */
-      failedChecks: Schema.optionalKey(Schema.Array(Schema.String))
+      failedChecks: Schema.optionalKey(Schema.Array(Schema.String)),
+      /**
+       * For a read with `logs`: those checks, each with the end of its log, up to 12000 characters where few failed. Left out where they could not be read, and
+       * by a Kitman from before it read them.
+       */
+      failedJobs: Schema.optionalKey(Schema.Array(PipelineJob)),
+      /**
+       * For a read with `logs`: those of `failedChecks` that fail on the commit the queue built on too, which is the
+       * entry that was ahead, or else the target. One that is not named passed there, had not ended or did not run.
+       */
+      failedAhead: Schema.optionalKey(Schema.Array(Schema.String))
     })
   ),
   /** When Kitman read it, for a later `waitFor`'s `since`. */
@@ -679,20 +697,18 @@ export type RecordReleaseResult = typeof RecordReleaseResult.Type
 /** A ChangeRequest in the Run's Team, which need not be the Run's own. */
 export const ChangeRequestReadRequest = Schema.Struct({ changeRequestId: Schema.String })
 
+export const MergeQueueRequest = Schema.Struct({
+  changeRequestId: Schema.String,
+  /** Reads what the checks that failed in the queue printed too, at the cost of more forge calls. */
+  logs: Schema.optionalKey(Schema.Literal(true))
+})
+
 export const PipelineStatusRequest = Schema.Struct({
   changeRequestId: Schema.String,
   /** Reads `behind` too, at the cost of more forge calls. */
   behind: Schema.optionalKey(Schema.Literal(true)),
   /** Reads `forgeChecksRequired` too, at the cost of more forge calls. */
   forgeChecksRequired: Schema.optionalKey(Schema.Literal(true))
-})
-
-export const PipelineJob = Schema.Struct({
-  name: Schema.String,
-  status: Schema.Literals(['running', 'success', 'failed', 'skipped']),
-  url: Schema.optional(Schema.String),
-  /** The redacted end of a failed job's log, at most 4000 characters, where the forge serves job logs. */
-  logTail: Schema.optional(Schema.String)
 })
 
 /**
@@ -1475,7 +1491,7 @@ export const MergeQueueStep = defineStep({
   id: 'mergeQueue',
   kind: 'merge_queue',
   capability: 'read_change_request',
-  request: ChangeRequestReadRequest,
+  request: MergeQueueRequest,
   result: MergeQueue,
   double: () => Effect.succeed({ available: false, queued: false })
 })
@@ -2814,7 +2830,8 @@ export const branchPipeline = BranchPipelineStep.step
 /**
  * Whether the ChangeRequest's target branch lands through its forge's own merge queue, GitHub's or a GitLab project's
  * merge trains, whether the ChangeRequest is in it, and whether it is a draft, read when the Step runs. For one GitHub's
- * queue took out, `removed` says why, when and which checks failed there. `unmergeable` says that GitHub already knows a
+ * queue took out, `removed` says why, when and which checks failed there, and with `logs` what they printed and which of
+ * them fail on what was ahead too. `unmergeable` says that GitHub already knows a
  * queued one conflicts, and `ahead` what is ahead of it.
  */
 export const mergeQueue = MergeQueueStep.step
