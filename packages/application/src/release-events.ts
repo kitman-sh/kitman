@@ -23,6 +23,7 @@ import {
   tasks
 } from '@kitman/db'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { announceTaskDelivery } from '@kitman/tasks/infrastructure'
 import * as Effect from 'effect/Effect'
 import { linked } from './change-request-tasks'
 import { storeEventIn } from './event.service'
@@ -320,6 +321,8 @@ export const releaseFinishedIn = (tx: Transaction, run: RunRow) =>
     if (run.completedAt === null || !settled.includes(run.status)) return
 
     if (!isReleaseOrReleaseSetRun(run)) return
+
+    if (run.repoBindingId !== null) yield* announceTaskDelivery(tx, run.workspaceId)
 
     if (run.parentRunId !== null) {
       const [parent] = yield* tx.select({ loopId: runs.loopId }).from(runs).where(eq(runs.id, run.parentRunId))
