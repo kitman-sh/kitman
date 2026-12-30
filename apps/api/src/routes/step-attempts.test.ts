@@ -38,11 +38,9 @@ const asked: Question = {
   updatedAt: '2026-12-01T00:00:00.000Z'
 }
 
-const post = (
-  path: string,
-  body: Parameters<typeof encodeJsonStringSync>[0],
-  tool: Pick<RunnerService['Service'], 'askFromStep' | 'requestNetworkHostFromStep'>
-) =>
+type StepTools = Pick<RunnerService['Service'], 'askFromStep' | 'requestNetworkHostFromStep' | 'stepQuestion'>
+
+const send = (path: string, init: { readonly method: string; readonly body?: string }, tool: StepTools) =>
   Effect.gen(function* () {
     const context = Context.empty().pipe(
       Context.add(
@@ -82,15 +80,17 @@ const post = (
     const response = yield* Effect.promise(() =>
       app.handle(
         new Request(`http://localhost/v1/step-attempts/attempt-1/${path}`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', [StepCredentialHeader]: 'credential' },
-          body: encodeJsonStringSync(body)
+          ...init,
+          headers: { 'content-type': 'application/json', [StepCredentialHeader]: 'credential' }
         })
       )
     )
 
     return { status: response.status, body: yield* Effect.promise(() => response.text()) }
   })
+
+const post = (path: string, body: Parameters<typeof encodeJsonStringSync>[0], tool: StepTools) =>
+  send(path, { method: 'POST', body: encodeJsonStringSync(body) }, tool)
 
 const ask = (
   body: Parameters<typeof encodeJsonStringSync>[0],
@@ -197,6 +197,38 @@ describe('StepAttempt questions route', () => {
 
       expect(status).toBe(400)
       expect(received).toEqual([])
+    })
+  )
+
+  it.effect('gives the agent the answer to its Question when the option picked says "bearer" and another word', () =>
+    Effect.gen(function* () {
+      const picked = 'Swap a bearer reference for both'
+      const options = [picked, 'Keep them apart']
+
+      const question = {
+        prompt: 'How should the Step authenticate?',
+        options,
+        recommended: picked,
+        recommendationReason: 'One reference is simpler.'
+      }
+
+      const open: Question = { ...asked, ...question }
+
+      const answered: Question = {
+        ...open,
+        status: 'answered',
+        answer: { value: picked, answeredAt: '2026-12-01T00:01:00.000Z', idempotencyKey: 'answer-1' }
+      }
+
+      expect((yield* ask(question, Effect.succeed(open))).status).toBe(200)
+
+      const { status, body } = yield* send(
+        `questions/${open.id}`,
+        { method: 'GET' },
+        { stepQuestion: () => Effect.succeed(answered) }
+      )
+
+      expect({ status, body: decodeJsonStringSync(body) }).toEqual({ status: 200, body: answered })
     })
   )
 })
