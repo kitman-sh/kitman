@@ -2650,6 +2650,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           )
 
           const { runId } = yield* launchAs({ harness: 'claude', model })
+
           const claimed = yield* run(
             claimStepOf(runId, {
               harnesses: ['claude'],
