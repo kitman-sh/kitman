@@ -767,9 +767,20 @@ describe.skipIf(!unixSocketsAllowed)('Egress', () => {
       const fromCheckout = yield* startedEgress()
       const version = yield* control.version
 
-      expect(version).toEqual({ control: 2, swapsSecrets: true, bindsToRepositories: true, kitman: '1.2.3' })
+      expect(version).toEqual({
+        control: 2,
+        swapsSecrets: true,
+        bindsToRepositories: true,
+        holdsToUse: true,
+        kitman: '1.2.3'
+      })
       expect(isReadableEgress(version)).toBe(true)
-      expect(yield* fromCheckout.control.version).toEqual({ control: 2, swapsSecrets: true, bindsToRepositories: true })
+      expect(yield* fromCheckout.control.version).toEqual({
+        control: 2,
+        swapsSecrets: true,
+        bindsToRepositories: true,
+        holdsToUse: true
+      })
     }).pipe(Effect.provide(BunServices.layer))
   )
 

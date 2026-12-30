@@ -378,7 +378,12 @@ type MadeToken = {
 }
 
 /** A token a person made at GitLab: what it may do on one project, as GitLab tells it. */
-type PersonsToken = { readonly scope: 'read_repository' | 'write_repository'; readonly expiresOn?: string }
+type PersonsToken = {
+  readonly scope: 'read_repository' | 'write_repository' | 'granular'
+  readonly expiresOn?: string
+  /** What a `granular` one may do. */
+  readonly permissions?: readonly string[]
+}
 
 /** GitLab.com and an older GitLab, answering with the recorded calls; each token it makes has an id of its own. */
 const fakeGitlab = () => {
@@ -398,7 +403,12 @@ const fakeGitlab = () => {
         active: true,
         scopes: [persons.scope],
         user_id: 9001,
-        expires_at: persons.expiresOn ?? null
+        expires_at: persons.expiresOn ?? null,
+        ...(persons.permissions === undefined
+          ? undefined
+          : {
+              granular_scopes: [{ access: 'selected_memberships', project_id: 1001, permissions: persons.permissions }]
+            })
       })
 
     if (url.pathname === '/api/v4/users/9001') return Response.json({ username: 'project_1001_bot_a1b2', bot: true })
@@ -3068,89 +3078,104 @@ contract('Runner RPC group against Postgres', () => {
       return { runner, run, work, lease, rpc, as }
     })
 
-  describe('forge access by Work Unit and purpose', () => {
-    /** An agent Step a Runner holds, in a GitHub repository its Workspace reaches when `connected`. */
-    const heldStep = (name: string, checkout: 'none' | 'read' | 'write', connected = true) =>
-      Effect.gen(function* () {
-        const mine = yield* claimedRun(`${id}-${name}`)
-        const { workspaceId, runnerId, replicaId } = mine.runner
-        const repo = `${workspaceId}-repo`
+  type StepForge = {
+    readonly provider: 'github' | 'gitlab'
+    readonly host: string
+    readonly authKind: string
+    readonly runnerTokenGraceEndsAt?: Date
+  }
 
-        yield* inRuntime(
-          Effect.gen(function* () {
-            const db = yield* Db
-            const store = yield* ProgramRunStore
-            const now = toDate(wallClockMillis())
+  const githubApp: StepForge = { provider: 'github', host: 'github.com', authKind: 'github_app' }
 
-            yield* db.insert(repoBindings).values({
-              id: repo,
+  /** An agent Step a Runner holds, in a repository of `forge` its Workspace reaches when `connected`. */
+  const heldStep = (
+    name: string,
+    checkout: 'none' | 'read' | 'write',
+    connected = true,
+    { provider, host, authKind, ...policy }: StepForge = githubApp
+  ) =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-${name}`)
+      const { workspaceId, runnerId, replicaId } = mine.runner
+      const repo = `${workspaceId}-repo`
+
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const db = yield* Db
+          const store = yield* ProgramRunStore
+          const now = toDate(wallClockMillis())
+
+          yield* db.insert(repoBindings).values({
+            id: repo,
+            workspaceId,
+            teamId: `${workspaceId}-team`,
+            provider,
+            host,
+            owner: 'acme',
+            name: 'platform',
+            defaultTargetBranch: 'main',
+            createdAt: now,
+            updatedAt: now
+          })
+
+          if (connected)
+            yield* db.insert(integrations).values({
+              id: `${workspaceId}-${provider}`,
               workspaceId,
-              teamId: `${workspaceId}-team`,
-              provider: 'github',
-              host: 'github.com',
-              owner: 'acme',
-              name: 'platform',
-              defaultTargetBranch: 'main',
+              provider,
+              status: 'connected',
+              settingsJson: { host, authKind },
+              ...policy,
               createdAt: now,
               updatedAt: now
             })
+          yield* db
+            .update(runners)
+            .set({ capabilitiesJson: { ...capabilities, harnesses: ['pi'], defaultHarness: 'pi' } })
+            .where(eq(runners.id, runnerId))
+          yield* db.update(runs).set({ repoBindingId: repo }).where(eq(runs.id, mine.run.id))
 
-            if (connected)
-              yield* db.insert(integrations).values({
-                id: `${workspaceId}-github`,
-                workspaceId,
-                provider: 'github',
-                status: 'connected',
-                settingsJson: { host: 'github.com', authKind: 'github_app' },
-                createdAt: now,
-                updatedAt: now
-              })
-            yield* db
-              .update(runners)
-              .set({ capabilitiesJson: { ...capabilities, harnesses: ['pi'], defaultHarness: 'pi' } })
-              .where(eq(runners.id, runnerId))
-            yield* db.update(runs).set({ repoBindingId: repo }).where(eq(runs.id, mine.run.id))
-
-            const { stepAttemptId } = yield* store.startAgentStep(mine.lease, {
-              step: 'build',
-              deferredName: 'agent_work/build',
-              role: 'implementer',
-              agentId: 'agent-implementer',
-              prompt: 'Build it',
-              outputSchema: { type: 'object' }
-            })
-
-            yield* db.update(stepAttempts).set({ checkout }).where(eq(stepAttempts.id, stepAttemptId))
+          const { stepAttemptId } = yield* store.startAgentStep(mine.lease, {
+            step: 'build',
+            deferredName: 'agent_work/build',
+            role: 'implementer',
+            agentId: 'agent-implementer',
+            prompt: 'Build it',
+            outputSchema: { type: 'object' }
           })
-        )
 
-        const lease = yield* claimedLease(mine, 'agent_step')
+          yield* db.update(stepAttempts).set({ checkout }).where(eq(stepAttempts.id, stepAttemptId))
+        })
+      )
 
-        return { ...mine, lease, program: mine.lease, replicaId }
-      })
+      const lease = yield* claimedLease(mine, 'agent_step')
 
-    /** The lease of the next Work Unit the Runner claims, of `kind`. */
-    const claimedLease = (
-      { runner, rpc, as }: Pick<Effect.Success<ReturnType<typeof claimedRun>>, 'runner' | 'rpc' | 'as'>,
-      kind: 'agent_step' | 'verification'
-    ) =>
-      Effect.gen(function* () {
-        const { workUnit } = yield* as(
-          rpc.Claim({
-            runnerReplicaId: runner.replicaId,
-            capacitySlot: 'slot-2',
-            pool: kind === 'agent_step' ? 'io' : 'compute',
-            idempotencyKey: `${runner.runnerId}-${kind}`,
-            leaseDurationSeconds: 600
-          })
-        )
+      return { ...mine, lease, program: mine.lease, replicaId }
+    })
 
-        if (workUnit?.kind !== kind) return yield* new TestFailure({ message: `expected a claimed ${kind}` })
-        const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = workUnit.lease
+  /** The lease of the next Work Unit the Runner claims, of `kind`. */
+  const claimedLease = (
+    { runner, rpc, as }: Pick<Effect.Success<ReturnType<typeof claimedRun>>, 'runner' | 'rpc' | 'as'>,
+    kind: 'agent_step' | 'verification'
+  ) =>
+    Effect.gen(function* () {
+      const { workUnit } = yield* as(
+        rpc.Claim({
+          runnerReplicaId: runner.replicaId,
+          capacitySlot: 'slot-2',
+          pool: kind === 'agent_step' ? 'io' : 'compute',
+          idempotencyKey: `${runner.runnerId}-${kind}`,
+          leaseDurationSeconds: 600
+        })
+      )
 
-        return { ...lease, workUnitId: workUnit.id }
-      })
+      if (workUnit?.kind !== kind) return yield* new TestFailure({ message: `expected a claimed ${kind}` })
+      const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...lease } = workUnit.lease
 
+      return { ...lease, workUnitId: workUnit.id }
+    })
+
+  describe('forge access by Work Unit and purpose', () => {
     const auditedRefusals = (runnerId: string) =>
       inRuntime(
         Effect.flatMap(Db, db =>
@@ -3184,6 +3209,104 @@ contract('Runner RPC group against Postgres', () => {
             { owner: 'acme', name: 'platform', contents: 'write' }
           ])
           expect(yield* auditedRefusals(mine.runner.runnerId)).toEqual([])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'issues an agent Step a token that reads its repository and comments there, and no other work one',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('forge-agent', 'read')
+
+          const askAs = (lease: typeof mine.lease, repository?: string) =>
+            mine.as(
+              mine.rpc.ForgeAccess({
+                lease,
+                purpose: 'agent',
+                ...(repository === undefined ? undefined : { repository })
+              })
+            )
+
+          const before = tokensAsked.length
+
+          expect(yield* askAs(mine.lease)).toEqual({ username: 'x-access-token', password: 'issued-token' })
+          expect(tokensAsked.slice(before)).toEqual([
+            {
+              owner: 'acme',
+              name: 'platform',
+              contents: 'read',
+              also: { issues: 'write', pull_requests: 'read', checks: 'read', actions: 'read' }
+            }
+          ])
+
+          yield* refusalOf(askAs(mine.lease, 'acme/other'))
+
+          const bare = yield* heldStep('forge-agent-bare', 'none')
+
+          yield* refusalOf(bare.as(bare.rpc.ForgeAccess({ lease: bare.lease, purpose: 'agent' })))
+          expect(tokensAsked).toHaveLength(before + 1)
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'issues an agent no token of a GitHub connection whose own token reaches more than its repository',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('forge-agent-wide', 'write', true, { ...githubApp, authKind: 'access_token' })
+          const before = tokensAsked.length
+
+          expect(
+            yield* refusalOf(mine.as(mine.rpc.ForgeAccess({ lease: mine.lease, purpose: 'agent' })))
+          ).toMatchObject({ code: 'forge_token_missing' })
+          expect(tokensAsked).toHaveLength(before)
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'has GitLab make an agent Step a token with only what an agent may do',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('forge-agent-gitlab', 'write', true, {
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            authKind: 'gitlab_oauth'
+          })
+
+          const given = yield* mine.as(mine.rpc.ForgeAccess({ lease: mine.lease, purpose: 'agent' }))
+          const made = gitlab.tokens.filter(token => token.name.endsWith(`runner-${mine.runner.runnerId}`))
+
+          expect(made).toMatchObject([
+            {
+              permissions: ['read_project', 'download_code', 'read_merge_request', 'create_work_item'],
+              projects: [1001]
+            }
+          ])
+          expect(given).toEqual({ username: 'oauth2', password: made[0]?.token })
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      "issues an agent nothing at a GitLab older than 19.2, not even while the connection's own token serves Runners",
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('forge-agent-older', 'write', true, {
+            provider: 'gitlab',
+            host: olderGitlab,
+            authKind: 'gitlab_oauth',
+            runnerTokenGraceEndsAt: inThirtyDays()
+          })
+
+          const ask = (purpose: 'fetch' | 'agent') => mine.as(mine.rpc.ForgeAccess({ lease: mine.lease, purpose }))
+
+          const refused = yield* refusalOf(ask('agent'))
+
+          expect(refused).toMatchObject({ code: 'forge_token_missing', status: 400 })
+          expect(refused.message).toContain('older than 19.2')
+          expect(yield* ask('fetch')).toEqual({ username: 'oauth2', password: 'issued-token' })
         }).pipe(Effect.scoped),
       30_000
     )
@@ -4303,6 +4426,9 @@ contract('Runner RPC group against Postgres', () => {
 
           expect(stored.map(row => row.externalId).sort()).toEqual([fetchToken?.id, pushToken?.id])
           expect(encodeJsonStringSync(stored.map(row => ({ ...row.encryptedTokenJson })))).not.toContain('made-')
+
+          yield* refusalOf(mine.as(mine.rpc.ForgeAccess({ lease, purpose: 'agent' })))
+          expect(madeFor(mine.runner.runnerId)).toHaveLength(2)
         }).pipe(Effect.scoped),
       30_000
     )
@@ -4554,11 +4680,16 @@ contract('Runner RPC group against Postgres', () => {
     const enterCommand = (mine: Held, purpose: 'fetch' | 'push') =>
       `<command> | kitman repo token set ${mine.runner.workspaceId}-team/platform --purpose ${purpose}`
 
-    const personOf = (mine: Held) =>
+    const personOf = (mine: Pick<Held, 'runner'>) =>
       ({ actorType: 'human', actorId: mine.runner.ownerId, userId: mine.runner.ownerId }) satisfies ActorContext
 
     /** Enters `token` as a person who made it at GitLab. */
-    const enter = (mine: Held, purpose: 'fetch' | 'push', token: string, persons: PersonsToken) => {
+    const enter = (
+      mine: Pick<Held, 'runner' | 'repoBindingId'>,
+      purpose: 'fetch' | 'push' | 'agent',
+      token: string,
+      persons: PersonsToken
+    ) => {
       gitlab.personsTokens.set(token, persons)
 
       return inRuntime(
@@ -4788,6 +4919,55 @@ contract('Runner RPC group against Postgres', () => {
 
           yield* mine.ask(lease, 'push')
           expect(yield* refusedAt).toEqual([{ fetch: null, push: null }])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'is the one a person entered for an agent, where a newer GitLab refuses to make it',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('token-agent-entered', 'read', true, {
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            authKind: 'gitlab_oauth'
+          })
+
+          const repoBindingId = `${mine.runner.workspaceId}-repo`
+          const ask = mine.as(mine.rpc.ForgeAccess({ lease: mine.lease, purpose: 'agent' }))
+          yield* refusing('make', 403)
+
+          expect(yield* refusalOf(ask)).toMatchObject({
+            message: expect.stringContaining('kitman repo token set acme/platform --purpose agent')
+          })
+
+          const refusedAt = yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .select({ fetch: repoBindings.runnerFetchTokenRefusedAt, push: repoBindings.runnerPushTokenRefusedAt })
+                .from(repoBindings)
+                .where(eq(repoBindings.id, repoBindingId))
+            )
+          )
+
+          expect(refusedAt).toEqual([{ fetch: null, push: null }])
+
+          yield* enter({ runner: mine.runner, repoBindingId }, 'agent', 'entered-for-agent', {
+            scope: 'granular',
+            permissions: ['read_project', 'download_code', 'read_merge_request', 'create_work_item']
+          })
+          expect(yield* ask).toEqual({ username: 'oauth2', password: 'entered-for-agent' })
+
+          // As one entered before Kitman refused those that may do more.
+          gitlab.personsTokens.set('entered-for-agent', {
+            scope: 'granular',
+            permissions: ['read_project', 'download_code', 'read_merge_request', 'create_work_item', 'push_code']
+          })
+
+          const refused = yield* refusalOf(ask)
+          expect(refused).toMatchObject({ code: 'forge_token_missing', status: 400 })
+          expect(refused.message).toContain('may do more than an agent may (push_code)')
+          expect(refused.message).toContain('kitman repo token set acme/platform --purpose agent')
         }).pipe(Effect.scoped),
       30_000
     )

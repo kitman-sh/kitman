@@ -132,7 +132,7 @@ Name it as `owner/name`, or `host/owner/name` when the Workspace has that name o
 
 `kitman validate` checks the file and lists what it gives.
 
-Enter a GitLab token for a repository where Kitman cannot make one: a GitLab older than 19.2, or one that refuses to. Each purpose, `fetch` or `push`, takes its own token, limited to that project. On GitLab 19.2 or newer, `agent` takes one too. The token comes from stdin, and nobody can read it back. Kitman asks GitLab what it may do and refuses one that has ended, reaches another project or lacks the purpose's permission. Whoever may bind the repository may do this, but never an agent:
+Enter a GitLab token for a repository where Kitman cannot make one: a GitLab older than 19.2, or one that refuses to. Each purpose, `fetch` or `push`, takes its own token, limited to that project. On GitLab 19.2 or newer, `agent` takes one too, for agents in virtual machines to read the project and comment, and that token may hold no other permission. The token comes from stdin, and nobody can read it back. Kitman asks GitLab what it may do and refuses one that has ended, reaches another project or lacks the purpose's permission. Whoever may bind the repository may do this, but never an agent:
 
 ```sh
 printf %s "$TOKEN" | kitman repo token set platform/api --purpose fetch

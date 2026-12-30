@@ -106,6 +106,8 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
 
       if (listed === undefined) return yield* refused(`This Work Unit runs no command that may use ${repository}`)
 
+      if (purpose === 'agent') return yield* refused(`A command has no agent to use ${repository}`)
+
       if (purpose === 'push' && listed.access !== 'push')
         return yield* refused(`The command may only read ${repository}`)
 
@@ -164,6 +166,8 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
 
         if (held.repoBinding === null || (checkout !== 'read' && checkout !== 'write'))
           return yield* refused('This Work Unit has no repository checkout')
+
+        if (purpose === 'agent' && held.kind !== 'agent_step') return yield* refused('This Work Unit runs no agent')
 
         if (purpose === 'push' && checkout !== 'write')
           return yield* refused('This Work Unit has a read checkout, so it cannot push')

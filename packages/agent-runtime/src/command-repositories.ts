@@ -1,4 +1,4 @@
-import type { ForgeAccessPurpose, FurtherRepository, HeldRepository, VerificationWorkUnit } from '@kitman/core'
+import type { ForgeTransferPurpose, FurtherRepository, HeldRepository, VerificationWorkUnit } from '@kitman/core'
 import { secretReference } from '@kitman/core/secret'
 import { programLease } from '@kitman-sh/sdk/program'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
@@ -32,7 +32,7 @@ export type CommandRepositories = {
   readonly access: (
     work: VerificationWorkUnit,
     repository: string,
-    purpose: ForgeAccessPurpose
+    purpose: ForgeTransferPurpose
   ) => Effect.Effect<GitCredential | undefined, Error>
 }
 
@@ -134,12 +134,12 @@ export const requireNoProgramEnvironment = ({ uses }: MergedUse, env: Readonly<R
 type Transfer = {
   readonly index: number
   readonly repository: HeldRepository
-  readonly purpose: ForgeAccessPurpose
+  readonly purpose: ForgeTransferPurpose
   readonly credential: GitCredential
 }
 
 /** GitLab's tokens fetch or push, never both; a GitHub token that pushes also fetches. */
-const purposesOf = ({ access, provider }: HeldRepository): readonly ForgeAccessPurpose[] =>
+const purposesOf = ({ access, provider }: HeldRepository): readonly ForgeTransferPurpose[] =>
   access === 'read' ? ['fetch'] : provider === 'gitlab' ? ['fetch', 'push'] : ['push']
 
 const transferReference = ({ index, purpose }: Transfer) => secretReference('repository', `${index}-${purpose}`)
