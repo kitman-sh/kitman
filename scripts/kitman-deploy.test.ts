@@ -24,6 +24,18 @@ for repo in deployer checkout; do
 done
 git -C "$DIR/checkout" tag 0.14.0
 git -C "$DIR/checkout" remote add origin "file://$DIR/checkout"
+if [ -n "$FAKE_GIT_CLONE" ]; then
+  mkdir -p "$DIR/bin"
+  cat >"$DIR/bin/git" <<EOF
+#!/usr/bin/env bash
+if [ "\\$1" = clone ]; then
+  $FAKE_GIT_CLONE
+fi
+exec "$(command -v git)" "\\$@"
+EOF
+  chmod +x "$DIR/bin/git"
+  export PATH="$DIR/bin:$PATH"
+fi
 exec "$DIR/checkout/.kitman/deploy" 0.14.0 0.13.1
 `
 
@@ -34,6 +46,8 @@ const run = (options: {
   readonly repo?: string
   /** What stands in for `ssh`. */
   readonly ssh?: string
+  /** Shell body run when `git clone` is invoked. */
+  readonly fakeGitClone?: string
 }) => {
   const dir = Bun.spawnSync(['mktemp', '-d']).stdout.toString().trim()
 
@@ -46,6 +60,7 @@ const run = (options: {
         CONFIGURED: String(options.configured),
         DEPLOYS: options.deploys,
         REPO: options.repo ?? '',
+        FAKE_GIT_CLONE: options.fakeGitClone ?? '',
         ...(options.ssh === undefined ? undefined : { GIT_SSH_COMMAND: options.ssh })
       }
     })
@@ -70,7 +85,7 @@ test('fails before anything changes on a Runner that names no deploy repository'
   })
 })
 
-test("fails with git's reason when the SSH agent gives it no key", () => {
+test("fails with git's exit code and reason when the SSH agent gives it no key", () => {
   const { exitCode, last } = run({
     configured: false,
     deploys: 'exit 0',
@@ -80,20 +95,75 @@ test("fails with git's reason when the SSH agent gives it no key", () => {
 
   expect(exitCode).toBe(1)
   expect(last).toBe(
-    'kitman-deploy: failed could not clone kitman.deployRepo: git@deploys.example: Permission denied (publickey). fatal: Could not read from remote repository.'
+    'kitman-deploy: failed could not clone kitman.deployRepo: git exited 128: [redacted]: Permission denied (publickey). fatal: Could not read from remote repository.'
   )
+  expect(last).not.toContain('deploys.example')
+  expect(last).not.toContain('acme/deployer')
+  expect(last).not.toContain('@')
 })
 
 test("names neither the repository's URL nor its credentials when git's reason holds them", () => {
-  const { last } = run({
+  const { exitCode, last } = run({
     configured: false,
     deploys: 'exit 0',
     repo: 'https://bot:hunter2@127.0.0.1:1/acme/deployer.git'
   })
 
+  expect(exitCode).toBe(1)
   expect(last).toStartWith(
-    "kitman-deploy: failed could not clone kitman.deployRepo: fatal: unable to access 'kitman.deployRepo/'"
+    "kitman-deploy: failed could not clone kitman.deployRepo: git exited 128: fatal: unable to access 'kitman.deployRepo/'"
   )
   expect(last).not.toContain('acme/deployer')
   expect(last).not.toContain('hunter2')
+  expect(last).not.toContain('://')
+  expect(last).not.toContain('@')
+  expect(last).not.toContain('?')
+})
+
+test('redacts URL-like tokens fail-closed and keeps only error lines when present', () => {
+  const { exitCode, last } = run({
+    configured: false,
+    deploys: 'exit 0',
+    repo: 'https://bot:hunter2@127.0.0.1:1/acme/deployer.git?token=secret',
+    fakeGitClone: [
+      'echo "warning: redirecting to https://other:pw@evil.example/org/repo.git?token=warn" >&2',
+      'echo "user@host.example: Permission denied (publickey)." >&2',
+      'echo "error: failed query https://cdn.example/path?sig=abc and other@example.com" >&2',
+      `echo "fatal: could not reach 'ssh://bot:tok@other.example/x.git'" >&2`,
+      'exit 42'
+    ].join('\n')
+  })
+
+  expect(exitCode).toBe(1)
+  expect(last).toBe(
+    "kitman-deploy: failed could not clone kitman.deployRepo: git exited 42: [redacted]: Permission denied (publickey). error: failed query [redacted] and [redacted] fatal: could not reach '[redacted]'"
+  )
+
+  for (const forbidden of [
+    'evil.example',
+    'other:pw',
+    'token=warn',
+    'user@host.example',
+    'cdn.example',
+    'sig=abc',
+    'other@example.com',
+    'bot:tok',
+    'other.example',
+    '://',
+    '@',
+    '?'
+  ]) {
+    expect(last).not.toContain(forbidden)
+  }
+})
+
+test('reports git exit code without a trailing colon when git writes no reason', () => {
+  const { exitCode, last } = run({
+    configured: true,
+    deploys: 'exit 0',
+    fakeGitClone: 'exit 7'
+  })
+
+  expect(exitCode).toBe(1)
+  expect(last).toBe('kitman-deploy: failed could not clone kitman.deployRepo: git exited 7')
 })
