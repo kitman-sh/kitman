@@ -46,6 +46,8 @@ export * from './memory'
 
 export * from './proposal'
 
+export * from './proposal-decision'
+
 export * from './decision'
 
 export * from './session'

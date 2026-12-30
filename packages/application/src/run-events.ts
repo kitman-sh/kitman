@@ -1,6 +1,7 @@
 import {
   canonicalSha256,
   type DraftedAnswer,
+  proposalRepliedEvent,
   questionRepliedEvent,
   questionSettledEvent,
   reportedUnsettled,
@@ -674,6 +675,47 @@ export const questionRepliedIn = (
   question: QuestionOccurrence,
   reply: { readonly messageId: string; readonly words: string; readonly userId: string }
 ) => recordForAskerIn(tx, run, question, { eventType: questionRepliedEvent, occurrence: reply.messageId, data: reply })
+
+/** Records `proposal.replied` correlated by the PM Run that authored the Proposal (and its Vision). */
+export const proposalRepliedIn = (
+  tx: Transaction,
+  run: RunRow,
+  proposal: {
+    readonly id: string
+    readonly title: string
+    readonly visionId: string | null
+    readonly at: Date
+  },
+  reply: { readonly commentId: string; readonly words: string; readonly userId: string }
+) =>
+  Effect.gen(function* () {
+    const subjects: Subjects = proposal.visionId === null ? {} : { visionId: proposal.visionId }
+
+    const event = runEvent(run, {
+      eventType: proposalRepliedEvent,
+      at: proposal.at,
+      occurrence: reply.commentId,
+      subjects,
+      data: {
+        proposalId: proposal.id,
+        runId: run.id,
+        title: proposal.title,
+        ...(proposal.visionId === null ? undefined : { visionId: proposal.visionId }),
+        ...reply
+      }
+    })
+
+    yield* intakeIn(
+      tx,
+      yield* storeEventIn(tx, {
+        ...event,
+        correlation: {
+          runId: run.id,
+          ...(proposal.visionId === null ? undefined : { visionId: proposal.visionId })
+        }
+      })
+    )
+  })
 
 /**
  * Records an Event about a Question, correlated by the Run that asked it, and by the Mission a PM's Question names, or

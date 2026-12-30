@@ -1,0 +1,1 @@
+ALTER TABLE "proposal_applications" ADD COLUMN "reason" text;

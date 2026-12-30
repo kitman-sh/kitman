@@ -2427,6 +2427,7 @@ export const proposalApplications = pgTable(
     targetVersionBefore: text('target_version_before'),
     targetVersionAfter: text('target_version_after'),
     revertOfApplicationId: text('revert_of_application_id'),
+    reason: text('reason'),
     actorType: text('actor_type').notNull(),
     actorId: text('actor_id').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull()

@@ -1202,6 +1202,14 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: "List the caller's own draft Updates on a Mission, which the Mission Update Loop wrote for them."
   },
   {
+    name: 'getMissionDraftDecision',
+    parameters: ['workspaceId', 'missionId', 'draftId'],
+    namespacePath: ['missions', 'draftDecision'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: 'Read a draft Mission Update waiting on approval in the decision schema.'
+  },
+  {
     name: 'postMissionDraft',
     parameters: ['workspaceId', 'missionId', 'draftId', 'input'],
     namespacePath: ['missions', 'postDraft'],
@@ -2271,6 +2279,39 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['proposals'],
     summary:
       "Reject an open Proposal, naming the revision reviewed. A mission Proposal is decided by its Vision's owner or a Workspace admin, in person or through their own agent, which sends personsWords."
+  },
+  {
+    name: 'getProposalDecision',
+    parameters: ['proposalId'],
+    namespacePath: ['proposals', 'decision'],
+    tags: ['proposals'],
+    readOnly: true,
+    summary:
+      'Read a Proposal waiting on a person in the decision schema, with its options, typed diff table, acceptsDrafts: false, and askerWriting.'
+  },
+  {
+    name: 'decideProposal',
+    parameters: ['proposalId', 'input'],
+    namespacePath: ['proposals', 'decide'],
+    tags: ['proposals'],
+    summary:
+      'Accept (approve and apply) or reject a Proposal through the existing Proposal operations and authority rules; reject records the optional reason.'
+  },
+  {
+    name: 'listProposalMessages',
+    parameters: ['proposalId', ['options', false]],
+    namespacePath: ['proposals', 'messages'],
+    tags: ['proposals'],
+    readOnly: true,
+    summary: "A Proposal's comments as conversation messages, oldest first, paged by cursor."
+  },
+  {
+    name: 'replyOnProposal',
+    parameters: ['proposalId', 'input'],
+    namespacePath: ['proposals', 'reply'],
+    tags: ['proposals'],
+    summary:
+      "Reply in an open Proposal's conversation as a person who may decide it; streams on the Proposal's decision live scope and records proposal.replied when authored by a PM Run."
   },
   {
     name: 'listDecisions',

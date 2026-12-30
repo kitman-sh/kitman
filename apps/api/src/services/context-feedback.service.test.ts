@@ -169,7 +169,11 @@ function createService(
         listForVision: () => Effect.fail(new TestFailure({ message: 'not used' })),
         proposeMission: () => Effect.fail(new TestFailure({ message: 'not used' })),
         reviseMission: () => Effect.fail(new TestFailure({ message: 'not used' })),
-        revert: () => Effect.fail(new TestFailure({ message: 'not used' }))
+        revert: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        decision: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        decide: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        messages: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        reply: () => Effect.fail(new TestFailure({ message: 'not used' }))
       })
     )
   )

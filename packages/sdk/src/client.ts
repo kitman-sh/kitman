@@ -167,7 +167,8 @@ import {
   type NetworkHostScopeOptions,
   type NetworkHostListOptions,
   type KitScopeOptions,
-  type KitOwnerOptions
+  type KitOwnerOptions,
+  type ProposalMessagesOptions
 } from './effect'
 import { createKitmanSdkNamespaces, type KitmanSdkNamespaces } from './namespaces.generated'
 import type {
@@ -260,6 +261,12 @@ import type {
   OwnerChange,
   OwnerMoved,
   Proposal,
+  ProposalDecisionInput,
+  ProposalDecisionResult,
+  ProposalDecisionView,
+  ProposalMessage,
+  ProposalMessagePage,
+  ProposalReplyCreate,
   ProposalRevision,
   RepoBinding,
   RepoBindingCreate,
@@ -1069,6 +1076,10 @@ export class KitmanClient {
     return this.run(this.effectClient.listMissionDrafts(workspaceId, missionId))
   }
 
+  getMissionDraftDecision(workspaceId: string, missionId: string, draftId: string): Promise<ProposalDecisionView> {
+    return this.run(this.effectClient.getMissionDraftDecision(workspaceId, missionId, draftId))
+  }
+
   postMissionDraft(
     workspaceId: string,
     missionId: string,
@@ -1748,6 +1759,22 @@ export class KitmanClient {
 
   rejectProposal(proposalId: string, input: ProposalApplicationInput): Promise<ProposalApplicationResult> {
     return this.run(this.effectClient.rejectProposal(proposalId, input))
+  }
+
+  getProposalDecision(proposalId: string): Promise<ProposalDecisionView> {
+    return this.run(this.effectClient.getProposalDecision(proposalId))
+  }
+
+  decideProposal(proposalId: string, input: ProposalDecisionInput): Promise<ProposalDecisionResult> {
+    return this.run(this.effectClient.decideProposal(proposalId, input))
+  }
+
+  listProposalMessages(proposalId: string, options: ProposalMessagesOptions = {}): Promise<ProposalMessagePage> {
+    return this.run(this.effectClient.listProposalMessages(proposalId, options))
+  }
+
+  replyOnProposal(proposalId: string, input: ProposalReplyCreate): Promise<ProposalMessage> {
+    return this.run(this.effectClient.replyOnProposal(proposalId, input))
   }
 
   listDecisions(
