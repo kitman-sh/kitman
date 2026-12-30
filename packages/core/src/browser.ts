@@ -61,7 +61,7 @@ export {
 
 export { noWebSearchLine } from './policy'
 
-export { privateHostsIgnoredLine, refusedNetworkHostText } from './network-host'
+export { openNetworkIgnoredLine, privateHostsIgnoredLine, refusedNetworkHostText } from './network-host'
 
 export { writtenFromText } from './notification'
 

@@ -172,6 +172,17 @@ describe('folding Transcript entries into rows', () => {
     ])
   })
 
+  test('an open network that a sandbox does not give is said, with what the agents reach instead', () => {
+    expect(transcriptRows([entry(1, { kind: 'open_network_ignored', sandbox: 'vm' })])).toEqual([
+      {
+        kind: 'open_network_ignored',
+        key: 1,
+        at: entry(1).createdAt,
+        text: 'vm opens no Agent its network: this Run’s agents reach the default hosts and those a repository, Team or Workspace allows'
+      }
+    ])
+  })
+
   test('what the Harness said of the error that stopped it stands as its own row', () => {
     const text = "Its session's last error: INTERNAL: 503"
 

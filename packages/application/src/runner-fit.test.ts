@@ -654,6 +654,19 @@ describe('which online Runners hold work back under host pressure', () => {
     expect(heldBackByHostPressure([short], inTeam, checks)).toEqual([short])
     expect(heldBackByHostPressure([short], inTeam, check)).toEqual([])
     expect(heldBackByHostPressure([short], work, { ...step, environment: 'agents' })).toEqual([])
+
+    const agents = {
+      ...short,
+      inEnvironments: ['agents'],
+      capabilities: capabilities({ harnesses: ['claude', 'pi'] })
+    } as const
+
+    const agentOn = (...harnesses: readonly string[]) =>
+      ({ ...step, environment: 'agents', choices: harnesses.map(harness => ({ harness })) }) as const
+
+    expect(heldBackByHostPressure([agents], work, agentOn('claude', 'pi'))).toEqual([agents])
+    expect(heldBackByHostPressure([agents], work, agentOn('codex', 'claude'))).toEqual([agents])
+    expect(heldBackByHostPressure([agents], work, agentOn('pi', 'claude'))).toEqual([])
     expect(heldBackByHostPressure([short, { ...personal('ada'), id: 'ada-desktop' }], inTeam, checks)).toEqual([])
     expect(heldBackByHostPressure([{ ...short, takesCompute: false, takesWork: false }], inTeam, checks)).toEqual([])
   })

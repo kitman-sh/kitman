@@ -15,6 +15,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Exit from 'effect/Exit'
@@ -34,7 +35,13 @@ import { SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { TestClock } from 'effect/testing'
 import { AgentBackend, type AgentBackendRequest } from './agent-backend'
+import { kitmanTestImage } from './check-engine.test-support'
+import { makeCheckEnvironments } from './check-environments'
 import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
+import { Engine } from './environment/engine'
+import { engineFiles } from './environment/engine-files'
+import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
+import type { StepEnvironments } from './environment/step-environment'
 import { harnessAdapter } from './harness-adapters'
 import { herdrCoreAgentBackendLayer, paneSettleMs, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
 import { StepProcesses, stepProcessEnvironment, stepProcessesLayer } from './step-processes'
@@ -3237,6 +3244,140 @@ describe("a Step's Secrets", () => {
       yield* core.report('t1', 'done')
       yield* Fiber.join(attempt)
       expect(yield* fs.exists(registryFile)).toBe(false)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  /** Runs a Claude Code Step with `secrets` in an Environment that no agent can start in, on a Runner with a key. */
+  const ranInEnvironment = (
+    launch: Partial<AgentBackendRequest['launch']>,
+    overrides: Partial<AgentBackendRequest> = {},
+    memory = makeInMemoryEngine()
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const directory = yield* fs.makeTempDirectoryScoped()
+      yield* fs.writeFileString(`${directory}/herdr-core`, '\u007FELF', { mode: 0o755 })
+
+      const environments: StepEnvironments = {
+        engine,
+        files: engineFiles(directory, 'runner-1'),
+        environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+        certificate: Effect.succeed('certificate of runner-1'),
+        harnesses: () =>
+          Effect.succeed({
+            mounts: [{ source: `${directory}/harnesses`, target: '/opt/kitman' }],
+            env: {},
+            harnesses: { claude: { version: '2.0.0', program: '/opt/kitman/claude' } },
+            kitman: '/opt/kitman/kitman'
+          }),
+        budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * 1024 ** 3 }),
+        image: kitmanTestImage
+      }
+
+      const configDir = `${directory}/config`
+      yield* fs.makeDirectory(configDir)
+
+      yield* executeWith(
+        fakeCore(),
+        withLaunch(
+          {
+            brief: { ...brief, harness: 'claude' },
+            session: { id: 'session-1', configDir, workspaceRestored: false },
+            ...launch
+          },
+          {
+            workspace: { path: yield* fs.makeTempDirectoryScoped() },
+            sandbox: { backend: 'vm', policy: srtPolicy({ hosts: [] }) },
+            executionTimeoutMs: 1_000,
+            ...overrides
+          }
+        ),
+        { sandboxBackends: ['vm'], environments }
+      ).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { PATH: directory, ANTHROPIC_API_KEY: 'sk-ant-runner-key-planted' } })
+          )
+        )
+      )
+
+      return { memory, home: yield* fs.readFileString(`${configDir}/home/.claude.json`) }
+    }).pipe(Effect.scoped)
+
+  it.live("has Egress swap the Runner's key at Anthropic's API alone, and the Step's Secrets at their own hosts", () =>
+    Effect.gen(function* () {
+      const { memory, home } = yield* ranInEnvironment({
+        secrets: { GRAFANA_TOKEN: planted },
+        secretDestinations: grafana.secretDestinations
+      })
+
+      expect(memory.secretsGiven[0]).toEqual({
+        'secret://runner/step-attempt-1': { value: 'ksa1.credential', hosts: ['kitman.test'] },
+        'secret://runner/ANTHROPIC_API_KEY': { value: 'sk-ant-runner-key-planted', hosts: ['api.anthropic.com'] },
+        'secret://team/GRAFANA_TOKEN': { value: planted, hosts: ['grafana.example.com'] }
+      })
+      // Claude Code asks about a key it was not told to use, by the end of what it holds.
+      expect(home).toContain('secret://runner/ANTHROPIC_API_KEY'.slice(-20))
+      expect(home).not.toContain('planted')
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live("gives a Step in an Environment its own key in the place of the Runner's", () =>
+    Effect.gen(function* () {
+      const { memory } = yield* ranInEnvironment({
+        secrets: { ANTHROPIC_API_KEY: planted },
+        secretDestinations: { ANTHROPIC_API_KEY: { scope: 'team', hosts: ['api.anthropic.com'], version: 'v1' } }
+      })
+
+      expect(memory.secretsGiven[0]).toEqual({
+        'secret://runner/step-attempt-1': { value: 'ksa1.credential', hosts: ['kitman.test'] },
+        'secret://team/ANTHROPIC_API_KEY': { value: planted, hosts: ['api.anthropic.com'] }
+      })
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('records what Egress refused of an Environment because of a Secret, once each, and without a value', () =>
+    Effect.gen(function* () {
+      const refusals: unknown[] = []
+      const memory = makeInMemoryEngine()
+
+      const refused = {
+        reason: 'secret_refused',
+        reference: 'secret://team/GRAFANA_TOKEN',
+        host: 'evil.example.com',
+        port: 443,
+        detail: 'The Secret may be sent only to grafana.example.com.'
+      } as const
+
+      yield* ranInEnvironment(
+        {
+          secrets: { GRAFANA_TOKEN: planted },
+          secretDestinations: grafana.secretDestinations,
+          preflight: () =>
+            Effect.forEach(
+              [
+                refused,
+                refused,
+                { ...refused, reason: 'secret_not_in_header', host: undefined, port: 5432, detail: 'It was not HTTP.' }
+              ] as const,
+              ({ host, ...refusal }) =>
+                memory.refuse('environment-1', { ...refusal, ...(host === undefined ? undefined : { host }) }),
+              { discard: true }
+            )
+        },
+        { recordRefusal: refusal => Effect.sync(() => void refusals.push(refusal)) },
+        memory
+      )
+
+      expect(refusals).toEqual([
+        {
+          reference: 'secret://team/GRAFANA_TOKEN',
+          host: 'evil.example.com',
+          reason: 'The Secret may be sent only to grafana.example.com.'
+        },
+        { reference: 'secret://team/GRAFANA_TOKEN', host: 'an unnamed host at port 5432', reason: 'It was not HTTP.' }
+      ])
     }).pipe(Effect.provide(BunServices.layer))
   )
 

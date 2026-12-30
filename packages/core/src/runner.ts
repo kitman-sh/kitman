@@ -32,6 +32,7 @@ import {
 import { nativeExtensionIdentity } from './extension'
 import type { DeliveryMode } from './team-context'
 import type { ControlCommandList } from './run'
+import { RunnerExecutionBackend } from './execution-backend'
 import { WorkUnitLeaseProjection } from './work-unit'
 import { PersonalDevelopmentProfileName } from './personal-development-profile'
 
@@ -345,10 +346,6 @@ const RunnerLoopProviderActionsCapability = Schema.Struct({
   /** Tag and deploy; a Runner that reports none cannot release. */
   release: Schema.optionalKey(RunnerLoopProviderActionPosture)
 })
-
-export const RunnerExecutionBackendKinds = ['host', 'srt', 'docker', 'vm'] as const
-
-export const RunnerExecutionBackend = Schema.Literals(RunnerExecutionBackendKinds)
 
 /**
  * Open, validated runtime implementation identifier used for capability
@@ -810,6 +807,11 @@ export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
 
 /** The kinds of work a Runner can run in VMs. */
 export type RunnerVmWork = 'agents' | 'checks' | 'programs'
+
+/** The Harnesses whose agents can run in a VM; every other runs in its Runner's other sandbox. */
+export const HarnessesInVm: readonly string[] = ['claude'] satisfies readonly PinnedHarnessId[]
+
+export const harnessRunsInVm = (harness: string) => HarnessesInVm.includes(harness)
 
 /** The agents and checks a Runner's settings run in VMs. */
 export const vmWorkOf = (settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbox'>): readonly RunnerVmWork[] => [
@@ -2232,8 +2234,6 @@ type RunnerBunCapability = (typeof RunnerBunCapability)['Type']
 type RunnerResourceLimits = (typeof RunnerResourceLimits)['Type']
 
 type RunnerLoopProviderActionsCapability = (typeof RunnerLoopProviderActionsCapability)['Type']
-
-export type RunnerExecutionBackend = (typeof RunnerExecutionBackend)['Type']
 
 export type RunnerLoopExecutionCapability = (typeof RunnerLoopExecutionCapability)['Type']
 

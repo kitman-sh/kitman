@@ -4,6 +4,7 @@ import * as Struct from 'effect/Struct'
 import { BuildPlatform } from './build-platform'
 import { CalverFormat } from './calver'
 import { CheckStall } from './check-stall'
+import { RunnerExecutionBackend } from './execution-backend'
 import { Id, Timestamp } from './common'
 import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
@@ -232,6 +233,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   applyChange: Schema.optionalKey(ResolvedChange),
   /** Its work is finished and held at its checkpoint, as the forge refused the push: the Runner pushes it and runs no agent. */
   finishedWork: Schema.optionalKey(Schema.Literal(true)),
+  /** What this attempt ran in before it was given back, such as to wait for an answer. */
+  ranIn: Schema.optionalKey(RunnerExecutionBackend),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
@@ -929,7 +932,12 @@ export const WorkUnitClaimInput = Schema.Struct({
   withoutChecks: Schema.optionalKey(Schema.Boolean),
   /** `true` to be offered no Loop program, as while the Runner runs them in Environments and can start none. */
   withoutPrograms: Schema.optionalKey(Schema.Boolean),
-  /** Verify Steps whose checks run on in an Environment of this Runner, which a claim `withoutChecks` is offered too. */
+  /** `true` to be offered no agent Step the Runner would run in an Environment, as while it can start none. */
+  withoutAgents: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Verify Steps whose checks run on in an Environment of this Runner, and agent Steps it has one paused for: a claim
+   * `withoutChecks` or `withoutAgents` is offered them too.
+   */
   carriesOn: Schema.optionalKey(Schema.Array(Id).check(Schema.isMaxLength(MaxCarriedOnWorkUnits))),
   /** The memory the Runner has for one more Environment; no limit when left out, as while it runs none. */
   freeMemoryMib: Schema.optionalKey(MemoryMib)
@@ -944,6 +952,8 @@ export const WorkUnitHeartbeatInput = Schema.Struct({
   ),
   /** An agent Step's Harness started under this lease. */
   harnessStarted: Schema.optionalKey(Schema.Literal(true)),
+  /** With `harnessStarted`: what the Harness runs in. */
+  ranIn: Schema.optionalKey(RunnerExecutionBackend),
   /** The Secrets an agent Step holds references to, and their versions, for Kitman to say which are revoked. */
   secrets: Schema.optionalKey(
     Schema.Array(

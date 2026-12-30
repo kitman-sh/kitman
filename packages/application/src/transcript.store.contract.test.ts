@@ -249,6 +249,42 @@ contract('Transcripts against Postgres', () => {
     })
   )
 
+  it.live('says once in a Run that its sandbox opens no network, whichever of its Steps say so first', () =>
+    Effect.gen(function* () {
+      const admitted = yield* admit(ownerId)
+      const other = yield* admit(ownerId)
+      const steps = [yield* stepAttempt(admitted.id, 1), yield* stepAttempt(admitted.id, 2)]
+      const ofOther = yield* stepAttempt(other.id)
+
+      const start = (stepAttemptId: string) =>
+        transcripts(store =>
+          store.append({
+            stepAttemptId,
+            entries: [
+              { sequence: 1, event: { kind: 'lifecycle', state: 'started' } },
+              { sequence: 2, event: { kind: 'open_network_ignored', sandbox: 'vm' } },
+              { sequence: 3, event: message('starting') }
+            ]
+          })
+        )
+
+      const kinds = (runId: string, stepAttemptId: string) =>
+        Effect.map(
+          transcripts(store => store.page({ runId, stepAttemptId })),
+          page => page.items.map(({ event }) => event.kind)
+        )
+
+      yield* Effect.forEach([...steps, ofOther], start, { concurrency: 'unbounded' })
+      yield* start(steps[0] ?? '')
+
+      const said = (yield* Effect.forEach(steps, step => kinds(admitted.id, step))).flat()
+
+      expect(said.filter(kind => kind === 'open_network_ignored')).toHaveLength(1)
+      expect(said.filter(kind => kind === 'message')).toHaveLength(2)
+      expect(yield* kinds(other.id, ofOther)).toEqual(['lifecycle', 'open_network_ignored', 'message'])
+    })
+  )
+
   it.live('reads pages back from the newest entry, each oldest first, for a follower scrolling back', () =>
     Effect.gen(function* () {
       const admitted = yield* admit(ownerId)

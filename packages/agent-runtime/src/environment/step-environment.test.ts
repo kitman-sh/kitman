@@ -5,6 +5,8 @@ import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
+import * as SubscriptionRef from 'effect/SubscriptionRef'
+import { TestClock } from 'effect/testing'
 import { AgentStepFailure, type AgentStepLaunch } from '../agent-step-attempt'
 import { kitmanTestImage } from '../check-engine.test-support'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- each test's own, as its Runner's would be
@@ -12,6 +14,7 @@ import { makeCheckEnvironments } from '../check-environments'
 import { CheckEnvironmentLost } from '../environment-shell'
 import { settleCheckout } from '../checkout-git'
 import { runCommand } from '../command'
+import type { EnvironmentSecrets } from '../egress/policy'
 import { Engine, type EngineValue } from './engine'
 import { engineFiles } from './engine-files'
 import { HarnessUnavailable } from './harnesses'
@@ -53,45 +56,50 @@ describe('an Environment for a Step', () => {
     engine: EngineValue,
     {
       launch = {},
+      secrets,
       harnesses,
       worktree = '/nowhere/worktree',
       environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
     }: {
       readonly launch?: Partial<AgentStepLaunch>
+      readonly secrets?: SubscriptionRef.SubscriptionRef<EnvironmentSecrets>
       readonly harnesses: StepEnvironments['harnesses']
       readonly worktree?: string
       readonly environments?: StepEnvironments['environments']
     }
   ) =>
-    openStepEnvironment(
-      {
-        engine,
-        files: engineFiles('/nowhere', 'runner-1'),
-        environments,
-        certificate: Effect.succeed('certificate of runner-1'),
-        harnesses,
-        budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
-        image: kitmanTestImage
-      },
-      {
-        runnerId: 'runner-1',
-        attemptId: 'attempt-1',
-        runId: 'run-1',
-        repoBindingId: undefined,
-        worktree,
-        configDir: '/nowhere/config',
-        network: { hosts: [] },
-        blockedHosts: [],
-        sharedPaths: [],
-        launch: {
-          brief: { stepAttemptId: 'attempt-1', harness: 'claude', prompt: 'Do the Task.', outputSchema: {} },
-          stepCredential: 'ksa1.credential',
-          apiUrl: 'https://kitman.test',
-          kitmanMcp: { command: 'kitman', args: ['mcp', 'run'] },
-          preflight: () => Effect.void,
-          ...launch
-        }
-      }
+    Effect.flatMap(
+      secrets === undefined ? SubscriptionRef.make<EnvironmentSecrets>({}) : Effect.succeed(secrets),
+      held =>
+        openStepEnvironment(
+          {
+            engine,
+            files: engineFiles('/nowhere', 'runner-1'),
+            environments,
+            certificate: Effect.succeed('certificate of runner-1'),
+            harnesses,
+            budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
+            image: kitmanTestImage
+          },
+          {
+            runnerId: 'runner-1',
+            attemptId: 'attempt-1',
+            runId: 'run-1',
+            repoBindingId: undefined,
+            worktree,
+            configDir: '/nowhere/config',
+            policy: { network: { hosts: [] }, privateHosts: ['db.internal'], blockedHosts: [], writablePaths: [] },
+            secrets: held,
+            launch: {
+              brief: { stepAttemptId: 'attempt-1', harness: 'claude', prompt: 'Do the Task.', outputSchema: {} },
+              stepCredential: 'ksa1.credential',
+              apiUrl: 'https://kitman.test',
+              kitmanMcp: { command: 'kitman', args: ['mcp', 'run'] },
+              preflight: () => Effect.void,
+              ...launch
+            }
+          }
+        )
     )
 
   /** Why a Step with `launch` gets none, and the Environments that were made for it. */
@@ -113,12 +121,6 @@ describe('an Environment for a Step', () => {
       launch: { brief: { stepAttemptId: 'attempt-1', harness: 'codex', prompt: 'Do the Task.', outputSchema: {} } },
       reason: 'harness_unsupported_in_sandbox',
       says: 'codex cannot run in vm yet'
-    },
-    {
-      name: 'a Secret',
-      launch: { secrets: { GRAFANA_TOKEN: 'planted' } },
-      reason: 'secrets_unsupported_in_sandbox',
-      says: 'A Step with Secrets cannot run in vm yet'
     },
     {
       name: 'a Kitman without HTTPS, where its credential would not be swapped',
@@ -221,6 +223,48 @@ describe('an Environment for a Step', () => {
 
       expect(yield* attempt({ parks: false, starts: true })).toBe('session-1')
       expect(yield* states).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect("has Egress swap the Step's Secrets as they are held, beside its Kitman credential, while it is open", () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      const held = { value: 'planted', hosts: ['grafana.example.com'] }
+      const secrets = yield* SubscriptionRef.make<EnvironmentSecrets>({ 'secret://team/GRAFANA_TOKEN': held })
+
+      const { secretRefusals } = yield* opening(engine, {
+        harnesses: mountedHarnesses,
+        worktree: yield* temporaryDirectory,
+        secrets
+      }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } })))
+
+      const [environment] = yield* engine.list({ runnerId: 'runner-1' })
+      const id = environment?.id ?? ''
+
+      const kitmans = {
+        'secret://runner/step-attempt-1': { value: 'ksa1.credential', hosts: ['kitman.test'] }
+      }
+
+      expect(memory.secrets.get(id)).toEqual({ ...kitmans, 'secret://team/GRAFANA_TOKEN': held })
+
+      yield* SubscriptionRef.set(secrets, { 'secret://team/GRAFANA_TOKEN': { hosts: held.hosts } })
+      yield* TestClock.adjust('1 second')
+      expect(memory.secrets.get(id)).toEqual({ ...kitmans, 'secret://team/GRAFANA_TOKEN': { hosts: held.hosts } })
+
+      const refused = {
+        reason: 'secret_refused',
+        reference: 'secret://team/GRAFANA_TOKEN',
+        host: 'evil.example.com',
+        port: 443,
+        detail: 'The Secret may be sent only to grafana.example.com.'
+      } as const
+
+      yield* memory.refuse(id, refused)
+      expect(yield* secretRefusals).toMatchObject([refused])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
