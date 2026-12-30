@@ -102,8 +102,8 @@ const chooserOf = (input: SettleDecisionInput): Chooser | undefined => {
   return undefined
 }
 
-const kindOf = (question: QuestionRow): DecisionKind | undefined =>
-  question.decisionKind ?? question.pmKind ?? undefined
+const kindOf = (question: QuestionRow, answered: QuestionRow): DecisionKind | undefined =>
+  answered.pmAnswerJson?.kind ?? question.decisionKind ?? question.pmKind ?? undefined
 
 /**
  * Records a settled Question of a Mission Run as an active Decision on its Mission in the settling transaction.
@@ -126,7 +126,8 @@ export const recordDecisionForQuestionIn = (tx: Transaction, input: SettleDecisi
     if (chooser === undefined) return
 
     const choice = choiceOf(input.question, input.value, input.drafted)
-    const kind = kindOf(input.question)
+    const kind = kindOf(input.question, input.answered)
+    const precedent = input.answered.pmAnswerJson?.precedent ?? null
     const sourceTaskId = input.question.taskId ?? asker.taskId ?? null
 
     yield* tx.insert(decisions).values({
@@ -147,7 +148,7 @@ export const recordDecisionForQuestionIn = (tx: Transaction, input: SettleDecisi
       choiceJson: choice,
       chosenByJson: chooser.chosenBy,
       kind: kind ?? null,
-      precedentJson: null,
+      precedentJson: precedent,
       writeBacksJson: [],
       approvedByActorType: chooser.approvedByActorType,
       approvedByActorId: chooser.approvedByActorId,

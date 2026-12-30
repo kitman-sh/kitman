@@ -1,6 +1,7 @@
 import {
   type ActionSubjectType,
   openQuestion,
+  PmQuestionKinds,
   type QuestionOption,
   QuestionSettled,
   questionSettledEvent,
@@ -10,8 +11,8 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 
-/** The decisions a PM asks a person, and no others. */
-export const PmQuestionKind = Schema.Literals(['mission_scope', 'irreversible', 'person_approval', 'deadline'])
+/** The decisions a PM classifies: hand-on kinds, a matter of taste, or a direction only a person sets. */
+export const PmQuestionKind = Schema.Literals(PmQuestionKinds)
 
 export type PmQuestionKind = typeof PmQuestionKind.Type
 

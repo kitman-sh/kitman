@@ -477,9 +477,11 @@ export const hostStepHandlersFor = ({
     pmConversationGrounds: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.pmConversationGrounds(lease, request)),
     pmAnswer: (request, { lease, options }) =>
-      Effect.flatMap(checked(PmAnswerStep.request, request), ({ questionId, answer, reason }) =>
+      Effect.flatMap(checked(PmAnswerStep.request, request), ({ questionId, answer, reason, kind, precedent }) =>
         journal(options.clientId, lease, store =>
-          Effect.map(store.pmAnswer(lease, { questionId, value: answer, reason }), () => ({ questionId }))
+          Effect.map(store.pmAnswer(lease, { questionId, value: answer, reason, kind, precedent }), () => ({
+            questionId
+          }))
         )
       ),
     handOn: (request, { lease, options }) =>

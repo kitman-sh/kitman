@@ -2883,7 +2883,15 @@ describe('pm steered while it waits on Events', () => {
       recordedEvents: [visionStatus('active', 'canceled')],
       outputs: {
         'steered:1': { steer: 'Take both Builds over.', reply: 'I hand each on.' },
-        'answer:question-1': { decision: { _tag: 'Answer', value: 'Taken over', reason: 'The person steered it' } }
+        'answer:question-1': {
+          decision: {
+            _tag: 'Answer',
+            value: 'Taken over',
+            reason: 'The person steered it',
+            kind: 'routine',
+            precedent: { mission: { missionId: 'mission-1', part: 'promise' } }
+          }
+        }
       }
     })
 

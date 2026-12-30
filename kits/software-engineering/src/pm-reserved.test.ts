@@ -102,7 +102,15 @@ const pmAskedOn = (
         'settings:question-1': groundsOf(asked, settled, grants.settled)
       },
       outputs: {
-        'answer:question-1': { decision: { _tag: 'Answer', value: answer, reason: 'Its checks pass.' } }
+        'answer:question-1': {
+          decision: {
+            _tag: 'Answer',
+            value: answer,
+            reason: 'Its checks pass.',
+            kind: 'routine',
+            precedent: { mission: { missionId: 'mission-1', part: 'promise' } }
+          }
+        }
       }
     }),
     ran => {
@@ -466,7 +474,13 @@ describe('a Question that tags or deploys', () => {
           },
           outputs: {
             'answer_again:question-1': {
-              decision: { _tag: 'Answer', value: promotion.recommended, reason: 'Its checks pass.' }
+              decision: {
+                _tag: 'Answer',
+                value: promotion.recommended,
+                reason: 'Its checks pass.',
+                kind: 'routine',
+                precedent: { mission: { missionId: 'mission-1', part: 'promise' } }
+              }
             }
           }
         })

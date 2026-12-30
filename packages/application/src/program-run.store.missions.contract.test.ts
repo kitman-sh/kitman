@@ -909,7 +909,10 @@ contract('ProgramRunStore journal against Postgres', () => {
               yield* withDb(db =>
                 Effect.gen(function* () {
                   yield* db.update(runs).set({ parentRunId: own.pm.id }).where(eq(runs.id, child.id))
-                  yield* db.update(missions).set({ pmChildRunId: child.id }).where(eq(missions.id, own.missionId))
+                  yield* db
+                    .update(missions)
+                    .set({ pmChildRunId: child.id, promise: 'Ship the Mission safely.' })
+                    .where(eq(missions.id, own.missionId))
 
                   if (deliveryOwner !== undefined)
                     yield* db
@@ -1062,7 +1065,15 @@ contract('ProgramRunStore journal against Postgres', () => {
                 expect(yield* waiting(work.id)).toEqual([])
 
                 const answer = (lease: ProgramLease, questionId = question.id) =>
-                  withStore(store => store.pmAnswer(lease, { questionId, value: 'Narrow', reason: 'Two weeks saved.' }))
+                  withStore(store =>
+                    store.pmAnswer(lease, {
+                      questionId,
+                      value: 'Narrow',
+                      reason: 'Two weeks saved.',
+                      kind: 'routine',
+                      precedent: { mission: { missionId: driven.missionId, part: 'promise' } }
+                    })
+                  )
 
                 const otherLease = other.childLease
                 const stranger = yield* run(admitWith({ missionId: driven.missionId }))
@@ -1213,7 +1224,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                     store.pmAnswer(driven.childLease, {
                       questionId: question.id,
                       value: 'narrow',
-                      reason: 'Two weeks saved.'
+                      reason: 'Two weeks saved.',
+                      kind: 'routine',
+                      precedent: { mission: { missionId: driven.missionId, part: 'promise' } }
                     })
                   )
                 )
@@ -1280,7 +1293,10 @@ contract('ProgramRunStore journal against Postgres', () => {
                 withDb(db =>
                   Effect.gen(function* () {
                     yield* db.update(runs).set({ parentRunId: own.pm.id }).where(eq(runs.id, child.id))
-                    yield* db.update(missions).set({ pmChildRunId: child.id }).where(eq(missions.id, own.missionId))
+                    yield* db
+                    .update(missions)
+                    .set({ pmChildRunId: child.id, promise: 'Ship the Mission safely.' })
+                    .where(eq(missions.id, own.missionId))
                   })
                 )
               )
@@ -1513,7 +1529,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                     store.pmAnswer(childLease, {
                       questionId: asked.question.id,
                       value: 'Narrow',
-                      reason: 'The Mission needs less'
+                      reason: 'The Mission needs less',
+                      kind: 'routine',
+                      precedent: { mission: { missionId: driven.missionId, part: 'promise' } }
                     })
                   )
                 )
@@ -2375,7 +2393,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                       store.pmAnswer(driven.childLease, {
                         questionId: opened.questionId,
                         value: 'Narrow',
-                        reason: 'Two weeks saved.'
+                        reason: 'Two weeks saved.',
+                        kind: 'routine',
+                        precedent: { mission: { missionId: driven.missionId, part: 'promise' } }
                       })
                     )
                   )
@@ -2439,7 +2459,13 @@ contract('ProgramRunStore journal against Postgres', () => {
                 expect(
                   yield* failure(
                     withStore(store =>
-                      store.pmAnswer(lease, { questionId: question.id, value: 'Narrow', reason: 'Late.' })
+                      store.pmAnswer(lease, {
+                        questionId: question.id,
+                        value: 'Narrow',
+                        reason: 'Late.',
+                        kind: 'routine',
+                        precedent: { mission: { missionId: driven.missionId, part: 'promise' } }
+                      })
                     )
                   )
                 ).toBe('question_not_open')
@@ -3249,7 +3275,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                     store.pmAnswer(driven.childLease, {
                       questionId: question.id,
                       value: 'Narrow',
-                      reason: 'Two weeks saved.'
+                      reason: 'Two weeks saved.',
+                      kind: 'routine',
+                      precedent: { mission: { missionId: driven.missionId, part: 'promise' } }
                     })
                   )
                 )
@@ -3353,7 +3381,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                     store.pmAnswer(driven.childLease, {
                       questionId: asked.id,
                       value: 'Exponential backoff',
-                      reason: 'Matches our retry policy.'
+                      reason: 'Matches our retry policy.',
+                      kind: 'routine',
+                      precedent: { mission: { missionId: driven.missionId, part: 'promise' } }
                     })
                   )
                 )
@@ -3531,7 +3561,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                     store.pmAnswer(driven.childLease, {
                       questionId: work.question.id,
                       value: 'Narrow',
-                      reason: 'Saved carts can wait.'
+                      reason: 'Saved carts can wait.',
+                      kind: 'routine',
+                      precedent: { mission: { missionId: driven.missionId, part: 'promise' } }
                     })
                   )
                 )
@@ -3719,7 +3751,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                     store.pmAnswer(driven.childLease, {
                       questionId: parked.question.id,
                       value: 'Include the required summary field and resubmit.',
-                      reason: 'Standard schema repair.'
+                      reason: 'Standard schema repair.',
+                      kind: 'routine',
+                      precedent: { mission: { missionId: driven.missionId, part: 'promise' } }
                     })
                   )
                 )

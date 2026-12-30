@@ -62,8 +62,12 @@ export const PmCause = Schema.Union([
   /** The PM's Loop has a version newer than the one its Child Run failed on. */
   Schema.Struct({ kind: Schema.Literal('newer-version'), version: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ kind: Schema.Literal('deploy-failed'), deployIds: Schema.Array(Schema.String) }),
-  /** Kitman refused what the PM tried; `detail` is its message. */
-  Schema.Struct({ kind: Schema.Literal('refused'), detail: Schema.String }),
+  /** Kitman refused what the PM tried; `detail` is its message, and `rule` is the refusal code when it named one. */
+  Schema.Struct({
+    kind: Schema.Literal('refused'),
+    detail: Schema.String,
+    rule: Schema.optionalKey(Schema.String)
+  }),
   /** The PM could not carry out a person's answer. */
   Schema.Struct({ kind: Schema.Literal('not-carried-out'), detail: Schema.String }),
   /** The PM agent's own Step failed or gave nothing usable. */

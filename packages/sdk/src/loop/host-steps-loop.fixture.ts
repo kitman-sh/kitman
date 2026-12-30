@@ -220,7 +220,9 @@ export const hostStepsLoop = defineLoop({
         recovered: yield* recoverRun('recovered', { missionId: 'mission', runId: 'idle', reason: 'Nothing moved it' }),
         retried: yield* retryRun('retried', 'build-run', 'Retried once'),
         pmRun: yield* pmRunOf('pm-run', 'build-run', 'mission'),
-        pmAnswered: yield* pmAnswer('pm-answered', 'question', 'Yes', 'Checks passed'),
+        pmAnswered: yield* pmAnswer('pm-answered', 'question', 'Yes', 'Checks passed', 'routine', {
+          mission: { missionId: 'mission', part: 'promise' }
+        }),
         handedOn: yield* handOn('handed-on', 'question', {
           kind: 'irreversible',
           recommendation: 'No',

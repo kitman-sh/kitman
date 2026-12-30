@@ -13,10 +13,12 @@ import {
   nextEvents,
   passTurn,
   pmAnswer,
+  PmAnswerKind,
   type PmQuestionGrounds,
   pmQuestionGrounds,
   pmRunOf,
   parkTask,
+  Precedent,
   QuestionSettled,
   questionSettledEvent,
   type RecordedEvent,
@@ -539,6 +541,18 @@ const refusedCause = ({ reason }: { readonly reason: string }): PmCause => ({
   detail: clipped(reason)
 })
 
+const refusedAnswerCause = ({
+  reason,
+  code
+}: {
+  readonly reason: string
+  readonly code?: string | undefined
+}): PmCause => ({
+  kind: 'refused',
+  detail: clipped(reason),
+  ...(code === undefined ? undefined : { rule: code })
+})
+
 const stepFailedCause = (detail: string): PmCause => ({ kind: 'step-failed', detail: clipped(detail) })
 
 type Ask = (situation: string, cause: PmCause, recommendation?: string) => ReturnType<typeof askAboutStalled>
@@ -676,13 +690,15 @@ const settledCodes: ReadonlySet<string> = new Set(['question_not_open', 'pm_turn
 
 const isSettled = ({ code }: StepFailed) => code !== undefined && settledCodes.has(code)
 
-/** The PM answers the Question itself, with why. */
+/** The PM answers the Question itself, with why, its kind (`routine` or `taste`), and a checked precedent. */
 export const PmAnswer = Schema.TaggedStruct('Answer', {
   value: Schema.String.check(Schema.isMinLength(1)).annotate({
     description:
       'The answer: one of its options when it has them; else JSON text its answer schema accepts, such as "\\"Keep\\"" for a string, when it has one; else plain text.'
   }),
-  reason: Reason
+  reason: Reason,
+  kind: PmAnswerKind,
+  precedent: Precedent
 })
 
 /** The PM hands the Question on to a person, as one of the decisions it never takes itself. */
@@ -771,25 +787,37 @@ const deliveryDecisionOf = (grounds: PmQuestionGrounds, name: string): DeliveryD
 
 /** The answer prompt's lines on whether the Question is the PM's own to answer, and by whose leave. */
 const decideLines = (decision: Extract<DeliveryDecision, { by: 'pm' }> | undefined) => {
+  const precedentRules = [
+    'Every answer states its `kind` (`routine` or `taste`) and cites a `precedent` Kitman checks before accepting it: an active Decision (`{ decision }`), an accepted Taste Memory (`{ tasteMemory }`), a Surface guide path in a repository the Mission works in (`{ guide: { repoBindingId, path, section } }`), or a set part of the Mission (`{ mission: { missionId, part } }` where `part` is `problem`, `promise`, or `scope`).',
+    '`direction` is always handed on; never answer a `direction` Question yourself.',
+    '`taste` only with precedent: a `taste` answer must cite a Decision, a Taste Memory, or a Surface guide, never the Mission text alone.'
+  ]
+
   if (decision?.leave === undefined)
     return [
-      "Hand it on, with its kind, the answer you recommend and why, when the decision changes the Mission's scope (mission_scope), cannot be undone (irreversible), needs a person's approval (person_approval) or moves a deadline (deadline). Never answer one of those yourself."
+      "Hand it on, with its kind, the answer you recommend and why, when the decision changes the Mission's scope (mission_scope), cannot be undone (irreversible), needs a person's approval (person_approval), moves a deadline (deadline), is a matter of taste with no Decision, Taste Memory, or guide covering it (taste), or sets direction (direction). Never answer one of those yourself.",
+      ...precedentRules
     ]
 
   const { act, leave } = decision
 
   if (leave.under === 'settings')
     return [
-      `A person switched automatic delivery on for this work: ${leave.because}. So releasing and deploying it, to production too, is yours to decide, and it cannot be handed on.`
+      `A person switched automatic delivery on for this work: ${leave.because}. So releasing and deploying it, to production too, is yours to decide, and it cannot be handed on.`,
+      ...precedentRules
     ]
 
   const granted = `A person gave you leave to deliver this Mission's work: ${leave.because}.`
 
   return act === 'release'
-    ? [`${granted} It covers what this Question decides, so it is yours to decide, and it cannot be handed on.`]
+    ? [
+        `${granted} It covers what this Question decides, so it is yours to decide, and it cannot be handed on.`,
+        ...precedentRules
+      ]
     : [
         `${granted} It covers this merge, into the default branch too, so that it cannot be undone or needs a person's approval is no reason to hand it on.`,
-        "Hand it on, with its kind, the answer you recommend and why, only when it changes the Mission's scope (mission_scope) or moves a deadline (deadline)."
+        "Hand it on, with its kind, the answer you recommend and why, only when it changes the Mission's scope (mission_scope), moves a deadline (deadline), is a matter of taste with no precedent (taste), or sets direction (direction).",
+        ...precedentRules
       ]
 }
 
@@ -857,7 +885,36 @@ export const answerPrompt = (grounds: PmQuestionGrounds, name: string, steer?: s
   return [
     `A Run of the Mission ${mission.name} (${mission.id}) asks a Question, and you have the first turn on it. ${mayHandOn ? 'Answer it, or hand it on to a person.' : 'Answer it yourself.'}`,
     '## Mission',
-    mission.promise === undefined ? 'Its Promise is not set.' : `Its Promise: ${mission.promise}`,
+    [
+      mission.problem === undefined ? 'Its Problem is not set.' : `Its Problem: ${mission.problem}`,
+      mission.promise === undefined ? 'Its Promise is not set.' : `Its Promise: ${mission.promise}`,
+      mission.scope === undefined
+        ? 'Its Scope is not set.'
+        : [
+            'Its Scope:',
+            ...mission.scope.in.map(item => `- in: ${item}`),
+            ...mission.scope.out.map(item => `- out: ${item}`)
+          ].join('\n')
+    ].join('\n\n'),
+    '## Decisions',
+    grounds.decisions === undefined || grounds.decisions.length === 0
+      ? 'No active Decisions are recorded on this Mission.'
+      : grounds.decisions
+          .map(
+            decision =>
+              `- ${decision.id}${decision.kind === undefined ? '' : ` (${decision.kind})`}: ${decision.title} — ${decision.decision}`
+          )
+          .join('\n'),
+    '## Taste Memories',
+    grounds.tasteMemories === undefined || grounds.tasteMemories.length === 0
+      ? 'No accepted Taste Memories are available.'
+      : grounds.tasteMemories.map(memory => `- ${memory.id}: ${memory.content}`).join('\n'),
+    ...(grounds.guides === undefined || grounds.guides.length === 0
+      ? []
+      : [
+          '## Surface Guides',
+          grounds.guides.map(guide => `- ${guide.repoBindingId} ${guide.path} (Surface ${guide.surface})`).join('\n')
+        ]),
     '## Question',
     [
       question.prompt,
@@ -1049,9 +1106,14 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
         Effect.catchTag('StepFailed', skipped)
       )
 
-    /** Settled or ended: skipped; any other refusal passes the turn with it. */
+    /** Settled or ended: skipped; any other refusal passes the turn with the rule named. */
     const refusedWith = (what: string) => (refused: StepFailed) =>
-      isSettled(refused) ? skipped(refused) : pass(`Kitman refused ${what}: ${refused.reason}`, refusedCause(refused))
+      isSettled(refused)
+        ? skipped(refused)
+        : pass(
+            `Kitman refused ${what}${refused.code === undefined ? '' : ` (${refused.code})`}: ${refused.reason}`,
+            refusedAnswerCause(refused)
+          )
 
     const refusedRead = (refused: StepFailed) => Effect.asVoid(refusedWith('its read of the Question')(refused))
 
@@ -1089,8 +1151,8 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
     if (delivery?.by === 'person') return yield* handOnAs(delivery.handOff)
 
-    const answerWith = (value: string, reason: string) =>
-      pmAnswer(`decide:${key}`, questionId, value, reason).pipe(
+    const answerWith = (value: string, reason: string, answerKind: PmAnswerKind, precedent: Precedent) =>
+      pmAnswer(`decide:${key}`, questionId, value, reason, answerKind, precedent).pipe(
         Effect.andThen(journal({ kind: 'answered', questionId, runId }, reason)),
         Effect.catchTag('StepFailed', refusedWith('its answer'))
       )
@@ -1100,7 +1162,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
      * still leave it to the PM.
      */
     const answerDelivery = (
-      { value, reason }: typeof PmAnswer.Type,
+      { value, reason, kind: answerKind, precedent }: typeof PmAnswer.Type,
       { act, leave }: Extract<DeliveryDecision, { by: 'pm' }>
     ) =>
       Effect.gen(function* () {
@@ -1119,7 +1181,9 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
 
         yield* answerWith(
           value,
-          still.leave === undefined ? reason : clipped(`Answered, as ${still.leave.because}: ${reason}`)
+          still.leave === undefined ? reason : clipped(`Answered, as ${still.leave.because}: ${reason}`),
+          answerKind,
+          precedent
         )
       })
 
@@ -1145,7 +1209,7 @@ const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
     if (decision._tag === 'Answer') {
       if (delivery !== undefined) return yield* answerDelivery(decision, delivery)
 
-      return yield* answerWith(decision.value, decision.reason)
+      return yield* answerWith(decision.value, decision.reason, decision.kind, decision.precedent)
     }
 
     const { kind, recommendation, reason } = decision
