@@ -76,7 +76,8 @@ export const realVmTestFile = (name: string) => `apps/cli/src/environments-${nam
  */
 const alsoCovered = [
   'apps/cli/{real-vm-tests,vitest.config}.ts',
-  'apps/cli/src/{keep-engine-archive,share-images,shared-images.test-global-setup}.ts',
+  'apps/cli/src/{keep-engine-archive,share-images}.ts',
+  'apps/cli/src/*.test-global-setup.ts',
   'packages/agent-runtime/src/{egress,environment}/*',
   // Only the files that bring the whole Runner together name these, and `reachedFrom` does not follow those. Add one here
   // when a real-VM test is about it.

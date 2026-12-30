@@ -82,7 +82,8 @@ else
           ['bun', 'run', 'test:vitest', 'apps/cli/src/engine-suite-teardown.test.ts', '--reporter=default'],
           {
             cwd: `${import.meta.dirname}/../../..`,
-            env: { [innerRun]: 'yes', KITMAN_RUN_FILES_DIR: '' },
+            // Asked for real VMs as well, it would wait for the turn of the run it is part of.
+            env: { [innerRun]: 'yes', KITMAN_RUN_FILES_DIR: '', KITMAN_TEST_ENVIRONMENTS: '' },
             timeout: '100 seconds'
           }
         )
