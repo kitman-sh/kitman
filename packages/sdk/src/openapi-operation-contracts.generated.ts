@@ -12307,6 +12307,40 @@ true
 "minLength": 1,
 "maxLength": 240
 },
+"digests": {
+"type": "object",
+"properties": {
+"linux/amd64": {
+"type": "object",
+"additionalProperties": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+},
+"propertyNames": {
+"type": "string",
+"pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+"maxLength": 520
+},
+"minProperties": 1,
+"maxProperties": 100
+},
+"linux/arm64": {
+"type": "object",
+"additionalProperties": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+},
+"propertyNames": {
+"type": "string",
+"pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+"maxLength": 520
+},
+"minProperties": 1,
+"maxProperties": 100
+}
+},
+"additionalProperties": false
+},
 "branch": {
 "type": "string",
 "minLength": 1
