@@ -9,7 +9,12 @@ import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { GitSourceLocation } from '../build/fetch'
-import { evaluateRepositoryConfig, RepositoryConfigInvalid, resolveRepositoryConfig } from './evaluate'
+import {
+  evaluateRepositoryConfig,
+  listedDeployFiles,
+  RepositoryConfigInvalid,
+  resolveRepositoryConfig
+} from './evaluate'
 
 const sdkImport = "import { defineRepository } from '@kitman-sh/sdk/repository'\n"
 
@@ -161,7 +166,7 @@ describe('extends', () => {
 
       expect(yield* evaluate(root, { cache })).toEqual({
         checks: { test: 'go test ./...', vet: 'go vet ./...' },
-        commands: { setup: { command: 'make setup', directory: 'tools' }, seed: 'make seed' },
+        commands: { setup: { command: 'make setup', directory: 'shared/tools' }, seed: 'make seed' },
         constraints: ['own', 'shared'],
         signOff: true
       })
@@ -185,7 +190,7 @@ describe('extends', () => {
 
       expect((yield* evaluate(root, { cache })).commands).toEqual({ build: expected })
       expect((yield* evaluateRepositoryConfig(root, 'inherited/kitman.config.ts')).commands).toEqual({
-        build: { command: 'make images', directory: 'ops', platforms: ['linux/amd64'], emulate: true }
+        build: { command: 'make images', directory: '../shared/ops', platforms: ['linux/amd64'], emulate: true }
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -327,7 +332,7 @@ describe('extends', () => {
       "{ services: [{ kind: 'postgres', checks: ['test'] }] }",
       "{ dockerfile: 'Dockerfile' }",
       `{ image: '${pinnedImage}', platform: 'windows' }`,
-      { services: [{ kind: 'postgres', checks: ['test'] }], dockerfile: 'Dockerfile', platform: 'windows' },
+      { services: [{ kind: 'postgres', checks: ['test'] }], dockerfile: 'first/Dockerfile', platform: 'windows' },
       { dockerfile: 'first/kitman.config.ts', platform: 'second/kitman.config.ts' }
     ],
     [
@@ -452,6 +457,327 @@ describe('extends', () => {
       expect(yield* refusal(root, { cache })).toBe(
         'extends forms a cycle: kitman.config.ts → go/kitman.config.ts → shared/base.ts → kitman.config.ts'
       )
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('anchors all nine path fields in an extended local config to the consumer config directory', () =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config("{ extends: ['./shared/kitman.config.ts'] }"),
+        'shared/kitman.config.ts': config(`{
+          checks: { unit: { command: 'bun test', directory: 'pkg' } },
+          commands: {
+            setup: { command: 'make setup', directory: 'tools' },
+            start: { command: 'make start', url: 'http://localhost:3000', directory: 'web' },
+            'after-merge': { command: 'make after', directory: 'hooks' },
+            build: { command: 'make build', directory: 'ops' },
+            deploy: { command: 'make deploy', directory: 'deploy', files: ['chart/', '../common/values.yaml'] },
+            seed: { command: 'make seed', directory: 'db' }
+          },
+          sandbox: { dockerfile: 'docker/dev.Dockerfile' }
+        }`)
+      })
+
+      const profile = yield* evaluate(root, { cache })
+
+      expect(profile).toEqual({
+        checks: { unit: { command: 'bun test', directory: 'shared/pkg' } },
+        commands: {
+          setup: { command: 'make setup', directory: 'shared/tools' },
+          start: { command: 'make start', url: 'http://localhost:3000', directory: 'shared/web' },
+          'after-merge': { command: 'make after', directory: 'shared/hooks' },
+          build: { command: 'make build', directory: 'shared/ops' },
+          deploy: {
+            command: 'make deploy',
+            directory: 'shared/deploy',
+            files: ['shared/chart', 'common/values.yaml']
+          },
+          seed: { command: 'make seed', directory: 'shared/db' }
+        },
+        sandbox: { dockerfile: 'shared/docker/dev.Dockerfile' }
+      })
+
+      expect(yield* listedDeployFiles(root, 'kitman.config.ts')).toEqual({
+        directory: 'shared/deploy',
+        files: ['shared/chart', 'common/values.yaml']
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('normalizes non-root consumer configs extending sibling and root configs without doubling prefixes', () =>
+    Effect.gen(function* () {
+      const { base } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'apps/web/kitman.config.ts': config("{ extends: ['../shared/kitman.config.ts', '../../kitman.shared.ts'] }"),
+        'apps/shared/kitman.config.ts': config(`{
+          checks: { lint: { command: 'bun lint', directory: 'lint' } },
+          commands: {
+            deploy: { command: './.kitman/deploy', directory: 'ops', files: ['chart', '../../infra/base.yaml'] }
+          },
+          sandbox: { dockerfile: '../../Dockerfile' }
+        }`),
+        'kitman.shared.ts': config(`{
+          checks: { rootCheck: { command: 'make root', directory: 'tools' }, selfDir: { command: 'make web', directory: 'apps/web' }, subDir: { command: 'make sub', directory: 'apps/web/sub' } },
+          commands: { seed: { command: 'make seed', directory: 'db' } }
+        }`)
+      })
+
+      const profile = yield* evaluateRepositoryConfig(root, 'apps/web/kitman.config.ts')
+
+      expect(profile).toEqual({
+        checks: {
+          lint: { command: 'bun lint', directory: '../shared/lint' },
+          rootCheck: { command: 'make root', directory: '../../tools' },
+          selfDir: { command: 'make web', directory: '.' },
+          subDir: { command: 'make sub', directory: 'sub' }
+        },
+        commands: {
+          deploy: {
+            command: './.kitman/deploy',
+            directory: '../shared/ops',
+            files: ['../shared/chart', '../../infra/base.yaml']
+          },
+          seed: { command: 'make seed', directory: '../../db' }
+        },
+        sandbox: { dockerfile: '../../Dockerfile' }
+      })
+
+      expect(yield* listedDeployFiles(root, 'apps/web/kitman.config.ts')).toEqual({
+        directory: '../shared/ops',
+        files: ['../shared/chart', '../../infra/base.yaml']
+      })
+
+      const path = yield* Path.Path
+      const consumerDir = 'apps/web'
+      const fromRoot = (dir: string) => path.normalize(path.join(consumerDir, dir))
+
+      expect(fromRoot('../shared/lint')).toBe('apps/shared/lint')
+      expect(fromRoot('../../tools')).toBe('tools')
+      expect(fromRoot('.')).toBe('apps/web')
+      expect(fromRoot('sub')).toBe('apps/web/sub')
+      expect(fromRoot('../../Dockerfile')).toBe('Dockerfile')
+      expect(fromRoot('../shared/ops')).toBe('apps/shared/ops')
+      expect(fromRoot('../shared/chart')).toBe('apps/shared/chart')
+      expect(fromRoot('../../infra/base.yaml')).toBe('infra/base.yaml')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('anchors transitive local extends chains directly against the consumer config directory', () =>
+    Effect.gen(function* () {
+      const { base } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'apps/web/kitman.config.ts': config("{ extends: ['../mid/kitman.config.ts'] }"),
+        'apps/mid/kitman.config.ts': config(
+          "{ extends: ['../../base/kitman.config.ts'], commands: { setup: { command: 'mid', directory: 'mid-tools' } } }"
+        ),
+        'base/kitman.config.ts': config(`{
+          checks: { base: { command: 'base', directory: 'scripts' } },
+          commands: { deploy: { command: 'deploy', directory: '..', files: ['chart', '../global.yaml'] } },
+          sandbox: { dockerfile: 'Dockerfile' }
+        }`)
+      })
+
+      const profile = yield* evaluateRepositoryConfig(root, 'apps/web/kitman.config.ts')
+
+      expect(profile).toEqual({
+        checks: { base: { command: 'base', directory: '../../base/scripts' } },
+        commands: {
+          setup: { command: 'mid', directory: '../mid/mid-tools' },
+          deploy: { command: 'deploy', directory: '../..', files: ['../../base/chart', '../../global.yaml'] }
+        },
+        sandbox: { dockerfile: '../../base/Dockerfile' }
+      })
+
+      expect(yield* listedDeployFiles(root, 'apps/web/kitman.config.ts')).toEqual({
+        directory: '../..',
+        files: ['../../base/chart', '../../global.yaml']
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('normalizes an extended path resolving to the consumer config directory to dot', () =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config("{ extends: ['./shared/kitman.config.ts'] }"),
+        'shared/kitman.config.ts': config("{ checks: { root: { command: 'make', directory: '..' } } }")
+      })
+
+      expect((yield* evaluate(root, { cache })).checks).toEqual({
+        root: { command: 'make', directory: '.' }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, string, RegExp]>([
+    [
+      'checks.unit.directory',
+      "{ checks: { unit: { command: 'x', directory: '../../outside' } } }",
+      /shared\/kitman\.config\.ts: checks\.unit\.directory: \.\.\/\.\.\/outside leads outside the checkout/
+    ],
+    [
+      'commands.setup.directory',
+      "{ commands: { setup: { command: 'x', directory: '../../outside' } } }",
+      /shared\/kitman\.config\.ts: commands\.setup\.directory: \.\.\/\.\.\/outside leads outside the checkout/
+    ],
+    [
+      'commands.deploy.directory',
+      "{ commands: { deploy: { command: 'x', directory: '../../outside' } } }",
+      /shared\/kitman\.config\.ts: commands\.deploy\.directory: \.\.\/\.\.\/outside leads outside the checkout/
+    ],
+    [
+      'commands.deploy.files',
+      "{ commands: { deploy: { command: 'x', files: ['../../outside'] } } }",
+      /shared\/kitman\.config\.ts: commands\.deploy\.files\[0\]: \.\.\/\.\.\/outside leads outside the checkout/
+    ],
+    [
+      'sandbox.dockerfile',
+      "{ sandbox: { dockerfile: '../../outside/Dockerfile' } }",
+      /shared\/kitman\.config\.ts: sandbox\.dockerfile: \.\.\/\.\.\/outside\/Dockerfile leads outside the checkout/
+    ],
+    [
+      'absolute checks.unit.directory',
+      "{ checks: { unit: { command: 'x', directory: '/etc' } } }",
+      /shared\/kitman\.config\.ts: checks\.unit\.directory: \/etc is absolute/
+    ]
+  ])('rejects escaping or absolute %s from an extended local config', ([, body, reason]) =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config("{ extends: ['./shared/kitman.config.ts'] }"),
+        'shared/kitman.config.ts': config(body)
+      })
+
+      expect(yield* refusal(root, { cache })).toMatch(reason)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('rejects escaping deploy paths identically in listedDeployFiles, including sibling extends', () =>
+    Effect.gen(function* () {
+      const { base } = yield* scratch
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config("{ extends: ['./base.ts'] }"),
+        'base.ts': config("{ commands: { deploy: { command: 'x', files: ['../outside'] } } }")
+      })
+
+      const viaResolve = yield* Effect.flip(resolveRepositoryConfig(root, 'kitman.config.ts'))
+      const viaListed = yield* Effect.flip(listedDeployFiles(root, 'kitman.config.ts'))
+
+      expect(viaResolve.reason).toBe('base.ts: commands.deploy.files[0]: ../outside leads outside the checkout')
+      expect(viaListed.reason).toBe(viaResolve.reason)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keeps fetched preset directories consumer-relative even when extended through a local config', () =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+
+      const url = yield* registry(base, {
+        'kitman.config.ts': config(`{
+          checks: { lint: { command: 'golangci-lint run', directory: 'pkg' } },
+          commands: {
+            setup: { command: 'make setup', directory: 'tools' },
+            start: { command: 'air', url: 'http://localhost:3000', directory: 'web' },
+            'after-merge': { command: 'make after', directory: 'hooks' },
+            build: { command: 'make build', directory: 'ops' },
+            deploy: { command: 'make deploy', directory: 'deploy' },
+            seed: { command: 'make seed', directory: 'db' }
+          }
+        }`)
+      })
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config("{ extends: ['./shared/kitman.config.ts'] }"),
+        'shared/kitman.config.ts': config(
+          "{ extends: ['kitman-go@1.0.0'], commands: { migrate: { command: 'make migrate', directory: 'migrations' } } }"
+        )
+      })
+
+      expect(yield* evaluate(root, { cache, registry: url })).toEqual({
+        checks: { lint: { command: 'golangci-lint run', directory: 'pkg' } },
+        commands: {
+          setup: { command: 'make setup', directory: 'tools' },
+          start: { command: 'air', url: 'http://localhost:3000', directory: 'web' },
+          'after-merge': { command: 'make after', directory: 'hooks' },
+          build: { command: 'make build', directory: 'ops' },
+          deploy: { command: 'make deploy', directory: 'deploy' },
+          seed: { command: 'make seed', directory: 'db' },
+          migrate: { command: 'make migrate', directory: 'shared/migrations' }
+        }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, string, RegExp]>([
+    [
+      'sandbox.dockerfile on npm preset',
+      "{ sandbox: { dockerfile: 'Dockerfile' } }",
+      /kitman-go@1\.0\.0: sandbox\.dockerfile: a fetched preset cannot declare sandbox\.dockerfile/
+    ],
+    [
+      'commands.deploy.files on npm preset',
+      "{ commands: { deploy: { command: 'make deploy', files: ['chart'] } } }",
+      /kitman-go@1\.0\.0: commands\.deploy\.files: a fetched preset cannot declare commands\.deploy\.files/
+    ],
+    [
+      'empty commands.deploy.files on npm preset',
+      "{ commands: { deploy: { command: 'make deploy', files: [] } } }",
+      /kitman-go@1\.0\.0: commands\.deploy\.files: a fetched preset cannot declare commands\.deploy\.files/
+    ]
+  ])('refuses %s', ([, body, reason]) =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+      const url = yield* registry(base, { 'kitman.config.ts': config(body) })
+      const root = yield* tree(base, 'checkout', { 'kitman.config.ts': config("{ extends: ['kitman-go@1.0.0'] }") })
+
+      expect(yield* refusal(root, { cache, registry: url })).toMatch(reason)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, Readonly<Record<string, string>>, RegExp]>([
+    [
+      'sandbox.dockerfile on git preset',
+      { 'go/kitman.config.ts': config("{ sandbox: { dockerfile: 'Dockerfile' } }") },
+      /github:acme\/presets\/go#v2\.1\.0: sandbox\.dockerfile: a fetched preset cannot declare sandbox\.dockerfile/
+    ],
+    [
+      'commands.deploy.files on git preset',
+      { 'go/kitman.config.ts': config("{ commands: { deploy: { command: 'make deploy', files: ['chart'] } } }") },
+      /github:acme\/presets\/go#v2\.1\.0: commands\.deploy\.files: a fetched preset cannot declare commands\.deploy\.files/
+    ],
+    [
+      'sandbox.dockerfile in a relative file inside a git preset',
+      {
+        'go/kitman.config.ts': config("{ extends: ['../shared/kitman.config.ts'] }"),
+        'shared/kitman.config.ts': config("{ sandbox: { dockerfile: 'Dockerfile' } }")
+      },
+      /github:acme\/presets\/go#v2\.1\.0 shared\/kitman\.config\.ts: sandbox\.dockerfile: a fetched preset cannot declare sandbox\.dockerfile/
+    ],
+    [
+      'commands.deploy.files in a relative file inside a git preset',
+      {
+        'go/kitman.config.ts': config("{ extends: ['../shared/kitman.config.ts'] }"),
+        'shared/kitman.config.ts': config("{ commands: { deploy: { command: 'make deploy', files: ['chart'] } } }")
+      },
+      /github:acme\/presets\/go#v2\.1\.0 shared\/kitman\.config\.ts: commands\.deploy\.files: a fetched preset cannot declare commands\.deploy\.files/
+    ]
+  ])('refuses %s', ([, files, reason]) =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+      const git = yield* repository(base, files)
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config("{ extends: ['github:acme/presets/go#v2.1.0'] }")
+      })
+
+      expect(yield* refusal(root, { cache, presets: git.root })).toMatch(reason)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

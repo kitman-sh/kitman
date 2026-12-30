@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import {
   DeclarationsInvalid,
@@ -14,14 +15,17 @@ import {
   run,
   SourceFetchFailed
 } from '../build/fetch'
-import { isRelativeSpecifier, locateInCheckout } from './checkout'
+import { isRelativeSpecifier, locateInCheckout, staysInside } from './checkout'
 import { repositoryConfigFile } from './discover'
 import {
   networkEntryKey,
   repositoryAccessKey,
   type RepositoryAccess,
   type RepositoryCheck,
+  type RepositoryCommand,
+  type RepositoryCommands,
   type RepositoryConfigFile,
+  type RepositoryDeployCommand,
   type RepositoryNetworkEntry,
   type RepositoryProfile,
   type RepositorySandbox
@@ -438,6 +442,169 @@ export const resolveExtended = (
     profile,
     sources: sourcesIn(profile, [sourcesOf(overlay(own, {}), label), ...extended.map(each => each.sources)])
   }
+}
+
+const identifier = /^[A-Za-z_$][\w$]*$/u
+
+/** The key path the guest also writes: `checks["unit.api"].directory`, `sandbox.services[0].kind`. */
+export const repositoryKeyPath = (path: readonly PropertyKey[]) =>
+  path.reduce<string>((joined, key) => {
+    if (Predicate.isNumber(key)) return `${joined}[${key}]`
+
+    const name = String(key)
+
+    return Predicate.isString(key) && identifier.test(name)
+      ? joined === ''
+        ? name
+        : `${joined}.${name}`
+      : `${joined}[${JSON.stringify(name)}]`
+  }, '')
+
+/** Directories for rebasing path fields declared in an extended local config onto the consumer config directory. */
+export type AnchorContext = {
+  readonly checkout: string
+  readonly declaringDir: string
+  readonly consumerDir: string
+}
+
+const anchorPath = (raw: string, at: string, { checkout, declaringDir, consumerDir }: AnchorContext) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+
+    if (path.isAbsolute(raw))
+      return yield* Effect.fail(`${at}: ${raw} is absolute; expected a path from the config's directory`)
+
+    const target = path.resolve(declaringDir, raw)
+
+    if (!staysInside(path, path.relative(checkout, target)))
+      return yield* Effect.fail(`${at}: ${raw} leads outside the checkout`)
+
+    const relative = path.relative(consumerDir, target).split(path.sep).join('/')
+
+    return relative === '' ? '.' : relative
+  })
+
+/** Rebase `commands.deploy`'s `directory` and `files` from an extended local config onto the consumer config directory. */
+export const anchorDeployCommand = (command: RepositoryDeployCommand, ctx: AnchorContext) =>
+  Effect.gen(function* () {
+    if (Predicate.isString(command)) return command
+
+    const directory =
+      command.directory === undefined
+        ? undefined
+        : yield* anchorPath(command.directory, 'commands.deploy.directory', ctx)
+
+    const files =
+      command.files === undefined
+        ? undefined
+        : yield* Effect.forEach(command.files, (file, index) =>
+            anchorPath(file, repositoryKeyPath(['commands', 'deploy', 'files', index]), ctx)
+          )
+
+    return {
+      ...command,
+      ...(directory === undefined ? undefined : { directory }),
+      ...(files === undefined ? undefined : { files })
+    }
+  })
+
+const anchorCommandObject = <T extends { readonly directory?: string }>(
+  command: T,
+  name: string,
+  ctx: AnchorContext
+): Effect.Effect<T, string, Path.Path> =>
+  command.directory === undefined
+    ? Effect.succeed(command)
+    : Effect.map(anchorPath(command.directory, repositoryKeyPath(['commands', name, 'directory']), ctx), directory => ({
+        ...command,
+        directory
+      }))
+
+const anchorCommand = <T extends { readonly directory?: string }>(
+  command: string | T,
+  name: string,
+  ctx: AnchorContext
+): Effect.Effect<string | T, string, Path.Path> =>
+  Predicate.isString(command) ? Effect.succeed(command) : anchorCommandObject(command, name, ctx)
+
+const anchorCommands = (commands: RepositoryCommands, ctx: AnchorContext) =>
+  Effect.gen(function* () {
+    const { setup, start, 'after-merge': afterMerge, deploy, build, ...rest } = commands
+    const anchoredRest: Record<string, RepositoryCommand> = {}
+
+    for (const [name, command] of Object.entries(rest))
+      if (command !== undefined) anchoredRest[name] = yield* anchorCommand(command, name, ctx)
+
+    const anchoredSetup = setup === undefined ? undefined : yield* anchorCommand(setup, 'setup', ctx)
+    const anchoredStart = start === undefined ? undefined : yield* anchorCommandObject(start, 'start', ctx)
+
+    const anchoredAfterMerge =
+      afterMerge === undefined ? undefined : yield* anchorCommand(afterMerge, 'after-merge', ctx)
+
+    const anchoredBuild = build === undefined ? undefined : yield* anchorCommand(build, 'build', ctx)
+    const anchoredDeploy = deploy === undefined ? undefined : yield* anchorDeployCommand(deploy, ctx)
+
+    return {
+      ...anchoredRest,
+      ...(anchoredSetup === undefined ? undefined : { setup: anchoredSetup }),
+      ...(anchoredStart === undefined ? undefined : { start: anchoredStart }),
+      ...(anchoredAfterMerge === undefined ? undefined : { 'after-merge': anchoredAfterMerge }),
+      ...(anchoredBuild === undefined ? undefined : { build: anchoredBuild }),
+      ...(anchoredDeploy === undefined ? undefined : { deploy: anchoredDeploy })
+    }
+  })
+
+const anchorChecks = (checks: NonNullable<RepositoryConfigFile['checks']>, ctx: AnchorContext) =>
+  Effect.gen(function* () {
+    const anchored: Record<string, RepositoryCheck | false> = {}
+
+    for (const [name, check] of Object.entries(checks)) {
+      if (check === false || Predicate.isString(check) || check.directory === undefined) {
+        anchored[name] = check
+        continue
+      }
+
+      const directory = yield* anchorPath(check.directory, repositoryKeyPath(['checks', name, 'directory']), ctx)
+
+      anchored[name] = { ...check, directory }
+    }
+
+    return anchored
+  })
+
+/** Rebase every path field declared in an extended local config onto the consumer config directory inside the checkout root. */
+export const anchorExtendedPaths = (config: RepositoryConfigFile, ctx: AnchorContext) =>
+  Effect.gen(function* () {
+    const checks = config.checks === undefined ? undefined : yield* anchorChecks(config.checks, ctx)
+    const commands = config.commands === undefined ? undefined : yield* anchorCommands(config.commands, ctx)
+
+    const dockerfile =
+      config.sandbox?.dockerfile === undefined
+        ? undefined
+        : yield* anchorPath(config.sandbox.dockerfile, 'sandbox.dockerfile', ctx)
+
+    const sandbox =
+      config.sandbox === undefined || dockerfile === undefined ? config.sandbox : { ...config.sandbox, dockerfile }
+
+    return {
+      ...config,
+      ...(checks === undefined ? undefined : { checks }),
+      ...(commands === undefined ? undefined : { commands }),
+      ...(sandbox === undefined ? undefined : { sandbox })
+    }
+  })
+
+/** Refuse path fields that fetched git/npm presets cannot resolve against the consumer checkout. */
+export const rejectPresetPaths = (config: RepositoryConfigFile): Effect.Effect<RepositoryConfigFile, string> => {
+  if (config.sandbox?.dockerfile !== undefined)
+    return Effect.fail('sandbox.dockerfile: a fetched preset cannot declare sandbox.dockerfile')
+
+  const deploy = config.commands?.deploy
+
+  if (deploy !== undefined && !Predicate.isString(deploy) && deploy.files !== undefined)
+    return Effect.fail('commands.deploy.files: a fetched preset cannot declare commands.deploy.files')
+
+  return Effect.succeed(config)
 }
 
 /**
