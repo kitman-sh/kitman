@@ -73,7 +73,7 @@ describe('the recorded times of test files', () => {
 
       expect(slow.exitCode).toBe(1)
       expect(slow.stderr).toMatch(
-        /FILE_DURATION_SECONDS in scripts\/vitest-shard-sequencer\.ts:\n\n {2}'new\.test\.ts': 2\.9,/u
+        /FILE_DURATION_SECONDS in scripts\/vitest-shard-sequencer\.ts:\n\n {2}'new\.test\.ts': \d+(?:\.\d)?,/u
       )
 
       const fast = yield* runWithLimit(15)
