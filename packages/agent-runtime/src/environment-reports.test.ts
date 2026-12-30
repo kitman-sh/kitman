@@ -146,7 +146,16 @@ describe('What a Runner reports of an Environment without a claim', () => {
         yield* until(() => states().length >= 2)
 
         expect(states()).toEqual(['wanted', 'ended'])
-        expect(yield* (yield* FileSystem.FileSystem).readDirectory(directory)).toHaveLength(1)
+
+        // Kitman may have both before the first process's file is removed.
+        const fs = yield* FileSystem.FileSystem
+
+        yield* TestClock.withLive(
+          Effect.andThen(Effect.sleep('5 millis'), fs.readDirectory(directory)).pipe(
+            Effect.repeat({ until: files => files.length === 1 }),
+            Effect.timeout('30 seconds')
+          )
+        )
       })
     )
   )
