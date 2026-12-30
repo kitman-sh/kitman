@@ -32,8 +32,11 @@ import {
 } from './activities'
 import { captureDeferred, type CaptureResult, captureVariants, undeclaredBaseline } from './capture'
 import {
+  type AskInTest,
+  type AskerWritingRecord,
   type ChildRun,
   childRunsOfJournal,
+  type QuestionMessageRecord,
   type StartedInTest,
   type ScriptedSettlement,
   testParentRunId,
@@ -43,7 +46,7 @@ import {
 import { recordScriptedStart, StartedRun, StartRunRequest, StartRunStep, startedRunsOfJournal } from './started-runs'
 import { changedSurfacesDeferred, surfacesDeferred } from './surfaces'
 import { decideInTest, type DecisionSettlement } from './decision-double'
-import type { OpenedInTest } from './open-question'
+import { questionRepliedEvent, type OpenedInTest } from './open-question'
 import { deployTargetOrder } from './deploy-target-order'
 import { testPages, type TestPage } from './test-pages'
 import type {
@@ -103,7 +106,8 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import { overranReason, type StepTime } from '@kitman/core/step-time'
 import type { MeasureEvidence } from '@kitman/core/work-unit'
 import type { AnswerSchema } from '@kitman/core/question-answer'
-import type { DecisionDeclaration } from '@kitman/core/decision-question'
+import { decodeAnswerSchema } from '@kitman/core/question-answer'
+import { decisionAnswerProblem, type DecisionDeclaration } from '@kitman/core/decision-question'
 import type { VerifyResult } from './evidence'
 import { claimDeferred, claimEndDeferred, holdingTheRun, letGoDeferred, type ClaimResult } from './claims'
 import { measureDeferred } from './measure'
@@ -346,6 +350,16 @@ export type ScriptedCaptureHook = (call: {
 /** What a `captureBaseline` meets at its commit: the capture hook there, or a Surface that is not up, declared or allowed. */
 export type ScriptedBaseline = ScriptedCaptureHook | ScriptedNotUp | ScriptedFailure | 'not_declared'
 
+/** A person's scripted reply to a decision `ask` in `testLoop`, with what the reply Step does. */
+export type ScriptedReply = {
+  /** The person's words. */
+  readonly words: string
+  /** Who replied; a made-up user id when left out. */
+  readonly userId?: string
+  /** What the replier agent outputs (`{ words, draft? }`), or a failure. */
+  readonly reply: Scripted
+}
+
 export type TestLoopScript = {
   /** The Loop Input as JSON, as a Run receives it. */
   readonly input: Schema.Json
@@ -363,6 +377,11 @@ export type TestLoopScript = {
    * gives it. One its decision does not take fails the test, naming the option ids.
    */
   readonly answers?: { readonly [step: string]: string }
+  /**
+   * Scripted person replies to decision `ask` Steps, in order, by Step name, each with what the reply Step outputs or
+   * fails with. Replies run while the Question is open, before `answers` or `unanswered` settles it.
+   */
+  readonly replies?: { readonly [step: string]: readonly ScriptedReply[] }
   /** How each `converse` Step settles, by Step name: the Output its session submits, or `{ ended: true }`; one left out fails. */
   readonly conversations?: { readonly [step: string]: ConversationSettled }
   /** Runs as a full-auto Team's Run: an unscripted Question with a full-auto answer takes it. */
@@ -521,6 +540,10 @@ export type TestLoopResult<Out, E> = {
   readonly questions: readonly QuestionRecord[]
   /** Every Question answered, in order, with what full auto relied on when it took the answer. */
   readonly answers: readonly AnswerRecord[]
+  /** Every message recorded in a Question's conversation during the test Run, in order. */
+  readonly questionMessages: readonly QuestionMessageRecord[]
+  /** Every `decision.asker_writing` state recorded during the test Run, in order. */
+  readonly askerWriting: readonly AskerWritingRecord[]
   /** Every conversation a `converse` Step opened, in order. */
   readonly conversations: readonly ConversationRecord[]
   /** Every launch a `first` stopped, in order: a wait dropped, a Question withdrawn or a Child Run canceled. */
@@ -881,7 +904,7 @@ const scriptedHost = (
   answers: AnswerRecord[],
   conversations: ConversationRecord[],
   stopped: StoppedLaunch[],
-  launched: Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>,
+  launched: Map<DurableDeferred.Token, Exit.Exit<unknown, StepFailed>>,
   runEvents: TestRunEvents,
   scope: Scope.Scope,
   journal: Journal,
@@ -964,7 +987,11 @@ const scriptedHost = (
   return launchedOnce(launched, {
     putDecision: launch =>
       Effect.gen(function* () {
-        const settlement = yield* decideInTest(runEvents, launch)
+        const hasPendingReplies = (runEvents.pendingReplies.get(launch.step)?.length ?? 0) > 0
+
+        const settlement = yield* decideInTest(hasPendingReplies ? { ...runEvents, answers: {} } : runEvents, launch)
+
+        const questionId = `test-question/${launch.step}`
 
         questions.push({
           step: launch.step,
@@ -974,8 +1001,100 @@ const scriptedHost = (
           ...(launch.to === undefined ? undefined : { to: launch.to })
         })
 
-        const askEntry = {
+        const optionIds = (launch.decision.options ?? []).map(option => option.id)
+
+        const settleAfterReplies = (): Effect.Effect<void> =>
+          Effect.gen(function* () {
+            if (askEntry.settled) return
+
+            const scripted = runEvents.answers[launch.step]
+
+            if (scripted !== undefined) {
+              const drafted = askEntry.draftedOptions.find(option => option.id === scripted)
+
+              if (drafted !== undefined) {
+                askEntry.settled = true
+                yield* answered(launch.step, { answer: scripted, by: 'person' })
+                yield* resolve(
+                  decisionDeferred(launch.step),
+                  launch.token,
+                  Exit.succeed({
+                    drafted: {
+                      optionId: drafted.id,
+                      label: drafted.label,
+                      consequence: drafted.consequence
+                    }
+                  })
+                )
+
+                return
+              }
+
+              const readSchema =
+                launch.decision.answerSchema === undefined
+                  ? undefined
+                  : decodeAnswerSchema(launch.decision.answerSchema)
+
+              const problem = decisionAnswerProblem(
+                {
+                  optionIds: [...optionIds, ...askEntry.draftedOptions.map(option => option.id)],
+                  ...(readSchema !== undefined && 'schema' in readSchema
+                    ? { answerSchema: readSchema.schema }
+                    : undefined)
+                },
+                scripted
+              )
+
+              if (problem !== undefined) {
+                const reason = `testLoop's answers script "${scripted}" for "${launch.step}". ${problem}`
+                runEvents.scriptProblems.push(reason)
+                askEntry.settled = true
+                yield* resolve(
+                  decisionDeferred(launch.step),
+                  launch.token,
+                  Exit.fail(new StepFailed({ step: launch.step, reason }))
+                )
+
+                return
+              }
+
+              askEntry.settled = true
+              yield* answered(launch.step, { answer: scripted, by: 'person' })
+              yield* resolve(
+                decisionDeferred(launch.step),
+                launch.token,
+                Exit.succeed(launch.decision.answerSchema === undefined ? scripted : { answer: scripted, by: 'person' })
+              )
+
+              return
+            }
+
+            if (settlement === undefined) return
+
+            const { answer, by, at } = settlement
+
+            if (at === undefined) {
+              askEntry.settled = true
+              yield* answered(launch.step, settlement)
+            }
+
+            yield* resolve(
+              decisionDeferred(launch.step),
+              launch.token,
+              Exit.succeed(launch.decision.answerSchema === undefined ? answer : { answer, by }),
+              at === undefined ? undefined : onceDue(launch, settlement, at, askEntry)
+            )
+          })
+
+        const askEntry: AskInTest = {
+          questionId,
+          step: launch.step,
+          optionIds,
+          ...(launch.decision.drafts === undefined ? undefined : { drafts: launch.decision.drafts }),
+          draftedOptions: [],
+          askerWriting: false,
           settled: false,
+          settle: settleAfterReplies,
           close: () =>
             resolveDirect(
               decisionDeferred(launch.step),
@@ -986,21 +1105,83 @@ const scriptedHost = (
 
         runEvents.asks.set(launch.step, askEntry)
 
-        if (settlement === undefined) return
+        if (!hasPendingReplies && settlement !== undefined) {
+          const { answer, by, at } = settlement
 
-        const { answer, by, at } = settlement
+          if (at === undefined) {
+            askEntry.settled = true
+            yield* answered(launch.step, settlement)
+          }
 
-        if (at === undefined) {
-          askEntry.settled = true
-          yield* answered(launch.step, settlement)
+          yield* resolve(
+            decisionDeferred(launch.step),
+            launch.token,
+            Exit.succeed(launch.decision.answerSchema === undefined ? answer : { answer, by }),
+            at === undefined ? undefined : onceDue(launch, settlement, at, askEntry)
+          )
         }
 
-        yield* resolve(
-          decisionDeferred(launch.step),
-          launch.token,
-          Exit.succeed(launch.decision.answerSchema === undefined ? answer : { answer, by }),
-          at === undefined ? undefined : onceDue(launch, settlement, at, askEntry)
-        )
+        return { questionId, runId: testParentRunId }
+      }),
+    recordAskerReply: ({ step, ...reply }) =>
+      Effect.gen(function* () {
+        const existing = runEvents.askerRepliesByKey.get(`${reply.questionId}:${reply.idempotencyKey}`)
+
+        if (existing !== undefined) return existing
+
+        const ask = [...runEvents.asks.values()].find(entry => entry.questionId === reply.questionId)
+        const questionStep = ask?.step ?? step
+        const questionOpen = ask === undefined ? true : !ask.settled
+
+        let draftedOptionId: string | undefined
+
+        if (reply.draft !== undefined) {
+          if (ask !== undefined && ask.drafts === undefined)
+            return yield* new StepFailed({
+              step,
+              code: 'drafts_not_accepted',
+              reason:
+                'The Question accepts no drafted option: code asked it without declaring drafts, so it could not act on one'
+            })
+
+          if (ask !== undefined) {
+            const taken = new Set([...ask.optionIds, ...ask.draftedOptions.map(option => option.id)])
+            let place = ask.draftedOptions.length + 1
+
+            while (taken.has(`draft-${place}`)) place++
+            draftedOptionId = `draft-${place}`
+            ask.draftedOptions.push({ id: draftedOptionId, ...reply.draft })
+          } else {
+            draftedOptionId = 'draft-1'
+          }
+        }
+
+        const messageId = `test-reply:${reply.idempotencyKey}`
+
+        runEvents.questionMessages.push({
+          questionId: reply.questionId,
+          step: questionStep,
+          author: 'asker',
+          words: reply.words,
+          ...(draftedOptionId === undefined ? undefined : { draftedOptionId }),
+          questionOpen
+        })
+
+        const result = { messageId, ...(draftedOptionId === undefined ? undefined : { draftedOptionId }) }
+
+        runEvents.askerRepliesByKey.set(`${reply.questionId}:${reply.idempotencyKey}`, result)
+
+        return result
+      }),
+    recordAskerWriting: ({ step, decision, state }) =>
+      Effect.sync(() => {
+        runEvents.askerWriting.push({ decision, state, step })
+
+        if (decision.ref === 'question') {
+          const ask = [...runEvents.asks.values()].find(entry => entry.questionId === decision.id)
+
+          if (ask !== undefined) ask.askerWriting = state === 'started'
+        }
       }),
     openDecision: asked =>
       Effect.gen(function* () {
@@ -1043,6 +1224,11 @@ const scriptedHost = (
         address: came !== undefined && 'address' in came ? came.address : `http://${ref.name}.test/`
       }))
 
+      // SAFETY: `scriptedReplies` only stores `Scripted` values queued from `script.replies`.
+      const scriptedReply = runEvents.scriptedReplies.has(launch.step)
+        ? (runEvents.scriptedReplies.get(launch.step) as Scripted)
+        : scriptedOutput(script, launch)
+
       return Effect.andThen(
         Effect.sync(() =>
           agentLaunches.push({
@@ -1066,7 +1252,7 @@ const scriptedHost = (
           agentDeferredNamed(launch.deferredName),
           launch.token,
           scriptedExit(
-            askedOrScripted(scriptedOutput(script, launch), launch),
+            askedOrScripted(scriptedReply, launch),
             (reason, time) =>
               new StepFailed({ step: launch.step, reason, ...(time === undefined ? undefined : { time }) })
           )
@@ -1104,7 +1290,12 @@ const scriptedHost = (
 
       return Effect.andThen(
         Effect.sync(() => {
-          runEvents.asks.set(launch.step, { settled: true, close: () => Effect.void })
+          runEvents.asks.set(launch.step, {
+            settled: true,
+            optionIds: [...(launch.options ?? [])],
+            draftedOptions: [],
+            close: () => Effect.void
+          })
           questions.push({
             step: launch.step,
             prompt: launch.prompt,
@@ -1202,6 +1393,44 @@ const scriptedHost = (
           )
     },
     awaitEvent: launch => {
+      if (launch.event === questionRepliedEvent && RuntimeType.isString(launch.filter?.questionId)) {
+        const questionId = launch.filter.questionId
+        const ask = [...runEvents.asks.values()].find(entry => entry.questionId === questionId)
+        const queue = ask?.step === undefined ? undefined : runEvents.pendingReplies.get(ask.step)
+        const next = queue?.shift()
+
+        if (ask?.step !== undefined && next !== undefined) {
+          const messageId = `test-person:${launch.step}`
+
+          runEvents.questionMessages.push({
+            questionId,
+            step: ask.step,
+            author: 'person',
+            words: next.words,
+            questionOpen: !ask.settled
+          })
+          runEvents.scriptedReplies.set(launch.step, next.reply)
+
+          return resolve(
+            eventDeferred(launch.step),
+            launch.token,
+            Exit.succeed({
+              type: questionRepliedEvent,
+              payload: {
+                questionId,
+                runId: testParentRunId,
+                name: ask.step,
+                messageId,
+                words: next.words,
+                userId: next.userId ?? 'test-user'
+              }
+            })
+          )
+        }
+
+        return ask?.settle?.() ?? Effect.void
+      }
+
       const event = script.events?.[launch.step]
 
       waits.push({
@@ -1515,16 +1744,19 @@ const scriptedHost = (
  * runs again on replay, and the test host records each launch once.
  */
 const launchedOnce = (
-  launched: Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>,
+  launched: Map<DurableDeferred.Token, Exit.Exit<unknown, StepFailed>>,
   host: LoopHost['Service']
 ): LoopHost['Service'] => {
   const once =
-    <L extends { readonly token: DurableDeferred.Token }>(start: (launch: L) => Effect.Effect<void, StepFailed>) =>
-    (launch: L) =>
+    <L extends { readonly token: DurableDeferred.Token }, A>(start: (launch: L) => Effect.Effect<A, StepFailed>) =>
+    (launch: L): Effect.Effect<A, StepFailed> =>
       Effect.suspend(() => {
         const first = launched.get(launch.token)
 
-        if (first !== undefined) return first
+        if (first !== undefined) {
+          // SAFETY: `launched` is keyed by each launch's own unique token.
+          return first as Exit.Exit<A, StepFailed>
+        }
 
         return Effect.tap(Effect.exit(start(launch)), exit => Effect.sync(() => launched.set(launch.token, exit))).pipe(
           Effect.flatten
@@ -1533,6 +1765,8 @@ const launchedOnce = (
 
   return {
     stopLaunches: host.stopLaunches,
+    recordAskerReply: host.recordAskerReply,
+    recordAskerWriting: host.recordAskerWriting,
     startAgentWork: once(host.startAgentWork),
     putQuestion: once(host.putQuestion),
     putDecision: once(host.putDecision),
@@ -1713,7 +1947,7 @@ export const testLoopTaking =
     const conversations: ConversationRecord[] = []
     const stopped: StoppedLaunch[] = []
     const hostRequests: HostRequestRecord[] = []
-    const launched = new Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>()
+    const launched = new Map<DurableDeferred.Token, Exit.Exit<unknown, StepFailed>>()
 
     let latestSteps: readonly StepRecord[] = []
     let latestVisits: readonly VisitRecord[] = []
@@ -1768,6 +2002,11 @@ export const testLoopTaking =
       questions: new Map(),
       decisions: new Map(),
       asks: new Map(),
+      pendingReplies: new Map(Object.entries(script.replies ?? {}).map(([step, list]) => [step, [...list]])),
+      scriptedReplies: new Map(),
+      questionMessages: [],
+      askerWriting: [],
+      askerRepliesByKey: new Map(),
       answers: script.answers ?? {},
       attended: script.attended === true,
       fullAuto: script.fullAuto === true,
@@ -1883,6 +2122,8 @@ export const testLoopTaking =
         commandLaunches,
         questions,
         answers,
+        questionMessages: runEvents.questionMessages,
+        askerWriting: runEvents.askerWriting,
         conversations,
         stopped,
         childRuns: [...runEvents.children.values()],

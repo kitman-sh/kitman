@@ -42,6 +42,7 @@ import {
 } from './child-runs'
 import { RunArtifactStep, RunResultStep, StartRunStep } from './started-runs'
 import { OpenConversationStep } from './converse'
+import { AskerReplyStep, AskerWritingStep } from './question-reply'
 import {
   nextDecisionDue,
   OpenQuestionStep,
@@ -2627,11 +2628,13 @@ export const hostSteps = [
   StartRunStep,
   RunResultStep,
   RunArtifactStep,
-  OpenConversationStep
+  OpenConversationStep,
+  AskerReplyStep,
+  AskerWritingStep
 ] as const
 
 /** Host Steps a lent Step takes for the author, who never calls them by name: `converse` opens its conversation so. */
-const takenForAuthors: ReadonlySet<string> = new Set([OpenConversationStep.id])
+const takenForAuthors: ReadonlySet<string> = new Set([OpenConversationStep.id, AskerReplyStep.id, AskerWritingStep.id])
 
 /** The host Steps an author calls by name. */
 export const authorsHostSteps = hostSteps.filter(step => !takenForAuthors.has(step.id))

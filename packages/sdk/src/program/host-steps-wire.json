@@ -7881,5 +7881,302 @@
       },
       "definitions": {}
     }
+  },
+  "askerReply": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "questionId": {
+            "type": "string"
+          },
+          "words": {
+            "type": "string"
+          },
+          "draft": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              },
+              "consequence": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "preview": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["image"]
+                      },
+                      "runFileId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "caption": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4000
+                      }
+                    },
+                    "required": ["kind", "runFileId", "caption"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["table"]
+                      },
+                      "columns": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 1000
+                        },
+                        "minItems": 1
+                      },
+                      "rows": {
+                        "type": "array",
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 1000
+                          }
+                        }
+                      }
+                    },
+                    "required": ["kind", "columns", "rows"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["chart"]
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": ["bar", "line"]
+                      },
+                      "unit": {
+                        "type": "string",
+                        "maxLength": 40
+                      },
+                      "series": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 240
+                            },
+                            "points": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "x": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "number"
+                                      }
+                                    ]
+                                  },
+                                  "y": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": ["x", "y"],
+                                "additionalProperties": true
+                              }
+                            }
+                          },
+                          "required": ["name", "points"],
+                          "additionalProperties": true
+                        },
+                        "minItems": 1
+                      }
+                    },
+                    "required": ["kind", "type", "unit", "series"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["before-after"]
+                      },
+                      "pairs": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "target": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 240
+                            },
+                            "variant": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 240
+                            },
+                            "before": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "after": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "note": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 4000
+                            }
+                          },
+                          "required": ["target", "variant"],
+                          "additionalProperties": true
+                        },
+                        "minItems": 1
+                      }
+                    },
+                    "required": ["kind", "pairs"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["diff"]
+                      },
+                      "changeRequestId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "paths": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 240
+                        },
+                        "minItems": 1
+                      }
+                    },
+                    "required": ["kind", "changeRequestId"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": ["artifact"]
+                      },
+                      "runFileId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "title": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 240
+                      }
+                    },
+                    "required": ["kind", "runFileId", "title"],
+                    "additionalProperties": true
+                  }
+                ]
+              }
+            },
+            "required": ["label", "consequence"],
+            "additionalProperties": true
+          },
+          "idempotencyKey": {
+            "type": "string"
+          }
+        },
+        "required": ["questionId", "words", "idempotencyKey"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "messageId": {
+            "type": "string"
+          },
+          "draftedOptionId": {
+            "type": "string"
+          }
+        },
+        "required": ["messageId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "askerWriting": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "type": "object",
+            "properties": {
+              "ref": {
+                "type": "string",
+                "enum": ["question", "proposal"]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": ["ref", "id"],
+            "additionalProperties": true
+          },
+          "state": {
+            "type": "string",
+            "enum": ["started", "ended"]
+          }
+        },
+        "required": ["decision", "state"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "not": {
+          "type": "null"
+        }
+      },
+      "definitions": {}
+    }
   }
 }

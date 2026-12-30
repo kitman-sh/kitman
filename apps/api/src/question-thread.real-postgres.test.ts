@@ -28,6 +28,7 @@ import {
   members,
   organizations,
   proposals,
+  questions,
   runJournalDeferreds,
   runnerReplicas,
   runners,
@@ -776,6 +777,26 @@ contract("A Question's conversation, against Postgres", () => {
       })
       expect((yield* readQuestion(runId, asked.id))?.askerWriting).toBe(false)
       expect(wide.filter(event => event.source === 'kitman.decision')).toEqual([])
+    })
+  )
+
+  it.live('ignores a late recordRunAskerWriting started once the Question is already answered', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* asking
+      const asked = yield* codeAsk(lease, merge)
+      const decision: DecisionRef = { ref: 'question', id: asked.id }
+      const mine = yield* following(ada, { kind: 'decision', workspaceId, decision })
+
+      yield* answer(asked.id, 'merge')
+      yield* inApp(ProgramRunStore.use(store => store.recordRunAskerWriting(lease, decision, 'started')))
+
+      const [stored] = yield* inDb(db =>
+        db.select({ askerWriting: questions.askerWriting }).from(questions).where(eq(questions.id, asked.id))
+      )
+
+      expect(stored?.askerWriting).toBe(false)
+      expect((yield* readQuestion(runId, asked.id))?.askerWriting).toBe(false)
+      expect(writing(mine)).toEqual([])
     })
   )
 

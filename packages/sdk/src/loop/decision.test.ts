@@ -18,9 +18,11 @@ import {
   openQuestion,
   QuestionSettled,
   questionSettledEvent,
+  scriptedFailure,
   testLoop,
   type UnansweredDecision
 } from './index'
+import { fallbackReplyWords } from './question-reply'
 
 const mergeOrWait = [
   { id: 'merge', label: 'Merge it', consequence: 'The change lands.', action: 'Merge' },
@@ -312,6 +314,240 @@ describe('ask in the decision schema', () => {
     expect([exhaustive('merge'), exhaustive('wait'), compared('merge')]).toEqual([1, 2, false])
     expect(outside).toHaveLength(5)
   })
+})
+
+describe('replies to a decision ask', () => {
+  it.effect('AC 1: runs the default replier and stores its words while the Question stays open', () =>
+    Effect.gen(function* () {
+      const ran = yield* testLoop(asking(), {
+        input: {},
+        context: {
+          task: { id: 'task-1', key: 'KIT-1172', title: 'Answer replies', type: { id: 't1', name: 'Feature' } }
+        },
+        replies: {
+          approve: [
+            {
+              words: 'Why merge now?',
+              reply: { words: 'Review approved it and checks passed.' }
+            }
+          ]
+        },
+        answers: { approve: 'merge' }
+      })
+
+      expect(ran.result).toEqual(Exit.succeed('merged'))
+      expect(ran.agentLaunches).toMatchObject([{ step: 'approve/reply:1', agent: 'replier' }])
+      expect(ran.agentLaunches[0]?.prompt).toContain('Merge the change?')
+      expect(ran.agentLaunches[0]?.prompt).toContain('KIT-1172')
+      expect(ran.agentLaunches[0]?.prompt).toContain('Why merge now?')
+      expect(ran.questionMessages).toEqual([
+        {
+          questionId: 'test-question/approve',
+          step: 'approve',
+          author: 'person',
+          words: 'Why merge now?',
+          questionOpen: true
+        },
+        {
+          questionId: 'test-question/approve',
+          step: 'approve',
+          author: 'asker',
+          words: 'Review approved it and checks passed.',
+          questionOpen: true
+        }
+      ])
+    })
+  )
+
+  it.effect('AC 2: records asker_writing started before and ended after the reply Step, including when it fails', () =>
+    Effect.gen(function* () {
+      const ok = yield* testLoop(asking(), {
+        input: {},
+        replies: {
+          approve: [{ words: 'Explain the trade-off.', reply: { words: 'Merge lands now; wait keeps it open.' } }]
+        },
+        answers: { approve: 'wait' }
+      })
+
+      expect(ok.askerWriting).toEqual([
+        { decision: { ref: 'question', id: 'test-question/approve' }, state: 'started', step: 'approve/reply:1' },
+        { decision: { ref: 'question', id: 'test-question/approve' }, state: 'ended', step: 'approve/reply:1' }
+      ])
+      expect(ok.activities.indexOf('asker_writing/approve/reply:1/start')).toBeLessThan(
+        ok.activities.indexOf('agent_work/approve/reply:1')
+      )
+      expect(ok.activities.indexOf('agent_work/approve/reply:1')).toBeLessThan(
+        ok.activities.indexOf('asker_writing/approve/reply:1/end')
+      )
+
+      const failed = yield* testLoop(asking(), {
+        input: {},
+        replies: {
+          approve: [{ words: 'Explain again.', reply: scriptedFailure('Model unavailable') }]
+        },
+        answers: { approve: 'wait' }
+      })
+
+      expect(failed.askerWriting).toEqual([
+        { decision: { ref: 'question', id: 'test-question/approve' }, state: 'started', step: 'approve/reply:1' },
+        { decision: { ref: 'question', id: 'test-question/approve' }, state: 'ended', step: 'approve/reply:1' }
+      ])
+      expect(failed.activities.indexOf('asker_writing/approve/reply:1/start')).toBeLessThan(
+        failed.activities.indexOf('agent_work/approve/reply:1')
+      )
+      expect(failed.activities.indexOf('agent_work/approve/reply:1')).toBeLessThan(
+        failed.activities.indexOf('asker_writing/approve/reply:1/end')
+      )
+    })
+  )
+
+  it.effect('AC 3: accepts a drafted option when the ask declares drafts, and refuses it when drafts is absent', () =>
+    Effect.gen(function* () {
+      const draft = {
+        label: 'Ship behind a flag',
+        consequence: 'It lands dark until the flag is enabled.'
+      }
+
+      const withDrafts = defineLoop(giving(ask('approve', { ...merge, drafts: { schema: Answer.string() } })))
+
+      const accepted = yield* testLoop(withDrafts, {
+        input: {},
+        replies: {
+          approve: [{ words: 'Can we hide it behind a flag?', reply: { words: 'Yes, drafted that option.', draft } }]
+        },
+        answers: { approve: 'draft-1' }
+      })
+
+      expect(accepted.result).toEqual(
+        Exit.succeed({
+          drafted: {
+            optionId: 'draft-1',
+            label: draft.label,
+            consequence: draft.consequence
+          }
+        })
+      )
+      expect(accepted.questionMessages).toMatchObject([
+        { author: 'person', words: 'Can we hide it behind a flag?', questionOpen: true },
+        { author: 'asker', words: 'Yes, drafted that option.', draftedOptionId: 'draft-1', questionOpen: true }
+      ])
+
+      const refused = yield* testLoop(asking(), {
+        input: {},
+        replies: {
+          approve: [{ words: 'Can we hide it behind a flag?', reply: { words: 'Only words are kept.', draft } }]
+        },
+        answers: { approve: 'wait' }
+      })
+
+      expect(refused.result).toEqual(Exit.succeed('left alone'))
+      expect(refused.questionMessages).toEqual([
+        {
+          questionId: 'test-question/approve',
+          step: 'approve',
+          author: 'person',
+          words: 'Can we hide it behind a flag?',
+          questionOpen: true
+        },
+        {
+          questionId: 'test-question/approve',
+          step: 'approve',
+          author: 'asker',
+          words: 'Only words are kept.',
+          questionOpen: true
+        }
+      ])
+    })
+  )
+
+  it.effect('AC 4: records a fallback reply on a failed reply Step and leaves the Run waiting on its Question', () =>
+    Effect.gen(function* () {
+      const running = yield* Effect.forkChild(
+        testLoop(asking(), {
+          input: {},
+          replies: {
+            approve: [{ words: 'Will this break staging?', reply: scriptedFailure('Timeout') }]
+          }
+        })
+      )
+
+      yield* passing(running)
+      expect(running.pollUnsafe()).toBeUndefined()
+      yield* Fiber.interrupt(running)
+
+      const settledLater = yield* Effect.forkChild(
+        testLoop(asking({ unanswered: { applies: 'wait', on: '1 hour' } }), {
+          input: {},
+          replies: {
+            approve: [{ words: 'Will this break staging?', reply: scriptedFailure('Timeout') }]
+          }
+        })
+      )
+
+      yield* passing(settledLater)
+      const ran = yield* Fiber.join(settledLater)
+
+      expect(ran.result).toEqual(Exit.succeed('left alone'))
+      expect(ran.answers).toEqual([{ step: 'approve', value: 'wait', byUnanswered: true }])
+      expect(ran.questionMessages).toEqual([
+        {
+          questionId: 'test-question/approve',
+          step: 'approve',
+          author: 'person',
+          words: 'Will this break staging?',
+          questionOpen: true
+        },
+        {
+          questionId: 'test-question/approve',
+          step: 'approve',
+          author: 'asker',
+          words: fallbackReplyWords,
+          questionOpen: true
+        }
+      ])
+    })
+  )
+
+  it.effect('uses the replyAgent named by the ask and renders decision blocks and prior turns in its prompt', () =>
+    Effect.gen(function* () {
+      const loop = defineLoop({
+        id: 'custom-reply',
+        title: 'Custom Reply',
+        agents: { specialist: 'my-specialist' },
+        checkout: 'none',
+        capabilities: ['ask'],
+        input: Schema.Struct({}),
+        output: Schema.String,
+        run: () =>
+          ask('approve', {
+            ...merge,
+            replyAgent: 'specialist',
+            body: [blocks.table({ columns: ['Check', 'Result'], rows: [['lint', 'passed']] })]
+          })
+      })
+
+      const ran = yield* testLoop(loop, {
+        input: {},
+        replies: {
+          approve: [
+            { words: 'Did lint pass?', reply: { words: 'Yes, lint passed.' } },
+            { words: 'What was recommended?', reply: { words: 'Merging was recommended.' } }
+          ]
+        },
+        answers: { approve: 'merge' }
+      })
+
+      expect(ran.agentLaunches.map(launch => [launch.step, launch.agent])).toEqual([
+        ['approve/reply:1', 'my-specialist'],
+        ['approve/reply:2', 'my-specialist']
+      ])
+      expect(ran.agentLaunches[0]?.prompt).toContain('| Check | Result |')
+      expect(ran.agentLaunches[0]?.prompt).toContain('| lint | passed |')
+      expect(ran.agentLaunches[1]?.prompt).toContain('Person: Did lint pass?')
+      expect(ran.agentLaunches[1]?.prompt).toContain('Asker: Yes, lint passed.')
+      expect(ran.agentLaunches[1]?.prompt).toContain('Person: What was recommended?')
+    })
+  )
 })
 
 describe('openQuestion in the decision schema', () => {

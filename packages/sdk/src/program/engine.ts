@@ -41,6 +41,8 @@ import {
   capabilitiesOf
 } from '../loop'
 import {
+  AskerReplyStep,
+  AskerWritingStep,
   type CommandLaunch,
   type CompareLaunch,
   type SurfacesLaunch,
@@ -659,6 +661,13 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
     requested(
       asked.step,
       capabilities.putDecisionQuestion({ ...asked, deferredName: decisionDeferred(asked.step).name })
+    ),
+  recordAskerReply: ({ step, ...reply }) =>
+    hostStepCall(AskerReplyStep, payload => requested(payload.step, capabilities.runHostStep(payload)))(reply, step),
+  recordAskerWriting: ({ step, ...writing }) =>
+    hostStepCall(AskerWritingStep, payload => requested(payload.step, capabilities.runHostStep(payload)))(
+      writing,
+      step
     ).pipe(Effect.asVoid),
   openDecision: asked => requested(asked.step, capabilities.putDecisionQuestion(asked)),
   startVerification: ({ command: commandLaunch, ...launch }) => {

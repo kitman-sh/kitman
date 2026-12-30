@@ -504,6 +504,7 @@ export {
   type ScriptedBaseline,
   type ScriptedCaptureHook,
   type ScriptedNotUp,
+  type ScriptedReply,
   type LoopCheck,
   type LoopRuntime,
   type TestLoopResult,
