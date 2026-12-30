@@ -70,7 +70,7 @@ import {
   dueUnansweredOption,
   unansweredColumns
 } from './decision-questions'
-import { conversationForPm, type ConversationForPm } from './question-thread'
+import { announceQuestionWritingIn, conversationForPm, type ConversationForPm } from './question-thread'
 import { readerOf, visibleMissions } from './missions'
 import { requireMissionPm } from './park-task'
 import { lockVerification, refuseWaitingDeploy } from './verifications'
@@ -1731,6 +1731,10 @@ const settleLockedIn = (
         },
         ...(networkHostProposal === undefined ? undefined : { networkHostProposalJson: networkHostProposal }),
         ...(question.pmTurn === 'open' ? endedPmTurn(now) : undefined),
+        askerWriting: false,
+        replyTurnLeaseId: null,
+        replyTurnSequence: null,
+        replyTurnReplied: false,
         resolvedAt: now,
         updatedAt: now
       })
@@ -1738,6 +1742,8 @@ const settleLockedIn = (
       .returning()
 
     if (answered === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+    if (question.askerWriting) yield* announceQuestionWritingIn(tx, answered, 'ended')
     yield* recordRunDisplays(tx, [question.runId], now)
 
     if (stopsClockOf !== null) yield* startBudgetClock(tx, stopsClockOf, now, { answered: true })

@@ -48,6 +48,8 @@ import { storeContext } from './program-run/shared'
 
 export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
 
+export { noReplyWords } from './program-run/question-thread'
+
 export { admitIn, holdForBlockers, namedTask, programDigest, worksOnRepository } from './program-run/admission'
 
 export { recordMergeIn } from './program-run/forge-effects'

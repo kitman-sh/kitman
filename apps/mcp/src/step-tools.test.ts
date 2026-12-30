@@ -33,7 +33,8 @@ function tools(
   fittingSkills?: readonly string[],
   logDir?: string,
   sandbox?: StepToolsInput['sandbox'],
-  loginFile?: string
+  loginFile?: string,
+  extra?: Partial<Pick<StepToolsInput, 'questionId' | 'replyMessageId'>>
 ) {
   const requests: Request[] = []
   const handlers = new Map<string, (args: JsonObject) => Promise<CallToolResult>>()
@@ -58,6 +59,7 @@ function tools(
     ...(logDir === undefined ? undefined : { logDir }),
     ...(sandbox === undefined ? undefined : { sandbox }),
     ...(loginFile === undefined ? undefined : { loginFile }),
+    ...extra,
     fetch: (input, init) => {
       const request = new Request(input, init)
       requests.push(request)
@@ -1888,6 +1890,98 @@ describe('withdraw_question', () => {
       expect(requests.map(({ method, url }) => [method, new URL(url).pathname])).toEqual([
         ['POST', '/v1/step-attempts/attempt-1/questions/q-1/withdraw']
       ])
+    }).pipe(Effect.provide(McpPlatformLive))
+  )
+})
+
+describe('reply_to_question', () => {
+  it.effect('POSTs to /questions/:questionId/replies using input questionId and replyMessageId', () =>
+    Effect.gen(function* () {
+      const stored = {
+        id: 'msg-reply-1',
+        questionId: 'q-1',
+        author: { kind: 'asker', runId: 'run-1', stepKey: 'implement' },
+        words: 'Tablets use two columns.',
+        createdAt: '2026-12-30T00:00:00.000Z'
+      }
+
+      const { call, requests } = tools(
+        () => Response.json(stored),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          questionId: 'q-1',
+          replyMessageId: 'person-msg-1'
+        }
+      )
+
+      const result = yield* call('reply_to_question', { words: 'Tablets use two columns.' })
+
+      expect(result.isError).not.toBe(true)
+      expect(result.structuredContent).toEqual(stored)
+      expect(result.content).toEqual([{ type: 'text', text: 'Reply recorded on Question q-1. Your turn is ending.' }])
+      expect(requests.map(({ method, url }) => [method, new URL(url).pathname])).toEqual([
+        ['POST', '/v1/step-attempts/attempt-1/questions/q-1/replies']
+      ])
+      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve(undefined))).toEqual({
+        words: 'Tablets use two columns.',
+        idempotencyKey: 'reply:person-msg-1'
+      })
+    }).pipe(Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('forwards an optional draft and reports the drafted option id', () =>
+    Effect.gen(function* () {
+      const draft = { label: 'Behind flag', consequence: 'Ships behind a feature flag.' }
+
+      const stored = {
+        id: 'msg-reply-2',
+        questionId: 'q-1',
+        author: { kind: 'asker', runId: 'run-1', stepKey: 'implement' },
+        words: 'Added that option.',
+        draftedOptionId: 'draft-1',
+        createdAt: '2026-12-30T00:00:00.000Z'
+      }
+
+      const { call, requests } = tools(
+        () => Response.json(stored),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          questionId: 'q-1',
+          replyMessageId: 'person-msg-2'
+        }
+      )
+
+      const result = yield* call('reply_to_question', { words: 'Added that option.', draft })
+
+      expect(result.isError).not.toBe(true)
+      expect(result.content).toEqual([
+        { type: 'text', text: 'Reply recorded on Question q-1 with drafted option draft-1. Your turn is ending.' }
+      ])
+      expect(yield* Effect.promise(() => requests[0]?.json() ?? Promise.resolve(undefined))).toEqual({
+        words: 'Added that option.',
+        draft,
+        idempotencyKey: 'reply:person-msg-2'
+      })
+    }).pipe(Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('refuses blank words or missing questionId', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json({}))
+
+      expect((yield* call('reply_to_question', { words: '   ' })).isError).toBe(true)
+      expect((yield* call('reply_to_question', { words: 'Hello' })).isError).toBe(true)
+      expect(requests).toHaveLength(0)
     }).pipe(Effect.provide(McpPlatformLive))
   )
 })

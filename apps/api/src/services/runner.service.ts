@@ -2794,16 +2794,21 @@ export const RunnerServiceLive = Layer.effect(
       Effect.map(kitSetupsOf(workspaceId, brief.kits), kitSecretNames)
 
     /** What an agent carrying on must hear: a brief already built holds no steers sent since. */
-    const stepResumeNotes = ({ attempt, lastQuestion, steering }: ClaimedAgentStep) => [
-      ...(lastQuestion === undefined
+    const stepResumeNotes = ({ attempt, lastQuestion, questionReply, steering }: ClaimedAgentStep) =>
+      questionReply !== undefined
         ? []
         : [
-            lastQuestion.answer === undefined
-              ? `Your last question to the person was closed without an answer: ${lastQuestion.prompt}`
-              : `Your last question to the person: ${lastQuestion.prompt}\n\nThe answer, which your \`ask\` call may not have returned: ${lastQuestion.answer}`
-          ]),
-      ...(attempt.briefJson === null ? [] : steering.map(steer => `A person following this Run sent this: ${steer}`))
-    ]
+            ...(lastQuestion === undefined
+              ? []
+              : [
+                  lastQuestion.answer === undefined
+                    ? `Your last question to the person was closed without an answer: ${lastQuestion.prompt}`
+                    : `Your last question to the person: ${lastQuestion.prompt}\n\nThe answer, which your \`ask\` call may not have returned: ${lastQuestion.answer}`
+                ]),
+            ...(attempt.briefJson === null
+              ? []
+              : steering.map(steer => `A person following this Run sent this: ${steer}`))
+          ]
 
     /** The Step's Work Unit, or undefined once the Step failed because the Run's authority cannot see its Task. */
     const agentStepWorkUnit = (store: ProgramRunStoreValue, claimed: ClaimedAgentStep) =>
@@ -2919,6 +2924,7 @@ export const RunnerServiceLive = Layer.effect(
           attempt: attempt.attempt,
           resourceClass: unit.resourceClass,
           ...(resumeNotes.length === 0 ? undefined : { resumeNotes }),
+          ...(claimed.questionReply === undefined ? undefined : { questionReply: claimed.questionReply }),
           ...(claimed.transcriptSequence === undefined
             ? undefined
             : { transcriptSequence: claimed.transcriptSequence }),

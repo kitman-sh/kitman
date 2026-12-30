@@ -1,7 +1,10 @@
 import {
   type CheckTestFailuresResult,
+  createId,
   isStoredCompressed,
   type NetworkHostRequested,
+  OptionDraft,
+  type QuestionMessage,
   type QuestionOption,
   readStepDecisionAsk,
   recommendationProblem,
@@ -73,6 +76,10 @@ export type StepToolsInput = {
   readonly fittingSkills?: readonly string[]
   /** The subscription login the Harness runs on, which is kept out of what these tools send. */
   readonly loginFile?: string
+  /** The open Question whose person reply started this reply turn, if any. */
+  readonly questionId?: string
+  /** The person's reply message id that started this reply turn, used as the default idempotency key. */
+  readonly replyMessageId?: string
 }
 
 class StepToolRequestError extends Data.TaggedError('StepToolRequestError')<{ readonly message: string }> {}
@@ -254,6 +261,29 @@ export const blockExamples: readonly JsonObject[] = [
   { kind: 'diff', changeRequestId: 'change-request-1', paths: ['src/inbox.ts'] },
   { kind: 'artifact', runFileId: 'file-3', title: 'Interactive prototype' }
 ]
+
+const ReplyToQuestionArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    words: {
+      type: 'string',
+      minLength: 1,
+      description: 'Your answer to the person in plain words.'
+    },
+    draft: {
+      // SAFETY: `jsonSchema` writes plain JSON; OptionDraft is a struct schema.
+      ...(jsonSchema(OptionDraft) as JsonObject),
+      description: 'An optional new option to draft for the person to choose, when the Question accepts drafts.'
+    },
+    questionId: {
+      type: 'string',
+      minLength: 1,
+      description: 'The open Question to reply to; defaults to the Question whose reply started this turn.'
+    }
+  },
+  required: ['words'],
+  additionalProperties: false
+}
 
 const AskDescription = [
   'Ask the person who started this Run one question and wait for the answer: the id of the option they pick, or the value your answerSchema takes. It reaches them in their Inbox, the CLI and the Run page. Ask one question at a time. To wait, await this call and nothing else: Kitman may stop you meanwhile, and starts you again in this conversation with the answer. If the call moves to the background, first do the work that does not depend on the answer, then only sleep, in calls that do nothing else and last as long as one call allows, until you are told the answer. Do not poll for it, and do not end your turn.',
@@ -808,6 +838,54 @@ export function registerStepTools(
       return 'refused' in asked
         ? run(Effect.succeed(failure(asked.refused)))
         : run(Effect.flatMap(request<Question>('/questions', asked.body), answerOf))
+    }
+  )
+
+  server.registerTool(
+    'reply_to_question',
+    {
+      description:
+        'Answer a person’s reply to your open Question, optionally drafting a new option for them to pick. Calling this records your reply and ends your turn; Kitman parks this Step again until the Question settles or another reply arrives.',
+      inputSchema: adapt(ReplyToQuestionArguments),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
+    },
+    args => {
+      const words = RuntimeType.isString(args.words) ? args.words : ''
+
+      if (words.trim() === '') return run(Effect.succeed(failure('words is required.')))
+
+      const questionId =
+        RuntimeType.isString(args.questionId) && args.questionId.trim() !== ''
+          ? args.questionId.trim()
+          : input.questionId
+
+      if (questionId === undefined || questionId === '')
+        return run(Effect.succeed(failure('No open Question reply turn is active; pass questionId.')))
+
+      const idempotencyKey =
+        input.replyMessageId !== undefined ? `reply:${input.replyMessageId}` : `reply:${createId()}`
+
+      const body: JsonObject = {
+        words,
+        ...(args.draft === undefined ? undefined : { draft: args.draft }),
+        idempotencyKey
+      }
+
+      return run(
+        Effect.map(request<QuestionMessage>(`/questions/${encodeURIComponent(questionId)}/replies`, body), message => ({
+          content: [
+            {
+              type: 'text',
+              text:
+                message.draftedOptionId === undefined
+                  ? `Reply recorded on Question ${message.questionId}. Your turn is ending.`
+                  : `Reply recorded on Question ${message.questionId} with drafted option ${message.draftedOptionId}. Your turn is ending.`
+            }
+          ],
+          structuredContent: message
+        }))
+      )
     }
   )
 

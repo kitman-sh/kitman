@@ -102,6 +102,17 @@ export type AgentStepLaunch = {
 /** What the agent is told first: its brief, or, in a resumed session, to carry on. */
 /** `systemBrief`: the Harness has the brief in its system prompt, so the message only starts the work. */
 export const firstMessage = (agent: AgentStepLaunch, worktree: string, systemBrief = false) => {
+  const reply = agent.session?.questionReply
+
+  if (reply !== undefined) {
+    const draftNote =
+      reply.acceptsDrafts === true
+        ? ' You may include a `draft` option ({ label, consequence, preview? }) if the reply calls for a new choice.'
+        : ''
+
+    return `A person replied to your open Question (“${reply.prompt}”):\n\n${reply.words}\n\nAnswer this reply by calling the \`reply_to_question\` tool with your response.${draftNote} This ends your turn; Kitman will park this Step again until the Question settles or another reply arrives. Do not call \`submit_output\`.`
+  }
+
   const notes = (agent.session?.notes ?? []).map(note => `\n\n${note}`).join('')
 
   if (agent.session?.parkedIn !== undefined)
@@ -293,6 +304,12 @@ export const prepareHarness = (input: {
         KITMAN_API_URL: input.agent.apiUrl,
         KITMAN_STEP_WORKSPACE: input.workspace,
         ...(input.agent.loginFile === undefined ? undefined : { KITMAN_STEP_LOGIN_FILE: input.agent.loginFile }),
+        ...(input.agent.session?.questionReply === undefined
+          ? undefined
+          : {
+              KITMAN_STEP_QUESTION_ID: input.agent.session.questionReply.questionId,
+              KITMAN_STEP_REPLY_MESSAGE_ID: input.agent.session.questionReply.messageId
+            }),
         ...(toolless
           ? { KITMAN_STEP_TOOLS: 'output' }
           : { KITMAN_STEP_SANDBOX: input.sandbox, KITMAN_STEP_LOG_DIR: attemptTempDirectory(configDir) }),

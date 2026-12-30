@@ -1,6 +1,7 @@
 import {
   createId,
   draftLimitRefusal,
+  keepsHarnessSession,
   LiveEventTypes,
   type AskerReplyCreate,
   type AskerWritingState,
@@ -11,7 +12,8 @@ import {
   type OptionDraft,
   type QuestionMessage,
   type QuestionMessageAuthor,
-  type QuestionMessagePage
+  type QuestionMessagePage,
+  type StepQuestionReply
 } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
 import { currentDate } from '@kitman/core/time'
@@ -23,7 +25,8 @@ import {
   proposals,
   questionMessages,
   questions,
-  runs
+  runs,
+  stepAttempts
 } from '@kitman/db'
 import { beforeCommit } from '@kitman/db/pg'
 import { and, asc, count, desc, eq, gt, sql } from 'drizzle-orm'
@@ -223,6 +226,15 @@ const refuseSettled = (question: QuestionRow) =>
     ? Effect.void
     : Effect.fail(new ApplicationError('question_not_open', 'The Question is closed, so its conversation is too'))
 
+/** The message stored when a reply turn ends without calling `reply_to_question`. */
+export const noReplyWords = 'The agent ended its turn without giving a reply.'
+
+/** Wakes Runners in `workspaceId` to claim newly available work (e.g. a queued reply turn). */
+export const notifyWorkAvailable = (tx: Transaction, workspaceId: string) =>
+  tx.execute(
+    sql`SELECT pg_notify('kitman_work_signal_fanout', json_build_object('workspaceId', ${workspaceId}::text)::text)`
+  )
+
 const replyToQuestionIn = (tx: Transaction, input: Parameters<QuestionThreadStore['replyToQuestion']>[0]) =>
   Effect.gen(function* () {
     const [asked] = yield* tx
@@ -261,6 +273,17 @@ const replyToQuestionIn = (tx: Transaction, input: Parameters<QuestionThreadStor
       { id: question.id, name: question.stepKey, at, missionId: question.pmMissionId },
       { messageId: message.id, words: message.words, userId: input.userId }
     )
+
+    if (question.stepAttemptId !== null && question.refusedPush === null) {
+      const [attempt] = yield* tx
+        .select({ harness: sql<string | null>`${stepAttempts.launchJson}->>'harness'` })
+        .from(stepAttempts)
+        .where(eq(stepAttempts.id, question.stepAttemptId))
+        .limit(1)
+
+      if (attempt?.harness !== null && attempt?.harness !== undefined && keepsHarnessSession(attempt.harness))
+        yield* notifyWorkAvailable(tx, question.workspaceId)
+    }
 
     return message
   })
@@ -350,12 +373,187 @@ export const askerReplyIn = (
     const id = createId()
     const optionId = draft === undefined ? undefined : yield* draftOptionIn(tx, run, question, draft, id)
 
-    return yield* recordMessageIn(tx, question, {
+    const stored = yield* recordMessageIn(tx, question, {
       id,
       ...reply,
       ...(optionId === undefined ? undefined : { draftedOptionId: optionId }),
       at: yield* currentDate
     })
+
+    if (question.replyTurnLeaseId !== null && question.stepKey === step.stepKey)
+      yield* tx
+        .update(questions)
+        .set({ replyTurnReplied: true, updatedAt: sql`${questions.updatedAt}` })
+        .where(eq(questions.id, question.id))
+
+    return stored
+  })
+
+const replyFromRow = (question: QuestionRow, message: MessageRow): StepQuestionReply => ({
+  questionId: question.id,
+  messageId: message.id,
+  prompt: redactCredentials(question.prompt),
+  words: redactCredentials(message.words),
+  ...(acceptsDrafts(question) ? { acceptsDrafts: true } : undefined)
+})
+
+/** Emits `decision.asker_writing` for a Question without touching its `updatedAt`. */
+export const announceQuestionWritingIn = (
+  tx: Transaction,
+  owner: { readonly id: string; readonly workspaceId: string; readonly teamId: string | null },
+  state: AskerWritingState
+) => {
+  const decision: DecisionRef = { ref: 'question', id: owner.id }
+
+  return announceIn(tx, decision, owner, {
+    type: LiveEventTypes.DecisionAskerWriting,
+    data: { kind: 'decision_asker_writing', operation: 'changed', ...payloadBase(owner), decision, state }
+  })
+}
+
+/**
+ * Starts a reply turn for the oldest unhandled person reply on an open agent-asked Question of `attempt`, locking the
+ * Question row and emitting `decision.asker_writing` (`started`) once per turn lease. Must be called after `attempt`
+ * and its Work Unit are locked (`step_attempts` -> `questions` lock order).
+ */
+export const startReplyTurnIn = (
+  tx: Transaction,
+  attempt: {
+    readonly id: string
+    readonly startedAt: Date | null
+    readonly launchJson: { readonly harness?: string } | null
+  },
+  leaseId: string
+): Effect.Effect<StepQuestionReply | undefined, Error> =>
+  Effect.gen(function* () {
+    const harness = attempt.launchJson?.harness
+
+    if (attempt.startedAt === null || harness === undefined || !keepsHarnessSession(harness)) return undefined
+
+    const [question] = yield* tx
+      .select()
+      .from(questions)
+      .where(
+        and(
+          eq(questions.stepAttemptId, attempt.id),
+          eq(questions.status, 'open'),
+          sql`${questions.refusedPush} IS NULL`,
+          sql`EXISTS (
+            SELECT 1 FROM ${questionMessages}
+            WHERE ${questionMessages.questionId} = ${questions.id}
+              AND ${questionMessages.userId} IS NOT NULL
+              AND ${questionMessages.sequence} > ${questions.replyHandledSequence}
+          )`
+        )
+      )
+      .orderBy(asc(questions.createdAt), asc(questions.id))
+      .for('update')
+      .limit(1)
+
+    if (question === undefined) return undefined
+
+    const [message] = yield* tx
+      .select()
+      .from(questionMessages)
+      .where(
+        and(
+          eq(questionMessages.questionId, question.id),
+          sql`${questionMessages.userId} IS NOT NULL`,
+          gt(questionMessages.sequence, question.replyHandledSequence)
+        )
+      )
+      .orderBy(asc(questionMessages.sequence))
+      .limit(1)
+
+    if (message === undefined) return undefined
+
+    // Reclaiming the same held lease returns the same turn without emitting a duplicate `started`.
+    if (question.replyTurnLeaseId === leaseId) return replyFromRow(question, message)
+
+    yield* tx
+      .update(questions)
+      .set({
+        replyTurnLeaseId: leaseId,
+        replyTurnSequence: message.sequence,
+        replyTurnReplied: false,
+        askerWriting: true,
+        updatedAt: sql`${questions.updatedAt}`
+      })
+      .where(eq(questions.id, question.id))
+
+    yield* announceQuestionWritingIn(tx, question, 'started')
+
+    return replyFromRow(question, message)
+  })
+
+/**
+ * Ends the active reply turn owned by `leaseId` (if any): records a fallback asker reply when the turn ended without
+ * `reply_to_question` and the Question is still open, advances `replyHandledSequence`, emits `decision.asker_writing`
+ * (`ended`), and wakes Runners if another reply is queued or the Question closed during the turn.
+ */
+export const endReplyTurnIn = (
+  tx: Transaction,
+  attempt: { readonly id: string; readonly runId: string; readonly stepKey: string; readonly workspaceId: string },
+  leaseId: string,
+  now: Date,
+  options?: { readonly recordMissingReply?: boolean }
+) =>
+  Effect.gen(function* () {
+    const [question] = yield* tx
+      .select()
+      .from(questions)
+      .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.replyTurnLeaseId, leaseId)))
+      .for('update')
+      .limit(1)
+
+    if (question === undefined) return false
+
+    if (options?.recordMissingReply !== false && !question.replyTurnReplied && question.status === 'open')
+      yield* recordMessageIn(tx, question, {
+        id: createId(),
+        author: { kind: 'asker', runId: attempt.runId, stepKey: attempt.stepKey },
+        words: noReplyWords,
+        idempotencyKey: `no-reply:${question.id}:${leaseId}`,
+        at: now
+      })
+
+    const nextHandled =
+      question.replyTurnSequence === null
+        ? question.replyHandledSequence
+        : Math.max(question.replyHandledSequence, question.replyTurnSequence)
+
+    yield* tx
+      .update(questions)
+      .set({
+        replyHandledSequence: nextHandled,
+        replyTurnLeaseId: null,
+        replyTurnSequence: null,
+        replyTurnReplied: false,
+        askerWriting: false,
+        updatedAt: sql`${questions.updatedAt}`
+      })
+      .where(eq(questions.id, question.id))
+
+    yield* announceQuestionWritingIn(tx, question, 'ended')
+
+    if (question.status !== 'open') yield* notifyWorkAvailable(tx, attempt.workspaceId)
+    else {
+      const [more] = yield* tx
+        .select({ id: questionMessages.id })
+        .from(questionMessages)
+        .where(
+          and(
+            eq(questionMessages.questionId, question.id),
+            sql`${questionMessages.userId} IS NOT NULL`,
+            gt(questionMessages.sequence, nextHandled)
+          )
+        )
+        .limit(1)
+
+      if (more !== undefined) yield* notifyWorkAvailable(tx, attempt.workspaceId)
+    }
+
+    return true
   })
 
 export type ConversationForPm = readonly {

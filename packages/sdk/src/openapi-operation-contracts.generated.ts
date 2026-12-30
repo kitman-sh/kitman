@@ -14794,6 +14794,35 @@ true
 "type": "string"
 }
 },
+"questionReply": {
+"type": "object",
+"properties": {
+"questionId": {
+"type": "string",
+"minLength": 1
+},
+"messageId": {
+"type": "string",
+"minLength": 1
+},
+"prompt": {
+"type": "string"
+},
+"words": {
+"type": "string"
+},
+"acceptsDrafts": {
+"type": "boolean"
+}
+},
+"required": [
+"questionId",
+"messageId",
+"prompt",
+"words"
+],
+"additionalProperties": false
+},
 "transcriptSequence": {
 "type": "integer",
 "minimum": 1,
@@ -65365,6 +65394,9 @@ true
 "type": "boolean"
 },
 "questionOpen": {
+"type": "boolean"
+},
+"replyTurnDone": {
 "type": "boolean"
 },
 "budgetSpent": {

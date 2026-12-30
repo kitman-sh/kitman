@@ -17,6 +17,7 @@ import {
   reportedModelName,
   requestedCapture,
   safeFailureSummary,
+  SessionKeptHarnessIds,
   projectPlatformsOf,
   type AgentChoice,
   type PolicyLevel,
@@ -40,6 +41,7 @@ import {
   type ProgramCrash,
   type RefusedPush,
   type SkippedChoice,
+  type StepQuestionReply,
   type StepRestart,
   type SurfaceRef,
   type WorkDomain,
@@ -55,6 +57,7 @@ import { overranReason } from '@kitman/core/step-time'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
   changeRequests,
+  questionMessages,
   questions,
   repoBindings,
   runJournalDeferreds,
@@ -142,6 +145,7 @@ import {
 } from './shared'
 import { manifestOf } from './admission'
 import { lockMissionEventWaitsIn } from './questions'
+import { endReplyTurnIn, startReplyTurnIn } from './question-thread'
 import { agentAsked, askAboutRefusedPushIn, stepWaitsOnQuestion } from './refused-push'
 import {
   type EnvironmentClaim,
@@ -185,6 +189,8 @@ export type ClaimedAgentStep = LeasedAgentStep & {
   readonly steering: readonly string[]
   /** What the agent asked last and what came of it, for an attempt that stopped while it waited or after. */
   readonly lastQuestion?: { readonly prompt: string; readonly answer?: string }
+  /** Set when this claim is one turn to answer a person's reply to the Step's open Question. */
+  readonly questionReply?: StepQuestionReply
   /** The last Transcript entry this attempt holds, when it ran before. */
   readonly transcriptSequence?: number
   readonly intent?: string
@@ -315,6 +321,8 @@ export interface AgentStepsStore {
       readonly outputSubmitted: boolean
       readonly outputMerged: boolean
       readonly questionOpen: boolean
+      /** Whether a Step's active reply turn already recorded an asker reply via `reply_to_question`. */
+      readonly replyTurnDone?: boolean
       /** Whether a Step with a time budget has spent it; left out for one with none. */
       readonly budgetSpent?: boolean
     },
@@ -504,7 +512,20 @@ export const runBaseRevisionIn = (
     return run.headRevision ?? (run.baseBranch === null ? defaultHead : `origin/${run.baseBranch}`)
   })
 
-/** The open Question a Step is parked on: it waits for the person, holding no slot. */
+/** Whether the open Question `questions` has a person's reply queued for a session-kept Harness to answer. */
+export const hasPendingReply = sql<boolean>`(
+  ${questions.refusedPush} IS NULL
+  AND ${stepAttempts.startedAt} IS NOT NULL
+  AND ${inArray(sql`${stepAttempts.launchJson}->>'harness'`, [...SessionKeptHarnessIds])}
+  AND EXISTS (
+    SELECT 1 FROM ${questionMessages}
+    WHERE ${questionMessages.questionId} = ${questions.id}
+      AND ${questionMessages.userId} IS NOT NULL
+      AND ${questionMessages.sequence} > ${questions.replyHandledSequence}
+  )
+)`
+
+/** The open Question a Step is parked on: it waits for the person, holding no slot, unless a reply is queued. */
 export const parkedOnQuestion = (q: Pick<Transaction, 'select'>) =>
   q
     .select({ id: questions.id })
@@ -515,7 +536,8 @@ export const parkedOnQuestion = (q: Pick<Transaction, 'select'>) =>
         eq(questions.status, 'open'),
         eq(questions.stepKey, stepAttempts.stepKey),
         isNotNull(questions.stepAttemptId),
-        stepWaitsOnQuestion
+        stepWaitsOnQuestion,
+        not(hasPendingReply)
       )
     )
 
@@ -1159,6 +1181,31 @@ export const agentStepsStore = ({
 
           const budgetMillis = budgetAtClaim(launchJson)
 
+          // A reply turn runs on an already-started attempt without restarting its budget clock.
+          const isReplyTurn =
+            held === undefined
+              ? (yield* tx
+                  .select({ id: questions.id })
+                  .from(questions)
+                  .where(
+                    and(
+                      eq(questions.stepAttemptId, candidate.attempt.id),
+                      eq(questions.status, 'open'),
+                      sql`${questions.refusedPush} IS NULL`,
+                      sql`EXISTS (
+                        SELECT 1 FROM ${questionMessages}
+                        WHERE ${questionMessages.questionId} = ${questions.id}
+                          AND ${questionMessages.userId} IS NOT NULL
+                          AND ${questionMessages.sequence} > ${questions.replyHandledSequence}
+                      )`
+                    )
+                  )
+                  .limit(1)).length > 0 &&
+                candidate.attempt.startedAt !== null &&
+                launchJson?.harness !== undefined &&
+                SessionKeptHarnessIds.includes(launchJson.harness)
+              : false
+
           const claimed =
             held ??
             (yield* Effect.gen(function* () {
@@ -1177,8 +1224,9 @@ export const agentStepsStore = ({
                         )
                       }),
                   startedAt: candidate.attempt.startedAt ?? now,
-                  // The budget is for running: a Step queued behind older Runs has spent none of it.
-                  ...(candidate.attempt.deadlineAt !== null || budgetMillis === undefined
+                  // The budget is for running: a Step queued behind older Runs has spent none of it, and a reply turn
+                  // leaves a stopped clock stopped while its Question waits.
+                  ...(candidate.attempt.deadlineAt !== null || budgetMillis === undefined || isReplyTurn
                     ? undefined
                     : { deadlineAt: toDate(now.getTime() + budgetMillis) }),
                   updatedAt: now
@@ -1197,6 +1245,9 @@ export const agentStepsStore = ({
           const harness = launch?.harness
 
           if (launch === null || harness === undefined) return undefined
+
+          const questionReply = unit.leaseId === null ? undefined : yield* startReplyTurnIn(tx, attempt, unit.leaseId)
+
           const [run] = yield* tx.select().from(runs).where(eq(runs.id, attempt.runId)).limit(1)
 
           if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
@@ -1223,19 +1274,22 @@ export const agentStepsStore = ({
             )
             .orderBy(asc(workSessionUpdates.createdAt), asc(workSessionUpdates.id))
 
-          const [asked] = yield* tx
-            .select({ prompt: questions.prompt, answerJson: questions.answerJson })
-            .from(questions)
-            .where(
-              and(
-                eq(questions.runId, attempt.runId),
-                eq(questions.stepKey, attempt.stepKey),
-                isNotNull(questions.stepAttemptId),
-                agentAsked
-              )
-            )
-            .orderBy(desc(questions.createdAt))
-            .limit(1)
+          const [asked] =
+            questionReply !== undefined
+              ? []
+              : yield* tx
+                  .select({ prompt: questions.prompt, answerJson: questions.answerJson })
+                  .from(questions)
+                  .where(
+                    and(
+                      eq(questions.runId, attempt.runId),
+                      eq(questions.stepKey, attempt.stepKey),
+                      isNotNull(questions.stepAttemptId),
+                      agentAsked
+                    )
+                  )
+                  .orderBy(desc(questions.createdAt))
+                  .limit(1)
 
           const [written] = yield* tx
             .select({ sequence: transcriptEntries.sequence })
@@ -1264,9 +1318,9 @@ export const agentStepsStore = ({
             run,
             ...(repoBinding === undefined ? undefined : { repoBinding }),
             handoff,
-            // Steers are for the agents doing the Run's work; a judge, a base sync or a side job reads only its brief.
+            // Steers are for the agents doing the Run's work; a judge, a base sync, a side job or a reply turn leaves them.
             steering:
-              judge || launch.finishedWork === true
+              judge || launch.finishedWork === true || questionReply !== undefined
                 ? []
                 : yield* takeQueuedSteers(
                     tx,
@@ -1274,6 +1328,7 @@ export const agentStepsStore = ({
                     { stepAttemptId: attempt.id, leaseId: unit.leaseId },
                     { leaves: isBaseSync(attempt) || isChangeApply(attempt) || launch.steers === 'leave' }
                   ),
+            ...(questionReply === undefined ? undefined : { questionReply }),
             ...(asked === undefined
               ? undefined
               : {
@@ -1336,7 +1391,8 @@ export const agentStepsStore = ({
           outputMerged: sql<boolean>`COALESCE(${stepAttempts.submittedOutputJson} ->> 'status' = CASE WHEN ${stepAttempts.launchJson} -> 'applyChange' IS NULL THEN 'merged' ELSE 'applied' END, false)`,
           deadlineAt: stepAttempts.deadlineAt,
           hasBudget: sql<boolean>`COALESCE(${stepAttempts.launchJson} ? 'timeoutMillis', false)`,
-          questionOpen: sql<boolean>`EXISTS (SELECT 1 FROM ${questions} WHERE ${questions.runId} = ${stepAttempts.runId} AND ${questions.stepAttemptId} = ${stepAttempts.id} AND ${questions.status} = 'open' AND ${stepWaitsOnQuestion})`
+          questionOpen: sql<boolean>`EXISTS (SELECT 1 FROM ${questions} WHERE ${questions.runId} = ${stepAttempts.runId} AND ${questions.stepAttemptId} = ${stepAttempts.id} AND ${questions.status} = 'open' AND ${stepWaitsOnQuestion})`,
+          replyTurnDone: sql<boolean>`EXISTS (SELECT 1 FROM ${questions} WHERE ${questions.stepAttemptId} = ${stepAttempts.id} AND ${questions.replyTurnLeaseId} = ${lease.leaseId} AND ${questions.replyTurnReplied})`
         })
         .from(stepAttempts)
         .where(eq(stepAttempts.id, lease.workUnitId))
@@ -1349,6 +1405,7 @@ export const agentStepsStore = ({
         outputSubmitted: attempt?.outputSubmitted ?? false,
         outputMerged: attempt?.outputMerged ?? false,
         questionOpen: attempt?.questionOpen ?? false,
+        ...(attempt?.replyTurnDone === true ? { replyTurnDone: true } : undefined),
         ...(attempt?.hasBudget === true
           ? { budgetSpent: attempt.deadlineAt !== null && attempt.deadlineAt <= beatAt }
           : undefined)
@@ -1387,6 +1444,9 @@ export const agentStepsStore = ({
               .limit(1)
 
             const now = yield* currentDate
+
+            if (attempt !== undefined)
+              yield* endReplyTurnIn(tx, attempt, lease.leaseId, now, { recordMissingReply: true })
 
             if (attempt?.status === 'waiting') {
               if (crashed?.environmentLost === true) {
@@ -1471,6 +1531,8 @@ export const agentStepsStore = ({
           if (current !== undefined && current.status !== 'waiting') return
           const attempt = yield* requireStepLease(tx, lease)
           const now = yield* currentDate
+
+          yield* endReplyTurnIn(tx, attempt, lease.leaseId, now, { recordMissingReply: false })
 
           const hostCause = reported.status === 'failed' ? reported.hostCause : undefined
 
@@ -2189,6 +2251,8 @@ const lossOf = ({ attempt, unit }: LeasedAgentStep, runnerId: string) => ({
 export const retryIfAbandoned = (tx: Transaction, { attempt, unit }: LeasedAgentStep, now: Date) =>
   Effect.gen(function* () {
     if (unit.leaseId === null) return { attempt, unit }
+
+    yield* endReplyTurnIn(tx, attempt, unit.leaseId, now, { recordMissingReply: false })
 
     const stopsItsRunners =
       unit.leaseOwnerId === null ? undefined : yield* recordLoss(tx, lossOf({ attempt, unit }, unit.leaseOwnerId), now)
