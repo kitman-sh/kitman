@@ -1,12 +1,16 @@
 import * as Schema from 'effect/Schema'
 import type { PassOverReason, SkippedChoice } from './loop'
 import type { AgentChoice } from './loop-layers'
+import { claudeSubscriptionVariable, HarnessKeyVariables, type HarnessWayIn } from './execution-backend'
 import {
   DetectedHarnessIds,
+  HarnessesInVm,
   servesSelectedTeams,
   type HarnessProviders,
+  type HarnessWaysIn,
   type Runner,
-  type RunnerCapabilities
+  type RunnerCapabilities,
+  type RunnerVmWork
 } from './runner'
 import type { ProjectPlatform } from './project-platform'
 import type { RunnerExecutionRouting } from './runner-routing'
@@ -163,6 +167,35 @@ const isRunnerModelDisabled = (
   return disabledModels.includes(model) || disabledModels.includes(`${harness}/${model}`)
 }
 
+/** What signs a Runner's Harnesses in to `vm`, and whose subscription it is. */
+export interface VmLogins {
+  readonly waysIn: HarnessWaysIn
+  /** The owner of a personal Runner, whose own Runs alone may use a subscription. */
+  readonly ownerUserId?: string | undefined
+  /**
+   * The Harnesses Kitman has a Runner Login of its present owner for. A login's file outlives a change of owner, so a
+   * subscription the Runner reports without one is nobody's to use.
+   */
+  readonly recorded: readonly string[]
+}
+
+/** The `vmLogins` of a Runner that reports `capabilities`; none where its agents run elsewhere. */
+export const vmLoginsOf = ({
+  capabilities,
+  inEnvironments,
+  ownerUserId,
+  recorded
+}: Omit<VmLogins, 'waysIn'> & {
+  readonly capabilities: Pick<RunnerCapabilities, 'harnessWaysInVm'>
+  readonly inEnvironments: readonly RunnerVmWork[]
+}): Pick<HarnessSupply, 'vmLogins'> =>
+  inEnvironments.includes('agents')
+    ? { vmLogins: { waysIn: capabilities.harnessWaysInVm ?? {}, ownerUserId, recorded } }
+    : {}
+
+/** How a Harness would sign in for a Step; `refused` when only a subscription could, and the Step may not use it. */
+export type SignIn = HarnessWayIn | 'refused'
+
 /** What of a Runner's capabilities decides which choices it can launch. */
 export interface HarnessSupply {
   readonly harnesses: RunnerCapabilities['harnesses']
@@ -170,6 +203,10 @@ export interface HarnessSupply {
   /** Which of them start in `srt`, where the Runner reports it. */
   readonly harnessesInSrt?: readonly string[] | undefined
   readonly harnessProviders?: HarnessProviders | undefined
+  /** Set where its agents run in `vm`. */
+  readonly vmLogins?: VmLogins | undefined
+  /** How each Harness would sign in for the Step `harnessesThatCanRun` read it for; none where the Runner reports none. */
+  readonly signIns?: ReadonlyMap<string, SignIn> | undefined
 }
 
 /** The Harness whose every model needs its provider's sign-in, also on a Runner that reports no providers. */
@@ -185,6 +222,7 @@ export type ChoiceLack =
   | { readonly kind: 'default_harness' }
   | { readonly kind: 'harness'; readonly harness: string; readonly signIn?: ProviderSignIn }
   | { readonly kind: 'provider'; readonly signIn: ProviderSignIn }
+  | { readonly kind: 'subscription'; readonly harness: string }
   | { readonly kind: 'model'; readonly model: string }
 
 const providerOfModel = (model: string) => {
@@ -193,7 +231,10 @@ const providerOfModel = (model: string) => {
   return slash > 0 ? model.slice(0, slash) : undefined
 }
 
-/** What the Runner lacks to launch the choice, its holds and disabled models aside; `launchesModel` reads the same in SQL. */
+/**
+ * What the Runner lacks to launch the choice, its holds and disabled models aside; `launchesModel` and
+ * `refusedSubscription` read the same in SQL.
+ */
 export function choiceLack(
   supply: HarnessSupply,
   choice: Pick<AgentChoice, 'harness' | 'model'>
@@ -210,6 +251,8 @@ export function choiceLack(
     return harness === ProviderHarnessId && signIn !== undefined
       ? { kind: 'harness', harness, signIn }
       : { kind: 'harness', harness }
+
+  if (supply.signIns?.get(harness) === 'refused') return { kind: 'subscription', harness }
 
   const reported = new Map(Object.entries(supply.harnessProviders ?? {})).get(harness)
 
@@ -272,7 +315,53 @@ export interface StepNeeds {
   readonly toolless?: boolean
   /** It runs in `srt` whatever its Runner's settings say, as a macOS project's does. */
   readonly srt?: boolean
+  /** Set where it signs in with its Runner's logins when that runs it in `vm`. */
+  readonly login?: StepLogin | undefined
 }
+
+/** What decides which of its Runner's logins a Step may use. */
+export interface StepLogin {
+  /** Who requested its Run, null for nobody. */
+  readonly requestedByUserId: string | null
+  /** The names of its Secrets: one that is a Harness's key goes before the Runner's logins. */
+  readonly secrets: readonly string[]
+}
+
+/** The `login` need of an agent Step; none for one that runs no agent, or never in `vm`. */
+export const loginNeeds = (
+  step: StepLogin & { readonly finishedWork: boolean; readonly sandbox: string | null }
+): Pick<StepNeeds, 'login'> =>
+  step.finishedWork || step.sandbox !== null || step.secrets.includes(claudeSubscriptionVariable)
+    ? {}
+    : { login: { requestedByUserId: step.requestedByUserId, secrets: step.secrets } }
+
+const signInOf = (
+  harness: string,
+  { waysIn, ownerUserId, recorded }: VmLogins,
+  { requestedByUserId, secrets }: StepLogin
+): SignIn | undefined => {
+  if (HarnessKeyVariables.get(harness)?.some(name => secrets.includes(name)) === true) return 'api_key'
+
+  const ways = new Map(Object.entries(waysIn)).get(harness) ?? []
+  const own = ownerUserId !== undefined && requestedByUserId === ownerUserId && recorded.includes(harness)
+
+  if (own && ways.includes('subscription')) return 'subscription'
+
+  if (ways.includes('api_key')) return 'api_key'
+
+  return ways.includes('subscription') ? 'refused' : undefined
+}
+
+const signInsFor = ({ vmLogins }: HarnessSupply, { login, srt }: StepNeeds) =>
+  vmLogins === undefined || login === undefined || srt === true
+    ? undefined
+    : new Map(
+        HarnessesInVm.flatMap(harness => {
+          const signIn = signInOf(harness, vmLogins, login)
+
+          return signIn === undefined ? [] : [[harness, signIn] as const]
+        })
+      )
 
 /** What a Step in a project of this platform needs: a macOS project's always runs in `srt`. */
 export const projectNeeds = (platform: ProjectPlatform | null): StepNeeds => (platform === 'macos' ? { srt: true } : {})
@@ -294,6 +383,7 @@ export const choicesThatCanRun = <Choice extends AgentChoice>(choices: readonly 
  */
 export function harnessesThatCanRun(capabilities: HarnessSupply, needs: StepNeeds): HarnessSupply {
   const { harnessProviders } = capabilities
+  const signIns = signInsFor(capabilities, needs)
   const startedInSrt = needs.srt === true ? capabilities.harnessesInSrt : undefined
 
   const harnesses = capabilities.harnesses.filter(
@@ -308,7 +398,8 @@ export function harnessesThatCanRun(capabilities: HarnessSupply, needs: StepNeed
   return {
     harnesses,
     ...(defaultHarness === undefined ? undefined : { defaultHarness }),
-    ...(harnessProviders === undefined ? undefined : { harnessProviders })
+    ...(harnessProviders === undefined ? undefined : { harnessProviders }),
+    ...(signIns === undefined ? undefined : { signIns })
   }
 }
 

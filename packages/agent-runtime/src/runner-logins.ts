@@ -1,10 +1,11 @@
-import type { RunnerLoginHarness } from '@kitman/core'
+import type { HarnessWaysIn, RunnerLoginHarness } from '@kitman/core'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
+import { claudeKeyVariable, optionalEnv } from './env'
 import { runnerDataLayout } from './runner-storage'
 
 const ClaudeAiOauth = Schema.StructWithRest(Schema.Struct({ accessToken: Schema.NonEmptyString }), [
@@ -60,6 +61,19 @@ export const runnerLoginFile = ({ dataDir, runnerId, harness }: KeptLogin) =>
 
 export const hasRunnerLogin = (kept: KeptLogin) =>
   Effect.flatMap(FileSystem.FileSystem, fs => fs.exists(runnerLoginFile(kept)))
+
+/** What a personal Runner, or a shared one, which takes no subscription, can sign each Harness in with in `vm`. */
+export const runnerWaysInVm = (kept: Omit<KeptLogin, 'harness'> & { readonly personal: boolean }) =>
+  Effect.gen(function* () {
+    const hasKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
+
+    const hasLogin =
+      kept.personal && (yield* hasRunnerLogin({ ...kept, harness: 'claude' }).pipe(Effect.orElseSucceed(() => false)))
+
+    const claude = [...(hasKey ? (['api_key'] as const) : []), ...(hasLogin ? (['subscription'] as const) : [])]
+
+    return (claude.length === 0 ? {} : { claude }) satisfies HarnessWaysIn
+  })
 
 /** Deletes the file; whether there was one. */
 export const removeRunnerLogin = (kept: KeptLogin) =>

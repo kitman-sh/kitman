@@ -119,6 +119,7 @@ import type {
   LoopLayer,
   SkippedChoice,
   HarnessHoldReason,
+  HarnessWayIn,
   RunnerLoginHarness,
   RunnerLoginKind,
   PassOverReason,
@@ -189,6 +190,8 @@ export type ProgramStepLaunch = {
   readonly harnessRan?: true
   /** What its Runner said the Harness ran in; absent from one that does not say. */
   readonly ranIn?: RunnerExecutionBackend
+  /** What signed its Harness in to `vm`: as the claim chose, or as its Runner said once the Harness started. */
+  readonly wayIn?: HarnessWayIn
   /** What earlier attempts failed to start on for this Step's own reason; `model` is `''` for the Harness's own. */
   readonly failedToStart?: readonly {
     readonly harness: string

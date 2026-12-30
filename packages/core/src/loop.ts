@@ -2,7 +2,7 @@ import { ReleaseScope, ResolvedReleaseTrigger } from './release-trigger'
 import { EpicDelivery, ResolvedDeliveryTarget } from './delivery-target'
 import { BaseBranchLayer } from './target-branch'
 import { RunCheckStall } from './check-stall'
-import { RunnerExecutionBackend } from './execution-backend'
+import { HarnessWayIn, RunnerExecutionBackend } from './execution-backend'
 import { InputSource } from './input-defaults'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -1751,6 +1751,8 @@ export const RunGraphNode = Schema.Struct({
       model: Schema.optionalKey(Schema.String),
       /** What its Harness ran in. */
       sandbox: Schema.optionalKey(RunnerExecutionBackend),
+      /** What signed its Harness in to `vm`. */
+      wayIn: Schema.optionalKey(HarnessWayIn),
       runner: Schema.optionalKey(Schema.Struct({ id: Id, name: Schema.String }))
     })
   ),
