@@ -1489,6 +1489,20 @@ offer Claude Code, nor does one with no login at all: `kitman runner doctor` and
 can use, and to run `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` for the Runner. On `host`, Claude Code uses the owner's own login
 in place.
 
+#### A login kept on the Runner
+
+`kitman runner login add claude [<runner>]`, on the Runner's machine, puts the owner's own Claude login on their personal
+Runner once they accept what it risks. No Step uses it yet; the token above is what Claude Code Steps sign in with.
+
+- The login is in `logins/<runner id>/claude.json` in the Runner's data directory, with mode 0600 in a directory with mode 0700. srt denies the data directory.
+- It is the token of `claude setup-token`, or, with `--login-file`, the login in a `.credentials.json` of Claude Code,
+  without the MCP servers' tokens that file may hold.
+- Kitman's `runner_logins` has the Runner, the kind and when the owner accepted. The login is in no request to Kitman.
+- Only the owner, in person, adds or removes one. A shared Runner is refused. The record ends when the Runner changes
+  owner or stops being personal; the file stays on the machine until `remove` deletes it there.
+- `kitman runner login list` says when the file and the record disagree. `remove` deletes the file first, so it works
+  for a Runner Kitman no longer has too, by its id. The login itself works until its owner revokes it at Anthropic.
+
 #### Secret references in srt
 
 In srt an agent never holds a Secret's value, a Harness provider key from the Runner's environment, or a token from
