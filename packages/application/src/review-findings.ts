@@ -7,7 +7,7 @@ import {
   type ReviewFindingList,
   type ReviewFindingSeverity
 } from '@kitman/core'
-import { refusedRoundOf } from '@kitman/core/agent-round'
+import { agentRoundOf, refusedRoundOf } from '@kitman/core/agent-round'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -15,9 +15,9 @@ import { changeRequests, reviewFindings, runJournalActivities, runs, stepAttempt
 import { readableRun, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, eq, gt, inArray, like, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from './db'
+import { ApplicationError } from './errors'
 import type { Transaction } from './program-journal'
 
 type ReviewFindingRow = typeof reviewFindings.$inferSelect
@@ -128,10 +128,8 @@ const parseVerdicts = (
   return parsed
 }
 
-const parseRebuttalIds = (input: JsonObject | undefined): ReadonlySet<string> | undefined => {
-  if (input === undefined || !('rebuttals' in input) || input.rebuttals === undefined) return undefined
-
-  if (!Array.isArray(input.rebuttals)) return new Set()
+const parseRebuttalIds = (input: JsonObject | undefined): ReadonlySet<string> => {
+  if (input === undefined || !('rebuttals' in input) || !Array.isArray(input.rebuttals)) return new Set()
   const ids = new Set<string>()
 
   for (const item of input.rebuttals) {
@@ -156,12 +154,20 @@ type AttemptCandidate = {
   readonly completedAt: Date | null
 }
 
+const roundOf = (deferredName: string | null): number =>
+  deferredName === null ? 0 : (agentRoundOf(deferredName)?.round ?? 0)
+
 const compareAttempts = (left: AttemptCandidate, right: AttemptCandidate) => {
   if (left.attempt !== right.attempt) return right.attempt - left.attempt
   const leftTime = left.completedAt?.getTime() ?? 0
   const rightTime = right.completedAt?.getTime() ?? 0
 
   if (leftTime !== rightTime) return rightTime - leftTime
+
+  const leftRound = roundOf(left.deferredName)
+  const rightRound = roundOf(right.deferredName)
+
+  if (leftRound !== rightRound) return rightRound - leftRound
 
   return right.id.localeCompare(left.id)
 }
@@ -198,13 +204,6 @@ const rootContinuationRunId = (tx: Transaction, run: Pick<typeof runs.$inferSele
 
     return currentId
   })
-
-const transitionHistory = (
-  history: readonly ReviewFindingFateEntry[],
-  fate: ReviewFindingFate,
-  at: string,
-  source: string
-): readonly ReviewFindingFateEntry[] => [...history, { fate, at, source }]
 
 /**
  * Indexes a completed Review Run's findings into `review_findings`: new findings start `open` (or `out_of_scope` when
@@ -303,6 +302,8 @@ export const indexReviewRunFindingsIn = (
       .select()
       .from(reviewFindings)
       .where(and(eq(reviewFindings.reviewLineage, reviewLineage), inArray(reviewFindings.findingId, allIds)))
+      .orderBy(asc(reviewFindings.findingId))
+      .for('update')
 
     const byId = new Map<string, ReviewFindingRow>(existingRows.map(row => [row.findingId, row]))
     const toInsert: (typeof reviewFindings.$inferInsert)[] = []
@@ -374,7 +375,7 @@ export const indexReviewRunFindingsIn = (
 
     const updates = new Map<
       string,
-      { readonly fate: ReviewFindingFate; readonly fateHistoryJson: readonly ReviewFindingFateEntry[] }
+      { readonly fate: ReviewFindingFate; readonly entries: readonly ReviewFindingFateEntry[] }
     >()
 
     const setFate = (findingId: string, nextFate: ReviewFindingFate) => {
@@ -383,12 +384,11 @@ export const indexReviewRunFindingsIn = (
       if (current === undefined) return
       const pending = updates.get(findingId)
       const currentFate = pending?.fate ?? current.fate
-      const currentHistory = pending?.fateHistoryJson ?? current.fateHistoryJson
 
       if (!isOpenFate(currentFate) || currentFate === nextFate) return
       updates.set(findingId, {
         fate: nextFate,
-        fateHistoryJson: transitionHistory(currentHistory, nextFate, nowIso, run.id)
+        entries: [...(pending?.entries ?? []), { fate: nextFate, at: nowIso, source: run.id }]
       })
     }
 
@@ -403,7 +403,7 @@ export const indexReviewRunFindingsIn = (
     }
 
     for (const [findingId, outcomes] of verdictsByFinding) {
-      if (rebuttedIds !== undefined && !rebuttedIds.has(findingId)) continue
+      if (!rebuttedIds.has(findingId)) continue
 
       if (outcomes.length > 0 && outcomes.every(Boolean)) setFate(findingId, 'dismissed')
     }
@@ -415,7 +415,7 @@ export const indexReviewRunFindingsIn = (
         .update(reviewFindings)
         .set({
           fate: change.fate,
-          fateHistoryJson: change.fateHistoryJson,
+          fateHistoryJson: sql`${reviewFindings.fateHistoryJson} || ${encodeJsonStringSync(change.entries)}::jsonb`,
           updatedAt: now
         })
         .where(
@@ -468,11 +468,18 @@ const FindingsCursorJson = Schema.fromJsonString(FindingsCursorSchema)
 const encodeCursor = (cursor: typeof FindingsCursorSchema.Type): string =>
   Buffer.from(encodeJsonStringSync(cursor), 'utf8').toString('base64url')
 
-const decodeCursor = (token: string | undefined): typeof FindingsCursorSchema.Type | undefined => {
-  if (token === undefined) return undefined
+const invalidCursor = () => new ApplicationError('invalid_cursor', 'The cursor is invalid')
 
-  return Option.getOrUndefined(
-    Schema.decodeOption(FindingsCursorJson)(Buffer.from(token, 'base64url').toString('utf8'))
+const decodeCursor = (
+  token: string | undefined
+): Effect.Effect<typeof FindingsCursorSchema.Type | undefined, ApplicationError> => {
+  if (token === undefined) return Effect.undefined
+  const raw = Buffer.from(token, 'base64url')
+
+  if (raw.toString('base64url') !== token) return Effect.fail(invalidCursor())
+
+  return Effect.fromOption(Schema.decodeOption(FindingsCursorJson)(raw.toString('utf8'))).pipe(
+    Effect.mapError(invalidCursor)
   )
 }
 
@@ -489,7 +496,7 @@ export const listReviewFindings = (
 ) =>
   Effect.gen(function* () {
     const limit = Math.min(Math.max(input.limit ?? defaultLimit, 1), maxLimit)
-    const after = decodeCursor(input.cursor)
+    const after = yield* decodeCursor(input.cursor)
 
     const afterCondition =
       after === undefined
@@ -504,10 +511,12 @@ export const listReviewFindings = (
         ? yield* db
             .select({ finding: reviewFindings })
             .from(reviewFindings)
+            .innerJoin(runs, eq(runs.id, reviewFindings.reviewRunId))
             .where(
               and(
                 eq(reviewFindings.workspaceId, input.workspaceId),
                 eq(reviewFindings.reviewRunId, input.runId),
+                readableRun(input.reader),
                 afterCondition
               )
             )

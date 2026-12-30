@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   changeRequests,
@@ -115,6 +116,7 @@ contract('findings.list API visibility', () => {
           const now = toDate(wallClockMillis())
           const insider = yield* signUp('insider')
           const outsider = yield* signUp('outsider')
+          const nonMember = yield* signUp('nonmember')
 
           const workspaceId = `${id}-ws`
           const sharedTeamId = `${id}-shared`
@@ -291,6 +293,30 @@ contract('findings.list API visibility', () => {
           expect(outsiderBySharedCr.status).toBe(200)
           expect(outsiderBySharedCr.body.items).toHaveLength(1)
           expect(outsiderBySharedCr.body.items[0].findingId).toBe('src/shared.ts:1')
+
+          // Pagination with limit / nextCursor
+          const page1 = yield* getFindings(`?changeRequestId=${crId}&limit=1`, insider.cookie)
+          expect(page1.status).toBe(200)
+          expect(page1.body.items.map((item: { findingId: string }) => item.findingId)).toEqual(['src/private.ts:2'])
+          expect(page1.body.nextCursor).toEqual(expect.any(String))
+
+          const page2 = yield* getFindings(
+            `?changeRequestId=${crId}&limit=1&cursor=${encodeURIComponent(page1.body.nextCursor)}`,
+            insider.cookie
+          )
+
+          expect(page2.status).toBe(200)
+          expect(page2.body.items.map((item: { findingId: string }) => item.findingId)).toEqual(['src/shared.ts:1'])
+          expect(page2.body.nextCursor).toBeUndefined()
+
+          // Malformed cursor returns 400 invalid_cursor
+          const invalidCursorRes = yield* getFindings(`?changeRequestId=${crId}&cursor=garbage`, insider.cookie)
+          expect(invalidCursorRes.status).toBe(400)
+          expect(encodeJsonStringSync(invalidCursorRes.body)).toContain('invalid_cursor')
+
+          // Non-workspace member gets 404 on both runId and changeRequestId
+          expect((yield* getFindings(`?runId=${sharedRunId}`, nonMember.cookie)).status).toBe(404)
+          expect((yield* getFindings(`?changeRequestId=${crId}`, nonMember.cookie)).status).toBe(404)
         })
       )
   )

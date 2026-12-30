@@ -19,9 +19,10 @@ import { asc, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb, KitmanDbLive } from './db'
+import { ApplicationError } from './errors'
 import { observedChangeRequest } from './notifications'
 import { endRunIn } from './program-run/journal'
-import { listReviewFindings } from './review-findings'
+import { listReviewFindings, settleChangeRequestFindingsIn } from './review-findings'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -700,6 +701,325 @@ contract('review findings lifecycle', () => {
         fate: 'fixed',
         raisedBy: [`${id}-cont-att-a`]
       })
+    }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live('does not dismiss findings when verdicts have omitted or mismatched rebuttals', () =>
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const ctx = yield* seedWorkspaceAndRepo('rebut')
+      const crId = yield* seedChangeRequest(ctx, `${id}-cr-rebut`)
+      const t1 = toDate(Date.parse('2026-12-30T13:00:00.000Z'))
+      const t2 = toDate(Date.parse('2026-12-30T13:05:00.000Z'))
+      const t3 = toDate(Date.parse('2026-12-30T13:10:00.000Z'))
+
+      const run1 = `${id}-rebut-r1`
+      const run2 = `${id}-rebut-r2`
+      const run3 = `${id}-rebut-r3`
+
+      yield* seedReviewRun(ctx, { runId: run1, changeRequestId: crId, now: t1 })
+      yield* seedSeatAttempt(ctx, {
+        id: `${id}-rebut-a1`,
+        runId: run1,
+        seat: 'code-review',
+        attempt: 1,
+        status: 'completed',
+        sequence: 1,
+        completedAt: t1
+      })
+      yield* db.transaction(tx =>
+        endRunIn(
+          tx,
+          run1,
+          {
+            status: 'completed',
+            outputJson: {
+              findings: [
+                { id: 'f:unrebutted', severity: 'major', file: 'a.ts', line: 1, detail: 'a', seats: ['code-review'] }
+              ],
+              followUps: [],
+              verdicts: [],
+              blocking: true,
+              artifactId: 'art',
+              summary: 'Initial'
+            }
+          },
+          t1
+        )
+      )
+
+      // Omitted rebuttals
+      yield* seedReviewRun(ctx, { runId: run2, changeRequestId: crId, now: t2 })
+      yield* db.transaction(tx =>
+        endRunIn(
+          tx,
+          run2,
+          {
+            status: 'completed',
+            outputJson: {
+              findings: [],
+              followUps: [],
+              verdicts: [{ findingId: 'f:unrebutted', accepted: true }],
+              blocking: false,
+              artifactId: 'art-2',
+              summary: 'Verdict without rebuttals'
+            }
+          },
+          t2
+        )
+      )
+
+      // Mismatched rebuttals
+      yield* seedReviewRun(ctx, {
+        runId: run3,
+        changeRequestId: crId,
+        rebuttals: [{ findingId: 'f:other', reason: 'Wrong finding' }],
+        now: t3
+      })
+      yield* db.transaction(tx =>
+        endRunIn(
+          tx,
+          run3,
+          {
+            status: 'completed',
+            outputJson: {
+              findings: [],
+              followUps: [],
+              verdicts: [{ findingId: 'f:unrebutted', accepted: true }],
+              blocking: false,
+              artifactId: 'art-3',
+              summary: 'Verdict with mismatched rebuttal'
+            }
+          },
+          t3
+        )
+      )
+
+      const rows = yield* db.select().from(reviewFindings).where(eq(reviewFindings.reviewLineage, crId))
+
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({
+        findingId: 'f:unrebutted',
+        fate: 'open',
+        fateHistoryJson: [{ fate: 'open', at: t1.toISOString(), source: run1 }]
+      })
+    }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live('settleChangeRequestFindingsIn is idempotent on repeated merge or close', () =>
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const ctx = yield* seedWorkspaceAndRepo('idem')
+      const crMerged = yield* seedChangeRequest(ctx, `${id}-cr-idem-m`, 'open')
+      const crClosed = yield* seedChangeRequest(ctx, `${id}-cr-idem-c`, 'open')
+      const t1 = toDate(Date.parse('2026-12-30T14:00:00.000Z'))
+      const t2 = toDate(Date.parse('2026-12-30T14:05:00.000Z'))
+      const t3 = toDate(Date.parse('2026-12-30T14:10:00.000Z'))
+
+      for (const [crId, runId] of [
+        [crMerged, `${id}-idem-rm`],
+        [crClosed, `${id}-idem-rc`]
+      ] as const) {
+        yield* seedReviewRun(ctx, { runId, changeRequestId: crId, now: t1 })
+        yield* db.transaction(tx =>
+          endRunIn(
+            tx,
+            runId,
+            {
+              status: 'completed',
+              outputJson: {
+                findings: [
+                  { id: 'f:1', severity: 'major', file: 'a.ts', line: 1, detail: 'a', seats: ['code-review'] }
+                ],
+                followUps: [],
+                verdicts: [],
+                blocking: true,
+                artifactId: 'art',
+                summary: 'Initial'
+              }
+            },
+            t1
+          )
+        )
+      }
+
+      yield* db.transaction(tx =>
+        settleChangeRequestFindingsIn(tx, { changeRequestId: crMerged, outcome: 'merged', source: 'obs-1', now: t2 })
+      )
+      yield* db.transaction(tx =>
+        settleChangeRequestFindingsIn(tx, { changeRequestId: crMerged, outcome: 'merged', source: 'obs-2', now: t3 })
+      )
+      yield* db.transaction(tx =>
+        settleChangeRequestFindingsIn(tx, { changeRequestId: crClosed, outcome: 'closed', source: 'obs-c1', now: t2 })
+      )
+      yield* db.transaction(tx =>
+        settleChangeRequestFindingsIn(tx, { changeRequestId: crClosed, outcome: 'closed', source: 'obs-c2', now: t3 })
+      )
+
+      const [merged] = yield* db.select().from(reviewFindings).where(eq(reviewFindings.reviewLineage, crMerged))
+      const [closed] = yield* db.select().from(reviewFindings).where(eq(reviewFindings.reviewLineage, crClosed))
+
+      expect(merged?.fate).toBe('merged_unfixed')
+      expect(merged?.fateHistoryJson).toEqual([
+        { fate: 'open', at: t1.toISOString(), source: `${id}-idem-rm` },
+        { fate: 'merged_unfixed', at: t2.toISOString(), source: 'obs-1' }
+      ])
+      expect(closed?.fate).toBe('abandoned')
+      expect(closed?.fateHistoryJson).toEqual([
+        { fate: 'open', at: t1.toISOString(), source: `${id}-idem-rc` },
+        { fate: 'abandoned', at: t2.toISOString(), source: 'obs-c1' }
+      ])
+    }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live('resolves seated[<seat>]#N/review, launchJson.role fallback, and breaks attempt ties by round', () =>
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const ctx = yield* seedWorkspaceAndRepo('seat')
+      const crId = yield* seedChangeRequest(ctx, `${id}-cr-seat`)
+      const t1 = toDate(Date.parse('2026-12-30T15:00:00.000Z'))
+      const run1 = `${id}-seat-r1`
+
+      yield* seedReviewRun(ctx, { runId: run1, changeRequestId: crId, now: t1 })
+
+      // seated[<seat>]#N/review with same attempt/completedAt: round 2 must beat round 1 even with lower id.
+      const round1Attempt = `${id}-z-round1`
+      const round2Attempt = `${id}-a-round2`
+      const roleFallbackAttempt = `${id}-role-fallback`
+
+      yield* seedSeatAttempt(ctx, {
+        id: round1Attempt,
+        runId: run1,
+        seat: 'security',
+        stepKey: 'seated[security]/review',
+        attempt: 1,
+        status: 'completed',
+        deferredName: 'agent_work/seated[security]/review',
+        sequence: 1,
+        completedAt: t1
+      })
+      yield* seedSeatAttempt(ctx, {
+        id: round2Attempt,
+        runId: run1,
+        seat: 'security',
+        stepKey: 'seated[security]#2/review',
+        attempt: 1,
+        status: 'completed',
+        deferredName: 'agent_work#2/seated[security]#2/review',
+        sequence: 2,
+        completedAt: t1
+      })
+      yield* seedSeatAttempt(ctx, {
+        id: roleFallbackAttempt,
+        runId: run1,
+        seat: 'architecture',
+        stepKey: 'custom-step-key',
+        attempt: 1,
+        status: 'completed',
+        sequence: 3,
+        completedAt: t1
+      })
+
+      yield* db.transaction(tx =>
+        endRunIn(
+          tx,
+          run1,
+          {
+            status: 'completed',
+            outputJson: {
+              findings: [
+                {
+                  id: 'f:seat-round',
+                  severity: 'major',
+                  file: 's.ts',
+                  line: 1,
+                  detail: 'round',
+                  seats: ['security', 'architecture']
+                }
+              ],
+              followUps: [],
+              verdicts: [],
+              blocking: true,
+              artifactId: 'art',
+              summary: 'Seat fallback'
+            }
+          },
+          t1
+        )
+      )
+
+      const rows = yield* db.select().from(reviewFindings).where(eq(reviewFindings.reviewLineage, crId))
+
+      expect(rows).toHaveLength(1)
+      expect(rows[0]?.raisedBy).toEqual([round2Attempt, roleFallbackAttempt])
+    }).pipe(Effect.provide(testLayer))
+  )
+
+  it.live('paginates with limit/nextCursor and rejects malformed cursors with invalid_cursor', () =>
+    Effect.gen(function* () {
+      const db = yield* KitmanDb
+      const ctx = yield* seedWorkspaceAndRepo('page')
+      const crId = yield* seedChangeRequest(ctx, `${id}-cr-page`)
+      const t1 = toDate(Date.parse('2026-12-30T16:00:00.000Z'))
+      const run1 = `${id}-page-r1`
+
+      yield* seedReviewRun(ctx, { runId: run1, changeRequestId: crId, now: t1 })
+      yield* db.transaction(tx =>
+        endRunIn(
+          tx,
+          run1,
+          {
+            status: 'completed',
+            outputJson: {
+              findings: ['f:1', 'f:2', 'f:3'].map(fid => ({
+                id: fid,
+                severity: 'minor',
+                file: `${fid}.ts`,
+                line: 1,
+                detail: fid,
+                seats: ['code-review']
+              })),
+              followUps: [],
+              verdicts: [],
+              blocking: false,
+              artifactId: 'art',
+              summary: 'Three'
+            }
+          },
+          t1
+        )
+      )
+
+      const page1 = yield* listReviewFindings(db, {
+        workspaceId: ctx.workspaceId,
+        changeRequestId: crId,
+        limit: 2,
+        reader: undefined
+      })
+
+      expect(page1.items.map(item => item.findingId)).toEqual(['f:1', 'f:2'])
+      expect(page1.nextCursor).toBeDefined()
+
+      const page2 = yield* listReviewFindings(db, {
+        workspaceId: ctx.workspaceId,
+        changeRequestId: crId,
+        limit: 2,
+        ...(page1.nextCursor === undefined ? undefined : { cursor: page1.nextCursor }),
+        reader: undefined
+      })
+
+      expect(page2.items.map(item => item.findingId)).toEqual(['f:3'])
+      expect(page2.nextCursor).toBeUndefined()
+
+      const badCursor = yield* listReviewFindings(db, {
+        workspaceId: ctx.workspaceId,
+        changeRequestId: crId,
+        cursor: 'not-a-valid-cursor',
+        reader: undefined
+      }).pipe(Effect.flip)
+
+      expect(badCursor).toBeInstanceOf(ApplicationError)
+      expect(badCursor instanceof ApplicationError ? badCursor.code : undefined).toBe('invalid_cursor')
     }).pipe(Effect.provide(testLayer))
   )
 })
