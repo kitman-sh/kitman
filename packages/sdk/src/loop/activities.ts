@@ -819,7 +819,7 @@ export const VerifyCommandReleaseRequest = Schema.Struct({
   preRunBranchHead: Schema.NullOr(Schema.String),
   preRunTags: Schema.Record(Schema.String, Schema.String),
   commandStatus: CommandReleaseStatus,
-  commandStep: Schema.optional(Schema.String),
+  commandStep: Schema.String,
   title: Schema.String,
   notes: Schema.String,
   prerelease: Schema.optional(Schema.Boolean),

@@ -931,6 +931,7 @@ describe('Runner RPC group', () => {
               preRunBranchHead: 'def',
               preRunTags: {},
               commandStatus: 'succeeded',
+              commandStep: 'publish/release',
               title: '1.0.0',
               notes: 'Notes'
             },
@@ -943,6 +944,7 @@ describe('Runner RPC group', () => {
                 preRunBranchHead: 'def',
                 preRunTags: {},
                 commandStatus: 'succeeded',
+                commandStep: 'publish/release',
                 title: '1.0.0',
                 notes: 'Notes'
               }
@@ -2026,6 +2028,93 @@ describe('Runner RPC group', () => {
         { changeRequestId: 'cr-1' }
       ])
     }).pipe(Effect.scoped)
+  )
+
+  it.effect(
+    'computes releaseShips server-side for command.release and fails closed when prepareReleaseShips fails',
+    () =>
+      Effect.gen(function* () {
+        const revision = 'a'.repeat(40)
+        const ships = { branches: ['main'], commits: [revision], complete: true }
+
+        const started: Array<{ readonly releaseShips?: typeof ships }> = []
+
+        const prepared: Array<{
+          readonly step: string
+          readonly tag: string
+          readonly revision: string
+          readonly previousTag?: string | null
+        }> = []
+
+        let shouldFail = false
+
+        const store = {
+          startVerification: (_lease: typeof workLease, launch: { readonly releaseShips?: typeof ships }) =>
+            Effect.sync(() => {
+              started.push(launch)
+
+              return { verificationId: 'v-1' }
+            })
+        }
+
+        const effects = {
+          prepareReleaseShips: (
+            _lease: typeof workLease,
+            request: {
+              readonly step: string
+              readonly tag: string
+              readonly revision: string
+              readonly previousTag?: string | null
+            }
+          ) =>
+            Effect.suspend(() => {
+              prepared.push(request)
+
+              return shouldFail
+                ? Effect.fail(
+                    new RunnerRpcError({ code: 'forge_unavailable', message: 'forge unreachable', status: 503 })
+                  )
+                : Effect.succeed(ships)
+            })
+        }
+
+        const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          // SAFETY: test double; only startVerification is called.
+          authorizeProgramLease: () => Effect.succeed(store as never),
+          // SAFETY: test double; only prepareReleaseShips is called.
+          programHostEffects: () => Effect.succeed(effects as never)
+        })
+
+        const workLease = { workUnitId: 'work-1', ...lease }
+
+        const callStart = () =>
+          Effect.flatMap(harness.client, client =>
+            RpcClient.withHeaders(
+              client.StartVerification({
+                lease: workLease,
+                step: 'publish/release',
+                deferredName: 'command/publish/release',
+                revision,
+                command: {
+                  run: 'release',
+                  release: { tag: 'v1.4.0', revision, previousTag: 'v1.3.2' }
+                }
+              }),
+              programHeaders
+            )
+          )
+
+        expect(yield* callStart()).toEqual({ verificationId: 'v-1' })
+        expect(prepared).toEqual([{ step: 'publish/release', tag: 'v1.4.0', revision, previousTag: 'v1.3.2' }])
+        expect(started).toHaveLength(1)
+        expect(started[0]?.releaseShips).toEqual(ships)
+
+        shouldFail = true
+        const failed = yield* Effect.flip(callStart())
+
+        expect(failed).toMatchObject({ code: 'runner_internal_error', status: 500 })
+        expect(started).toHaveLength(1)
+      }).pipe(Effect.scoped)
   )
 
   it.effect("serves a program's bundle every protocol version deploy accepts, and refuses the next one or none", () =>

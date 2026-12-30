@@ -684,7 +684,7 @@ export class HostEffects extends Context.Service<
         readonly preRunBranchHead: string | null
         readonly preRunTags: Readonly<Record<string, string>>
         readonly commandStatus: CommandReleaseStatus
-        readonly commandStep?: string | undefined
+        readonly commandStep: string
         readonly title: string
         readonly notes: string
         readonly prerelease?: boolean | undefined
@@ -2065,6 +2065,12 @@ export const HostEffectsLive = Layer.effect(
       Effect.gen(function* () {
         const target = yield* programs.repositoryTarget(lease, 'publish_release')
 
+        yield* programs.requireCommandReleaseStep(lease, {
+          stepKey: request.commandStep,
+          tag: request.tag,
+          revision: request.revision
+        })
+
         const readers = yield* Effect.all({
           writer: forges.releases(target.repository),
           crs: forges.changeRequests(target.repository)
@@ -2121,12 +2127,11 @@ export const HostEffectsLive = Layer.effect(
           }
         )
 
-        if (request.commandStep !== undefined)
-          yield* programs.settleCommandReleaseTagAct({
-            runId: target.runId,
-            stepKey: request.commandStep,
-            outcome: verified
-          })
+        yield* programs.settleCommandReleaseTagAct({
+          runId: target.runId,
+          stepKey: request.commandStep,
+          outcome: verified
+        })
 
         if (verified.status === 'published' || verified.status === 'command-failed-after-push') {
           const { url, title, notes, prerelease, ...base } = verified

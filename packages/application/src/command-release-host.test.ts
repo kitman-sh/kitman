@@ -4,10 +4,12 @@ import { Notifications } from '@kitman/tasks/application'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
+import { ApplicationError } from './errors'
 import { EventService } from './event.service'
 import { ExternalEffectLedger } from './external-effect-ledger'
 import { ForgeProviderError } from './forge-errors'
 import {
+  EffectUnconfirmedError,
   ForgeWrites,
   HostEffects,
   HostEffectsLive,
@@ -69,6 +71,11 @@ type HarnessOptions = {
   readonly listTags?: () => Effect.Effect<Readonly<Record<string, string>>, Error>
   readonly branchHead?: () => Effect.Effect<string | null, Error>
   readonly contains?: (revision: string, ancestor: string) => Effect.Effect<boolean, Error>
+  readonly requireCommandReleaseStep?: (step: {
+    readonly stepKey: string
+    readonly tag: string
+    readonly revision: string
+  }) => Effect.Effect<void, Error>
 }
 
 const makeHarness = (options: HarnessOptions = {}) => {
@@ -148,6 +155,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
 
   const programsLayer = Layer.mock(ProgramRunStore)({
     repositoryTarget: () => Effect.succeed(target),
+    requireCommandReleaseStep: (_lease, step) => (options.requireCommandReleaseStep ?? (() => Effect.void))(step),
     recordReleased: (_lease, release) =>
       Effect.sync(() => {
         calls.recordReleased.push(release)
@@ -310,6 +318,7 @@ describe('HostEffects command-release integration', () => {
         Effect.flatMap(HostEffects, e => e.prepareCommandRelease(lease, { tag: 'v2.0.0', revision: B }))
       )
 
+      expect(error).toBeInstanceOf(EffectUnconfirmedError)
       expect(error.message).toContain('Service Unavailable')
     }).pipe(Effect.provide(layer))
   })
@@ -414,4 +423,40 @@ describe('HostEffects command-release integration', () => {
       }).pipe(Effect.provide(layer))
     }
   )
+
+  it.effect('refuses verifyCommandRelease when commandStep does not match a release verification row', () => {
+    const { calls, layer } = makeHarness({
+      requireCommandReleaseStep: ({ stepKey, tag, revision }) =>
+        Effect.fail(
+          new ApplicationError(
+            'step_refused',
+            `Step "${stepKey}" is not a "release" verification for tag "${tag}" at ${revision}`
+          )
+        )
+    })
+
+    return Effect.gen(function* () {
+      const effects = yield* HostEffects
+
+      const error = yield* Effect.flip(
+        effects.verifyCommandRelease(lease, {
+          tag: 'v2.0.0',
+          revision: B,
+          branch: 'main',
+          preRunBranchHead: A,
+          preRunTags: { 'v1.0.0': A },
+          commandStatus: 'succeeded',
+          commandStep: 'other/step',
+          title: 'Release 2.0.0',
+          notes: 'Notes'
+        })
+      )
+
+      expect(error).toMatchObject({ code: 'step_refused' })
+      expect(calls.tagged).toBe(0)
+      expect(calls.listTags).toBe(0)
+      expect(calls.recordReleased).toHaveLength(0)
+      expect(calls.settled).toHaveLength(0)
+    }).pipe(Effect.provide(layer))
+  })
 })

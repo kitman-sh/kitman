@@ -8214,14 +8214,7 @@
             "enum": ["succeeded", "failed", "interrupted"]
           },
           "commandStep": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string"
           },
           "title": {
             "type": "string"
@@ -8263,7 +8256,17 @@
             ]
           }
         },
-        "required": ["tag", "revision", "branch", "preRunBranchHead", "preRunTags", "commandStatus", "title", "notes"],
+        "required": [
+          "tag",
+          "revision",
+          "branch",
+          "preRunBranchHead",
+          "preRunTags",
+          "commandStatus",
+          "commandStep",
+          "title",
+          "notes"
+        ],
         "additionalProperties": true
       },
       "definitions": {}
