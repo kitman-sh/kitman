@@ -35771,6 +35771,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -36166,6 +36168,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -57993,6 +57997,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -58388,6 +58394,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -89880,6 +89888,8 @@ false
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -90346,6 +90356,8 @@ false
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -94723,6 +94735,21 @@ null
 "required": [
 "kind",
 "sandbox"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"login_removed"
+]
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": false
 },

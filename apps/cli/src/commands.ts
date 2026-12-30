@@ -127,6 +127,7 @@ import {
   maxRunFileTextBytes,
   inputSourceWords,
   loopInputFields,
+  loginRemovedLine,
   noWebSearchLine,
   openNetworkIgnoredLine,
   privateHostsIgnoredLine,
@@ -343,6 +344,7 @@ import { reservedSecretRefusal } from '@kitman/agent-runtime/reserved-secrets'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
 import type { KitWorkUnit, ProgramSandbox } from '@kitman/agent-runtime/program-process'
 import type { LocalVerificationQueueServer } from '@kitman/agent-runtime/local-verification-queue'
+import { runnerLoginTexts } from '@kitman/agent-runtime/runner-logins'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
 import { scaffoldKit } from './scaffold'
@@ -5575,6 +5577,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             askAboutRefusedPush: rpcAskAboutRefusedPush(rpc),
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
+            logins: runnerLoginTexts({ dataDir: runnerDataDir, runnerId: input.runnerId }),
             holdConstraints: rpcHoldConstraints(rpc),
             get projectPlatforms() {
               return projectPlatformsNow()
@@ -7834,6 +7837,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return privateHostsIgnoredLine(event)
     case 'open_network_ignored':
       return openNetworkIgnoredLine(event)
+    case 'login_removed':
+      return loginRemovedLine
     case 'harness_error':
       return `harness error: ${event.text}`
     case 'lifecycle':

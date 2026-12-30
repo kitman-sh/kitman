@@ -2508,6 +2508,61 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  it.live('tells the Runner’s people once in a Run that its login was found in it', () =>
+    Effect.gen(function* () {
+      const secret = `${id}-login-secret`
+      const personal = `${runnerId}-personal`
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+      yield* run(launchStep(lease, 'build'))
+      yield* run(withStore(store => store.suspend(lease)))
+      const { attempt, unit } = yield* run(claimStepOf(admitted.id, { runner: personal }))
+
+      const update = (loginFound?: true) =>
+        RunService.use(
+          service =>
+            service.recordStepSessionUpdate?.({
+              attemptId: attempt.id,
+              credential: mintStepCredential(secret, {
+                stepAttemptId: attempt.id,
+                leaseId: unit.leaseId ?? '',
+                fencingToken: unit.fencingToken ?? ''
+              }),
+              secret,
+              kind: 'progress',
+              content: 'Working',
+              ...(loginFound === undefined ? undefined : { loginFound })
+            }) ?? Effect.die('SessionUpdates are not recorded')
+        )
+
+      const ofThisRun = and(
+        eq(notifications.subjectId, personal),
+        sql`${notifications.payloadJson}->>'problem' like ${`%${admitted.id}%`}`
+      )
+
+      const told = run(
+        withDb(db =>
+          db
+            .select({ recipient: notifications.recipientUserId, payload: notifications.payloadJson })
+            .from(notifications)
+            .where(ofThisRun)
+        )
+      )
+
+      // The other tests count what the people of this Runner were told.
+      yield* Effect.addFinalizer(() => run(withDb(db => db.delete(notifications).where(ofThisRun))))
+
+      yield* run(update())
+      expect(yield* told).toEqual([])
+
+      yield* run(update(true))
+      yield* run(update(true))
+      expect(yield* told).toEqual([
+        { recipient: 'user-1', payload: expect.objectContaining({ fix: expect.stringMatching(/revoke/iu) }) }
+      ])
+    }).pipe(Effect.scoped)
+  )
+
   it.live(
     'tells a shared Runner’s owners and admins once a UTC day that it keeps losing Steps, not after one loss',
     () =>

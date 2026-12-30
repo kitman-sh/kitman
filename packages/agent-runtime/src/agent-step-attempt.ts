@@ -91,6 +91,8 @@ export type AgentStepLaunch = {
   readonly secrets?: Readonly<Record<string, string>>
   /** For each of `secrets`, whose it is and the hosts its reference may be swapped for its value at. */
   readonly secretDestinations?: Readonly<Record<string, SecretDestination>>
+  /** Where the Harness's machine has the subscription login it runs on, which `kitman mcp` keeps out of what it sends. */
+  readonly loginFile?: string
   /** What is blocked for the Step, which its launch takes away from the Harness. */
   readonly policies?: BlockedPolicies
   /** A setup archive the brief's `kits` names, by digest, as Kitman stores it. */
@@ -290,6 +292,7 @@ export const prepareHarness = (input: {
         KITMAN_STEP_CREDENTIAL: input.agent.stepCredential,
         KITMAN_API_URL: input.agent.apiUrl,
         KITMAN_STEP_WORKSPACE: input.workspace,
+        ...(input.agent.loginFile === undefined ? undefined : { KITMAN_STEP_LOGIN_FILE: input.agent.loginFile }),
         ...(toolless
           ? { KITMAN_STEP_TOOLS: 'output' }
           : { KITMAN_STEP_SANDBOX: input.sandbox, KITMAN_STEP_LOG_DIR: attemptTempDirectory(configDir) }),

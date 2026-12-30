@@ -158,6 +158,8 @@ export const kitmanErrorClasses = [
   'LiveCallError',
   'LiveRpcError',
   'LocalVerificationQueueError',
+  'LoginInCommit',
+  'LoginInFailure',
   'LoopRouteConfigurationError',
   'LoopbackTunnelUnavailable',
   'ManifestInvalid',
