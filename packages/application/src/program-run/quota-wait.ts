@@ -211,11 +211,16 @@ export const liveHolds = (tx: Pick<Transaction, 'select'>, runnerIds: readonly s
         harness: runnerHarnessHolds.harness,
         model: runnerHarnessHolds.model,
         reason: runnerHarnessHolds.reason,
-        until: runnerHarnessHolds.until
+        until: runnerHarnessHolds.until,
+        wayIn: runnerHarnessHolds.wayIn
       })
       .from(runnerHarnessHolds)
       .where(and(inArray(runnerHarnessHolds.runnerId, [...runnerIds]), gt(runnerHarnessHolds.until, now))),
-    rows => rows.map(row => ({ ...row, until: row.until.toISOString() }) satisfies RunnerHarnessHold)
+    rows =>
+      rows.map(
+        ({ wayIn, ...row }) =>
+          ({ ...row, until: row.until.toISOString(), ...(wayIn === '' ? undefined : { wayIn }) }) satisfies RunnerHarnessHold
+      )
   )
 
 /**

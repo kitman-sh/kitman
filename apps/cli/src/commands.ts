@@ -41,6 +41,7 @@ import type {
   RunnerRescope,
   RunnerReplica,
   RunnerHarnessHoldEntry,
+  RunnerHarnessUsageEntry,
   RunnerCapabilities,
   ContextPackMode,
   FixFlowRecoveryAction,
@@ -3067,10 +3068,20 @@ function runnerCommand(args: readonly string[]) {
         )
       )
 
+      const usage = yield* client.listRunnerHarnessHolds(runner.id).pipe(
+        Effect.map(({ usage }) => usage),
+        // Kitman from before it kept usage, or an actor that may not read the Runner's holds.
+        Effect.catchIf(
+          error => error.status === 403 || error.status === 404,
+          () => Effect.undefined
+        )
+      )
+
       yield* printRows(
         [
           {
             ...runnerRow(shown),
+            ...(usage === undefined ? undefined : { usage: usageSummary(usage) }),
             ...room,
             ...(environments === undefined ? undefined : environmentsRow(environments)),
             ...(shown.unclaimedEnvironments === undefined
@@ -3273,7 +3284,12 @@ function runnerCommand(args: readonly string[]) {
 
       const response = yield* client.listRunnerHarnessHolds(runner.id)
 
-      return yield* printRows(response.items.map(harnessHoldRow), command.flags.json)
+      if (command.flags.json) return yield* printJson(response)
+      yield* printRows(response.items.map(harnessHoldRow), false)
+
+      return yield* response.usage === undefined || response.usage.length === 0
+        ? Effect.void
+        : Effect.andThen(Console.log(''), printRows(response.usage.map(harnessUsageRow), false))
     }
 
     if (command.action === 'attachments') {
@@ -10571,6 +10587,37 @@ function harnessHoldRow(hold: RunnerHarnessHoldEntry) {
     resets: hold.quotaResetsAt === undefined ? 'backoff' : 'as its provider said',
     since: hold.since
   }
+}
+
+/** A window as people name it: `5h`, `7d`, else its minutes. */
+const usageWindowName = (minutes: number) =>
+  minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`
+
+const usageHarnessName = (usage: RunnerHarnessUsageEntry) =>
+  `${usage.harness}${usage.model === '' ? '' : `/${usage.model}`}${usage.wayIn === undefined ? '' : ` (${usage.wayIn})`}`
+
+function harnessUsageRow(usage: RunnerHarnessUsageEntry) {
+  return {
+    harness: usage.harness,
+    model: usage.model === '' ? 'default' : usage.model,
+    wayIn: usage.wayIn ?? 'unknown',
+    window: usageWindowName(usage.windowMinutes),
+    used: `${Math.round(usage.usedPercent)}%`,
+    resets: usage.resetsAt,
+    read: usage.readAt
+  }
+}
+
+/** The Runner's usage on one line: each window's share used and when it resets. */
+function usageSummary(usage: readonly RunnerHarnessUsageEntry[]) {
+  if (usage.length === 0) return 'none reported'
+
+  return usage
+    .map(
+      window =>
+        `${usageHarnessName(window)} ${usageWindowName(window.windowMinutes)} ${Math.round(window.usedPercent)}% until ${window.resetsAt}`
+    )
+    .join('; ')
 }
 
 function replicaRow(replica: RunnerReplica) {

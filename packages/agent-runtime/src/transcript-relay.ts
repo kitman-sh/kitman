@@ -3,6 +3,8 @@ import {
   reportedModelName,
   tokensSpent,
   type AttemptTokens,
+  type HarnessUsage,
+  type HarnessUsageWindow,
   type RefusedNetworkHost,
   type TranscriptAppendEntry,
   type Redact,
@@ -321,6 +323,51 @@ export const codexRateLimits = (line: JsonValue | undefined): JsonObject | undef
     (RuntimeType.isJsonObject(limits.primary) || RuntimeType.isJsonObject(limits.secondary))
     ? limits
     : undefined
+}
+
+const usageWindow = (usedPercent: unknown, windowMinutes: unknown, resetsAt: unknown): HarnessUsageWindow[] =>
+  RuntimeType.isNumber(usedPercent) &&
+  RuntimeType.isNumber(windowMinutes) &&
+  RuntimeType.isNumber(resetsAt) &&
+  Number.isInteger(windowMinutes) &&
+  windowMinutes > 0
+    ? [
+        {
+          windowMinutes,
+          usedPercent: Math.min(100, Math.max(0, usedPercent)),
+          resetsAt: new Date(resetsAt * 1000).toISOString()
+        }
+      ]
+    : []
+
+const usageOf = (windows: HarnessUsageWindow[], readAt: Date): HarnessUsage | undefined =>
+  windows.length === 0 ? undefined : { windows, readAt: readAt.toISOString() }
+
+/** The used share, length and reset of each window in Codex's rate limits, from `codexRateLimits`. */
+export const codexUsage = (limits: JsonObject | undefined, readAt: Date): HarnessUsage | undefined =>
+  usageOf(
+    [limits?.primary, limits?.secondary].flatMap(window =>
+      RuntimeType.isJsonObject(window) ? usageWindow(window.used_percent, window.window_minutes, window.resets_at) : []
+    ),
+    readAt
+  )
+
+const claudeWindows = [
+  ['five_hour', 300],
+  ['seven_day', 10_080]
+] as const
+
+/** The windows of the `rate_limits` in Claude Code's status line input, and nothing else of it. */
+export const claudeStatusLineUsage = (input: JsonValue | undefined, readAt: Date): HarnessUsage | undefined => {
+  const limits = RuntimeType.isJsonObject(input) ? input.rate_limits : undefined
+
+  return usageOf(
+    claudeWindows.flatMap(([key, minutes]) => {
+      const window = RuntimeType.isJsonObject(limits) ? limits[key] : undefined
+      return RuntimeType.isJsonObject(window) ? usageWindow(window.used_percentage, minutes, window.resets_at) : []
+    }),
+    readAt
+  )
 }
 
 /** When the latest of Codex's full windows resets, from `codexRateLimits`. */
@@ -1692,6 +1739,8 @@ export const transcriptRelay = (input: {
     loginLost: Effect.sync(() => loginLost),
     /** Why the provider would not serve the Harness, once the session has said so. */
     refusal: Effect.sync(() => refusal),
+    /** What Codex's session last said of its usage windows. */
+    usage: Effect.map(Clock.currentTimeMillis, now => codexUsage(codexLimits, new Date(now))),
     /** What the session's last error step said, until the Harness went on past it. */
     harnessError: Effect.sync(() => harnessError),
     /** The model the session last named, when it is a bare model identifier. */

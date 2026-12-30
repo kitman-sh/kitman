@@ -10,6 +10,7 @@ import { Id, Timestamp } from './common'
 import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
 import { AttemptTokens } from './tokens'
+import { HarnessUsage } from './harness-usage'
 import { AgentSandboxNetwork } from './agent-sandbox-policy'
 import { BlockedNetworkHost, NetworkHost } from './network-host'
 import { BlockedPolicies } from './policy'
@@ -1479,6 +1480,8 @@ export const WorkUnitOutcome = Schema.Struct({
   tokens: Schema.optionalKey(AttemptTokens),
   /** The model an agent Step's Harness ran, as its session named it. */
   ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  /** What an agent Step's Harness was told of its usage, where its maker reports it. */
+  usage: Schema.optionalKey(HarnessUsage),
   failureSummary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))),
   /** A failure's cause on the Runner's own host, as the Runner found it, such as its disk being full. */
   hostCause: Schema.optionalKey(RunnerHostCause),
