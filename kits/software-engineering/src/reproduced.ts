@@ -41,9 +41,14 @@ const reproducePrompt = (task: string) =>
     reproducingCheckGuidance
   ].join('\n\n')
 
-const reproducedOnBranchPrompt = (task: string) =>
+const reproducedOnBranchPrompt = (task: string, targetMerged: string | undefined) =>
   [
     `An earlier Run already worked on fixing the bug in ${task}, on this branch.`,
+    ...(targetMerged === undefined
+      ? []
+      : [
+          `Kitman merged \`${targetMerged}\` into this branch before you started. If the reproducing test no longer fails on the current target without this branch's fix, give no \`revision\` so Kitman reports it instead of taking it for a fix.`
+        ]),
     'Find the commit on this branch where the test reproducing the bug was in place and the fix was not yet, and give it as `revision`. Change nothing.',
     'If no commit on the branch has the reproducing test without the fix, add a test that fails on the branch head now, change nothing else, and give no `revision`.',
     reproducingCheckGuidance
@@ -54,11 +59,15 @@ const ReproducingRevision = Schema.Struct({
   revision: Schema.optional(Schema.String)
 })
 
-const passedOnHeadPrompt = (check: typeof SuggestedCheck.Type, tree: string) =>
+const passedOnHeadPrompt = (check: typeof SuggestedCheck.Type, tree: string, targetMerged: string | undefined) =>
   [
-    `\`${check.name}\` passed on the branch head, tree ${tree}, so the head already holds the fix and is not the tree before it.`,
+    targetMerged === undefined
+      ? `\`${check.name}\` passed on the branch head, tree ${tree}, so the head already holds the fix and is not the tree before it.`
+      : `\`${check.name}\` passed on the branch head, tree ${tree}, after merging \`${targetMerged}\`, so either the head already holds the fix or the bug no longer fails on \`${targetMerged}\`.`,
     'Find the commit on this branch where the test reproducing the bug is in place and the fix is not yet, and give it as `revision`. Change nothing.',
-    'Give no `revision` only if no commit on the branch has that test without the fix.'
+    targetMerged === undefined
+      ? 'Give no `revision` only if no commit on the branch has that test without the fix.'
+      : `Give no \`revision\` if no commit on the branch has that test without the fix, or if it no longer fails on \`${targetMerged}\`.`
   ].join('\n\n')
 
 /**
@@ -69,7 +78,9 @@ export class Reproduced extends Schema.TaggedClass<Reproduced>()('Reproduced', {
   check: SuggestedCheck,
   /** The test the check runs, read from its command. */
   test: BoundTest,
-  base: VerifyResult
+  base: VerifyResult,
+  /** The target branch merged in before this check ran, when the reproduction no longer failed on it. */
+  passedOnTarget: Schema.optionalKey(Schema.String)
 }) {}
 
 /** What verify found before the change, less what its checks printed. */
@@ -108,10 +119,13 @@ export const reproduced = step('reproduced', {
     }),
     continuing: Schema.optional(Continuing).annotate({
       description: 'The earlier Run whose branch this one continues.'
+    }),
+    targetMerged: Schema.optional(Schema.String).annotate({
+      description: 'The target branch merged into the continued branch before this check ran.'
     })
   },
   success: Schema.Union([Reproduced, BaseVerified, NotNeeded]),
-  run: ({ words, outcome, domain, continuing }) =>
+  run: ({ words, outcome, domain, continuing, targetMerged }) =>
     Effect.gen(function* () {
       if (outcome === 'refactor')
         return new BaseVerified({ base: withoutOutput(yield* verify('verify', { tier: 'inner' })) })
@@ -121,7 +135,7 @@ export const reproduced = step('reproduced', {
       const task = taskOf(words)
 
       const written = yield* implementer('reproduce', {
-        prompt: continuing === undefined ? reproducePrompt(task) : reproducedOnBranchPrompt(task),
+        prompt: continuing === undefined ? reproducePrompt(task) : reproducedOnBranchPrompt(task, targetMerged),
         output: ReproducingTest,
         ...(domain === undefined ? undefined : { domain })
       })
@@ -202,12 +216,14 @@ export const reproduced = step('reproduced', {
       if (!passedOnHead) return found
 
       const { revision } = yield* implementer('before', {
-        prompt: passedOnHeadPrompt(found.check, found.base.tree),
+        prompt: passedOnHeadPrompt(found.check, found.base.tree, targetMerged),
         output: ReproducingRevision
       })
 
       return revision === undefined
-        ? found
+        ? targetMerged === undefined
+          ? found
+          : new Reproduced({ check: found.check, test: found.test, base: found.base, passedOnTarget: targetMerged })
         : yield* provenBy('verify-before', found.check, yield* runAt(revision)('verify-before', found.check), revision)
     })
 })
