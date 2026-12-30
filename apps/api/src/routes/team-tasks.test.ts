@@ -228,6 +228,7 @@ function testApp(
         resolve: input =>
           Effect.succeed(input.ref === task.key || input.ref === 'OLD-1' ? task.id : TaskId.make(input.ref)),
         getAll: input => Effect.succeed(input.taskIds.flatMap(taskId => (taskId === task.id ? [task] : []))),
+        projectedStatuses: unused,
         list: input =>
           input.teamId === task.team.id
             ? Effect.sync(() => {

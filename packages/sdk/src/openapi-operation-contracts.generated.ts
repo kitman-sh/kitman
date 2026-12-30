@@ -68710,6 +68710,438 @@ true
 "facts"
 ],
 "additionalProperties": false
+},
+"task": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"task"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"triage",
+"backlog",
+"unstarted",
+"started",
+"completed",
+"canceled",
+"duplicate",
+"needs-you"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": false
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"openQuestions": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"openQuestions"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": false
+},
+"runner": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"runner"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"online",
+"slowed",
+"needs-attention",
+"offline"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": false
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"openProblems": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"otherProcessesCpuPercent": {
+"type": "integer",
+"minimum": 0,
+"maximum": 100
+},
+"availableMemoryPercent": {
+"type": "integer",
+"minimum": 0,
+"maximum": 100
+}
+},
+"required": [
+"openProblems"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -159200,6 +159632,708 @@ true
 "title": {
 "type": "string"
 },
+"subject": {
+"type": "object",
+"properties": {
+"run": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"run"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"queued",
+"running",
+"paused",
+"needs_you",
+"blocked",
+"failed",
+"stopped",
+"succeeded",
+"partial"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": false
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"retries": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"queuePlace": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+},
+"ahead": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"loop": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string"
+},
+"title": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"title"
+],
+"additionalProperties": false
+},
+"runs": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"loop",
+"runs"
+],
+"additionalProperties": false
+}
+},
+"unseenWork": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"missing": {
+"type": "integer",
+"minimum": 1,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"retries"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": false
+},
+"task": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"task"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"triage",
+"backlog",
+"unstarted",
+"started",
+"completed",
+"canceled",
+"duplicate",
+"needs-you"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": false
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"openQuestions": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+}
+},
+"required": [
+"openQuestions"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": false
+},
+"runner": {
+"type": "object",
+"properties": {
+"entity": {
+"type": "string",
+"enum": [
+"runner"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"online",
+"slowed",
+"needs-attention",
+"offline"
+]
+},
+"role": {
+"type": "string",
+"enum": [
+"live",
+"attention",
+"warning",
+"error",
+"success",
+"stopped"
+]
+},
+"word": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string",
+"minLength": 1
+},
+"since": {
+"type": [
+"string",
+"null"
+],
+"format": "date-time"
+},
+"action": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"see-load"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open-runner"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"resume"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"answer"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"retry"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"complete"
+]
+},
+"missionId": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"kind",
+"missionId"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"release-now"
+]
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"missions": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"name": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"name"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"kind",
+"repoBindingId",
+"missions"
+],
+"additionalProperties": false
+}
+]
+},
+"facts": {
+"type": "object",
+"properties": {
+"openProblems": {
+"type": "integer",
+"minimum": 0,
+"maximum": 9007199254740991
+},
+"otherProcessesCpuPercent": {
+"type": "integer",
+"minimum": 0,
+"maximum": 100
+},
+"availableMemoryPercent": {
+"type": "integer",
+"minimum": 0,
+"maximum": 100
+}
+},
+"required": [
+"openProblems"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"entity",
+"kind",
+"role",
+"word",
+"since",
+"facts"
+],
+"additionalProperties": false
+}
+},
+"additionalProperties": false
+},
 "task": {
 "type": "object",
 "properties": {
@@ -160006,6 +161140,7 @@ true
 "key",
 "kind",
 "title",
+"subject",
 "askedBy",
 "askedAt"
 ],

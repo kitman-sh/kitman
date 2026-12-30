@@ -22,6 +22,7 @@ const question = (fields: Partial<Question> = {}): Question => ({
 
 const item = (fields: Partial<ReviewQueueItem> & Pick<ReviewQueueItem, 'kind' | 'key'>): ReviewQueueItem => ({
   title: 'Something',
+  subject: {},
   askedBy: { kind: 'run', name: 'Build', onBehalfOf: 'Ada' },
   askedAt: asked,
   run: { id: 'run-1', loopId: 'build', loopTitle: 'Build' },
