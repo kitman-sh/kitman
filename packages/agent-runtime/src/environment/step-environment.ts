@@ -3,7 +3,8 @@ import { redactCredentials } from '@kitman/core/redaction'
 import { inGib } from '@kitman/core/run-queue'
 import { secretPlaceholder, secretReference } from '@kitman/core/secret'
 import * as Effect from 'effect/Effect'
-import type * as Exit from 'effect/Exit'
+import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import type * as Path from 'effect/Path'
@@ -22,7 +23,7 @@ import { dockerHome } from '../docker-sandbox'
 import { EgressUnavailable } from '../egress/control'
 import type { EnvironmentSecrets } from '../egress/policy'
 import { CheckEnvironmentLost, endedBy, environmentRoot, environmentShell, lost } from '../environment-shell'
-import type { EnvironmentSnapshots, RunningPostgres, Snapshot, SnapshotOwner } from '../environment-snapshots'
+import { RunningPostgres, type EnvironmentSnapshots, type Snapshot, type SnapshotOwner } from '../environment-snapshots'
 import { harnessAdapter, type HarnessLaunch } from '../harness-adapters'
 import { herdrCoreThrough } from '../herdr-core-connection'
 import type { ContainerResourceBudget } from '../resource-budget'
@@ -34,7 +35,8 @@ import {
   type EnvironmentImage,
   type EnvironmentNetwork,
   type EnvironmentWork,
-  GiB
+  GiB,
+  noNetwork
 } from './engine'
 import type { EngineFiles } from './engine-files'
 import { environmentExec } from './environment-exec'
@@ -128,6 +130,79 @@ const guestHarnesses = 'harnesses'
 
 /** Outside the checkout, the config directory and the home, which are what is copied out of an Environment. */
 const guestLogin = '/opt/kitman-login' as const
+
+/** Signed note left inside a Run's idle Environment between Steps. */
+const runNoteFile = `${environmentRoot}/run` as const
+
+const runNoteMax = 64 * 1024
+
+const RunNote = Schema.Struct({
+  runId: Schema.String,
+  repoBindingId: Schema.optionalKey(Schema.String),
+  hasLogin: Schema.Boolean,
+  harness: Schema.String,
+  kitman: Schema.String,
+  env: Schema.Record(Schema.String, Schema.String),
+  postgres: Schema.optionalKey(RunningPostgres)
+})
+
+const RunNoteJson = Schema.fromJsonString(RunNote)
+
+/**
+ * Ends every process left behind by the previous Step in the Environment except system daemons, this script's own
+ * ancestors, and processes inside Docker/containerd cgroups (the project's services).
+ */
+const endStepProcesses = `set -u
+if [ -x "$1" ]; then "$1" server stop >/dev/null 2>&1 || :; fi
+ancestors=" "
+p=$$
+while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
+  ancestors="$ancestors$p "
+  p=$(sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null | cut -d' ' -f2 || echo 1)
+done
+is_engine_cmd() {
+  case "$1" in
+    *"/var/tmp/kitman-"[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-*) return 0 ;;
+  esac
+  return 1
+}
+targets() {
+  for d in /proc/[0-9]*; do
+    pid=\${d#/proc/}
+    [ "$pid" -gt 1 ] 2>/dev/null || continue
+    case "$ancestors" in *" $pid "*) continue ;; esac
+    cmd=$(tr '\\0' ' ' <"$d/cmdline" 2>/dev/null || :)
+    [ -n "$cmd" ] || continue
+    is_engine_cmd "$cmd" && continue
+    ppid=$(sed 's/^.*) //' "$d/stat" 2>/dev/null | cut -d' ' -f2 || echo 0)
+    if [ "$ppid" -gt 1 ] 2>/dev/null; then
+      pcmd=$(tr '\\0' ' ' <"/proc/$ppid/cmdline" 2>/dev/null || :)
+      is_engine_cmd "$pcmd" && continue
+    fi
+    cgroup=$(cat "$d/cgroup" 2>/dev/null || :)
+    case "$cgroup" in */docker/*|*/containerd/*|*docker-*) continue ;; esac
+    comm=$(cat "$d/comm" 2>/dev/null || :)
+    case "$comm" in
+      dockerd|containerd|containerd-shim*|docker-proxy|dnsmasq|runc|smolvm*) continue ;;
+      sudo)
+        case "$cmd" in *kitman-environment*) continue ;; esac
+        ;;
+    esac
+    echo "$pid"
+  done
+}
+for pid in $(targets); do kill -TERM "$pid" 2>/dev/null || :; done
+i=0
+while [ "$i" -lt 10 ]; do
+  rem=$(targets)
+  [ -z "$rem" ] && exit 0
+  sleep 0.05
+  i=$((i + 1))
+done
+for pid in $(targets); do kill -KILL "$pid" 2>/dev/null || :; done`
+
+/** Removes the previous Step's checkout, config, and session files while keeping installed packages and shared harnesses. */
+const cleanStepFiles = `rm -rf "$1/checkout-1" "$1/checkout-1.change" "$1/checkout-1.checkpoint-"* "$1/git" "$1/newer" "$1/checkout-state" "$1/step" "$1/step-next" "$1/parts" "$1/parked" "$2/.claude/projects"`
 
 const lossPrefix = 'environment_lost: '
 
@@ -466,10 +541,83 @@ export const openStepEnvironment = (
     const { session } = step.launch
     const parkedIn = session?.parkedIn
     const isWorking = parkedIn?.isWorking === true
+    let isRunEnvironment = false
+    let keepAfterFinish = true
 
-    const { environment, checkout, harness, kitman, env, postgres } = yield* parkedIn === undefined
-      ? Effect.tap(made, ({ environment }) => giveSecrets(environment))
-      : keptIn(parkedIn)
+    const readRunNote = (environment: string) =>
+      engine.readFile(environment, runNoteFile, runNoteMax).pipe(
+        Effect.map(bytes => environments.signed(environment, new TextDecoder().decode(bytes))),
+        Effect.catchTags({
+          EnvironmentFileMissing: () => Effect.undefined,
+          EnvironmentFileTooLarge: () => Effect.undefined
+        }),
+        Effect.mapError(endedBy),
+        Effect.flatMap(text =>
+          text === undefined
+            ? Effect.undefined
+            : Schema.decodeEffect(RunNoteJson)(text).pipe(Effect.orElseSucceed(() => undefined))
+        )
+      )
+
+    const reusedForRun = Effect.gen(function* () {
+      const taken = yield* environments.takeForRun({
+        runId: step.runId,
+        workUnitId: step.attemptId,
+        repoBindingId: step.repoBindingId,
+        hasLogin: subscription !== undefined
+      })
+
+      if (taken === undefined) return undefined
+      const { id } = taken
+      const note = yield* readRunNote(id)
+
+      if (
+        note === undefined ||
+        note.runId !== step.runId ||
+        note.repoBindingId !== step.repoBindingId ||
+        note.hasLogin !== (subscription !== undefined)
+      ) {
+        yield* environments.discard(id)
+
+        return undefined
+      }
+
+      isRunEnvironment = true
+      yield* lost(engine.setNetwork(id, network))
+      yield* giveSecrets(id)
+      yield* own(
+        id,
+        'rm -rf "$1/checkout-1" "$1/checkout-1.change" "$1/checkout-1.checkpoint-"* "$1/git" "$1/newer" "$1/checkout-state" "$1/step" "$1/step-next" "$1/parts" "$1/parked"',
+        environmentRoot
+      )
+      const checkout = yield* stepCheckoutIn(engine, shell, id, step.worktree).bring()
+
+      return {
+        environment: id,
+        checkout,
+        harness: note.harness,
+        kitman: note.kitman,
+        env: note.env,
+        postgres: note.postgres
+      }
+    })
+
+    const claimMade = Effect.tap(made, ({ environment }) =>
+      Effect.gen(function* () {
+        yield* giveSecrets(environment)
+        isRunEnvironment = yield* environments.tryClaimForRun(step.runId, environment)
+      })
+    )
+
+    const claimParked = (parked: ParkedStep) =>
+      Effect.tap(keptIn(parked), ({ environment }) =>
+        Effect.map(environments.tryClaimForRun(step.runId, environment), claimed => {
+          isRunEnvironment = claimed
+        })
+      )
+
+    const { environment, checkout, harness, kitman, env, postgres } =
+      parkedIn !== undefined ? yield* claimParked(parkedIn) : ((yield* reusedForRun) ?? (yield* claimMade))
 
     const memoryMib =
       (yield* lost(engine.list({ runnerId: step.runnerId, kind: 'agent', workUnitId: step.attemptId }))).find(
@@ -551,7 +699,7 @@ export const openStepEnvironment = (
     // The core has to outlive each connection to it, so none of them may be what starts it.
     yield* own(environment, '"$1" ls --json >/dev/null 2>&1', herdrCore)
 
-    yield* Effect.forkScoped(
+    const secretsFiber = yield* Effect.forkScoped(
       followSecrets(engine, environment, { secrets: step.secrets, applied, given: withCredential })
     )
 
@@ -620,7 +768,44 @@ export const openStepEnvironment = (
           return yield* environments.park(environment)
         }
 
-        yield* environments.isKept(environment) || isLeft(exit) ? checkpointsRead(undefined) : finished
+        if (environments.isKept(environment) || isLeft(exit)) return yield* checkpointsRead(undefined)
+
+        yield* finished
+
+        if (isFinished && isRunEnvironment && keepAfterFinish && Exit.isSuccess(exit)) {
+          yield* Fiber.interrupt(secretsFiber)
+          yield* executed(environment, {
+            command: ['sh', '-c', endStepProcesses, 'sh', herdrCore],
+            user: '0'
+          })
+          yield* own(environment, cleanStepFiles, environmentRoot, guestHome)
+
+          const note = {
+            runId: step.runId,
+            ...(step.repoBindingId === undefined ? undefined : { repoBindingId: step.repoBindingId }),
+            hasLogin: subscription !== undefined,
+            harness,
+            kitman,
+            env,
+            ...(parkedPostgres === undefined ? undefined : { postgres: parkedPostgres })
+          }
+
+          const noteText = yield* Effect.orDie(Schema.encodeEffect(RunNoteJson)(note))
+          yield* lost(
+            engine.writeFile(
+              environment,
+              runNoteFile,
+              new TextEncoder().encode(environments.sign(environment, noteText))
+            )
+          )
+          yield* lost(engine.setSecrets(environment, {}))
+          yield* lost(engine.setNetwork(environment, noNetwork))
+          yield* environments.idleForRun(environment, {
+            runId: step.runId,
+            repoBindingId: step.repoBindingId,
+            hasLogin: subscription !== undefined
+          })
+        }
       }).pipe(
         Effect.catch(error =>
           Effect.andThen(
@@ -758,6 +943,10 @@ export const openStepEnvironment = (
           ),
           onceOpened
         ),
+      /** Marks this Environment to be deleted after `finish` rather than kept idle for the Run. */
+      discardAfterFinish: Effect.sync(() => {
+        keepAfterFinish = false
+      }),
       /** Brings what the agent wrote and changed to this machine, once; nothing of the Step may run in it any more. */
       finish: Effect.uninterruptible(
         Effect.andThen(

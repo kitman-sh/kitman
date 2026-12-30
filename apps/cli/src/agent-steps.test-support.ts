@@ -223,7 +223,10 @@ export const agentStepsOn = Effect.gen(function* () {
       portOf
     )
 
-    const running = Effect.map(engine.list({ runnerId, kind: 'agent' }), ([environment]) => environment?.id ?? '')
+    const running = Effect.map(
+      engine.list({ runnerId, kind: 'agent', workUnitId: work.id }),
+      ([environment]) => environment?.id ?? ''
+    )
 
     const model = yield* fakeClaudeModel(calls, {
       address,
@@ -312,6 +315,8 @@ export const agentStepsOn = Effect.gen(function* () {
             launch: {
               brief: step.brief,
               stepCredential: step.stepCredential,
+              ...(step.secrets === undefined ? undefined : { secrets: step.secrets }),
+              ...(step.secretDestinations === undefined ? undefined : { secretDestinations: step.secretDestinations }),
               apiUrl,
               kitmanMcp: { command: onThisMachine(mounted.kitman), args: ['mcp', 'run'] },
               preflight: mcp =>

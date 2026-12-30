@@ -1585,7 +1585,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           if (waitForMemory) yield* environment.endedForMemoryHandedOn
         } else yield* environment.requireRunning(isHarness)
 
-        return yield* environment.finish.pipe(
+        return yield* (outcome.status === 'failed' ? environment.discardAfterFinish : Effect.void).pipe(
+          Effect.andThen(environment.finish),
           Effect.as(outcome),
           Effect.catchTag('ChangeNotBroughtBack', error =>
             outcome.status === 'settled'

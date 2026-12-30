@@ -1126,4 +1126,222 @@ describe('an Environment for a Step', () => {
       expect(parkedIn?.postgres).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.effect(
+    'reuses a Run Environment across Steps, pauses after 2 minutes, resumes with its network, clears previous Step references, and assigns to each Step',
+    () =>
+      Effect.gen(function* () {
+        const memory = makeInMemoryEngine()
+        const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+        const fs = yield* FileSystem.FileSystem
+        const programs = yield* temporaryDirectory
+        yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+        const worktree = yield* temporaryDirectory
+        const envLayer = ConfigProvider.fromEnv({ env: { PATH: programs } })
+
+        let resumedCount = 0
+        let trustCount = 0
+        const assigned: { readonly id: string; readonly workUnitId: string | undefined }[] = []
+
+        const spied: EngineValue = {
+          ...engine,
+          trust: (id, cert) =>
+            Effect.suspend(() => {
+              trustCount += 1
+
+              return engine.trust(id, cert)
+            }),
+          resume: id =>
+            Effect.suspend(() => {
+              resumedCount += 1
+
+              return engine.resume(id)
+            }),
+          assign: (id, work) =>
+            Effect.suspend(() => {
+              assigned.push({ id, workUnitId: work.workUnitId })
+
+              return engine.assign(id, work)
+            })
+        }
+
+        const environments = makeCheckEnvironments({ engine: spied, runnerId: 'runner-1', noteKey: 'note-key' })
+
+        const openFor = (
+          attemptId: string,
+          secrets: SubscriptionRef.SubscriptionRef<EnvironmentSecrets>,
+          overrides: {
+            readonly repoBindingId?: string
+            readonly runId?: string
+            readonly hosts?: readonly string[]
+            readonly wayIn?: 'api_key' | 'subscription'
+          } = {}
+        ) =>
+          openStepEnvironment(
+            {
+              engine: spied,
+              files: engineFiles('/nowhere', 'runner-1'),
+              environments,
+              certificate: Effect.succeed('certificate of runner-1'),
+              harnesses: mountedHarnesses,
+              budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
+              image: kitmanTestImage
+            },
+            {
+              runnerId: 'runner-1',
+              attemptId,
+              runId: overrides.runId ?? 'run-1',
+              repoBindingId: overrides.repoBindingId,
+              worktree,
+              configDir: '/nowhere/config',
+              policy: {
+                network: { hosts: [...(overrides.hosts ?? [])] },
+                privateHosts: [],
+                blockedHosts: [],
+                writablePaths: []
+              },
+              secrets,
+              launch: {
+                brief: { stepAttemptId: attemptId, harness: 'claude', prompt: 'Do the Task.', outputSchema: {} },
+                stepCredential: `ksa1.${attemptId}`,
+                apiUrl: 'https://kitman.test',
+                kitmanMcp: { command: 'kitman', args: ['mcp', 'run'] },
+                preflight: () => Effect.void,
+                ...(overrides.wayIn === undefined ? undefined : { wayIn: overrides.wayIn })
+              }
+            }
+          ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, envLayer))
+
+        const secrets1 = yield* SubscriptionRef.make<EnvironmentSecrets>({
+          'secret://team/STEP_ONE_ONLY': { value: 'one', hosts: ['one.example.com'] }
+        })
+
+        // Step 1 finishes cleanly -> kept idle for the Run with Step 1's secrets cleared.
+        const env1Id = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const env = yield* openFor('attempt-1', secrets1, {
+              repoBindingId: 'repo-1',
+              hosts: ['one.example.com']
+            })
+
+            const [listed] = yield* engine.list({ runnerId: 'runner-1' })
+            expect(memory.secrets.get(listed?.id ?? '')).toEqual({
+              'secret://runner/step-attempt-1': { value: 'ksa1.attempt-1', hosts: ['kitman.test'] },
+              'secret://team/STEP_ONE_ONLY': { value: 'one', hosts: ['one.example.com'] }
+            })
+            yield* env.finish
+
+            return listed?.id ?? ''
+          })
+        )
+
+        expect(memory.secrets.get(env1Id)).toEqual({})
+        expect(memory.spec(env1Id)?.network).toEqual({ allowed: [], blocked: [] })
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: env1Id, state: 'running' }])
+
+        // Updating Step 1's SubscriptionRef after Step 1 ended must not re-apply secrets to the idle Environment.
+        yield* SubscriptionRef.set(secrets1, {
+          'secret://team/STEP_ONE_ONLY': { value: 'leaked', hosts: ['one.example.com'] }
+        })
+        yield* TestClock.adjust('1 second')
+        expect(memory.secrets.get(env1Id)).toEqual({})
+
+        // Paused after 2 minutes idle (not before).
+        yield* TestClock.adjust('118 seconds')
+        yield* environments.sweep(
+          () => Effect.succeed([]),
+          () => Effect.succeed([])
+        )
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: env1Id, state: 'running' }])
+
+        yield* TestClock.adjust('1 second')
+        yield* environments.sweep(
+          () => Effect.succeed([]),
+          () => Effect.succeed([])
+        )
+        expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: env1Id, state: 'paused' }])
+
+        // Step 2 reuses env1: resumed, reassigned to attempt-2, skips trust, and holds only Step 2's references.
+        const secrets2 = yield* SubscriptionRef.make<EnvironmentSecrets>({
+          'secret://team/STEP_TWO_ONLY': { value: 'two', hosts: ['two.example.com'] }
+        })
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const env2 = yield* openFor('attempt-2', secrets2, {
+              repoBindingId: 'repo-1',
+              hosts: ['two.example.com']
+            })
+
+            const listed = yield* engine.list({ runnerId: 'runner-1' })
+            expect(listed).toMatchObject([{ id: env1Id, state: 'running', work: { workUnitId: 'attempt-2' } }])
+            expect(resumedCount).toBe(1)
+            expect(trustCount).toBe(1)
+            expect(assigned).toEqual([{ id: env1Id, workUnitId: 'attempt-2' }])
+            expect(memory.spec(env1Id)?.network).toEqual({
+              allowed: ['two.example.com'],
+              blocked: []
+            })
+            expect(memory.secrets.get(env1Id)).toEqual({
+              'secret://runner/step-attempt-2': { value: 'ksa1.attempt-2', hosts: ['kitman.test'] },
+              'secret://team/STEP_TWO_ONLY': { value: 'two', hosts: ['two.example.com'] }
+            })
+
+            // Concurrent Step 3 starts while Step 2 works -> gets a fresh Environment, deleted when Step 3 ends.
+            const secrets3 = yield* SubscriptionRef.make<EnvironmentSecrets>({})
+            yield* Effect.scoped(
+              Effect.gen(function* () {
+                const env3 = yield* openFor('attempt-3', secrets3, { repoBindingId: 'repo-1' })
+                const both = yield* engine.list({ runnerId: 'runner-1' })
+                expect(both).toHaveLength(2)
+                yield* env3.finish
+              })
+            )
+
+            // Concurrent Environment deleted; Run's Environment still active.
+            expect(yield* engine.list({ runnerId: 'runner-1' })).toMatchObject([{ id: env1Id, state: 'running' }])
+
+            // Different repoBindingId does not reuse the Run's Environment.
+            yield* env2.finish
+          })
+        )
+
+        // Failed Step with discardAfterFinish deletes its Environment instead of keeping it.
+        const secretsFail = yield* SubscriptionRef.make<EnvironmentSecrets>({})
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const envFail = yield* openFor('attempt-fail', secretsFail, {
+              runId: 'run-fail',
+              repoBindingId: 'repo-1'
+            })
+
+            yield* envFail.discardAfterFinish
+            yield* envFail.finish
+          })
+        )
+
+        expect(yield* engine.list({ runnerId: 'runner-1', runId: 'run-fail' })).toEqual([])
+
+        // Deleting the Run's paused Environment causes the next Step to start cleanly in a fresh Environment.
+        yield* TestClock.adjust('2 minutes')
+        yield* environments.sweep(
+          () => Effect.succeed([]),
+          () => Effect.succeed([])
+        )
+        expect(yield* engine.list({ runnerId: 'runner-1', runId: 'run-1' })).toMatchObject([
+          { id: env1Id, state: 'paused' }
+        ])
+        yield* engine.remove(env1Id)
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const env4 = yield* openFor('attempt-4', secrets2, { repoBindingId: 'repo-1' })
+            const [fresh] = yield* engine.list({ runnerId: 'runner-1', runId: 'run-1' })
+            expect(fresh?.id).not.toBe(env1Id)
+            expect(fresh?.work.workUnitId).toBe('attempt-4')
+            yield* env4.finish
+          })
+        )
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })
