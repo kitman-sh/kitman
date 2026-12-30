@@ -474,6 +474,7 @@ async function remove() {
         />
         <RunnerDefaultHarness :runner="runner" :can-choose="canManage" />
         <RunnerHarnessHolds :runner="runner" :can-clear="canManage" />
+        <RunnerEmbedders :runner="runner" />
         <template v-if="!runner.container">
           <USwitch
             :model-value="runner.automaticUpdates"

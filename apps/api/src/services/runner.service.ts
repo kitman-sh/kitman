@@ -14,6 +14,7 @@ import {
   claimCapabilities,
   RunnerCapabilitiesUpdate as RunnerCapabilitiesUpdateSchema,
   DefaultRunnerHeartbeatStaleAfterSeconds,
+  MaxEmbedderDimensions,
   mergeContainersOutsideSlice,
   type HeldVerification,
   type RefusedPush,
@@ -105,6 +106,8 @@ import {
   type RunnerTeamGrantDeleteResult,
   type RunnerTeamGrantList,
   type RunnerHarnessHoldClearResult,
+  type RunnerEmbedderReport,
+  type RunnerEmbedderStatusList,
   type RunnerHarnessHoldList,
   type RunnerLogin,
   type RunnerLoginHarness,
@@ -183,7 +186,9 @@ import {
 } from '@kitman/core'
 import {
   auditEvents,
+  runnerEmbedderReports,
   runnerHarnessHolds,
+  workspaceEmbedderSpaces,
   runnerLogins,
   runnerTeamGrants,
   runnerWorkspaceAttachments,
@@ -204,7 +209,25 @@ import {
   tasks,
   type ProgramStepLaunch
 } from '@kitman/db'
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, not, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  not,
+  notInArray,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
@@ -529,6 +552,8 @@ export interface RunnerServiceValue {
   ) => Effect.Effect<RunnerTeamGrantDeleteResult, Error>
   /** The Harnesses the Runner launches no Step on until their hold ends. */
   readonly listHarnessHolds?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerHarnessHoldList, Error>
+  /** Embedders reported by each replica of this Runner, with each replica's online status. */
+  readonly listEmbedders?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerEmbedderStatusList, Error>
   /** Ends a Harness's holds on the Runner, for every model, such as once it is logged in again. */
   readonly clearHarnessHold?: (
     actor: ActorContext,
@@ -1475,6 +1500,151 @@ function assertSafeCapabilities(capabilities: RunnerCapabilities) {
   if (forbiddenPath !== undefined)
     throw new BadRequestError(`Runner capabilities must not contain secrets or local paths: ${forbiddenPath}`)
 }
+
+const isCatalogableEmbedderSpace = (report: { readonly dimensions: number }) =>
+  report.dimensions >= 1 && report.dimensions <= MaxEmbedderDimensions
+
+/** Upserts valid reported embedder spaces into the catalogue for each served Workspace. */
+const upsertWorkspaceEmbedderSpaces = (
+  transactionDb: LiveEventTransactionDb,
+  workspaceIds: readonly string[],
+  reports: readonly Pick<RunnerEmbedderReport, 'spaceKey' | 'model' | 'revision' | 'dimensions'>[],
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const uniqueWorkspaces = [...new Set(workspaceIds)]
+
+    const catalogable = [
+      ...new Map(reports.flatMap(r => (isCatalogableEmbedderSpace(r) ? [[r.spaceKey, r]] : []))).values()
+    ]
+
+    if (uniqueWorkspaces.length === 0 || catalogable.length === 0) return
+
+    for (const workspaceId of uniqueWorkspaces)
+      for (const space of catalogable)
+        yield* transactionDb
+          .insert(workspaceEmbedderSpaces)
+          .values({
+            workspaceId,
+            spaceKey: space.spaceKey,
+            model: space.model,
+            revision: space.revision,
+            dimensions: space.dimensions,
+            firstSeenAt: now,
+            lastSeenAt: now
+          })
+          .onConflictDoUpdate({
+            target: [workspaceEmbedderSpaces.workspaceId, workspaceEmbedderSpaces.spaceKey],
+            set: {
+              model: space.model,
+              revision: space.revision,
+              dimensions: space.dimensions,
+              lastSeenAt: now
+            }
+          })
+  })
+
+/**
+ * Drops any catalogued space in each Workspace that no Runner owned by or attached to that Workspace currently
+ * reports via any of its replicas.
+ */
+const reconcileWorkspaceEmbedderSpaces = (transactionDb: LiveEventTransactionDb, workspaceIds: readonly string[]) =>
+  Effect.gen(function* () {
+    for (const workspaceId of new Set(workspaceIds)) {
+      const ownRunners = transactionDb
+        .select({ id: runners.id })
+        .from(runners)
+        .where(eq(runners.workspaceId, workspaceId))
+
+      const attachedRunners = transactionDb
+        .select({ id: runnerWorkspaceAttachments.runnerId })
+        .from(runnerWorkspaceAttachments)
+        .where(eq(runnerWorkspaceAttachments.workspaceId, workspaceId))
+
+      const reportedSpaces = yield* transactionDb
+        .selectDistinct({ spaceKey: runnerEmbedderReports.spaceKey })
+        .from(runnerEmbedderReports)
+        .innerJoin(runnerReplicas, eq(runnerEmbedderReports.replicaId, runnerReplicas.id))
+        .where(
+          and(
+            gte(runnerEmbedderReports.dimensions, 1),
+            lte(runnerEmbedderReports.dimensions, MaxEmbedderDimensions),
+            or(inArray(runnerReplicas.runnerId, ownRunners), inArray(runnerReplicas.runnerId, attachedRunners))
+          )
+        )
+
+      if (reportedSpaces.length === 0)
+        yield* transactionDb.delete(workspaceEmbedderSpaces).where(eq(workspaceEmbedderSpaces.workspaceId, workspaceId))
+      else
+        yield* transactionDb.delete(workspaceEmbedderSpaces).where(
+          and(
+            eq(workspaceEmbedderSpaces.workspaceId, workspaceId),
+            notInArray(
+              workspaceEmbedderSpaces.spaceKey,
+              reportedSpaces.map(row => row.spaceKey)
+            )
+          )
+        )
+    }
+  })
+
+/** Replaces one replica's embedder report rows and catalogues any valid spaces for every Workspace its Runner serves. */
+const replaceReplicaEmbedderReports = (
+  transactionDb: LiveEventTransactionDb,
+  runner: Pick<RunnerRow, 'id' | 'workspaceId'>,
+  replicaId: string,
+  embedders: readonly RunnerEmbedderReport[],
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const [replica] = yield* transactionDb
+      .select({ id: runnerReplicas.id })
+      .from(runnerReplicas)
+      .where(
+        and(
+          eq(runnerReplicas.id, replicaId),
+          eq(runnerReplicas.runnerId, runner.id),
+          eq(runnerReplicas.workspaceId, runner.workspaceId)
+        )
+      )
+      .limit(1)
+
+    if (replica === undefined) return
+
+    yield* transactionDb.delete(runnerEmbedderReports).where(eq(runnerEmbedderReports.replicaId, replicaId))
+
+    if (embedders.length === 0) return
+
+    yield* transactionDb.insert(runnerEmbedderReports).values(
+      embedders.map(embedder => ({
+        id: createId(),
+        replicaId,
+        workspaceId: runner.workspaceId,
+        spaceKey: embedder.spaceKey,
+        model: embedder.model,
+        revision: embedder.revision,
+        dimensions: embedder.dimensions,
+        maxInputs: embedder.maxInputs,
+        routeKind: embedder.route.kind,
+        routeHost: embedder.route.host,
+        status: embedder.status,
+        reason: embedder.reason ?? null,
+        reportedAt: now
+      }))
+    )
+
+    const attached = yield* transactionDb
+      .select({ workspaceId: runnerWorkspaceAttachments.workspaceId })
+      .from(runnerWorkspaceAttachments)
+      .where(eq(runnerWorkspaceAttachments.runnerId, runner.id))
+
+    yield* upsertWorkspaceEmbedderSpaces(
+      transactionDb,
+      [runner.workspaceId, ...attached.map(row => row.workspaceId)],
+      embedders,
+      now
+    )
+  })
 
 function foregroundOwnerUserId(actor: ActorContext) {
   if (actor.actorType === 'human') return actor.userId
@@ -4046,7 +4216,17 @@ export const RunnerServiceLive = Layer.effect(
           yield* liveEvents.withTransaction(({ db: transactionDb, append }) =>
             Effect.gen(function* () {
               const now = yield* currentDate
+
+              const attached = yield* transactionDb
+                .select({ workspaceId: runnerWorkspaceAttachments.workspaceId })
+                .from(runnerWorkspaceAttachments)
+                .where(eq(runnerWorkspaceAttachments.runnerId, runnerId))
+
               yield* transactionDb.delete(runners).where(eq(runners.id, runnerId))
+              yield* reconcileWorkspaceEmbedderSpaces(transactionDb, [
+                runner.workspaceId,
+                ...attached.map(row => row.workspaceId)
+              ])
               yield* revokeRunnerIdentity(transactionDb, runner, now)
 
               // A Runner never provisioned has no machine to stop.
@@ -4311,6 +4491,67 @@ export const RunnerServiceLive = Layer.effect(
               since: row.createdAt.toISOString()
             }))
           } satisfies RunnerHarnessHoldList
+        }),
+      listEmbedders: (actor, runnerId) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireOperatorOrRunner(actor, runner)
+          const now = yield* currentDate
+
+          const replicas = yield* db
+            .select()
+            .from(runnerReplicas)
+            .where(and(eq(runnerReplicas.runnerId, runnerId), eq(runnerReplicas.workspaceId, runner.workspaceId)))
+            .orderBy(desc(runnerReplicas.updatedAt), desc(runnerReplicas.id))
+
+          const reports =
+            replicas.length === 0
+              ? []
+              : yield* db
+                  .select()
+                  .from(runnerEmbedderReports)
+                  .where(
+                    and(
+                      inArray(
+                        runnerEmbedderReports.replicaId,
+                        replicas.map(replica => replica.id)
+                      ),
+                      eq(runnerEmbedderReports.workspaceId, runner.workspaceId)
+                    )
+                  )
+                  .orderBy(asc(runnerEmbedderReports.model), asc(runnerEmbedderReports.revision))
+
+          const byReplica = new Map<string, typeof reports>()
+
+          for (const report of reports) {
+            const list = byReplica.get(report.replicaId)
+
+            if (list === undefined) byReplica.set(report.replicaId, [report])
+            else list.push(report)
+          }
+
+          return {
+            runnerId: runner.id,
+            replicas: replicas.map(replica => ({
+              replicaId: replica.id,
+              replicaName: replica.name,
+              online: heartbeatLive(replica.lastHeartbeatAt, now),
+              ...(replica.lastHeartbeatAt === null
+                ? undefined
+                : { lastHeartbeatAt: replica.lastHeartbeatAt.toISOString() }),
+              embedders: (byReplica.get(replica.id) ?? []).map(report => ({
+                spaceKey: report.spaceKey,
+                model: report.model,
+                revision: report.revision,
+                dimensions: report.dimensions,
+                maxInputs: report.maxInputs,
+                route: { kind: report.routeKind, host: report.routeHost },
+                status: report.status,
+                ...(report.reason === null ? undefined : { reason: report.reason }),
+                reportedAt: report.reportedAt.toISOString()
+              }))
+            }))
+          } satisfies RunnerEmbedderStatusList
         }),
       clearHarnessHold: (actor, runnerId, harness) =>
         Effect.gen(function* () {
@@ -4611,6 +4852,19 @@ export const RunnerServiceLive = Layer.effect(
                   entityId: runnerId,
                   metadata: { runnerId, attachedWorkspaceId: input.workspaceId }
                 })
+
+              const existingReports = yield* transactionDb
+                .select({
+                  spaceKey: runnerEmbedderReports.spaceKey,
+                  model: runnerEmbedderReports.model,
+                  revision: runnerEmbedderReports.revision,
+                  dimensions: runnerEmbedderReports.dimensions
+                })
+                .from(runnerEmbedderReports)
+                .innerJoin(runnerReplicas, eq(runnerEmbedderReports.replicaId, runnerReplicas.id))
+                .where(eq(runnerReplicas.runnerId, runnerId))
+
+              yield* upsertWorkspaceEmbedderSpaces(transactionDb, [input.workspaceId], existingReports, now)
               yield* append(
                 runnerLiveEvent({
                   time: now,
@@ -4666,6 +4920,8 @@ export const RunnerServiceLive = Layer.effect(
                 .returning({ workspaceId: runnerWorkspaceAttachments.workspaceId })
 
               if (deleted.length === 0) return false
+
+              yield* reconcileWorkspaceEmbedderSpaces(transactionDb, [workspaceId])
 
               for (const audited of [runner.workspaceId, workspaceId])
                 yield* recordAuditEvent(transactionDb, {
@@ -5096,6 +5352,16 @@ export const RunnerServiceLive = Layer.effect(
                 .returning()
 
               if (!updated) return yield* new NotFoundError('Runner not found')
+
+              if (input.runnerReplicaId !== undefined && input.capabilities?.embedders !== undefined)
+                yield* replaceReplicaEmbedderReports(
+                  transactionDb,
+                  updated,
+                  input.runnerReplicaId,
+                  input.capabilities.embedders,
+                  now
+                )
+
               yield* notifyOpenedProblems(transactionDb, updated, lockedRunner.problemsJson)
 
               if (adopted !== undefined)

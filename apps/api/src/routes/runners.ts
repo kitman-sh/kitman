@@ -28,6 +28,7 @@ import {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerEmbedderStatusList,
   RunnerHarnessHoldClearResult,
   RunnerHarnessHoldList,
   RunnerLogin,
@@ -648,6 +649,28 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
     {
       params: standard(Schema.Struct({ runnerId: Schema.String, teamId: Schema.String })),
       response: { 200: standardResponse(RunnerTeamGrantDeleteResult) }
+    }
+  )
+  .get(
+    '/runners/:runnerId/embedders',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.listEmbedders === undefined)
+            return yield* new InternalError({ message: 'Runner embedder status is unavailable' })
+
+          return yield* service.listEmbedders(actor, params.runnerId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      response: { 200: standardResponse(RunnerEmbedderStatusList) }
     }
   )
   .get(

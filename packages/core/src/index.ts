@@ -64,6 +64,8 @@ export * from './execution-backend'
 
 export * from './runner'
 
+export * from './embedder'
+
 export * from './runner-environment'
 
 export * from './runner-size'

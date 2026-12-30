@@ -3,6 +3,7 @@ import type {
   Runner,
   RunnerCreate,
   RunnerActivityList,
+  RunnerEmbedderStatusList,
   RunnerHarnessHoldClearResult,
   RunnerHarnessHoldList,
   RunnerList,
@@ -70,6 +71,24 @@ export function useRunnerSettingsHistoryQuery(runnerId: Ref<string>) {
       kitmanRequest('listRunnerSettingsHistory', client.listRunnerSettingsHistory(runnerId.value), signal),
     retry: false
   })
+}
+
+export function useRunnerEmbeddersQuery(runnerId: Ref<string>) {
+  const config = useRuntimeConfig()
+  const client = createKitmanClient(config.public.kitmanApiBaseUrl)
+
+  return useQuery<RunnerEmbedderStatusList>({
+    queryKey: computed(() => runnerEmbeddersQueryKey(runnerId.value)),
+    enabled: useHydratedQueryEnabled(() => runnerId.value.length > 0),
+    queryFn: ({ signal }) => kitmanRequest('listRunnerEmbedders', client.listRunnerEmbedders(runnerId.value), signal),
+    retry: false,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false
+  })
+}
+
+export function runnerEmbeddersQueryKey(runnerId: string) {
+  return ['kitman', 'runners', 'embedders', runnerId] as const
 }
 
 export function useRunnerHarnessHoldsQuery(runnerId: Ref<string>) {
