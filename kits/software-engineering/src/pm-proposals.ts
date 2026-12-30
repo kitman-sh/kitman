@@ -149,12 +149,14 @@ const noValue: Record<NonNullable<Measure['noValue']>, string> = {
 const valuesOf = (measure: Measure) => {
   if (measure.values.length > 0) return measure.values.map(value => `${value.value} at ${value.at}`).join(', ')
 
+  if (measure.overdueReason !== undefined) return `none, and it is overdue: ${measure.overdueReason}`
+
   return measure.noValue === undefined ? 'none' : noValue[measure.noValue]
 }
 
 const measureLine = (measure: Measure) => ({
   id: measure.id,
-  text: `${measure.name} (${measure.id}): target ${measure.target} ${measure.unit}, ${measure.direction === 'up' ? 'higher' : 'lower'} is better${measure.baseline === undefined ? '' : `, baseline ${measure.baseline}`}; newest values ${valuesOf(measure)}`
+  text: `${measure.name} (${measure.id}): target ${measure.target} ${measure.unit}, ${measure.direction === 'up' ? 'higher' : 'lower'} is better${measure.baseline === undefined ? '' : `, baseline ${measure.baseline}`}; newest values ${valuesOf(measure)}${measure.counts === undefined ? '' : `${measure.overdueReason === undefined ? '.' : ''} It counts: ${measure.counts}`}`
 })
 
 const descriptionOf = ({ description, descriptionCut }: ProposalGrounds['vision']) => {

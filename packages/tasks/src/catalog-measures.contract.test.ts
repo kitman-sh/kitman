@@ -1195,8 +1195,8 @@ contract('Catalog measures on Postgres', () => {
 
         // Joined without Kitman recomputing.
         yield* (yield* PgClient.PgClient)`UPDATE missions SET vision_id = ${space.visionId} WHERE id = ${mission.id}`
-        expect(yield* awaitedOf(space, bugs.id)).toBe('no_change')
-        expect(yield* awaitedOf(space, shipped.id)).toBe('no_change')
+        expect(yield* awaitedOf(space, bugs.id)).toEqual({ reason: 'no_change' })
+        expect(yield* awaitedOf(space, shipped.id)).toEqual({ reason: 'no_change' })
 
         yield* hours(1)
         yield* task(space, { projectId: mission.id })
@@ -1205,16 +1205,20 @@ contract('Catalog measures on Postgres', () => {
       })
     )
 
-    for (const { source, happen, value } of [
+    for (const { source, happen, value, overdueReason } of [
       {
         source: 'build_finish_rate',
         happen: (space: Space, taskId: TaskId) => Effect.asVoid(runOf(space, { taskId, status: 'completed' })),
-        value: 100
+        value: 100,
+        overdueReason:
+          "A finished Build of a Task in this Vision's visible Missions fell in the window, so a value should have been recorded."
       },
       {
         source: 'released_tasks',
         happen: (space: Space, taskId: TaskId, missionId: MissionId) => releaseRow(space, taskId, missionId),
-        value: 1
+        value: 1,
+        overdueReason:
+          "A full Release of a Task in this Vision's visible Missions fell in the window, so a value should have been recorded."
       }
     ] as const) {
       it.effect(`awaits the next fire for ${source} after one skipped for a change it could not read`, () =>
@@ -1225,7 +1229,7 @@ contract('Catalog measures on Postgres', () => {
           const work = yield* task(space, { projectId: space.missionId })
           const unplanned = yield* task(space, {})
 
-          expect(yield* awaitedOf(space, measure.id)).toBe('awaiting_schedule')
+          expect(yield* awaitedOf(space, measure.id)).toEqual({ reason: 'awaiting_schedule' })
 
           yield* hours(1)
           yield* happen(space, work.id, space.missionId)
@@ -1241,7 +1245,7 @@ contract('Catalog measures on Postgres', () => {
 
           expect(yield* handledOf(measure.id)).toEqual(['schedule-skipped-late'])
           expect(yield* valuesOf(space, measure.id)).toEqual([])
-          expect(yield* awaitedOf(space, measure.id)).toBe('awaiting_schedule')
+          expect(yield* awaitedOf(space, measure.id)).toEqual({ reason: 'awaiting_schedule' })
 
           yield* hours(1)
           yield* fireAt('next', yield* now)
@@ -1260,7 +1264,7 @@ contract('Catalog measures on Postgres', () => {
           yield* fireAt('empty', yield* now)
 
           expect(yield* handledOf(measure.id)).toEqual(['schedule-skipped-empty'])
-          expect(yield* awaitedOf(space, measure.id)).toBe('awaiting_schedule')
+          expect(yield* awaitedOf(space, measure.id)).toEqual({ reason: 'awaiting_schedule' })
 
           yield* hours(1)
 
@@ -1271,7 +1275,7 @@ contract('Catalog measures on Postgres', () => {
           const work = yield* task(space, { projectId: mission.id })
 
           yield* happen(space, work.id, mission.id)
-          expect(yield* awaitedOf(space, measure.id)).toBe('awaiting_schedule')
+          expect(yield* awaitedOf(space, measure.id)).toEqual({ reason: 'awaiting_schedule' })
 
           yield* hours(1)
           yield* fireAt('next', yield* now)
@@ -1294,11 +1298,11 @@ contract('Catalog measures on Postgres', () => {
 
           yield* loseValues(measure.id)
           expect(yield* handledOf(measure.id)).toEqual(['schedule-missed'])
-          expect(yield* awaitedOf(space, measure.id)).toBe('overdue')
+          expect(yield* awaitedOf(space, measure.id)).toEqual({ reason: 'overdue', overdueReason })
 
           yield* hours(1)
           yield* link(space, (yield* unlinkedMission(space, 'Joined')).id)
-          expect(yield* awaitedOf(space, measure.id)).toBe('awaiting_schedule')
+          expect(yield* awaitedOf(space, measure.id)).toEqual({ reason: 'awaiting_schedule' })
         })
       )
     }
@@ -1313,11 +1317,11 @@ contract('Catalog measures on Postgres', () => {
         yield* hours(1)
         yield* fireAt('first', yield* now)
         expect(yield* handledOf(rate.id)).toEqual(['schedule-first'])
-        expect(yield* awaitedOf(space, rate.id)).toBe('no_change')
+        expect(yield* awaitedOf(space, rate.id)).toEqual({ reason: 'no_change' })
 
         yield* hours(1)
         yield* runOf(space, { taskId: work.id, status: 'completed' })
-        expect(yield* awaitedOf(space, rate.id)).toBe('awaiting_schedule')
+        expect(yield* awaitedOf(space, rate.id)).toEqual({ reason: 'awaiting_schedule' })
 
         // The first fire is handled already, so handling it again records nothing.
         yield* fireAt('first', yield* now)
@@ -1350,11 +1354,11 @@ contract('Catalog measures on Postgres', () => {
 
           yield* hours(1)
           yield* join(space, idleWork.id, idle.id)
-          expect(yield* awaitedOf(space, rate.id)).toBe('no_change')
+          expect(yield* awaitedOf(space, rate.id)).toEqual({ reason: 'no_change' })
 
           yield* hours(1)
           yield* join(space, builtWork.id, built.id)
-          expect(yield* awaitedOf(space, rate.id)).toBe('awaiting_schedule')
+          expect(yield* awaitedOf(space, rate.id)).toEqual({ reason: 'awaiting_schedule' })
         })
       )
 
