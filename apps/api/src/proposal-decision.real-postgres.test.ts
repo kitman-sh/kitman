@@ -523,4 +523,103 @@ contract('Proposal decisions against Postgres', () => {
       expect(ended.askerWriting).toBe(false)
     })
   )
+
+  it.live('leaves both Proposal and Memory proposed when MemoryService rejects the reviewer (no split state)', () =>
+    Effect.gen(function* () {
+      const privateVisionId = createId()
+      const memoryId = createId()
+      const proposalId = createId()
+      const revisionId = createId()
+      const now = toDate(wallClockMillis())
+
+      yield* inDb(db =>
+        Effect.gen(function* () {
+          yield* db.insert(visions).values({
+            id: privateVisionId,
+            workspaceId,
+            name: 'Private Vision',
+            status: 'active',
+            ownerId: bea,
+            visibility: 'private'
+          })
+
+          yield* db.insert(memories).values({
+            id: memoryId,
+            workspaceId,
+            scopeType: 'vision',
+            scopeId: privateVisionId,
+            content: 'Vision-only rule',
+            kind: 'rule',
+            status: 'proposed',
+            confidence: 'high',
+            sourceType: 'manual',
+            createdByActorType: 'human',
+            createdByActorId: bea,
+            createdAt: now,
+            updatedAt: now
+          })
+
+          yield* db.insert(proposals).values({
+            id: proposalId,
+            workspaceId,
+            teamId,
+            targetType: 'memory',
+            targetId: memoryId,
+            title: 'Private Vision Memory',
+            summary: 'Only Vision reviewers may decide this Memory.',
+            status: 'proposed',
+            riskLevel: 'low',
+            approvalPolicyJson: {
+              mode: 'require_workspace_owner_or_admin',
+              autonomousAgentApprovalAllowed: false,
+              deniedViolationCodes: []
+            },
+            proposedByActorType: 'human',
+            proposedByActorId: bea,
+            createdAt: now,
+            updatedAt: now
+          })
+
+          yield* db.insert(proposalRevisions).values({
+            id: revisionId,
+            proposalId,
+            revisionNumber: 1,
+            payloadJson: { memory: { content: 'Vision-only rule' } },
+            renderedDiffJson: {
+              format: 'field_diff',
+              title: 'Private Vision Memory',
+              summary: 'Vision-only rule',
+              sections: [{ title: 'Content', afterSummary: 'Vision-only rule', risk: 'low' }],
+              refs: [{ kind: 'memory', id: memoryId }]
+            },
+            riskSummaryJson: { level: 'low', summary: 'Memory proposal.', reasons: [] },
+            createdByActorType: 'human',
+            createdByActorId: bea,
+            createdAt: now
+          })
+        })
+      )
+
+      const rejectError = yield* Effect.flip(
+        asAda.decideProposal(proposalId, { decision: 'reject', reason: 'Admin trying to reject' })
+      )
+
+      expect([403, 404]).toContain(rejectError.status)
+
+      const acceptError = yield* Effect.flip(asAda.decideProposal(proposalId, { decision: 'accept' }))
+
+      expect([403, 404]).toContain(acceptError.status)
+
+      const [proposalRow] = yield* inDb(db =>
+        db.select({ status: proposals.status }).from(proposals).where(eq(proposals.id, proposalId))
+      )
+
+      const [memoryRow] = yield* inDb(db =>
+        db.select({ status: memories.status }).from(memories).where(eq(memories.id, memoryId))
+      )
+
+      expect(proposalRow?.status).toBe('proposed')
+      expect(memoryRow?.status).toBe('proposed')
+    })
+  )
 })

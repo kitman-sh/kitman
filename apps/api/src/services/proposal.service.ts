@@ -1653,15 +1653,68 @@ export const ProposalServiceLive = Layer.effect(
               : undefined
 
           if (input.decision === 'reject') {
+            if (proposedMemoryTarget !== undefined) {
+              if (Option.isNone(memoryServiceOption)) {
+                return yield* new BadRequestError('MemoryService is required to reject a proposed Memory')
+              }
+
+              const through = yield* assertActorMayAct(actor, proposal, 'reject', personsDecision)
+              yield* requireCurrentRevision(proposalId, revisionId)
+              const now = yield* currentDate
+              let rejectedApp: ProposalApplicationRow | undefined
+              let updatedProposal: ProposalRow | undefined
+
+              yield* memoryServiceOption.value.reject(actor, proposedMemoryTarget, tx =>
+                Effect.gen(function* () {
+                  const [locked] = yield* tx
+                    .select()
+                    .from(proposals)
+                    .where(eq(proposals.id, proposalId))
+                    .for('update')
+                    .limit(1)
+
+                  if (!locked) return yield* new NotFoundError('Proposal not found')
+
+                  if (locked.status !== 'proposed' && locked.status !== 'in_review')
+                    return yield* new ConflictError('Proposal state changed before the rejection was recorded')
+
+                  rejectedApp = yield* recordApplication(
+                    tx,
+                    actor,
+                    locked,
+                    'rejected',
+                    {
+                      ...personsDecision,
+                      revisionId,
+                      ...(input.reason === undefined ? undefined : { reason: input.reason })
+                    },
+                    now,
+                    through
+                  )
+
+                  const [after] = yield* tx.select().from(proposals).where(eq(proposals.id, proposalId)).limit(1)
+
+                  updatedProposal = after
+                })
+              )
+
+              if (rejectedApp === undefined || updatedProposal === undefined)
+                return yield* new ConflictError('Proposal state changed before the rejection was recorded')
+
+              return {
+                proposal: toProposal(updatedProposal),
+                decision: 'reject' as const,
+                revisionId,
+                applicationId: rejectedApp.id,
+                ...(rejectedApp.reason === null ? undefined : { reason: rejectedApp.reason })
+              }
+            }
+
             const application = yield* service.reject(actor, proposalId, {
               ...personsDecision,
               revisionId,
               ...(input.reason === undefined ? undefined : { reason: input.reason })
             })
-
-            if (proposedMemoryTarget !== undefined && Option.isSome(memoryServiceOption)) {
-              yield* memoryServiceOption.value.reject(actor, proposedMemoryTarget)
-            }
 
             const updated = yield* findProposal(proposalId)
 
@@ -1701,16 +1754,95 @@ export const ProposalServiceLive = Layer.effect(
             return { proposal: approved, decision: 'accept' as const, revisionId }
           }
 
-          if (proposedMemoryTarget !== undefined && Option.isNone(memoryServiceOption)) {
-            return yield* new BadRequestError('MemoryService is required to accept a proposed Memory')
+          if (proposedMemoryTarget !== undefined) {
+            if (Option.isNone(memoryServiceOption)) {
+              return yield* new BadRequestError('MemoryService is required to accept a proposed Memory')
+            }
+
+            const through = yield* assertActorMayAct(
+              actor,
+              proposal,
+              proposal.status === 'approved' ? 'apply' : 'approve',
+              personsDecision
+            )
+
+            yield* requireCurrentRevision(proposalId, revisionId)
+            const now = yield* currentDate
+            let appliedApp: ProposalApplicationRow | undefined
+            let updatedProposal: ProposalRow | undefined
+
+            yield* memoryServiceOption.value.approve(actor, proposedMemoryTarget, tx =>
+              Effect.gen(function* () {
+                const [locked] = yield* tx
+                  .select()
+                  .from(proposals)
+                  .where(eq(proposals.id, proposalId))
+                  .for('update')
+                  .limit(1)
+
+                if (!locked) return yield* new NotFoundError('Proposal not found')
+
+                if (locked.status !== 'proposed' && locked.status !== 'in_review' && locked.status !== 'approved')
+                  return yield* new ConflictError('Proposal state changed before acceptance was recorded')
+
+                let ready = locked
+
+                if (locked.status === 'proposed' || locked.status === 'in_review') {
+                  const [approved] = yield* tx
+                    .update(proposals)
+                    .set({ status: 'approved', updatedAt: now })
+                    .where(
+                      and(
+                        eq(proposals.id, locked.id),
+                        eq(proposals.updatedAt, locked.updatedAt),
+                        inArray(proposals.status, ['proposed', 'in_review'])
+                      )
+                    )
+                    .returning()
+
+                  if (!approved) return yield* new ConflictError('Proposal state changed before approval was recorded')
+
+                  yield* resolveDecision(locked.id)
+                  yield* recordAuditEvent(tx, {
+                    ...auditedDecision(actor, locked, through),
+                    workspaceId: locked.workspaceId,
+                    action: 'proposal_approved',
+                    entityType: 'proposal',
+                    entityId: locked.id
+                  })
+
+                  ready = approved
+                }
+
+                appliedApp = yield* recordApplication(
+                  tx,
+                  actor,
+                  ready,
+                  'applied',
+                  { ...personsDecision, revisionId },
+                  now,
+                  through
+                )
+
+                const [after] = yield* tx.select().from(proposals).where(eq(proposals.id, proposalId)).limit(1)
+
+                updatedProposal = after
+              })
+            )
+
+            if (appliedApp === undefined || updatedProposal === undefined)
+              return yield* new ConflictError('Proposal state changed before acceptance was recorded')
+
+            return {
+              proposal: toProposal(updatedProposal),
+              decision: 'accept' as const,
+              revisionId,
+              applicationId: appliedApp.id
+            }
           }
 
           if (proposal.status === 'proposed' || proposal.status === 'in_review') {
             yield* service.approve(actor, proposalId, { ...personsDecision, revisionId })
-          }
-
-          if (proposedMemoryTarget !== undefined && Option.isSome(memoryServiceOption)) {
-            yield* memoryServiceOption.value.approve(actor, proposedMemoryTarget)
           }
 
           const applied = yield* service.apply(actor, proposalId, { ...personsDecision, revisionId })
@@ -1772,8 +1904,20 @@ export const ProposalServiceLive = Layer.effect(
           if (input.revisionId !== undefined) yield* findRevision(proposalId, input.revisionId)
           const now = yield* currentDate
 
-          const comment = yield* db.transaction(tx =>
+          const result = yield* db.transaction(tx =>
             Effect.gen(function* () {
+              const [locked] = yield* tx
+                .select()
+                .from(proposals)
+                .where(eq(proposals.id, proposalId))
+                .for('update')
+                .limit(1)
+
+              if (!locked) return yield* new NotFoundError('Proposal not found')
+
+              if (locked.status !== 'proposed' && locked.status !== 'in_review')
+                return yield* new ConflictError('The Proposal is decided, so its conversation is closed')
+
               const [inserted] = yield* tx
                 .insert(proposalComments)
                 .values({
@@ -1793,10 +1937,10 @@ export const ProposalServiceLive = Layer.effect(
 
               yield* recordAuditEvent(tx, {
                 actor,
-                workspaceId: proposal.workspaceId,
+                workspaceId: locked.workspaceId,
                 action: 'proposal_commented',
                 entityType: 'proposal',
-                entityId: proposal.id,
+                entityId: locked.id,
                 metadata: {
                   commentId: inserted.id,
                   ...(input.revisionId === undefined ? undefined : { revisionId: input.revisionId })
@@ -1805,35 +1949,35 @@ export const ProposalServiceLive = Layer.effect(
 
               yield* announceDecisionMessageIn(
                 tx,
-                { ref: 'proposal', id: proposal.id },
-                { workspaceId: proposal.workspaceId, teamId: proposal.teamId },
+                { ref: 'proposal', id: locked.id },
+                { workspaceId: locked.workspaceId, teamId: locked.teamId },
                 inserted.id
               )
 
-              if (proposal.pmVisionId !== null && proposal.proposedByActorId.startsWith('run:')) {
-                const authorRunId = proposal.proposedByActorId.slice('run:'.length)
+              if (locked.pmVisionId !== null && locked.proposedByActorId.startsWith('run:')) {
+                const authorRunId = locked.proposedByActorId.slice('run:'.length)
 
                 const [authorRun] = yield* tx
                   .select()
                   .from(runs)
-                  .where(and(eq(runs.id, authorRunId), eq(runs.workspaceId, proposal.workspaceId)))
+                  .where(and(eq(runs.id, authorRunId), eq(runs.workspaceId, locked.workspaceId)))
                   .limit(1)
 
                 if (authorRun !== undefined) {
                   yield* proposalRepliedIn(
                     tx,
                     authorRun,
-                    { id: proposal.id, title: proposal.title, visionId: proposal.pmVisionId, at: now },
+                    { id: locked.id, title: locked.title, visionId: locked.pmVisionId, at: now },
                     { commentId: inserted.id, words: input.words, userId: actor.userId }
                   ).pipe(Effect.provideService(Notifications, notifications))
                 }
               }
 
-              return inserted
+              return { proposal: locked, comment: inserted }
             })
           )
 
-          return toMessage(proposal, comment)
+          return toMessage(result.proposal, result.comment)
         })
     })
 

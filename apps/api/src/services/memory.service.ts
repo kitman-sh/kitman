@@ -66,8 +66,16 @@ interface MemoryServiceValue {
     within?: (tx: Transaction, memory: { readonly id: string }) => Effect.Effect<void, Error>
   ) => Effect.Effect<MemoryWritten, Error>
   readonly edit: (actor: ActorContext, memoryId: string, input: MemoryEdit) => Effect.Effect<Memory, Error>
-  readonly approve: (actor: ActorContext, memoryId: string) => Effect.Effect<MemoryTransitionResult, Error>
-  readonly reject: (actor: ActorContext, memoryId: string) => Effect.Effect<MemoryTransitionResult, Error>
+  readonly approve: (
+    actor: ActorContext,
+    memoryId: string,
+    within?: (tx: Transaction) => Effect.Effect<void, Error>
+  ) => Effect.Effect<MemoryTransitionResult, Error>
+  readonly reject: (
+    actor: ActorContext,
+    memoryId: string,
+    within?: (tx: Transaction) => Effect.Effect<void, Error>
+  ) => Effect.Effect<MemoryTransitionResult, Error>
   readonly deprecate: (actor: ActorContext, memoryId: string) => Effect.Effect<MemoryTransitionResult, Error>
   /** Its author takes back their own proposal. */
   readonly withdraw: (actor: ActorContext, memoryId: string) => Effect.Effect<MemoryWithdrawal, Error>
@@ -333,7 +341,12 @@ export const MemoryServiceLive = Layer.effect(
       proposed: 'memory_deprecated'
     } as const
 
-    const transition = (actor: ActorContext, memoryId: string, to: MemoryStatus) =>
+    const transition = (
+      actor: ActorContext,
+      memoryId: string,
+      to: MemoryStatus,
+      within?: (tx: Transaction) => Effect.Effect<void, Error>
+    ) =>
       Effect.gen(function* () {
         const existing = yield* findMemory(actor, memoryId)
         const reviewerUserId = yield* requireReviewer(actor, existing)
@@ -361,6 +374,8 @@ export const MemoryServiceLive = Layer.effect(
                 .returning()
 
               if (!updated) return yield* new ConflictError(`This Memory is no longer ${from}`)
+
+              if (within !== undefined) yield* within(tx)
 
               const change = { reason: `memory_${to}`, changedEntityType: 'memory', changedEntityId: updated.id }
 
@@ -681,8 +696,8 @@ export const MemoryServiceLive = Layer.effect(
 
           return toMemoryValue(updated)
         }),
-      approve: (actor, memoryId) => transition(actor, memoryId, 'accepted'),
-      reject: (actor, memoryId) => transition(actor, memoryId, 'rejected'),
+      approve: (actor, memoryId, within) => transition(actor, memoryId, 'accepted', within),
+      reject: (actor, memoryId, within) => transition(actor, memoryId, 'rejected', within),
       deprecate: (actor, memoryId) => transition(actor, memoryId, 'deprecated'),
       withdraw: (actor, memoryId) =>
         Effect.gen(function* () {
