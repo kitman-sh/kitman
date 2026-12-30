@@ -26,7 +26,7 @@ import {
   type RunFilePurpose
 } from '@kitman/db'
 import { runReadByEveryReaderOf } from '@kitman/db/team-reader'
-import { and, asc, count, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm'
+import { and, asc, count, eq, gt, inArray, isNull, notInArray, or, sql } from 'drizzle-orm'
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -39,6 +39,7 @@ import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { ObjectStorage, type PresignedPart, type PresignedUrl, type UploadedPart } from './object-storage'
 import type { Transaction } from './program-journal'
 import { requireLease, requireStepLease, requireVerificationLease, type ProgramLease } from './program-run.store'
+import { awaitsItsRunner } from './program-run/shared'
 import { readPageSections, type PageSections } from './page-sections'
 import { runFileNotKept } from './run-file-not-kept'
 import { announceRunFile, discardUploads } from './run-file-uploads'
@@ -495,14 +496,16 @@ const requireStepAttemptLease = (
       .limit(1)
 
     if (attempt === undefined || attempt.runId !== scope.runId) return yield* runNotFound()
+    const now = yield* currentDate
 
     const [unit] = yield* tx
       .select({
         leaseId: workUnits.leaseId,
         fencingToken: workUnits.fencingToken,
-        leaseExpiresAt: workUnits.leaseExpiresAt
+        held: sql<boolean>`(${or(gt(workUnits.leaseExpiresAt, now), awaitsItsRunner(now))})`
       })
       .from(workUnits)
+      .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
       .where(and(eq(workUnits.id, scope.stepAttempt.stepAttemptId), leaseHolderServes(workUnits)))
       .for('share', { of: workUnits })
       .limit(1)
@@ -512,8 +515,7 @@ const requireStepAttemptLease = (
       unit.leaseId !== scope.stepAttempt.leaseId ||
       unit.fencingToken !== scope.stepAttempt.fencingToken ||
       attempt.status !== 'waiting' ||
-      unit.leaseExpiresAt === null ||
-      unit.leaseExpiresAt <= (yield* currentDate)
+      !unit.held
     )
       return yield* new ApplicationError('stale_lease', 'The StepAttempt no longer holds this lease')
   })

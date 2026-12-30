@@ -206,7 +206,7 @@ const runSubscriptionStep = Effect.fnUntraced(function* (options: {
     fencingToken: work.lease.fencingToken
   })
 
-  const kitman = fakeStepKitman(stepCredential)
+  const kitman = fakeStepKitman(() => stepCredential)
 
   const kitmanPort = yield* Effect.flatMap(
     listening(createSecureServer(signedFor(hostsAuthority, 'kitman.test'), kitman.answer)),

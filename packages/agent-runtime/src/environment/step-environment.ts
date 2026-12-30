@@ -4,6 +4,7 @@ import type { AgentSandboxPolicy } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
 import { secretPlaceholder, secretReference } from '@kitman/core/secret'
 import * as Effect from 'effect/Effect'
+import type * as Exit from 'effect/Exit'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import type * as Path from 'effect/Path'
@@ -19,6 +20,7 @@ import type { CheckEnvironments } from '../check-environments'
 import { checkPostgresReady, checkPostgresUrl } from '../check-postgres-container'
 import { forgetCheckouts } from '../checkout-git'
 import { dockerHome } from '../docker-sandbox'
+import { EgressUnavailable } from '../egress/control'
 import type { EnvironmentSecrets } from '../egress/policy'
 import { CheckEnvironmentLost, endedBy, environmentRoot, environmentShell, lost } from '../environment-shell'
 import type { EnvironmentSnapshots, RunningPostgres, Snapshot, SnapshotOwner } from '../environment-snapshots'
@@ -27,12 +29,19 @@ import { herdrCoreThrough } from '../herdr-core-connection'
 import type { ContainerResourceBudget } from '../resource-budget'
 import { claudeLoginKind, readClaudeLogin } from '../runner-logins'
 import { runnerSecretOwner } from '../step-secrets'
-import { type EngineValue, type EnvironmentImage, type EnvironmentNetwork, type EnvironmentWork, GiB } from './engine'
+import {
+  type EngineError,
+  type EngineValue,
+  type EnvironmentImage,
+  type EnvironmentNetwork,
+  type EnvironmentWork,
+  GiB
+} from './engine'
 import type { EngineFiles } from './engine-files'
 import { environmentExec } from './environment-exec'
 import { defaultEnvironmentImage } from './environment-image'
 import { environmentBundle } from './environment-trust'
-import { followSecrets } from './follow-secrets'
+import { followSecrets, policyRetries } from './follow-secrets'
 import { type EnvironmentHarnesses, HarnessArchiveChanged, HarnessUnavailable } from './harnesses'
 import { herdrCoreProgram } from './herdr-core-program'
 import { noteForParking, type ParkedStep } from './parked-step'
@@ -402,13 +411,26 @@ export const openStepEnvironment = (
       )
     })
 
-    /** The Environment an earlier attempt was parked in, with the hosts this one may reach. */
+    /** An agent at work waits out an Egress that is away. */
+    const onceEgressTakes = <A, R>(asked: Effect.Effect<A, EngineError, R>) =>
+      lost(
+        Effect.retry(asked, {
+          while: error => isWorking && error instanceof EgressUnavailable,
+          schedule: policyRetries
+        })
+      )
+
+    /**
+     * The Environment an earlier attempt was left in, with the hosts this one may reach. That of an agent at work keeps
+     * its own until `setHosts`, so that none it uses is cut off meanwhile.
+     */
     const keptIn = (parked: ParkedStep) =>
       Effect.gen(function* () {
         yield* environments.takeUp(step.attemptId, parked.environment)
         // Before it reaches any host again: a Secret of the earlier attempt may have been revoked.
-        yield* giveSecrets(parked.environment)
-        yield* lost(engine.setNetwork(parked.environment, network))
+        yield* onceEgressTakes(engine.setSecrets(parked.environment, withCredential(applied)))
+
+        if (!parked.isWorking) yield* lost(engine.setNetwork(parked.environment, network))
 
         return {
           ...parked,
@@ -418,6 +440,7 @@ export const openStepEnvironment = (
 
     const { session } = step.launch
     const parkedIn = session?.parkedIn
+    const isWorking = parkedIn?.isWorking === true
 
     const { environment, checkout, harness, kitman, env, postgres } = yield* parkedIn === undefined
       ? Effect.tap(made, ({ environment }) => giveSecrets(environment))
@@ -470,7 +493,13 @@ export const openStepEnvironment = (
         sessionId: session.id,
         ...(session.revision === undefined || checkout.tree === undefined
           ? undefined
-          : { checkout: { revision: session.revision, tree: checkout.tree } }),
+          : {
+              checkout: {
+                revision: session.revision,
+                tree: checkout.tree,
+                ...(session.merged === undefined ? undefined : { merged: session.merged })
+              }
+            }),
         home: guestHome,
         harness,
         kitman,
@@ -538,8 +567,10 @@ export const openStepEnvironment = (
 
     let isFinished = false
 
+    const isLeft = (exit: Exit.Exit<unknown, unknown>) => environments.isLeft(step.attemptId, exit)
+
     // An attempt that is stopped may have its Output in, and its workspace delivered.
-    yield* Effect.addFinalizer(() =>
+    yield* Effect.addFinalizer(exit =>
       Effect.gen(function* () {
         if (!isFinished && session?.parks !== undefined && (yield* session.parks)) {
           yield* checkpointsRead(undefined)
@@ -548,7 +579,7 @@ export const openStepEnvironment = (
           return yield* environments.park(environment)
         }
 
-        yield* environments.isKept(environment) ? checkpointsRead(undefined) : finished
+        yield* environments.isKept(environment) || isLeft(exit) ? checkpointsRead(undefined) : finished
       }).pipe(
         Effect.catch(error =>
           Effect.andThen(
@@ -564,6 +595,11 @@ export const openStepEnvironment = (
     )
 
     yield* checkpointsRead(checkout.treeNow)
+
+    const following = Effect.map(
+      followSessions({ files, environment, guestHome, home: homeHere }),
+      ({ lastUpdate }) => void (updateSessions = lastUpdate)
+    )
 
     return {
       workspace: stepCheckout,
@@ -581,12 +617,19 @@ export const openStepEnvironment = (
           }),
       launch,
       core: connection,
-      /** Says that the agent started, which has the Environment deleted as the attempt ends unless it is parked again. */
+      /** Whether an earlier attempt left its agent at work in it. */
+      isWorking,
+      /** Whether an attempt that ends with `exit` leaves its agent at work in it, for the next claim of the Step. */
+      isLeft,
+      /**
+       * Says that the agent started, which has the Environment deleted as the attempt ends unless it is parked again or
+       * its agent is left at work.
+       */
       started: environments.carriesOn(environment),
       setHosts: (allowed: readonly string[]) =>
-        allowed.every(host => hosts.includes(host))
+        !isWorking && allowed.every(host => hosts.includes(host))
           ? Effect.void
-          : onceOpened(lost(engine.setNetwork(environment, environmentNetwork(allowed, step.policy)))),
+          : onceOpened(onceEgressTakes(engine.setNetwork(environment, environmentNetwork(allowed, step.policy)))),
       /** What Egress refused of the Step because of a Secret, or its Kitman credential. */
       secretRefusals: engine.secretRefusals(environment),
       /** Whether `command` runs in the Environment. */
@@ -604,6 +647,8 @@ export const openStepEnvironment = (
         ...launch,
         files: launch.files.map(file => ({ ...file, path: here(file.path) }))
       }),
+      /** Has the Harness's sessions followed from now on. */
+      followSessions: following,
       /** Brings the Step's config directory and its home in, and has the Harness's sessions followed from then on. */
       bringConfig: Effect.gen(function* () {
         const name = guestConfigDir.slice(environmentRoot.length + 1)
@@ -633,7 +678,7 @@ export const openStepEnvironment = (
             )
           )
 
-        updateSessions = (yield* followSessions({ files, environment, guestHome, home: homeHere })).lastUpdate
+        yield* following
       }).pipe(Effect.mapError(attemptFailure), onceOpened),
       /** The variables of the Harness's terminal, from those of the Step. */
       variables: (variables: Readonly<Record<string, string>>) => ({

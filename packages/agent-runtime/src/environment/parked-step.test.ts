@@ -13,7 +13,7 @@ import { noteForParking, parkedStep } from './parked-step'
 
 const note = {
   sessionId: 'session-1',
-  checkout: { revision: 'revision-1', tree: 'tree-1' },
+  checkout: { revision: 'revision-1', tree: 'tree-1', merged: 'target-1' },
   home: '/root',
   harness: '/opt/kitman/claude',
   kitman: '/opt/kitman/kitman',
@@ -64,7 +64,19 @@ describe('a Step parked in its Environment', () => {
         expect(yield* engine.list({})).toMatchObject([{ id: environment, state: 'paused' }])
 
         expect(yield* parkedStep(restarted(), 'attempt-2')).toBeUndefined()
-        expect(yield* parkedStep(restarted(), 'attempt-1')).toMatchObject({ ...note, environment })
+        expect(yield* parkedStep(restarted(), 'attempt-1')).toMatchObject({ ...note, environment, isWorking: false })
+        expect(yield* engine.list({})).toMatchObject([{ id: environment, state: 'running' }])
+      })
+    )
+  )
+
+  it.effect('is given to its next attempt as its agent works on in it, after the Runner restarted', () =>
+    provided(
+      Effect.gen(function* () {
+        const { engine, environment, restarted } = yield* parked
+        yield* engine.resume(environment)
+
+        expect(yield* parkedStep(restarted(), 'attempt-1')).toMatchObject({ ...note, environment, isWorking: true })
         expect(yield* engine.list({})).toMatchObject([{ id: environment, state: 'running' }])
       })
     )

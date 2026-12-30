@@ -9,6 +9,7 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Logger from 'effect/Logger'
+import type * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
@@ -23,6 +24,7 @@ import { egressFilesIn } from './egress/egress-files'
 import { engineConnection } from './egress/fake-engine.test-support'
 import { VmId } from './egress/policy'
 import { freePort } from './half-close.test-support'
+import { transcriptJournal } from './transcript-journal'
 import { readOpencode } from './opencode-store'
 import {
   claudeLoginLost,
@@ -3374,6 +3376,137 @@ describe('Claude Code refused by its provider, in its session', () => {
 
       yield* Effect.andThen(appended(fs, path, lines(limit)), relay.read({ kind: 'file', path, confinedTo: configDir }))
       expect((yield* relay.refusal)?.kind).toBe('out_of_quota')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('a message Claude Code is sent while a tool runs', () => {
+  it.effect('leaves the result of that tool in the Transcript once, though the session repeats it for the model', () =>
+    Effect.gen(function* () {
+      const { fs, path, sent, relay, source } = yield* relayedSession
+      const result = claude.result('edit-1', 'done')
+
+      const repeated = {
+        type: 'api-request-blob',
+        message: {
+          role: 'user',
+          content: [...result.message.content, { type: 'text', text: 'The user sent a new message: keep the names' }]
+        }
+      }
+
+      yield* appended(fs, path, lines(claude.edited('edit-1', 'a.ts'), result, repeated))
+      yield* relay.read(source)
+      yield* relay.flush
+
+      expect(sent.map(({ event }) => event.kind)).toEqual(['tool_call', 'file', 'tool_result'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('a Transcript another process of the Runner goes on with', () => {
+  const steer = (text: string) => ({ kind: 'steer', messageId: text, text }) as const
+  const refused = { kind: 'secret_refused', host: 'evil.example.com', reason: 'Not allowed there.' } as const
+
+  /** A session half of which an earlier attempt relayed, and what a Runner that then died sent and noted of the rest. */
+  const interrupted = Effect.gen(function* () {
+    const { fs, path, sent, source } = yield* relayedSession
+    const journal = transcriptJournal(`${source.confinedTo}/notes/journal.json`)
+    const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
+    yield* fs.writeFileString(path, lines(claude.said('earlier 1'), claude.said('earlier 2')))
+
+    const relay = transcriptRelay({
+      harness: 'claude',
+      send: entries => Effect.sync(() => void sent.push(...entries)),
+      skipLines: 2,
+      sequence: 3,
+      startedAt: 1_000,
+      noted: noted => Effect.provide(journal.write(noted), files)
+    })
+
+    yield* relay.record([{ kind: 'lifecycle', state: 'started' }])
+    yield* appended(fs, path, lines(claude.edited('edit-1', 'a.ts'), claude.result('edit-1', 'done')))
+    yield* relay.read(source)
+    yield* relay.record([steer('look at b.ts')])
+    yield* relay.recordOnce(refused)
+    yield* appended(fs, path, lines(claude.said('looking')))
+    yield* relay.read(source)
+
+    return { fs, path, sent, source, journal }
+  })
+
+  it.effect('has each entry once under its own number, wherever Kitman stopped taking them', () =>
+    Effect.gen(function* () {
+      const { fs, path, sent, source, journal } = yield* interrupted
+      yield* appended(fs, path, lines(claude.said('while nobody watched')))
+      const last = sent.at(-1)?.sequence ?? 0
+      expect(sent.map(({ sequence }) => sequence)).toEqual(Array.from({ length: last - 3 }, (_, index) => index + 4))
+
+      for (let taken = 3; taken <= last; taken += 1) {
+        const again: TranscriptAppendEntry[] = []
+        const continues = yield* journal.read
+
+        const relay = transcriptRelay({
+          harness: 'claude',
+          send: entries => Effect.sync(() => void again.push(...entries)),
+          sequence: taken,
+          ...(continues === undefined ? undefined : { continues })
+        })
+
+        yield* relay.read(source)
+        yield* relay.recordOnce(refused)
+        yield* relay.record([steer('and now c.ts')])
+        yield* relay.flush
+
+        expect([...sent.filter(({ sequence }) => sequence <= taken), ...again]).toEqual([
+          ...sent,
+          { sequence: last + 1, event: { kind: 'message', role: 'assistant', text: 'while nobody watched' } },
+          { sequence: last + 2, event: steer('and now c.ts') }
+        ])
+      }
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('is noted anew, so that a third process goes on from it as well', () =>
+    Effect.gen(function* () {
+      const { fs, path, sent, source, journal } = yield* interrupted
+      const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
+      const taken = 6
+
+      const goesOn = (entries: TranscriptAppendEntry[], sequence: number) =>
+        Effect.map(journal.read, continues =>
+          transcriptRelay({
+            harness: 'claude',
+            send: batch => Effect.sync(() => void entries.push(...batch)),
+            sequence,
+            noted: noted => Effect.provide(journal.write(noted), files),
+            ...(continues === undefined ? undefined : { continues })
+          })
+        )
+
+      const second: TranscriptAppendEntry[] = []
+      const relay = yield* goesOn(second, taken)
+      yield* relay.read(source)
+      yield* relay.record([steer('and now c.ts')])
+      yield* relay.flush
+      const last = second.at(-1)?.sequence ?? 0
+      yield* appended(fs, path, lines(claude.said('at c.ts')))
+
+      const third: TranscriptAppendEntry[] = []
+      yield* (yield* goesOn(third, last)).read(source)
+
+      expect(third).toEqual([{ sequence: last + 1, event: { kind: 'message', role: 'assistant', text: 'at c.ts' } }])
+      expect([...sent.filter(({ sequence }) => sequence <= taken), ...second].slice(0, sent.length)).toEqual(sent)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('has no journal to go on from when that cannot be read, or was removed', () =>
+    Effect.gen(function* () {
+      const { fs, source, journal } = yield* interrupted
+      expect(yield* journal.read).toMatchObject({ skipLines: 2, from: 3, startedAt: 1_000 })
+      yield* journal.remove
+      expect(yield* journal.read).toBeUndefined()
+      yield* fs.writeFileString(`${source.confinedTo}/notes/journal.json`, '{"skipLines":')
+      expect(yield* journal.read).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

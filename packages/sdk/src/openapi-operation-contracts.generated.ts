@@ -11657,6 +11657,12 @@ true
 "type": "string"
 }
 },
+"steers": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
 "transcriptSequence": {
 "type": "integer",
 "minimum": 1,
@@ -102794,6 +102800,12 @@ true
 "additionalProperties": false
 },
 "unstarted": {
+"type": "boolean",
+"enum": [
+true
+]
+},
+"left": {
 "type": "boolean",
 "enum": [
 true

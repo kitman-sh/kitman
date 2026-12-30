@@ -132,6 +132,7 @@ import {
   heldByClaim,
   inScope,
   inPool,
+  awaitsItsRunner,
   lapsedLease,
   requestedBy,
   requesterOf,
@@ -323,6 +324,11 @@ export interface AgentStepsStore {
     ranModel?: string,
     crashed?: ProgramCrash
   ) => Effect.Effect<void, Error>
+  /**
+   * Ends the lease of a Step whose agent works on in an Environment without its stopping Runner, to which alone the Step
+   * is offered again meanwhile.
+   */
+  readonly leaveAgentStep: (lease: ProgramLease) => Effect.Effect<void, Error>
   /** Steers waiting to be pushed into a StepAttempt's live Session. */
   readonly pendingSteers: (
     stepAttemptId: string
@@ -662,6 +668,41 @@ const refusedSubscription = (
   )
 }
 
+type AwaitedClaim = Pick<StepClaimant, 'runnerId' | 'carriesOn'>
+
+/** More than a Runner takes a Step again before it follows the agent in it. */
+const earlierLeasesKept = 8
+
+/** The leases whose credential the agent of a Step that its Runner takes again may still use. */
+const leasesBefore = ({ attempt, unit }: LeasedAgentStep) => {
+  const earlier = attempt.launchJson?.earlierLeases ?? []
+
+  return unit.leaseId === null || unit.fencingToken === null
+    ? earlier
+    : [...earlier, { leaseId: unit.leaseId, fencingToken: unit.fencingToken }].slice(-earlierLeasesKept)
+}
+
+const withEarlierLeases = (
+  launch: ProgramStepLaunch,
+  earlierLeases: ProgramStepLaunch['earlierLeases']
+): ProgramStepLaunch => {
+  const { earlierLeases: _earlierLeases, ...kept } = launch
+
+  return earlierLeases === undefined || earlierLeases.length === 0 ? kept : { ...kept, earlierLeases }
+}
+
+/** Whether the Runner takes again the Step whose agent works on in its Environment. */
+export const takesAgain = ({ runnerId, carriesOn = [] }: AwaitedClaim, now: Date) =>
+  carriesOn.length === 0
+    ? sql<boolean>`false`
+    : sql<boolean>`(${and(eq(workUnits.leaseOwnerId, runnerId), inArray(workUnits.id, [...carriesOn]), awaitsItsRunner(now))})`
+
+/** Its own Runner, which says what its Environments hold, holds none for the Step any more. */
+const lostItHere = ({ runnerId, carriesOn }: AwaitedClaim) =>
+  carriesOn === undefined
+    ? sql`false`
+    : and(eq(workUnits.leaseOwnerId, runnerId), notInArray(workUnits.id, [...carriesOn]))
+
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
   const toolless = sql`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`
   const platforms = projectPlatformsOf(input)
@@ -780,8 +821,14 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     reachedWorkUnit(q, input, true),
     inScope(sql`${stepAttempts.workspaceId}`, input),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
-    notExists(parkedOnQuestion(q)),
-    sql`EXISTS (SELECT 1 ${launchableChoices})`,
+    or(
+      takesAgain(input, now),
+      and(
+        or(not(awaitsItsRunner(now)), lostItHere(input)),
+        notExists(parkedOnQuestion(q)),
+        sql`EXISTS (SELECT 1 ${launchableChoices})`
+      )
+    ),
     or(
       sql`${stepAttempts.launchJson}->>'sandbox' IS NULL`,
       forcedIntoSrt,
@@ -809,7 +856,11 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
 
 /** An agent Step of a Run still going, which this Runner can run. */
 export const offeredStep = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) =>
-  and(offeredAttempt(q, input, now), claimableRun(q, workUnits.runId, input), unpausedRun(workUnits.runId))
+  and(
+    offeredAttempt(q, input, now),
+    claimableRun(q, workUnits.runId, input),
+    or(takesAgain(input, now), unpausedRun(workUnits.runId))
+  )
 
 /** A completed Run's final Judgement: it moves no Run forward, so it comes after all that does. */
 export const offeredFinishedJudgement = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) =>
@@ -1057,7 +1108,7 @@ export const agentStepsStore = ({
         Effect.gen(function* () {
           const leased = () =>
             tx
-              .select({ attempt: stepAttempts, unit: workUnits })
+              .select({ attempt: stepAttempts, unit: workUnits, takenAgain: takesAgain(input, now) })
               .from(stepAttempts)
               .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
 
@@ -1085,7 +1136,10 @@ export const agentStepsStore = ({
 
             const candidates = yield* leased()
               .where(offeredWhere(tx))
-              .orderBy(...claimOrderBy(now, turn, claimOverdueSince(now, input)))
+              .orderBy(
+                desc(sql`${takesAgain(input, now)}::int + 0`),
+                ...claimOrderBy(now, turn, claimOverdueSince(now, input))
+              )
               .limit(20)
 
             for (const candidateRow of candidates) {
@@ -1093,6 +1147,7 @@ export const agentStepsStore = ({
 
               const willChoose =
                 candidateLaunch !== null &&
+                !candidateRow.takenAgain &&
                 (candidateRow.attempt.startedAt === null || candidateRow.unit.leaseId !== null)
 
               if (willChoose) {
@@ -1129,7 +1184,8 @@ export const agentStepsStore = ({
             offered: firstOffered
           })
 
-          const candidate = held ?? (offered === undefined ? undefined : yield* retryIfAbandoned(tx, offered, now))
+          const candidate =
+            held ?? (offered === undefined || offered.takenAgain ? offered : yield* retryIfAbandoned(tx, offered, now))
 
           if (candidate === undefined) return undefined
           const launchJson = candidate.attempt.launchJson
@@ -1140,11 +1196,11 @@ export const agentStepsStore = ({
           const projectPlatform = yield* projectPlatformOf(tx, candidate.attempt)
           const runSandbox = yield* runSandboxOf(tx, candidate.attempt.runId)
 
-          // A Step held already goes on as it was claimed, whatever was blocked since.
+          // A Step held already or taken back while its agent works on goes on as it was claimed, whatever was blocked since.
           const subscriptionsBlockedBy =
-            held === undefined
+            held === undefined && offered?.takenAgain !== true
               ? yield* readSubscriptionsBlockedBy(tx, candidate.attempt)
-              : (held.attempt.launchJson?.subscriptionsBlockedBy ?? null)
+              : (candidate.attempt.launchJson?.subscriptionsBlockedBy ?? null)
 
           const runnable: HarnessSupply =
             launchJson === null
@@ -1186,6 +1242,7 @@ export const agentStepsStore = ({
           }
 
           const budgetMillis = budgetAtClaim(launchJson)
+          const earlierLeases = offered?.takenAgain === true ? leasesBefore(offered) : undefined
 
           const claimed =
             held ??
@@ -1196,12 +1253,15 @@ export const agentStepsStore = ({
                   ...(launchJson === null
                     ? undefined
                     : {
-                        launchJson: signedInAs(
-                          offer === undefined
-                            ? launchJson
-                            : launchedOn(launchJson, offer, placed, runnable.defaultHarness),
-                          runnable.signIns,
-                          subscriptionsBlockedBy
+                        launchJson: withEarlierLeases(
+                          signedInAs(
+                            offer === undefined
+                              ? launchJson
+                              : launchedOn(launchJson, offer, placed, runnable.defaultHarness),
+                            runnable.signIns,
+                            subscriptionsBlockedBy
+                          ),
+                          earlierLeases
                         )
                       }),
                   startedAt: candidate.attempt.startedAt ?? now,
@@ -1336,12 +1396,12 @@ export const agentStepsStore = ({
 
         yield* db
           .update(stepAttempts)
-          .set({ launchJson: sql`${stepAttempts.launchJson} || ${ran}` })
+          .set({ launchJson: sql`(${stepAttempts.launchJson} - 'earlierLeases') || ${ran}` })
           .where(
             and(
               eq(stepAttempts.id, lease.workUnitId),
               isNotNull(stepAttempts.launchJson),
-              sql`not (${stepAttempts.launchJson} @> ${ran})`,
+              sql`(not (${stepAttempts.launchJson} @> ${ran}) OR ${stepAttempts.launchJson} ? 'earlierLeases')`,
               exists(
                 db
                   .select({ id: workUnits.id })
@@ -1421,6 +1481,22 @@ export const agentStepsStore = ({
           })
         )
         .pipe(noticed)
+    ),
+  leaveAgentStep: lease =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        yield* requireStepLease(tx, lease)
+        const now = yield* currentDate
+
+        yield* tx
+          .update(stepAttempts)
+          .set({ launchJson: sql`${stepAttempts.launchJson} || '{"harnessRan": true, "ranIn": "vm"}'::jsonb` })
+          .where(and(eq(stepAttempts.id, lease.workUnitId), isNotNull(stepAttempts.launchJson)))
+        yield* tx
+          .update(workUnits)
+          .set({ leaseExpiresAt: now, lastHeartbeatAt: now, updatedAt: now })
+          .where(eq(workUnits.id, lease.workUnitId))
+      })
     ),
   recordCheckpoint: (lease, checkpoint) =>
     db.transaction(tx =>
@@ -1871,6 +1947,7 @@ const withChoice = (launch: ProgramStepLaunch, choice: AgentChoice) => {
     ranIn: _ranIn,
     wayIn: _wayIn,
     subscriptionsBlockedBy: _blockedBy,
+    earlierLeases: _earlierLeases,
     ...kept
   } = launch
 
@@ -2171,7 +2248,13 @@ export const lockExpiredAgentSteps = (tx: Transaction, now: Date) =>
     .select({ attempt: stepAttempts, unit: workUnits })
     .from(stepAttempts)
     .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
-    .where(and(sql`${workUnits.kind} = 'agent_step' AND ${workUnits.status} = 'active'`, lapsedLease(now)))
+    .where(
+      and(
+        sql`${workUnits.kind} = 'agent_step' AND ${workUnits.status} = 'active'`,
+        lapsedLease(now),
+        not(awaitsItsRunner(now))
+      )
+    )
     .orderBy(asc(stepAttempts.id))
     .for('update', { skipLocked: true })
     .limit(100)
