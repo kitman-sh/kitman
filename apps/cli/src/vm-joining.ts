@@ -17,12 +17,14 @@ import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { userInfo } from 'node:os'
+import type { StoredAgentCredential } from './auth'
 import { RunnerKvmDevice } from './commands'
 import { joiningPath, readJsonFile, writePrivateJsonFile } from './config'
 import { createHerdrRunnerClient, storedHerdrRunnerCredential } from './herdr-runner-credential'
 import { runnerServiceDefinition, runnerServiceFile, runnerServiceName, ServiceManager, type StepReport } from './init'
 import { egressServiceName } from './runner-egress'
 import { engineServiceName, OpenRunnerEngine, runnerEngineCommand, runnerEnvironments } from './runner-engine'
+import { podKvmFix } from './runner-pod-advice'
 import { freePort, loadedUnit, requireUserManager } from './user-unit'
 
 type PairingProblem = Extract<PairingReport, { readonly step: 'failed' }>['problem']
@@ -41,27 +43,27 @@ const runAgain = 'Then run the same command again.'
 
 const longestProblemText = 500
 
-/** `problem` with `runAgain` after its fix, both as long as Kitman takes them. */
-const stoppedBy = ({ code, message, fix }: PairingProblem) => {
-  const whole = `${fix} ${runAgain}`
-
-  return new JoiningStopped({
-    problem: {
-      code,
-      message: message.slice(0, longestProblemText),
-      fix: whole.length > longestProblemText ? fix.slice(0, longestProblemText) : whole
-    }
+/** `problem` in texts as long as Kitman takes them. */
+const stoppedBy = ({ code, message, fix }: PairingProblem) =>
+  new JoiningStopped({
+    problem: { code, message: message.slice(0, longestProblemText), fix: fix.slice(0, longestProblemText) }
   })
+
+/** `problem` with `runAgain` after its fix, where both fit. */
+const askingToRunAgain = (problem: PairingProblem): PairingProblem => {
+  const whole = `${problem.fix} ${runAgain}`
+
+  return whole.length > longestProblemText ? problem : { ...problem, fix: whole }
 }
 
 const stopped = (message: string, fix: string) => stoppedBy({ code: 'first_check_failed', message, fix })
 
-const problemOf = (error: Error) =>
+export const joiningProblemOf = (error: Error) =>
   (error instanceof JoiningStopped ? error : stopped(error.message || error.name, 'Fix what the message names.'))
     .problem
 
 /** Tells whoever minted `code` how far this machine is. A report that is not taken stops nothing. */
-const reporting = (apiUrl: string, code: string | undefined) =>
+export const pairingReporter = (apiUrl: string, code: string | undefined) =>
   Effect.map(FetchHttpClient.Fetch, fetch => {
     const kitman = new KitmanEffectClient({ baseUrl: apiUrl, fetch })
 
@@ -84,7 +86,7 @@ const engineFix =
  * Starts and stops a VM on an Engine that is gone once this ends, before Kitman knows this machine. Its archive is kept
  * for the Runner's own Engine once the machine passed.
  */
-const checkMachine = Effect.gen(function* () {
+export const checkMachine = Effect.gen(function* () {
   yield* requireUserManager.pipe(
     Effect.mapError(({ message }) =>
       stopped(
@@ -97,7 +99,7 @@ const checkMachine = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const { dataDir } = yield* resolveRunnerDataDir
   const kept = runnerDataLayout(dataDir).engineArchive
-  const host = makeVmHost(yield* yield* RunnerKvmDevice, () => Effect.undefined)
+  const host = makeVmHost(yield* yield* RunnerKvmDevice, () => Effect.undefined, yield* podKvmFix)
 
   const check = (engine: Parameters<typeof host.check>[0]['engine']) =>
     Effect.flatMap(host.check({ usesVm: true, runnerId: 'joining', engine, engineFix }), problem =>
@@ -152,6 +154,19 @@ type Joined = {
   readonly owner: KitmanEffectClient | undefined
 }
 
+/** Fails unless Kitman keeps the sandbox of `runnerId` at `vm`, as its Runner reads with its own `credential`. */
+export const requireVmSandbox = (apiUrl: string, runnerId: string, credential: StoredAgentCredential) =>
+  Effect.gen(function* () {
+    const { client } = yield* createHerdrRunnerClient({ apiUrl, runnerId, credential })
+    const { settings } = yield* client.heartbeatRunner(runnerId, {})
+
+    if (settings?.sandbox !== 'vm')
+      return yield* stopped(
+        `Kitman keeps the sandbox of Runner ${runnerId} at ${settings?.sandbox ?? 'its default'}, which only a person may change.`,
+        `Have a Workspace admin run \`kitman runner settings ${runnerId} --sandbox vm\`, or set it on the Runner's page.`
+      )
+  })
+
 /** Sets `sandbox: vm`. The Runner itself may only give a setting nobody has set. */
 const useVms = (apiUrl: string, { runnerId, owner }: Joined) =>
   Effect.gen(function* () {
@@ -164,14 +179,7 @@ const useVms = (apiUrl: string, { runnerId, owner }: Joined) =>
         'Mint another Pairing Code for that Runner, and use it in the command.'
       )
 
-    const { client } = yield* createHerdrRunnerClient({ apiUrl, runnerId, credential })
-    const { settings } = yield* client.heartbeatRunner(runnerId, {})
-
-    if (settings?.sandbox !== 'vm')
-      return yield* stopped(
-        `Kitman keeps the sandbox of Runner ${runnerId} at ${settings?.sandbox ?? 'its default'}, which only a person may change.`,
-        `Have a Workspace admin run \`kitman runner settings ${runnerId} --sandbox vm\`, or set it on the Runner's page.`
-      )
+    yield* requireVmSandbox(apiUrl, runnerId, credential)
   })
 
 /** Keeps this user's services running while nobody is signed in, or says which command does. */
@@ -193,10 +201,10 @@ const keepRunning = Effect.gen(function* () {
 
 const seconds = (millis: number) => `${(millis / 1000).toFixed(1)} s`
 
-const firstCheck = (runnerId: string) =>
+/** Runs a check in an Environment of Runner `runnerId`'s Engine; `fix` says where to look when it does not pass. */
+export const firstCheck = (runnerId: string, fix: string) =>
   Effect.gen(function* () {
-    const failed = (message: string) =>
-      stopped(message, `Look at its Engine with \`kitman runner engine status --runner ${runnerId}\`.`)
+    const failed = (message: string) => stopped(message, fix)
 
     const engine = yield* (yield* OpenRunnerEngine)(runnerId)
     const { image, imageMissing } = yield* runnerEnvironments(runnerId)
@@ -279,7 +287,7 @@ export const joinForVms = <E extends Error, R, E2 extends Error, R2>({
   readonly step: StepReport
 }) =>
   Effect.gen(function* () {
-    const report = yield* reporting(apiUrl, code)
+    const report = yield* pairingReporter(apiUrl, code)
 
     yield* Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -305,7 +313,7 @@ export const joinForVms = <E extends Error, R, E2 extends Error, R2>({
       yield* startService(runner)
 
       yield* report({ step: 'first_check' })
-      yield* firstCheck(runnerId)
+      yield* firstCheck(runnerId, `Look at its Engine with \`kitman runner engine status --runner ${runnerId}\`.`)
       yield* requireServices(runnerId)
 
       const { dataDir } = yield* resolveRunnerDataDir
@@ -324,5 +332,17 @@ export const joinForVms = <E extends Error, R, E2 extends Error, R2>({
               `Then run \`kitman runner restart ${runnerId}\`.`
             ].join('\n')
       )
-    }).pipe(Effect.tapError(error => report({ step: 'failed', problem: problemOf(error) })))
+    }).pipe(
+      Effect.mapError(error =>
+        error instanceof JoiningStopped ? new JoiningStopped({ problem: askingToRunAgain(error.problem) }) : error
+      ),
+      Effect.tapError(error => {
+        const problem = joiningProblemOf(error)
+
+        return report({
+          step: 'failed',
+          problem: error instanceof JoiningStopped ? problem : askingToRunAgain(problem)
+        })
+      })
+    )
   })

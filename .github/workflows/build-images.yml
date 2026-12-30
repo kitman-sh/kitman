@@ -245,7 +245,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Compiles all four Runner binaries once and hands them to image-api, so amd64 and arm64 do not each build them.
+  # Compiles all four Runner binaries once and hands them to image-api, whose images do not each build them then.
   #
   # From here on each condition names the results it needs: a reused Environment image skips environment-build, and GitHub
   # skips every later job whose own condition calls no status function.
@@ -290,6 +290,8 @@ jobs:
         include:
           - { component: api, dockerfile: api, target: runtime, arch: amd64, runner: ubuntu-24.04 }
           - { component: api, dockerfile: api, target: runtime, arch: arm64, runner: ubuntu-24.04-arm }
+          - { component: runner, dockerfile: api, target: runner, arch: amd64, runner: ubuntu-24.04 }
+          - { component: runner, dockerfile: api, target: runner, arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -347,7 +349,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [api, worker, web, site, migrate]
+        component: [api, runner, worker, web, site, migrate]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -417,7 +419,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - run: scripts/image-smoke.sh "$(cat digests/api)" "$(cat digests/worker)" "$(cat digests/web)" "$(cat digests/site)" "$(cat digests/migrate)" "$(cat digests/environment)"
+      - run: scripts/image-smoke.sh "$(cat digests/api)" "$(cat digests/worker)" "$(cat digests/web)" "$(cat digests/site)" "$(cat digests/migrate)" "$(cat digests/environment)" "$(cat digests/runner)"
 
   publish:
     needs: smoke
@@ -440,7 +442,7 @@ jobs:
         run: |
           pids=()
           names=()
-          for component in api worker web site migrate environment; do
+          for component in api runner worker web site migrate environment; do
             image="${IMAGES}/${component}"
             tags=(--tag "${image}:${VERSION}")
             # A release candidate never moves latest.

@@ -280,7 +280,7 @@ export function pairCommand(given: readonly string[]) {
 
     yield* requireOpenApi(apiUrl)
 
-    const { redeemed, keys } = yield* redeem(apiUrl, code, deploy === undefined ? {} : { role: 'deploy' })
+    const { redeemed, keys } = yield* redeemPairingCode(apiUrl, code, deploy === undefined ? {} : { role: 'deploy' })
 
     if ('runnerId' in redeemed) {
       const credential = { agentId: redeemed.agentIdentityId, hostId: redeemed.credentialHostId, ...keys }
@@ -317,7 +317,7 @@ export function pairCommand(given: readonly string[]) {
 }
 
 /** Spends `code`, giving Kitman the public key of `keys` for a Runner it may name. */
-const redeem = (apiUrl: string, code: string, asked: Pick<PairingRedeem, 'role' | 'sandbox'>) =>
+export const redeemPairingCode = (apiUrl: string, code: string, asked: Pick<PairingRedeem, 'role' | 'sandbox'>) =>
   Effect.gen(function* () {
     const keys = yield* generateAgentKeyPair
     const anonymous = new KitmanEffectClient({ baseUrl: apiUrl, fetch: yield* FetchHttpClient.Fetch })
@@ -364,7 +364,7 @@ const pairForVms = (apiUrl: string, code: string | undefined, step: StepReport) 
           ? yield* asOwner(yield* storedPairing(apiUrl), 'already')
           : yield* asRunner(before.runnerId, undefined, 'already')
 
-      const { redeemed, keys } = yield* redeem(apiUrl, code, { sandbox: 'vm' })
+      const { redeemed, keys } = yield* redeemPairingCode(apiUrl, code, { sandbox: 'vm' })
 
       if ('runnerId' in redeemed) {
         const { agentIdentityId: agentId, credentialHostId: hostId, runnerId, role } = redeemed

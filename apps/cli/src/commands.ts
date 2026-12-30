@@ -249,6 +249,7 @@ import {
 import { RunningKitmanVersion } from './running-kitman-version'
 import {
   HandoffFailed,
+  containerSiblings,
   noSiblings,
   type PreparedRelease,
   type RunnerSiblings,
@@ -312,6 +313,7 @@ import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import { runnerLoginCommand } from './runner-login-command'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
 import { RunnerEgressProblem } from './runner-egress'
+import { podKvmFix } from './runner-pod-advice'
 import {
   engineVersionInUse,
   engineVmsRun,
@@ -2832,6 +2834,12 @@ function runnerCommand(args: readonly string[]) {
         allowed: command.flags.allowed ?? []
       })
 
+    if (command.action === 'pod') {
+      const { runnerPodCommand } = yield* Effect.promise(() => import('./runner-pod'))
+
+      return yield* runnerPodCommand(yield* resolveApiUrl(command.flags.apiUrl))
+    }
+
     if (command.action === 'start') {
       if (command.flags.backend !== undefined)
         return yield* new CliError({ message: 'runner start accepts only a Runner identity' })
@@ -2846,7 +2854,9 @@ function runnerCommand(args: readonly string[]) {
         return yield* startCanonicalHerdrRunnerCommand({
           ...(yield* readRunnerCredentialFile(credentialFile)),
           ...teamId,
-          siblings: noSiblings
+          siblings: containerSiblings(
+            Option.getOrUndefined(yield* Config.option(Config.String('KITMAN_RUNNER_READY_FILE')))
+          )
         })
 
       const runner = {
@@ -3929,14 +3939,16 @@ function startCanonicalHerdrRunnerCommand(input: {
           })
 
     const usesVm = (configured: RunnerSettings) => !deploysOnly && vmWorkOf(configured).length > 0
-    const vmHost = makeVmHost(yield* yield* RunnerKvmDevice, yield* egressLook(input.runnerId))
+    const vmHost = makeVmHost(yield* yield* RunnerKvmDevice, yield* egressLook(input.runnerId), yield* podKvmFix)
+
+    const engineFix = yield* runnerEngineFix(input.runnerId)
 
     const checkVms = (configured: RunnerSettings) =>
       vmHost.check({
         usesVm: usesVm(configured),
         runnerId: input.runnerId,
         engine: runnerEngine,
-        engineFix: runnerEngineFix(input.runnerId)
+        engineFix
       })
 
     const vmProblemAtStart = yield* checkVms(settings)
@@ -10247,7 +10259,7 @@ const runnerVms = (apiUrl: string, { id: runnerId, role }: Runner) =>
       usesVm: true,
       runnerId,
       engine,
-      engineFix: runnerEngineFix(runnerId)
+      engineFix: yield* runnerEngineFix(runnerId)
     })
 
     if (problem !== undefined) return { status: problem.code, problem } satisfies RunnerVms
