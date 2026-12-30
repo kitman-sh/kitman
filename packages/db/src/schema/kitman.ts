@@ -56,8 +56,13 @@ import type {
   ContextPackRelevanceSummary,
   ContextPackRetrievalRef,
   ContextRelevanceFeedbackKind,
+  DecisionChoice,
+  DecisionChosenBy,
+  DecisionKind,
   DecisionScopeType,
   DecisionStatus,
+  Precedent,
+  WriteBack,
   DeployFiles,
   EffectEvidenceGrade,
   EffectIntentKind,
@@ -2451,6 +2456,12 @@ export const decisions = pgTable(
       onDelete: 'set null'
     }),
     supersedesDecisionId: text('supersedes_decision_id'),
+    questionId: text('question_id'),
+    choiceJson: jsonb('choice_json').$type<DecisionChoice>(),
+    chosenByJson: jsonb('chosen_by_json').$type<DecisionChosenBy>(),
+    kind: text('kind').$type<DecisionKind>(),
+    precedentJson: jsonb('precedent_json').$type<Precedent>(),
+    writeBacksJson: jsonb('write_backs_json').$type<readonly WriteBack[]>().default([]).notNull(),
     approvedByActorType: text('approved_by_actor_type').notNull(),
     approvedByActorId: text('approved_by_actor_id').notNull(),
     ...timestamps
@@ -2458,6 +2469,8 @@ export const decisions = pgTable(
   table => [
     index('decisions_workspace_status_created_idx').on(table.workspaceId, table.status, table.createdAt, table.id),
     index('decisions_scope_status_idx').on(table.scopeType, table.scopeId, table.status),
+    index('decisions_scope_created_idx').on(table.scopeType, table.scopeId, table.createdAt, table.id),
+    index('decisions_question_id_idx').on(table.questionId),
     index('decisions_source_proposal_id_idx').on(table.sourceProposalId),
     index('decisions_source_task_id_idx').on(table.sourceTaskId),
     index('decisions_supersedes_decision_id_idx').on(table.supersedesDecisionId),
@@ -2465,7 +2478,11 @@ export const decisions = pgTable(
       name: 'decisions_supersedes_decision_id_fkey',
       columns: [table.supersedesDecisionId],
       foreignColumns: [table.id]
-    }).onDelete('set null')
+    }).onDelete('set null'),
+    check(
+      'decisions_mission_vision_question_check',
+      sql`${table.scopeType} NOT IN ('mission', 'vision') OR ${table.questionId} IS NOT NULL`
+    )
   ]
 )
 

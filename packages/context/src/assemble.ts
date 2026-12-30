@@ -5,7 +5,8 @@ import type {
   ContextPackLaunchBrief,
   ContextPackMode,
   ContextPackRelevanceSummary,
-  ContextPackRetrievalRef
+  ContextPackRetrievalRef,
+  DecisionScopeType
 } from '@kitman/core'
 import * as DateTime from 'effect/DateTime'
 import { ContextPackTooLargeError } from './errors'
@@ -88,7 +89,7 @@ export interface ContextPackTasteMemories {
 
 interface ContextPackDecisionSnapshot {
   readonly id: string
-  readonly scopeType: 'workspace' | 'team' | 'task' | 'kit'
+  readonly scopeType: DecisionScopeType
   readonly scopeId: string
   readonly status: string
   readonly title: string

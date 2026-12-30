@@ -8067,7 +8067,9 @@ true
 "workspace",
 "team",
 "task",
-"kit"
+"kit",
+"mission",
+"vision"
 ]
 },
 "scopeId": {
@@ -8347,7 +8349,9 @@ true
 "workspace",
 "team",
 "task",
-"kit"
+"kit",
+"mission",
+"vision"
 ]
 },
 "scopeId": {
@@ -40818,7 +40822,9 @@ true
 "workspace",
 "team",
 "task",
-"kit"
+"kit",
+"mission",
+"vision"
 ]
 },
 "scopeId": {
@@ -40875,6 +40881,222 @@ true
 "supersedesDecisionId": {
 "type": "string",
 "minLength": 1
+},
+"replacesDecisionId": {
+"type": "string",
+"minLength": 1
+},
+"questionId": {
+"type": "string",
+"minLength": 1
+},
+"choice": {
+"type": "object",
+"properties": {
+"optionId": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"label": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"label"
+],
+"additionalProperties": false
+},
+"chosenBy": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"person": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"person"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"pm": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"pm"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"unanswered": {
+"type": "boolean",
+"enum": [
+true
+]
+}
+},
+"required": [
+"unanswered"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"auto": {
+"type": "boolean",
+"enum": [
+true
+]
+}
+},
+"required": [
+"auto"
+],
+"additionalProperties": false
+}
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction",
+"routine"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
+},
+"writeBacks": {
+"type": "array",
+"items": {
+"type": "object"
+}
 },
 "approvedByActorType": {
 "type": "string",
@@ -46060,7 +46282,9 @@ null
 "workspace",
 "team",
 "task",
-"kit"
+"kit",
+"mission",
+"vision"
 ]
 },
 "scopeId": {
@@ -67017,8 +67241,10 @@ true
 "scopeType": {
 "type": "string",
 "enum": [
+"workspace",
 "team",
-"workspace"
+"mission",
+"vision"
 ]
 },
 "scopeId": {
@@ -67058,6 +67284,10 @@ true
 }
 ],
 "minimum": 0
+},
+"cursor": {
+"type": "string",
+"minLength": 1
 }
 }
 }
@@ -67085,7 +67315,9 @@ true
 "workspace",
 "team",
 "task",
-"kit"
+"kit",
+"mission",
+"vision"
 ]
 },
 "scopeId": {
@@ -67143,6 +67375,222 @@ true
 "type": "string",
 "minLength": 1
 },
+"replacesDecisionId": {
+"type": "string",
+"minLength": 1
+},
+"questionId": {
+"type": "string",
+"minLength": 1
+},
+"choice": {
+"type": "object",
+"properties": {
+"optionId": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"label": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"label"
+],
+"additionalProperties": false
+},
+"chosenBy": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"person": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"person"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"pm": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"pm"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"unanswered": {
+"type": "boolean",
+"enum": [
+true
+]
+}
+},
+"required": [
+"unanswered"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"auto": {
+"type": "boolean",
+"enum": [
+true
+]
+}
+},
+"required": [
+"auto"
+],
+"additionalProperties": false
+}
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction",
+"routine"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
+},
+"writeBacks": {
+"type": "array",
+"items": {
+"type": "object"
+}
+},
 "approvedByActorType": {
 "type": "string",
 "enum": [
@@ -67182,6 +67630,9 @@ true
 ],
 "additionalProperties": false
 }
+},
+"nextCursor": {
+"type": "string"
 }
 },
 "required": [
@@ -73339,7 +73790,9 @@ true
 "workspace",
 "team",
 "task",
-"kit"
+"kit",
+"mission",
+"vision"
 ]
 },
 "scopeId": {
@@ -79509,7 +79962,9 @@ false
 "workspace",
 "team",
 "task",
-"kit"
+"kit",
+"mission",
+"vision"
 ]
 },
 "scopeId": {
@@ -103224,7 +103679,9 @@ true
 "workspace",
 "team",
 "task",
-"kit"
+"kit",
+"mission",
+"vision"
 ]
 },
 "scopeId": {
@@ -111316,7 +111773,9 @@ true
 "workspace",
 "team",
 "task",
-"kit"
+"kit",
+"mission",
+"vision"
 ]
 },
 "scopeId": {
@@ -121848,7 +122307,9 @@ true
 "workspace",
 "team",
 "task",
-"kit"
+"kit",
+"mission",
+"vision"
 ]
 },
 "scopeId": {

@@ -423,6 +423,7 @@ import {
 import type { Telemetry } from '@kitman/core/observability'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
+import * as Match from 'effect/Match'
 import * as Schedule from 'effect/Schedule'
 
 export type {
@@ -963,9 +964,10 @@ export type DecisionListOptions = {
   readonly status?: DecisionStatus
   readonly limit?: number
   readonly offset?: number
+  readonly cursor?: string
 }
 
-export type DecisionList = { readonly items: readonly Decision[] }
+export type DecisionList = { readonly items: readonly Decision[]; readonly nextCursor?: string }
 
 export type KitmanFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
@@ -3505,10 +3507,14 @@ export class KitmanEffectClient {
     scopeId: string,
     options: DecisionListOptions = {}
   ): Effect.Effect<DecisionList, KitmanClientError> {
-    const path =
-      scopeType === 'team'
-        ? `/teams/${segment(scopeId)}/decisions${decisionListQuery(options)}`
-        : `/workspaces/${segment(scopeId)}/decisions${decisionListQuery(options)}`
+    const scopeSegment = Match.value(scopeType).pipe(
+      Match.when('team', () => 'teams'),
+      Match.when('mission', () => 'missions'),
+      Match.when('vision', () => 'visions'),
+      Match.orElse(() => 'workspaces')
+    )
+
+    const path = `/${scopeSegment}/${segment(scopeId)}/decisions${decisionListQuery(options)}`
 
     return this.request('listDecisions', path, { headers: this.headers() })
   }
@@ -5771,6 +5777,8 @@ function decisionListQuery(options: DecisionListOptions): string {
   if (options.limit !== undefined) search.set('limit', String(options.limit))
 
   if (options.offset !== undefined) search.set('offset', String(options.offset))
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
 
   return search.size === 0 ? '' : `?${search.toString()}`
 }

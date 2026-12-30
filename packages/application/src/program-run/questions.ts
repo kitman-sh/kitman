@@ -80,6 +80,7 @@ import { endedPmTurn, endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnI
 import { pmReadsQuestionIn } from './pm-turn-reopen'
 import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, rootRunOf } from './shared'
 import { closeOpenQuestionsIn, closeQuestionsIn } from './close-questions'
+import { recordDecisionForQuestionIn } from './question-decisions'
 
 export interface QuestionsStore {
   /** Idempotent per Run and deferred, since a replay may put the same Question again. */
@@ -1742,6 +1743,21 @@ const settleLockedIn = (
       .returning()
 
     if (answered === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+    yield* recordDecisionForQuestionIn(tx, {
+      question,
+      answered,
+      value: answer.value,
+      drafted,
+      answeredByUserId: answer.answeredByUserId,
+      byAgent: answer.byAgent,
+      byDefault: answer.byDefault,
+      byAuto: answer.byAuto,
+      settledBy: answer.settledBy,
+      answeredByAgent: answer.answeredByAgent,
+      pmAgent,
+      now
+    })
 
     if (question.askerWriting) yield* announceQuestionWritingIn(tx, answered, 'ended')
     yield* recordRunDisplays(tx, [question.runId], now)

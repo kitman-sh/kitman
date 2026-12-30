@@ -1751,7 +1751,7 @@ export class KitmanClient {
   }
 
   listDecisions(
-    scopeType: 'workspace' | 'team',
+    scopeType: 'workspace' | 'team' | 'mission' | 'vision',
     scopeId: string,
     options: DecisionListOptions = {}
   ): Promise<DecisionList> {
