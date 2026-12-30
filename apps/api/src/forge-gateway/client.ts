@@ -45,6 +45,9 @@ import { jobLogTail } from './job-log'
 import { isSignedOff } from './sign-off'
 
 /** A ChangeRequest as the forge reports it, in Kitman's terms. */
+/** A job whose log `ci.log` reads: GitLab's own, or a check run of GitHub Actions, whose id is its job's. */
+const isCiJob = ({ ref, run }: Check) => ref.type === 'job' || (ref.type === 'check_run' && run !== undefined)
+
 export interface ChangeRequestRecord {
   readonly number: string
   readonly title: string
@@ -736,7 +739,7 @@ export class ForgeClient {
 
   private withLogTail(check: Check, maxChars?: number) {
     const logTail =
-      check.state !== 'failure' || check.ref.type !== 'job' || !fullySupported(this.provider, 'ci.log')
+      check.state !== 'failure' || !isCiJob(check) || !fullySupported(this.provider, 'ci.log')
         ? Effect.undefined
         : forgeCall(this.provider, 'read_job_log', false, () =>
             this.provider.ci

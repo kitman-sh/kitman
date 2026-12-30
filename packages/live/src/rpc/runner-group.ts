@@ -599,6 +599,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       steers: Schema.optionalKey(Schema.Literal('leave')),
       /** The branch whose head the Runner merges into the checkout before the agent starts. */
       mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+      /** The Runner drops a merge an agent would have to settle, and starts none. */
+      leavesConflicts: Schema.optionalKey(Schema.Literal(true)),
       /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
       applyChange: Schema.optionalKey(
         Schema.Struct({ changeRequestId: Schema.String, revert: Schema.optionalKey(Schema.Boolean) })

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  branchSyncWords,
   deliveryState,
   missionBranchWords,
   releasePlanDeployWords,
@@ -33,6 +34,17 @@ describe('deliveryState', () => {
     // GitHub's merge state is recorded only once branch protection is complete; until then Kitman writes this.
     expect(deliveryState({ mergeState: 'protection_missing' })).toBe('unknown')
     expect(deliveryState({ mergeState: 'some_new_state' })).toBe('unknown')
+  })
+})
+
+describe('branchSyncWords', () => {
+  it('says whether a branch has its base’s work, and why not', () => {
+    const sync = { branch: 'integration/inbox', baseBranch: 'main' }
+
+    expect(branchSyncWords({ ...sync, state: 'level' })).toBe('has the recent work of main')
+    expect(branchSyncWords({ ...sync, state: 'left', reason: 'src/a.ts conflicts' })).toBe(
+      'waits for a person to merge main into it, as does work that starts from it: src/a.ts conflicts'
+    )
   })
 })
 
