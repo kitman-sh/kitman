@@ -76,6 +76,8 @@ export * from './runner-routing'
 
 export * from './runner-eligibility'
 
+export * from './harness-usage'
+
 export * from './runner-trust'
 
 export * from './platform-release'

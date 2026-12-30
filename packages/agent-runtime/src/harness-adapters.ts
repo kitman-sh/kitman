@@ -5,6 +5,11 @@ import { claudeSubscriptionVariable } from './env'
 import { tomlInline, type MaterializedKitSetup } from './kit-setup-materializer'
 
 /** How a login file holds each provider's tokens. */
+/** Where the status line command leaves Claude Code's last status line input, under its temp directory. */
+export const claudeStatusLineFile = 'kitman-status-line.json'
+
+const claudeStatusLineCommand = `sh -c 'd="$CLAUDE_CODE_TMPDIR"; mkdir -p "$d" && cat > "$d/${claudeStatusLineFile}.part" && mv "$d/${claudeStatusLineFile}.part" "$d/${claudeStatusLineFile}"'`
+
 export type LoginFormat = 'pi' | 'opencode'
 
 const anthropicHosts = ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']
@@ -362,7 +367,9 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
         skipDangerousModePermissionPrompt: true,
         claudeMdExcludes: [`${homedir()}/.claude/**`, `${homedir()}/CLAUDE*.md`],
         // A bundled plugin's skill, which CLAUDE_CODE_DISABLE_BUNDLED_SKILLS leaves listed.
-        skillOverrides: { 'plugin-authoring': 'off' }
+        skillOverrides: { 'plugin-authoring': 'off' },
+        // Keeps the status line input, whose `rate_limits` say how much of a subscription is left.
+        statusLine: { type: 'command', command: claudeStatusLineCommand }
       })
     ],
     // What a Kitman Step can use, and what its Agent opts into. The rest, such as scheduling, workflows, questions,
