@@ -1,6 +1,7 @@
 import { defaultSizeOf, type WorkSize, type WorkToExpect } from '@kitman/core/runner-size'
 import type { HeldBackWork, RunnerProblemReport, WorkUnitClaimResult } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
+import { inGib } from '@kitman/core/run-queue'
 import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
@@ -99,8 +100,6 @@ const makeTurns = () => {
       return Effect.andThen(take, decide).pipe(Effect.ensuring(giveUp))
     })
 }
-
-const inGib = (memoryMib: number) => `${Number((memoryMib / 1024).toFixed(1))} GiB`
 
 /**
  * Holds what a Runner starts in Environments to the memory it has free. Each claim says what is left for one more, by
