@@ -88,6 +88,13 @@ describe('embedder-detection', () => {
               maxInputs: 64
             },
             {
+              label: 'user-only-creds-in-url',
+              endpoint: 'http://user@127.0.0.1:9999',
+              model: 'nomic-embed-text',
+              revision: 'sha256:jkl012',
+              maxInputs: 64
+            },
+            {
               label: 'too-many-dims',
               endpoint: stub.url,
               model: 'too-wide',
@@ -103,13 +110,15 @@ describe('embedder-detection', () => {
         })
 
         expect(result.configured).toBe(true)
-        expect(result.errors).toHaveLength(3)
+        expect(result.errors).toHaveLength(4)
         expect(result.errors[0]).toContain('missing-revision')
         expect(result.errors[0]).toContain('revision')
         expect(result.errors[1]).toContain('missing-max-inputs')
         expect(result.errors[1]).toContain('maxInputs')
         expect(result.errors[2]).toContain('creds-in-url')
         expect(result.errors[2]).toContain('credentials')
+        expect(result.errors[3]).toContain('user-only-creds-in-url')
+        expect(result.errors[3]).toContain('credentials')
 
         expect(result.reports).toEqual([
           {
@@ -172,7 +181,12 @@ describe('embedder-detection', () => {
 
       const report = yield* probeEmbedder(entry, {
         readEnv: () => Effect.succeed(secretKey),
-        fetch: () => Promise.reject(new Error(`failed with ${secretKey} at https://embed.example.com/v1/embeddings`))
+        fetch: () =>
+          Promise.reject(
+            new Error(
+              `failed with ${secretKey} reading "/home/alice/secret.json" at https://embed.example.com/v1/embeddings`
+            )
+          )
       })
 
       expect(report.status).toBe('unavailable')
@@ -180,6 +194,8 @@ describe('embedder-detection', () => {
       expect(report.route).toEqual({ kind: 'network', host: 'embed.example.com' })
       expect(report.reason).toBeDefined()
       expect(report.reason).not.toContain(secretKey)
+      expect(report.reason).not.toContain('/home/alice/secret.json')
+      expect(report.reason).toContain('[path]')
     })
   )
 

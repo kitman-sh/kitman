@@ -25,6 +25,7 @@ import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
 import type { ActorContext } from '../auth/actor-context'
+import { ForbiddenError } from '../http-error'
 import { Db, DbLive } from '../infra/db'
 import { Notifications } from '@kitman/tasks/application'
 import { ContextPackService } from './context-pack.service'
@@ -44,10 +45,26 @@ const workspaceB = `${prefix}-ws-b`
 
 const ownerUser = `${prefix}-owner`
 
+const memberUser = `${prefix}-member`
+
+const outsiderUser = `${prefix}-outsider`
+
 const humanOwner: ActorContext = {
   actorType: 'human',
   actorId: ownerUser,
   userId: ownerUser
+}
+
+const humanMember: ActorContext = {
+  actorType: 'human',
+  actorId: memberUser,
+  userId: memberUser
+}
+
+const humanOutsider: ActorContext = {
+  actorType: 'human',
+  actorId: outsiderUser,
+  userId: outsiderUser
 }
 
 // SAFETY: test double; embedder tests trigger no notification delivery.
@@ -62,21 +79,55 @@ const dbLayer = DbLive.pipe(
 
 const emptyTeamIds: readonly string[] = []
 
-const ownerAccessSnapshot = (workspaceId: string) => ({
-  userId: ownerUser,
-  workspaceId,
-  workspaceRole: 'owner' as const,
-  membershipRole: 'owner' as const,
-  accessibleTeamIds: emptyTeamIds
-})
+const accessRoleFor = (userId: string, workspaceId: string): 'owner' | 'member' | undefined => {
+  if (userId === ownerUser && (workspaceId === workspaceA || workspaceId === workspaceB)) return 'owner'
 
-// SAFETY: test double; embedder tests exercise a single owner across workspaceA and workspaceB.
+  if (userId === memberUser && workspaceId === workspaceA) return 'member'
+
+  if (userId === outsiderUser && workspaceId === workspaceB) return 'owner'
+
+  return undefined
+}
+
+const accessSnapshotFor = (
+  actor: ActorContext,
+  workspaceId: string
+): Effect.Effect<
+  {
+    readonly userId: string
+    readonly workspaceId: string
+    readonly workspaceRole: 'owner' | 'member'
+    readonly membershipRole: 'owner' | 'member'
+    readonly accessibleTeamIds: readonly string[]
+  },
+  ForbiddenError
+> => {
+  const userId = actor.actorType === 'human' ? actor.userId : undefined
+  const role = userId === undefined ? undefined : accessRoleFor(userId, workspaceId)
+
+  if (userId === undefined || role === undefined)
+    return Effect.fail(new ForbiddenError('Workspace membership required'))
+
+  return Effect.succeed({
+    userId,
+    workspaceId,
+    workspaceRole: role,
+    membershipRole: role,
+    accessibleTeamIds: emptyTeamIds
+  })
+}
+
+// SAFETY: test double; embedder tests enforce per-user Workspace membership/roles across workspaceA and workspaceB.
 const workspaceAccessLayer = Layer.succeed(WorkspaceAccessService, {
-  requireWorkspaceMember: (_actor: ActorContext, workspaceId: string) =>
-    Effect.succeed(ownerAccessSnapshot(workspaceId)),
-  requireWorkspaceOperatorAccess: (_actor: ActorContext, workspaceId: string) =>
-    Effect.succeed(ownerAccessSnapshot(workspaceId)),
-  requireWorkspaceAdmin: (_actor: ActorContext, workspaceId: string) => Effect.succeed(ownerAccessSnapshot(workspaceId))
+  requireWorkspaceMember: accessSnapshotFor,
+  requireWorkspaceOperatorAccess: accessSnapshotFor,
+  requireWorkspaceAdmin: (actor: ActorContext, workspaceId: string) =>
+    accessSnapshotFor(actor, workspaceId).pipe(
+      Effect.filterOrFail(
+        snapshot => snapshot.workspaceRole === 'owner',
+        () => new ForbiddenError('Workspace admin required')
+      )
+    )
 } as never)
 
 const liveEventsLayer = LiveEventServiceLive.pipe(
@@ -148,20 +199,50 @@ contract('runner embedder reports and workspace catalogue (real Postgres)', () =
         const db = yield* Db
         const now = yield* currentDate
 
-        yield* db.insert(users).values({
-          id: ownerUser,
-          name: ownerUser,
-          email: `${ownerUser}@example.test`,
-          createdAt: now,
-          updatedAt: now
-        })
+        yield* db.insert(users).values([
+          {
+            id: ownerUser,
+            name: ownerUser,
+            email: `${ownerUser}@example.test`,
+            createdAt: now,
+            updatedAt: now
+          },
+          {
+            id: memberUser,
+            name: memberUser,
+            email: `${memberUser}@example.test`,
+            createdAt: now,
+            updatedAt: now
+          },
+          {
+            id: outsiderUser,
+            name: outsiderUser,
+            email: `${outsiderUser}@example.test`,
+            createdAt: now,
+            updatedAt: now
+          }
+        ])
         yield* db.insert(organizations).values([
           { id: workspaceA, name: workspaceA, slug: workspaceA, createdAt: now },
           { id: workspaceB, name: workspaceB, slug: workspaceB, createdAt: now }
         ])
         yield* db.insert(members).values([
           { id: `${prefix}-m-a`, organizationId: workspaceA, userId: ownerUser, role: 'owner', createdAt: now },
-          { id: `${prefix}-m-b`, organizationId: workspaceB, userId: ownerUser, role: 'owner', createdAt: now }
+          { id: `${prefix}-m-b`, organizationId: workspaceB, userId: ownerUser, role: 'owner', createdAt: now },
+          {
+            id: `${prefix}-m-a-member`,
+            organizationId: workspaceA,
+            userId: memberUser,
+            role: 'member',
+            createdAt: now
+          },
+          {
+            id: `${prefix}-m-b-outsider`,
+            organizationId: workspaceB,
+            userId: outsiderUser,
+            role: 'owner',
+            createdAt: now
+          }
         ])
       })
     )
@@ -176,6 +257,8 @@ contract('runner embedder reports and workspace catalogue (real Postgres)', () =
         yield* db.delete(organizations).where(eq(organizations.id, workspaceA))
         yield* db.delete(organizations).where(eq(organizations.id, workspaceB))
         yield* db.delete(users).where(eq(users.id, ownerUser))
+        yield* db.delete(users).where(eq(users.id, memberUser))
+        yield* db.delete(users).where(eq(users.id, outsiderUser))
       })
     ).then(() => runtime.dispose())
   )
@@ -303,6 +386,10 @@ contract('runner embedder reports and workspace catalogue (real Postgres)', () =
         ).toEqual([])
 
         expect(
+          yield* db.select().from(workspaceEmbedderSpaces).where(eq(workspaceEmbedderSpaces.workspaceId, workspaceA))
+        ).toEqual([])
+
+        expect(
           (yield* db
             .select()
             .from(workspaceEmbedderSpaces)
@@ -318,6 +405,115 @@ contract('runner embedder reports and workspace catalogue (real Postgres)', () =
 
         // Confirm runners table cleanup.
         expect(yield* db.select().from(runners).where(eq(runners.id, r2.runner.id))).toEqual([])
+      })
+    ))
+
+  it('clears reports on empty embedders heartbeat, reconciles on detachWorkspace and rescope, and rejects unauthorized embedder reads', () =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* Db
+        const service = yield* RunnerService
+        const { listEmbedders, attachWorkspace, detachWorkspace, rescope, remove } = service
+
+        expect(listEmbedders).toBeDefined()
+        expect(attachWorkspace).toBeDefined()
+        expect(detachWorkspace).toBeDefined()
+        expect(rescope).toBeDefined()
+        expect(remove).toBeDefined()
+
+        if (
+          listEmbedders === undefined ||
+          attachWorkspace === undefined ||
+          detachWorkspace === undefined ||
+          rescope === undefined ||
+          remove === undefined
+        )
+          return
+
+        const r3 = yield* service.register(humanOwner, workspaceA, {
+          name: `${prefix}-r3`,
+          ownership: { kind: 'personal', ownerUserId: ownerUser, teamAccess: 'all' },
+          capabilities: baseCapabilities()
+        })
+
+        const r3Actor = runnerActor(r3.runner.id, r3.runner.agentIdentityId, workspaceA)
+        yield* db.update(agents).set({ status: 'active' }).where(eq(agents.id, r3.runner.agentIdentityId))
+
+        const rep3 = yield* service.registerReplica(r3Actor, r3.runner.id, { name: 'replica-3' })
+        const space = embedder('bge-small-en', 'v1', 384)
+
+        yield* service.heartbeat(r3Actor, r3.runner.id, {
+          runnerReplicaId: rep3.id,
+          capabilities: baseCapabilities([space])
+        })
+
+        // Auth checks: non-owner member in workspaceA, cross-workspace owner in workspaceB, and cross-workspace runner.
+        const memberError = yield* Effect.flip(listEmbedders(humanMember, r3.runner.id))
+        expect(memberError).toBeInstanceOf(ForbiddenError)
+
+        const outsiderError = yield* Effect.flip(listEmbedders(humanOutsider, r3.runner.id))
+        expect(outsiderError).toBeInstanceOf(ForbiddenError)
+
+        const otherRunnerActor = runnerActor(`${prefix}-other-runner`, `${prefix}-other-agent`, workspaceB)
+        const otherRunnerError = yield* Effect.flip(listEmbedders(otherRunnerActor, r3.runner.id))
+        expect(otherRunnerError).toBeInstanceOf(ForbiddenError)
+
+        // Attach r3 to workspaceB -> workspaceB catalogue includes space.
+        yield* attachWorkspace(humanOwner, r3.runner.id, { workspaceId: workspaceB })
+        expect(
+          (yield* db
+            .select()
+            .from(workspaceEmbedderSpaces)
+            .where(eq(workspaceEmbedderSpaces.workspaceId, workspaceB))).map(row => row.spaceKey)
+        ).toEqual([space.spaceKey])
+
+        // detachWorkspace drops space when the last attached Runner reporting it is detached.
+        yield* detachWorkspace(humanOwner, r3.runner.id, workspaceB)
+        expect(
+          yield* db.select().from(workspaceEmbedderSpaces).where(eq(workspaceEmbedderSpaces.workspaceId, workspaceB))
+        ).toEqual([])
+        expect(
+          (yield* db
+            .select()
+            .from(workspaceEmbedderSpaces)
+            .where(eq(workspaceEmbedderSpaces.workspaceId, workspaceA))).map(row => row.spaceKey)
+        ).toEqual([space.spaceKey])
+
+        // Re-attach, then rescope personal -> workspace (!keepsAttachments): drops space from detached workspaceB.
+        yield* attachWorkspace(humanOwner, r3.runner.id, { workspaceId: workspaceB })
+        expect(
+          (yield* db
+            .select()
+            .from(workspaceEmbedderSpaces)
+            .where(eq(workspaceEmbedderSpaces.workspaceId, workspaceB))).map(row => row.spaceKey)
+        ).toEqual([space.spaceKey])
+
+        yield* rescope(humanOwner, r3.runner.id, {
+          ownership: { kind: 'workspace', teamAccess: 'all' }
+        })
+        expect(
+          yield* db.select().from(workspaceEmbedderSpaces).where(eq(workspaceEmbedderSpaces.workspaceId, workspaceB))
+        ).toEqual([])
+        expect(
+          (yield* db
+            .select()
+            .from(workspaceEmbedderSpaces)
+            .where(eq(workspaceEmbedderSpaces.workspaceId, workspaceA))).map(row => row.spaceKey)
+        ).toEqual([space.spaceKey])
+
+        // Heartbeat with embedders: [] clears the replica's runner_embedder_reports rows.
+        yield* service.heartbeat(r3Actor, r3.runner.id, {
+          runnerReplicaId: rep3.id,
+          capabilities: baseCapabilities([])
+        })
+        expect(
+          yield* db.select().from(runnerEmbedderReports).where(eq(runnerEmbedderReports.replicaId, rep3.id))
+        ).toEqual([])
+
+        yield* remove(humanOwner, r3.runner.id)
+        expect(
+          yield* db.select().from(workspaceEmbedderSpaces).where(eq(workspaceEmbedderSpaces.workspaceId, workspaceA))
+        ).toEqual([])
       })
     ))
 })

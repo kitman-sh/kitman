@@ -1501,6 +1501,7 @@ function assertSafeCapabilities(capabilities: RunnerCapabilities) {
     throw new BadRequestError(`Runner capabilities must not contain secrets or local paths: ${forbiddenPath}`)
 }
 
+// Keeps valid-dimension spaces even if a probe is transiently unavailable, so the catalogue does not flap during outages (AC6).
 const isCatalogableEmbedderSpace = (report: { readonly dimensions: number }) =>
   report.dimensions >= 1 && report.dimensions <= MaxEmbedderDimensions
 
@@ -4029,6 +4030,12 @@ export const RunnerServiceLive = Layer.effect(
                       .delete(runnerWorkspaceAttachments)
                       .where(eq(runnerWorkspaceAttachments.runnerId, runnerId))
                       .returning({ workspaceId: runnerWorkspaceAttachments.workspaceId })
+
+                if (detached.length > 0)
+                  yield* reconcileWorkspaceEmbedderSpaces(
+                    transactionDb,
+                    detached.map(row => row.workspaceId)
+                  )
 
                 const forgotten = keepsLogins
                   ? []

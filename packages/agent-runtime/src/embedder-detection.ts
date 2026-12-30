@@ -206,7 +206,10 @@ const sanitizeReason = (message: string, secret?: string): string => {
   const safe = withoutSecret
     .replaceAll(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
     .replaceAll(/https?:\/\/\S+/gi, '[url]')
-    .replaceAll(/^\s*(?:\/|~[\\/]|[A-Za-z]:[\\/]|\.\.?[\\/]|file:\/\/)\S*/gi, '[path]')
+    .replaceAll(
+      /(^|[\s"'(=:])(?:file:\/\/[^\s"')]+|~[\\/][^\s"')]*|[A-Za-z]:[\\/][^\s"')]*|\.\.?[\\/][^\s"')]*|\/[^\s"')]+)/gi,
+      '$1[path]'
+    )
     .trim()
 
   return (safe.length > 0 ? safe : 'Probe failed').slice(0, maxReasonLength)
