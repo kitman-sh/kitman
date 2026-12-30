@@ -13,6 +13,7 @@ import {
   isLevel,
   pageSections,
   recordDeploy,
+  releaseBuild,
   releasesOn,
   runContext,
   runDeploy,
@@ -62,9 +63,18 @@ export const changelog = (previousTag: string, tag: string) =>
 // #region platform-build
 export const buildForArm64 = (tag: string) =>
   Effect.gen(function* () {
-    const built = yield* command('build-arm64', { run: 'build', args: [tag], revision: tag, platform: 'linux/arm64' })
+    const { digests, platforms, release } = yield* releaseBuild('before', { tag })
+    const revision = release?.commit
 
-    return built.status === 'exited' ? built.images : undefined
+    if (revision === undefined || !platforms.includes('linux/arm64') || digests['linux/arm64'] !== undefined)
+      return digests
+
+    const built = yield* command('build-arm64', { run: 'build', args: [tag], revision, tag, platform: 'linux/arm64' })
+
+    if (built.status !== 'exited' || built.exitCode !== 0)
+      return yield* new StepFailed({ step: 'build-arm64', reason: `The build ended ${built.status}` })
+
+    return (yield* releaseBuild('after', { tag })).digests
   })
 // #endregion
 

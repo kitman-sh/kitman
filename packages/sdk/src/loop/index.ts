@@ -544,6 +544,8 @@ export { compare, ComparedChange, ComparedSide, Comparison, isLevel } from './co
 
 export { ProfileChange, profileChange } from './profile-change'
 
+export { releaseBuild, ReleaseBuild } from './release-build'
+
 export { command, CommandResult } from './command'
 
 export * from './version-scheme'

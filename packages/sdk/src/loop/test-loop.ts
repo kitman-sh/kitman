@@ -97,6 +97,7 @@ import { type DeployOutcome, deployDeferred } from './deploy'
 import { type TagVersions, versionsDeferred } from './versions'
 import { type Comparison, compareDeferred } from './compare'
 import { type ProfileChange, profileChangeDeferred } from './profile-change'
+import { type ReleaseBuild, releaseBuildDeferred } from './release-build'
 import { type CommandResult, commandDeferred } from './command'
 import { conversationDeferred, type ConversationSettled } from './converse'
 import {
@@ -120,6 +121,7 @@ import {
   type VersionsLaunch,
   type CompareLaunch,
   type ProfileChangeLaunch,
+  type ReleaseBuildLaunch,
   type TrainLaunch,
   type ConversationLaunch,
   type EventWaitLaunch,
@@ -355,6 +357,11 @@ export type TestLoopScript = {
    * would resolve them.
    */
   readonly profileChanges?: { readonly [step: string]: ProfileChange | ScriptedFailure }
+  /**
+   * What each `releaseBuild` Step read, by Step name; one left out finds no platforms, no Release and no digests, at the
+   * commit `commits` gives its tag.
+   */
+  readonly releaseBuilds?: { readonly [step: string]: ReleaseBuild | ScriptedFailure }
   /** What each `buildTrain` Step built; one left out merges every head, its revisions made up from the heads. */
   readonly trains?: { readonly [step: string]: Train | ScriptedFailure }
   /** What each `command` Step came to; one left out is `missing`, as on a repository with no such command. */
@@ -437,6 +444,8 @@ export type TestLoopResult<Out, E> = {
   readonly compareLaunches: readonly CompareRecord[]
   /** Every `profileChange` started, in order. */
   readonly profileChangeLaunches: readonly ProfileChangeRecord[]
+  /** Every `releaseBuild` started, in order. */
+  readonly releaseBuildLaunches: readonly ReleaseBuildRecord[]
   readonly trainLaunches: readonly TrainRecord[]
   /** Every `command` started, in order. */
   readonly commandLaunches: readonly CommandRecord[]
@@ -490,6 +499,8 @@ type VersionsRecord = { readonly step: string } & VersionsLaunch
 type CompareRecord = { readonly step: string } & CompareLaunch
 
 type ProfileChangeRecord = { readonly step: string } & ProfileChangeLaunch
+
+type ReleaseBuildRecord = { readonly step: string } & ReleaseBuildLaunch
 
 type TrainRecord = { readonly step: string } & TrainLaunch
 
@@ -677,6 +688,7 @@ const scriptedHost = (
   versionsLaunches: VersionsRecord[],
   compareLaunches: CompareRecord[],
   profileChangeLaunches: ProfileChangeRecord[],
+  releaseBuildLaunches: ReleaseBuildRecord[],
   trainLaunches: TrainRecord[],
   commandLaunches: CommandRecord[],
   questions: QuestionRecord[],
@@ -952,6 +964,24 @@ const scriptedHost = (
                     behind: nothing
                   }
                 )
+        )
+      }
+
+      if (launch.releaseBuild !== undefined) {
+        const read = script.releaseBuilds?.[launch.step]
+        const { tag } = launch.releaseBuild
+        const tagCommit = script.commits?.[tag]
+
+        releaseBuildLaunches.push({ step: launch.step, tag })
+
+        return resolve(
+          releaseBuildDeferred(launch.step),
+          launch.token,
+          read instanceof ScriptedFailure
+            ? refusedStep(launch.step, read)
+            : read === undefined && tagCommit === null
+              ? Exit.fail(new StepFailed({ step: launch.step, reason: `No tag named ${tag}` }))
+              : Exit.succeed(read ?? { platforms: [], tagCommit: tagCommit ?? madeUpCommit(tag), digests: {} })
         )
       }
 
@@ -1298,6 +1328,7 @@ export const testLoopTaking =
     const versionsLaunches: VersionsRecord[] = []
     const compareLaunches: CompareRecord[] = []
     const profileChangeLaunches: ProfileChangeRecord[] = []
+    const releaseBuildLaunches: ReleaseBuildRecord[] = []
     const trainLaunches: TrainRecord[] = []
     const commandLaunches: CommandRecord[] = []
     const questions: QuestionRecord[] = []
@@ -1399,6 +1430,7 @@ export const testLoopTaking =
             versionsLaunches,
             compareLaunches,
             profileChangeLaunches,
+            releaseBuildLaunches,
             trainLaunches,
             commandLaunches,
             questions,
@@ -1453,6 +1485,7 @@ export const testLoopTaking =
         versionsLaunches,
         compareLaunches,
         profileChangeLaunches,
+        releaseBuildLaunches,
         trainLaunches,
         commandLaunches,
         questions,

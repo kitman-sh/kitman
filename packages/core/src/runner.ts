@@ -497,7 +497,7 @@ export const RunnerCapabilities = Schema.Struct({
   measure: Schema.optionalKey(Schema.Boolean),
   /** It resolves a verification's revisions to commits; a Runner without it is offered none. */
   resolve: Schema.optionalKey(Schema.Boolean),
-  /** It claims `resolveRevisions` Steps beside its slots, so its slots' claims are offered none. */
+  /** It claims `resolveRevisions` and `releaseBuild` Steps beside its slots, so its slots' claims are offered none. */
   resolveBesideSlots: Schema.optionalKey(Schema.Boolean),
   /**
    * It looks for a repository's `deploy` command for a tag, and runs it when the Deploy Target names it, or when it is the
@@ -528,6 +528,8 @@ export const RunnerCapabilities = Schema.Struct({
   compare: Schema.optionalKey(Schema.Boolean),
   /** It reads how a Repository Profile differs between two revisions, beside its slots; a Runner without it is offered none. */
   profileChange: Schema.optionalKey(Schema.Boolean),
+  /** It reads a release tag's platforms for a `releaseBuild` Step; a Runner without it is offered none. */
+  releaseBuild: Schema.optionalKey(Schema.Boolean),
   /** It runs a repository's command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /**

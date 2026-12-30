@@ -262,7 +262,7 @@ _Avoid_: Codebase, manifest, repo config
 
 ## Repository Command
 
-A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Four names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `start` starts the software for someone to use, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. `build` is not reserved: with `platforms` it is the command that builds and pushes the repository's images for each of them, and without `platforms` it is an ordinary command. A `command` Step may name one of the `platforms`: that build runs as the revision the Step names has it, on a [Runner](#runner) that builds for the platform's CPU architecture. A Loop calls checks and Repository Commands by name, never a stack's own tools.
+A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Four names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `start` starts the software for someone to use, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. `build` is not reserved: with `platforms` it is the command that builds and pushes the repository's images for each of them, and without `platforms` it is an ordinary command. A `command` Step may name one of the `platforms`: that build runs as the revision the Step names has it, on a [Runner](#runner) that builds for the platform's CPU architecture, for the tag of a [Release](#release) at that revision, which keeps the digests it pushed. A Loop calls checks and Repository Commands by name, never a stack's own tools.
 
 _Avoid_: verb, script (for the purpose)
 
@@ -518,7 +518,7 @@ The software-engineering Kit's Loop that lands a dependency bot's open ChangeReq
 
 ## Release
 
-The record of one tag published on a repository's forge, apart from the [Release Loop](#release-loop) that may cut it: its tag, version (the tag past a prefix such as `v`), whether it is a prerelease (a semver prerelease part, such as `-rc.1`, or the forge or the Run that cut it marks it one), its revision, the branch it was cut from, the previous full version, its notes and the Run that cut it, if a Run did. A person or another tool can publish one on the forge too.
+The record of one tag published on a repository's forge, apart from the [Release Loop](#release-loop) that may cut it: its tag, version (the tag past a prefix such as `v`), whether it is a prerelease (a semver prerelease part, such as `-rc.1`, or the forge or the Run that cut it marks it one), its revision, the branch it was cut from, the previous full version, its notes and the Run that cut it, if a Run did. It also keeps, for each platform its tag was built for, the digest of each image pushed and the Run that built them; the first build's stay, and another tag on the same commit has its own. A person or another tool can publish one on the forge too.
 
 What a Release contains is read from the repository, not claimed: the ChangeRequests whose [merge revision](#changerequest) is a commit between its previous full version and its revision, however they merged, and the Tasks linked to them. A ChangeRequest merged to a branch the revision does not reach is not in it. A full version never starts after a Release Kitman had already recorded as a prerelease; a prerelease may, where that one has a full version's tag, and then lists only what came after it. A prerelease also has what it adds to the previous prerelease of its version. Kitman records the `release.published` Event once per Release. [Loop authoring](docs/loops/authoring.md) and [Missions and views](apps/web/content/docs/missions-and-views.md#what-each-release-contains) describe how Kitman reads and announces them.
 
@@ -840,7 +840,7 @@ What a Work Unit mostly uses, which decides the Runner slots it takes. `io` work
 
 ## Verification
 
-A Work Unit that runs a repository's checks against a head, and its baseline when needed, and records the evidence. A Verification takes a `compute` slot of its Runner unless it declares another [Resource Class](#resource-class). A `resolveRevisions` or `profileChange` Step is leased as one but runs no check: a Runner claims it beside its slots, so it never waits behind checks. So is a [Deploy](#deploy), whether or not its [Deploy Target](#deploy-target) names Runners ([ADR-0137](docs/adr/0137-run-every-deploy-beside-a-runners-slots.md)).
+A Work Unit that runs a repository's checks against a head, and its baseline when needed, and records the evidence. A Verification takes a `compute` slot of its Runner unless it declares another [Resource Class](#resource-class). A `resolveRevisions` or `profileChange` Step is leased as one but runs no check: a Runner claims it beside its slots, so it never waits behind checks. So is a `releaseBuild` Step, which reads a tag and the [Repository Profile](#repository-profile) at it. So is a [Deploy](#deploy), whether or not its [Deploy Target](#deploy-target) names Runners ([ADR-0137](docs/adr/0137-run-every-deploy-beside-a-runners-slots.md)).
 
 _Avoid_: check run, verify step
 

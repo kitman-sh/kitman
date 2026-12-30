@@ -21,6 +21,9 @@ import {
   verificationNetworkAllowlist,
   makeCheckLogNormalizer,
   redactCredentials,
+  BuildDigests,
+  buildDigestsVariable,
+  configErrorLimit,
   redactedOutputTail,
   type AgentSandboxPolicy,
   privateHostsIgnoredLine,
@@ -142,6 +145,7 @@ import {
   checkRepository,
   readingLockfile,
   setupScript,
+  runFileVariables,
   takeLeftChecks,
   type CheckEnvironment,
   type CheckEnvironmentSpec,
@@ -265,7 +269,7 @@ import {
   type RepositoryNetwork,
   type WithPrivateHosts
 } from './repository-profile'
-import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
+import { ExtendsFetchTries, repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
 /** Evidence Kitman already holds for a tree; that check is not run again. */
 export type KnownEvidence = {
@@ -407,6 +411,8 @@ type CheckCall = {
   readonly name?: string
   readonly cwd: string
   readonly filesDir: string
+  /** Names of files in `filesDir`, each by the variable that has its path. */
+  readonly fileVariables?: Readonly<Record<string, string>>
   /** Added to the check's environment. */
   readonly env?: Readonly<Record<string, string>>
   readonly timeout?: Duration.Input
@@ -869,6 +875,7 @@ const checkRunner =
     name,
     cwd,
     filesDir,
+    fileVariables,
     env: added,
     timeout = checkTimeout,
     secretRegistry,
@@ -916,7 +923,7 @@ const checkRunner =
             processesId,
             workUnitProcessEnvironment(processes.runnerId, work.id)
           ),
-          KITMAN_RUN_FILES_DIR: filesDir
+          ...runFileVariables(filesDir, fileVariables)
         }
 
         const output = onOutput === undefined ? undefined : { onOutput }
@@ -952,6 +959,7 @@ const checkRunner =
             processesId,
             reaped,
             filesDir,
+            fileVariables,
             timeout,
             onOutput,
             stall,
@@ -3034,6 +3042,43 @@ const profileChanged = (
     })
   )
 
+/** How often a tag's `extends` entry is fetched before its config counts as one that does not evaluate. */
+const tagExtendsTries = 3
+
+/** The commit the release tag names and the platforms its own Repository Profile builds, or why that does not evaluate. */
+const readTagBuild = (work: VerificationWorkUnit, tag: string, checkouts: RunCheckouts) =>
+  Effect.gen(function* () {
+    const { checkout, completed } = yield* checkoutWithTags(work, checkouts)
+    const git = gitAt(checkout)
+    const ref = `refs/tags/${tag}`
+    // Compared whole, as git also reads the name as a pattern, and `v1.0.0~1` as another commit.
+    const named = (yield* git('for-each-ref', '--format=%(refname)', ref)).split('\n').includes(ref)
+
+    const commit = named
+      ? yield* Effect.option(git('rev-parse', '--verify', '--quiet', `${ref}^{commit}`))
+      : Option.none()
+
+    if (Option.isNone(commit))
+      return {
+        status: 'failed',
+        failureSummary: named
+          ? `The tag \`${tag}\` names no commit in ${work.repoBinding.id}'s clone`
+          : `There is no tag \`${tag}\` in ${work.repoBinding.id}'s clone`
+      } satisfies WorkUnitOutcome
+
+    const tagCommit = commit.value.trim()
+
+    const built = yield* profileAtHeadOf(work, checkouts, tag, tagCommit).pipe(
+      Effect.provideService(ExtendsFetchTries, tagExtendsTries),
+      Effect.map(({ read }) => ({ platforms: profileImageBuild(read)?.platforms ?? [] })),
+      Effect.catchTag('RepositoryConfigInvalid', error =>
+        Effect.succeed({ platforms: [], configError: redactCredentials(error.message).slice(0, configErrorLimit) })
+      )
+    )
+
+    return yield* completed({ tagBuild: { ...built, tagCommit } })
+  })
+
 /** A verification given back while a person is asked about its push: Kitman offers it again once they answer. */
 export type HeldBack = { readonly status: 'deferred' } & {
   readonly [Field in Exclude<keyof WorkUnitOutcome, 'status'>]?: never
@@ -3451,8 +3496,8 @@ const watchRevocations = (
   )
 }
 
-/** What running a `command` Step came to: its result, or why the Step fails. */
-type CommandRan = { readonly result: CommandResult } | NotStarted
+/** What running a `command` Step came to: its result, with a tag's build the digests it wrote, or why the Step fails. */
+type CommandRan = { readonly result: CommandResult; readonly buildDigests?: BuildDigests } | NotStarted
 
 const commandRan = (ran: CommandRan) => ran
 
@@ -3625,6 +3670,10 @@ const runApprovedCommand = <E, R>(
         ...env,
         ...(command.platform === undefined ? undefined : { [buildPlatformVariable]: command.platform })
       },
+      // Reaped, as an Environment then gives back the files the command left.
+      ...(command.platform === undefined
+        ? undefined
+        : { fileVariables: { [buildDigestsVariable]: buildDigestsFile }, reaped: true }),
       timeout: Duration.millis(timeoutMillis),
       ...registry,
       ...(images === undefined ? undefined : { usesEnvironmentDocker: true }),
@@ -3656,7 +3705,18 @@ const runApprovedCommand = <E, R>(
     const redacted = redactedWith(hidden)
     const printed = redacted(ran.printed ?? ran.output)
 
+    const written =
+      command.platform === undefined || ran.exitCode !== 0
+        ? undefined
+        : yield* Effect.result(writtenBuildDigests(filesDir))
+
+    if (written !== undefined && Result.isFailure(written))
+      return commandRan({
+        failed: `${command.run} exited with 0, but Kitman has no digests of its images: ${redacted(written.failure).slice(0, buildDigestsReasonLimit)}${alreadyPushed(pushedImages)}`
+      })
+
     return commandRan({
+      ...(written === undefined ? undefined : { buildDigests: written.success }),
       result: {
         status: 'exited',
         exitCode: ran.exitCode,
@@ -3671,6 +3731,33 @@ const runApprovedCommand = <E, R>(
 
 const withImages = ({ work, memoryMib }: CheckRanOutOfMemory, images: readonly PushedImage[] = []) =>
   new CheckRanOutOfMemory({ work, memoryMib, ...(images.length === 0 ? undefined : { images }) })
+
+const buildDigestsFile = 'kitman-build-digests.json'
+
+const buildDigestsLimitBytes = 256 * 1024
+
+const buildDigestsReasonLimit = 2_000
+
+const decodeBuildDigests = Schema.decodeEffect(Schema.fromJsonString(BuildDigests))
+
+/** The digests a `build` wrote to the file `KITMAN_BUILD_DIGESTS` names, or why they cannot be read. */
+const writtenBuildDigests = (filesDir: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const file = (yield* Path.Path).join(filesDir, buildDigestsFile)
+
+    if (!(yield* regularFiles(filesDir)).includes(buildDigestsFile))
+      return yield* Effect.fail(`it wrote no file at the path in ${buildDigestsVariable}`)
+
+    if ((yield* fs.stat(file)).size > buildDigestsLimitBytes)
+      return yield* Effect.fail(`the file at ${buildDigestsVariable} is larger than 256 KiB`)
+
+    return yield* decodeBuildDigests(yield* fs.readFileString(file)).pipe(
+      Effect.mapError(
+        error => `the file at ${buildDigestsVariable} is no JSON object from image name to digest: ${error.message}`
+      )
+    )
+  }).pipe(Effect.mapError(error => (Predicate.isString(error) ? error : error.message)))
 
 /** Far below what a failure's summary may hold. */
 const alreadyPushedLimit = 3_000
@@ -4361,6 +4448,8 @@ export const verificationExecutor =
 
       if (work.profileChange !== undefined) return yield* profileChanged(work, work.profileChange, checkouts)
 
+      if (work.releaseBuild !== undefined) return yield* readTagBuild(work, work.releaseBuild.tag, checkouts)
+
       if (work.train !== undefined) return yield* buildTrain(work, work.train, checkouts, input.holdRefusedPush)
 
       if (work.deploy !== undefined) {
@@ -4614,7 +4703,12 @@ export const verificationExecutor =
 
               if ('failed' in commanded) return notStartedOutcome(commanded)
 
-              const evidence: VerificationEvidence = { head: ranAt, commanded: commanded.result }
+              const evidence: VerificationEvidence = {
+                head: ranAt,
+                commanded: commanded.result,
+                ...(commanded.buildDigests === undefined ? undefined : { buildDigests: commanded.buildDigests })
+              }
+
               const { branch } = command
 
               // A command that failed leaves the Run's branch as it was.

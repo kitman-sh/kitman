@@ -685,7 +685,7 @@ const servedLately = (unit: string, now: Date) => {
 /**
  * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now` no later
  * than it (excluding paused Runs, completed Runs' Judgements, agent Steps parked on an open Question, and other
- * `resolveRevisions` Steps, which need no slot) that every reader of the Work Unit may read. This, `claimServed` and
+ * `resolveRevisions` or `releaseBuild` Steps, which need no slot) that every reader of the Work Unit may read. This, `claimServed` and
  * `claimLatestOverdue` read the queue again for each row, so a claim orders by `passedBounds` instead.
  */
 export const claimQueued = (now: Date) =>

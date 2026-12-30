@@ -31,6 +31,11 @@ export const commandDeferred = (step: string) =>
  * take it too, when the `build` also says `emulate: true`. The command and its `platforms` are those of the
  * `kitman.config.ts` at `revision`, not at the base branch; one that does not list `platform` fails the Step. It pushes no
  * change to the Run's branch.
+ *
+ * A `platform` needs the release `tag` it builds for beside it: Kitman refuses a tag it has no Release of, and one whose
+ * Release's commit is not `revision`. The command pushes by digest and writes a JSON object from image name to digest to
+ * the file `KITMAN_BUILD_DIGESTS` names; one that exits 0 without it fails the Step. Kitman keeps those digests on the
+ * tag's Release, where `releaseBuild` reads them, and never overwrites those a platform has.
  */
 export const command = (
   name: string,
@@ -47,6 +52,8 @@ export const command = (
     readonly platform?: BuildPlatform
     /** Lets a Runner that emulates `platform` take it. */
     readonly emulate?: boolean
+    /** The release tag whose images it builds, whose Release is at `revision`. */
+    readonly tag?: string
   }
 ) =>
   takeStep(name, 'command', 'run_command', name =>
@@ -87,7 +94,8 @@ export const command = (
         ...(request.secrets === undefined ? undefined : { secrets: request.secrets }),
         ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
         ...(request.platform === undefined ? undefined : { platform: request.platform }),
-        ...(request.emulate === undefined ? undefined : { emulate: request.emulate })
+        ...(request.emulate === undefined ? undefined : { emulate: request.emulate }),
+        ...(request.tag === undefined ? undefined : { tag: request.tag })
       }
 
       const inClass = yield* resourceClassSent(request.resourceClass)

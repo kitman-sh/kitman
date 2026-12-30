@@ -173,6 +173,7 @@ const workNeed = (
     readonly versions: boolean
     readonly compare: boolean
     readonly profileChange: boolean
+    readonly releaseBuild: boolean
     readonly command: boolean
     readonly profile: boolean
     readonly heldWork: boolean

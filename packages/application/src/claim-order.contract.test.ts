@@ -537,6 +537,7 @@ const runner = (
       /** `io` when left out, which `verifying` queues for too. */
       readonly pool?: ResourcePool
       readonly resolves?: boolean
+      readonly readsReleaseBuilds?: boolean
       readonly resolveOnly?: boolean
       readonly readsProfileChanges?: boolean
       readonly isolates?: boolean
@@ -584,6 +585,7 @@ const runner = (
         idempotencyKey,
         heldOnly,
         ...(takes.resolves === undefined ? undefined : { resolves: takes.resolves }),
+        ...(takes.readsReleaseBuilds === undefined ? undefined : { readsReleaseBuilds: takes.readsReleaseBuilds }),
         ...(takes.resolveOnly === undefined ? undefined : { resolveOnly: takes.resolveOnly }),
         ...(takes.readsProfileChanges === undefined ? undefined : { readsProfileChanges: takes.readsProfileChanges }),
         ...(takes.isolates === undefined ? undefined : { isolates: takes.isolates }),
@@ -627,6 +629,9 @@ const runner = (
                 ? undefined
                 : { projectPlatforms: overrides.projectPlatforms }),
               ...(takes.resolves === undefined ? undefined : { resolves: takes.resolves }),
+              ...(takes.readsReleaseBuilds === undefined
+                ? undefined
+                : { readsReleaseBuilds: takes.readsReleaseBuilds }),
               ...(takes.resolveOnly === undefined ? undefined : { resolveOnly: takes.resolveOnly }),
               ...(takes.readsProfileChanges === undefined
                 ? undefined
@@ -870,6 +875,7 @@ const verifying = (
     readonly measure?: true
     readonly resolve?: true
     readonly profileChange?: true
+    readonly releaseBuild?: true
     /** The branch it only reads the Repository Profile of. */
     readonly profileOf?: string
     readonly parent?: string
@@ -895,11 +901,13 @@ const verifying = (
             ? { profileChange: { base: 'origin/main', head: 'origin/feature' } }
             : options.resolve === true
               ? { resolve: { revisions: ['origin/main'] } }
-              : options.measure === undefined
-                ? options.check === undefined
-                  ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
-                  : { checks: [options.check] }
-                : { measure: { plan, samples: 3, calibrate: true } })
+              : options.releaseBuild === true
+                ? { releaseBuild: { tag: 'v1.2.0' } }
+                : options.measure === undefined
+                  ? options.check === undefined
+                    ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
+                    : { checks: [options.check] }
+                  : { measure: { plan, samples: 3, calibrate: true } })
       })
     )
 
@@ -1300,6 +1308,18 @@ contract('Claiming the oldest Run first', () => {
   describe('a resolveRevisions Step on a Runner that takes it beside its slots', () => {
     const slot = { resolves: false }
     const besideSlots = { resolves: true, resolveOnly: true }
+
+    it.live('is claimed as a `releaseBuild` Step is, which no slot is offered either', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const read = yield* run(verifying(space, hoursAgo(3), { releaseBuild: true }))
+        const { claim } = runner(space)
+
+        expect(yield* run(claim(createId(), false, slot))).toBeUndefined()
+        expect(yield* run(claim(createId(), false, besideSlots))).toBeUndefined()
+        expect((yield* run(claim(createId(), false, { ...besideSlots, readsReleaseBuilds: true })))?.runId).toBe(read)
+      })
+    )
 
     it.live('is claimed while checks hold every slot and more are queued, and takes no slot from them', () =>
       Effect.gen(function* () {

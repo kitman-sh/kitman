@@ -144,8 +144,8 @@ const deploySlot = 'deploy-1'
 export const isNamedDeploy = (work: WorkUnit) => work.kind === 'verification' && work.lease.capacitySlot === deploySlot
 
 /**
- * Work claimed apart from a replica's slots: `resolveRevisions` and `profileChange` Steps, deploys to targets that name
- * the Runner, or deploys to targets that name none.
+ * Work claimed apart from a replica's slots: `resolveRevisions`, `profileChange` and `releaseBuild` Steps, deploys to
+ * targets that name the Runner, or deploys to targets that name none.
  */
 type BesideSlots = 'resolve' | 'deploy' | 'unnamed-deploy'
 
@@ -1120,7 +1120,7 @@ export function superviseReplica(
     readonly signals?: ReplicaSignals
     /** The permits its compute slots claim with, shared with whatever else runs compute work; none needed without it. */
     readonly permits?: ComputePermits
-    /** Also claims `resolveRevisions` and `profileChange` Steps, several at a time, outside its slots. */
+    /** Also claims `resolveRevisions`, `profileChange` and `releaseBuild` Steps, several at a time, outside its slots. */
     readonly resolvesBesideSlots?: boolean
     /** Also claims deploys to targets that name the Runner, one at a time, outside its slots. */
     readonly deploysBesideSlots?: boolean
@@ -1599,7 +1599,7 @@ export function superviseReplica(
   }).pipe(Effect.andThen(Effect.never))
 }
 
-/** How many `resolveRevisions` Steps a process with few slots still runs at once. */
+/** How many `resolveRevisions` and `releaseBuild` Steps a process with few slots still runs at once. */
 const MinResolvesAtOnce = 4
 
 /** RunnerReplica leases expire independently from Work Unit leases, so the replica renews more often than either. */

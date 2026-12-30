@@ -58,19 +58,27 @@ import { readSubscriptionsBlockedBy } from './subscription-policy'
  */
 export const existsPerRow = (query: SQLWrapper) => sql<boolean>`EXISTS (${query} OFFSET 0)`
 
-/** The Work Unit `workUnitId` names is a `resolveRevisions` Step. */
+/** The Work Unit `workUnitId` names is a `resolveRevisions` Step, which holds none of a Runner's slots. */
 export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) =>
   existsPerRow(sql`
     SELECT 1 FROM ${runVerifications}
-    WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
+    WHERE ${runVerifications.id} = ${workUnitId}
+      AND ${runVerifications.resolveJson} IS NOT NULL
   `)
 
-/** The Work Unit `workUnitId` names is a `resolveRevisions` or `profileChange` Step, which takes none of a Runner's slots. */
+/**
+ * The Work Unit `workUnitId` names is a `resolveRevisions`, `profileChange` or `releaseBuild` Step, which takes none of
+ * a Runner's slots.
+ */
 export const takenBesideSlots = (workUnitId: AnyPgColumn | SQL) =>
   existsPerRow(sql`
     SELECT 1 FROM ${runVerifications}
     WHERE ${runVerifications.id} = ${workUnitId}
-      AND (${runVerifications.resolveJson} IS NOT NULL OR ${runVerifications.profileChangeJson} IS NOT NULL)
+      AND (
+        ${runVerifications.resolveJson} IS NOT NULL
+        OR ${runVerifications.profileChangeJson} IS NOT NULL
+        OR ${runVerifications.releaseBuildJson} IS NOT NULL
+      )
   `)
 
 /** Runner `runnerId` takes any work, rather than only what its role names. */

@@ -24,6 +24,7 @@ import {
   ReportedSize,
   reportedSizesMax,
   ProfileSpec,
+  ReleaseBuildSpec,
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
@@ -660,6 +661,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       compare: Schema.optionalKey(CompareSpec),
       /** Reads how the Repository Profile differs between two revisions, in place of checks. */
       profileChange: Schema.optionalKey(ProfileChangeSpec),
+      /** A release tag to read the platforms and commit of, in place of checks. */
+      releaseBuild: Schema.optionalKey(ReleaseBuildSpec),
       /** Heads to merge onto the target and push as one train branch, in place of checks. */
       train: Schema.optionalKey(TrainSpec),
       /** One of the repository's commands to run, in place of checks. */

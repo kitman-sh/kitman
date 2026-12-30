@@ -98,7 +98,7 @@ describe('command', () => {
     })
   )
 
-  it.effect('sends a build for one platform with its revision, and refuses a platform of any other command', () =>
+  it.effect('sends a build for one platform with its revision and tag, and refuses either without the other', () =>
     Effect.gen(function* () {
       const building = (request: Parameters<typeof command>[1]) =>
         testLoop(
@@ -113,9 +113,18 @@ describe('command', () => {
           { input: {}, commands: { build: exited } }
         )
 
-      const build = { run: 'build', revision: 'v1.4.0', platform: 'linux/arm64', emulate: true } as const
+      const build = {
+        run: 'build',
+        revision: 'a'.repeat(40),
+        tag: 'v1.4.0',
+        platform: 'linux/arm64',
+        emulate: true
+      } as const
+
       const built = yield* building(build)
       const other = yield* building({ run: 'changelog', platform: 'linux/arm64' })
+      const untagged = yield* building({ run: 'build', platform: 'linux/arm64' })
+      const unplaced = yield* building({ run: 'build', tag: 'v1.4.0' })
       const alone = yield* building({ run: 'build', emulate: true })
 
       expect(built.result).toEqual(Exit.succeed('exited'))
@@ -124,7 +133,9 @@ describe('command', () => {
         Exit.succeed('Only the `build` command takes a `platform`, and this Step runs `changelog`')
       )
       expect(alone.result).toEqual(Exit.succeed('`emulate` needs the `platform` to emulate beside it'))
-      expect([...other.commandLaunches, ...alone.commandLaunches]).toEqual([])
+      expect(untagged.result).toEqual(Exit.succeed('A `platform` needs the `tag` whose images it builds beside it'))
+      expect(unplaced.result).toEqual(Exit.succeed('A `tag` needs the `platform` it builds images for beside it'))
+      expect([other, untagged, unplaced, alone].flatMap(refused => refused.commandLaunches)).toEqual([])
     })
   )
 

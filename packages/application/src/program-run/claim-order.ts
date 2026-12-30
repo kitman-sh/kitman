@@ -83,6 +83,8 @@ type Claimant = TeamReach &
     readonly compares?: boolean
     /** The Runner reads what a change does to the Repository Profile. */
     readonly readsProfileChanges?: boolean
+    /** The Runner reads what a release tag builds. */
+    readonly readsReleaseBuilds?: boolean
     /** The Runner runs a repository's commands. */
     readonly runsCommands?: boolean
     /** The Runner reads the Repository Profile at a Run's base branch head. */
@@ -120,6 +122,7 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
   'compare',
   'deploy',
   'measure',
+  'releaseBuild',
   'resolve',
   'versions',
   'command',
@@ -133,6 +136,7 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
   compare: claimant.compares === true,
   deploy: claimant.deploys === true,
   measure: claimant.measures,
+  releaseBuild: claimant.readsReleaseBuilds === true,
   resolve: claimant.resolves === true,
   versions: claimant.readsVersions === true,
   command: claimant.runsCommands === true,
@@ -146,6 +150,7 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   compare: isNotNull(runVerifications.compareJson),
   deploy: isNotNull(runVerifications.deployJson),
   measure: isNotNull(runVerifications.measureJson),
+  releaseBuild: isNotNull(runVerifications.releaseBuildJson),
   resolve: isNotNull(runVerifications.resolveJson),
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
@@ -202,7 +207,7 @@ export interface ClaimOrderStore {
    * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
    * slot, and it comes back whatever pool it is in. With `heldOnly` there is no other. With `resolveOnly` the only work
-   * is a `resolveRevisions` Step, with `deployOnly` a deploy to a target that names the Runner, and with
+   * is a `resolveRevisions` or `releaseBuild` Step, with `deployOnly` a deploy to a target that names the Runner, and with
    * `unnamedDeployOnly` one to a target that names none. With `withoutChecks` no verify Step, measure or command but
    * `deploy` and those of `carriesOn` is among it, and with `withoutEnvironments` nothing else that needs an Environment
    * either. With `withoutPrograms` no Run's program is among it, and with `withoutAgents` no agent Step that needs an
@@ -387,6 +392,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       readsVersions: true,
                       compares: true,
                       readsProfileChanges: true,
+                      readsReleaseBuilds: true,
                       runsCommands: true,
                       readsProfiles: true,
                       isolates: true,

@@ -68,7 +68,7 @@ const namedBy = (file: string) => {
 
 /** What the real-VM tests reach that almost every change does, or that decides nothing about a VM. */
 const notCovered = [
-  /^(?:packages\/(?:core|live|oversight|sdk)|apps\/mcp)\//u,
+  /^(?:packages\/(?:application|core|live|oversight|sdk)|apps\/mcp)\//u,
   /^packages\/agent-runtime\/src\/(?:env|repository-conventions)\.ts$/u,
   /^apps\/cli\/src\/(?:auth|commands|errors|herdr-runner-credential|index|init|mcp-auth|running-kitman-version|test-support)\.ts$/u
 ]
