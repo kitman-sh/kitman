@@ -27,13 +27,15 @@ import {
 } from '@kitman/db'
 import { beforeCommit } from '@kitman/db/pg'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
+import { Notifications } from '@kitman/tasks/application'
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
 import { ApplicationNotFoundError } from './errors'
-import { stepNode } from './program-journal'
+import { stepNode, type Transaction } from './program-journal'
+import { tellOfFoundLogin } from './runner-people'
 import { SecretStore } from './secret.store'
 
 export interface TranscriptStoreValue {
@@ -76,11 +78,39 @@ const searchedText = sql<string>`coalesce(${transcriptEntries.eventJson}->>'text
 const searchedEvent = (event: AgentEvent) =>
   'text' in event ? event.text : event.kind === 'tool_result' ? event.output : ''
 
+/** Each of a Run's Steps' Runners sends its own of these, and the Run keeps the first. */
+const saidOnce = ['open_network_ignored', 'login_removed'] as const
+
+/** `entries` without those of `kind` that the Run already has. */
+const unsaid = (
+  tx: Transaction,
+  runId: string,
+  entries: readonly TranscriptAppendEntry[],
+  kind: (typeof saidOnce)[number]
+) =>
+  Effect.gen(function* () {
+    const first = entries.find(({ event }) => event.kind === kind)
+
+    if (first === undefined) return entries
+
+    // Two Steps of the Run may start at once.
+    yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`${kind}:${runId}`}, 0))`)
+
+    const said = yield* tx
+      .select({ sequence: transcriptEntries.sequence })
+      .from(transcriptEntries)
+      .where(and(eq(transcriptEntries.runId, runId), sql`${transcriptEntries.eventJson}->>'kind' = ${kind}`))
+      .limit(1)
+
+    return entries.filter(entry => entry.event.kind !== kind || (said.length === 0 && entry === first))
+  })
+
 export const TranscriptStoreLive = Layer.effect(
   TranscriptStore,
   Effect.gen(function* () {
     const db = yield* KitmanDb
     const secretStore = yield* SecretStore
+    const noticed = Effect.provideService(Notifications, yield* Notifications)
 
     const authorsOf = (
       attempt: { readonly id: string; readonly runId: string },
@@ -209,10 +239,20 @@ export const TranscriptStoreLive = Layer.effect(
 
           yield* db.transaction(tx =>
             Effect.gen(function* () {
+              // Each Runner has its own login, so its people are told even where the Run's Transcript says it already.
+              if (input.entries.some(({ event }) => event.kind === 'login_removed'))
+                yield* noticed(tellOfFoundLogin(tx, attempt))
+
+              let entries = input.entries
+
+              for (const kind of saidOnce) entries = yield* unsaid(tx, attempt.runId, entries, kind)
+
+              if (entries.length === 0) return
+
               const stored = yield* tx
                 .insert(transcriptEntries)
                 .values(
-                  input.entries.map(entry => ({
+                  entries.map(entry => ({
                     stepAttemptId: attempt.id,
                     sequence: entry.sequence,
                     runId: attempt.runId,

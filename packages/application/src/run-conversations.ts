@@ -231,7 +231,7 @@ export const conversationOperations = (
         const row = yield* requireOpen(tx, run)
         const now = yield* currentDate
         const agent = yield* agentOf(tx, run, row)
-        const blocked = yield* blockedPoliciesOf(tx, run)
+        const blocked = yield* blockedPoliciesOf(tx, run.id)
         const policies = agent.webSearch === 'blocked' ? withPolicyBlock(blocked, 'webSearch', 'agent') : blocked
 
         return {

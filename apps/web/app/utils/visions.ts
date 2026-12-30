@@ -147,3 +147,22 @@ export const measureChart = (measure: Measure) => {
 
 export const measureDirectionLabel = (measure: Pick<Measure, 'direction'>) =>
   measure.direction === 'up' ? 'Higher is better' : 'Lower is better'
+
+const noValueLabels = {
+  overdue: 'overdue',
+  no_change: 'no counted change yet',
+  awaiting_schedule: 'awaiting recording schedule',
+  hidden: 'values hidden from some Vision readers',
+  unrecorded: 'none yet'
+} satisfies Record<NonNullable<Measure['noValue']>, string>
+
+/** A measure's newest value, or why it has none, with a warning when Kitman should have recorded one. */
+export const measureLatest = (measure: Measure) => {
+  if (measure.latest !== undefined) return { label: `${measure.latest.value} ${measure.unit}`.trim() }
+
+  const label = noValueLabels[measure.noValue ?? 'unrecorded']
+
+  return measure.noValue === 'overdue'
+    ? { label, warning: measure.overdueReason ?? 'A value is overdue because Kitman should have recorded one.' }
+    : { label }
+}

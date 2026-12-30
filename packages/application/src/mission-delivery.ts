@@ -6,8 +6,10 @@ import {
   releaseDueEvent,
   resolveInputDefaults,
   type AppliedInputDefault,
+  type BranchSyncState,
   type DeliveringChangeRequest,
   type Event,
+  type MissionBranchSync,
   type MissionDelivery,
   type MissionReleasePlan,
   type MissionReleaseResult,
@@ -22,9 +24,12 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import {
+  branchSyncs,
   changeRequests,
   changeRequestTasks,
+  milestones,
   missions,
+  questions,
   releaseCommits,
   releases,
   repoBindings,
@@ -33,12 +38,27 @@ import {
   tasks
 } from '@kitman/db'
 import { readableMission, TeamReader } from '@kitman/db/team-reader'
-import { and, desc, eq, exists, inArray, isNotNull, isNull, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  getTableColumns,
+  inArray,
+  isNotNull,
+  isNull,
+  notInArray,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { Notifications } from '@kitman/tasks/application'
+import { isUnsynced, shownOf, type BranchSyncRow } from './branch-sync-records'
 import { linked } from './change-request-tasks'
+import { doneCategories } from './kept-branches'
 import { KitmanDb } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { storeEventIn } from './event.service'
@@ -47,6 +67,7 @@ import { defaultedInput, inputDefaultsFor } from './input-defaults'
 import { recordLoopStartIn, roleWhenClausesMatching } from './program-events'
 import type { Transaction } from './program-journal'
 import { admitIn } from './program-run.store'
+import { unsettledStatuses } from './program-run/shared'
 import { shownReleases, type ReleaseReader } from './release-records'
 import {
   continuedRunId,
@@ -445,6 +466,70 @@ const integrationBranchesOf = (db: Transaction, reader: ReleaseReader, projectId
       }))
   )
 
+const branchSyncState = (row: BranchSyncRow, running: boolean, asks: boolean): BranchSyncState => {
+  if (!isUnsynced(row)) return row.syncedAt === null ? 'due' : 'level'
+
+  if (running) return asks ? 'asks' : 'syncing'
+
+  return row.leftAt === null ? 'failed' : 'left'
+}
+
+/** How up to date Kitman keeps the Mission's branch, its Milestones' and its open epics' in a repository. */
+const branchSyncsOf = (db: Transaction, reader: ReleaseReader, projectId: string, repoBindingId: string) =>
+  Effect.gen(function* () {
+    const rows = yield* db
+      .select({
+        sync: getTableColumns(branchSyncs),
+        readsRun: sql<boolean>`coalesce(${and(isNotNull(runs.id), readableBy(reader, runs.teamId))}, false)`,
+        running: sql<boolean>`coalesce(${inArray(runs.status, [...unsettledStatuses])}, false)`,
+        asks: exists(
+          db
+            .select({ id: questions.id })
+            .from(questions)
+            .where(and(eq(questions.runId, runs.id), eq(questions.status, 'open')))
+        ).mapWith(Boolean)
+      })
+      .from(branchSyncs)
+      .innerJoin(missions, eq(missions.id, projectId))
+      .leftJoin(tasks, eq(tasks.id, branchSyncs.epicTaskId))
+      .leftJoin(runs, eq(runs.id, branchSyncs.runId))
+      .where(
+        and(
+          eq(branchSyncs.workspaceId, reader.workspaceId),
+          eq(branchSyncs.repoBindingId, repoBindingId),
+          or(
+            and(
+              eq(tasks.missionId, projectId),
+              notInArray(tasks.stateCategory, doneCategories),
+              readableBy(reader, tasks.teamId)
+            ),
+            eq(missions.targetBranch, branchSyncs.branch),
+            exists(
+              db
+                .select({ id: milestones.id })
+                .from(milestones)
+                .where(and(eq(milestones.missionId, projectId), eq(milestones.targetBranch, branchSyncs.branch)))
+            )
+          )
+        )
+      )
+      .orderBy(branchSyncs.branch)
+
+    return rows.map(({ sync, readsRun, running, asks }): MissionBranchSync => {
+      const state = branchSyncState(sync, running, asks)
+      const { runId, refusal } = shownOf(sync, readsRun)
+
+      return {
+        branch: sync.branch,
+        baseBranch: sync.baseBranch,
+        state,
+        ...(sync.syncedAt === null ? undefined : { syncedAt: sync.syncedAt.toISOString() }),
+        ...(runId === null ? undefined : { runId }),
+        ...(refusal === null || state === 'level' || state === 'due' ? undefined : { reason: refusal })
+      }
+    })
+  })
+
 /** Reads Kitman's records only, never the forge; undefined when the reader may not read the Project. */
 export const missionDelivery = (db: Transaction, reader: ReleaseReader, projectId: string) =>
   Effect.gen(function* () {
@@ -502,6 +587,7 @@ export const missionDelivery = (db: Transaction, reader: ReleaseReader, projectI
 
         const { releases: listed, truncated } = yield* releasesOf(db, reader, projectId, binding)
         const integrationBranches = yield* integrationBranchesOf(db, reader, projectId, binding.id)
+        const kept = yield* branchSyncsOf(db, reader, projectId, binding.id)
         // The Team and Input the Project's close would release in here, as Release now would.
         const close = closes.find(entry => entry.repoBindingId === binding.id)
         const teamId = close?.teamId !== undefined && visibleTeam(reader, close.teamId) ? close.teamId : undefined
@@ -514,6 +600,7 @@ export const missionDelivery = (db: Transaction, reader: ReleaseReader, projectI
           branch,
           ...(delivering === undefined ? undefined : { delivering }),
           ...(integrationBranches.length === 0 ? undefined : { integrationBranches }),
+          ...(kept.length === 0 ? undefined : { branchSyncs: kept }),
           unreleased: yield* unreleasedOf(db, reader, projectId, binding.id, branch),
           releases: listed,
           releasesTruncated: truncated,

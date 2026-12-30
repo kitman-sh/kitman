@@ -1,6 +1,8 @@
 import type { ComputePermits, PermitLender } from '@kitman/agent-runtime/runner-replica'
 import { createId } from '@kitman/core/id'
 import type { ResourcePool } from '@kitman/core/resource-class'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- its callers give it no FileSystem
+import { writeFileSync } from 'node:fs'
 import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -94,6 +96,15 @@ export const noSiblings: RunnerSiblings = {
   leavesNobody: Effect.succeed(true),
   lost: Effect.never
 }
+
+/** A Runner alone in its container, which writes its process id to `readyFile` once it takes work. */
+export const containerSiblings = (readyFile: string | undefined): RunnerSiblings =>
+  readyFile === undefined
+    ? noSiblings
+    : {
+        ...noSiblings,
+        activate: () => Effect.sync(() => writeFileSync(readyFile, String(process.pid)))
+      }
 
 const reportEvery = '1 second'
 

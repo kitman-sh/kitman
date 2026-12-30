@@ -2,14 +2,13 @@ import { runCommand } from '@kitman/agent-runtime/command'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
 import { engineAnswers } from '@kitman/agent-runtime/environment/engine-health'
-import { installEngineVersion } from '@kitman/agent-runtime/environment/engine-install'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Schedule from 'effect/Schedule'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
-import { engineFilesWithKeptDownload } from './engine-downloads.test-support'
+import { engineFilesWithKeptDownload, installKeptEngine } from './engine-downloads.test-support'
 import { CliError } from './errors'
 import { egressUnit } from './runner-egress'
 import { engineUnit } from './runner-engine'
@@ -109,7 +108,7 @@ export const engineService = Effect.fnUntraced(function* ({
 
   const files = yield* engineFilesWithKeptDownload(directory)
 
-  yield* installEngineVersion(files)
+  yield* installKeptEngine(files)
   yield* fs.makeDirectory(files.images)
   yield* fs.makeDirectory(files.snapshots)
 

@@ -37,6 +37,7 @@ description: Short guides first, then every detail.
 ## Run it
 
 - [Runners](/docs/run/runners): The service on your machine that does the work. Give it as much of the machine as you like.
+- [Kubernetes](/docs/run/kubernetes): Runners in a cluster, each an ordinary pod with virtual machines of its own.
 - [Sandbox](/docs/run/sandbox): What an agent can reach on your machine, and what it can't.
 - [Self-hosting](/docs/run/self-hosting): From a try on your laptop to a server for your team.
 

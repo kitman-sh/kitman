@@ -32,6 +32,8 @@ export * from './checks-under-way'
 
 export * from './check-stall'
 
+export * from './docker-build-probe'
+
 export * from './check-environment'
 
 export * from './check-environments'
@@ -63,6 +65,8 @@ export * from './docker-image-prune'
 export * from './thread-budget'
 
 export * from './resource-budget'
+
+export * from './environment-memory'
 
 export * from './host-pressure'
 
@@ -149,3 +153,5 @@ export * from './local-verification-queue'
 export * from './verification-executor'
 
 export * from './command-repositories'
+
+export * from './image-push'

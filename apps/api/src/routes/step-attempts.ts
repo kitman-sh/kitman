@@ -5,6 +5,9 @@ import { isWholeNumber, Numeric, standard, standardResponse } from '@kitman/core
 import {
   AskerReplyCreate,
   CheckTestFailuresResult,
+  NetworkHostRequest,
+  NetworkHostRequested,
+  networkHostRefused,
   Question,
   QuestionMessage,
   RunFilePartUrl,
@@ -100,6 +103,7 @@ const service = Effect.gen(function* () {
     runner.submitStepOutput === undefined ||
     runner.recordStepSessionUpdate === undefined ||
     runner.askFromStep === undefined ||
+    runner.requestNetworkHostFromStep === undefined ||
     runner.stepQuestion === undefined ||
     runner.askerReply === undefined ||
     runner.stepRunFiles === undefined ||
@@ -115,6 +119,7 @@ const service = Effect.gen(function* () {
     submitStepOutput: runner.submitStepOutput,
     recordStepSessionUpdate: runner.recordStepSessionUpdate,
     askFromStep: runner.askFromStep,
+    requestNetworkHostFromStep: runner.requestNetworkHostFromStep,
     stepQuestion: runner.stepQuestion,
     askerReply: runner.askerReply,
     stepRunFiles: runner.stepRunFiles,
@@ -253,6 +258,27 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
       params: standard(Schema.Struct({ stepAttemptId: Schema.String, questionId: Schema.String })),
       body: standard(AskerReplyCreate),
       response: { 200: standardResponse(QuestionMessage) }
+    }
+  )
+  .post(
+    '/network-hosts',
+    ({ params, body, request, ...context }) => {
+      const { run } = parseStepAttemptRouteContext(routeContextCandidates(context).run)
+
+      return run(
+        Effect.gen(function* () {
+          const credential = yield* requiredCredential(request.headers)
+
+          return yield* (yield* service).requestNetworkHostFromStep(params.stepAttemptId, credential, body)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ stepAttemptId: Schema.String })),
+      body: standard(NetworkHostRequest, {
+        refused: `${networkHostRefused}. Give a \`reason\` too, of at most 1000 characters`
+      }),
+      response: { 200: standardResponse(NetworkHostRequested) }
     }
   )
   .get(

@@ -1,14 +1,18 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Vitest itself, not Effect, runs what this file tests
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { Glob } from 'bun'
 import { describe, expect, it } from 'vitest'
 import {
   assignShards,
   compareToRun,
   DEFAULT_FILE_WEIGHT,
   FILE_DURATION_SECONDS,
+  shardWeightOf,
+  sharesProcess,
   sortByWeight,
   tooLongFiles,
   toRelativePosixPath,
+  usesPostgres,
   weightOf
 } from './vitest-shard-sequencer'
 
@@ -48,16 +52,49 @@ describe('vitest-shard-sequencer', () => {
     expect(Object.keys(FILE_DURATION_SECONDS).filter(file => !existsSync(file))).toEqual([])
   })
 
-  it('partitions all known files and unknowns into 14 disjoint, balanced shards deterministically', () => {
+  it('counts what a file costs a shard: its start, and more for tests that keep Postgres busy', () => {
+    const weights = {
+      'packages/agent-runtime/src/a.test.ts': 12.6,
+      'packages/core/src/a.test.ts': 12.6,
+      'packages/tasks/src/a.contract.test.ts': 12.6
+    }
+
+    expect(shardWeightOf('packages/core/src/new.test.ts', weights)).toBeCloseTo(1.5)
+    expect(shardWeightOf('packages/agent-runtime/src/new.test.ts', weights)).toBeCloseTo(3.4)
+    expect(shardWeightOf('packages/core/src/a.test.ts', weights)).toBeCloseTo(1.5 + 7)
+    expect(shardWeightOf('packages/agent-runtime/src/a.test.ts', weights)).toBeCloseTo(3.4 + 7)
+    expect(shardWeightOf('packages/tasks/src/a.contract.test.ts', weights)).toBeCloseTo(1.5 + 14)
+  })
+
+  it('knows the projects whose files share a process, as their Vitest configs say', () => {
+    const configs = [...new Glob('{apps,packages}/*/vitest.config.ts').scanSync('.')]
+    const sharing = configs.filter(config => readFileSync(config, 'utf8').includes('isolate: false'))
+
+    expect(sharing.length).toBeGreaterThan(0)
+    expect(
+      configs.filter(config => sharesProcess(config.replace('vitest.config.ts', 'src/a.test.ts'))).toSorted()
+    ).toEqual(sharing.toSorted())
+    expect(sharesProcess('apps/web/app/a.nuxt.test.ts')).toBe(false)
+  })
+
+  it('knows by its name each recorded file that starts the test Postgres', () => {
+    const missed = Object.keys(FILE_DURATION_SECONDS).filter(
+      file => /\/test-postgres'/u.test(readFileSync(file, 'utf8')) && !usesPostgres(file)
+    )
+
+    expect(missed).toEqual([])
+  })
+
+  it.each([1, 2, 5, 14])('partitions all files into %i disjoint, balanced shards deterministically', count => {
     const known = Object.keys(FILE_DURATION_SECONDS)
     const unknown = Array.from({ length: 60 }, (_, index) => `packages/core/src/unknown-${index}.test.ts`)
     const all = [...known, ...unknown]
 
-    const first = assignShards(all, 14, path => path)
-    const reversed = assignShards([...all].toReversed(), 14, path => path)
+    const first = assignShards(all, count, path => path)
+    const reversed = assignShards([...all].toReversed(), count, path => path)
 
     expect(first).toEqual(reversed)
-    expect(first).toHaveLength(14)
+    expect(first).toHaveLength(count)
 
     const seen = new Set<string>()
 
@@ -72,11 +109,11 @@ describe('vitest-shard-sequencer', () => {
 
     for (const file of all) expect(seen.has(file)).toBe(true)
 
-    const totals = first.map(shard => shard.reduce((sum, file) => sum + weightOf(file), 0))
+    const totals = first.map(shard => shard.reduce((sum, file) => sum + shardWeightOf(file), 0))
     const min = Math.min(...totals)
     const max = Math.max(...totals)
 
-    expect(max - min).toBeLessThan(2)
+    expect(max - min).toBeLessThan(DEFAULT_FILE_WEIGHT * 2)
   })
 
   it('starts the files it is given first in their order, then the others, the longest first', () => {
@@ -89,6 +126,51 @@ describe('vitest-shard-sequencer', () => {
       'c.test.ts',
       'd.test.ts'
     ])
+  })
+
+  it('starts the files of no recorded time before the short ones, the largest first, as a new one may be long', () => {
+    const weights = { 'long.test.ts': 30, 'middling.test.ts': 8, 'short.test.ts': 7.9, 'shorter.test.ts': 2 }
+
+    const sizes = new Map([
+      ['new-large.test.ts', 40_000],
+      ['new-small.test.ts', 900],
+      ['short.test.ts', 90_000]
+    ])
+
+    const inOrder = [
+      'long.test.ts',
+      'middling.test.ts',
+      'new-large.test.ts',
+      'new-small.test.ts',
+      'short.test.ts',
+      'shorter.test.ts'
+    ]
+
+    expect(inOrder.toReversed().toSorted(compareToRun([], weights, path => ({ size: sizes.get(path) ?? 0 })))).toEqual(
+      inOrder
+    )
+  })
+
+  it('keeps the files of a project that share a process together, but for the long ones', () => {
+    const weights = { 'api/long.test.ts': 30, 'api/short.test.ts': 2 }
+
+    const about = (path: string) => ({
+      size: path.includes('large') ? 9_000 : 100,
+      ...(path.startsWith('api/') || path.startsWith('core/') ? { sharedBy: path.split('/')[0] } : undefined)
+    })
+
+    const inOrder = [
+      'api/long.test.ts',
+      'api/large.test.ts',
+      'api/a.test.ts',
+      'api/short.test.ts',
+      'core/large.test.ts',
+      'core/a.test.ts',
+      'web/large.test.ts',
+      'web/a.test.ts'
+    ]
+
+    expect(inOrder.toReversed().toSorted(compareToRun([], weights, about))).toEqual(inOrder)
   })
 
   it('handles zero-weight files and sorts heaviest files first with path tie-breaking', () => {

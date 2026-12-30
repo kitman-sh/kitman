@@ -48,6 +48,11 @@ describe('reportedSize', () => {
     expect(Schema.is(CheckName)(setupCommandName)).toBe(false)
   })
 
+  it('says with how much memory the work ran out', () => {
+    expect(reportedSize(size())).not.toHaveProperty('outOfMemoryMib')
+    expect(reportedSize(size({ outOfMemoryMib: 4096 }))?.outOfMemoryMib).toBe(4096)
+  })
+
   it('says when a size from an earlier version ended, by its start and duration', () => {
     const { endedAtMillis: _, ...earlier } = size()
 

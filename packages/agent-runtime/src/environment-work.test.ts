@@ -220,6 +220,25 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('deletes a file it put a FIFO in the place of, as it would outside an Environment', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+
+      const { repository, work } = yield* commanding(
+        'rm feature.txt; mkfifo feature.txt new; ln -s new link; echo 2 >app/VERSION'
+      )
+
+      for (const [branch, engine] of [
+        ['inside', here.engine],
+        ['outside', undefined]
+      ] as const) {
+        const outcome = yield* verifying(engine, { ...work, command: { ...work.command, branch } })
+        expect(outcome.failureSummary).toBeUndefined()
+        expect(yield* repository.changed(branch)).toEqual(['M\tapp/VERSION', 'D\tfeature.txt', 'A\tlink'])
+      }
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('changes submodules as it would outside an Environment', () =>
     Effect.gen(function* () {
       const here = yield* engineRunningHere()
@@ -258,18 +277,18 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
         expect(outcome.failureSummary).toBeUndefined()
 
         expect(
-          (yield* repository.git('diff-tree', '-r', '--abbrev=4', '--ignore-submodules=none', revision, branch))
+          (yield* repository.git('diff-tree', '-r', '--ignore-submodules=none', revision, branch))
             .split('\n')
             .map(line => line.replace(/^:(\d+) (\d+) \S+ (\S+) \S/u, '$1 $2 $3'))
             .filter(line => !line.endsWith('.gitmodules'))
         ).toEqual([
-          '000000 160000 2222\tadded',
-          '160000 000000 0000\tdeleted',
-          '160000 000000 0000\tdirectory',
+          `000000 160000 ${'2'.repeat(40)}\tadded`,
+          `160000 000000 ${'0'.repeat(40)}\tdeleted`,
+          `160000 000000 ${'0'.repeat(40)}\tdirectory`,
           expect.stringMatching(/^000000 100644 \w+\tdirectory\/in$/u),
           expect.stringMatching(/^160000 100644 \w+\tfile$/u),
-          '160000 000000 0000\tremoved',
-          '160000 160000 2222\tstaged'
+          `160000 000000 ${'0'.repeat(40)}\tremoved`,
+          `160000 160000 ${'2'.repeat(40)}\tstaged`
         ])
       }
 
@@ -372,6 +391,20 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('ends as out of memory, not failed, when its VM had no memory left, and pushes nothing', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere({ runsOutOfMemory: ({ command }) => command.includes('exit 137') })
+      const { repository, work } = yield* commanding('exit 137')
+
+      expect(yield* verifying(here.engine, work)).toMatchObject({
+        status: 'failed',
+        outOfMemory: { work: { kind: 'command' } }
+      })
+      expect(yield* repository.branches).toEqual(['feature', 'main', 'other'])
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live(
     'makes none for a deploy, or one the repository does not have, and one that names Secrets holds references there',
     () =>
@@ -469,6 +502,31 @@ describe.skipIf(process.platform !== 'linux')('a measure in an Environment', () 
       )
       expect(kinds).toEqual(['measure'])
       expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('ends as out of memory when a sample fails once its VM had no memory left', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere({
+        runsOutOfMemory: ({ command }) => command.some(word => word.includes('exit 137'))
+      })
+
+      const outcome = yield* verifying(here.engine, {
+        ...checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), []),
+        measure: {
+          base: 'origin/main',
+          plan: {
+            command: 'exit 137',
+            warmup: 0,
+            metrics: [{ name: 'wall_ms', direction: 'lower', role: 'primary' }]
+          },
+          samples: 1,
+          calibrate: false
+        }
+      })
+
+      expect(outcome).toMatchObject({ status: 'failed', outOfMemory: { work: { kind: 'measure' } } })
+      expect(outcome.evidence).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
@@ -760,10 +818,10 @@ it.live('a Runner that starts deletes every kind of Environment it left of its o
         memory: GiB.make(1)
       })
 
-    yield* Effect.forEach(['check', 'measure', 'command', 'after_merge', 'preparation'] as const, kind =>
+    yield* Effect.forEach(['check', 'measure', 'command', 'after_merge', 'preparation', 'agent'] as const, kind =>
       made('runner-1', kind)
     )
-    const others = [yield* made('runner-1', 'agent'), yield* made('runner-2', 'command')]
+    const others = [yield* made('runner-1', 'other'), yield* made('runner-2', 'agent')]
     yield* makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }).sweep(() => Effect.succeed([]))
 
     expect((yield* engine.list({})).map(({ id }) => id).toSorted()).toEqual(others.map(({ id }) => id).toSorted())

@@ -169,6 +169,8 @@ describe('stepFacts', () => {
           id: 'implementer',
           harness: 'claude',
           model: 'claude-opus-5-5',
+          sandbox: 'vm',
+          wayIn: 'subscription',
           runner: { id: 'r-1', name: 'build-box' }
         }
       }),
@@ -179,12 +181,21 @@ describe('stepFacts', () => {
     expect(facts).toEqual([
       { label: 'Agent', value: 'implementer' },
       { label: 'Harness', value: 'claude · claude-opus-5-5' },
+      { label: 'Sandbox', value: 'vm' },
+      { label: 'Signed in with', value: 'Its owner’s subscription' },
       { label: 'Runner', value: 'build-box' },
       { label: 'Started', at: at(2) },
       { label: 'Ended', at: at(11, 12) },
       { label: 'Duration', value: '9m 12s' },
       { label: 'Revision', value: 'c04d7b9' }
     ])
+  })
+
+  test('names what a check ran in', () => {
+    expect(stepFacts(node({ kind: 'check', sandbox: 'srt' }), {}, now)).toContainEqual({
+      label: 'Sandbox',
+      value: 'srt'
+    })
   })
 
   test('says a running Step’s duration so far and an unclaimed agent Step’s missing Runner', () => {

@@ -280,7 +280,8 @@ const readRunGraphs = (
             status: runVerifications.status,
             leaseId: workUnits.leaseId,
             failureSummary: runVerifications.failureSummary,
-            resultJson: runVerifications.resultJson
+            resultJson: runVerifications.resultJson,
+            ranIn: runVerifications.ranIn
           })
           .from(runVerifications)
           .leftJoin(workUnits, eq(workUnits.id, runVerifications.id))
@@ -429,6 +430,7 @@ const readRunGraphs = (
                       attempt: verified.attempt,
                       status: verified.status,
                       leased: verified.leaseId !== null,
+                      ...(verified.ranIn === null ? undefined : { ranIn: verified.ranIn }),
                       ...(verified.failureSummary === null
                         ? undefined
                         : { failureSummary: safeFailureSummary(verified.failureSummary) })
@@ -496,6 +498,8 @@ const readRunGraphs = (
                           id: latest.agentId,
                           ...(latest.ranHarness === null ? undefined : { harness: latest.ranHarness }),
                           ...(latest.ranModel === null ? undefined : { model: latest.ranModel }),
+                          ...(latest.ranIn === null ? undefined : { sandbox: latest.ranIn }),
+                          ...(latest.wayIn === null ? undefined : { wayIn: latest.wayIn }),
                           ...(latest.runnerId === null || latest.runnerName === null
                             ? undefined
                             : { runner: { id: latest.runnerId, name: latest.runnerName } })

@@ -34,8 +34,12 @@ const ownLine = (pem: string) => pem.trim().split('\n')[1] ?? ''
 
 /**
  * Runs Verifications whose Egress finds `trusted.test` on this machine, behind a certificate of their Runner's
- * authority. `held` says what of the authority the files of each Environment had as it was removed, and `containers`
- * which its Docker ran before and after it came to trust the certificate.
+ * authority. `held` says what of the authority the files of each Environment had once it was saved, or else as it was
+ * removed, and `containers` which its Docker ran before and after it came to trust the certificate.
+ *
+ * Kitman tries a snapshot in an Environment of its own before it uses it. Here that one is not started, as it takes
+ * GitHub's runners a third of the time: `environments-snapshots.test.ts` has a real one, and what starts from this
+ * snapshot does so in `environments-certificate-snapshot-starts.test.ts`.
  */
 export const verificationsBehindAuthority = Effect.fnUntraced(function* ({
   snapshots: keepsSnapshots
@@ -89,8 +93,31 @@ export const verificationsBehindAuthority = Effect.fnUntraced(function* ({
       "! command -v docker >/dev/null || docker ps --quiet | xargs -r docker inspect --format '{{.Id}} {{.State.StartedAt}}'"
     )
 
+  const saved = new Set<string>()
+  const untried = new Set<string>()
+
+  const holds = (environment: string, kind: string) =>
+    Effect.map(heldIn(environment), found => void held.push({ kind, ...found }))
+
   const watched: EngineValue = {
     ...engine,
+    save: (environment, file) =>
+      Effect.gen(function* () {
+        yield* engine.save(environment, file)
+        // Not before: what it reads would stay in the memory that is saved.
+        yield* holds(environment, 'saved')
+        saved.add(environment)
+      }),
+    restore: (file, spec) =>
+      spec.work.kind === 'preparation'
+        ? Effect.sync(() => {
+            const id = `untried-${SecureRandom.uuidV4Unsafe()}`
+            untried.add(id)
+
+            return { id, runnerId, work: spec.work, state: 'created' as const }
+          })
+        : engine.restore(file, spec),
+    start: environment => (untried.has(environment) ? Effect.void : engine.start(environment)),
     trust: (environment, certificate) =>
       Effect.gen(function* () {
         const before = yield* running(environment)
@@ -99,9 +126,10 @@ export const verificationsBehindAuthority = Effect.fnUntraced(function* ({
       }),
     remove: environment =>
       Effect.gen(function* () {
+        if (untried.has(environment)) return
         const listed = (yield* engine.list({ runnerId })).find(({ id }) => id === environment)
 
-        if (listed?.state === 'running') held.push({ kind: listed.work.kind, ...(yield* heldIn(environment)) })
+        if (listed?.state === 'running' && !saved.has(environment)) yield* holds(environment, listed.work.kind)
 
         yield* engine.remove(environment)
       })

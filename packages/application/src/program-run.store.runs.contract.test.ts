@@ -5455,6 +5455,14 @@ contract('ProgramRunStore journal against Postgres', () => {
         yield* stepOn(other ?? '', 'other', 'write')
         expect(yield* recipient()).toEqual({ kind: 'working', runId: parent.id })
 
+        // A Run that keeps the branch up to date takes no request for changes.
+        const inputOf = (inputJson: JsonObject) =>
+          run(withDb(db => db.update(runs).set({ inputJson }).where(eq(runs.id, parent.id))))
+
+        yield* inputOf({ branch, syncsBranch: true })
+        expect(yield* recipient()).not.toMatchObject({ kind: 'working', runId: parent.id })
+        yield* inputOf({})
+
         const fixing = yield* stepOn(fixer ?? '', 'fix', 'write')
         expect(yield* recipient()).toEqual({ kind: 'working', runId: fixer, stepAttemptId: fixing.attempt.id })
 
@@ -7377,6 +7385,22 @@ contract('ProgramRunStore journal against Postgres', () => {
             .where(inArray(runs.id, [first.id, second.id]))
         )
       )
+
+      const syncing = (syncsBranch: boolean) =>
+        run(
+          withDb(db =>
+            db
+              .update(runs)
+              .set({ inputJson: syncsBranch ? { branch, syncsBranch } : {} })
+              .where(eq(runs.id, second.id))
+          )
+        )
+
+      // One that keeps the branch up to date works beside the others there, taking it from none.
+      yield* syncing(true)
+      expect((yield* run(withOperations(operations => operations.resume(first.id)))).status).toBe('running')
+      yield* failRun(first.id)
+      yield* syncing(false)
 
       // The newer Run works the branch, then fails too: it still took the branch over.
       expect(yield* failure(withOperations(operations => operations.resume(first.id)))).toBe('task_branch_busy')

@@ -37,3 +37,18 @@ export const engineFiles = (dataDir: string, runnerId: string) =>
 
 /** The program that version `version` of the Engine starts with. */
 export const engineProgram = (files: EngineFiles, version: string) => `${files.versions}/${version}/smolvm`
+
+/** What serves version `version` of the Engine on its socket. It holds `port`, so each Engine of a machine has its own. */
+export const engineCommand = (files: EngineFiles, version: string, port: number): readonly [string, ...string[]] => [
+  engineProgram(files, version),
+  'serve',
+  '--state-dir',
+  files.state,
+  'start',
+  '--listen',
+  `unix://${files.socket}`,
+  '--guest-rollout-port',
+  String(port),
+  '--local-image-dir',
+  files.images
+]

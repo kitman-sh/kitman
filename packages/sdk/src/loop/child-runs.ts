@@ -1,3 +1,4 @@
+import { RunSandbox } from '@kitman/core/execution-backend'
 import { RunStatuses, RunSteerInput } from '@kitman/core/loop'
 import { runSettledEvent } from '@kitman/core/event-reads'
 import * as Effect from 'effect/Effect'
@@ -16,7 +17,9 @@ export const ChildRun = Schema.Struct({
   loop: Schema.String,
   step: Schema.optionalKey(Schema.String),
   status: Schema.Literals(RunStatuses),
-  paused: Schema.Boolean
+  paused: Schema.Boolean,
+  /** Where a person or a Loop had its agents and checks run; absent when its Runner's settings decide. */
+  sandbox: Schema.optionalKey(RunSandbox)
 })
 
 export type ChildRun = typeof ChildRun.Type
@@ -199,7 +202,8 @@ export const StartChildRequest = Schema.Struct({
   byId: Schema.optionalKey(Schema.Boolean),
   constraints: Schema.optionalKey(Schema.Array(Schema.String)),
   purpose: Schema.optionalKey(Schema.String),
-  steer: Schema.optionalKey(SteerText)
+  steer: Schema.optionalKey(SteerText),
+  sandbox: Schema.optionalKey(RunSandbox)
 })
 
 /** The Child Run started, and the Run that started it, which its `run.settled` is correlated by. */
@@ -266,7 +270,8 @@ export const StartChildStep = defineStep({
         loop: request.loop,
         step,
         status: 'running',
-        paused: false
+        paused: false,
+        ...(request.sandbox === undefined ? undefined : { sandbox: request.sandbox })
       })
 
       return { runId, parentRunId: testParentRunId }
@@ -412,7 +417,8 @@ export function startChild<In, Out>(
       ...(byId ? { byId: true } : undefined),
       ...(constraints.length === 0 ? undefined : { constraints }),
       ...(options?.purpose === undefined ? undefined : { purpose: options.purpose }),
-      ...(options?.steer === undefined ? undefined : { steer: options.steer })
+      ...(options?.steer === undefined ? undefined : { steer: options.steer }),
+      ...(options?.sandbox === undefined ? undefined : { sandbox: options.sandbox })
     })
   })
 }

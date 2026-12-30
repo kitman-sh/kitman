@@ -1,8 +1,9 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
 import { defineLoop } from './define'
-import { syncBase } from './sync'
+import { syncBase, syncBaseCleanly } from './sync'
 import { testLoop } from './test-loop'
 
 const syncing = defineLoop({
@@ -17,6 +18,38 @@ const syncing = defineLoop({
     Effect.map(syncBase('sync', { agent: 'implementer', target: 'main' }), synced =>
       synced.status === 'conflict' ? `conflict in ${synced.files.join(', ')}` : synced.status
     )
+})
+
+const keeping = defineLoop({
+  id: 'keeping',
+  title: 'Keeping',
+  input: Schema.Struct({}),
+  output: Schema.String,
+  agents: { implementer: 'implementer' },
+  checkout: 'write',
+  capabilities: ['agent_work'],
+  run: () =>
+    Effect.map(syncBaseCleanly('sync', { agent: 'implementer', target: 'main' }), synced =>
+      synced.status === 'unsettled' ? `left ${synced.files.join(', ')}` : synced.status
+    )
+})
+
+describe('syncBaseCleanly', () => {
+  it.effect(
+    'has the Runner drop a merge that needs settling, and tells an agent of an older Runner to settle nothing',
+    () =>
+      Effect.gen(function* () {
+        const run = yield* testLoop(keeping, {
+          input: {},
+          outputs: { sync: { status: 'unsettled', files: ['a.ts'], reason: 'both sides changed it' } }
+        })
+
+        expect(run.result).toEqual(Exit.succeed('left a.ts'))
+        expect(run.agentLaunches).toMatchObject([{ mergeTarget: 'main', leavesConflicts: true }])
+        expect(run.agentLaunches[0]?.prompt).toContain('Settle nothing and change no file. Answer unsettled')
+        expect(Object.keys(run.journal.deferreds)).toEqual(['sync/sync'])
+      })
+  )
 })
 
 describe('syncBase', () => {

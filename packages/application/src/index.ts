@@ -48,6 +48,8 @@ export * from './github-delivery-operation-plan'
 
 export * from './program-run.store'
 
+export { BranchSyncs, BranchSyncsLive } from './branch-syncs'
+
 export { pmLoop, type PmRun, type PmSubject } from './pm'
 
 export { isPmRunIn } from './pm-questions'
@@ -156,6 +158,8 @@ export * from './registry-connection.store'
 export * from './repository-profile-checks'
 
 export { recordProjectPlatform } from './project-platform'
+
+export { knownToBlockSubscriptions, recordSubscriptionsBlocked } from './subscription-policy'
 
 export { recordDeployNeedsSshAgent } from './deploy-ssh-agents'
 

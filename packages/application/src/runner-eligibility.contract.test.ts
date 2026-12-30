@@ -1,5 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { choiceLack, createId, type AgentChoice, type HarnessProviders, type StepNeeds } from '@kitman/core'
+import {
+  choiceLack,
+  createId,
+  type AgentChoice,
+  type HarnessProviders,
+  type HarnessWayIn,
+  type StepNeeds
+} from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -352,6 +359,52 @@ contract('Runners that could claim a Run’s agent work', () => {
       expect(yield* claimable({})).toBe(false)
       yield* offer(['pi'])
     })
+  )
+
+  it.effect('counts no Runner whose only way in to vm is a subscription the Run may not use', () =>
+    Effect.gen(function* () {
+      const signsInBy = (...claude: readonly HarnessWayIn[]) =>
+        Effect.promise(() =>
+          runtime.runPromise(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .update(runners)
+                .set({
+                  capabilitiesJson: sql`jsonb_set(${runners.capabilitiesJson}, '{harnessWaysInVm}', ${encodeJsonStringSync({ claude })}::jsonb)`,
+                  appliedSettingsJson: {
+                    sandbox: 'vm',
+                    dockerImage: null,
+                    checkHosts: [],
+                    checkDockerImage: null,
+                    checkRegistryImage: null,
+                    fullAccessAllowed: false
+                  }
+                })
+                .where(eq(runners.id, runnerId))
+            )
+          )
+        )
+
+      yield* offer(['claude'])
+      yield* signsInBy('subscription')
+      expect(yield* claimable({ harness: 'claude' })).toBe(false)
+
+      yield* signsInBy('api_key', 'subscription')
+      expect(yield* claimable({ harness: 'claude' })).toBe(true)
+    }).pipe(
+      Effect.ensuring(
+        Effect.all([
+          offer(['pi']),
+          Effect.promise(() =>
+            runtime.runPromise(
+              Effect.flatMap(KitmanDb, db =>
+                db.update(runners).set({ appliedSettingsJson: null }).where(eq(runners.id, runnerId))
+              )
+            )
+          )
+        ])
+      )
+    )
   )
 
   it.effect('counts for a tool-less Step only a Runner offering a Harness that can run one', () =>

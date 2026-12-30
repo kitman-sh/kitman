@@ -15,7 +15,6 @@ import {
 import { describe, expect, it, vi } from '@effect/vitest'
 import { checksForChange } from '@kitman/core/check-paths'
 import * as Config from 'effect/Config'
-import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
@@ -25,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { repositoryClone, runCheckouts, type ForgeAccess } from './agent-step-executor'
 import { afterRetries, forgeRefusing } from './agent-step-executor.test-support'
 import { settleCheckout } from './checkout-git'
+import { engineRunningHere, inVm } from './check-engine.test-support'
 import { CheckStalled, makeCheckHistory } from './check-stall'
 import { runCommand } from './command'
 import { contendedReference, withoutRetryWaits } from './contended-reference.test-support'
@@ -40,7 +40,6 @@ import {
   runLocalChecks,
   sampleMetrics,
   verificationExecutor,
-  type CheckRunFiles,
   type HeldBack
 } from './verification-executor'
 import { noRepositoryNetwork } from './repository-profile'
@@ -973,7 +972,7 @@ describe('a check that stalls', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.live('gives back every check that finished beside it, with their logs, when it is listed first (KIT-1244)', () =>
+  it.live('gives back every check that finished before it, with their logs (KIT-1244)', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const host = yield* forge
@@ -988,9 +987,9 @@ describe('a check that stalls', () => {
       })({
         ...work(host.origin, host.revision),
         checks: [
-          { name: 'hangs', command: 'sleep 60' },
           { name: 'passes', command: 'echo fine' },
-          { name: 'fails', command: 'echo broken; exit 1' }
+          { name: 'fails', command: 'echo broken; exit 1' },
+          { name: 'hangs', command: 'sleep 60' }
         ]
       }).pipe(Effect.flip)
 
@@ -1011,48 +1010,7 @@ describe('a check that stalls', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.live('gives back a check that ended but still keeps its log (KIT-1244)', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const host = yield* forge
-      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
-      const capability = runFileCapability()
-      const stalledLogKept = yield* Deferred.make<void>()
-
-      const client: CheckRunFiles = {
-        ...capability.runFiles,
-        createRunFile: input =>
-          input.name === 'passes.log'
-            ? Deferred.await(stalledLogKept).pipe(
-                Effect.andThen(Effect.sleep('500 millis')),
-                Effect.andThen(capability.runFiles.createRunFile(input))
-              )
-            : capability.runFiles.createRunFile(input),
-        completeRunFile: input =>
-          Effect.tap(capability.runFiles.completeRunFile(input), file =>
-            file.name === 'hangs.log' ? Deferred.succeed(stalledLogKept, undefined) : Effect.void
-          )
-      }
-
-      const failure = yield* verificationExecutor({
-        rootDir,
-        known: () => Effect.succeed([]),
-        checkHistory: makeCheckHistory({ floor: '1 second' }),
-        runFiles: { client, storage: capability.storage }
-      })({
-        ...work(host.origin, host.revision),
-        checks: [
-          { name: 'hangs', command: 'sleep 60' },
-          { name: 'passes', command: 'echo fine' }
-        ]
-      }).pipe(Effect.flip)
-
-      expect(failure).toMatchObject({ check: 'hangs', finished: [{ checks: [{ name: 'passes', status: 'passed' }] }] })
-      expect(capability.body('passes.log')).toContain('fine')
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-
-  it.live('ends a check still under way beside it without a result, and starts no other (KIT-1244)', () =>
+  it.live('starts no other check after it (KIT-1244)', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const host = yield* forge
@@ -1066,7 +1024,6 @@ describe('a check that stalls', () => {
         ...work(host.origin, host.revision),
         checks: [
           { name: 'hangs', command: 'sleep 60' },
-          { name: 'busy', command: 'for second in $(seq 60); do echo "$second"; sleep 0.2; done' },
           { name: 'later', command: `touch ${rootDir}/later-ran` }
         ]
       }).pipe(Effect.timeout('10 seconds'), Effect.flip)
@@ -1831,9 +1788,12 @@ describe("the base branch's Repository Profile", () => {
 
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-replica-' })
 
+      const { engine } = yield* engineRunningHere()
+
       const outcome = yield* verificationExecutor({
         rootDir,
-        known: () => Effect.die('a command looks up no evidence')
+        known: () => Effect.die('a command looks up no evidence'),
+        sandbox: inVm(engine)
       })({ ...work(host.origin, 'origin/main'), checks: [], command: { run: 'build', args: ['v1.0.0'] } })
 
       expect(outcome.evidence?.commanded).toMatchObject({

@@ -49,6 +49,7 @@ import {
   type ProgramLease,
   type ProgramRunStoreValue
 } from './program-run.store'
+import type { EnvironmentClaim } from './program-run/environment-room'
 import { type RunFileStore, runFileStoreLayer } from './run-file.store'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
 import { type RunService, RunServiceLive } from './run.service'
@@ -443,10 +444,12 @@ export const createProgramRunHarness = (tag: string) => {
       readonly idempotencyKey?: string
       readonly appliesChanges?: boolean
       readonly pushesFinishedWork?: boolean
+      readonly environment?: EnvironmentClaim
     } = {}
   ) =>
     withStore(store =>
       store.claimAgentStep({
+        ...input.environment,
         workspaceId,
         pool: 'io',
         teamIds: [teamId],

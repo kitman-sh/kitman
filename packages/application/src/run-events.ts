@@ -45,6 +45,7 @@ import { readRunFailure } from './run-failure'
 import { missionLandMergedIn } from './mission-land-merged'
 import { ancestorDepth } from './mission-of-run'
 import { currentRunsBelow, failedCheck, reportsUnsettled, unstartedJudge } from './runs-below'
+import { branchSyncEndedIn } from './branch-sync-records'
 import { pmRunEndedIn } from './pm'
 
 type RunRow = typeof runs.$inferSelect
@@ -734,7 +735,11 @@ const lostItsRunnerIn = (tx: Transaction, runId: string, deferredName: string) =
     const [newest] = yield* tx
       .select({ lossId: runnerLosses.id })
       .from(stepAttempts)
-      .leftJoin(runnerLosses, eq(runnerLosses.workUnitId, stepAttempts.id))
+      // An attempt goes on after a loss of its Environment, so only a loss that ended it counts.
+      .leftJoin(
+        runnerLosses,
+        and(eq(runnerLosses.workUnitId, stepAttempts.id), eq(runnerLosses.lostAt, stepAttempts.completedAt))
+      )
       .where(and(eq(stepAttempts.runId, runId), eq(stepAttempts.deferredName, deferredName)))
       .orderBy(desc(stepAttempts.attempt))
       .limit(1)
@@ -813,4 +818,5 @@ export const runSettledEventIn = (tx: Transaction, run: RunRow) =>
 
         yield* intakeIn(tx, yield* storeEventIn(tx, { ...event, correlation: { runId: run.id, ...related } }))
         yield* missionLandMergedIn(tx, run)
+        yield* branchSyncEndedIn(tx, run)
       })

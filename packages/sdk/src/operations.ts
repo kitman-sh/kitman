@@ -1733,7 +1733,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['policies', 'list'],
     tags: ['policies'],
     summary:
-      "Each level that blocks a policy, such as `webSearch`, for the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId): its own block and those above it, highest first. A policy no level blocks is allowed. A repository blocks its own in its kitman.config.ts, which this does not list."
+      "Each level that blocks a policy, `webSearch` or `subscriptions`, for the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId): its own block and those above it, highest first. A policy no level blocks is allowed. A repository blocks its own in its kitman.config.ts, which this does not list."
   },
   {
     name: 'blockPolicy',
@@ -1741,7 +1741,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['policies', 'block'],
     tags: ['policies'],
     summary:
-      "Blocks a policy, such as `webSearch`, for the Runs of the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), from each one's next Step on. No level below can lift it. Only a person may, never an agent; the Workspace's takes an owner or admin, a Run's who may answer its Questions. Audited."
+      "Blocks a policy, `webSearch` or `subscriptions` (logins other than an API key), for the Runs of the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), from each one's next Step on. No level below can lift it. Only a person may, never an agent; the Workspace's takes an owner or admin, a Run's who may answer its Questions. Audited."
   },
   {
     name: 'unblockPolicy',
@@ -2297,7 +2297,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'start'],
     tags: ['runs'],
     summary:
-      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill. A Build on a Task with an unsettled Build returns that Build with `reused`. With `fresh`, a Build that writes the Task’s branch is refused with `task_run_unsettled` while another Build on that Task has not settled; the error names that Run when you can read it.',
+      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill. A Build on a Task with an unsettled Build returns that Build with `reused`. With `fresh`, a Build that writes the Task’s branch is refused with `task_run_unsettled` while another Build on that Task has not settled; the error names that Run when you can read it. A person may give `sandbox`: the Run’s agents and checks, and those of its Child Runs, then run in `vm`, or in `current`, a Runner’s backend other than `vm`, whatever the Runner is set to; an agent, a Schedule or an Event is refused.',
     examples: [
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'plan', words: 'add SSO to admin', context: { teamId: 'team-1' } })",
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'research', task: 'KIT-42' })"
@@ -2953,6 +2953,41 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['runnerId', 'harness'],
     namespacePath: ['runners', 'clearHarnessHold'],
     tags: ['runners']
+  },
+  {
+    name: 'listRunnerLogins',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'listLogins'],
+    tags: ['runners'],
+    summary:
+      "The subscription logins a personal Runner's machine keeps: the kind of each and when its owner accepted its risk, never the login."
+  },
+  {
+    name: 'setRunnerLogin',
+    parameters: ['runnerId', 'harness', 'input'],
+    namespacePath: ['runners', 'setLogin'],
+    tags: ['runners'],
+    summary:
+      'Record that your personal Runner keeps your subscription login. `kitman runner login add` on its machine does this once you accept the risk; it never sends the login.',
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: 'This operation records that a person accepted what a subscription login on their Runner risks.'
+    }
+  },
+  {
+    name: 'removeRunnerLogin',
+    parameters: ['runnerId', 'harness'],
+    namespacePath: ['runners', 'removeLogin'],
+    tags: ['runners'],
+    summary:
+      "Forget that your personal Runner keeps your subscription login. `kitman runner login remove` on its machine does this and deletes the login's file.",
+    destructive: true,
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: "This operation removes the record of a Runner's subscription login."
+    }
   },
   {
     name: 'attachRunnerWorkspace',

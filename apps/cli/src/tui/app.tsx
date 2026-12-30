@@ -45,6 +45,7 @@ import {
   type resolveConfig
 } from '../config'
 import { CliError } from '../errors'
+import { keepSignIn } from '../joined-machine'
 import { setupMcpAgentCredential } from '../mcp-auth'
 import { browserLogin, openBrowser, toStoredSession } from '../oauth'
 import { repoBindingInputFromCurrentRepo } from '../repo-binding-setup'
@@ -2596,6 +2597,7 @@ const startBrowserLogin = Effect.gen(function* () {
   const apiUrl = normalizeApiUrl(config.apiUrl)
   const token = yield* browserLogin({ apiUrl, clientId: ClientId, onUrl: openBrowser })
   yield* storeSession(apiUrl, toStoredSession(token))
+  yield* keepSignIn(apiUrl)
 })
 
 const resolveRuntime = Effect.gen(function* () {

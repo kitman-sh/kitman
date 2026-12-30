@@ -686,6 +686,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(record(runner.actor, runner.runnerId, request))
       }),
+    RegistryPushAccess: (request, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const access = yield* required(runners.registryPushAccess)
+
+        return yield* call(access(runner.actor, runner.runnerId, request))
+      }),
     ForgeAccess: (request, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)
