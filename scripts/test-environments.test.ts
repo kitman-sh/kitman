@@ -205,12 +205,18 @@ describe('the real-VM tests', () => {
     // In commands of their own, as nobody knows yet how long they take.
     expect(added.flat()).toEqual(expect.arrayContaining(['one-more', 'another']))
     expect(added.flat().toSorted()).toEqual([...realVmJobs.flat(), 'one-more', 'another'].toSorted())
-    expect(added).toHaveLength(realVmJobs.length)
 
     const many = realVmJobsOf([...names, ...Array.from({ length: 30 }, (_, index) => `new-${index}`)])
 
     expect(Math.max(...many.map(commands => commands.length))).toBe(commandsPerJob)
     expect(many.flat().flatMap(files => files.split(' '))).toHaveLength(names.length + 30)
+  })
+
+  test('fill the last step of a job before a new file opens another', () => {
+    const files = ['lint', 'harness-agents']
+
+    expect(realVmJobsOf([...files, 'one-more'])).toEqual([[...files, 'one-more']])
+    expect(realVmJobsOf([...files, 'one-more', 'another'])).toEqual([[...files, 'another'], ['one-more']])
   })
 
   test('have no command for a file that is gone', () => {
