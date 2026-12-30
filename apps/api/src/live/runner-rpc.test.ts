@@ -41,6 +41,7 @@ import * as Predicate from 'effect/Predicate'
 import * as Queue from 'effect/Queue'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
+import * as Scope from 'effect/Scope'
 import { ConnectionError, SqlError, UnknownError } from 'effect/sql/SqlError'
 import * as Stream from 'effect/Stream'
 import { TestClock } from 'effect/testing'
@@ -2893,12 +2894,12 @@ describe('Runner RPC group', () => {
 
     const miss = Effect.flatMap(ClaimMissed, notify => Effect.sync(() => notify?.()))
 
-    const watchSignals = (client: Effect.Success<ReturnType<typeof runnerHarness>['client']>) =>
+    const watchSignals = (client: Effect.Success<ReturnType<typeof runnerHarness>['client']>, scope?: Scope.Scope) =>
       Effect.gen(function* () {
         const heard: (typeof WorkAvailable.Type)[] = []
         const seen = yield* Queue.unbounded<typeof WorkAvailable.Type>()
 
-        yield* authorized(
+        const stream = authorized(
           client.Signals({ runnerReplicaId: 'replica-1' }).pipe(
             Stream.filter(Predicate.isTagged('WorkAvailable')),
             Stream.runForEach(signal =>
@@ -2908,7 +2909,9 @@ describe('Runner RPC group', () => {
               )
             )
           )
-        ).pipe(Effect.forkScoped)
+        )
+
+        yield* scope === undefined ? Effect.forkScoped(stream) : Effect.forkIn(stream, scope)
 
         yield* Queue.take(seen)
 
@@ -2990,6 +2993,113 @@ describe('Runner RPC group', () => {
         yield* TestClock.adjust('5 seconds')
         expect(heard).toHaveLength(1)
       }).pipe(Effect.scoped)
+    )
+
+    it.effect('cancels an already-pending missed-claim wake when a later claim reports replicaFull or heldBack', () =>
+      Effect.gen(function* () {
+        let mode: 'miss' | 'replicaFull' | 'heldBack' = 'miss'
+
+        const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          claimWorkUnit: () => {
+            if (mode === 'miss') return Effect.as(miss, {})
+
+            if (mode === 'replicaFull') return Effect.succeed({ replicaFull: true })
+
+            return Effect.succeed({
+              heldBack: { workUnitId: 'work-1', runId: 'run-1', neededMemoryMib: 1024, freeMemoryMib: 512 }
+            })
+          }
+        })
+
+        const client = yield* harness.client
+        const { heard, next } = yield* watchSignals(client)
+
+        // Arm a pending wake from a missed claim.
+        yield* authorized(client.Claim(claimInput('slot-1')))
+        yield* TestClock.adjust('500 millis')
+        expect(heard).toHaveLength(1)
+
+        // replicaFull must cancel the pending wake.
+        mode = 'replicaFull'
+        yield* authorized(client.Claim(claimInput('slot-2')))
+        yield* TestClock.adjust('5 seconds')
+        expect(heard).toHaveLength(1)
+
+        // Reset via a real signal, arm again, and verify heldBack cancels it too.
+        yield* harness.push({ workspaceId: 'ws-1', workUnitId: 'work-2' })
+        yield* next
+        expect(heard).toHaveLength(2)
+
+        mode = 'miss'
+        yield* authorized(client.Claim(claimInput('slot-3')))
+        yield* TestClock.adjust('500 millis')
+        expect(heard).toHaveLength(2)
+
+        mode = 'heldBack'
+        yield* authorized(client.Claim(claimInput('slot-4')))
+        yield* TestClock.adjust('5 seconds')
+        expect(heard).toHaveLength(2)
+      }).pipe(Effect.scoped)
+    )
+
+    it.effect(
+      'keeps a pending wake when an older signal stream disconnects while another remains connected, and cancels it when the last disconnects',
+      () =>
+        Effect.gen(function* () {
+          const handlers = new Set<(notification: WorkSignalFanoutNotification) => Effect.Effect<void, Error>>()
+
+          const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+            claimWorkUnit: () => Effect.as(miss, {}),
+            subscribeWorkSignals: (_actor, _runnerId, handler) =>
+              Effect.sync(() => {
+                handlers.add(handler)
+
+                return { dispose: () => Effect.sync(() => void handlers.delete(handler)) }
+              })
+          })
+
+          const pushAll = (notification: WorkSignalFanoutNotification) =>
+            Effect.forEach([...handlers], handler => handler(notification), { discard: true }).pipe(Effect.orDie)
+
+          const client = yield* harness.client
+          const scope1 = yield* Scope.make()
+          const scope2 = yield* Scope.make()
+          const target1 = yield* watchSignals(client, scope1)
+          const target2 = yield* watchSignals(client, scope2)
+
+          // Both connections are active; arm a pending wake from a missed claim.
+          yield* authorized(client.Claim(claimInput('slot-1')))
+          yield* TestClock.adjust('500 millis')
+          expect(target1.heard).toHaveLength(1)
+          expect(target2.heard).toHaveLength(1)
+
+          // Disconnect older target T1; T2 must still receive the pending wake.
+          yield* Scope.close(scope1, Exit.void)
+          yield* TestClock.adjust('500 millis')
+          expect(yield* target2.next).toEqual(WorkAvailable.make({}))
+          expect(target1.heard).toHaveLength(1)
+          expect(target2.heard).toHaveLength(2)
+
+          // Real signal resets rechecked; arm again, then disconnect last target T2.
+          yield* pushAll({ workspaceId: 'ws-1', workUnitId: 'work-2' })
+          yield* target2.next
+          expect(target2.heard).toHaveLength(3)
+
+          yield* authorized(client.Claim(claimInput('slot-2')))
+          yield* TestClock.adjust('500 millis')
+          yield* Scope.close(scope2, Exit.void)
+          yield* TestClock.adjust('5 seconds')
+          expect(target2.heard).toHaveLength(3)
+
+          // Reconnecting afterwards works cleanly and can schedule a new wake.
+          const scope3 = yield* Scope.make()
+          const target3 = yield* watchSignals(client, scope3)
+          yield* authorized(client.Claim(claimInput('slot-3')))
+          yield* TestClock.adjust(ClaimMissedRecheck)
+          expect(yield* target3.next).toEqual(WorkAvailable.make({}))
+          expect(target3.heard).toHaveLength(2)
+          yield* Scope.close(scope3, Exit.void)
+        }).pipe(Effect.scoped)
     )
   })
 })

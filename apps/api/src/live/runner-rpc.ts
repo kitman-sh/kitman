@@ -88,14 +88,13 @@ export const ClaimMissedRecheck = Duration.seconds(1)
 
 type ReplicaSignalTarget = {
   readonly offer: (signal: RunnerSignal) => Effect.Effect<void>
-  readonly scope: Scope.Scope
 }
 
 type ReplicaMissedClaimState = {
   readonly targets: Set<ReplicaSignalTarget>
   timer: Fiber.Fiber<void, never> | undefined
-  timerTarget: ReplicaSignalTarget | undefined
   rechecked: boolean
+  epoch: number
 }
 
 const claimOutcome = (exit: Exit.Exit<WorkUnitClaimResult, RunnerRpcError>) => {
@@ -222,6 +221,7 @@ export const RunnerStillHeldCacheTtlMs = Context.Reference<number>('RunnerStillH
 
 /** The Runner RPC groups' handlers and authentication. */
 export const runnerRpcLayer = Effect.gen(function* () {
+  const layerScope = yield* Effect.scope
   const services = yield* Effect.context<AgentBindings | BetterAuthService | RunnerService>()
   const runners = yield* RunnerService
   const bindings = yield* AgentBindings
@@ -229,17 +229,17 @@ export const runnerRpcLayer = Effect.gen(function* () {
   const heldVerifiedUntil = new Map<string, number>()
   const missedClaimReplicas = new Map<string, ReplicaMissedClaimState>()
 
-  const replicaKey = (runnerId: string, runnerReplicaId: string) => `${runnerId}:${runnerReplicaId}`
+  const replicaKey = (runnerId: string, runnerReplicaId: string) => `${runnerId}\0${runnerReplicaId}`
 
   const resetMissedClaim = (runnerId: string, runnerReplicaId: string) =>
     Effect.suspend(() => {
       const state = missedClaimReplicas.get(replicaKey(runnerId, runnerReplicaId))
 
       if (state === undefined) return Effect.void
+      state.epoch += 1
       state.rechecked = false
       const timer = state.timer
       state.timer = undefined
-      state.timerTarget = undefined
 
       return timer === undefined ? Effect.void : Fiber.interrupt(timer)
     })
@@ -248,17 +248,15 @@ export const runnerRpcLayer = Effect.gen(function* () {
     Effect.gen(function* () {
       const state = missedClaimReplicas.get(replicaKey(runnerId, runnerReplicaId))
 
-      if (state === undefined || state.timer !== undefined || state.rechecked) return
-      const [target] = state.targets
+      if (state === undefined || state.timer !== undefined || state.rechecked || state.targets.size === 0) return
 
-      if (target === undefined) return
+      const epoch = state.epoch
 
       const timer: Fiber.Fiber<void, never> = yield* Effect.sleep(ClaimMissedRecheck).pipe(
         Effect.andThen(
           Effect.suspend(() => {
-            if (state.timer !== timer) return Effect.void
+            if (state.timer !== timer || state.epoch !== epoch || state.targets.size === 0) return Effect.void
             state.timer = undefined
-            state.timerTarget = undefined
             state.rechecked = true
 
             return Effect.forEach([...state.targets], active => active.offer(WorkAvailable.make({})), {
@@ -266,12 +264,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
             })
           })
         ),
-        Effect.forkIn(target.scope)
+        Effect.forkIn(layerScope)
       )
 
-      if (state.targets.has(target)) {
+      if (state.epoch === epoch && state.timer === undefined && !state.rechecked && state.targets.size > 0) {
         state.timer = timer
-        state.timerTarget = target
+      } else {
+        yield* Fiber.interrupt(timer)
       }
     })
 
@@ -412,11 +411,10 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const subscribe = yield* required(runners.subscribeWorkSignals)
         const leaseState = yield* required(runners.workUnitLeaseState)
         const queue = yield* Queue.sliding<RunnerSignal>(256)
-        const scope = yield* Effect.scope
 
         const offer = (signal: RunnerSignal) => Queue.offer(queue, signal).pipe(Effect.asVoid)
 
-        const target: ReplicaSignalTarget = { offer, scope }
+        const target: ReplicaSignalTarget = { offer }
         const key = replicaKey(runner.runnerId, runnerReplicaId)
 
         yield* Effect.acquireRelease(
@@ -432,8 +430,8 @@ export const runnerRpcLayer = Effect.gen(function* () {
             const created: ReplicaMissedClaimState = {
               targets: new Set([target]),
               timer: undefined,
-              timerTarget: undefined,
-              rechecked: false
+              rechecked: false,
+              epoch: 0
             }
 
             missedClaimReplicas.set(key, created)
@@ -441,15 +439,18 @@ export const runnerRpcLayer = Effect.gen(function* () {
             return created
           }),
           state =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
               state.targets.delete(target)
 
-              if (state.timerTarget === target) {
-                state.timer = undefined
-                state.timerTarget = undefined
-              }
+              if (state.targets.size > 0) return Effect.void
 
-              if (state.targets.size === 0 && missedClaimReplicas.get(key) === state) missedClaimReplicas.delete(key)
+              state.epoch += 1
+              const timer = state.timer
+              state.timer = undefined
+
+              if (missedClaimReplicas.get(key) === state) missedClaimReplicas.delete(key)
+
+              return timer === undefined ? Effect.void : Fiber.interrupt(timer)
             })
         )
 
