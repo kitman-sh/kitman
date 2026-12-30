@@ -349,7 +349,7 @@ import { sizeRows } from './runner-sizes'
 import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime/docker-build-probe'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
-import { claudeKeyVariable } from '@kitman/agent-runtime/env'
+import { claudeKeyVariable, codexKeyVariable } from '@kitman/agent-runtime/env'
 import { harnessKeysIn } from '@kitman/agent-runtime/harness-keys'
 import { hasRunnerLogin, runnerLoginFile, runnerLoginTexts, runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
@@ -4128,6 +4128,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     }
 
     const holdsClaudeKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
+    const holdsCodexKey = (yield* optionalEnv(codexKeyVariable)) !== undefined
     const loginDataDir = yield* herdrRunnerRootDir
     const claudeLoginFile = runnerLoginFile({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'claude' })
 
@@ -4140,12 +4141,12 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     /** What agents need of this Runner to run in VMs, beside what its checks need too. */
     const agentsLackForVm = [
-      ...(holdsClaudeKey || holdsClaudeLogin
+      ...(holdsClaudeKey || holdsClaudeLogin || holdsCodexKey
         ? []
         : [
             personal
-              ? `the Runner has no ${claudeKeyVariable} and no Claude login (\`kitman runner login add claude ${input.runnerId}\`)`
-              : `the Runner's environment has no ${claudeKeyVariable}, the only login Claude Code has in vm`
+              ? `the Runner has no ${claudeKeyVariable}, no ${codexKeyVariable} and no Claude login (\`kitman runner login add claude ${input.runnerId}\`)`
+              : `the Runner's environment has no ${claudeKeyVariable} or ${codexKeyVariable}`
           ]),
       ...(new URL(input.apiUrl).protocol === 'https:' ? [] : ['its Kitman is not served over HTTPS'])
     ]
@@ -5740,11 +5741,11 @@ function startCanonicalHerdrRunnerCommand(input: {
           const agentSandboxes = (runSandbox: RunSandbox | undefined) => {
             switch (runSandbox) {
               case 'vm':
-                return { inVm: agentsInVmRuns(), otherwise: 'vm' as const }
+                return { inVm: agentsInVmRuns(), otherwise: 'vm' as const, vmHarnesses: waysInVm }
               case 'current':
-                return { inVm: false, otherwise: live.sandbox }
+                return { inVm: false, otherwise: live.sandbox, vmHarnesses: waysInVm }
               case undefined:
-                return { inVm: agentsInVms(), otherwise: live.sandbox }
+                return { inVm: agentsInVms(), otherwise: live.sandbox, vmHarnesses: waysInVm }
             }
           }
 

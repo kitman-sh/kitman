@@ -139,7 +139,9 @@ describe('harness adapters', () => {
   })
 
   test('start codex without its daemon, approvals or hook trust prompts and Kitman MCP as config overrides that forward the step variables', () => {
-    expect(resolve('codex')).toEqual({
+    const launch = resolve('codex')
+
+    expect(launch).toEqual({
       binary: 'codex',
       args: [
         '--no-daemon',
@@ -157,8 +159,35 @@ describe('harness adapters', () => {
         'mcp_servers.kitman.tool_timeout_sec=86400'
       ],
       env: {},
-      files: []
+      files: [],
+      sandboxed: {
+        env: {},
+        vmArgs: [
+          '-c',
+          'model_provider="kitman"',
+          '-c',
+          'model_providers.kitman.name="OpenAI"',
+          '-c',
+          'model_providers.kitman.base_url="https://api.openai.com/v1"',
+          '-c',
+          'model_providers.kitman.env_key="OPENAI_API_KEY"',
+          '-c',
+          'model_providers.kitman.wire_api="responses"',
+          '-c',
+          'model_providers.kitman.supports_websockets=false'
+        ]
+      }
     })
+    expect(sandboxedLaunch(launch, 'vm').args).toEqual(
+      expect.arrayContaining([
+        'model_provider="kitman"',
+        'model_providers.kitman.base_url="https://api.openai.com/v1"',
+        'model_providers.kitman.env_key="OPENAI_API_KEY"',
+        'model_providers.kitman.wire_api="responses"',
+        'model_providers.kitman.supports_websockets=false'
+      ])
+    )
+    expect(sandboxedLaunch(launch, 'docker')).toBe(launch)
   })
 
   test("start pi in an agent directory of the attempt's own, ignoring the repository's and the operator's setup", () => {

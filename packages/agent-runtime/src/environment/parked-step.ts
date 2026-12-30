@@ -26,6 +26,8 @@ const ParkedNote = Schema.Struct({
   harness: Schema.String,
   kitman: Schema.String,
   env: Schema.Record(Schema.String, Schema.String),
+  /** Relative session root under `home`; defaults to Claude Code's `.claude/projects`. */
+  sessionsRoot: Schema.optionalKey(Schema.String),
   /** The Postgres running in the parked Environment, if any. */
   postgres: Schema.optionalKey(RunningPostgres)
 })
@@ -90,7 +92,16 @@ export const parkedStep = (
       /** Whether its agent was left at work in it, rather than stopped to wait on a person. */
       isWorking,
       /** Copies the Harness's sessions to `home` of this machine. */
-      copySessions: (home: string) => lost(copySessions({ files, environment, guestHome: note.home, home })),
+      copySessions: (home: string) =>
+        lost(
+          copySessions({
+            files,
+            environment,
+            guestHome: note.home,
+            home,
+            ...(note.sessionsRoot === undefined ? undefined : { sessions: note.sessionsRoot })
+          })
+        ),
       /** Deletes it, so that the Step starts over. */
       discard
     }

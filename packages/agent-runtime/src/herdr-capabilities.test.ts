@@ -68,6 +68,52 @@ describe('herdr Runner capabilities', () => {
     expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'srt' }).harnesses).toEqual(['pi'])
   })
 
+  test('offer Codex in vm only when the Runner has a key for it, and never in srt', () => {
+    const detected = {
+      harnesses: ['codex' as const, 'pi' as const],
+      unavailable: []
+    }
+
+    expect(
+      herdrRunnerCapabilities({
+        harnesses: detected,
+        agentSandbox: 'srt',
+        agentsInVm: true,
+        waysInVm: { claude: ['api_key'] }
+      })
+    ).toMatchObject({
+      harnesses: ['claude', 'pi'],
+      harnessUnavailable: [{ harness: 'codex', missing: [expect.stringContaining('srt')] }]
+    })
+
+    expect(
+      herdrRunnerCapabilities({
+        harnesses: detected,
+        agentSandbox: 'srt',
+        agentsInVm: true,
+        waysInVm: { codex: ['api_key'] },
+        runSandboxes: { agents: ['vm', 'current'], checks: ['vm'] }
+      })
+    ).toMatchObject({
+      harnesses: ['codex', 'pi'],
+      harnessWaysInVm: { codex: ['api_key'] },
+      runSandboxes: { agents: { vm: ['codex'], current: ['pi'] }, checks: ['vm'] }
+    })
+
+    expect(
+      herdrRunnerCapabilities({
+        harnesses: detected,
+        agentSandbox: 'srt',
+        agentsInVm: true,
+        waysInVm: { claude: ['api_key'], codex: ['api_key'] },
+        runSandboxes: { agents: ['vm', 'current'], checks: ['vm'] }
+      })
+    ).toMatchObject({
+      harnesses: ['claude', 'codex', 'pi'],
+      runSandboxes: { agents: { vm: ['claude', 'codex'], current: ['pi'] }, checks: ['vm'] }
+    })
+  })
+
   test('offer Claude Code alone in vm on a machine that has no other sandbox', () => {
     const detected = { harnesses: ['pi' as const, 'claude' as const], unavailable: [] }
 

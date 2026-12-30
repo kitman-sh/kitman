@@ -15,7 +15,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
-import { claudeKeyVariable, optionalEnv } from './env'
+import { claudeKeyVariable, codexKeyVariable, optionalEnv } from './env'
 
 type JsonObject = RuntimeType.JsonObject
 
@@ -167,7 +167,10 @@ export const lacksHarnessKey = (step: {
     const vmLogins =
       backend === 'vm'
         ? {
-            waysIn: (yield* optionalEnv(claudeKeyVariable)) === undefined ? {} : { claude: ['api_key' as const] },
+            waysIn: {
+              ...((yield* optionalEnv(claudeKeyVariable)) === undefined ? undefined : { claude: ['api_key' as const] }),
+              ...((yield* optionalEnv(codexKeyVariable)) === undefined ? undefined : { codex: ['api_key' as const] })
+            },
             recorded: []
           }
         : undefined

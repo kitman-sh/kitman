@@ -63,4 +63,37 @@ describe('the sessions a Harness writes in an Environment', () => {
       expect(Number((yield* fs.stat(said)).size)).toBe(1024 ** 2)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.live('copies Codex rollout files by date without copying auth.json', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-codex-sessions-' })
+      const files = engineFilesIn(`${directory}/engine`)
+      const program = engineProgram(files, pinnedEngine.version)
+      const rolloutDir = `${directory}/guest/.codex/sessions/2026/12/30`
+      const rolloutName = 'rollout-2026-12-30T18-00-00-0192b123-4567-7890-abcd-ef0123456789.jsonl'
+
+      yield* fs.makeDirectory(program.slice(0, program.lastIndexOf('/')), { recursive: true })
+      yield* fs.writeFileString(program, '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\n"$@"\n')
+      yield* fs.chmod(program, 0o755)
+      yield* fs.makeDirectory(rolloutDir, { recursive: true })
+      yield* fs.writeFileString(`${rolloutDir}/${rolloutName}`, '{"type":"session_meta"}\n')
+      yield* fs.writeFileString(`${directory}/guest/.codex/auth.json`, '{"OPENAI_API_KEY":"secret"}')
+
+      const { lastUpdate } = yield* followSessions({
+        files,
+        environment: 'environment-1',
+        guestHome: `${directory}/guest`,
+        home: `${directory}/home`,
+        sessions: '.codex/sessions'
+      })
+
+      yield* lastUpdate
+
+      expect(yield* fs.readFileString(`${directory}/home/.codex/sessions/2026/12/30/${rolloutName}`)).toBe(
+        '{"type":"session_meta"}\n'
+      )
+      expect(yield* fs.exists(`${directory}/home/.codex/auth.json`)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })

@@ -32,6 +32,8 @@ type SessionPlaces = {
   readonly environment: string
   readonly guestHome: string
   readonly home: string
+  /** Relative session root under the home directory; defaults to Claude Code's `.claude/projects`. */
+  readonly sessions?: string
 }
 
 /**
@@ -42,8 +44,8 @@ const sessionCopier = (options: SessionPlaces) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
-    const { files, environment, guestHome, home } = options
-    const guest = `${guestHome}/${sessions}`
+    const { files, environment, guestHome, home, sessions: sessionsRoot = sessions } = options
+    const guest = `${guestHome}/${sessionsRoot}`
     const copied = new Map<string, number>()
     let copiedBytes = 0
 
@@ -61,7 +63,7 @@ const sessionCopier = (options: SessionPlaces) =>
 
     const copy = (name: string, size: number) =>
       Effect.gen(function* () {
-        const file = path.join(home, sessions, name)
+        const file = path.join(home, sessionsRoot, name)
         const { from, isRewritten } = parts(size, copied.get(name) ?? (yield* sizeHere(file)))
         copied.set(name, from)
         yield* fs.makeDirectory(path.dirname(file), { recursive: true })

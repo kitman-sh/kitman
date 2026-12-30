@@ -97,6 +97,8 @@ export type HarnessAdapter = {
   readonly env?: Readonly<Record<string, string>>
   /** Arguments every launch passes, a resumed one too. */
   readonly requiredArgs?: readonly string[]
+  /** Arguments appended only in `vm`, after the adapter's normal launch arguments. */
+  readonly vmArgs?: readonly string[]
   /** A flag passed where the binary's `--help` lists it. It is read at launch, so inside a sandbox it is the sandbox's binary. */
   readonly flagWhereListed?: string
   /** A setting added last to a comma-separated variable at launch, where it wins over the operator's own before it. */
@@ -441,6 +443,23 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     autoPermissionArgs: ['--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust'],
     // Without it, codex runs commands in a shared background server, outside its terminal and so outside the sandbox.
     requiredArgs: ['--no-daemon'],
+    // In `vm`, Codex authenticates with the Runner's OPENAI_API_KEY placeholder via a custom provider
+    // (the built-in `openai` provider ignores OPENAI_API_KEY and rejects overrides) and disables WebSockets
+    // because Kitman's proxy carries only HTTP/HTTPS.
+    vmArgs: [
+      '-c',
+      'model_provider="kitman"',
+      '-c',
+      'model_providers.kitman.name="OpenAI"',
+      '-c',
+      'model_providers.kitman.base_url="https://api.openai.com/v1"',
+      '-c',
+      'model_providers.kitman.env_key="OPENAI_API_KEY"',
+      '-c',
+      'model_providers.kitman.wire_api="responses"',
+      '-c',
+      'model_providers.kitman.supports_websockets=false'
+    ],
     // https://learn.chatgpt.com/docs/config-file/config-reference
     webSearchOff: { args: ['-c', 'web_search="disabled"'] },
     // A login in the OS keyring could be another than the `auth.json` whose key Kitman read.
@@ -762,6 +781,7 @@ export type HarnessLaunch = {
   /** What `sandboxedLaunch` adds. */
   readonly sandboxed?: {
     readonly env: Readonly<Record<string, string>>
+    readonly vmArgs?: readonly string[]
     readonly login?: RenewedLogin
     readonly homeDirectory?: string
     readonly globalConfig?: GlobalConfigCopy
@@ -854,7 +874,10 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
       input,
       settingsLaunch(
         input,
-        ownHomeLaunch(input, globalConfigLaunch(input, sandboxHomeLaunch(input, pluginsRootLaunch(input, effortful))))
+        ownHomeLaunch(
+          input,
+          globalConfigLaunch(input, sandboxHomeLaunch(input, vmArgsLaunch(input, pluginsRootLaunch(input, effortful))))
+        )
       )
     )
   )
@@ -933,9 +956,21 @@ export const sandboxedLaunch = (launch: HarnessLaunch, backend: 'srt' | 'docker'
   if (sandboxed === undefined) return launch
   const srt = backend === 'srt'
   const config = srt ? sandboxed.globalConfig : undefined
+  const vmArgs = backend === 'vm' ? sandboxed.vmArgs : undefined
+
+  if (
+    vmArgs === undefined &&
+    Object.keys(sandboxed.env).length === 0 &&
+    sandboxed.login === undefined &&
+    sandboxed.homeDirectory === undefined &&
+    config === undefined &&
+    !(srt && sandboxed.configHome !== undefined)
+  )
+    return launch
 
   return {
     ...launch,
+    ...(vmArgs === undefined ? undefined : { args: [...launch.args, ...vmArgs] }),
     env: {
       ...launch.env,
       ...sandboxed.env,
@@ -945,6 +980,21 @@ export const sandboxedLaunch = (launch: HarnessLaunch, backend: 'srt' | 'docker'
     ...(sandboxed.login === undefined ? undefined : { renewedLogin: sandboxed.login }),
     ...(sandboxed.homeDirectory === undefined ? undefined : { homeDirectory: sandboxed.homeDirectory }),
     ...(config === undefined ? undefined : { globalConfig: config })
+  }
+}
+
+function vmArgsLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
+  const { vmArgs } = input.adapter
+
+  if (vmArgs === undefined || vmArgs.length === 0) return launch
+
+  return {
+    ...launch,
+    sandboxed: {
+      env: {},
+      ...launch.sandboxed,
+      vmArgs
+    }
   }
 }
 
