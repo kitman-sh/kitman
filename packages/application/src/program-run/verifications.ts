@@ -43,6 +43,9 @@ import {
   commandTextLimit,
   checkOutputTailLimit,
   deployCommandName,
+  releaseCommandName,
+  type ReleaseCommandSpec,
+  type ReleaseShippedCommits,
   type Redact,
   type VerificationEvidence,
   type VerificationEnvironment,
@@ -266,6 +269,10 @@ export interface VerificationsStore {
        * when its Repository Profile gives none.
        */
       readonly command?: CommandSpec
+      /** Release metadata for a `release` command, kept in `commandJson` without a DB migration. */
+      readonly release?: ReleaseCommandSpec
+      /** Precomputed shipped commits for authorizing a `release` command's `act: 'tag'` lease check without forge HTTP calls in Postgres. */
+      readonly releaseShips?: ReleaseShippedCommits
     }
   ) => Effect.Effect<{ readonly verificationId: string }, Error>
   /**
@@ -660,6 +667,9 @@ const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
   verification.commandJson?.run === deployCommandName
 
+const isReleaseCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
+  verification.commandJson?.run === releaseCommandName
+
 /**
  * The work that never ran out of memory, or did with less than the Runner gives an Environment for it: one for the
  * checks its settings run there, and for those `inVmRun` holds for.
@@ -1029,10 +1039,14 @@ export const verificationsStore = ({
               revision,
               // Its Runner reads the command from the Repository Profile, a build for one platform at `revision`.
               checksJson: [],
-              commandJson:
-                branch === undefined
-                  ? command
-                  : { ...command, branch, ...(runBase === undefined ? undefined : { runBase }) }
+              commandJson: {
+                ...command,
+                ...(branch === undefined
+                  ? undefined
+                  : { branch, ...(runBase === undefined ? undefined : { runBase }) }),
+                ...(launch.release === undefined ? undefined : { release: launch.release }),
+                ...(launch.releaseShips === undefined ? undefined : { releaseShips: launch.releaseShips })
+              }
             })
             yield* launchedDeploy(tx, verificationId, noticed)
 
@@ -1271,6 +1285,8 @@ export const verificationsStore = ({
                 return undefined
 
               if (held === undefined && !(yield* deployAllowed(tx, verification, now))) return undefined
+
+              if (held === undefined && !(yield* releaseAllowed(tx, verification, now))) return undefined
 
               const claimed =
                 held ??
@@ -2147,10 +2163,11 @@ const settleDeployAct = (
     ? settleGrantActIn(tx, { runId: verification.runId, stepKey: verification.step, act: 'deploy', ...end })
     : Effect.void
 
-/** The codes of a deploy that ended before anything ran. */
+/** The codes of a deploy or release command that ended before anything ran. */
 const refusedBeforeRunning = new Set<string | undefined>([
   'DeployRefused',
   'DeployNotApproved',
+  'ReleaseCommandRefused',
   'DeliveryGrantRequired'
 ] satisfies WorkUnitFailureClass[])
 
@@ -2394,6 +2411,54 @@ const deployAllowed = (tx: Transaction, verification: Verification, now: Date) =
           repoBindingId: verification.repoBindingId,
           target: deployTargetOf(verification),
           tag: deployedTag(verification)
+        })
+
+        return true
+      }).pipe(
+        Effect.catchIf(
+          error => error instanceof DeliveryGrantRequired,
+          refusal => Effect.as(failUnrun(tx, verification, refusal.message, now, 'DeliveryGrantRequired'), false)
+        )
+      )
+    : Effect.succeed(true)
+
+/**
+ * Whether a `release` command may be offered to a Runner: any verification but a `release` command may. In a Mission it
+ * needs full auto, a person's approval or a live delivery grant covering `act: 'tag'` and its precomputed `ships`,
+ * whose `started` act this records under the same `share` lock revocation takes. Without one it fails unrun.
+ * Never performs forge HTTP calls inside the Postgres transaction.
+ */
+const releaseAllowed = (tx: Transaction, verification: Verification, now: Date) =>
+  isReleaseCommandJson(verification)
+    ? Effect.gen(function* () {
+        const [run] = yield* tx.select().from(runs).where(eq(runs.id, verification.runId)).limit(1)
+
+        if (run === undefined) return false
+
+        const release = verification.commandJson?.release
+
+        if (release === undefined)
+          return yield* Effect.as(
+            failUnrun(
+              tx,
+              verification,
+              `\`${releaseCommandName}\` requires release metadata with \`tag\` and \`revision\``,
+              now,
+              'ReleaseCommandRefused'
+            ),
+            false
+          )
+
+        yield* authorizeDeliveryActIn(tx, {
+          run,
+          act: 'tag',
+          stepKey: verification.step,
+          repoBindingId: verification.repoBindingId,
+          tag: release.tag,
+          revision: release.revision,
+          ...(verification.commandJson?.releaseShips === undefined
+            ? undefined
+            : { ships: verification.commandJson.releaseShips })
         })
 
         return true

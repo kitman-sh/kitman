@@ -2095,6 +2095,14 @@ const operationSpecs: readonly OperationSpec[] = [
       "A repository's Deploy Targets in its order, then any other a Deploy named, each with `running` and `runningRelease`, the Release it runs and since when; `waiting`, the Releases published after that one, or all while it runs none, newest first and at most 20 (`waitingTruncated` when more wait), each with its `changeRequests` and their Tasks and its `latestDeploy` to the target; and `history`, its Deploys newest first, at most 20 (`historyTruncated`), each with its `status` and `runId`. `runners`, `consent` and `approval` are as `deployTargets.get` gives them. Start the `deploy` Loop with `{ tag, target, repoBindingId }` to deploy a waiting Release. Not found for a repository you may not see."
   },
   {
+    name: 'getRepoReleaseCommand',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['releases', 'command'],
+    tags: ['releases'],
+    summary:
+      "Reads a repository's configured `commands.release` from `kitman.config.ts` (including relative `extends`) on its default branch via the forge, returning `status: 'none'`, `'configured'` (with `command`, optional `directory`, and `configFile`), or `'unread'` (with `reason`). Not found for a repository you may not see."
+  },
+  {
     name: 'setDeployTargets',
     parameters: ['workspaceId', 'repoBindingId', 'targets'],
     namespacePath: ['deployTargets', 'set'],

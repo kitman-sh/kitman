@@ -223,6 +223,7 @@ import type {
   DeployList,
   DeployTargets,
   DeployTargetsView,
+  RepoReleaseCommand,
   PersonsDecision,
   MissionReleaseRequest as ProjectReleaseRequest,
   MissionReleaseResult as ProjectReleaseResult,
@@ -1618,6 +1619,10 @@ export class KitmanClient {
 
   getDeployTargetsView(workspaceId: string, repoBindingId: string): Promise<DeployTargetsView> {
     return this.run(this.effectClient.getDeployTargetsView(workspaceId, repoBindingId))
+  }
+
+  getRepoReleaseCommand(workspaceId: string, repoBindingId: string): Promise<RepoReleaseCommand> {
+    return this.run(this.effectClient.getRepoReleaseCommand(workspaceId, repoBindingId))
   }
 
   setDeployTargets(workspaceId: string, repoBindingId: string, targets: readonly string[]): Promise<DeployTargets> {

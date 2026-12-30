@@ -900,14 +900,6 @@ export const platformRefusal = ({
 /** The Run's branch a command's change is pushed to: it runs at the Run's head in a Loop that writes its checkout. */
 const CommandBranch = Schema.String.check(Schema.isMinLength(1))
 
-/** A `command` Step as Kitman keeps it: its request, and the branch its change goes to. */
-export const CommandLaunched = Schema.Struct({
-  ...CommandSpec.fields,
-  branch: Schema.optionalKey(CommandBranch),
-  /** Where the Run's change began, which Oversight reads the Run's change from once the command's change is pushed. */
-  runBase: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
-})
-
 /**
  * Metadata for a `release` command: the release tag, the proved revision it runs at and publishes, and the previous
  * release tag when known.
@@ -919,6 +911,27 @@ export const ReleaseCommandSpec = Schema.Struct({
 })
 
 export type ReleaseCommandSpec = (typeof ReleaseCommandSpec)['Type']
+
+/** Precomputed shipped commits stored on a `release` command for transactional `act: 'tag'` lease authorization. */
+export const ReleaseShippedCommits = Schema.Struct({
+  branches: Schema.Array(Schema.String),
+  commits: Schema.Array(Schema.String),
+  complete: Schema.Boolean
+})
+
+export type ReleaseShippedCommits = (typeof ReleaseShippedCommits)['Type']
+
+/** A `command` Step as Kitman keeps it: its request, and the branch its change goes to. */
+export const CommandLaunched = Schema.Struct({
+  ...CommandSpec.fields,
+  branch: Schema.optionalKey(CommandBranch),
+  /** Where the Run's change began, which Oversight reads the Run's change from once the command's change is pushed. */
+  runBase: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  /** Metadata for the `release` command: the tag, proved revision, and previous tag when known. */
+  release: Schema.optionalKey(ReleaseCommandSpec),
+  /** Precomputed commits shipped by a `release` command; never sent to Runners. */
+  releaseShips: Schema.optionalKey(ReleaseShippedCommits)
+})
 
 /** Positional arguments passed to the `release` Repository Command. */
 export const releaseCommandArgs = ({
@@ -940,15 +953,13 @@ export const releaseCommandEnv = ({ tag, revision, previousTag }: ReleaseCommand
  * `platform` or `release` from the Profile at its revision.
  */
 export const CommandWork = Schema.Struct({
-  ...CommandLaunched.fields,
+  ...Struct.omit(CommandLaunched.fields, ['releaseShips']),
   secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination)),
   /** The `deploy` command to a Runner that may not run it: missing without its file, else handed back as found. */
   findsOnly: Schema.optionalKey(Schema.Literal(true)),
   /** The `deploy` command to a target that names Runners comes from here, not the base branch. */
   released: Schema.optionalKey(ReleasedDeploy),
-  /** Metadata for the `release` command: the tag, proved revision, and previous tag when known. */
-  release: Schema.optionalKey(ReleaseCommandSpec),
   deploySecrets: Schema.optionalKey(DeploySecrets)
 })
 
@@ -1175,6 +1186,7 @@ export const WorkUnitFailureClass = Schema.Literals([
   'NoChecks',
   'DeployRefused',
   'DeployNotApproved',
+  'ReleaseCommandRefused',
   'out_of_memory',
   'DeliveryGrantRequired'
 ])

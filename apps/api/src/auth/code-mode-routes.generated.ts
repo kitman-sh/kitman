@@ -161,6 +161,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/workspaces/{}/repo-bindings/{}/deploy-targets": {"operation":"deployTargets.get","readOnly":true},
   "GET /v1/workspaces/{}/repo-bindings/{}/deploy-targets/view": {"operation":"deployTargets.view","readOnly":true},
   "GET /v1/workspaces/{}/repo-bindings/{}/readiness": {"operation":"repoBindings.readiness","readOnly":true},
+  "GET /v1/workspaces/{}/repo-bindings/{}/release-command": {"operation":"releases.command","readOnly":true},
   "GET /v1/workspaces/{}/repo-bindings/{}/tokens": {"operation":"repoBindings.tokens.list","readOnly":true},
   "GET /v1/workspaces/{}/repo-bindings/{}/unreleased": {"operation":"releases.unreleased","readOnly":true},
   "GET /v1/workspaces/{}/run-files/search": {"operation":"runs.searchFiles","readOnly":true},

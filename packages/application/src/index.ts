@@ -220,3 +220,5 @@ export * from './approved-revision'
 export * from './task-delivery'
 
 export { missionDelivery, MissionReleases, MissionReleasesLive, releaseMission } from './mission-delivery'
+
+export { settleCommandReleaseTagActIn, type CommandReleaseOutcome } from './mission-delivery-grant'

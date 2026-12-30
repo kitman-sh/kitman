@@ -1,11 +1,14 @@
-import type { DeployFile } from '@kitman/core'
+import type { DeployFile, RepositoryReleaseCommand } from '@kitman/core'
+import type { repoBindings } from '@kitman/db'
 import {
+  declaredReleaseCommand,
   EvaluationTime,
   findRepositoryConfig,
   listedDeployFiles,
   repositoryConfigFile
 } from '@kitman-sh/sdk/repository/evaluate'
 import * as ByteSize from 'effect/ByteSize'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
@@ -263,3 +266,59 @@ export const deployFilesAt = (
     Effect.provide(Layer.merge(fileSystemOf(forge, revision, files, read), Path.layer))
   )
 }
+
+/**
+ * The repository's configured `commands.release` at a commit, read from the forge through the same config sandbox as
+ * `deployFilesAt` (including relative `extends`). Returns `{ status: 'none' }` when no `kitman.config.ts` or no
+ * `commands.release` exists, `{ status: 'configured', ... }` when declared, or `{ status: 'unread', reason }` when
+ * it cannot be safely determined here.
+ */
+export const releaseCommandAt = (
+  forge: Forge,
+  { revision, pathPrefix = '' }: { readonly revision: string; readonly pathPrefix?: string }
+): Effect.Effect<RepositoryReleaseCommand> => {
+  const files = commitFiles(forge, revision)
+  const read = new Map<string, DeployFile>()
+
+  return Effect.gen(function* () {
+    const config = yield* findRepositoryConfig(root, pathPrefix).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.map(file => ({ file })),
+      Effect.catch(error => Effect.succeed({ file: error.file || repositoryConfigFile, unread: error.reason }))
+    )
+
+    if ('unread' in config) return { status: 'unread' as const, reason: config.unread }
+
+    if (config.file === undefined) return { status: 'none' as const }
+
+    const declared = yield* declaredReleaseCommand(root, config.file).pipe(
+      Effect.map(value => ({ ok: true as const, value })),
+      Effect.catch(error => Effect.succeed({ ok: false as const, reason: error.reason }))
+    )
+
+    if (!declared.ok) return { status: 'unread' as const, reason: declared.reason }
+
+    if (declared.value === undefined) return { status: 'none' as const }
+
+    return {
+      status: 'configured' as const,
+      command: declared.value.command,
+      ...(declared.value.directory === undefined ? undefined : { directory: declared.value.directory }),
+      configFile: config.file
+    }
+  }).pipe(
+    Effect.provideServiceEffect(
+      EvaluationTime,
+      Effect.map(Ref.make(0), takenMs => ({ limitMs: evaluationLimitMs, takenMs }))
+    ),
+    Effect.provide(Layer.merge(fileSystemOf(forge, revision, files, read), Path.layer))
+  )
+}
+
+/** Reads a repository's configured `commands.release` from its forge for delivery-grant disclosure. */
+export class ReleaseCommandReader extends Context.Service<
+  ReleaseCommandReader,
+  {
+    readonly forBinding: (binding: typeof repoBindings.$inferSelect) => Effect.Effect<RepositoryReleaseCommand>
+  }
+>()('ReleaseCommandReader') {}

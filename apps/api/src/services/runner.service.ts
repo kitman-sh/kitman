@@ -3011,9 +3011,11 @@ export const RunnerServiceLive = Layer.effect(
     ) =>
       Effect.gen(function* () {
         const { verification } = claimed
-        const spec = verification.commandJson
+        const launched = verification.commandJson
 
-        if (spec === null) return yield* new InternalError({ message: 'Claimed command has no request' })
+        if (launched === null) return yield* new InternalError({ message: 'Claimed command has no request' })
+
+        const { releaseShips: _releaseShips, ...spec } = launched
 
         // It ran already and only its push is left, so it is given none of its Secrets.
         if (verification.heldWorkJson !== null) return spec

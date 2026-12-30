@@ -1904,3 +1904,101 @@ export const settleDeploysOfEndedRunIn = (
     detail: RuntimeType.isString(reason) ? reason : (failureSummary ?? undefined)
   })
 }
+
+/** Structural subset of `VerifyCommandReleaseResult` so post-run settling stays decoupled from `forge-effects.ts`. */
+export type CommandReleaseOutcome =
+  | { readonly status: 'published'; readonly tag: string; readonly revision: string }
+  | {
+      readonly status: 'command-failed-after-push'
+      readonly tag: string
+      readonly revision: string
+      readonly reason: string
+    }
+  | { readonly status: 'tag-missing'; readonly tag: string; readonly reason: string }
+  | {
+      readonly status: 'violation'
+      readonly tag: string
+      readonly violations: readonly { readonly kind: 'wrong-revision' | 'branch-moved' | 'extra-tag' }[]
+      readonly reason: string
+    }
+  | { readonly status: 'unverifiable'; readonly tag: string; readonly reason: string; readonly detail: string }
+
+const violationKinds: ReadonlySet<string> = new Set(['wrong-revision', 'branch-moved', 'extra-tag'])
+
+/**
+ * Settles the `act: 'tag'` row of a `commands.release` run after post-run forge verification:
+ * - `published` / `command-failed-after-push`: settles as `tagged` with `revision` (does not revoke).
+ * - `tag-missing`: settles as `failed` with detail (does not revoke — non-violation failure).
+ * - `violation`: revokes the Mission's live delivery grant (`revokedByUserId: null` + reason) if the act was
+ *   authorized under a grant and carries a `wrong-revision`, `branch-moved`, or `extra-tag` violation, then settles
+ *   the act as `failed` with detail.
+ * - `unverifiable`: leaves the `started` row unsettled and does not revoke.
+ *
+ * Acquires the write lock on `mission_delivery_grants` before `mission_delivery_grant_acts` to match the lock order
+ * of `liveDeliveryGrantIn` / `underGrantIn`.
+ */
+export const settleCommandReleaseTagActIn = (
+  tx: Transaction,
+  {
+    runId,
+    stepKey,
+    outcome
+  }: { readonly runId: string; readonly stepKey: string; readonly outcome: CommandReleaseOutcome }
+) =>
+  Effect.gen(function* () {
+    if (outcome.status === 'unverifiable') return { settled: false, revoked: false }
+
+    const actWhere = and(
+      eq(missionDeliveryGrantActs.runId, runId),
+      eq(missionDeliveryGrantActs.stepKey, stepKey),
+      eq(missionDeliveryGrantActs.act, 'tag'),
+      unsettled
+    )
+
+    let revoked = false
+
+    if (outcome.status === 'violation') {
+      const [pending] = yield* tx
+        .select({
+          missionId: missionDeliveryGrantActs.missionId,
+          grantId: missionDeliveryGrantActs.grantId
+        })
+        .from(missionDeliveryGrantActs)
+        .where(actWhere)
+        .limit(1)
+
+      if (
+        pending !== undefined &&
+        pending.grantId !== null &&
+        outcome.violations.some(violation => violationKinds.has(violation.kind))
+      ) {
+        const revokedRows = yield* tx
+          .update(missionDeliveryGrants)
+          .set({
+            revokedAt: yield* currentDate,
+            revokedByUserId: null,
+            revokedReason: storedDetail(outcome.reason)
+          })
+          .where(and(eq(missionDeliveryGrants.id, pending.grantId), isNull(missionDeliveryGrants.revokedAt)))
+          .returning({ id: missionDeliveryGrants.id })
+
+        revoked = revokedRows.length > 0
+      }
+    }
+
+    const settled: Settled = (() => {
+      switch (outcome.status) {
+        case 'published':
+          return { outcome: 'tagged', revision: outcome.revision }
+        case 'command-failed-after-push':
+          return { outcome: 'tagged', revision: outcome.revision, detail: outcome.reason }
+        case 'tag-missing':
+        case 'violation':
+          return { outcome: 'failed', detail: outcome.reason }
+      }
+    })()
+
+    const rows = yield* settleWhere(tx, actWhere, settled)
+
+    return { settled: rows.length > 0, revoked }
+  })

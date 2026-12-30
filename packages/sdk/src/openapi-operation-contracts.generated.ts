@@ -12355,6 +12355,30 @@ true
 "type": "string",
 "minLength": 1
 },
+"release": {
+"type": "object",
+"properties": {
+"tag": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"revision": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+},
+"previousTag": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"tag",
+"revision"
+],
+"additionalProperties": false
+},
 "secretValues": {
 "type": "object",
 "additionalProperties": {
@@ -12447,30 +12471,6 @@ true
 "required": [
 "deployed",
 "script"
-],
-"additionalProperties": false
-},
-"release": {
-"type": "object",
-"properties": {
-"tag": {
-"type": "string",
-"minLength": 1,
-"maxLength": 240
-},
-"revision": {
-"type": "string",
-"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
-},
-"previousTag": {
-"type": "string",
-"minLength": 1,
-"maxLength": 240
-}
-},
-"required": [
-"tag",
-"revision"
 ],
 "additionalProperties": false
 },
@@ -18268,6 +18268,7 @@ false
 "NoChecks",
 "DeployRefused",
 "DeployNotApproved",
+"ReleaseCommandRefused",
 "out_of_memory",
 "DeliveryGrantRequired"
 ]
@@ -41107,6 +41108,103 @@ false
 "createdAt",
 "changeRequests",
 "deployTargets"
+],
+"additionalProperties": false
+},
+"getRepoReleaseCommand.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"workspaceId",
+"repoBindingId"
+],
+"properties": {
+"workspaceId": {
+"type": "string"
+},
+"repoBindingId": {
+"type": "string"
+}
+}
+},
+"getRepoReleaseCommand.output": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string"
+},
+"repository": {
+"type": "string"
+},
+"releaseCommand": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"status": {
+"type": "string",
+"enum": [
+"none"
+]
+}
+},
+"required": [
+"status"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"status": {
+"type": "string",
+"enum": [
+"configured"
+]
+},
+"command": {
+"type": "string"
+},
+"directory": {
+"type": "string"
+},
+"configFile": {
+"type": "string"
+}
+},
+"required": [
+"status",
+"command",
+"configFile"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"status": {
+"type": "string",
+"enum": [
+"unread"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"status",
+"reason"
+],
+"additionalProperties": false
+}
+]
+}
+},
+"required": [
+"repoBindingId",
+"repository",
+"releaseCommand"
 ],
 "additionalProperties": false
 },
@@ -102512,6 +102610,7 @@ true
 "NoChecks",
 "DeployRefused",
 "DeployNotApproved",
+"ReleaseCommandRefused",
 "out_of_memory",
 "DeliveryGrantRequired"
 ]

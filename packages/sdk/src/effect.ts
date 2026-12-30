@@ -392,6 +392,7 @@ import type {
   DeployList,
   DeployTargets,
   DeployTargetsView,
+  RepoReleaseCommand,
   MissionDelivery as ProjectDelivery,
   PersonsDecision,
   MissionReleaseRequest as ProjectReleaseRequest,
@@ -3226,6 +3227,18 @@ export class KitmanEffectClient {
     return this.request(
       'getDeployTargetsView',
       `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/deploy-targets/view`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** A repository's configured `commands.release`, read from its default branch `kitman.config.ts` via the forge. */
+  getRepoReleaseCommand(
+    workspaceId: string,
+    repoBindingId: string
+  ): Effect.Effect<RepoReleaseCommand, KitmanClientError> {
+    return this.request(
+      'getRepoReleaseCommand',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/release-command`,
       { headers: this.headers() }
     )
   }
