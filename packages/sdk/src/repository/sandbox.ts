@@ -309,7 +309,7 @@ const runGuest = (
   entry: string,
   deadlineAt: number,
   limitMs: number
-) => {
+): GuestOutcome => {
   const deadline = shouldInterruptAfterDeadline(deadlineAt)
 
   let interrupted = false
@@ -357,18 +357,25 @@ const runGuest = (
 
   const context = runtime.newContext()
 
-  const guard = context.unwrapResult(context.evalCode(guardSource))
+  try {
+    const guard = context.unwrapResult(context.evalCode(guardSource))
 
-  const reach = context.newFunction('refuse', name => {
-    refuse(`it reaches for ${context.getString(name)}, which a repository config runs without`)
-  })
+    const reach = context.newFunction('refuse', name => {
+      refuse(`it reaches for ${context.getString(name)}, which a repository config runs without`)
+    })
 
-  context.unwrapResult(context.callFunction(guard, context.undefined, reach)).dispose()
+    context.unwrapResult(context.callFunction(guard, context.undefined, reach)).dispose()
 
-  reach.dispose()
-  guard.dispose()
+    reach.dispose()
+    guard.dispose()
 
-  return runModules(runtime, context, entry, limitMs, expired, refusals)
+    return runModules(runtime, context, entry, limitMs, expired, refusals)
+  } catch (error) {
+    // The time can end before the config starts, and what prepares for it then throws.
+    if (expired()) return { refused: timedOut(limitMs) }
+
+    throw error
+  }
 }
 
 /**

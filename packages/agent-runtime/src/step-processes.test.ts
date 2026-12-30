@@ -94,6 +94,12 @@ const escapeRegExp = (text: string) => text.replaceAll(/[\\^$.*+?()[\]{}|]/gu, '
 
 const options = { termGraceMs: 20, killGraceMs: 20, pollMs: 5 }
 
+/** Waits for `holds`; the test's own time limit ends what never does. */
+const until = (holds: () => boolean) =>
+  Effect.gen(function* () {
+    while (!holds()) yield* Effect.sleep(1)
+  })
+
 const decodePid = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ pid: Schema.Finite })))
 
 const decodeAddress = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ address: Schema.String })))
@@ -429,7 +435,7 @@ describe('Step processes', () => {
         // What Docker could not remove then is tried again with each report.
         failing = false
         yield* processes.problems
-        yield* Effect.sleep(20)
+        yield* until(() => removed.length > 3)
         yield* processes.problems
         yield* Effect.sleep(20)
         expect(removed.slice(3)).toEqual(['kitman.step-attempt.attempt-2'])
@@ -514,19 +520,24 @@ describe('Step processes', () => {
 
       // An idle Runner's heartbeat starts removing again, and a Step is claimed before Docker answers.
       yield* processes.problems
-      yield* Effect.sleep(20)
+      yield* until(() => events.includes('removing'))
       yield* Effect.scoped(processes.dockerEnvironment('runner-1', 'attempt-2')).pipe(Effect.timeout('1 second'))
       expect(events).toEqual(['removing', 'stopped', 'environment'])
 
       // The rest is still removed, and the Runner's label waits for the attempt's end.
-      yield* Effect.sleep(20)
+      yield* until(() => removed.length > 1)
       yield* processes.problems
       yield* Effect.sleep(20)
       expect(removed).toEqual([runnerLabel, 'kitman.step-attempt.attempt-1'])
 
       yield* processes.reapAttempt('runner-1', 'attempt-2')
-      yield* processes.problems
-      yield* Effect.sleep(20)
+
+      // A heartbeat removes nothing while what the one before it began has not ended.
+      while (removed.length < 4) {
+        yield* processes.problems
+        yield* Effect.sleep(1)
+      }
+
       expect(removed.slice(2)).toEqual(['kitman.step-attempt.attempt-2', runnerLabel])
     })
   )
@@ -554,6 +565,7 @@ describe('Step processes', () => {
 
       expect(yield* processes.problems.pipe(Effect.timeout('1 second'))).toEqual([])
       expect(yield* processes.problems.pipe(Effect.timeout('1 second'))).toEqual([])
+      yield* until(() => removals > 1)
       yield* Effect.sleep(20)
       expect(removals).toBe(2)
 

@@ -3,6 +3,7 @@ import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
 import { runCommand } from './command'
 
 /** An origin whose `feature` adds a file and is checked, and whose `other` is another Run's. */
@@ -65,6 +66,12 @@ export default defineRepository(${encodeUnknownJsonStringSync({ commands, networ
 `
 })
 
+/**
+ * No other test file's, as a Runner stops every process on this machine that is marked with the id of work it ends:
+ * those of tests that run beside it too.
+ */
+export const checkedWorkId = `verification-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
+
 /** A Verification of the origin's `feature`. */
 export const checkedWork = (
   repository: { readonly url: string; readonly feature: string },
@@ -73,7 +80,7 @@ export const checkedWork = (
   kind: 'verification',
   resourceClass: 'compute',
   workspaceId: 'workspace-1',
-  id: 'verification-1',
+  id: checkedWorkId,
   teamId: 'team-1',
   runId: 'run-1',
   stepKey: 'verify-head',
