@@ -2514,6 +2514,114 @@ describe('pm-mission and a merge into the default branch under a manual release 
 
     expect(capabilitiesOf(release).filter(capability => !granted.includes(capability))).toEqual([])
   })
+
+  it('drains a completing merge emitted after mission.completed and starts its Release with the same idempotencyKey', async () => {
+    const done = completed()
+    const merged = landMerged()
+
+    const ran = await run({
+      recordedEvents: [done, merged],
+      hostSteps: {
+        [`mission:${merged.sequence}`]: {
+          ...mission({ status: 'completed' }),
+          deliveryGrant: tagGrant,
+          repositoryDeployTargets: [{ repoBindingId: missionRepository, deployTargets: ['staging'] }]
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releasesRequested(ran)).toEqual([
+      {
+        loop: 'release',
+        input: { revision: mergeRevision, repoBindingId: missionRepository, deploy: false },
+        purpose: 'pm:release',
+        missionId,
+        idempotencyKey: `pm-release:${missionId}:${missionRepository}:${mergeRevision}`
+      }
+    ])
+    expect(releaseActions(ran)).toEqual([
+      {
+        kind: 'release_started',
+        subject: { type: 'mission', id: missionId },
+        reason: expect.stringContaining(mergeRevision)
+      }
+    ])
+  })
+
+  it('drains a completing merge arriving in the same batch right after mission.completed without double-starting it', async () => {
+    const done = completed()
+    const merged = landMerged()
+
+    const ran = await run({
+      recordedEvents: [],
+      hostSteps: {
+        'events:1': { events: [done, merged], cursor: merged.sequence },
+        [`landed:${done.sequence}`]: { events: [merged], cursor: merged.sequence },
+        [`mission:${merged.sequence}`]: {
+          ...mission({ status: 'completed' }),
+          deliveryGrant: deployGrant('staging'),
+          repositoryDeployTargets: [{ repoBindingId: missionRepository, deployTargets: ['staging', 'production'] }]
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releasesRequested(ran)).toEqual([
+      {
+        loop: 'release',
+        input: {
+          revision: mergeRevision,
+          repoBindingId: missionRepository,
+          deploy: true,
+          deployTarget: 'staging',
+          deployPromote: false
+        },
+        purpose: 'pm:release',
+        missionId,
+        idempotencyKey: `pm-release:${missionId}:${missionRepository}:${mergeRevision}`
+      }
+    ])
+  })
+
+  it.each([
+    {
+      what: 'no live delivery grant covers tagging it',
+      grant: undefined,
+      reason: 'no live delivery grant covers tagging it'
+    },
+    {
+      what: 'the delivery grant only goes up to merge',
+      grant: { ceiling: 'merge' as const, deployTargets: [] },
+      reason: "the Mission's delivery grant goes up to merge, not tag"
+    }
+  ])(
+    'journals release_not_started when a completing merge drained on mission.completed has $what',
+    async ({ grant, reason }) => {
+      const done = completed()
+      const merged = landMerged()
+
+      const ran = await run({
+        recordedEvents: [done, merged],
+        hostSteps: {
+          [`mission:${merged.sequence}`]: {
+            ...mission({ status: 'completed' }),
+            ...(grant === undefined ? undefined : { deliveryGrant: grant })
+          }
+        }
+      })
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(releasesRequested(ran)).toEqual([])
+      expect(releaseActions(ran)).toEqual([
+        {
+          kind: 'release_not_started',
+          subject: { type: 'mission', id: missionId },
+          reason: expect.stringContaining(reason)
+        }
+      ])
+    }
+  )
 })
 
 describe("pm-mission and a person's answer to its own Question", () => {

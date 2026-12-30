@@ -26,6 +26,7 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { linked } from './change-request-tasks'
 import { storeEventIn } from './event.service'
+import { closeCompletedMissionGrantIfDoneIn } from './mission-delivery-grant'
 import { pmEventKeys } from './mission-event-names'
 import { missionCorrelation, pmEvent } from './pm-event-envelope'
 import { intakeIn } from './program-events'
@@ -341,9 +342,10 @@ export const releaseFinishedIn = (tx: Transaction, run: RunRow) =>
       })
     }
 
-    if (attributed.length === 0) return yield* record(tx, finished(undefined))
+    if (attributed.length === 0) yield* record(tx, finished(undefined))
+    else for (const mission of attributed) yield* record(tx, finished(mission))
 
-    for (const mission of attributed) yield* record(tx, finished(mission))
+    yield* closeCompletedMissionGrantIfDoneIn(tx, run, at)
   }).pipe(Effect.orDie)
 
 /**

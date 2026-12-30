@@ -50,6 +50,7 @@ import { MissionReleases, MissionReleasesLive } from './mission-delivery'
 import { releaseCarriesOtherMissionsIn } from './mission-delivery-grant'
 import { ProgramEventsLive } from './program-events'
 import { ProgramRunStore, ProgramRunStoreLive, type ProgramLease } from './program-run.store'
+import { releaseFinishedIn } from './release-events'
 import { ReleaseHistories, type ReleaseHistory } from './release-records'
 import { RunOperations, RunOperationsLive } from './run-operations'
 
@@ -1523,6 +1524,124 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
         yield* byPm(setId)
         yield* answered(setId, { step: 'setApproved/ask', by: byAuto })
         expectRefused(yield* tagWith(lease), host.published.length)
+      })
+    )
+  })
+
+  describe('completing merge on a completed Mission', () => {
+    const setupCompletingMerge = (grantValues: Partial<typeof missionDeliveryGrants.$inferInsert> = {}) =>
+      Effect.gen(function* () {
+        const repoBindingId = yield* repositoryOf
+        const missionId = yield* missionOf({ status: 'completed', releaseTrigger: 'manual' })
+        const grantId = yield* grantOf(missionId, { ceiling: 'tag', ...grantValues })
+        const taskId = yield* taskOf(missionId)
+
+        yield* mergedInto(repoBindingId, { revision: head, source: 'feat/final', minutesAgo: 1, taskId })
+
+        const admitted = yield* releaseOf({
+          missionId,
+          repoBindingId,
+          input: { revision: head }
+        })
+
+        const pmId = yield* runBeside(admitted.runId, { loopId: 'pm-mission', inputJson: {} })
+
+        yield* inDb(db =>
+          db
+            .update(runs)
+            .set({
+              purpose: 'pm:release',
+              startedByRunId: pmId,
+              startKey: `owner:${person}:pm-release:${missionId}:${repoBindingId}:${head}`
+            })
+            .where(eq(runs.id, admitted.runId))
+        )
+
+        return { repoBindingId, missionId, grantId, pmId, ...admitted }
+      })
+
+    it.effect('allows the completing-merge pm:release to tag its revision and closes the grant when it finishes', () =>
+      Effect.gen(function* () {
+        const { missionId, grantId, runId, lease, repoBindingId } = yield* setupCompletingMerge()
+
+        expect(yield* tagWith(lease, { revision: head })).toMatchObject({ success: { revision: head } })
+        expect(yield* actsOf(missionId)).toMatchObject([
+          { act: 'tag', grantId, runId, outcome: 'tagged', repoBindingId }
+        ])
+
+        const now = toDate(wallClockMillis())
+
+        const ended = yield* inDb(db =>
+          db
+            .update(runs)
+            .set({ status: 'completed', outputJson: { status: 'published', tag: '1.1.0' }, completedAt: now })
+            .where(eq(runs.id, runId))
+            .returning()
+        )
+
+        const [finishedRun] = ended
+
+        if (finishedRun === undefined) throw new Error('Release run missing')
+
+        yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => releaseFinishedIn(tx, finishedRun))))
+
+        const [closed] = yield* inDb(db =>
+          db.select().from(missionDeliveryGrants).where(eq(missionDeliveryGrants.id, grantId))
+        )
+
+        expect(closed).toMatchObject({ revokedByUserId: null, revokedReason: 'The Mission ended' })
+        expect(closed?.revokedAt).not.toBeNull()
+      })
+    )
+
+    it.effect('refuses a completing-merge pm:release tagging a different revision or an unrelated release Run', () =>
+      Effect.gen(function* () {
+        const { repoBindingId, missionId, lease } = yield* setupCompletingMerge()
+        const otherRevision = sha('other')
+
+        expectRefused(
+          yield* tagWith(lease, { revision: otherRevision }),
+          host.published.length,
+          'the Mission is completed'
+        )
+
+        const unrelated = yield* releaseOf({ missionId, repoBindingId, input: { revision: head } })
+
+        expectRefused(
+          yield* tagWith(unrelated.lease, { revision: head }),
+          host.published.length,
+          'the Mission is completed'
+        )
+      })
+    )
+
+    it.effect('refuses immediately when the completed Mission is canceled, or the grant is revoked or expired', () =>
+      Effect.gen(function* () {
+        const canceled = yield* setupCompletingMerge()
+
+        yield* inDb(db => db.update(missions).set({ status: 'canceled' }).where(eq(missions.id, canceled.missionId)))
+        expectRefused(
+          yield* tagWith(canceled.lease, { revision: head }),
+          host.published.length,
+          'the Mission is canceled'
+        )
+
+        const revoked = yield* setupCompletingMerge()
+
+        yield* revoke(revoked.grantId)
+        expectRefused(
+          yield* tagWith(revoked.lease, { revision: head }),
+          host.published.length,
+          "the Mission's delivery grant was revoked"
+        )
+
+        const expired = yield* setupCompletingMerge({ expiresAt: ago(1) })
+
+        expectRefused(
+          yield* tagWith(expired.lease, { revision: head }),
+          host.published.length,
+          "the Mission's delivery grant has expired"
+        )
       })
     )
   })

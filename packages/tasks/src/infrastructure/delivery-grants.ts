@@ -1,6 +1,20 @@
-import { missionDeliveryGrantActs, missionDeliveryGrants, missions } from '@kitman/db'
+import {
+  changeRequests,
+  changeRequestTasks,
+  events,
+  missionDeliveryGrantActs,
+  missionDeliveryGrants,
+  missions,
+  releaseCommits,
+  releases,
+  repoBindings,
+  runs,
+  tasks,
+  teamDeliverySettings,
+  workspaceReleaseSettings
+} from '@kitman/db'
 import { isUtcCursorInstant, utcCursorInstantOf } from '@kitman/db/cursor-instant'
-import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, notExists, notInArray, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
@@ -73,6 +87,114 @@ export const makeDeliveryGrants = Effect.gen(function* () {
           Effect.map(([row]) => Option.map(Option.fromUndefinedOr(row), grantFromRow)),
           Effect.orDie
         ),
+    hasPendingCompletingRelease: projectId =>
+      Effect.gen(function* () {
+        const [grant] = yield* db
+          .select({ id: missionDeliveryGrants.id, workspaceId: missionDeliveryGrants.workspaceId })
+          .from(missionDeliveryGrants)
+          .where(
+            and(
+              eq(missionDeliveryGrants.missionId, projectId),
+              isNull(missionDeliveryGrants.revokedAt),
+              inArray(missionDeliveryGrants.ceiling, ['tag', 'deploy'])
+            )
+          )
+          .limit(1)
+
+        if (grant === undefined) return false
+
+        const [pendingRun] = yield* db
+          .select({ id: runs.id })
+          .from(runs)
+          .where(
+            and(
+              eq(runs.workspaceId, grant.workspaceId),
+              eq(runs.loopId, 'release'),
+              eq(runs.purpose, 'pm:release'),
+              notInArray(runs.status, ['completed', 'failed', 'canceled', 'expired']),
+              sql`(
+                ${runs.contextJson}->'mission'->>'id' = ${projectId}
+                OR EXISTS (
+                  SELECT 1 FROM ${tasks}
+                  WHERE ${tasks.id} = ${runs.taskId} AND ${tasks.missionId} = ${projectId}
+                )
+              )`
+            )
+          )
+          .limit(1)
+
+        if (pendingRun !== undefined) return true
+
+        const [unreleasedMerge] = yield* db
+          .select({ id: changeRequests.id })
+          .from(changeRequests)
+          .innerJoin(changeRequestTasks, eq(changeRequestTasks.changeRequestId, changeRequests.id))
+          .innerJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
+          .innerJoin(repoBindings, eq(repoBindings.id, changeRequests.repoBindingId))
+          .innerJoin(missions, eq(missions.id, tasks.missionId))
+          .leftJoin(
+            teamDeliverySettings,
+            and(
+              eq(teamDeliverySettings.workspaceId, missions.workspaceId),
+              eq(teamDeliverySettings.teamId, sql`COALESCE(${changeRequests.teamId}, ${tasks.teamId})`)
+            )
+          )
+          .leftJoin(workspaceReleaseSettings, eq(workspaceReleaseSettings.workspaceId, missions.workspaceId))
+          .where(
+            and(
+              eq(changeRequests.workspaceId, grant.workspaceId),
+              eq(tasks.missionId, projectId),
+              isNull(changeRequestTasks.unlinkedAt),
+              eq(changeRequests.status, 'merged'),
+              isNull(changeRequests.revertedAt),
+              sql`${changeRequests.mergeRevision} IS NOT NULL AND ${changeRequests.mergeRevision} <> ''`,
+              eq(changeRequests.targetBranch, repoBindings.defaultTargetBranch),
+              sql`COALESCE(${missions.releaseTrigger}, ${teamDeliverySettings.releaseTrigger}, ${workspaceReleaseSettings.releaseTrigger}) = 'manual'`,
+              notExists(
+                db
+                  .select({ id: releases.id })
+                  .from(releases)
+                  .innerJoin(releaseCommits, eq(releaseCommits.releaseId, releases.id))
+                  .where(
+                    and(
+                      eq(releases.repoBindingId, changeRequests.repoBindingId),
+                      eq(releases.prerelease, false),
+                      sql`lower(${releaseCommits.revision}) = lower(${changeRequests.mergeRevision})`
+                    )
+                  )
+              )
+            )
+          )
+          .limit(1)
+
+        if (unreleasedMerge !== undefined) return true
+
+        const [unreleasedEvent] = yield* db
+          .select({ id: events.id })
+          .from(events)
+          .where(
+            and(
+              eq(events.workspaceId, grant.workspaceId),
+              eq(events.eventType, 'mission.land_merged'),
+              eq(events.sourceKind, 'domain'),
+              sql`${events.correlationJson}->>'missionId' = ${projectId}`,
+              sql`${events.payloadJson}->>'releaseTrigger' = 'manual'`,
+              sql`COALESCE(${events.payloadJson}->>'alreadyReleased', 'false') = 'false'`,
+              sql`COALESCE(${events.payloadJson}->>'repoBindingId', '') <> ''`,
+              sql`COALESCE(${events.payloadJson}->>'revision', '') <> ''`,
+              sql`NOT EXISTS (
+                SELECT 1 FROM ${releases}
+                INNER JOIN ${releaseCommits} ON ${releaseCommits.releaseId} = ${releases.id}
+                WHERE ${releases.repoBindingId} = ${events.payloadJson}->>'repoBindingId'
+                  AND ${releases.prerelease} = false
+                  AND lower(${releaseCommits.revision}) = lower(${events.payloadJson}->>'revision')
+              )`
+            )
+          )
+          .limit(1)
+
+        return unreleasedEvent !== undefined
+      }).pipe(Effect.orDie),
     insertDeliveryGrant: (workspaceId, grant) =>
       db
         .insert(missionDeliveryGrants)
