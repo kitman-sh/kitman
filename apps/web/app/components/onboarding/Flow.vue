@@ -40,11 +40,21 @@ async function stayAndRefresh() {
   emit('changed')
 }
 
+const machineJoining = ref(false)
+
+/** A Runner checks in before its machine is ready, which would move the flow on and hide the rest. */
+async function followMachine(joining: boolean) {
+  machineJoining.value = joining
+
+  if (joining) await navigateTo(stepPath('machine'), { replace: true })
+}
+
 const heading = useTemplateRef<HTMLHeadingElement>('heading')
 
 watch(
   () => props.view.step,
   async () => {
+    machineJoining.value = false
     await nextTick()
     heading.value?.focus()
   }
@@ -168,7 +178,7 @@ watch(newTaskOpen, open => {
 
             <template v-else-if="view.step === 'machine'">
               <UAlert
-                v-if="setup.machine.ready"
+                v-if="setup.machine.ready && !machineJoining"
                 color="success"
                 variant="subtle"
                 icon="i-lucide-circle-check"
@@ -176,10 +186,10 @@ watch(newTaskOpen, open => {
                 :description="`It offers ${setup.machine.harnesses.join(', ') || 'no Harness yet'}.`"
                 role="status"
               />
-              <ul v-if="setup.machine.ready && setup.machine.missing.length > 0" class="list-disc pl-5 text-sm text-muted">
+              <ul v-if="setup.machine.ready && !machineJoining && setup.machine.missing.length > 0" class="list-disc pl-5 text-sm text-muted">
                 <li v-for="reason in setup.machine.missing" :key="reason">{{ reason }}</li>
               </ul>
-              <PairMachine v-if="!setup.machine.ready" />
+              <PairMachine v-if="!setup.machine.ready || machineJoining" @update:joining="followMachine" />
               <details class="kitman-onboarding-more">
                 <summary>A server or CI instead?</summary>
                 <p class="mt-2 text-sm text-muted">
