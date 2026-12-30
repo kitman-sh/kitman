@@ -822,7 +822,7 @@ export const ReleaseCommandReaderLive = Layer.effect(
           Effect.catch(error =>
             Effect.as(Effect.logWarning('release_command_unread', binding.id, error.message), {
               status: 'unread' as const,
-              reason: error.message
+              reason: 'Kitman could not read commands.release from the forge'
             })
           )
         )

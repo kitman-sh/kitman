@@ -500,11 +500,10 @@ describe('giving and changing the grant', () => {
     await pick(wrapper, 'radio', 'Merge and tag')
 
     expect(server.releaseCommandRequests).toBe(1)
-    expect(wrapper.get('[data-release-command-disclosure]').text()).toContain('acme/platform')
-    expect(wrapper.get('[data-release-command-disclosure]').text()).toContain('bun run release')
-    expect(wrapper.get('[data-release-command-disclosure]').text()).toContain('packages/cli')
-    expect(wrapper.get('[data-release-command-disclosure]').text()).toContain('kitman.config.ts')
-    expect(wrapper.get('[data-release-command-disclosure]').text()).toContain('tag grant')
+    expect(wrapper.get('[data-release-command-disclosure]').text()).toContain(
+      'acme/platform runs bun run release (in packages/cli, from kitman.config.ts). Activating this tag grant allows running commands.release without asking.'
+    )
+    expect(wrapper.get('[data-release-command-disclosure]').text()).not.toContain('`')
 
     await pick(wrapper, 'radio', 'Merge, tag, and deploy')
 

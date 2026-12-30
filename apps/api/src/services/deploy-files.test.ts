@@ -373,6 +373,46 @@ describe('releaseCommandAt', () => {
       ).toMatchObject({ status: 'unread', reason: expect.stringMatching(/the forge is away/u) })
     })
   )
+
+  it.live('respects extends precedence for external vs local configs and refuses movable refs', () =>
+    Effect.gen(function* () {
+      expect(
+        yield* releaseCommandAt(
+          forgeOf({
+            'kitman.config.ts': config("{ extends: ['@acme/base@1.2.3', './local.ts'] }"),
+            'local.ts': config("{ commands: { release: 'bun run release' } }")
+          }),
+          { revision }
+        )
+      ).toMatchObject({
+        status: 'unread',
+        reason: expect.stringMatching(/its release command may come from @acme\/base@1\.2\.3/u)
+      })
+
+      expect(
+        yield* releaseCommandAt(
+          forgeOf({
+            'kitman.config.ts': config("{ extends: ['./local.ts', '@acme/base@1.2.3'] }"),
+            'local.ts': config("{ commands: { release: 'bun run release' } }")
+          }),
+          { revision }
+        )
+      ).toEqual({
+        status: 'configured',
+        command: 'bun run release',
+        configFile: 'kitman.config.ts'
+      })
+
+      expect(
+        yield* releaseCommandAt(forgeOf({ 'kitman.config.ts': config("{ extends: ['github:acme/base#v1'] }") }), {
+          revision
+        })
+      ).toMatchObject({
+        status: 'unread',
+        reason: expect.stringMatching(/github:acme\/base#v1, a tag, which can move; pin it to a commit/u)
+      })
+    })
+  )
 })
 
 describe('a forge directory at a commit', () => {

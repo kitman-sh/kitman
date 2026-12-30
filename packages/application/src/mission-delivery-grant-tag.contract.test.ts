@@ -2086,5 +2086,219 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
         ])
       })
     )
+
+    it.effect('fails closed with ReleaseCommandRefused when release metadata is missing', () =>
+      Effect.gen(function* () {
+        const { missionId, grantId, lease } = yield* granted()
+
+        const { verificationId } = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, {
+              step: 'publish-no-metadata',
+              deferredName: 'command/publish-no-metadata',
+              revision: head,
+              command: { run: releaseCommandName }
+            })
+          )
+        )
+
+        expect(yield* claimReleaseCommand(verificationId)).toBeUndefined()
+
+        const verification = yield* verificationRow(verificationId)
+
+        expect(verification.status).toBe('failed')
+        expect(verification.failureSummary).toContain('requires release metadata')
+        expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+        expect(yield* actsOf(missionId)).toEqual([])
+      })
+    )
+
+    it.effect('fails closed with DeliveryGrantRequired and records refused when releaseShips is missing', () =>
+      Effect.gen(function* () {
+        const { repoBindingId, missionId, grantId, lease, runId } = yield* granted()
+
+        const { verificationId } = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, {
+              step: 'publish-no-ships',
+              deferredName: 'command/publish-no-ships',
+              revision: head,
+              command: { run: releaseCommandName },
+              release: { tag: '1.1.0', revision: head }
+            })
+          )
+        )
+
+        expect(yield* claimReleaseCommand(verificationId)).toBeUndefined()
+
+        const verification = yield* verificationRow(verificationId)
+
+        expect(verification.status).toBe('failed')
+        expect(verification.failureSummary).toContain('could not tell which commits it ships')
+        expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({
+            grantId,
+            runId,
+            stepKey: 'publish-no-ships',
+            act: 'tag',
+            outcome: 'refused',
+            repoBindingId,
+            tag: '1.1.0',
+            detail: expect.stringContaining('could not tell which commits it ships')
+          })
+        ])
+      })
+    )
+
+    it.effect('does not revoke a live grant on violation when the act has grantId === null', () =>
+      Effect.gen(function* () {
+        const { missionId, grantId, lease, runId } = yield* granted()
+        const { verificationId } = yield* startReleaseCommand(lease, { step: 'publish-no-grant' })
+
+        expect((yield* claimReleaseCommand(verificationId))?.verification.id).toBe(verificationId)
+
+        // Simulate an act recorded without a grant (e.g. auto / human-approved path).
+        yield* inDb(db =>
+          db
+            .update(missionDeliveryGrantActs)
+            .set({ grantId: null })
+            .where(
+              and(
+                eq(missionDeliveryGrantActs.runId, runId),
+                eq(missionDeliveryGrantActs.stepKey, 'publish-no-grant'),
+                eq(missionDeliveryGrantActs.act, 'tag')
+              )
+            )
+        )
+
+        const settled = yield* inDb(db =>
+          db.transaction(tx =>
+            settleCommandReleaseTagActIn(tx, {
+              runId,
+              stepKey: 'publish-no-grant',
+              outcome: {
+                status: 'violation',
+                tag: '1.1.0',
+                violations: [{ kind: 'wrong-revision' }],
+                reason: 'tag "1.1.0" points at wrong commit'
+              }
+            })
+          )
+        )
+
+        expect(settled).toEqual({ settled: true, revoked: false })
+        expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({ stepKey: 'publish-no-grant', grantId: null, outcome: 'failed' })
+        ])
+      })
+    )
+
+    it.effect('does not revoke a newer replacement grant G2 when an act authorized under G1 violates', () =>
+      Effect.gen(function* () {
+        const { missionId, grantId: oldGrantId, lease, runId } = yield* granted()
+        const { verificationId } = yield* startReleaseCommand(lease, { step: 'publish-replaced-grant' })
+
+        expect((yield* claimReleaseCommand(verificationId))?.verification.id).toBe(verificationId)
+
+        // Replace G1 with a new live grant G2 after the Runner already leased under G1.
+        yield* revoke(oldGrantId)
+        const replacementGrantId = yield* grantOf(missionId)
+
+        const settled = yield* inDb(db =>
+          db.transaction(tx =>
+            settleCommandReleaseTagActIn(tx, {
+              runId,
+              stepKey: 'publish-replaced-grant',
+              outcome: {
+                status: 'violation',
+                tag: '1.1.0',
+                violations: [{ kind: 'branch-moved' }],
+                reason: 'branch "main" moved'
+              }
+            })
+          )
+        )
+
+        expect(settled).toEqual({ settled: true, revoked: false })
+        expect((yield* grantRow(replacementGrantId)).revokedAt).toBeNull()
+        expect(yield* actsOf(missionId)).toEqual([
+          expect.objectContaining({
+            stepKey: 'publish-replaced-grant',
+            grantId: oldGrantId,
+            outcome: 'failed',
+            detail: 'branch "main" moved'
+          })
+        ])
+      })
+    )
+
+    it.effect(
+      'settles command-failed-after-push as tagged with revision and detail without revoking, and is idempotent',
+      () =>
+        Effect.gen(function* () {
+          const { missionId, grantId, lease, runId } = yield* granted()
+          const { verificationId } = yield* startReleaseCommand(lease, { step: 'publish-failed-after-push' })
+
+          expect((yield* claimReleaseCommand(verificationId))?.verification.id).toBe(verificationId)
+
+          const reason = `The release command failed after pushing tag "1.1.0" at ${head}`
+
+          const first = yield* inDb(db =>
+            db.transaction(tx =>
+              settleCommandReleaseTagActIn(tx, {
+                runId,
+                stepKey: 'publish-failed-after-push',
+                outcome: {
+                  status: 'command-failed-after-push',
+                  tag: '1.1.0',
+                  revision: head,
+                  reason
+                }
+              })
+            )
+          )
+
+          expect(first).toEqual({ settled: true, revoked: false })
+          expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+          expect(yield* actsOf(missionId)).toEqual([
+            expect.objectContaining({
+              stepKey: 'publish-failed-after-push',
+              grantId,
+              outcome: 'tagged',
+              revision: head,
+              detail: reason
+            })
+          ])
+
+          // Second call (including a later violation report) is a safe no-op.
+          const second = yield* inDb(db =>
+            db.transaction(tx =>
+              settleCommandReleaseTagActIn(tx, {
+                runId,
+                stepKey: 'publish-failed-after-push',
+                outcome: {
+                  status: 'violation',
+                  tag: '1.1.0',
+                  violations: [{ kind: 'wrong-revision' }],
+                  reason: 'late violation'
+                }
+              })
+            )
+          )
+
+          expect(second).toEqual({ settled: false, revoked: false })
+          expect((yield* grantRow(grantId)).revokedAt).toBeNull()
+          expect(yield* actsOf(missionId)).toEqual([
+            expect.objectContaining({
+              stepKey: 'publish-failed-after-push',
+              outcome: 'tagged',
+              revision: head,
+              detail: reason
+            })
+          ])
+        })
+    )
   })
 })

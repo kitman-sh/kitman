@@ -2150,10 +2150,11 @@ const settleDeployAct = (
     ? settleGrantActIn(tx, { runId: verification.runId, stepKey: verification.step, act: 'deploy', ...end })
     : Effect.void
 
-/** The codes of a deploy that ended before anything ran. */
+/** The codes of a deploy or release command that ended before anything ran. */
 const refusedBeforeRunning = new Set<string | undefined>([
   'DeployRefused',
   'DeployNotApproved',
+  'ReleaseCommandRefused',
   'DeliveryGrantRequired'
 ] satisfies WorkUnitFailureClass[])
 

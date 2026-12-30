@@ -112,7 +112,7 @@ const releaseCommandDisclosure = computed(() => {
   const entries = configuredReleaseCommands.value.map(({ repository, command, directory, configFile }) => {
     const where = directory === undefined ? `from ${configFile}` : `in ${directory}, from ${configFile}`
 
-    return `${repository} runs \`${command}\` (${where})`
+    return `${repository} runs ${command} (${where})`
   })
 
   return `${entries.join('; ')}. Activating this ${ceiling.value} grant allows running commands.release without asking.`

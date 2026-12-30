@@ -1979,7 +1979,7 @@ export const settleCommandReleaseTagActIn = (
             revokedByUserId: null,
             revokedReason: storedDetail(outcome.reason)
           })
-          .where(and(eq(missionDeliveryGrants.missionId, pending.missionId), isNull(missionDeliveryGrants.revokedAt)))
+          .where(and(eq(missionDeliveryGrants.id, pending.grantId), isNull(missionDeliveryGrants.revokedAt)))
           .returning({ id: missionDeliveryGrants.id })
 
         revoked = revokedRows.length > 0
