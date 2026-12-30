@@ -1,3 +1,4 @@
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
@@ -26,6 +27,7 @@ import {
   EnvironmentKind,
   EnvironmentLost,
   type EnvironmentNetwork,
+  noNetwork,
   type EnvironmentSpec,
   type EnvironmentState,
   type EnvironmentWork,
@@ -42,6 +44,7 @@ import {
 } from './engine-commands'
 import { EngineHealth } from './engine-health'
 import { type EngineAnswer, type EngineRequest, isSuccess, requestEngine } from './engine-request'
+import { dockerUser, offerCertificate } from './environment-builds'
 import { workOf } from './environment-sizes'
 import { trustCertificate } from './environment-trust'
 import { linuxVmHost, type VmHost } from './vm-host'
@@ -73,12 +76,11 @@ const Machine = Schema.Struct({
   mounts: Schema.optionalKey(Schema.Array(Mount)),
   mediationMachineId: Schema.optionalKey(Schema.NullOr(VmId)),
   workloadError: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  pid: Schema.optionalKey(Schema.NullOr(Schema.Int))
+  pid: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  memoryMb: Schema.optionalKey(Schema.NullOr(Schema.Finite))
 })
 
 type Machine = typeof Machine.Type
-
-const noNetwork: EnvironmentNetwork = { allowed: [], blocked: [] }
 
 const Machines = Schema.Struct({ machines: Schema.Array(Machine) })
 
@@ -110,6 +112,13 @@ const allowLargeReservations = {
   env: {},
   user: '0'
 } as const
+
+/** A VM's clock stands still while it is paused, and nothing in it sets it right. */
+const clockSet = (millis: number) => ({
+  command: ['date', '-s', `@${Math.round(millis / 1000)}`],
+  env: {},
+  user: '0'
+})
 
 /** Waits until an Environment is ready for work; only an image with something to wait for, such as Docker, has the program. */
 const awaitReady = {
@@ -194,7 +203,7 @@ const environmentState = (state: string): EnvironmentState => {
 const isKind = Schema.is(EnvironmentKind)
 
 /** The Environment a machine is, or undefined for one Kitman did not make. */
-const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environment | undefined => {
+const environmentOf = ({ name, state, labels, memoryMb, mounts = [] }: Machine): Environment | undefined => {
   const runnerId = labels[label.runner]
   const kind = labels[label.kind]
   const runId = labels[label.run]
@@ -207,6 +216,7 @@ const environmentOf = ({ name, state, labels, mounts = [] }: Machine): Environme
     id: name,
     runnerId,
     state: environmentState(state),
+    ...(memoryMb === undefined || memoryMb === null ? undefined : { memoryMib: memoryMb }),
     ...(mounts.length === 0 ? undefined : { mounts })
   }
 
@@ -703,6 +713,9 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         if (refused !== '')
           yield* Effect.logWarning('environment_java_without_certificate', { environment, reason: refused })
 
+        const user = yield* execute(environment, operation, dockerUser)
+        yield* execute(environment, operation, offerCertificate(Buffer.from(user.stdoutB64, 'base64').toString('utf8')))
+
         yield* holdingPolicyOf(
           environment,
           changePolicy(environment, operation, policy => ({ ...policy, trusts: certificateId(certificate) }))
@@ -721,7 +734,12 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         )
         yield* relabel(environment, operation, { [label.cpuMillis]: String(cpuMillis) })
       }),
-    resume: environment => launch(environment, 'resume an Environment', 'resume'),
+    resume: environment =>
+      Effect.gen(function* () {
+        const operation = 'resume an Environment'
+        yield* launch(environment, operation, 'resume')
+        yield* execute(environment, operation, clockSet(yield* Clock.currentTimeMillis))
+      }),
     remove: environment =>
       Effect.gen(function* () {
         const operation = 'remove an Environment'
@@ -841,6 +859,13 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         const { heldBy } = yield* policyOf(operation, yield* machineOf(environment))
 
         return yield* whileEgressRestarts(egress.secretRefusals(heldBy))
+      }),
+    pushedImages: environment =>
+      Effect.gen(function* () {
+        const operation = 'say what images an Environment pushed'
+        const { heldBy } = yield* policyOf(operation, yield* machineOf(environment))
+
+        return yield* whileEgressRestarts(egress.pushedImages(heldBy))
       }),
     refusedHosts: environment =>
       Effect.gen(function* () {

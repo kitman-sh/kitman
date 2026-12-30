@@ -16,6 +16,7 @@ import { and, eq, exists, inArray, isNull, or } from 'drizzle-orm'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import { syncBranchesAnewIn } from './branch-sync-records'
 import { KitmanDb } from './db'
 import { storeEventIn } from './event.service'
 import { inTasksDb } from './gate-standing'
@@ -167,6 +168,12 @@ const recorderOn = (tx: Transaction, notifications: typeof Notifications.Service
                 Effect.orDie
               )
             : Effect.void
+        ).pipe(
+          Effect.andThen(
+            changed.to === 'active'
+              ? Effect.orDie(syncBranchesAnewIn(tx, { kind: 'mission', id: changed.missionId }))
+              : Effect.void
+          )
         )
       ),
     leadChanged: (changed: MissionFieldChanged) =>

@@ -77,7 +77,13 @@ describe('withVerificationEnvironment', () => {
 
       const works = [
         { ...verification('exclusive'), kind: 'verification' },
-        { id: 'pin', kind: 'verification', resourceClass: 'io', resolve: { revisions: ['origin/main'] } }
+        { id: 'pin', kind: 'verification', resourceClass: 'io', resolve: { revisions: ['origin/main'] } },
+        {
+          id: 'checked',
+          kind: 'verification',
+          resourceClass: 'io',
+          profileChange: { base: 'origin/main', head: 'origin/feature' }
+        }
       ] as const
 
       const running = new Map<string, RunningWork>(
@@ -89,7 +95,7 @@ describe('withVerificationEnvironment', () => {
         running: Effect.succeed(running)
       })(Effect.succeed<WorkUnitOutcome>({ status: 'completed', evidence }))
 
-      expect(running.size).toBe(2)
+      expect(running.size).toBe(3)
       expect(outcome.evidence?.environment).toMatchObject({
         isolated: true,
         started: { otherWork: idle },

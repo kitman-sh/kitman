@@ -1,0 +1,66 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
+import { describe, expect, it } from '@effect/vitest'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import { engineFilesIn, engineProgram } from './engine-files'
+import { pinnedEngine } from './engine-release'
+import { followSessions } from './step-sessions'
+
+/** An Environment whose commands run on this machine, with a session in its home. `said` has what the last one printed. */
+const environmentHere = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-sessions-' })
+  const files = engineFilesIn(`${directory}/engine`)
+  const program = engineProgram(files, pinnedEngine.version)
+  const sessions = `${directory}/guest/.claude/projects/project`
+  yield* fs.makeDirectory(program.slice(0, program.lastIndexOf('/')), { recursive: true })
+  yield* fs.writeFileString(program, '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\n"$@" | tee "$0.said"\n')
+  yield* fs.chmod(program, 0o755)
+  yield* fs.makeDirectory(sessions, { recursive: true })
+  yield* fs.writeFileString(`${sessions}/first.jsonl`, '{"line":1}\n')
+
+  const follow = followSessions({
+    files,
+    environment: 'environment-1',
+    guestHome: `${directory}/guest`,
+    home: `${directory}/home`
+  })
+
+  return { fs, sessions, said: `${program}.said`, copies: `${directory}/home/.claude/projects/project`, follow }
+})
+
+describe('the sessions a Harness writes in an Environment', () => {
+  it.live('are on this machine once they were last brought up to date', () =>
+    Effect.gen(function* () {
+      const { fs, sessions, copies, follow } = yield* environmentHere
+      const { lastUpdate } = yield* follow
+      yield* lastUpdate
+      yield* fs.writeFileString(`${sessions}/first.jsonl`, '{"line":2}\n', { flag: 'a' })
+      yield* fs.writeFileString(`${sessions}/second.jsonl`, '{}\n')
+      yield* lastUpdate
+
+      expect(yield* fs.readFileString(`${copies}/first.jsonl`)).toBe('{"line":1}\n{"line":2}\n')
+      expect(yield* fs.readFileString(`${copies}/second.jsonl`)).toBe('{}\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('are listed only so far, however many files the agent makes', () =>
+    Effect.gen(function* () {
+      const { fs, sessions, said, follow } = yield* environmentHere
+      const longName = 'x'.repeat(240)
+
+      // None is named as a session, so nothing is copied and the listing alone bounds them.
+      yield* Effect.forEach(
+        Array.from({ length: 6_000 }, (_, at) => `${sessions}/ ${longName}${at}.jsonl`),
+        name => fs.writeFileString(name, ''),
+        { concurrency: 50, discard: true }
+      )
+
+      const { lastUpdate } = yield* follow
+      yield* lastUpdate
+      yield* lastUpdate
+
+      expect(Number((yield* fs.stat(said)).size)).toBe(1024 ** 2)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})

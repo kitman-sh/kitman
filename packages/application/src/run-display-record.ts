@@ -22,7 +22,7 @@ export const ownDisplayKind = sql<RunDisplayState>`case
   when ${runs}.status = 'canceled' then 'stopped'
   when ${runs}.status in ('failed', 'expired') then 'failed'
   when ${runs}.paused_at is not null then 'paused'
-  when exists (select 1 from ${questions} as own_question where own_question.run_id = ${runId} and own_question.status = 'open') then 'needs_you'
+  when exists (select 1 from ${questions} as own_question where own_question.run_id = ${runId} and own_question.status = 'open' and own_question.network_host is null) then 'needs_you'
   when ${runs}.status = 'pending' or (${runs}.status = 'running' and not ${programClaimed}) then 'queued'
   else 'running'
 end`

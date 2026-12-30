@@ -10,7 +10,15 @@ import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
 import { TestClock } from 'effect/testing'
 import { TeamReader } from '@kitman/db/team-reader'
-import { VisionCommands, VisionEventAdmission, VisionMeasures, type MeasureMoved } from './application'
+import {
+  MissionCommands,
+  TaskCommands,
+  TeamCommands,
+  VisionCommands,
+  VisionEventAdmission,
+  VisionMeasures,
+  type MeasureMoved
+} from './application'
 import {
   CatalogMeasureRecorded,
   MeasureNameTaken,
@@ -20,7 +28,8 @@ import {
   VisionNotFound,
   VisionDeleteNotAllowed,
   VisionOwnerNotAllowed,
-  type Actor
+  type Actor,
+  type CatalogMeasureKey
 } from './domain'
 import { TasksLive } from './infrastructure'
 
@@ -292,6 +301,136 @@ contract('Vision measures on Postgres', () => {
             })
           ).toEqual(again)
           expect((yield* measures.list(of)).items.find(item => item.id === counted.id)?.values).toHaveLength(3)
+        })
+      )
+    )
+
+    it.effect('says what a catalog measure counts, and why a measure without a visible value has none', () =>
+      TestClock.withLive(
+        Effect.gen(function* () {
+          const { workspaceId, ada, visionId } = yield* workspace('Reasons')
+          const sql = yield* PgClient.PgClient
+          const measures = yield* VisionMeasures
+          const visions = yield* VisionCommands
+          const missions = yield* MissionCommands
+          const of = { workspaceId, visionId, actor: ada }
+          const schedule = { cron: '0 * * * *', timezone: 'UTC' }
+
+          const countsOpenBugs = "Open Bug Tasks in this Vision's visible Missions (ignores window)."
+          const recordedNothing = 'Kitman handled a change or Schedule fire for this measure, but recorded no value.'
+
+          const team = yield* (yield* TeamCommands).createFirstTeam({
+            workspaceId,
+            name: 'Builders',
+            member: UserId.make(ada.id),
+            actor: ada
+          })
+
+          const catalog = (name: string, source: CatalogMeasureKey) => measures.add({ ...of, name, target: 0, source })
+
+          const mission = (name: string, visibility: 'workspace' | 'private') =>
+            Effect.gen(function* () {
+              const made = yield* missions.create({ workspaceId, name, actor: ada })
+
+              yield* missions.update({ workspaceId, projectId: made.id, visibility, actor: ada })
+              yield* visions.linkProject({ ...of, projectId: made.id })
+
+              return made.id
+            })
+
+          const bugIn = (projectId: Effect.Success<ReturnType<typeof mission>>) =>
+            Effect.flatMap(TaskCommands, tasks =>
+              tasks.create({
+                workspaceId,
+                teamId: team.id,
+                title: 'Broken',
+                origin: { kind: 'manual' },
+                projectId,
+                outcome: 'bug',
+                actor: ada
+              })
+            )
+
+          // Recorded from a private Mission while only its reader could see the Vision.
+          yield* visions.update({ ...of, visibility: 'private' })
+
+          const secret = yield* mission('Secret', 'private')
+          const hidden = yield* catalog('Hidden', 'open_bugs')
+
+          yield* bugIn(secret)
+          yield* measures.update({ ...of, measureId: hidden.id, record: schedule })
+          yield* visions.update({ ...of, visibility: 'workspace' })
+
+          const open = yield* mission('Open', 'workspace')
+          const shown = yield* catalog('Shown', 'open_bugs')
+          const overdue = yield* catalog('Overdue', 'open_bugs')
+
+          expect(shown).toMatchObject({ counts: countsOpenBugs, noValue: 'no_change', values: [] })
+          expect(shown).not.toHaveProperty('overdueReason')
+
+          yield* bugIn(open)
+          // As if Kitman had never recorded the measure's values.
+          yield* sql`DELETE FROM vision_measure_values WHERE measure_id = ${overdue.id}`
+          yield* sql`UPDATE vision_measures SET value_count = 0 WHERE id = ${overdue.id}`
+
+          yield* catalog('Unchanged', 'task_lead_time')
+
+          const awaiting = yield* catalog('Awaiting', 'released_tasks')
+
+          expect(yield* measures.update({ ...of, measureId: awaiting.id, record: schedule })).toMatchObject({
+            noValue: 'awaiting_schedule'
+          })
+          expect(yield* measures.update({ ...of, measureId: overdue.id, target: 1 })).toMatchObject({
+            counts: countsOpenBugs,
+            noValue: 'overdue',
+            overdueReason: recordedNothing
+          })
+          expect(yield* measures.add({ ...of, ...users, name: 'Unrecorded' })).toMatchObject({ noValue: 'unrecorded' })
+
+          const counted = yield* measures.add({ ...of, ...users, name: 'Recorded' })
+          const { measure } = yield* measures.record({ ...of, measureId: counted.id, value: 4 })
+
+          expect(measure).toMatchObject({ latest: { value: 4 } })
+
+          for (const field of ['counts', 'noValue', 'overdueReason']) expect(measure).not.toHaveProperty(field)
+
+          const { items } = yield* measures.list(of)
+
+          expect(
+            items.map(({ name, latest, counts, noValue, overdueReason }) => ({
+              name,
+              latest: latest?.value,
+              counts,
+              noValue,
+              overdueReason
+            }))
+          ).toEqual([
+            { name: 'Hidden', counts: countsOpenBugs, noValue: 'hidden' },
+            { name: 'Shown', latest: 1, counts: countsOpenBugs },
+            { name: 'Overdue', counts: countsOpenBugs, noValue: 'overdue', overdueReason: recordedNothing },
+            {
+              name: 'Unchanged',
+              counts:
+                "Median hours from latest pickup move to completion for Tasks in this Vision's visible Missions completed in window.",
+              noValue: 'no_change'
+            },
+            {
+              name: 'Awaiting',
+              counts:
+                "Tasks in this Vision's visible Missions shipped in a full Release in window (excluding prereleases) once every linked merged ChangeRequest is released.",
+              noValue: 'awaiting_schedule'
+            },
+            { name: 'Unrecorded', noValue: 'unrecorded' },
+            { name: 'Recorded', latest: 4 }
+          ])
+
+          for (const item of items)
+            expect([item.name, 'counts' in item, 'noValue' in item, 'overdueReason' in item]).toEqual([
+              item.name,
+              item.source !== 'recorded',
+              item.latest === undefined,
+              item.name === 'Overdue'
+            ])
         })
       )
     )

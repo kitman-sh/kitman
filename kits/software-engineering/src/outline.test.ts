@@ -205,7 +205,7 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect([
       ...new Set(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : [])))
-    ]).toEqual(['ready', 'deploy', 'gate', 'cut', 'notes', 'adopt', 'approve', 'land', 'publish'])
+    ]).toEqual(['deploy', 'gate', 'cut', 'notes', 'adopt', 'ready', 'approve', 'land', 'publish'])
 
     const statuses = new Set(own.flatMap(node => (node.kind === 'end' ? (node.statuses ?? []) : [])))
 
@@ -559,6 +559,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
       'ciFixAimed',
       'ciFixed',
       'ciFixOverran',
+      'queueFailureCleared',
       'waitedOut',
       'reran',
       'backported',
@@ -576,6 +577,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
       new Set([
         'stopLeftToPerson',
         'pushShown',
+        'outOfQueue',
         'pushSeen',
         'reviewReused',
         'green',
@@ -583,6 +585,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
         'headReviewed',
         'blockerRechecked',
         'caughtUp',
+        'queueFailureWeighed',
         'runnerStopped',
         'targetChecked',
         'failureRechecked',

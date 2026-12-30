@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest'
+import type { DockerBuildSupport } from './docker-build-probe'
 import {
   assertHerdrRunnerCapability,
   herdrRunnerCapabilities,
@@ -22,6 +23,13 @@ describe('herdr Runner capabilities', () => {
       runs: { stepKinds: ['agent'] }
     })
     expect(() => assertHerdrRunnerCapability(capabilities)).not.toThrow()
+  })
+
+  test('report each Harness’s ways in to vm, and nothing while it has none', () => {
+    const waysInVm = { claude: ['api_key', 'subscription'] } as const
+
+    expect(herdrRunnerCapabilities({ harnesses: pi, waysInVm }).harnessWaysInVm).toEqual(waysInVm)
+    expect(herdrRunnerCapabilities({ harnesses: pi, waysInVm: {} })).not.toHaveProperty('harnessWaysInVm')
   })
 
   test('leave out a Harness that cannot run in srt when agents run there, so its Steps go elsewhere', () => {
@@ -53,6 +61,66 @@ describe('herdr Runner capabilities', () => {
       { agentSandbox: 'host', shared: true }
     ] as const)
       expect(captures(profile)).toBeUndefined()
+  })
+
+  test('offer Claude Code in vm wherever the machine has it, and other Harnesses as its other sandbox runs them', () => {
+    const detected = {
+      harnesses: ['codex' as const, 'pi' as const],
+      unavailable: [{ harness: 'claude', missing: ['`claude` is not installed'] }]
+    }
+
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'srt', agentsInVm: true })).toMatchObject({
+      harnesses: ['claude', 'pi'],
+      harnessUnavailable: [{ harness: 'codex', missing: [expect.stringContaining('srt')] }]
+    })
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'srt' }).harnesses).toEqual(['pi'])
+  })
+
+  test('offer Claude Code alone in vm on a machine that has no other sandbox', () => {
+    const detected = { harnesses: ['pi' as const, 'claude' as const], unavailable: [] }
+
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'vm', agentsInVm: true })).toMatchObject({
+      harnesses: ['claude'],
+      harnessUnavailable: [{ harness: 'pi', missing: [expect.stringContaining('cannot run in vm yet')] }]
+    })
+  })
+
+  test('offer no Harness while a machine that has no other sandbox starts no VMs', () => {
+    const detected = { harnesses: ['pi' as const, 'claude' as const], unavailable: [] }
+
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'vm', agentsInVm: false })).toMatchObject({
+      harnesses: [],
+      harnessUnavailable: [
+        { harness: 'pi', missing: [expect.stringContaining('cannot run in vm yet')] },
+        { harness: 'claude', missing: [expect.stringContaining('cannot run in vm now')] }
+      ],
+      runs: { stepKinds: [] }
+    })
+  })
+
+  test('name the Harnesses it runs in each sandbox a person may start a Run in, whatever its agents run in now', () => {
+    const profile = {
+      harnesses: {
+        harnesses: ['codex' as const, 'pi' as const],
+        unavailable: [{ harness: 'claude', missing: ['`claude` is not installed'] }]
+      },
+      agentSandbox: 'srt' as const
+    }
+
+    for (const agentsInVm of [true, false])
+      expect(
+        herdrRunnerCapabilities({
+          ...profile,
+          agentsInVm,
+          runSandboxes: { agents: ['vm', 'current'], checks: ['current'] }
+        }).runSandboxes
+      ).toEqual({ agents: { vm: ['claude'], current: ['pi'] }, checks: ['current'] })
+
+    expect(herdrRunnerCapabilities({ ...profile, runSandboxes: { agents: [], checks: ['vm'] } }).runSandboxes).toEqual({
+      agents: {},
+      checks: ['vm']
+    })
+    expect(herdrRunnerCapabilities(profile)).not.toHaveProperty('runSandboxes')
   })
 
   test('report the platforms whose projects the Runner runs', () => {
@@ -139,6 +207,18 @@ describe('herdr Runner capabilities', () => {
     expect(capabilities.deliveryTools).toEqual([expect.objectContaining({ kind: 'glab', authenticated: usable })])
     expect(capabilities.repoBindings).toEqual([expect.objectContaining({ authenticated: usable, canPush: usable })])
     expect(herdrRunnerCapabilities(input).repoBindings).toEqual([expect.objectContaining({ authenticated: usable })])
+  })
+
+  test('report the architecture Docker builds on, or why it does not, and neither before that was tried', () => {
+    const found = (dockerBuild?: DockerBuildSupport) => {
+      const reported = herdrRunnerCapabilities({ harnesses: pi, ...(dockerBuild && { dockerBuild }) })
+
+      return { dockerBuild: reported.dockerBuild, dockerBuildUnavailable: reported.dockerBuildUnavailable }
+    }
+
+    expect(found({ architecture: 'arm64' })).toEqual({ dockerBuild: { architecture: 'arm64' } })
+    expect(found({ unavailable: 'no Docker' })).toEqual({ dockerBuildUnavailable: 'no Docker' })
+    expect(found()).toEqual({})
   })
 
   test('advertise host execution and no SandboxBackend', () => {

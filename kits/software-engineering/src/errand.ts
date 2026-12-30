@@ -3,7 +3,9 @@ import {
   call,
   ChangeRequestResult,
   defineLoop,
+  spentWords,
   step,
+  type StepFailed,
   testsNotRunReasons,
   verify,
   type VerifyResult
@@ -48,6 +50,8 @@ const Answer = Schema.Struct({
 
 /** How long an errand may take before it is a feature. */
 const budget = '1 hour'
+
+const budgetMillis = 60 * 60_000
 
 const choices = ['Open a ChangeRequest', 'Hand to Build for a full review', 'Discard'] as const
 
@@ -104,12 +108,16 @@ export const done = step('done', {
     }).pipe(
       // Kitman fails a Step that runs past its time budget with this reason.
       Effect.catchIf(
-        error => error._tag === 'StepFailed' && error.reason.includes('time budget'),
-        () =>
+        (error): error is StepFailed => error._tag === 'StepFailed' && error.reason.includes('time budget'),
+        ({ time }) =>
           Effect.succeed(
-            new TooBig({
-              summary: `It took longer than an errand's ${budget}, so it is a feature: Build can do it with a full review.`
-            })
+            time !== undefined && time.workedMillis < budgetMillis / 2
+              ? new Blocked({
+                  summary: `It ran out of an errand's ${budget} after ${spentWords(time)}.`
+                })
+              : new TooBig({
+                  summary: `It took longer than an errand's ${budget}${time === undefined ? '' : `, with ${spentWords(time)}`}, so it is a feature: Build can do it with a full review.`
+                })
           )
       )
     )
@@ -159,7 +167,7 @@ const unreviewedBody = (summary: string, head: VerifyResult) =>
  */
 export default defineLoop({
   id: 'errand',
-  version: '2.2.0',
+  version: '2.2.1',
   intent: {
     goal: 'Do the small change it was asked for and report how it ended.',
     doneWhen: [

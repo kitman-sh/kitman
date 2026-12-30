@@ -130,6 +130,20 @@ describe('renderNotification', () => {
     })
   })
 
+  test('names the host an agent asks for, and does not say its Run waits', () => {
+    expect(
+      renderNotification({
+        kind: 'question_waiting',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Build', cause: 'fix:1', requestedHost: 'docs.example.com' }
+      })
+    ).toEqual({
+      title: 'Build asks to reach a host',
+      body: 'The Step "fix:1" asks to reach docs.example.com, and works on meanwhile.',
+      link: '/runs/run-1'
+    })
+  })
+
   test('asks whose decision an answered PM interruption was, and links the Run', () => {
     expect(
       renderNotification({
@@ -206,6 +220,13 @@ describe('renderNotification', () => {
         payload: { loopTitle: 'Build' }
       })
     ).toEqual({ title: 'Build finished', body: 'The Run completed.', link: '/runs/run-1' })
+    expect(
+      renderNotification({
+        kind: 'run_finished',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Allow a host', cause: 'discarded', reason: 'It also changed checks.unit.' }
+      })
+    ).toEqual({ title: 'Allow a host left no change', body: 'It also changed checks.unit.', link: '/runs/run-1' })
     expect(
       renderNotification({ kind: 'no_runner', subject: { kind: 'run', id: 'run-1' }, payload: { loopTitle: 'Build' } })
     ).toEqual({ title: 'Build is waiting for a Runner', body: 'No eligible Runner is online.', link: '/runs/run-1' })

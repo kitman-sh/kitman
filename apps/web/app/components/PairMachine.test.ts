@@ -9,13 +9,13 @@ const flow = readFileSync(new URL('./onboarding/Flow.vue', import.meta.url), 'ut
 
 describe('Pair a machine', () => {
   test('shows the command with a copy button and when its code expires', () => {
-    expect(source).toContain(':model-value="pairing.command"')
-    expect(source).toContain('navigator.clipboard.writeText(pairing.value.command)')
+    expect(source).toContain(':model-value="command"')
+    expect(source).toContain('navigator.clipboard.writeText(command.value)')
     expect(source).toContain('label="Copy"')
   })
 
   test('is offered in the onboarding machine step until a Runner of yours heartbeats', () => {
-    expect(flow).toContain('<PairMachine v-if="!setup.machine.ready" />')
+    expect(flow).toContain('<PairMachine v-if="!setup.machine.ready || machineJoining"')
   })
 
   test('once ready, the step names the Harnesses the Runner found and what the others lack', () => {

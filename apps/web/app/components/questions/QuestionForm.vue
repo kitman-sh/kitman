@@ -17,7 +17,7 @@ const asked = computed((): QuestionView => (mayAnswer.value ? props.view : { ...
 
 const selected = ref(props.view.preselected)
 
-const variant = useMainActionVariant()
+const variant = useMainActionVariant(() => props.view.networkHost === undefined)
 
 const words = ref('')
 
@@ -30,8 +30,11 @@ const optionButton = (value: string | undefined) =>
     button => button.dataset.questionOption === value
   )
 
+const hostRequest = useTemplateRef<{ focus: () => void }>('hostRequest')
+
 const focusStart = () =>
   (
+    hostRequest.value ??
     optionButton(selected.value) ??
     root.value?.querySelector<HTMLElement>('[data-question-suggestion]') ??
     root.value?.querySelector<HTMLElement>('[data-question-option], textarea')
@@ -90,7 +93,14 @@ const hint = computed(() => {
 </script>
 
 <template>
-  <div ref="root" class="kitman-question" @keydown="onKey">
+  <QuestionsNetworkHostRequest
+    v-if="view.networkHost"
+    ref="hostRequest"
+    :request="view.networkHost"
+    :pending="pending"
+    @answer="answer"
+  />
+  <div v-else ref="root" class="kitman-question" @keydown="onKey">
     <QuestionsDeployApproval v-if="view.deploy" :deploy="view.deploy.files" />
     <QuestionsPromptMarkdown v-else :text="view.prompt" class="kitman-question-prompt" />
     <QuestionsSplitProposal v-if="view.split" :split="view.split" />

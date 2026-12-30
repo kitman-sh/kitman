@@ -37,6 +37,7 @@ import {
   type RunContext,
   type RunProjectedStatus,
   type RunResourceRef,
+  type RunSandbox,
   type RunRecovery,
   type RunSteerSent,
   type RunStatuses,
@@ -112,6 +113,7 @@ import {
   type LoopScope
 } from './loop-catalog'
 import { KitmanDb, type KitmanDbValue } from './db'
+import { isBranchSync } from './branch-sync-records'
 import { buildResumedIn } from './catalog-measures'
 import { linked } from './change-request-tasks'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './errors'
@@ -126,8 +128,10 @@ import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
+import { withFullBudget } from './program-run/step-budget'
 import {
   ancestryOf,
+  refuseSandboxNotByPerson,
   manifestOf as declarationsOf,
   lockBuildTask,
   refuseSecondBuild,
@@ -522,6 +526,7 @@ const branchTakenBy = (tx: Transaction, run: typeof runs.$inferSelect) =>
     const family = yield* familyOf(tx, run)
 
     const reader = yield* TeamReader
+    const syncs = RuntimeType.isJsonObject(run.inputJson) && run.inputJson.syncsBranch === true
 
     const [owner] = yield* tx
       .select({ id: runs.id, readable: sql<boolean>`${readableRun(reader) ?? sql`true`}` })
@@ -531,6 +536,8 @@ const branchTakenBy = (tx: Transaction, run: typeof runs.$inferSelect) =>
           eq(runs.branch, run.branch),
           run.repoBindingId === null ? undefined : eq(runs.repoBindingId, run.repoBindingId),
           notInArray(runs.id, [...family]),
+          // A Run syncing a kept branch stands beside the others there, and gives way only to another that syncs it.
+          sql`${isBranchSync} = ${syncs}`,
           or(inArray(runs.status, unsettled), gt(runs.createdAt, run.createdAt))
         )
       )
@@ -594,6 +601,7 @@ const ledgeredActivities: ReadonlyMap<string, string> = new Map([
   ['change_request', 'change_request'],
   ['comment', 'post_comment'],
   ['merge_change_request', 'merge_change_request'],
+  ['dequeue_change_request', 'dequeue_change_request'],
   ['release', 'publish_release']
 ])
 
@@ -913,21 +921,23 @@ const resumeRunIn = (
         continue
       retried.push(attempt.deferredName)
 
+      const freshBudget = refusedRounds.has(attempt.deferredName)
+
       const [retry] = yield* tx
         .insert(stepAttempts)
         .values({
           ...attempt,
           id: createId(),
           attempt: attempt.attempt + 1,
-          launchJson: retryLaunch(attempt.launchJson),
+          launchJson: freshBudget
+            ? withFullBudget(retryLaunch(attempt.launchJson), now)
+            : retryLaunch(attempt.launchJson),
           ...nothingSpent,
           retryOfAttemptId: attempt.id,
           status: 'waiting',
           briefJson: null,
           // The refused round finished: its work is the Run's head, and its time budget ran its course.
-          ...(refusedRounds.has(attempt.deferredName)
-            ? { baseRevision: run.headRevision ?? attempt.baseRevision, deadlineAt: null }
-            : undefined),
+          ...(freshBudget ? { baseRevision: run.headRevision ?? attempt.baseRevision, deadlineAt: null } : undefined),
           outputRejections: 0,
           failureSummary: null,
           submittedOutputJson: null,
@@ -971,6 +981,7 @@ const resumeRunIn = (
           resumedAt: now,
           failureSummary: null,
           resultJson: null,
+          ranIn: null,
           completedAt: null,
           updatedAt: now
         })
@@ -1005,6 +1016,7 @@ const resumeRunIn = (
           eq(questions.runId, runId),
           eq(questions.status, 'cancelled'),
           isNotNull(questions.deferredName),
+          isNull(questions.networkHost),
           or(isNull(questions.heldVerificationId), inArray(questions.heldVerificationId, offeredAgain)),
           stopped.size === 0 ? undefined : notInArray(questions.deferredName, [...stopped])
         )
@@ -1695,6 +1707,7 @@ export const RunOperationsLive = Layer.effect(
             .where(
               and(
                 eq(runs.branch, base),
+                sql`NOT ${isBranchSync}`,
                 run.repoBindingId === null ? undefined : eq(runs.repoBindingId, run.repoBindingId),
                 notInArray(runs.id, [...seen])
               )
@@ -1825,6 +1838,7 @@ export const RunOperationsLive = Layer.effect(
       readonly buildExcept?: readonly string[]
       readonly inputNotTheirs?: boolean
       readonly releaseNowByHuman?: boolean
+      readonly sandbox?: RunSandbox | undefined
     }) =>
       store.admit({
         workspaceId: input.workspaceId,
@@ -1847,7 +1861,8 @@ export const RunOperationsLive = Layer.effect(
         ...(input.buildExcept === undefined ? undefined : { buildExcept: input.buildExcept }),
         ...(input.retries === undefined ? undefined : { retries: input.retries }),
         ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined),
-        ...(input.releaseNowByHuman === true ? { releaseNowByHuman: true } : undefined)
+        ...(input.releaseNowByHuman === true ? { releaseNowByHuman: true } : undefined),
+        ...(input.sandbox === undefined ? undefined : { sandbox: input.sandbox })
       })
 
     /** The Task an id, or any key it has had, names in the Workspace, with its Type's Outcome and default Loop. */
@@ -2110,6 +2125,7 @@ export const RunOperationsLive = Layer.effect(
     ) =>
       Effect.gen(function* () {
         yield* refuseOverride(input)
+        yield* refuseSandboxNotByPerson(input)
 
         const {
           loop,
@@ -2175,8 +2191,15 @@ export const RunOperationsLive = Layer.effect(
                   })
                 : undefined
 
-            if (task !== undefined && reused !== undefined)
+            if (task !== undefined && reused !== undefined) {
+              if (input.sandbox !== undefined && reused.sandbox !== input.sandbox)
+                return yield* new ApplicationError(
+                  'task_run_unsettled',
+                  `${task.taskKey} already has Run ${reused.id}, which was not started in \`${input.sandbox}\`; ask fresh to start another, or stop it first`
+                )
+
               return { run: runFromRow(reused), reused: true, task, inferred: inferredOfRun(reused, task) }
+            }
 
             if (alone && task !== undefined)
               yield* refuseSecondAgent(task, yield* newestUnsettledOn(task.id), input.requestedByUserId)
@@ -2206,6 +2229,7 @@ export const RunOperationsLive = Layer.effect(
               ...(input.constraints === undefined ? undefined : { constraints: input.constraints }),
               ...(input.fresh === true ? { fresh: true } : undefined),
               overrideBlockers: input.overrideBlockers,
+              sandbox: input.sandbox,
               ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined),
               ...(input.review === undefined
                 ? undefined

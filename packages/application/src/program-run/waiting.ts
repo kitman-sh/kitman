@@ -1,5 +1,6 @@
 import type { RunWaiting } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
+import { unconfirmedStepOf } from '@kitman/core/unconfirmed-clock'
 import {
   questions,
   resourceClaims,
@@ -18,6 +19,7 @@ import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
+import { branchesWaitedFor } from '../branch-sync-records'
 import type { KitmanDbValue } from '../db'
 import { waitedChangeRequest } from '../event-waits'
 import { queuedWork } from './queue'
@@ -78,7 +80,8 @@ export const waitingOf = (db: KitmanDbValue, runIds: readonly string[]) =>
             and(
               inArray(questions.runId, runIds),
               eq(questions.status, 'open'),
-              or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId))
+              or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId)),
+              isNull(questions.networkHost)
             )
           )
           .orderBy(asc(questions.createdAt)),
@@ -151,8 +154,22 @@ export const waitingOf = (db: KitmanDbValue, runIds: readonly string[]) =>
     for (const question of open)
       add(question.runId, { kind: 'question', name: question.stepKey, questionId: question.id })
 
-    for (const clock of clocks)
-      add(clock.runId, { kind: 'clock', name: clock.name, firesAt: clock.firesAt.toISOString() })
+    const behind = yield* branchesWaitedFor(
+      db,
+      reader,
+      clocks.flatMap(clock => (unconfirmedStepOf(clock.name) === undefined ? [] : [clock.runId]))
+    )
+
+    for (const clock of clocks) {
+      const branch = unconfirmedStepOf(clock.name) === undefined ? undefined : behind.get(clock.runId)
+
+      add(clock.runId, {
+        kind: 'clock',
+        name: clock.name,
+        firesAt: clock.firesAt.toISOString(),
+        ...(branch === undefined ? undefined : { behind: branch })
+      })
+    }
 
     for (const wait of waits)
       add(wait.runId, {

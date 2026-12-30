@@ -119,7 +119,12 @@ const workUnitsOverdueSinceMigration = '20261220093444_work_units_overdue_since'
 
 const runnerReplicaClaimTurnMigration = '20261223130909_runner_replica_claim_turn'
 
-const runDisplaySinceMigration = await Effect.runPromise(migrationNamed('task_category_since'))
+/** These add the Question columns the display times' migration reads. */
+const approvalQuestionsMigration = '20261211175117_approval_questions'
+
+const networkHostQuestionsMigration = '20261230071937_network_host_questions'
+
+const runDisplaySinceMigration = await Effect.runPromise(migrationNamed('approval_question_decisions'))
 
 const verifyRequestMigration = '20261209164702_verify_request'
 
@@ -137,6 +142,9 @@ const unrecordedClaimsMigration = await Effect.runPromise(migrationNamed('unreco
 
 const deployNeedsSshAgentMigration = await Effect.runPromise(migrationNamed('deploy_needs_ssh_agent'))
 
+/** Adds the Runner logins a Work Unit's eligibility reads. */
+const runnerLoginsMigration = await Effect.runPromise(migrationNamed('runner_logins'))
+
 /** Adds the repository columns an admission reads. */
 const repoTokensMigration = await Effect.runPromise(migrationNamed('repo_tokens'))
 
@@ -145,6 +153,12 @@ const heldRefusedPushesMigration = await Effect.runPromise(migrationNamed('held_
 
 /** Adds the Release column the Mission's delivery reads. */
 const missionDeliveryGrantsMigration = await Effect.runPromise(migrationNamed('mission_delivery_grants'))
+
+/** Adds the branch syncs the Mission's delivery reads. */
+const branchSyncsMigration = await Effect.runPromise(migrationNamed('branch_syncs'))
+
+/** Adds the Run column every read and write of a Run names, and the Verification column a retry reads. */
+const runSandboxMigration = await Effect.runPromise(migrationNamed('run_sandbox'))
 
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
@@ -214,8 +228,9 @@ contract('the Mission rename migration', () => {
     Effect.gen(function* () {
       yield* run(
         Effect.flatMap(Migrations, migrations =>
-          Effect.forEach([runIntegrationBranchesMigration, missionDeliveryGrantsMigration], name =>
-            migrations.apply(name)
+          Effect.forEach(
+            [runIntegrationBranchesMigration, missionDeliveryGrantsMigration, branchSyncsMigration],
+            name => migrations.apply(name)
           )
         )
       )
@@ -278,9 +293,12 @@ contract('the Mission rename migration', () => {
               idleReportedMigration,
               runStartedByMigration,
               runRetriesMigration,
+              approvalQuestionsMigration,
+              networkHostQuestionsMigration,
               runDisplaySinceMigration,
               projectPlatformMigration,
-              heldRefusedPushesMigration
+              heldRefusedPushesMigration,
+              runSandboxMigration
             ],
             name => migrations.apply(name)
           )
@@ -354,7 +372,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, display times, host causes, project platforms, the Runners Deploy Targets name and a deploy's need of an SSH agent. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, display times, host causes, project platforms, the Runners Deploy Targets name, a deploy's need of an SSH agent, Runner logins and Run sandboxes. */
   const later = [
     eventSequenceMigration,
     '20261209113502_event_wait_kind',
@@ -366,6 +384,8 @@ contract('the Mission rename runbook', () => {
     runnerReplicaClaimTurnMigration,
     verifyRequestMigration,
     resourceClassesMigration,
+    approvalQuestionsMigration,
+    networkHostQuestionsMigration,
     runDisplaySinceMigration,
     workUnitHostCauseMigration,
     projectPlatformMigration,
@@ -373,7 +393,9 @@ contract('the Mission rename runbook', () => {
     deployTargetRunnersMigration,
     deployNeedsSshAgentMigration,
     unrecordedLeasesMigration,
-    unrecordedClaimsMigration
+    unrecordedClaimsMigration,
+    runnerLoginsMigration,
+    runSandboxMigration
   ]
 
   const check = run(missionCutoverCheck([]))

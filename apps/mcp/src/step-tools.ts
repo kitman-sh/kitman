@@ -1,6 +1,7 @@
 import {
   type CheckTestFailuresResult,
   isStoredCompressed,
+  type NetworkHostRequested,
   type QuestionOption,
   readStepDecisionAsk,
   recommendationProblem,
@@ -10,11 +11,13 @@ import {
   answerWords,
   type SplitEntry,
   runFileContentType,
+  type RunnerExecutionBackend,
   stepCredentialAttemptId,
   type Question,
   type RunFilePartUrl,
   type RunFileRecord,
   type RunFileUpload,
+  revokeLoginAdvice,
   runFileContentBytes,
   runFileTryWords,
   type StepBrief,
@@ -32,6 +35,7 @@ import {
 import { makeCompression, sniffCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
 import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
+import { loginBytesRedaction, loginRedaction, loginTextsIn } from '@kitman/core/login-redaction'
 import { jsonSchema } from '@kitman/core/schema'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -54,6 +58,8 @@ export type StepToolsInput = {
   readonly stepCredential: string
   /** A tool-less agent's: its brief and its Output, and nothing else. */
   readonly outputOnly?: boolean
+  /** What the Step runs in, as its Runner says; only in `vm` can the agent ask for a host. */
+  readonly sandbox?: RunnerExecutionBackend
   readonly fetch?: (input: URL, init: RequestInit) => Promise<Response>
   /** How often at most `ask` checks for the answer; 2 seconds by default. */
   readonly answerPollInterval?: Duration.Input
@@ -65,6 +71,8 @@ export type StepToolsInput = {
   readonly skillsDir?: string
   /** The loadable skills that fit the checkout, which `skills` lists first. */
   readonly fittingSkills?: readonly string[]
+  /** The subscription login the Harness runs on, which is kept out of what these tools send. */
+  readonly loginFile?: string
 }
 
 class StepToolRequestError extends Data.TaggedError('StepToolRequestError')<{ readonly message: string }> {}
@@ -347,6 +355,41 @@ const answerOfQuestion = (question: Question, answer: string): JsonValue => {
   return Option.getOrElse(decodeJsonStringOption(answer), () => answer)
 }
 
+const RequestNetworkHostArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    host: {
+      type: 'string',
+      minLength: 1,
+      description:
+        'The host as the refusal names it, such as docs.example.com: no scheme or path. `*.example.com` asks for its subdomains, and `:8443` at the end for one port alone.'
+    },
+    reason: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 1000,
+      description: 'What you need from it, for the person who decides, in one or two sentences.'
+    }
+  },
+  required: ['host', 'reason'],
+  additionalProperties: false
+}
+
+const requestedHostText = (host: string, answer: NetworkHostRequested) => {
+  switch (answer.result) {
+    case 'requested':
+      return `A person is asked to allow ${host}. Do not wait: go on with other work. A note tells you the answer.`
+    case 'already_allowed':
+      return `You may already reach ${host}. Try it again; a host allowed a moment ago can take a few seconds.`
+    case 'blocked':
+      return `The ${answer.level === 'team' ? 'Team' : 'Workspace'} blocks ${host}, so nobody was asked. Go on without it.`
+    case 'refused':
+      return `A person refused ${host} for this Run. Go on without it.`
+    case 'not_available':
+      return 'This Step cannot ask for a host. Go on without it.'
+  }
+}
+
 const AttachFileArguments: JsonObject = {
   type: 'object',
   properties: {
@@ -538,7 +581,50 @@ export function registerStepTools(
 ) {
   const stepAttemptId = stepCredentialAttemptId(input.stepCredential) ?? ''
 
+  const logins = new Set<string>()
+
+  /** Read for each request, as the owner may replace the login meanwhile; the one before is still kept out. */
+  const login = Effect.gen(function* () {
+    if (input.loginFile === undefined) return loginRedaction([])
+
+    const unread = new StepToolRequestError({
+      message: 'Nothing was sent: the subscription login could not be read, so its text could not be looked for.'
+    })
+
+    const texts = yield* (yield* FileSystem.FileSystem).readFileString(input.loginFile).pipe(
+      Effect.map(loginTextsIn),
+      Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed([])),
+      Effect.mapError(() => unread)
+    )
+
+    if (texts === undefined) return yield* unread
+
+    for (const text of texts) logins.add(text)
+
+    return loginRedaction([...logins])
+  })
+
+  let isLoginTold = false
+
+  const tellOfLogin = Effect.suspend(() =>
+    isLoginTold
+      ? Effect.void
+      : post('/session-updates', { kind: 'login_found', content: revokeLoginAdvice, loginFound: true }).pipe(
+          Effect.tap(response => Effect.sync(() => (isLoginTold = response.ok))),
+          Effect.ignore
+        )
+  )
+
   const send = (path: string, body?: JsonValue) =>
+    Effect.gen(function* () {
+      const { holds, text, json } = yield* login
+
+      if (holds(path) || (body !== undefined && holds(encodeJsonStringSync(body)))) yield* tellOfLogin
+
+      return yield* post(text(path), body === undefined ? undefined : json(body))
+    })
+
+  const post = (path: string, body?: JsonValue) =>
     Effect.tryPromise({
       try: () =>
         (input.fetch ?? fetch)(new URL(`/v1/step-attempts/${encodeURIComponent(stepAttemptId)}${path}`, input.apiUrl), {
@@ -601,7 +687,7 @@ export function registerStepTools(
   )
 
   /** The Question once a person answers it or it is closed with its Run. */
-  const closed = (question: Question): Effect.Effect<Question, StepToolRequestError> =>
+  const closed = (question: Question): Effect.Effect<Question, StepToolRequestError, FileSystem.FileSystem> =>
     Effect.gen(function* () {
       let current = question
       const interval = Duration.fromInputUnsafe(input.answerPollInterval ?? '2 seconds')
@@ -638,7 +724,7 @@ export function registerStepTools(
       run(
         Effect.flatMap(
           request<StepOutputSubmissionResult>('/output', { output: submittedOutput(args) }),
-          (result): Effect.Effect<CallToolResult, StepToolRequestError> => {
+          (result): Effect.Effect<CallToolResult, StepToolRequestError, FileSystem.FileSystem> => {
             switch (result.status) {
               case 'accepted':
                 return Effect.succeed({
@@ -693,7 +779,7 @@ export function registerStepTools(
       )
   )
 
-  const answerOf = (question: Question): Effect.Effect<CallToolResult, StepToolRequestError> =>
+  const answerOf = (question: Question): Effect.Effect<CallToolResult, StepToolRequestError, FileSystem.FileSystem> =>
     Effect.map(closed(question), current => {
       if (current.answer === undefined)
         return failure(`The Question was closed without an answer (${current.status}). Stop and submit what you have.`)
@@ -724,6 +810,35 @@ export function registerStepTools(
         : run(Effect.flatMap(request<Question>('/questions', asked.body), answerOf))
     }
   )
+
+  if (input.sandbox === 'vm')
+    server.registerTool(
+      'request_network_host',
+      {
+        description:
+          'Ask a person to let you reach a host that Kitman refused you. It answers at once and never waits for the person: go on with other work, and a note tells you their answer. Ask once for each host, and only for one the work needs. A host on a private network can be opened only in the kitman.config.ts of the repository, not here.',
+        inputSchema: adapt(RequestNetworkHostArguments),
+        outputSchema: adapt(AnyResult),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
+      },
+      args => {
+        const host = RuntimeType.isString(args.host) ? args.host : ''
+
+        return run(
+          Effect.map(
+            request<NetworkHostRequested>('/network-hosts', {
+              host,
+              reason: RuntimeType.isString(args.reason) ? args.reason : ''
+            }),
+            answer => {
+              const told = { ...answer, next: requestedHostText(host, answer) }
+
+              return { ...text(encodeJsonStringSync(told)), structuredContent: told }
+            }
+          )
+        )
+      }
+    )
 
   const loaded = new Set<string>()
   const skillsDir = input.skillsDir
@@ -1179,6 +1294,30 @@ export function registerStepTools(
           })
         )
 
+  /** `file`, or a copy of it without the login where it holds one. */
+  const withoutLogin = (file: string, path: string) =>
+    Effect.gen(function* () {
+      const redaction = yield* login
+
+      if (redaction.longest === 0) return file
+      const fs = yield* FileSystem.FileSystem
+      const bytes = loginBytesRedaction(redaction)
+      const copy = yield* fs.makeTempFileScoped({ prefix: 'kitman-attach-' })
+
+      yield* fs
+        .stream(file)
+        .pipe(
+          Stream.map(bytes.next),
+          Stream.concat(Stream.suspend(() => Stream.make(bytes.end()))),
+          Stream.run(fs.sink(copy))
+        )
+
+      if (!bytes.found()) return file
+      yield* tellOfLogin
+
+      return copy
+    }).pipe(Effect.mapError(error => (error instanceof StepToolRequestError ? error : unreadable(path)())))
+
   server.registerTool(
     'attach_file',
     {
@@ -1196,9 +1335,10 @@ export function registerStepTools(
           const fs = yield* FileSystem.FileSystem
           const name = (yield* Path.Path).basename(real)
           const contentType = runFileContentType(name)
-          const rawSize = Number((yield* fs.stat(real).pipe(Effect.mapError(unreadable(path)))).size)
+          const source = yield* withoutLogin(real, path)
+          const rawSize = Number((yield* fs.stat(source).pipe(Effect.mapError(unreadable(path)))).size)
 
-          let uploadPath = real
+          let uploadPath = source
           let byteSize = rawSize
           let encoding: { readonly encoding: 'zstd'; readonly contentBytes: number } | undefined
 
@@ -1209,7 +1349,7 @@ export function registerStepTools(
 
             let contentBytes = 0
 
-            yield* fs.stream(real).pipe(
+            yield* fs.stream(source).pipe(
               Stream.tap(chunk => Effect.sync(() => (contentBytes += chunk.byteLength))),
               makeCompression().zstd.compressFramed(),
               Stream.run(fs.sink(compressed)),

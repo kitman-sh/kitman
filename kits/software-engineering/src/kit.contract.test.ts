@@ -264,6 +264,13 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
 
 /** What each Loop but Build and Hillclimb is held to, word for word as KIT-603 gives it. */
 const declaredIntents = {
+  'allow-host': {
+    goal: "Propose the host it was given as a change to the repository's `network`, or say why it did not.",
+    doneWhen: [
+      "The Output's `status` is one of `opened` and `refused`, and its `reason` says why the Run ended there.",
+      'When `status` is `opened`, the Output has `changeRequest`.'
+    ]
+  },
   backport: {
     goal: "Apply the merged ChangeRequest's change to the branch it was asked for and land it there, or say why it did not.",
     doneWhen: [
@@ -305,6 +312,16 @@ const declaredIntents = {
     doneWhen: [
       "The Output's `status` is one of `landed`, `ready`, `nothing`, `elsewhere`, `busy`, `needs_you` and `moved`, and its `reason` says why the Run ended there."
     ]
+  },
+  'settle-branch': {
+    goal: 'Settle the conflicts between a branch and the branch it is made from, and land the checked result, or say why it did not.',
+    doneWhen: [
+      "The Output's `status` is one of `landed`, `approved`, `nothing`, `conflict` and `needs_you`, and its `reason` says why the Run ended there."
+    ]
+  },
+  'sync-branch': {
+    goal: 'Bring the branch up to date with the branch it is made from, or leave a person what could not be settled.',
+    doneWhen: ["The Output's `status` is one of `synced` and `left`, and its `reason` says why the Run ended there."]
   },
   'land-epic': {
     goal: "Keep the epic's branch up to date and merge it to the default branch once every sub-task is done.",
@@ -467,6 +484,19 @@ const endingsOf = <Outputs extends object>(ending: {
 }) => ending
 
 const endings = {
+  'allow-host': endingsOf({
+    conditions: [
+      endedWith('reason'),
+      [
+        '`status` is not `opened`, or `changeRequest` is present',
+        output => output.status !== 'opened' || output.changeRequest !== undefined
+      ]
+    ],
+    outputs: {
+      opened: { status: 'opened', reason: 'It proposes api.example.com for the repository.', changeRequest },
+      refused: { status: 'refused', reason: 'It also changes checks.unit' }
+    }
+  }),
   backport: endingsOf({
     conditions: [
       endedWith('reason'),
@@ -580,6 +610,23 @@ const endings = {
         { status, reason: `main ${status}` }
       ])
     )
+  }),
+  'settle-branch': endingsOf({
+    conditions: [endedWith('reason')],
+    outputs: {
+      landed: { status: 'landed', reason: 'main went into integration/inbox', base: 'main-head', changeRequest },
+      approved: { status: 'approved', reason: 'The forge refused the merge', base: 'main-head', changeRequest },
+      nothing: { status: 'nothing', reason: 'integration/inbox already has everything on main' },
+      conflict: { status: 'conflict', reason: 'src/a.ts conflicts', files: ['src/a.ts'] },
+      needs_you: { status: 'needs_you', reason: 'A check fails', changeRequest }
+    }
+  }),
+  'sync-branch': endingsOf({
+    conditions: [endedWith('reason')],
+    outputs: {
+      synced: { status: 'synced', reason: 'Merged main into integration/inbox', base: 'main-head' },
+      left: { status: 'left', reason: 'src/a.ts conflicts', unsettled: ['src/a.ts conflicts'] }
+    }
   }),
   'land-epic': endingsOf({
     conditions: [endedWith('reason')],

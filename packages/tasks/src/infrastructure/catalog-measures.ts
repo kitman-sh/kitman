@@ -31,8 +31,8 @@ import { keepValue } from '../application/measures'
 import {
   allCatalogMeasures,
   buildLoopId,
+  catalogOverdueReason,
   catalogValue,
-  catalogValueDue,
   MeasureId,
   taskAt,
   VisionId,
@@ -669,40 +669,48 @@ export const makeCatalogMeasures = Effect.gen(function* () {
       const now = yield* currentDate
       const current = yield* populationOf(vision, new Set(valueless.map(({ key }) => key)), now)
 
-      const dueAt = (measure: Valueless, read: typeof current, at: Date) =>
-        read !== undefined &&
-        catalogValueDue(measure.key, read.population, {
-          window: measure.windowSeconds === null ? 'auto' : { seconds: measure.windowSeconds },
-          lastActivatedAt: vision.lastActivatedAt ?? undefined,
-          addedAt: epoch(measure.addedAt),
-          at,
-          recomputed: measure.recomputed
-        })
+      const overdueAt = (measure: Valueless, read: typeof current, at: Date) =>
+        read === undefined
+          ? undefined
+          : catalogOverdueReason(measure.key, read.population, {
+              window: measure.windowSeconds === null ? 'auto' : { seconds: measure.windowSeconds },
+              lastActivatedAt: vision.lastActivatedAt ?? undefined,
+              addedAt: epoch(measure.addedAt),
+              at,
+              recomputed: measure.recomputed
+            })
 
-      /** Whether the fire should have recorded a value; unknown, so not, once a change hides the population it had. */
+      /** Why the fire should have recorded a value; unknown, so none, once a change hides the population it had. */
       const missedAt = (measure: Valueless, firedAt: Date) =>
         Effect.gen(function* () {
-          if (yield* changedSince(measure.id, firedAt)) return false
+          if (yield* changedSince(measure.id, firedAt)) return undefined
 
-          return dueAt(measure, yield* populationOf(vision, new Set([measure.key]), firedAt), firedAt)
+          return overdueAt(measure, yield* populationOf(vision, new Set([measure.key]), firedAt), firedAt)
         })
 
-      const reasonOf = (measure: Valueless) =>
-        Effect.gen(function* () {
-          const due = dueAt(measure, current, now)
+      const reasonOf = (measure: Valueless, missed: string | undefined): CatalogAwait => {
+        const due = overdueAt(measure, current, now)
 
-          if (measure.recordScheduleId === null) return due ? 'overdue' : 'no_change'
+        if (measure.recordScheduleId === null)
+          return due === undefined ? { reason: 'no_change' } : { reason: 'overdue', overdueReason: due }
 
-          if (measure.lastFiredAt === null) return 'awaiting_schedule'
+        if (measure.lastFiredAt === null) return { reason: 'awaiting_schedule' }
 
-          if (yield* missedAt(measure, epoch(measure.lastFiredAt))) return 'overdue'
+        if (missed !== undefined) return { reason: 'overdue', overdueReason: missed }
 
-          return due ? 'awaiting_schedule' : 'no_change'
-        })
+        return { reason: due === undefined ? 'no_change' : 'awaiting_schedule' }
+      }
 
       const reasons = new Map<string, CatalogAwait>()
 
-      for (const measure of valueless) reasons.set(measure.id, yield* reasonOf(measure))
+      for (const measure of valueless) {
+        const missed =
+          measure.recordScheduleId === null || measure.lastFiredAt === null
+            ? undefined
+            : yield* missedAt(measure, epoch(measure.lastFiredAt))
+
+        reasons.set(measure.id, reasonOf(measure, missed))
+      }
 
       return reasons
     }).pipe(Effect.orDie)

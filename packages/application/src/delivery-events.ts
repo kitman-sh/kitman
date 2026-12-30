@@ -19,6 +19,7 @@ import {
 } from '@kitman/db'
 import { readableMission } from '@kitman/db/team-reader'
 import { and, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { occurrenceFromRow, storeEventIn } from './event.service'
 import type { Transaction } from './program-journal'
@@ -39,7 +40,7 @@ export type TargetBranchScope = {
  * Whether the Task works in `repositoryId`, as Run admission chooses its repository: the Task's own, else its Team's
  * default, else one its Runs or ChangeRequests used, else, before any Run chose one, its Team's first own repository.
  */
-const taskWorksIn = (workspaceId: string, repositoryId: string) => {
+export const taskWorksIn = (workspaceId: string | AnyPgColumn, repositoryId: string | AnyPgColumn) => {
   const usedByRun = sql`EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.taskId} = ${tasks.id} AND ${runs.repoBindingId} = ${repositoryId})`
   const ranAnywhere = sql`EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.taskId} = ${tasks.id} AND ${runs.repoBindingId} IS NOT NULL)`
 

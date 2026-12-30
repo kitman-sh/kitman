@@ -2,6 +2,7 @@ import type { RunDisplay, RunQueuePlace } from './loop'
 import { projectedStatusRoles, type RunProjectedStatus, type RunsAhead } from './projected-status'
 import {
   firstSlotPlace,
+  holdsRun,
   listedSummary,
   missingParts,
   runDisplayLabels,
@@ -97,7 +98,9 @@ const failureReason = (summary: string) => {
 
 /** What the open Question asks, without the context below its first line or any reference a person cannot read. */
 const askedReason = ({ questions, questionsBelow = [] }: RunStatusInput) => {
-  const asked = questions.find(question => question.status === 'open') ?? questionsBelow[0]?.question
+  const asked =
+    questions.find(question => question.status === 'open' && holdsRun(question)) ??
+    questionsBelow.find(({ question }) => holdsRun(question))?.question
 
   const first = withoutReferences(asked?.prompt ?? '')
     .split('\n')

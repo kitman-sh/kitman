@@ -44,11 +44,11 @@ export interface RegistryConnectionStoreValue {
     input: SecretScopeRef & { readonly hiddenTeamIds?: ReadonlySet<string> }
   ) => Effect.Effect<readonly RegistryConnectionSummary[], Error>
   /**
-   * A short-lived token that pushes to `repository` alone, from the connection of that name of the Team, else of the
-   * Workspace. Never the credential.
+   * A short-lived token, never the credential, that pushes to `repository` alone, by default the path prefix. The
+   * Team's connection of that name comes before the Workspace's.
    */
   readonly pushToken: (
-    input: RegistryConnectionRef & { readonly repository: string }
+    input: RegistryConnectionRef & { readonly repository?: string }
   ) => Effect.Effect<RegistryPushToken, Error>
 }
 
@@ -222,7 +222,7 @@ export const RegistryConnectionStoreLive = Layer.effect(
           ),
       pushToken: input =>
         Effect.gen(function* () {
-          if (!Schema.is(RegistryRepository)(input.repository))
+          if (input.repository !== undefined && !Schema.is(RegistryRepository)(input.repository))
             return yield* invalid('Name one image repository, without a tag or digest')
 
           const rows = yield* db
@@ -237,12 +237,20 @@ export const RegistryConnectionStoreLive = Layer.effect(
 
           const row = rows.find(found => found.teamId !== null) ?? rows[0]
 
-          if (row === undefined) return yield* new ApplicationNotFoundError('Registry Connection not found')
+          if (row === undefined)
+            return yield* new ApplicationNotFoundError(`The Registry Connection ${input.name} is not found`)
 
-          yield* requireUnderPrefix(input.repository, row.pathPrefix)
+          const repository = input.repository ?? row.pathPrefix
+
+          if (repository === null)
+            return yield* invalid(
+              `The Registry Connection ${row.name} names no path prefix, so it is for no one repository; add it again with one`
+            )
+
+          yield* requireUnderPrefix(repository, row.pathPrefix)
           const credential = yield* keyring.open(row, registryConnectionContext(row))
 
-          return yield* requestPushToken(http, { ...row, credential }, input.repository)
+          return yield* requestPushToken(http, { ...row, credential }, repository)
         })
     })
   })

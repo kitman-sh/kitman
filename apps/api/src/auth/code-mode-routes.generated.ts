@@ -5,6 +5,7 @@ export const generatedCodeModeRoutes: {
 } = {
   "DELETE /v1/runners/{}": {"operation":"runners.remove","readOnly":false},
   "DELETE /v1/runners/{}/harness-holds/{}": {"operation":"runners.clearHarnessHold","readOnly":false},
+  "DELETE /v1/runners/{}/logins/{}": {"operation":"runners.removeLogin","readOnly":false},
   "DELETE /v1/runners/{}/team-grants/{}": {"operation":"runners.removeTeamGrant","readOnly":false},
   "DELETE /v1/runners/{}/workspace-attachments/{}": {"operation":"runners.detachWorkspace","readOnly":false},
   "DELETE /v1/runs/{}/files/{}": {"operation":"runs.removeFile","readOnly":false},
@@ -55,6 +56,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/proposals/{}": {"operation":"proposals.get","readOnly":true},
   "GET /v1/runners/{}/environments": {"operation":"runners.environments","readOnly":true},
   "GET /v1/runners/{}/harness-holds": {"operation":"runners.listHarnessHolds","readOnly":true},
+  "GET /v1/runners/{}/logins": {"operation":"runners.listLogins","readOnly":true},
   "GET /v1/runners/{}/replicas": {"operation":"runnerReplicas.list","readOnly":true},
   "GET /v1/runners/{}/settings/history": {"operation":"runners.settingsHistory","readOnly":true},
   "GET /v1/runners/{}/sizes": {"operation":"runners.sizes","readOnly":true},
@@ -368,6 +370,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/workspaces/{}/visions/{}/pm": {"operation":"visions.pm.start","readOnly":false},
   "POST /v1/workspaces/{}/visions/{}/pm/shape": {"operation":"visions.pm.shape","readOnly":false},
   "PUT /v1/runners/{}/default-harness": {"operation":"runners.setDefaultHarness","readOnly":false},
+  "PUT /v1/runners/{}/logins/{}": {"operation":"runners.setLogin","readOnly":false},
   "PUT /v1/schedules/{}/enabled": {"operation":"schedules.setEnabled","readOnly":false},
   "PUT /v1/tasks/{}/target-branch": {"operation":"tasks.targetBranch.set","readOnly":false},
   "PUT /v1/teams/{}/delivery-target": {"operation":"teams.deliveryTarget.set","readOnly":false},

@@ -169,10 +169,11 @@ export const environmentSecretRegistry = (initial: SecretRegistry, references: R
         return [
           revoked,
           Object.fromEntries(
-            Object.entries(entries).map(([reference, entry]) => [
-              reference,
-              theirs.includes(reference) ? { hosts: entry.hosts } : entry
-            ])
+            Object.entries(entries).map(([reference, entry]) => {
+              const { value: _, ...bound } = entry
+
+              return [reference, theirs.includes(reference) ? bound : entry]
+            })
           )
         ]
       })

@@ -1,0 +1,120 @@
+# Kitman Runners in a cluster: https://kitman.sh/docs/run/kubernetes
+#
+# Each pod is a Runner of its own, with its own name and volume. The StatefulSet starts with none: the guide adds one at
+# a time, each with a pairing code of its own.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kitman
+  labels:
+    # Kubernetes refuses a pod here that asks for root, privilege, a capability or a host path.
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kitman-runner
+  namespace: kitman
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: kitman-runner
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kitman-runner
+  namespace: kitman
+  labels:
+    app.kubernetes.io/name: kitman-runner
+spec:
+  replicas: 0
+  serviceName: kitman-runner
+  # A pod that waits for its code holds up no other.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kitman-runner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kitman-runner
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Longer than a Runner takes to give its work back.
+      terminationGracePeriodSeconds: 150
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+        # Where /dev/kvm on your nodes is open only to a group, add that group's number:
+        # supplementalGroups: [993]
+      containers:
+        - name: runner
+          # The version of your Kitman.
+          image: ghcr.io/kitman-sh/runner:latest
+          env:
+            # Your Kitman's API.
+            - name: KITMAN_API_URL
+              value: https://api.kitman.sh
+            - name: KITMAN_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          envFrom:
+            # API keys for agents, such as ANTHROPIC_API_KEY.
+            - secretRef:
+                name: kitman-agent-keys
+                optional: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            # The Environments of a Runner share these.
+            requests:
+              cpu: '4'
+              memory: 16Gi
+            limits:
+              memory: 16Gi
+              devic.es/kvm: 1
+          readinessProbe:
+            exec:
+              command: [test, -f, /run/kitman/ready]
+            periodSeconds: 5
+          volumeMounts:
+            - name: home
+              mountPath: /home/kitman
+            - name: pairing-codes
+              mountPath: /etc/kitman/pairing-codes
+              readOnly: true
+            - name: state
+              mountPath: /run/kitman
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: pairing-codes
+          secret:
+            secretName: kitman-pairing-codes
+            optional: true
+            defaultMode: 0440
+        - name: state
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: home
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 100Gi

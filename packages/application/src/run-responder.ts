@@ -3,11 +3,11 @@ import { questions, runs } from '@kitman/db'
 import { readableRun } from '@kitman/db/team-reader'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './errors'
+import type { Transaction } from './program-journal'
 import { managesWorkspace, type TeamResourceActor } from './team-resource'
 
-const mayAnswerOpenQuestion = (db: KitmanDbValue, runId: string, person: string) =>
+const mayAnswerOpenQuestion = (db: Pick<Transaction, 'select'>, runId: string, person: string) =>
   db
     .select({ id: questions.id })
     .from(questions)
@@ -27,7 +27,7 @@ const mayAnswerOpenQuestion = (db: KitmanDbValue, runId: string, person: string)
  * `resources` is what a refusal says they may not change, such as `network hosts`.
  */
 export const requireRunResponder = (
-  db: KitmanDbValue,
+  db: Pick<Transaction, 'select'>,
   {
     workspaceId,
     runId,

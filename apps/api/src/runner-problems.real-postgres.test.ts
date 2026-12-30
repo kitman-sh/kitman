@@ -680,6 +680,43 @@ contract('Runner Problems on real PostgreSQL', () => {
       })
   )
 
+  it.effect.each([
+    { gives: 'more memory than', environmentMemoryMib: 16_384, told: 1 },
+    { gives: 'no more memory than', environmentMemoryMib: 8192, told: 0 }
+  ])(
+    "tells a Runner's owner of a deploy that ran out of memory $told times when it gives $gives that had",
+    ({ environmentMemoryMib, told }) =>
+      Effect.gen(function* () {
+        const { workspaceId, ada, laptop } = yield* seedWorkspace
+        yield* onlineOn(laptop, workspaceId, '0.10.93')
+        const release = yield* waitingDeploy(workspaceId, ada, '0.11.1')
+
+        yield* inApp(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const [runner] = yield* db.select().from(runners).where(eq(runners.id, laptop))
+
+            if (runner === undefined) return yield* Effect.die('the Runner is gone')
+            yield* db
+              .update(runners)
+              .set({
+                settingsJson: { checkSandbox: 'vm' },
+                capabilitiesJson: { ...runner.capabilitiesJson, environmentMemoryMib }
+              })
+              .where(eq(runners.id, laptop))
+            yield* db
+              .update(runVerifications)
+              .set({ outOfMemoryJson: { work: { kind: 'setup' }, memoryMib: 8192, times: 1 } })
+              .where(eq(runVerifications.runId, release))
+          })
+        )
+
+        yield* asRunner(laptop).heartbeatRunnerReplica(laptop, `${laptop}-replica`, { healthStatus: 'healthy' })
+
+        expect(yield* runnerProblemNotifications(laptop)).toHaveLength(told)
+      })
+  )
+
   describe('projects the status of a Runner', () => {
     /** Heartbeats once, then again after the staleness window has passed, so Kitman knows since when it is online. */
     const returned = (runnerId: string, problems: readonly RunnerProblemReport[] = []) =>
