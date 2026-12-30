@@ -48,7 +48,7 @@ import {
   verificationEvidence,
   workUnits
 } from '@kitman/db'
-import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { asc, and, eq, sql } from 'drizzle-orm'
 import * as Deferred from 'effect/Deferred'
@@ -60,7 +60,6 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Path from 'effect/Path'
-import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { KitmanDb, KitmanDbLive } from './db'
@@ -293,7 +292,7 @@ const localStorage = Layer.effect(ObjectStorage)(
 ).pipe(Layer.provide(BunServices.layer))
 
 contract('Evidence against Postgres', () => {
-  const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+  const client = scratchDatabase('verification-store')
   const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client))
 
   // SAFETY: test double; the stores here read only the Run's redactor.

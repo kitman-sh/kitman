@@ -19,7 +19,7 @@ import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
-import { KitmanDb, type KitmanDbValue } from './db'
+import { KitmanDb } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
 import { unsettledStatuses } from './program-run/shared'
@@ -105,7 +105,11 @@ const unsettledLineage = (runId: string) => sql`(
   SELECT lineage.id FROM lineage WHERE ${inArray(sql`lineage.status`, [...unsettledStatuses])}
 )`
 
-const effectiveNetworkHosts = (db: KitmanDbValue, input: RunScope): Effect.Effect<EffectiveNetworkHosts, Error> =>
+/** What `NetworkHostStore.allowed` answers. */
+export const effectiveNetworkHosts = (
+  db: Pick<Transaction, 'select'>,
+  input: RunScope
+): Effect.Effect<EffectiveNetworkHosts, Error> =>
   db
     .select({ host: networkHosts.host, effect: networkHosts.effect, teamId: networkHosts.teamId })
     .from(networkHosts)
@@ -136,6 +140,15 @@ const effectiveNetworkHosts = (db: KitmanDbValue, input: RunScope): Effect.Effec
         }
       })
     )
+
+/** Whose block covers all of `host`, the Workspace's before the Team's; undefined when none does. */
+export const blockingLevelOf = (blocked: EffectiveNetworkHosts['blocked'], host: string) =>
+  (['workspace', 'team'] as const).find(level =>
+    isHostBlocked(
+      blocked.filter(entry => entry.level === level).map(entry => entry.host),
+      host
+    )
+  )
 
 const levelIds = (row: Pick<typeof networkHosts.$inferSelect, 'teamId' | 'runId'>) => ({
   ...(row.teamId === null ? undefined : { teamId: row.teamId }),
@@ -206,39 +219,77 @@ const signalIn = (tx: Transaction, row: typeof networkHosts.$inferSelect) => {
   return tx.execute(sql`SELECT pg_notify('kitman_work_signal_fanout', ${signal}::text)`)
 }
 
+/** Fails unless the scope is in the Workspace and the actor, a person, may change it. */
+export const requireNetworkHostsChangeable = (db: Pick<Transaction, 'select'>, input: NetworkHostChange) =>
+  Effect.gen(function* () {
+    const { workspaceId, actor } = input
+
+    if (actor.actorType !== 'human')
+      return yield* new ApplicationError('forbidden', 'Only a person may change network hosts, never an agent')
+
+    if ('teamId' in input)
+      return yield* requireTeamResourceChangeable(db, { workspaceId, teamId: input.teamId, actor }, 'network hosts')
+
+    if ('runId' in input) {
+      if (input.effect === 'block')
+        return yield* new ApplicationError(
+          'validation_failed',
+          'A Run cannot block a network host; block it for its Team or the Workspace'
+        )
+
+      return yield* requireRunResponder(db, { workspaceId, runId: input.runId, actor }, 'network hosts')
+    }
+
+    if (!managesWorkspace(actor))
+      return yield* new ApplicationError(
+        'forbidden',
+        "Only a Workspace owner or admin may change the Workspace's network hosts"
+      )
+  })
+
+/** Adds a host that the actor may add, audited and signalled as `NetworkHostStore.add` says. */
+export const addNetworkHostIn = (tx: Transaction, input: NetworkHostChange, now: Date) =>
+  Effect.gen(function* () {
+    const [existing] = yield* tx.select().from(networkHosts).where(changedRow(input))
+
+    if (existing !== undefined) return summary(existing)
+
+    const [row] = yield* tx
+      .insert(networkHosts)
+      .values({
+        id: createId(),
+        workspaceId: input.workspaceId,
+        teamId: 'teamId' in input ? input.teamId : null,
+        runId: 'runId' in input ? input.runId : null,
+        host: input.host.toLowerCase(),
+        effect: input.effect ?? 'allow',
+        addedByActorType: input.actor.actorType,
+        addedByActorId: input.actor.actorId,
+        addedAt: now
+      })
+      .onConflictDoNothing()
+      .returning()
+
+    // Another request added it meanwhile, and audited that.
+    if (row === undefined) {
+      const [added] = yield* tx.select().from(networkHosts).where(changedRow(input))
+
+      if (added === undefined) return yield* new ApplicationNotFoundError('Network host not found')
+
+      return summary(added)
+    }
+
+    yield* auditIn(tx, row, input.actor, 'added')
+    yield* signalIn(tx, row)
+
+    return summary(row)
+  })
+
 export const NetworkHostStoreLive = Layer.effect(
   NetworkHostStore,
   Effect.gen(function* () {
     const db = yield* KitmanDb
     const neverBlocked = yield* NeverBlockedHosts
-
-    /** Fails unless the scope is in the Workspace and the actor, a person, may change it. */
-    const requireChangeable = (input: NetworkHostChange) =>
-      Effect.gen(function* () {
-        const { workspaceId, actor } = input
-
-        if (actor.actorType !== 'human')
-          return yield* new ApplicationError('forbidden', 'Only a person may change network hosts, never an agent')
-
-        if ('teamId' in input)
-          return yield* requireTeamResourceChangeable(db, { workspaceId, teamId: input.teamId, actor }, 'network hosts')
-
-        if ('runId' in input) {
-          if (input.effect === 'block')
-            return yield* new ApplicationError(
-              'validation_failed',
-              'A Run cannot block a network host; block it for its Team or the Workspace'
-            )
-
-          return yield* requireRunResponder(db, { workspaceId, runId: input.runId, actor }, 'network hosts')
-        }
-
-        if (!managesWorkspace(actor))
-          return yield* new ApplicationError(
-            'forbidden',
-            "Only a Workspace owner or admin may change the Workspace's network hosts"
-          )
-      })
 
     /** Fails unless the Run is in the Workspace and this fiber's reader may read it. */
     const requireReadableRun = (workspaceId: string, runId: string) =>
@@ -254,7 +305,7 @@ export const NetworkHostStoreLive = Layer.effect(
     return NetworkHostStore.of({
       add: input =>
         Effect.gen(function* () {
-          yield* requireChangeable(input)
+          yield* requireNetworkHostsChangeable(db, input)
 
           if (input.effect === 'block') {
             const refused = unblockableReason(input.host, {
@@ -267,47 +318,11 @@ export const NetworkHostStoreLive = Layer.effect(
 
           const now = yield* currentDate
 
-          return yield* db.transaction(tx =>
-            Effect.gen(function* () {
-              const [existing] = yield* tx.select().from(networkHosts).where(changedRow(input))
-
-              if (existing !== undefined) return summary(existing)
-
-              const [row] = yield* tx
-                .insert(networkHosts)
-                .values({
-                  id: createId(),
-                  workspaceId: input.workspaceId,
-                  teamId: 'teamId' in input ? input.teamId : null,
-                  runId: 'runId' in input ? input.runId : null,
-                  host: input.host.toLowerCase(),
-                  effect: input.effect ?? 'allow',
-                  addedByActorType: input.actor.actorType,
-                  addedByActorId: input.actor.actorId,
-                  addedAt: now
-                })
-                .onConflictDoNothing()
-                .returning()
-
-              // Another request added it meanwhile, and audited that.
-              if (row === undefined) {
-                const [added] = yield* tx.select().from(networkHosts).where(changedRow(input))
-
-                if (added === undefined) return yield* new ApplicationNotFoundError('Network host not found')
-
-                return summary(added)
-              }
-
-              yield* auditIn(tx, row, input.actor, 'added')
-              yield* signalIn(tx, row)
-
-              return summary(row)
-            })
-          )
+          return yield* db.transaction(tx => addNetworkHostIn(tx, input, now))
         }),
       remove: input =>
         Effect.gen(function* () {
-          yield* requireChangeable(input)
+          yield* requireNetworkHostsChangeable(db, input)
 
           yield* db.transaction(tx =>
             Effect.gen(function* () {

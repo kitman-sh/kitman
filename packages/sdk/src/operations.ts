@@ -2896,6 +2896,41 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runners']
   },
   {
+    name: 'listRunnerLogins',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'listLogins'],
+    tags: ['runners'],
+    summary:
+      "The subscription logins a personal Runner's machine keeps: the kind of each and when its owner accepted its risk, never the login."
+  },
+  {
+    name: 'setRunnerLogin',
+    parameters: ['runnerId', 'harness', 'input'],
+    namespacePath: ['runners', 'setLogin'],
+    tags: ['runners'],
+    summary:
+      'Record that your personal Runner keeps your subscription login. `kitman runner login add` on its machine does this once you accept the risk; it never sends the login.',
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: 'This operation records that a person accepted what a subscription login on their Runner risks.'
+    }
+  },
+  {
+    name: 'removeRunnerLogin',
+    parameters: ['runnerId', 'harness'],
+    namespacePath: ['runners', 'removeLogin'],
+    tags: ['runners'],
+    summary:
+      "Forget that your personal Runner keeps your subscription login. `kitman runner login remove` on its machine does this and deletes the login's file.",
+    destructive: true,
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'authority',
+      reason: "This operation removes the record of a Runner's subscription login."
+    }
+  },
+  {
     name: 'attachRunnerWorkspace',
     parameters: ['runnerId', 'input'],
     namespacePath: ['runners', 'attachWorkspace'],

@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import type { ResourcePool } from '@kitman/core'
 import { agentWorkClaimable, eligibleRunnerOnline, KitmanDb, ProgramRunStore } from '@kitman/application'
 import { deployedLoop } from '@kitman/application/deployed-loop'
@@ -29,6 +29,7 @@ import {
   users,
   workUnits
 } from '@kitman/db'
+import { scratchDatabaseUrl } from '@kitman/db/migration-test-support'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { type KitmanClientError, KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import { and, eq, sql } from 'drizzle-orm'
@@ -71,17 +72,22 @@ const laptop = `${id}-laptop`
 
 const replica = `${laptop}-replica`
 
+// Of its own: it sweeps the leases of every Workspace.
 const runtime = ManagedRuntime.make(
-  Layer.merge(AppLayer, AppConfigLive).pipe(
-    Layer.provide(
-      ConfigProvider.layer(
-        ConfigProvider.fromUnknown({
-          POSTGRES_URL: testPostgresUrl ?? 'postgres://unused',
-          BETTER_AUTH_SECRET: testBetterAuthSecret,
-          BETTER_AUTH_URL: 'http://localhost:3000',
-          KITMAN_CREDENTIAL_ENCRYPTION_KEY: `${id}-credential-key`,
-          KITMAN_ASSET_LOCAL_DIR: `${tmpdir()}/${id}-assets`
-        })
+  Layer.unwrap(
+    Effect.map(scratchDatabaseUrl('runner-workspace-attachment'), url =>
+      Layer.merge(AppLayer, AppConfigLive).pipe(
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              POSTGRES_URL: url,
+              BETTER_AUTH_SECRET: testBetterAuthSecret,
+              BETTER_AUTH_URL: 'http://localhost:3000',
+              KITMAN_CREDENTIAL_ENCRYPTION_KEY: `${id}-credential-key`,
+              KITMAN_ASSET_LOCAL_DIR: `${tmpdir()}/${id}-assets`
+            })
+          )
+        )
       )
     )
   )
@@ -482,6 +488,8 @@ const seed = write(db =>
 )
 
 contract('Attaching a personal Runner to another Workspace on real PostgreSQL', () => {
+  afterAll(() => runtime.dispose())
+
   beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
 
   it.effect('only its owner attaches it, to a Workspace they are a member of, and it is then found there', () =>
@@ -1421,6 +1429,49 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
           )
         ).toEqual([{ actorId: ada, metadata: { harness: 'antigravity', models: ['', 'gemini-pro'] } }])
       })
+  )
+
+  it.effect("records its owner's Claude login by kind and date alone, until they remove it or it changes hands", () =>
+    Effect.gen(function* () {
+      const logins = Effect.map(as(ada).listRunnerLogins(laptop), list => list.items)
+      const setup = yield* as(ada).setRunnerLogin(laptop, 'claude', { kind: 'setup_token' })
+
+      expect(setup).toEqual({ harness: 'claude', kind: 'setup_token', acceptedAt: expect.any(String) })
+      expect(yield* logins).toEqual([setup])
+
+      const normal = yield* as(ada).setRunnerLogin(laptop, 'claude', { kind: 'normal' })
+      expect(yield* logins).toEqual([normal])
+
+      // Bob is an admin, but the login is Ada's.
+      for (const other of [bob, eve]) {
+        expect(yield* refusal(as(other).setRunnerLogin(laptop, 'claude', { kind: 'normal' }))).toMatchObject({
+          status: 403
+        })
+        expect(yield* refusal(as(other).removeRunnerLogin(laptop, 'claude'))).toMatchObject({ status: 403 })
+      }
+
+      expect(yield* refusal(as(ada).setRunnerLogin(laptop, 'codex', { kind: 'normal' }))).toMatchObject({ status: 400 })
+
+      expect(yield* as(ada).removeRunnerLogin(laptop, 'claude')).toEqual({ removed: true })
+      expect(yield* as(ada).removeRunnerLogin(laptop, 'claude')).toEqual({ removed: false })
+      expect(yield* logins).toEqual([])
+
+      yield* as(ada).setRunnerLogin(laptop, 'claude', { kind: 'setup_token' })
+      yield* as(ada).rescopeRunner(laptop, {
+        ownership: { kind: 'personal', ownerUserId: ada, teamAccess: 'all' }
+      })
+      expect(yield* logins).toHaveLength(1)
+
+      yield* as(bob).rescopeRunner(laptop, { ownership: { kind: 'workspace', teamAccess: 'all' } })
+      expect((yield* as(bob).listRunnerLogins(laptop)).items).toEqual([])
+      expect(yield* refusal(as(bob).setRunnerLogin(laptop, 'claude', { kind: 'normal' }))).toMatchObject({
+        status: 409,
+        message: expect.stringContaining('Shared Runners use API keys')
+      })
+
+      yield* as(bob).rescopeRunner(laptop, { ownership: { kind: 'personal', ownerUserId: ada, teamAccess: 'all' } })
+      expect(yield* logins).toEqual([])
+    })
   )
 
   it.effect('removing the Runner removes its attachments', () =>

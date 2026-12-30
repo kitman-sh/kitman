@@ -69,6 +69,26 @@ Your Runner runs each agent Step, and the checks that test its work, in `srt`, a
 
 Kitman never copies, swaps or renews a Claude subscription login. To run Claude Code Steps on your subscription, run `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` to its token in the Runner's environment. Only Claude Code Steps get it, unchanged, and in `srt` their connections to Anthropic are not opened. A check or command whose Secrets include `CLAUDE_CODE_OAUTH_TOKEN` fails before it runs. The agent can read that token, so someone who steals it can spend your subscription until the token expires, a year after you made it, or is revoked. With `ANTHROPIC_API_KEY` set, a Step gets only the API key instead, which a sandboxed agent holds as a reference and cannot read. A sandboxed agent cannot read `~/.claude/.credentials.json`, so on Linux a Runner with only that login does not offer Claude Code while its agents run in `srt`. In the `host` sandbox, and on macOS, where Claude Code keeps its login in the Keychain, a Step uses your own login in place. An OpenCode Step in the `host` sandbox also reads your own OpenCode login in place, with any Claude subscription in it. If a Step loses its login while it runs, Kitman starts it again from its last checkpoint, up to 3 times, and says why in the Run.
 
+#### Keep a Claude login on your Runner
+
+You can also put your Claude subscription login on your personal Runner itself. No Step uses it yet, so Claude Code Steps still need the token above. On the Runner's machine:
+
+```sh
+kitman runner login add claude <runner>
+```
+
+Kitman first says what that means, and stores nothing until you answer yes:
+
+- The code of a project the Runner works on can read the login, and could send it to any address on the list of hosts that work may reach.
+- A thief could use your subscription until you revoke the login.
+- It gives them nothing else of Kitman or of your computer.
+
+Then paste the token that `claude setup-token` prints. That login is made for scripts, and cannot open the connections to your mail and files that your Claude account has. A normal login works too: name Claude Code's own file with `--login-file ~/.claude/.credentials.json`.
+
+The login stays in a file that only your user reads. Kitman gets that the Runner has one, its kind and when you accepted, never the login, and does not renew it. `kitman runner login list <runner>` shows the kind and date. `kitman runner login remove claude <runner>` deletes the file and Kitman's record, and says how to revoke the login at Anthropic, which deleting it does not do. A shared Runner takes no subscription login: use an API key there.
+
+#### What the sandbox cannot reach
+
 `srt` cannot reach Unix sockets or the host's loopback, so tests that need docker, an SSH agent or a database on your machine cannot run in a Step or a check, apart from the Postgres a repository's `kitman.config.ts` gives its checks (below). Checks run with `KITMAN_CHECK_SANDBOX` set, so a repository's tests can skip those. A Runner offers no Codex while its agents run in `srt`.
 
 In `srt` and `docker` a check reaches Kitman, package registries and the repository's git host; in `vm` it reaches [more](#what-a-virtual-machine-reaches). Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team, or to the whole Workspace, in **Settings → Agent boundaries → Network hosts**, which lists every allowed and blocked host with its level, who approved it and when. The CLI does the same:
@@ -86,6 +106,8 @@ kitman network-host add docs.example.com --run <run>
 kitman network-host list --run <run>
 kitman network-host remove docs.example.com --run <run>
 ```
+
+An agent Step in `vm` can ask for a host it was refused, with a reason, and goes on with other work. Its Run then shows a Question that only a person can answer: allow the host for this Run, this Team or this Workspace, by the rules above, or refuse it. The Question closes when the Run settles.
 
 A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a Run's, a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. Neither a repository nor a Run can block. Kitman's own hosts can't be blocked, nor can the model hosts of the Harnesses your Runners offer: Kitman refuses and says why. For a Harness that works with many model providers, such as Pi, that is every provider Kitman supports in it. Remove a block of a model host before you add a Harness that needs it.
 

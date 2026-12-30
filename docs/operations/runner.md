@@ -320,7 +320,8 @@ What it decides:
 - **A refused program is told why.** Where it named a host over TLS or HTTP that is not
   listed, is blocked or has an address it may not reach, Egress answers its request with a 403 and
   sends nothing on. The text names the host, says whether it is not listed or which level
-  blocks it, and where a person can allow it; the header `Kitman-Blocked-Host` has the
+  blocks it, and where a person can allow it. To an agent Step it says instead to ask with
+  `request_network_host`, where the Step has it, and go on with other work; the header `Kitman-Blocked-Host` has the
   host. Over TLS, Egress presents a certificate for that host from the Runner's
   authority, the one the Environment was given to trust. A program with a trust store of
   its own sees a certificate error instead. Every other refusal closes the connection.
@@ -1256,6 +1257,14 @@ its Output with `submit_output`; the Runner never reads a result from terminal o
 `skills`, `search_run_files`, `test_failures`, `vision_record`, `check_output`, `run_file`, `attach_file`) and never reads the auth store, so a Step reaches Kitman only with its own credential and has no Code
 Mode of Kitman's.
 
+The Runner names the sandbox in `KITMAN_STEP_SANDBOX`, and in `vm` `kitman mcp run` also serves
+`request_network_host({ host, reason })`. It answers at once with `requested`, `already_allowed`, `refused`, or `blocked`
+and the level, and never parks the Step. Kitman asks a person on the Run, once for each host, and steers the answer to
+each agent that asked; a parked one gets it as it goes on. Hosts that overlap count as one, such as `*.example.com` and
+`docs.example.com`, or a host with and without a port. A Run has at most 10 such Questions open; Kitman refuses another
+with `too_many_network_host_questions`. Kitman answers `not_available` for a Step whose Runner did not report that it started in `vm`, and for one that may
+ask nobody.
+
 OpenCode offers these tools through its own Code Mode, so its session records one `execute` call and nothing of what
 the script in it calls until it ends. While that call runs, the Runner's heartbeat says whether the Step waits on a
 Question, and two park checks in a row that find one open park the Step, however the script made the call. Once the call
@@ -1492,6 +1501,20 @@ srt denies `~/.claude/.credentials.json`. On Linux, a Runner whose agents run in
 offer Claude Code, nor does one with no login at all: `kitman runner doctor` and the Runners page say it has no login it
 can use, and to run `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` for the Runner. On `host`, Claude Code uses the owner's own login
 in place.
+
+#### A login kept on the Runner
+
+`kitman runner login add claude [<runner>]`, on the Runner's machine, puts the owner's own Claude login on their personal
+Runner once they accept what it risks. No Step uses it yet; the token above is what Claude Code Steps sign in with.
+
+- The login is in `logins/<runner id>/claude.json` in the Runner's data directory, with mode 0600 in a directory with mode 0700. srt denies the data directory.
+- It is the token of `claude setup-token`, or, with `--login-file`, the login in a `.credentials.json` of Claude Code,
+  without the MCP servers' tokens that file may hold.
+- Kitman's `runner_logins` has the Runner, the kind and when the owner accepted. The login is in no request to Kitman.
+- Only the owner, in person, adds or removes one. A shared Runner is refused. The record ends when the Runner changes
+  owner or stops being personal; the file stays on the machine until `remove` deletes it there.
+- `kitman runner login list` says when the file and the record disagree. `remove` deletes the file first, so it works
+  for a Runner Kitman no longer has too, by its id. The login itself works until its owner revokes it at Anthropic.
 
 #### Secret references in srt
 

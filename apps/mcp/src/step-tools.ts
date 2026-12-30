@@ -1,12 +1,14 @@
 import {
   type CheckTestFailuresResult,
   isStoredCompressed,
+  type NetworkHostRequested,
   type QuestionOption,
   recommendationProblem,
   type RunFileSearchResult,
   splitEntriesProblem,
   type SplitEntry,
   runFileContentType,
+  type RunnerExecutionBackend,
   stepCredentialAttemptId,
   type Question,
   type RunFilePartUrl,
@@ -49,6 +51,8 @@ export type StepToolsInput = {
   readonly stepCredential: string
   /** A tool-less agent's: its brief and its Output, and nothing else. */
   readonly outputOnly?: boolean
+  /** What the Step runs in, as its Runner says; only in `vm` can the agent ask for a host. */
+  readonly sandbox?: RunnerExecutionBackend
   readonly fetch?: (input: URL, init: RequestInit) => Promise<Response>
   /** How often at most `ask` checks for the answer; 2 seconds by default. */
   readonly answerPollInterval?: Duration.Input
@@ -247,6 +251,41 @@ const splitEntries = (split: JsonValue): SplitEntry[] =>
           : { title: '', promise: '', criteria: [] }
       )
     : []
+
+const RequestNetworkHostArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    host: {
+      type: 'string',
+      minLength: 1,
+      description:
+        'The host as the refusal names it, such as docs.example.com: no scheme or path. `*.example.com` asks for its subdomains, and `:8443` at the end for one port alone.'
+    },
+    reason: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 1000,
+      description: 'What you need from it, for the person who decides, in one or two sentences.'
+    }
+  },
+  required: ['host', 'reason'],
+  additionalProperties: false
+}
+
+const requestedHostText = (host: string, answer: NetworkHostRequested) => {
+  switch (answer.result) {
+    case 'requested':
+      return `A person is asked to allow ${host}. Do not wait: go on with other work. A note tells you the answer.`
+    case 'already_allowed':
+      return `You may already reach ${host}. Try it again; a host allowed a moment ago can take a few seconds.`
+    case 'blocked':
+      return `The ${answer.level === 'team' ? 'Team' : 'Workspace'} blocks ${host}, so nobody was asked. Go on without it.`
+    case 'refused':
+      return `A person refused ${host} for this Run. Go on without it.`
+    case 'not_available':
+      return 'This Step cannot ask for a host. Go on without it.'
+  }
+}
 
 const AttachFileArguments: JsonObject = {
   type: 'object',
@@ -627,6 +666,35 @@ export function registerStepTools(
         : run(Effect.succeed(failure(`Question not asked. ${refused}`)))
     }
   )
+
+  if (input.sandbox === 'vm')
+    server.registerTool(
+      'request_network_host',
+      {
+        description:
+          'Ask a person to let you reach a host that Kitman refused you. It answers at once and never waits for the person: go on with other work, and a note tells you their answer. Ask once for each host, and only for one the work needs. A host on a private network can be opened only in the kitman.config.ts of the repository, not here.',
+        inputSchema: adapt(RequestNetworkHostArguments),
+        outputSchema: adapt(AnyResult),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
+      },
+      args => {
+        const host = RuntimeType.isString(args.host) ? args.host : ''
+
+        return run(
+          Effect.map(
+            request<NetworkHostRequested>('/network-hosts', {
+              host,
+              reason: RuntimeType.isString(args.reason) ? args.reason : ''
+            }),
+            answer => {
+              const told = { ...answer, next: requestedHostText(host, answer) }
+
+              return { ...text(encodeJsonStringSync(told)), structuredContent: told }
+            }
+          )
+        )
+      }
+    )
 
   const loaded = new Set<string>()
   const skillsDir = input.skillsDir

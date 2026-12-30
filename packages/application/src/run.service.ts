@@ -7,6 +7,8 @@ import {
   createId,
   type LiveEventPayload,
   LiveEventTypes,
+  type NetworkHostRequest,
+  type NetworkHostRequested,
   type Run,
   type Question,
   type QuestionAdvice,
@@ -65,6 +67,7 @@ import { KitmanDb } from './db'
 import { lockEventWaits } from './event-waits'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { isJudgement } from './oversight'
+import { requestNetworkHostIn } from './network-host-requests'
 import type { RunFileScope } from './run-file.store'
 import { settleAgentStep, type Transaction } from './program-journal'
 import { humanOnlyClass } from './program-run/human-only'
@@ -132,6 +135,10 @@ export interface RunServiceValue {
   ) => Effect.Effect<void, Error>
   /** An agent's Question from its StepAttempt, put on the Run for a human to answer. */
   readonly askFromStep?: (input: StepCredentialInput & StepQuestion) => Effect.Effect<Question, Error>
+  /** Asks a person to let the agent's Environment reach a host, answering at once; the Step works on. */
+  readonly requestNetworkHost?: (
+    input: StepCredentialInput & NetworkHostRequest
+  ) => Effect.Effect<NetworkHostRequested, Error>
   /**
    * Records on the StepAttempt an operation the Kitman API refused it as needing a person or a wider grant, so a
    * Question it asks afterwards is human-only.
@@ -999,6 +1006,14 @@ export const RunServiceLive = Layer.effect(
               return yield* putStepQuestion(tx, run, row, input, { id, waitId: `${row.id}:${id}` }, now)
             })
           )
+        }).pipe(noticed),
+      requestNetworkHost: ({ host, reason, ...credentialed }) =>
+        Effect.gen(function* () {
+          const row = yield* runningAttempt(credentialed)
+          const request = { host, reason: yield* withoutSecretsOf(row.runId, reason) }
+          const now = yield* currentDate
+
+          return yield* db.transaction(tx => requestNetworkHostIn(tx, row, request, now))
         }).pipe(noticed),
       recordStepRefusal: input =>
         Effect.gen(function* () {

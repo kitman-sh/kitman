@@ -35438,6 +35438,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
 "RunnerRpcError",
@@ -35828,6 +35829,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
 "RunnerRpcError",
@@ -57650,6 +57652,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
 "RunnerRpcError",
@@ -58040,6 +58043,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
 "RunnerRpcError",
@@ -69055,6 +69059,58 @@ true
 "reason",
 "until",
 "since"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"items"
+],
+"additionalProperties": false
+},
+"listRunnerLogins.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"runnerId"
+],
+"properties": {
+"runnerId": {
+"type": "string"
+}
+}
+},
+"listRunnerLogins.output": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"setup_token",
+"normal"
+]
+},
+"acceptedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"harness",
+"kind",
+"acceptedAt"
 ],
 "additionalProperties": false
 }
@@ -89384,6 +89440,7 @@ false
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
 "RunnerRpcError",
@@ -89845,6 +89902,7 @@ false
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
 "RunnerRpcError",
@@ -101631,6 +101689,34 @@ true
 }
 },
 "removeRunner.output": {
+"type": "object",
+"properties": {
+"removed": {
+"type": "boolean"
+}
+},
+"required": [
+"removed"
+],
+"additionalProperties": false
+},
+"removeRunnerLogin.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"runnerId",
+"harness"
+],
+"properties": {
+"runnerId": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+}
+}
+},
+"removeRunnerLogin.output": {
 "type": "object",
 "properties": {
 "removed": {
@@ -117383,6 +117469,67 @@ null
 "automaticUpdates",
 "createdAt",
 "updatedAt"
+],
+"additionalProperties": false
+},
+"setRunnerLogin.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"runnerId",
+"harness",
+"input"
+],
+"properties": {
+"runnerId": {
+"type": "string"
+},
+"harness": {
+"type": "string"
+},
+"input": {
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"setup_token",
+"normal"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+}
+}
+},
+"setRunnerLogin.output": {
+"type": "object",
+"properties": {
+"harness": {
+"type": "string",
+"enum": [
+"claude"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"setup_token",
+"normal"
+]
+},
+"acceptedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"harness",
+"kind",
+"acceptedAt"
 ],
 "additionalProperties": false
 },
