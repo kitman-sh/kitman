@@ -24,19 +24,62 @@ git_reason() {
   bare="$(printf '%s' "$repo" | sed -E 's#(://)[^/ ]+@#\1#')"
   bare_no_query="${bare%%\?*}"
   said="$(
-    tr -d '\r' <"$work/clone.log" \
+    tr '\r' '\n' <"$work/clone.log" \
       | sed -E '/^[[:space:]]*Please make sure you have the correct access rights/d; /^[[:space:]]*and the repository exists\.[[:space:]]*$/d'
   )"
   filtered="$(printf '%s\n' "$said" | grep -E '(^|[[:space:]])(fatal:|error:)|[Pp]ermission denied' || true)"
   if [ -n "$filtered" ]; then
     said="$filtered"
   fi
-  said="$(printf '%s' "$said" | tr -s '\n' ' ' | sed -E 's/^ +//; s/ +$//')"
+  said="$(printf '%s' "$said" | tr -s '\n' ' ' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
   if [ -n "$repo" ]; then said="${said//"$repo"/kitman.deployRepo}"; fi
   if [ -n "$bare" ]; then said="${said//"$bare"/kitman.deployRepo}"; fi
   if [ -n "$bare_no_query" ]; then said="${said//"$bare_no_query"/kitman.deployRepo}"; fi
-  printf '%s' "$said" \
-    | sed -E 's#[^][:space:]'"'"'"()<>[;,]*(:\/\/|@|\?)[^][:space:]'"'"'"()<>[;,]*[^][:space:]'"'"'"()<>[;,:]:([[:space:]]|$)#[redacted]:\2#g; s#[^][:space:]'"'"'"()<>[;,]*(:\/\/|@|\?)[^][:space:]'"'"'"()<>[;,]*#[redacted]#g'
+  printf '%s' "$said" | awk -v sq="'" '
+    function closes(opener, closer) {
+      return (opener == sq && closer == sq) ||
+             (opener == "\"" && closer == "\"") ||
+             (opener == "(" && closer == ")") ||
+             (opener == "<" && closer == ">")
+    }
+    {
+      for (i = 1; i <= NF; i++) {
+        tok = $i
+        if (tok ~ /:\/\/|@|\?/) {
+          lead = ""
+          trail = ""
+          while (length(tok) > 0) {
+            c = substr(tok, 1, 1)
+            if (c == sq || c == "\"" || c == "(" || c == "<") {
+              lead = lead c
+              tok = substr(tok, 2)
+            } else {
+              break
+            }
+          }
+          lead_rem = lead
+          while (length(tok) > 0) {
+            c = substr(tok, length(tok), 1)
+            if (c == ":" || c == "," || c == ";") {
+              trail = c trail
+              tok = substr(tok, 1, length(tok) - 1)
+            } else if (length(lead_rem) > 0 && closes(substr(lead_rem, 1, 1), c)) {
+              trail = c trail
+              lead_rem = substr(lead_rem, 2)
+              tok = substr(tok, 1, length(tok) - 1)
+            } else {
+              break
+            }
+          }
+          if (length(lead_rem) > 0) {
+            lead = substr(lead, 1, length(lead) - length(lead_rem))
+          }
+          $i = lead "[redacted]" trail
+        }
+        printf "%s%s", (i > 1 ? " " : ""), $i
+      }
+    }
+  '
 }
 
 clone_status=0

@@ -167,3 +167,66 @@ test('reports git exit code without a trailing colon when git writes no reason',
   expect(exitCode).toBe(1)
   expect(last).toBe('kitman-deploy: failed could not clone kitman.deployRepo: git exited 7')
 })
+
+test('redacts IPv6 URLs and tokens containing ;, ,, (), or " without leaking substrings', () => {
+  const { exitCode, last } = run({
+    configured: false,
+    deploys: 'exit 0',
+    repo: 'https://bot:hunter2@127.0.0.1:1/acme/deployer.git',
+    fakeGitClone: [
+      `echo "fatal: unable to connect to https://[2001:db8::1]:8443/org/secret.git" >&2`,
+      `echo "fatal: unable to connect to ssh://bot:pw@[::1]:22/org/secret.git" >&2`,
+      `echo "fatal: failed 'https://[fe80::1%eth0]/secret'" >&2`,
+      `echo "error: bad https://cdn.example/path?a=1;b=secret and https://cdn.example/path?a=1,b=secret2" >&2`,
+      `echo "error: bad 'https://h/o/r.git/?tok=sec;x=leak' and https://user:pa;secret3;pw@evil.example/repo.git" >&2`,
+      `echo 'error: bad https://user:p(secret4)pw@evil.example/repo.git and https://evil.example/r?a="secret5"' >&2`,
+      `echo 'fatal: wrapped ('"'"'https://evil.example/r?a=1'"'"'), and "https://evil.example/r?b=2":' >&2`,
+      'exit 128'
+    ].join('\n')
+  })
+
+  expect(exitCode).toBe(1)
+  expect(last).toBe(
+    `kitman-deploy: failed could not clone kitman.deployRepo: git exited 128: fatal: unable to connect to [redacted] fatal: unable to connect to [redacted] fatal: failed '[redacted]' error: bad [redacted] and [redacted] error: bad '[redacted]' and [redacted] error: bad [redacted] and [redacted] fatal: wrapped ('[redacted]'), and "[redacted]":`
+  )
+
+  for (const forbidden of [
+    '2001:db8',
+    '::1',
+    'fe80',
+    'org/secret',
+    'secret',
+    'leak',
+    'evil.example',
+    'cdn.example',
+    '://',
+    '@',
+    '?'
+  ]) {
+    expect(last).not.toContain(forbidden)
+  }
+})
+
+test('splits CR-separated progress lines and trims tab-only stderr', () => {
+  const withCr = run({
+    configured: true,
+    deploys: 'exit 0',
+    fakeGitClone: `printf "Cloning into 'repo'...\\rremote: Enumerating objects: 10\\rfatal: early EOF\\n" >&2; exit 128`
+  })
+
+  expect(withCr).toEqual({
+    exitCode: 1,
+    last: 'kitman-deploy: failed could not clone kitman.deployRepo: git exited 128: fatal: early EOF'
+  })
+
+  const tabOnly = run({
+    configured: true,
+    deploys: 'exit 0',
+    fakeGitClone: `printf "   \\n\\t\\n" >&2; exit 9`
+  })
+
+  expect(tabOnly).toEqual({
+    exitCode: 1,
+    last: 'kitman-deploy: failed could not clone kitman.deployRepo: git exited 9'
+  })
+})
