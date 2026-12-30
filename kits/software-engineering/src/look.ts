@@ -87,7 +87,7 @@ const Target = Schema.Union([
     id: TargetId,
     locator: Locator,
     expect: Schema.Literal('absent'),
-    removedFile: Schema.String.annotate({
+    removedFile: Schema.String.check(Schema.isMinLength(1)).annotate({
       description: "The file, from the repository's root, whose deletion in this change removes the target."
     })
   })
@@ -282,10 +282,12 @@ const pairFindings = (name: string, pair: LookPair, isAbsent: boolean): readonly
   }
 }
 
-const seenChecks: ReadonlySet<string> = new Set(['judged', 'not_found', 'should_be_absent'])
+const seenChecks: ReadonlySet<string> = new Set(['judged', 'not_found', 'should_be_absent', 'tool_failed'])
+
+const surfaceChecks: ReadonlySet<string> = new Set(['not_up', 'capture_failed'])
 
 /** The open findings on what this Look could not see again, which it therefore does not end. */
-const unseenAgain = (open: readonly MergedFinding[], pairs: readonly LookPair[]) => {
+const unseenAgain = (open: readonly MergedFinding[], pairs: readonly LookPair[], outcome: SurfaceLook['outcome']) => {
   const seen = new Set(
     pairs.flatMap(pair =>
       pair.after !== undefined || pair.cause === 'not_found' || pair.cause === 'expected_absent' ? [spotOf(pair)] : []
@@ -293,7 +295,11 @@ const unseenAgain = (open: readonly MergedFinding[], pairs: readonly LookPair[])
   )
 
   return open.filter(({ subject }) => {
-    if (subject?.target === undefined || !seenChecks.has(subject.check)) return false
+    if (subject === undefined) return false
+
+    if (subject.target === undefined) return outcome === 'unsupported' && surfaceChecks.has(subject.check)
+
+    if (!seenChecks.has(subject.check)) return false
     const { target, variant } = subject
 
     return variant === undefined
@@ -481,7 +487,7 @@ export const surfaceLooked = step('surfaceLooked', {
         outcome,
         reason: why,
         pairs,
-        findings: mergeFindings({ look: [...findings, ...unseenAgain(open, pairs)] }),
+        findings: mergeFindings({ look: [...findings, ...unseenAgain(open, pairs, outcome)] }),
         ...absenceUnproven
       })
 
@@ -498,7 +504,7 @@ export const surfaceLooked = step('surfaceLooked', {
               'major',
               { surface: name },
               {
-                detail: `The Surface ${name} did not come up at the stage ${stage}: ${problem.slice(0, 600)}`,
+                detail: `The Surface ${name} did not come up at the stage ${stage}: ${problem.replaceAll(/\s+/gu, ' ').trim().slice(0, 600)}`,
                 cause: `not_up at ${stage}`
               }
             )

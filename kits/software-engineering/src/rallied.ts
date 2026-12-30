@@ -365,7 +365,8 @@ const reboundHead = (
   })
 
 /** A Look that captured nothing of a Surface ends no finding on it. */
-const endsFindings = ({ outcome }: SurfaceLook) => outcome !== 'no-targets' && outcome !== 'no-capture'
+const endsFindings = ({ outcome }: SurfaceLook) =>
+  outcome !== 'no-targets' && outcome !== 'no-capture' && outcome !== 'unsupported'
 
 /**
  * Looks at each of `changed`, the Surfaces the change touches between the two commits the round pinned. The room left

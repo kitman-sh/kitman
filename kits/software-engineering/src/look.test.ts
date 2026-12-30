@@ -335,6 +335,84 @@ describe("Look in Build's rally", () => {
       expect(outputOf(run).findings?.map(({ severity }) => severity)).toEqual(['blocker', 'minor'])
     }))
 
+  test('keeps a tool_failed major open when a later Look returns upload_refused or unsupported', () =>
+    Effect.gen(function* () {
+      let refusedCalls = 0
+
+      const refused = yield* built({
+        declared: { variants: ['desktop'] },
+        named: named(present('settings'), present('inbox')),
+        head: call => shooting({ settings: ++refusedCalls === 1 ? 'tool_failed' : 'upload_refused' })(call),
+        more: { input: { words: 'Change the settings page', outcome: 'feature', land: false, maxRounds: 2 } }
+      })
+
+      expect(outputOf(refused.run).settled).toBe(false)
+      expect(outputOf(refused.run).findings?.map(({ id, severity }) => [id, severity])).toEqual([
+        ['surface:web/settings/desktop/tool_failed', 'major'],
+        ['surface:web/settings/desktop/upload_refused', 'minor']
+      ])
+
+      let unsupportedCalls = 0
+
+      const unsupported = yield* built({
+        declared: { variants: ['desktop'] },
+        named: named(present('settings'), present('inbox')),
+        head: call =>
+          ++unsupportedCalls === 1
+            ? shooting({ settings: 'tool_failed' })(call)
+            : shooting({ settings: 'unsupported', inbox: 'unsupported' })(call),
+        more: { input: { words: 'Change the settings page', outcome: 'feature', land: false, maxRounds: 2 } }
+      })
+
+      expect(outputOf(unsupported.run).settled).toBe(false)
+      expect(outputOf(unsupported.run).findings?.map(({ id, severity }) => [id, severity])).toEqual([
+        ['surface:web/settings/desktop/tool_failed', 'major']
+      ])
+    }))
+
+  test('keeps not_up and capture_failed majors open when a later Look is unsupported, and collapses newlines in not_up detail', () =>
+    Effect.gen(function* () {
+      const multiline = yield* oneRound({
+        more: { broughtUp: { web: { stage: 'ready', problem: 'line one\nline two\r\n  line three' } } }
+      })
+
+      expect(multiline.raised).toEqual([['surface:web/*/*/not_up', 'major']])
+      expect(multiline.look.findings[0]?.detail).toContain('line one line two line three')
+      expect(multiline.look.findings[0]?.detail).not.toContain('\n')
+
+      const notUp = yield* built({
+        declared: { variants: ['desktop'] },
+        head: shooting({ settings: 'unsupported' }),
+        more: {
+          input: {
+            words: 'Change the settings page',
+            outcome: 'feature',
+            land: false,
+            maxRounds: 1,
+            earlier: multiline.look.findings
+          }
+        }
+      })
+
+      expect(outputOf(notUp.run).settled).toBe(false)
+      expect(outputOf(notUp.run).findings?.map(({ id, severity }) => [id, severity])).toEqual([
+        ['surface:web/*/*/not_up', 'major']
+      ])
+
+      let failedCalls = 0
+
+      const failed = yield* built({
+        declared: { variants: ['desktop'] },
+        head: call => shooting({ settings: ++failedCalls === 1 ? 'tool_failed' : 'unsupported' })(call),
+        more: { input: { words: 'Change the settings page', outcome: 'feature', land: false, maxRounds: 2 } }
+      })
+
+      expect(outputOf(failed.run).settled).toBe(false)
+      expect(outputOf(failed.run).findings?.map(({ id, severity }) => [id, severity])).toEqual([
+        ['surface:web/*/*/capture_failed', 'major']
+      ])
+    }))
+
   test('takes taste as a minor, however severe the looker calls it', () =>
     Effect.gen(function* () {
       const { look, output } = yield* oneRound({ judged: [{ ...overflowing('major'), kind: 'guide_rule' }] })
