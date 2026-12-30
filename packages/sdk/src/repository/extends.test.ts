@@ -7,9 +7,11 @@ import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
+import { digestSha256 } from '@kitman/core/crypto'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
-import { GitSourceLocation } from '../build/fetch'
+import { DeclarationsInvalid, GitSourceLocation, readTree, readTreeWithModes } from '../build/fetch'
 import { evaluateRepositoryConfig, RepositoryConfigInvalid, resolveRepositoryConfig } from './evaluate'
+import { fetchExtended, type ExtendsEntry } from './extends'
 
 const sdkImport = "import { defineRepository } from '@kitman-sh/sdk/repository'\n"
 
@@ -18,15 +20,25 @@ const pinnedImage = `ghcr.io/acme/dev@sha256:${'a'.repeat(64)}`
 const config = (value: string) => `${sdkImport}export default defineRepository(${value})\n`
 
 /** Writes `files` under a new directory in `base` and returns it. */
-const tree = (base: string, name: string, files: Readonly<Record<string, string>>) =>
+const tree = (
+  base: string,
+  name: string,
+  files: Readonly<Record<string, string>>,
+  modes?: Readonly<Record<string, number>>
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const root = path.join(base, name)
 
     for (const [file, content] of Object.entries(files)) {
-      yield* fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true })
-      yield* fs.writeFileString(path.join(root, file), content)
+      const target = path.join(root, file)
+
+      yield* fs.makeDirectory(path.dirname(target), { recursive: true })
+      yield* fs.writeFileString(target, content)
+      const mode = modes?.[file]
+
+      if (mode !== undefined) yield* fs.chmod(target, mode)
     }
 
     return root
@@ -60,9 +72,9 @@ const git = (cwd: string, ...args: string[]) =>
   )
 
 /** A git repository of `files` whose one commit is tagged `v2.1.0` and is the tip of the branch `main`. */
-const repository = (base: string, files: Readonly<Record<string, string>>) =>
+const repository = (base: string, files: Readonly<Record<string, string>>, modes?: Readonly<Record<string, number>>) =>
   Effect.gen(function* () {
-    const root = yield* tree(base, 'presets', files)
+    const root = yield* tree(base, 'presets', files, modes)
 
     yield* git(root, 'init', '--quiet', '--initial-branch', 'main')
     yield* git(root, 'add', '.')
@@ -73,10 +85,10 @@ const repository = (base: string, files: Readonly<Record<string, string>>) =>
   })
 
 /** An npm registry on localhost serving `files` as kitman-go@1.0.0, with its integrity. */
-const registry = (base: string, files: Readonly<Record<string, string>>) =>
+const registry = (base: string, files: Readonly<Record<string, string>>, modes?: Readonly<Record<string, number>>) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
-    const staging = path.dirname(yield* tree(base, 'npm/package', files))
+    const staging = path.dirname(yield* tree(base, 'npm/package', files, modes))
 
     yield* run(staging, 'tar', '-czf', 'package.tgz', 'package')
 
@@ -144,6 +156,62 @@ export default defineRepository({
 `
 
 const presets = { 'go/kitman.config.ts': gitConfig, 'shared.ts': "export const race = 'go test -race ./...'\n" }
+
+const modeOf = (file: string) =>
+  Effect.flatMap(FileSystem.FileSystem, fs => fs.stat(file).pipe(Effect.map(info => info.mode & 0o777)))
+
+const legacyTreeDigest = (files: Readonly<Record<string, string>>) =>
+  digestSha256(
+    Object.keys(files)
+      .toSorted()
+      .map(file => `${file}\0${digestSha256(new TextEncoder().encode(files[file] ?? ''), 'hex')}\n`),
+    'hex'
+  )
+
+const pinDigestPath = (cache: string, pin: string) =>
+  Effect.map(Path.Path, path => path.join(cache, 'pins', digestSha256(pin, 'hex')))
+
+const seedLegacyCache = (cache: string, pin: string, files: Readonly<Record<string, string>>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const digest = legacyTreeDigest(files)
+    const directory = path.join(cache, 'trees', digest)
+    const pinFile = yield* pinDigestPath(cache, pin)
+
+    yield* fs.makeDirectory(path.dirname(pinFile), { recursive: true })
+    yield* fs.makeDirectory(directory, { recursive: true })
+
+    for (const [file, content] of Object.entries(files)) {
+      const target = path.join(directory, file)
+
+      yield* fs.makeDirectory(path.dirname(target), { recursive: true })
+      yield* fs.writeFileString(target, content)
+      yield* fs.chmod(target, 0o644)
+    }
+
+    yield* fs.writeFileString(pinFile, digest)
+
+    return { digest, directory, pinFile }
+  })
+
+const fetchWith = (
+  cache: string,
+  entry: string,
+  source: Exclude<ExtendsEntry, { kind: 'relative' }>,
+  sources: { readonly registry?: string; readonly presets?: string }
+) =>
+  fetchExtended(cache, entry, source).pipe(
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({ NPM_CONFIG_REGISTRY: sources.registry ?? 'http://127.0.0.1:1' })
+    ),
+    Effect.provideService(GitSourceLocation, declared =>
+      declared.url === 'https://github.com/acme/presets.git'
+        ? { ...declared, url: sources.presets ?? '/nonexistent/presets' }
+        : declared
+    )
+  )
 
 describe('extends', () => {
   it.live('merges a relative config under the repository own entries', () =>
@@ -444,6 +512,284 @@ describe('extends', () => {
       expect(yield* refusal(root, { cache })).toBe(
         'extends forms a cycle: kitman.config.ts → go/kitman.config.ts → shared/base.ts → kitman.config.ts'
       )
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('reads normalized executable bits in readTreeWithModes while leaving readTree unchanged', () =>
+    Effect.gen(function* () {
+      const { base } = yield* scratch
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const outside = yield* tree(base, 'outside', { 'secret.txt': 'nope' })
+
+      const root = yield* tree(
+        base,
+        'source',
+        {
+          '.git/HEAD': 'ref: refs/heads/main\n',
+          'bin/user-exec.sh': '#!/bin/sh\necho user\n',
+          'bin/group-exec.sh': '#!/bin/sh\necho group\n',
+          'bin/other-exec.sh': '#!/bin/sh\necho other\n',
+          'bin/full-exec.sh': '#!/bin/sh\necho full\n',
+          'docs/plain.txt': 'plain',
+          'docs/private.txt': 'private',
+          'docs/readonly.txt': 'readonly'
+        },
+        {
+          'bin/user-exec.sh': 0o700,
+          'bin/group-exec.sh': 0o650,
+          'bin/other-exec.sh': 0o641,
+          'bin/full-exec.sh': 0o755,
+          'docs/plain.txt': 0o644,
+          'docs/private.txt': 0o600,
+          'docs/readonly.txt': 0o444
+        }
+      )
+
+      const withModes = yield* readTreeWithModes(root, 'test source')
+      const decode = (bytes: Uint8Array | undefined) => new TextDecoder().decode(bytes)
+
+      expect(Object.keys(withModes)).toEqual([
+        'bin/full-exec.sh',
+        'bin/group-exec.sh',
+        'bin/other-exec.sh',
+        'bin/user-exec.sh',
+        'docs/plain.txt',
+        'docs/private.txt',
+        'docs/readonly.txt'
+      ])
+      expect(withModes['bin/user-exec.sh']?.executable).toBe(true)
+      expect(withModes['bin/group-exec.sh']?.executable).toBe(true)
+      expect(withModes['bin/other-exec.sh']?.executable).toBe(true)
+      expect(withModes['bin/full-exec.sh']?.executable).toBe(true)
+      expect(withModes['docs/plain.txt']?.executable).toBe(false)
+      expect(withModes['docs/private.txt']?.executable).toBe(false)
+      expect(withModes['docs/readonly.txt']?.executable).toBe(false)
+      expect(decode(withModes['bin/full-exec.sh']?.bytes)).toBe('#!/bin/sh\necho full\n')
+
+      const plain = yield* readTree(root, 'test source')
+
+      expect(Object.keys(plain)).toEqual(Object.keys(withModes))
+      expect(plain['bin/full-exec.sh']).toBeInstanceOf(Uint8Array)
+      expect(decode(plain['bin/full-exec.sh'])).toBe('#!/bin/sh\necho full\n')
+
+      yield* fs.symlink(path.join(outside, 'secret.txt'), path.join(root, 'escape.txt'))
+      const error = yield* Effect.flip(readTreeWithModes(root, 'fetched source', true))
+
+      expect(error).toBeInstanceOf(DeclarationsInvalid)
+      expect(error.reason).toContain('links outside its source')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('preserves normalized 0755 and 0644 modes when caching git and npm presets', () =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+      const path = yield* Path.Path
+
+      const npmFiles = {
+        'kitman.config.ts': npmConfig,
+        'bin/run.sh': '#!/bin/sh\necho ok\n',
+        'notes.txt': 'hello\n'
+      }
+
+      const url = yield* registry(base, npmFiles, {
+        'kitman.config.ts': 0o600,
+        'bin/run.sh': 0o711,
+        'notes.txt': 0o444
+      })
+
+      const npmDir = yield* fetchWith(
+        cache,
+        'kitman-go@1.0.0',
+        { kind: 'npm', name: 'kitman-go', version: '1.0.0' },
+        { registry: url }
+      )
+
+      expect(yield* modeOf(path.join(npmDir, 'bin/run.sh'))).toBe(0o755)
+      expect(yield* modeOf(path.join(npmDir, 'kitman.config.ts'))).toBe(0o644)
+      expect(yield* modeOf(path.join(npmDir, 'notes.txt'))).toBe(0o644)
+
+      const gitFiles = {
+        ...presets,
+        'bin/check.sh': '#!/bin/sh\necho check\n'
+      }
+
+      const gitRepo = yield* repository(base, gitFiles, {
+        'go/kitman.config.ts': 0o644,
+        'shared.ts': 0o644,
+        'bin/check.sh': 0o700
+      })
+
+      const gitDir = yield* fetchWith(
+        cache,
+        `github:acme/presets/go#${gitRepo.commit}`,
+        { kind: 'git', url: 'https://github.com/acme/presets.git', ref: gitRepo.commit, path: 'go' },
+        { presets: gitRepo.root }
+      )
+
+      expect(yield* modeOf(path.join(gitDir, 'bin/check.sh'))).toBe(0o755)
+      expect(yield* modeOf(path.join(gitDir, 'go/kitman.config.ts'))).toBe(0o644)
+      expect(yield* modeOf(path.join(gitDir, 'shared.ts'))).toBe(0o644)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('changes treeDigest when only an executable bit flips and rejects tampered cache modes', () =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const script = '#!/bin/sh\necho check\n'
+
+      const gitRepo = yield* repository(base, { ...presets, 'bin/check.sh': script }, { 'bin/check.sh': 0o644 })
+
+      const nonExecCommit = gitRepo.commit
+
+      yield* fs.chmod(path.join(gitRepo.root, 'bin/check.sh'), 0o755)
+      yield* git(gitRepo.root, 'add', 'bin/check.sh')
+      yield* git(gitRepo.root, 'commit', '--quiet', '-m', 'Make script executable')
+      const execCommit = (yield* git(gitRepo.root, 'rev-parse', 'HEAD')).trim()
+
+      const nonExecDir = yield* fetchWith(
+        cache,
+        `github:acme/presets/go#${nonExecCommit}`,
+        { kind: 'git', url: 'https://github.com/acme/presets.git', ref: nonExecCommit, path: 'go' },
+        { presets: gitRepo.root }
+      )
+
+      const execDir = yield* fetchWith(
+        cache,
+        `github:acme/presets/go#${execCommit}`,
+        { kind: 'git', url: 'https://github.com/acme/presets.git', ref: execCommit, path: 'go' },
+        { presets: gitRepo.root }
+      )
+
+      expect(execDir).not.toBe(nonExecDir)
+      expect(yield* modeOf(path.join(nonExecDir, 'bin/check.sh'))).toBe(0o644)
+      expect(yield* modeOf(path.join(execDir, 'bin/check.sh'))).toBe(0o755)
+
+      yield* fs.chmod(path.join(execDir, 'bin/check.sh'), 0o644)
+
+      const offlineFailure = yield* Effect.flip(
+        fetchWith(
+          cache,
+          `github:acme/presets/go#${execCommit}`,
+          { kind: 'git', url: 'https://github.com/acme/presets.git', ref: execCommit, path: 'go' },
+          {}
+        )
+      )
+
+      expect(offlineFailure).toMatch(
+        new RegExp(`^extends entry github:acme/presets/go#${execCommit}: git /nonexistent/presets at ${execCommit}:`)
+      )
+
+      const restoredDir = yield* fetchWith(
+        cache,
+        `github:acme/presets/go#${execCommit}`,
+        { kind: 'git', url: 'https://github.com/acme/presets.git', ref: execCommit, path: 'go' },
+        { presets: gitRepo.root }
+      )
+
+      expect(restoredDir).toBe(execDir)
+      expect(yield* modeOf(path.join(restoredDir, 'bin/check.sh'))).toBe(0o755)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('invalidates legacy cache entries once, fails cleanly offline, and refetches executables online', () =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+
+      const execFiles = { ...presets, 'bin/run.sh': '#!/bin/sh\necho ok\n' }
+      const gitRepo = yield* repository(base, execFiles, { 'bin/run.sh': 0o755 })
+
+      const execSource: Exclude<ExtendsEntry, { kind: 'relative' }> = {
+        kind: 'git',
+        url: 'https://github.com/acme/presets.git',
+        ref: gitRepo.commit,
+        path: 'go'
+      }
+
+      const execLegacy = yield* seedLegacyCache(cache, `git:${execSource.url}#${execSource.ref}`, execFiles)
+
+      const offlineExecError = yield* Effect.flip(
+        fetchWith(cache, `github:acme/presets/go#${gitRepo.commit}`, execSource, {})
+      )
+
+      expect(offlineExecError).toMatch(
+        new RegExp(
+          `^extends entry github:acme/presets/go#${gitRepo.commit}: git /nonexistent/presets at ${gitRepo.commit}:`
+        )
+      )
+      expect((yield* fs.readFileString(execLegacy.pinFile)).trim()).toBe(execLegacy.digest)
+
+      const refetchedExecDir = yield* fetchWith(cache, `github:acme/presets/go#${gitRepo.commit}`, execSource, {
+        presets: gitRepo.root
+      })
+
+      expect(refetchedExecDir).not.toBe(execLegacy.directory)
+      expect(yield* modeOf(path.join(refetchedExecDir, 'bin/run.sh'))).toBe(0o755)
+      expect((yield* fs.readFileString(execLegacy.pinFile)).trim()).toBe(path.basename(refetchedExecDir))
+
+      const plainNpmFiles = { 'kitman.config.ts': npmConfig }
+      const url = yield* registry(base, plainNpmFiles)
+
+      const npmSource: Exclude<ExtendsEntry, { kind: 'relative' }> = {
+        kind: 'npm',
+        name: 'kitman-go',
+        version: '1.0.0'
+      }
+
+      const plainLegacy = yield* seedLegacyCache(cache, 'npm:kitman-go@1.0.0', plainNpmFiles)
+
+      const offlinePlainError = yield* Effect.flip(fetchWith(cache, 'kitman-go@1.0.0', npmSource, {}))
+
+      expect(offlinePlainError).toMatch(/^extends entry kitman-go@1\.0\.0: npm kitman-go@1\.0\.0:/)
+      expect((yield* fs.readFileString(plainLegacy.pinFile)).trim()).toBe(plainLegacy.digest)
+
+      const refetchedPlainDir = yield* fetchWith(cache, 'kitman-go@1.0.0', npmSource, { registry: url })
+
+      expect(refetchedPlainDir).not.toBe(plainLegacy.directory)
+      expect((yield* fs.readFileString(plainLegacy.pinFile)).trim()).toBe(path.basename(refetchedPlainDir))
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('refetches a movable git tag at its current commit when invalidating a legacy cache entry', () =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const gitRepo = yield* repository(base, presets)
+
+      const legacy = yield* seedLegacyCache(
+        path.join(cache, 'kitman', 'extends'),
+        'git:https://github.com/acme/presets.git#v2.1.0',
+        presets
+      )
+
+      const updatedConfig = config("{ checks: { lint: 'updated-lint' } }")
+      const scriptPath = path.join(gitRepo.root, 'bin/hook.sh')
+
+      yield* fs.writeFileString(path.join(gitRepo.root, 'go/kitman.config.ts'), updatedConfig)
+      yield* fs.makeDirectory(path.dirname(scriptPath), { recursive: true })
+      yield* fs.writeFileString(scriptPath, '#!/bin/sh\necho hook\n')
+      yield* fs.chmod(scriptPath, 0o755)
+      yield* git(gitRepo.root, 'add', '.')
+      yield* git(gitRepo.root, 'commit', '--quiet', '-m', 'Move v2.1.0')
+      yield* git(gitRepo.root, 'tag', '-f', 'v2.1.0')
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config("{ extends: ['github:acme/presets/go#v2.1.0'] }")
+      })
+
+      expect(yield* evaluate(root, { cache, presets: gitRepo.root })).toEqual({
+        checks: { lint: 'updated-lint' }
+      })
+
+      const newDigest = (yield* fs.readFileString(legacy.pinFile)).trim()
+
+      expect(newDigest).not.toBe(legacy.digest)
+      expect(yield* modeOf(path.join(cache, 'kitman', 'extends', 'trees', newDigest, 'bin/hook.sh'))).toBe(0o755)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
