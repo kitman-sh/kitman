@@ -1057,7 +1057,10 @@ contract('Questions in the decision schema, against Postgres', () => {
         const ending = yield* asking()
         const canceled = yield* inApp(opened(ending.lease, holdsIn(1)))
         yield* inDb(db =>
-          db.update(questions).set({ status: 'cancelled' }).where(eq(questions.id, canceled.questionId))
+          db
+            .update(questions)
+            .set({ status: 'no_longer_needed', closedBecause: 'run_ended' })
+            .where(eq(questions.id, canceled.questionId))
         )
 
         const waiting = yield* asking()

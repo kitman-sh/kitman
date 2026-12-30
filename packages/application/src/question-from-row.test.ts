@@ -14,6 +14,7 @@ const row: typeof questions.$inferSelect = {
   runId: 'run-1',
   stepKey: 'implement',
   waitId: 'wait-1',
+  closedBecause: null,
   taskThreadEntryId: null,
   evidenceJson: null,
   approvesDeployId: null,
@@ -193,7 +194,9 @@ test('exposes pmPassed when the PM turn ended unanswered, with lapsedAt when lap
     }).pmPassed
   ).toBeUndefined()
 
-  expect(questionFromRow({ ...row, pmTurn: 'ended', status: 'cancelled' }).pmPassed).toBeUndefined()
+  expect(
+    questionFromRow({ ...row, pmTurn: 'ended', status: 'no_longer_needed', closedBecause: 'run_ended' }).pmPassed
+  ).toBeUndefined()
   expect(questionFromRow({ ...row, pmTurn: 'open' }).pmPassed).toBeUndefined()
 })
 

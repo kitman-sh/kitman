@@ -2966,7 +2966,10 @@ contract('Claiming the oldest Run first', () => {
       yield* run(withStep(store => store.releaseAgentStep(lease)))
       yield* run(
         Effect.flatMap(KitmanDb, db =>
-          db.update(questions).set({ status: 'cancelled' }).where(eq(questions.id, questionId))
+          db
+            .update(questions)
+            .set({ status: 'no_longer_needed', closedBecause: 'run_ended' })
+            .where(eq(questions.id, questionId))
         )
       )
 

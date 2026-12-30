@@ -1010,11 +1010,12 @@ const resumeRunIn = (
 
     const reopened = yield* tx
       .update(questions)
-      .set({ status: 'open', resolvedAt: null, reopenedAt: now, updatedAt: now })
+      .set({ status: 'open', closedBecause: null, resolvedAt: null, reopenedAt: now, updatedAt: now })
       .where(
         and(
           eq(questions.runId, runId),
-          eq(questions.status, 'cancelled'),
+          eq(questions.status, 'no_longer_needed'),
+          eq(questions.closedBecause, 'run_ended'),
           isNotNull(questions.deferredName),
           isNull(questions.networkHost),
           or(isNull(questions.heldVerificationId), inArray(questions.heldVerificationId, offeredAgain)),

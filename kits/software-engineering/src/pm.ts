@@ -1168,7 +1168,7 @@ export default defineLoop({
 
                 given.questionId = undefined
 
-                if (answer.status === 'canceled' || answer.answer !== startAgain) return
+                if (answer.status === 'no_longer_needed' || answer.answer !== startAgain) return
 
                 const name = yield* activeName(`again_mission:${questionId}`, id, driver, event)
 
@@ -1184,7 +1184,7 @@ export default defineLoop({
 
               asked.delete(questionId)
 
-              if (answer.status === 'canceled' || answer.answer !== planAgain) return
+              if (answer.status === 'no_longer_needed' || answer.answer !== planAgain) return
 
               const { accepted } = about
 

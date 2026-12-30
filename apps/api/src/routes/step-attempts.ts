@@ -121,6 +121,7 @@ const service = Effect.gen(function* () {
     askFromStep: runner.askFromStep,
     requestNetworkHostFromStep: runner.requestNetworkHostFromStep,
     stepQuestion: runner.stepQuestion,
+    ...(runner.withdrawStepQuestion === undefined ? undefined : { withdrawStepQuestion: runner.withdrawStepQuestion }),
     askerReply: runner.askerReply,
     stepRunFiles: runner.stepRunFiles,
     stepFailedChecks: runner.stepFailedChecks,
@@ -238,6 +239,27 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
           )
         })
       ),
+      response: { 200: standardResponse(Question) }
+    }
+  )
+  .post(
+    '/questions/:questionId/withdraw',
+    ({ params, request, ...context }) => {
+      const { run } = parseStepAttemptRouteContext(routeContextCandidates(context).run)
+
+      return run(
+        Effect.gen(function* () {
+          const credential = yield* requiredCredential(request.headers)
+          const withdraw = (yield* service).withdrawStepQuestion
+
+          if (withdraw === undefined) return yield* new InternalError({ message: 'Questions are not available' })
+
+          return yield* withdraw(params.stepAttemptId, credential, params.questionId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ stepAttemptId: Schema.String, questionId: Schema.String })),
       response: { 200: standardResponse(Question) }
     }
   )

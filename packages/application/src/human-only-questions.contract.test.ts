@@ -679,7 +679,7 @@ contract('Human-only Questions, against Postgres', () => {
 
         yield* expireAt(end)
 
-        expect(yield* statusOf(asked.id)).toBe('cancelled')
+        expect(yield* statusOf(asked.id)).toBe('no_longer_needed')
         expect(yield* failureOf(step.runId)).toEqual(
           journalFailure(
             JournalStepFailed.make({
@@ -919,7 +919,7 @@ contract('Human-only Questions, against Postgres', () => {
         const plain = yield* run(step.ask(approval))
 
         yield* expireAt(fromNow(2 * hour))
-        expect(yield* statusOf(plain.id)).toBe('cancelled')
+        expect(yield* statusOf(plain.id)).toBe('no_longer_needed')
       })
     )
   })

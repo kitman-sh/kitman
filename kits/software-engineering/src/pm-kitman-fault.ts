@@ -146,13 +146,13 @@ export const followKitmanBugAnswer = (settled: QuestionSettled, at: string, aske
 
     const { missionId, blockerTaskId, blockerTaskKey } = blocker
     const entry = { key: `answer:${settled.questionId}`, at, taskId: blockerTaskId }
-    const feedbackId = settled.status === 'canceled' ? undefined : settled.feedbackId
+    const feedbackId = settled.status === 'no_longer_needed' ? undefined : settled.feedbackId
 
     if (feedbackId === undefined)
       return yield* journal(
         entry,
         'feedback_not_sent',
-        `Not sent: ${settled.status === 'canceled' ? 'its Question was canceled' : `the lead chose "${settled.answer}"`}; ${blockerTaskKey} and the Tasks it blocks stay until a person acts`
+        `Not sent: ${settled.status === 'no_longer_needed' ? 'its Question was closed' : `the lead chose "${settled.answer}"`}; ${blockerTaskKey} and the Tasks it blocks stay until a person acts`
       )
 
     yield* blockOnFeedback(`block_on_feedback:${settled.questionId}`, { missionId, blockerTaskId, feedbackId }).pipe(

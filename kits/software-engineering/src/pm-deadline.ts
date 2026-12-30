@@ -154,7 +154,7 @@ export const followDeadlineAnswer = (missionId: string, event: RecordedEvent, ha
 
     const settled = Option.getOrUndefined(Schema.decodeUnknownOption(QuestionSettled)(event.data))
 
-    if (settled === undefined || settled.status === 'canceled' || !settled.name.startsWith(questionStep)) return
+    if (settled === undefined || settled.status === 'no_longer_needed' || !settled.name.startsWith(questionStep)) return
 
     const { questionId, answer } = settled
 

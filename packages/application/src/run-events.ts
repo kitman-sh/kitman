@@ -21,6 +21,7 @@ import {
 } from '@kitman/core/bug-evidence'
 import { programErrorClass } from '@kitman/core/program-failure'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
+import type { QuestionClosedReason } from '@kitman/core/loop'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import {
   missions,
@@ -644,7 +645,7 @@ export type QuestionSettlement =
       /** The Kitman Feedback a person's `Send` sent, for the preparing Loop to link. */
       readonly feedbackId?: string
     }
-  | { readonly status: 'canceled' }
+  | { readonly status: 'no_longer_needed'; readonly closedBecause: QuestionClosedReason }
 
 /** A Question of the Run something happened to, by the name it was asked with, and the Mission a PM's Question names. */
 type QuestionOccurrence = {

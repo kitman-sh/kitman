@@ -35,7 +35,7 @@ export const runIdleEvent = 'run.idle'
 /** A Run reached a terminal status, correlated by its id and its parent or the Run that started it; only Kitman records it. */
 export const runSettledEvent = 'run.settled'
 
-/** A Question `openQuestion` opened was answered, defaulted or canceled, correlated by its Run and any Mission a PM's Question names; only Kitman records it. */
+/** A Question `openQuestion` opened was answered, defaulted or closed as no longer needed, correlated by its Run and any Mission a PM's Question names; only Kitman records it. */
 export const questionSettledEvent = 'question.settled'
 
 /** A person replied in the conversation of a Question, correlated by the Run that asked it and any Mission a PM's Question names; only Kitman records it. */

@@ -37,6 +37,7 @@ import {
   ConfirmKitmanBugStep,
   OpenQuestionStep,
   WithdrawQuestionStep,
+  WithdrawStep,
   StartChildStep,
   StartRunStep,
   type HostStepHandlers,
@@ -558,6 +559,10 @@ export const hostStepHandlersFor = ({
     openQuestion: (request, { lease, step, options }) =>
       Effect.flatMap(checked(OpenQuestionStep.request, request), question =>
         journal(options.clientId, lease, store => store.openQuestion(lease, step, question))
+      ),
+    withdraw: (request, { lease, options }) =>
+      Effect.flatMap(checked(WithdrawStep.request, request), question =>
+        journal(options.clientId, lease, store => store.withdrawQuestionByName(lease, question))
       ),
     withdrawQuestion: (request, { lease, options }) =>
       Effect.flatMap(checked(WithdrawQuestionStep.request, request), question =>

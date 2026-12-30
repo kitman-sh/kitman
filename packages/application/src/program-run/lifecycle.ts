@@ -85,7 +85,7 @@ import { maxUnrecordedClaims } from './unrecorded-claims'
 import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { endRunIn, readJournal } from './journal'
 import { endedPmTurnIfOpen } from './pm-turn'
-import { cancelOpenQuestionsIn } from './questions'
+import { closeOpenQuestionsIn } from './close-questions'
 import { waitingOf } from './waiting'
 import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
 import { expireVerificationLease, giveBackUnfetched, lockExpiredVerifications } from './verifications'
@@ -779,7 +779,7 @@ export const stopIn = (
       .where(and(eq(stepAttempts.runId, runId), inArray(stepAttempts.status, ['pending', 'waiting'])))
     yield* failRunSteers(tx, runId)
 
-    if (stopped !== undefined) yield* cancelOpenQuestionsIn(tx, stopped, now)
+    if (stopped !== undefined) yield* closeOpenQuestionsIn(tx, stopped, now, 'run_ended')
     yield* recordRunDisplays(tx, [runId], now)
 
     yield* tx
@@ -907,7 +907,8 @@ const stopLaunchesIn = (
     const withdrawn = yield* tx
       .update(questions)
       .set({
-        status: 'cancelled',
+        status: 'no_longer_needed',
+        closedBecause: 'withdrawn',
         ...endedPmTurnIfOpen(now),
         resolvedAt: now,
         updatedAt: now

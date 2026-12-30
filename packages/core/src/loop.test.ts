@@ -135,7 +135,7 @@ describe('Loop primitive contracts', () => {
       'resumed',
       'resume_failed',
       'expired',
-      'cancelled'
+      'no_longer_needed'
     ])
     expect(guard(Question)(question)).toBe(true)
     const { taskId: _taskId, ...taskFreeQuestion } = question

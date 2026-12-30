@@ -7680,6 +7680,39 @@
       "definitions": {}
     }
   },
+  "withdraw": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "withdrawn": {
+            "type": "boolean"
+          }
+        },
+        "required": ["name", "withdrawn"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "withdrawQuestion": {
     "request": {
       "dialect": "draft-2020-12",

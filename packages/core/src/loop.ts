@@ -71,6 +71,10 @@ export const StepAttemptStatuses = [
   'canceled'
 ] as const
 
+export const QuestionClosedReasons = ['run_ended', 'run_replaced', 'withdrawn'] as const
+
+export const QuestionClosedReason = Schema.Literals(QuestionClosedReasons)
+
 export const QuestionStatuses = [
   'open',
   'answered',
@@ -78,7 +82,7 @@ export const QuestionStatuses = [
   'resumed',
   'resume_failed',
   'expired',
-  'cancelled'
+  'no_longer_needed'
 ] as const
 
 export const LoopGuardSources = [
@@ -1472,6 +1476,7 @@ export const Question = Schema.Struct({
   /** A `feedback_confirm` Question: answering `Send` sends this prepared bug, with exactly this payload, as the person who answers. */
   feedbackConfirm: Schema.optionalKey(Schema.Struct({ draftId: Id, payload: Schema.Json })),
   status: QuestionStatus,
+  closedBecause: Schema.optionalKey(QuestionClosedReason),
   answer: Schema.optionalKey(QuestionAnswer),
   resolutionOutcome: Schema.optionalKey(LoopSafeText),
   createdAt: Timestamp,
@@ -2233,6 +2238,8 @@ type RunStepStatus = (typeof RunStepStatus)['Type']
 export type StepAttemptStatus = (typeof StepAttemptStatus)['Type']
 
 export type QuestionStatus = (typeof QuestionStatus)['Type']
+
+export type QuestionClosedReason = (typeof QuestionClosedReason)['Type']
 
 type LoopGuardSource = (typeof LoopGuardSource)['Type']
 

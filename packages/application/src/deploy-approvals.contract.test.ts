@@ -755,7 +755,9 @@ contract('the deploy files of a target that names Runners', () => {
 
       yield* withStore(store => store.stopLaunches(dropped.lease, { step: 'gate', deferredNames: ['command/deploy'] }))
 
-      expect(yield* questionsOf(dropped.runId)).toMatchObject([{ id: asked.id, status: 'cancelled' }])
+      expect(yield* questionsOf(dropped.runId)).toMatchObject([
+        { id: asked.id, status: 'no_longer_needed', closedBecause: 'withdrawn' }
+      ])
       expect((yield* refusal(answer(asked.id, 'Approve'))).code).toBe('question_not_open')
       expect(
         yield* withDb(db => db.select().from(deployApprovals).where(eq(deployApprovals.workspaceId, workspaceId)))

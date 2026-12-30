@@ -604,7 +604,7 @@ describe('a diagnosis that asks', () => {
   })
 
   it.each([
-    ['canceled', { status: 'canceled' }],
+    ['canceled', { status: 'no_longer_needed', closedBecause: 'run_ended' }],
     ['with a default', { status: 'defaulted', answer: 'Take over', by: 'default' }]
   ])('parks it when its Question settles %s, answered by nobody', async (_, outcome) => {
     const failed = failedAgain()

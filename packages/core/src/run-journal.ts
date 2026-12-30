@@ -1,6 +1,7 @@
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
+import { QuestionClosedReason } from './loop'
 import { StepTime } from './step-time'
 
 /** The largest encoded journal entry Kitman stores; larger content belongs in a Run artifact. */
@@ -63,6 +64,12 @@ export const awaitsRetry = (deferredName: string) =>
 
 /** The SDK's `waitFor` timeout as the journal holds it. */
 export const JournalWaitTimedOut = Schema.TaggedStruct('WaitTimedOut', { step: Schema.String, event: Schema.String })
+
+/** The SDK's QuestionClosed failure as the journal holds it, when a Question closes before it is answered. */
+export const JournalQuestionClosed = Schema.TaggedStruct('QuestionClosed', {
+  step: Schema.String,
+  closedBecause: QuestionClosedReason
+})
 
 /** A deferred Kitman fails, with the deferred's error already encoded as JSON. */
 export const journalFailure = (error: Schema.Json) => Effect.runSync(encodeJournalExit(Exit.fail(error)))

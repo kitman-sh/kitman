@@ -1,6 +1,6 @@
 import { questionRepliedEvent, questionSettledEvent } from '@kitman/core/event-reads'
 import { DraftedAnswer } from '@kitman/core/decision-question'
-import { PmQuestionKinds } from '@kitman/core/loop'
+import { PmQuestionKinds, QuestionClosedReason } from '@kitman/core/loop'
 import {
   questionAdvice,
   type QuestionOption,
@@ -83,7 +83,8 @@ export const QuestionSettled = Schema.Union([
     questionId: Schema.String,
     runId: Schema.String,
     name: Schema.String,
-    status: Schema.Literal('canceled')
+    status: Schema.Literal('no_longer_needed'),
+    closedBecause: QuestionClosedReason
   })
 ])
 
@@ -213,7 +214,10 @@ export const WithdrawQuestionStep = defineStep({
         const question = test.questions.get(questionId)
         const withdrawn = question === undefined || !question.settled
 
-        if (question !== undefined && withdrawn) recordSettled(test, question, { status: 'canceled' })
+        if (question !== undefined && withdrawn) {
+          question.settled = true
+          recordSettled(test, question, { status: 'no_longer_needed', closedBecause: 'withdrawn' })
+        }
 
         return { questionId, withdrawn }
       })
@@ -221,10 +225,70 @@ export const WithdrawQuestionStep = defineStep({
 
 /**
  * Withdraws a Question this Run opened with `openQuestion` once its answer no longer matters, taking it out of its
- * addressee's Inbox and recording its `question.settled` as `canceled`. One that already settled is left as it is; any
- * other Question fails with `not_found`.
+ * addressee's Inbox and recording its `question.settled` as `no_longer_needed` with `withdrawn`. One that already
+ * settled is left as it is; any other Question fails with `not_found`.
  */
 export const withdrawQuestion = (name: string, questionId: string) => WithdrawQuestionStep.step(name, { questionId })
+
+/** Whether the named Question was still open when withdrawn. */
+export const AskWithdrawn = Schema.Struct({ name: Schema.String, withdrawn: Schema.Boolean })
+
+export type AskWithdrawn = typeof AskWithdrawn.Type
+
+export const WithdrawStep = defineStep({
+  id: 'withdraw',
+  kind: 'withdraw',
+  capability: undefined,
+  request: Schema.Struct({ name: Schema.String }),
+  result: AskWithdrawn,
+  doubleEachRun:
+    shared =>
+    ({ name }, step) =>
+      Effect.gen(function* () {
+        const test = shared(testRunEvents)
+        const ask = test.asks.get(name)
+
+        if (ask !== undefined) {
+          if (ask.settled) return { name, withdrawn: false }
+          ask.settled = true
+          yield* ask.close()
+
+          return { name, withdrawn: true }
+        }
+
+        const opened = [...test.questions.values()].find(question => question.step === name)
+
+        if (opened !== undefined) {
+          if (opened.settled) return { name, withdrawn: false }
+          opened.settled = true
+          recordSettled(test, opened, { status: 'no_longer_needed', closedBecause: 'withdrawn' })
+
+          return { name, withdrawn: true }
+        }
+
+        const decision = [...test.decisions.values()].find(entry => entry.asked.step === name)
+
+        if (decision !== undefined) {
+          if (decision.settled) return { name, withdrawn: false }
+          decision.settled = true
+          recordSettled(
+            test,
+            { questionId: decision.questionId, step: decision.asked.step },
+            { status: 'no_longer_needed', closedBecause: 'withdrawn' }
+          )
+
+          return { name, withdrawn: true }
+        }
+
+        return yield* new StepFailed({ step, code: 'not_found', reason: `Question "${name}" not found` })
+      })
+})
+
+/**
+ * Closes this Run's own open Question by its `ask` or `openQuestion` name with `closedBecause: 'withdrawn'`. An open
+ * `ask` fails with `QuestionClosed`; an `openQuestion` emits `question.settled`. A Question of another Run is refused.
+ */
+export const withdraw = (name: string) => WithdrawStep.step(`withdraw:${name}`, { name })
 
 /** A Question `openQuestion` opens: closed options or free text, recommending an answer and saying why. */
 export type OpenQuestion = {

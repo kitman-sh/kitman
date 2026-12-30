@@ -84,6 +84,8 @@ export type TestRunEvents = {
   readonly answers: { readonly [step: string]: string }
   /** The decisions `openQuestion` opened, by id. */
   readonly decisions: Map<string, DecisionOpenedInTest>
+  /** Open `ask` deferreds that `withdraw(name)` may close with `QuestionClosed`. */
+  readonly asks: Map<string, { readonly close: () => Effect.Effect<void>; settled: boolean }>
   /** A person attends the Run, so an unanswered Question's default is not taken. */
   readonly attended: boolean
   /** Its Team delivers in full auto. */
@@ -111,6 +113,7 @@ export const testRunEvents = (): TestRunEvents => ({
   questions: new Map(),
   answers: {},
   decisions: new Map(),
+  asks: new Map(),
   attended: false,
   fullAuto: false,
   scriptProblems: []

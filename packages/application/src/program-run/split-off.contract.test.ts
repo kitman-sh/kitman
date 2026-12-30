@@ -377,7 +377,8 @@ const workspace = (name: string) =>
             : { options: ['Split', 'Build it whole'] }),
           splitJson: { taskId, entries },
           responderPolicyJson: { eligibleMemberIds: [ada], allowWorkspaceAdmins: true },
-          status: answerJson === null ? (answer === 'open' ? 'open' : 'cancelled') : 'answered',
+          status: answerJson === null ? (answer === 'open' ? 'open' : 'no_longer_needed') : 'answered',
+          closedBecause: answerJson === null && answer === 'cancelled' ? 'run_ended' : null,
           answerJson,
           createdAt: toDate(wallClockMillis() + asked)
         })

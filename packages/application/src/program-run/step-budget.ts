@@ -116,7 +116,7 @@ type Asked = Pick<
 
 /** Whether a person gave the answer or still owes it, rather than the PM, an agent, a default or nobody. */
 const isPersons = ({ status, pmTurn, answerJson }: Asked) =>
-  status !== 'cancelled' &&
+  status !== 'no_longer_needed' &&
   pmTurn !== 'open' &&
   answerJson?.byDefault !== true &&
   answerJson?.byAuto !== true &&

@@ -811,6 +811,44 @@ export function registerStepTools(
     }
   )
 
+  server.registerTool(
+    'withdraw_question',
+    {
+      description:
+        'Withdraw an open Question you asked when its answer is no longer needed. A Question of another Run is refused.',
+      inputSchema: adapt({
+        type: 'object',
+        properties: {
+          questionId: { type: 'string', minLength: 1, description: 'The id of the open Question to withdraw.' }
+        },
+        required: ['questionId'],
+        additionalProperties: false
+      }),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
+    },
+    args => {
+      const questionId = RuntimeType.isString(args.questionId) ? args.questionId.trim() : ''
+
+      if (questionId === '') return run(Effect.succeed(failure('questionId is required.')))
+
+      return run(
+        Effect.map(request<Question>(`/questions/${encodeURIComponent(questionId)}/withdraw`, {}), question => ({
+          content: [
+            {
+              type: 'text',
+              text:
+                question.status === 'no_longer_needed'
+                  ? `Question ${question.id} withdrawn (${question.closedBecause ?? 'withdrawn'}).`
+                  : `Question ${question.id} was already ${question.status}.`
+            }
+          ],
+          structuredContent: question
+        }))
+      )
+    }
+  )
+
   if (input.sandbox === 'vm')
     server.registerTool(
       'request_network_host',
