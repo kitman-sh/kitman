@@ -47,6 +47,7 @@ const recordedReleaseScope = (input: JsonValue | undefined, event: ReleaseDueEve
   recordedReleaseDue(event) && RuntimeType.isJsonObject(input) ? releaseScopeOf(input) : undefined
 
 export type RunContextRequest = {
+  readonly runId?: string | undefined
   readonly workspaceId: string
   readonly teamId?: string | undefined
   readonly taskId?: string | undefined
@@ -234,6 +235,7 @@ export const runContextIn = (tx: Reader, request: RunContextRequest): Effect.Eff
     const binding = request.repoBinding
 
     return {
+      ...(request.runId === undefined ? undefined : { runId: request.runId }),
       ...(task === undefined
         ? undefined
         : {

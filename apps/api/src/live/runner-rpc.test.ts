@@ -843,6 +843,12 @@ describe('Runner RPC group', () => {
             answer: { deleted: true },
             result: { deleted: true }
           },
+          deleteBranch: {
+            request: { branch: 'compare/cmp-1/kit-1/vm', repoBindingId: 'repo-1' },
+            reaches: ['deleteBranch', { step: 's', branch: 'compare/cmp-1/kit-1/vm', repoBindingId: 'repo-1' }],
+            answer: { deleted: true },
+            result: { deleted: true }
+          },
           branchPipeline: {
             request: { branch: 'kitman/train/main', requiredBy: 'main' },
             reaches: ['branchPipeline', { branch: 'kitman/train/main', requiredBy: 'main' }],
@@ -916,6 +922,18 @@ describe('Runner RPC group', () => {
             reaches: ['readTranscripts', { step: 's', days: 7, teamId: 'team-1' }],
             answer: { runs: [] },
             result: { runs: [] }
+          },
+          runTelemetry: {
+            request: { runIds: ['run-1'] },
+            reaches: ['readRunTelemetry', { runIds: ['run-1'] }],
+            answer: { runs: [] },
+            result: { runs: [] }
+          },
+          comparisonTasks: {
+            request: { count: 10 },
+            reaches: ['selectComparisonTasks', { count: 10 }],
+            answer: { tasks: [] },
+            result: { tasks: [] }
           },
           propose: {
             request: { kind: 'task', title: 'T', description: 'D', missionId: 'project-1', citations },
@@ -1558,6 +1576,8 @@ describe('Runner RPC group', () => {
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
           performHostEffect: answering('performHostEffect', 3),
           readTranscripts: answering('readTranscripts', 3),
+          readRunTelemetry: answering('readRunTelemetry', 3),
+          selectComparisonTasks: answering('selectComparisonTasks', 3),
           propose: answering('propose', 3),
           readProject: answering('readProject', 3),
           proposeLesson: answering('proposeLesson', 3),

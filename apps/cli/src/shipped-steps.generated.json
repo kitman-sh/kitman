@@ -98,6 +98,7 @@
       "from": "@kitman-sh/software-engineering"
     }
   ],
+  "compare-setups": [],
   "deploy": [
     {
       "name": "promote",

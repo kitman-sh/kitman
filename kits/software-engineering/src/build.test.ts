@@ -760,7 +760,15 @@ describe('build', () => {
   it('can approve as a Child Run, because every shipped Loop that calls it is granted what it needs', () => {
     const callers = Object.values(loops).filter(loop => loop.calls?.().includes(build))
 
-    expect(callers.map(loop => loop.id).sort()).toEqual(['build', 'errand', 'firewatch', 'hindsight', 'plan', 'review'])
+    expect(callers.map(loop => loop.id).sort()).toEqual([
+      'build',
+      'compare-setups',
+      'errand',
+      'firewatch',
+      'hindsight',
+      'plan',
+      'review'
+    ])
 
     for (const loop of callers) expect(capabilitiesOf(loop), loop.id).toContain('approve_change_request')
   })
