@@ -227,6 +227,7 @@ import type {
   RunDrift,
   RunDriftDismiss,
   RunFileList,
+  ReviewFindingList,
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
@@ -3621,6 +3622,27 @@ export class KitmanEffectClient {
     const query = options.step === undefined ? '' : `?${new URLSearchParams({ step: options.step }).toString()}`
 
     return this.request('listRunFiles', `/runs/${segment(runId)}/files${query}`, { headers: this.headers() })
+  }
+
+  listFindings(options: {
+    readonly runId?: string
+    readonly changeRequestId?: string
+    readonly cursor?: string
+    readonly limit?: number
+  }): Effect.Effect<ReviewFindingList, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.runId !== undefined) params.set('runId', options.runId)
+
+    if (options.changeRequestId !== undefined) params.set('changeRequestId', options.changeRequestId)
+
+    if (options.cursor !== undefined) params.set('cursor', options.cursor)
+
+    if (options.limit !== undefined) params.set('limit', String(options.limit))
+
+    const query = `?${params.toString()}`
+
+    return this.request('listFindings', `/findings${query}`, { headers: this.headers() })
   }
 
   runFileUrls(runId: string, request: RunFileUrlsRequest): Effect.Effect<RunFileUrls, KitmanClientError> {

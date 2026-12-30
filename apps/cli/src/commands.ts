@@ -593,6 +593,7 @@ export type CommandFlags = {
   check?: string
   test?: string
   cursor?: string
+  changeRequestId?: string
 }
 
 export type ParsedCommand = { group: string; action: string; args: string[]; flags: CommandFlags }
@@ -718,6 +719,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'claim') return yield* claimCommand(args)
 
     if (command === 'cr') return yield* changeRequestCommand(args)
+
+    if (command === 'finding') return yield* findingCommand(args)
 
     if (command === 'deploy')
       return yield* rest[0] === 'bind' || rest[0] === 'bindings' || rest[0] === 'unbind'
@@ -1127,6 +1130,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       arg === '--cascade' ||
       arg === '--run' ||
       arg === '--run-id' ||
+      arg === '--change-request' ||
       arg === '--out' ||
       arg === '--replica' ||
       arg === '--work-unit-kind' ||
@@ -1193,6 +1197,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       else if (arg === '--cascade') flags.cascade = value
       else if (arg === '--run') flags.runId = value
       else if (arg === '--run-id') flags.runId = value
+      else if (arg === '--change-request') flags.changeRequestId = value
       else if (arg === '--out') flags.out = value
       else if (arg === '--replica') flags.replicaId = value
       else if (arg === '--work-unit-kind') flags.kindValue = value
@@ -9285,6 +9290,43 @@ const claimLine = (claim: ResourceClaimList['items'][number]) =>
         ]),
     ...(claim.waiting.length === 0 ? [] : [`${claim.waiting.length} waiting`])
   ].join('  ')
+
+function findingCommand(args: readonly string[]): CliEffect {
+  return Effect.gen(function* () {
+    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+
+    if (command.action !== 'list') return yield* new CliError({ message: `Unknown finding command: ${command.action}` })
+
+    const { runId, changeRequestId, cursor, limit, json } = command.flags
+    const hasRun = runId !== undefined
+    const hasCr = changeRequestId !== undefined
+
+    if (hasRun === hasCr)
+      return yield* new CliError({ message: 'Usage: kitman finding list --run <run> | --change-request <cr> [--json]' })
+
+    const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
+
+    const listed = yield* client.listFindings({
+      ...(runId === undefined ? undefined : { runId }),
+      ...(changeRequestId === undefined ? undefined : { changeRequestId }),
+      ...(cursor === undefined ? undefined : { cursor }),
+      ...(limit === undefined ? undefined : { limit })
+    })
+
+    if (json) return yield* printJson(listed)
+
+    if (listed.items.length === 0) return yield* Console.log('No findings')
+
+    yield* Effect.forEach(
+      listed.items,
+      finding =>
+        Console.log(
+          `${finding.findingId}  ${finding.fate}  ${finding.severity}  raised-by: ${finding.raisedBy.length === 0 ? 'none' : finding.raisedBy.join(',')}  seats: ${finding.seats.length === 0 ? 'none' : finding.seats.join(',')}`
+        ),
+      { discard: true }
+    )
+  })
+}
 
 function claimCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {

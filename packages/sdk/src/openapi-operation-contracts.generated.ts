@@ -59913,6 +59913,171 @@ true
 ],
 "additionalProperties": false
 },
+"listFindings.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"options"
+],
+"properties": {
+"options": {
+"type": "object",
+"additionalProperties": false,
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequestId": {
+"type": "string",
+"minLength": 1
+},
+"cursor": {
+"type": "string",
+"minLength": 1
+},
+"limit": {
+"anyOf": [
+{
+"type": "number"
+},
+{
+"type": "string"
+}
+],
+"multipleOf": 1,
+"minimum": 1,
+"maximum": 100
+}
+}
+}
+}
+},
+"listFindings.output": {
+"type": "object",
+"properties": {
+"items": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"reviewLineage": {
+"type": "string",
+"minLength": 1
+},
+"findingId": {
+"type": "string",
+"minLength": 1
+},
+"reviewRunId": {
+"type": "string",
+"minLength": 1
+},
+"taskId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequestId": {
+"type": "string",
+"minLength": 1
+},
+"raisedBy": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1
+}
+},
+"seats": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"severity": {
+"type": "string",
+"enum": [
+"blocker",
+"major",
+"minor"
+]
+},
+"blocking": {
+"type": "boolean"
+},
+"fate": {
+"type": "string",
+"enum": [
+"open",
+"fixed",
+"changed",
+"still_there",
+"dismissed",
+"out_of_scope",
+"merged_unfixed",
+"abandoned"
+]
+},
+"fateHistory": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"fate": {
+"type": "string",
+"enum": [
+"open",
+"fixed",
+"changed",
+"still_there",
+"dismissed",
+"out_of_scope",
+"merged_unfixed",
+"abandoned"
+]
+},
+"at": {
+"type": "string",
+"format": "date-time"
+},
+"source": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"fate",
+"at",
+"source"
+],
+"additionalProperties": false
+}
+}
+},
+"required": [
+"reviewLineage",
+"findingId",
+"reviewRunId",
+"raisedBy",
+"seats",
+"severity",
+"blocking",
+"fate",
+"fateHistory"
+],
+"additionalProperties": false
+}
+},
+"nextCursor": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"items"
+],
+"additionalProperties": false
+},
 "listForegroundRunners.input": {
 "type": "object",
 "additionalProperties": false,

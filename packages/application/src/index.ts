@@ -66,6 +66,8 @@ export * from './steering'
 
 export * from './review-recipient'
 
+export * from './review-findings'
+
 export * from './transcript.store'
 
 export { releaseDrained } from './release-drained'

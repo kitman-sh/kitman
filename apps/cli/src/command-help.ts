@@ -61,6 +61,7 @@ export const Usage = [
   '  kitman cr approve <id|url> [--summary <text>]   (approves the head Kitman last saw; only a person, not an agent or a tool acting for one)',
   '  kitman cr request-changes <id|url> --summary <text>',
   "  kitman cr merge-through <id|url>   (lets it merge while a person holds its target branch's merge turn)",
+  '  kitman finding list --run <run> | --change-request <cr> [--json]   (lists Review findings with fates and raising attempts)',
   '',
   '',
   'Loops and Agents the Kits deployed here declare (kitman deploy changes them):',

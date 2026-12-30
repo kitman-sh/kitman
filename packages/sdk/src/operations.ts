@@ -2033,6 +2033,16 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['change-requests']
   },
   {
+    name: 'listFindings',
+    parameters: ['options'],
+    namespacePath: ['findings', 'list'],
+    tags: ['findings'],
+    readOnly: true,
+    idempotent: true,
+    summary:
+      'List Review findings with their raising StepAttempts and fate history, filtered by `runId` or `changeRequestId`. ChangeRequest reads include only findings whose originating Review Run the caller may read.'
+  },
+  {
     name: 'createChangeRequest',
     parameters: ['teamId', 'input'],
     namespacePath: ['changeRequests', 'create'],

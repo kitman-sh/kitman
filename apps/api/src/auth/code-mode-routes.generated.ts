@@ -50,6 +50,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/change-requests/{}/review-comments": {"operation":"changeRequests.reviewComments","readOnly":true},
   "GET /v1/context-packs/{}": {"operation":"contextPacks.getSnapshot","readOnly":true},
   "GET /v1/decisions/{}": {"operation":"decisions.get","readOnly":true},
+  "GET /v1/findings": {"operation":"findings.list","readOnly":true},
   "GET /v1/lifecycle-capabilities": {"operation":"lifecycle.capabilities","readOnly":true},
   "GET /v1/me": {"operation":"auth.whoami","readOnly":true},
   "GET /v1/memories/{}": {"operation":"memories.get","readOnly":true},

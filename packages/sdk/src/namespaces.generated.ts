@@ -385,6 +385,7 @@ export interface KitmanSdkNamespaces {
     readonly remove: ClientMethod<'removeTaskMember'>
   }
   readonly following: { readonly list: ClientMethod<'listWorkFollows'>; readonly follow: ClientMethod<'followWork'>; readonly unfollow: ClientMethod<'unfollowWork'> }
+  readonly findings: { readonly list: ClientMethod<'listFindings'> }
   readonly taskThread: { readonly listEntries: ClientMethod<'listTaskThreadEntries'>; readonly createEntry: ClientMethod<'createTaskThreadEntry'>; readonly answerQuestion: ClientMethod<'answerTaskQuestion'> }
   readonly taskDependencies: { readonly list: ClientMethod<'listTaskDependencies'>; }
   readonly taskLinks: { readonly list: ClientMethod<'listTaskLinks'>; readonly create: ClientMethod<'createTaskLink'>; readonly delete: ClientMethod<'deleteTaskLink'> }

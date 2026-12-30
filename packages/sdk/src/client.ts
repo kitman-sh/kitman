@@ -289,6 +289,7 @@ import type {
   RunCloseInput,
   RunDrift,
   RunFileList,
+  ReviewFindingList,
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
@@ -1804,6 +1805,15 @@ export class KitmanClient {
 
   listRunFiles(runId: string, options: { readonly step?: string } = {}): Promise<RunFileList> {
     return this.run(this.effectClient.listRunFiles(runId, options))
+  }
+
+  listFindings(options: {
+    readonly runId?: string
+    readonly changeRequestId?: string
+    readonly cursor?: string
+    readonly limit?: number
+  }): Promise<ReviewFindingList> {
+    return this.run(this.effectClient.listFindings(options))
   }
 
   runFileUrls(runId: string, request: RunFileUrlsRequest): Promise<RunFileUrls> {
