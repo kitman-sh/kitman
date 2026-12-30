@@ -81,6 +81,7 @@ import type {
   Question,
   RepoBindingCredentialRef,
   RepoBindingProvider,
+  NetworkHostProposal,
   NotificationKind,
   NotificationPayload,
   PairingProgress,
@@ -91,6 +92,7 @@ import type {
   RunAlignment,
   RunClosure,
   RunState,
+  RunSandbox,
   RunStatus,
   StoredRunnerAppliedSettings,
   RunnerServicesUpdateReport,
@@ -2568,6 +2570,8 @@ export const runs = pgTable(
     grantedCapabilities: text('granted_capabilities').array(),
     /** Why the Run was launched, such as `pm:retry`; a resume keeps it. */
     purpose: text('purpose'),
+    /** Where a person had its agents and checks run, which its Child Runs keep; null when a Runner's settings decide. */
+    sandbox: text('sandbox').$type<RunSandbox>(),
     /** Which attempt the Run is on: 1 when admitted, one more each time a failed or stopped Run is resumed. */
     attempt: integer('attempt').default(1).notNull(),
     /** The Run whose `retryRun` started this attempt, and the reason it gave; null for any other attempt. */
@@ -2923,10 +2927,12 @@ export const questions = pgTable(
     heldVerificationId: text('held_verification_id'),
     /** The host an agent asked to reach, which the answer allows or refuses. */
     networkHost: text('network_host'),
-    /** Why the agent asked for `network_host`, in its own words. */
+    /** Why the agent asked for `network_host`, in its own words, which a ChangeRequest that adds it says. */
     networkHostReason: text('network_host_reason'),
     /** The attempts that asked for `network_host`, which work on meanwhile and are each told the answer. */
     networkHostStepAttemptIdsJson: jsonb('network_host_step_attempt_ids_json').$type<readonly string[]>(),
+    /** What proposes `network_host` for the repository since its answer, which that answer started or found. */
+    networkHostProposalJson: jsonb('network_host_proposal_json').$type<NetworkHostProposal>(),
     pmMissionId: text('pm_mission_id'),
     /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
     pmTargetDate: date('pm_target_date', { mode: 'string' }),

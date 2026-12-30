@@ -42,9 +42,8 @@ const mostMemoryFor = (tx: Transaction, verificationId: string, now: Date) =>
       now
     })
 
-    const given = ableRunners(online, row, verificationNeed({ ...row, outOfMemory: null })).flatMap(
-      runner => environmentMemoryOf(runner) ?? []
-    )
+    const need = verificationNeed({ ...row, outOfMemory: null })
+    const given = ableRunners(online, row, need).flatMap(runner => environmentMemoryOf(runner, need.runSandbox) ?? [])
 
     return given.length === 0 ? undefined : Math.max(...given)
   })

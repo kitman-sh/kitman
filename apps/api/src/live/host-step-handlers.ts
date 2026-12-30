@@ -268,10 +268,14 @@ export const hostStepHandlersFor = ({
       withHostEffects(options, lease, effects => effects.mergeQueue(lease, { changeRequestId })),
     enqueueChangeRequest: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.enqueue(lease, { step, ...request })),
+    dequeueChangeRequest: (request, { lease, step, options }) =>
+      withHostEffects(options, lease, effects => effects.dequeue(lease, { step, ...request })),
     approveChangeRequest: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.approveChangeRequest(lease, { step, ...request })),
     closeChangeRequest: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.closeChangeRequest(lease, { step, ...request })),
+    discardBranch: (request, { lease, step, options }) =>
+      withHostEffects(options, lease, effects => effects.discardBranch(lease, { step, ...request })),
     // Wider than its Step's request: the older tag may name neither a ChangeRequest nor a ref, which Kitman refuses.
     rerunPipeline: (
       request: Omit<Parameters<HostEffects['Service']['rerunPipeline']>[1], 'step'>,

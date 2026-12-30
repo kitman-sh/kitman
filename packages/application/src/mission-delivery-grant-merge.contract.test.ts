@@ -244,6 +244,7 @@ const forge = (seen: Effect.Effect<void, Error>) => {
 
         return behaviour.loseResponse ? yield* lost : behaviour.enqueue
       }),
+    dequeue: ({ number }) => Effect.sync(() => ({ status: queued.delete(number) ? 'dequeued' : 'left' })),
     mergeQueue: ({ number }) => Effect.sync(() => ({ available: true, queued: queued.has(number), draft: false })),
     pipeline: () => Effect.succeed({ head, jobs: [] }),
     parents: () => Effect.succeed([]),
@@ -258,6 +259,7 @@ const forge = (seen: Effect.Effect<void, Error>) => {
     close: unused,
     rerunFailed: unused,
     rerunAt: unused,
+    deleteBranch: unused,
     branchHead: unused,
     ensureBranch: unused,
     openBetween: unused,

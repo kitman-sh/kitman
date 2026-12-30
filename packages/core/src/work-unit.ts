@@ -4,7 +4,7 @@ import * as Struct from 'effect/Struct'
 import { BuildPlatform } from './build-platform'
 import { CalverFormat } from './calver'
 import { CheckStall } from './check-stall'
-import { HarnessWayIn, RunnerExecutionBackend } from './execution-backend'
+import { HarnessWayIn, RunnerExecutionBackend, RunSandbox } from './execution-backend'
 import { Id, Timestamp } from './common'
 import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
@@ -221,6 +221,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
+  /** The sandbox its Run was started in, over what the Runner's settings say. */
+  runSandbox: Schema.optionalKey(RunSandbox),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
   secrets: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   /** For each of `secrets`, whose it is and where its reference may be swapped for its value. */
@@ -667,6 +669,37 @@ export const Train = Schema.Struct({
 /** Compares two revisions' histories, running no checks. */
 export const CompareSpec = Schema.Struct({ base: CompareRevision, head: CompareRevision })
 
+/** Reads how the Repository Profile differs between two revisions, running no checks. */
+export const ProfileChangeSpec = Schema.Struct({ base: CompareRevision, head: CompareRevision })
+
+export type ProfileChangeSpec = (typeof ProfileChangeSpec)['Type']
+
+/** The most key paths, and the most files, a profile change lists, and the most characters of each. */
+export const profileChangeMax = { count: 500, length: 1000 } as const
+
+const ProfileChangeText = Schema.String.check(Schema.isMaxLength(profileChangeMax.length))
+
+/**
+ * How `head` changed the Repository Profile since it left the base branch. `base` is the commit it left at, so what
+ * the base branch gained since is no part of it.
+ */
+export const ProfileChange = Schema.Struct({
+  base: FullCommitSha,
+  head: FullCommitSha,
+  /** The key paths that differ, such as `checks.test`; a host is `network["host"]`, wherever it is listed. */
+  changed: Schema.Array(
+    Schema.Struct({ path: ProfileChangeText, change: Schema.Literals(['added', 'removed', 'changed']) })
+  ).check(Schema.isMaxLength(profileChangeMax.count)),
+  /** The files changed, from the repository's root. */
+  files: Schema.Array(ProfileChangeText).check(Schema.isMaxLength(profileChangeMax.count)),
+  /** The one `kitman.config.ts` the Profile at `head` is read from; left out when none applies there. */
+  config: Schema.optionalKey(ProfileChangeText),
+  /** The Kit's config at `base` that is where the repository's own would go, or that `config` replaced. */
+  kitConfig: Schema.optionalKey(ProfileChangeText)
+})
+
+export type ProfileChange = (typeof ProfileChange)['Type']
+
 /** The most commits two compared revisions may differ by, both sides together, so a Runner's report stays small. */
 export const compareCommitMax = 100_000
 
@@ -844,8 +877,9 @@ export const CommandResult = Schema.Union([
  * Runs the repository's checks at a revision with no agent, and where it left `baseline`, the default branch when left
  * out; or, with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
- * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `command`, runs one
- * of the repository's commands at the revision.
+ * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `profileChange`, reads how
+ * the Repository Profile differs between two revisions; or, with `command`, runs one of the repository's commands at the
+ * revision.
  */
 export const VerificationWorkUnit = Schema.Struct({
   kind: Schema.Literal('verification'),
@@ -859,6 +893,8 @@ export const VerificationWorkUnit = Schema.Struct({
   repoBinding: WorkUnitRepoBinding,
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
+  /** The sandbox its Run was started in, over what the Runner's settings say; left out for work that does not cover. */
+  runSandbox: Schema.optionalKey(RunSandbox),
   /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
   deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
@@ -869,6 +905,7 @@ export const VerificationWorkUnit = Schema.Struct({
   deploy: Schema.optionalKey(DeployWork),
   versions: Schema.optionalKey(VersionsSpec),
   compare: Schema.optionalKey(CompareSpec),
+  profileChange: Schema.optionalKey(ProfileChangeSpec),
   train: Schema.optionalKey(TrainSpec),
   command: Schema.optionalKey(CommandWork),
   /** Its command or train is finished and held, as the forge refused the push: the Runner pushes it and runs nothing. */
@@ -944,10 +981,13 @@ export const WorkUnitClaimInput = Schema.Struct({
   withoutPrograms: Schema.optionalKey(Schema.Boolean),
   /** `true` to be offered no agent Step the Runner would run in an Environment, as while it can start none. */
   withoutAgents: Schema.optionalKey(Schema.Boolean),
+  /** `true` to be offered no work of a Run started in `vm`, as while the Runner can start no Environment. */
+  withoutVmRuns: Schema.optionalKey(Schema.Boolean),
   /**
    * Verify Steps whose checks run on in an Environment of this Runner, and agent Steps whose agent works on or is paused
-   * in one: a claim `withoutChecks` or `withoutAgents` is offered them too. An agent Step whose lease ran out goes on in
-   * its Environment when named, and starts from its checkpoint when it is not. Left out while the Runner cannot say.
+   * in one: a claim `withoutChecks`, `withoutAgents` or `withoutVmRuns` is offered them too. An agent Step whose lease
+   * ran out goes on in its Environment when named, and starts from its checkpoint when it is not. Left out while the
+   * Runner cannot say.
    */
   carriesOn: Schema.optionalKey(Schema.Array(Id).check(Schema.isMaxLength(MaxCarriedOnWorkUnits))),
   /** The memory the Runner has for one more Environment; no limit when left out, as while it runs none. */
@@ -963,7 +1003,7 @@ export const WorkUnitHeartbeatInput = Schema.Struct({
   ),
   /** An agent Step's Harness started under this lease. */
   harnessStarted: Schema.optionalKey(Schema.Literal(true)),
-  /** With `harnessStarted`: what the Harness runs in. */
+  /** What an agent Step's Harness runs in, with `harnessStarted`, or what a verification's checks do. */
   ranIn: Schema.optionalKey(RunnerExecutionBackend),
   /** With `ranIn` `vm`: what signed the Harness in. */
   wayIn: Schema.optionalKey(HarnessWayIn),
@@ -1184,6 +1224,7 @@ export const VerificationEvidence = Schema.Struct({
   /** The Run's whole change once a command's change is pushed, as Oversight reads an agent Step's. */
   boundary: Schema.optionalKey(BoundaryChange),
   history: Schema.optionalKey(CommitHistory),
+  profileChange: Schema.optionalKey(ProfileChange),
   train: Schema.optionalKey(Train)
 })
 

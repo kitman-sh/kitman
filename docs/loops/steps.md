@@ -94,6 +94,23 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 
 ## From `@kitman-sh/software-engineering`
 
+### `opened`
+
+`steps.opened` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/opened.ts`](../../kits/software-engineering/src/opened.ts). Called by Allow a host, Build, Errand, Hillclimb, Sweep, Tidy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `title` | `string` | yes | A new ChangeRequest's title. |
+| `body` | `string` | yes | A new ChangeRequest's description, or the report on the one the Run continues. |
+| `writeBack` | `boolean` | no | Whether a new ChangeRequest is written back to the Task, which needs `write_back`; it is when left out. |
+| `continues` | `{ changeRequestId, number, url }` | no | The open ChangeRequest to report on instead of opening one. |
+| `report` | `string` | no | The key of the report on a continued ChangeRequest, which keeps one comment for it: a later report with the same key edits that comment. |
+| `settled` | `{ head, summary, review? }` | no | Given only when nothing is unsettled: the head to approve, what the approval says, and the Step of the passing Review it is, as `rallied` names it. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Opened` | result | `changeRequest`, `approval?` |
+
 ### `runnerStopped`
 
 `steps.runnerStopped` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/runner-stopped.ts`](../../kits/software-engineering/src/runner-stopped.ts). Called by Conductor.
@@ -1130,10 +1147,11 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, unrequired?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised?, mergeAgreed? }` | yes |  |
 | `head` | `string` | yes |  |
 | `waiting` | `StillAhead` | yes |  |
+| `waitingFrom` | `string` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `StillAhead` | result | `moved`, `decided`, `since?` |
+| `StillAhead` | result | `moved`, `decided`, `since?`, `ahead?` |
 | `Again` | result | `at`, `read?` |
 | `NeedsYou` | result | `at`, `reason`, `conflicts?`, `byPerson?`, `unread?` |
 | `MergedElsewhere` | result | `at`, `reason`, `unread?` |
@@ -1150,7 +1168,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `QueueLooked` | result | `status`, `withTarget?`, `revision?`, `why?`, `failedChecks?`, `readAt?` |
+| `QueueLooked` | result | `status`, `withTarget?`, `ahead?`, `revision?`, `why?`, `failedChecks?`, `readAt?` |
 
 ### `queueLanded`
 
@@ -1168,6 +1186,27 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
+| `Again` | result | `at`, `read?` |
+| `Landed` | result | `at`, `revision`, `review?` |
+| `NeedsYou` | result | `at`, `reason`, `conflicts?`, `byPerson?`, `unread?` |
+| `Ready` | result | `at`, `reason` |
+| `MergedElsewhere` | result | `at`, `reason`, `unread?` |
+| `HandedBack` | result | `at`, `reason`, `handBack`, `byPerson?` |
+
+### `outOfQueue`
+
+Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../../kits/software-engineering/src/conductor.ts) calls it. Called by Conductor.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, unrequired?, behind, freshMergeDue?, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, baton?, evictions?, queueConflicts?, queueRefused?, caughtUpFrom?, passedOnRerun?, recheckedHeads?, redTarget?, redRaised?, mergeAgreed? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, profileUnread?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, draft?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, unrequired?, missingSignOff?, target? }` | yes |  |
+| `conflicts` | `boolean` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Onward` | result | `at` |
 | `Again` | result | `at`, `read?` |
 | `Landed` | result | `at`, `revision`, `review?` |
 | `NeedsYou` | result | `at`, `reason`, `conflicts?`, `byPerson?`, `unread?` |
@@ -1297,23 +1336,6 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unrequired?: ({ head, checks, unsigned? })[] \| null; unsettled?: string[] \| null; notStarted?: string \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
-
-### `opened`
-
-`steps.opened` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/opened.ts`](../../kits/software-engineering/src/opened.ts). Called by Build, Errand, Hillclimb, Sweep, Tidy.
-
-| Payload field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `title` | `string` | yes | A new ChangeRequest's title. |
-| `body` | `string` | yes | A new ChangeRequest's description, or the report on the one the Run continues. |
-| `writeBack` | `boolean` | no | Whether a new ChangeRequest is written back to the Task, which needs `write_back`; it is when left out. |
-| `continues` | `{ changeRequestId, number, url }` | no | The open ChangeRequest to report on instead of opening one. |
-| `report` | `string` | no | The key of the report on a continued ChangeRequest, which keeps one comment for it: a later report with the same key edits that comment. |
-| `settled` | `{ head, summary, review? }` | no | Given only when nothing is unsettled: the head to approve, what the approval says, and the Step of the passing Review it is, as `rallied` names it. |
-
-| Outcome | Kind | Carries |
-| --- | --- | --- |
-| `Opened` | result | `changeRequest`, `approval?` |
 
 ### `reviewed`
 

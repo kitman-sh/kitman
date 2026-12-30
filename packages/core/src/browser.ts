@@ -61,9 +61,11 @@ export {
 
 export { noWebSearchLine } from './policy'
 
+export { loginRemovedLine } from './transcript'
+
 export { openNetworkIgnoredLine, privateHostsIgnoredLine, refusedNetworkHostText } from './network-host'
 
-export { writtenFromText } from './notification'
+export { changeDiscarded, writtenFromText } from './notification'
 
 export type {
   TeamSelectorItem,

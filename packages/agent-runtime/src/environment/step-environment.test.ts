@@ -63,6 +63,9 @@ describe('an Environment for a Step', () => {
       secrets,
       harnesses,
       worktree = '/nowhere/worktree',
+      login,
+      snapshots,
+      repoBindingId,
       environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
     }: {
       readonly launch?: Partial<AgentStepLaunch>
@@ -70,6 +73,9 @@ describe('an Environment for a Step', () => {
       readonly harnesses: StepEnvironments['harnesses']
       readonly worktree?: string
       readonly environments?: StepEnvironments['environments']
+      readonly login?: StepEnvironments['login']
+      readonly snapshots?: StepEnvironments['snapshots']
+      readonly repoBindingId?: string
     }
   ) =>
     Effect.flatMap(
@@ -83,13 +89,15 @@ describe('an Environment for a Step', () => {
             certificate: Effect.succeed('certificate of runner-1'),
             harnesses,
             budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
-            image: kitmanTestImage
+            image: kitmanTestImage,
+            ...(login === undefined ? undefined : { login }),
+            ...(snapshots === undefined ? undefined : { snapshots })
           },
           {
             runnerId: 'runner-1',
             attemptId: 'attempt-1',
             runId: 'run-1',
-            repoBindingId: undefined,
+            repoBindingId,
             worktree,
             configDir: '/nowhere/config',
             policy: { network: { hosts: [] }, privateHosts: ['db.internal'], blockedHosts: [], writablePaths: [] },
@@ -228,6 +236,31 @@ describe('an Environment for a Step', () => {
 
       expect(yield* attempt({ parks: false, starts: true })).toBe('session-1')
       expect(yield* states).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('mounts the login, starts from no snapshot, which can have no mount, and says where the login is', () =>
+    Effect.gen(function* () {
+      const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+
+      const { launch, workspace } = yield* opening(engine, {
+        harnesses: mountedHarnesses,
+        worktree: yield* temporaryDirectory,
+        login: { directory: '/nowhere/logins/runner-1', file: 'claude.json' },
+        repoBindingId: 'repo-1',
+        snapshots: () => {
+          throw new Error('a snapshot was looked for')
+        }
+      }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } })))
+
+      const [environment] = yield* engine.list({})
+      const mounted = environment?.mounts?.find(({ source }) => source === '/nowhere/logins/runner-1')
+
+      expect(launch.loginFile).toBe(`${mounted?.target}/claude.json`)
+      expect(launch.loginFile?.startsWith(workspace)).toBe(false)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

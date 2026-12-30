@@ -19,6 +19,7 @@ import { settleAgentStep, type Transaction } from '../program-journal'
 import {
   agentStepCapabilities,
   agentStepNeedColumns,
+  agentStepRunSandbox,
   onlineRunnersIn,
   unrunnable,
   verificationNeed,
@@ -80,6 +81,8 @@ type Claimant = TeamReach &
     readonly readsVersions?: boolean
     /** The Runner compares revisions' histories. */
     readonly compares?: boolean
+    /** The Runner reads what a change does to the Repository Profile. */
+    readonly readsProfileChanges?: boolean
     /** The Runner runs a repository's commands. */
     readonly runsCommands?: boolean
     /** The Runner reads the Repository Profile at a Run's base branch head. */
@@ -121,6 +124,7 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
   'versions',
   'command',
   'profile',
+  'profileChange',
   'isolate',
   'finishedWork'
 ]
@@ -133,6 +137,7 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
   versions: claimant.readsVersions === true,
   command: claimant.runsCommands === true,
   profile: claimant.readsProfiles === true,
+  profileChange: claimant.readsProfileChanges === true,
   isolate: claimant.isolates === true,
   finishedWork: claimant.pushesFinishedWork === true
 })
@@ -145,6 +150,7 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
   profile: readsBaseProfile,
+  profileChange: isNotNull(runVerifications.profileChangeJson),
   isolate: eq(workUnits.resourceClass, 'exclusive'),
   finishedWork: isNotNull(runVerifications.heldWorkJson)
 }
@@ -388,6 +394,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       deploys: true,
                       readsVersions: true,
                       compares: true,
+                      readsProfileChanges: true,
                       runsCommands: true,
                       readsProfiles: true,
                       isolates: true,
@@ -436,7 +443,18 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const waiting = [
         ...steps.map(
-          ({ choices, sandbox, appliesChange, finishedWork, inRepository, stepPlatform, secrets, ...step }) => ({
+          ({
+            choices,
+            sandbox,
+            appliesChange,
+            finishedWork,
+            onSubscription,
+            inRepository,
+            stepPlatform,
+            runSandbox,
+            secrets,
+            ...step
+          }) => ({
             ...step,
             need: {
               kind: 'agent_step',
@@ -444,6 +462,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               sandbox,
               capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository }),
               projectPlatform: stepPlatform,
+              ...agentStepRunSandbox({ finishedWork, onSubscription, sandbox, stepPlatform, runSandbox }),
               ...loginNeeds({ requestedByUserId: step.requestedByUserId, secrets, finishedWork, sandbox })
             } satisfies WorkNeed
           })

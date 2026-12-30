@@ -198,9 +198,23 @@ export const NetworkHostRequest = Schema.Struct({
 
 export type NetworkHostRequest = (typeof NetworkHostRequest)['Type']
 
+/** What proposes a host for a repository: the Run that adds it to `kitman.config.ts`, and its ChangeRequest once open. */
+export const NetworkHostProposal = Schema.Struct({
+  runId: Id,
+  changeRequest: Schema.optionalKey(Schema.Struct({ id: Id, url: Schema.String }))
+})
+
+export type NetworkHostProposal = (typeof NetworkHostProposal)['Type']
+
 /** How far a person's answer to an agent's ask for a host reaches, the smallest first. */
 export const networkHostReaches = [
   { level: 'run', answer: 'This Run', touches: 'Until it settles, for it and its Child Runs.' },
+  {
+    level: 'repository',
+    answer: 'This repository',
+    touches:
+      'For this Run at once. For later Runs, a ChangeRequest adds it to the kitman.config.ts of the repository, and it counts once a person merges that.'
+  },
   {
     level: 'team',
     answer: 'This Team',
@@ -214,7 +228,7 @@ export const networkHostReaches = [
     takes: 'Takes a Workspace owner or admin.'
   }
 ] as const satisfies readonly {
-  readonly level: 'run' | 'team' | 'workspace'
+  readonly level: 'run' | 'repository' | 'team' | 'workspace'
   readonly answer: string
   readonly touches: string
   /** Who may give it, of those who may answer the Run's Questions; all of them when left out. */

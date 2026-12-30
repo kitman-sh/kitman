@@ -32,7 +32,7 @@ import {
 import { nativeExtensionIdentity } from './extension'
 import type { DeliveryMode } from './team-context'
 import type { ControlCommandList } from './run'
-import { HarnessWayIn, HarnessWayInKinds, RunnerExecutionBackend } from './execution-backend'
+import { HarnessWayIn, HarnessWayInKinds, RunnerExecutionBackend, RunSandbox } from './execution-backend'
 import { WorkUnitLeaseProjection } from './work-unit'
 import { PersonalDevelopmentProfileName } from './personal-development-profile'
 
@@ -435,6 +435,18 @@ export type HarnessWaysIn = (typeof HarnessWaysIn)['Type']
 
 export const dockerBuildReasonLimit = 500
 
+/** Where a Runner runs one Run's agents and checks when a person chose it, whatever its settings say. */
+export const RunnerRunSandboxes = Schema.Struct({
+  /** The Harnesses it starts agents on in each; none where left out. */
+  agents: Schema.Struct({
+    vm: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(20))),
+    current: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(20)))
+  }),
+  checks: Schema.Array(RunSandbox).check(Schema.isMaxLength(10))
+})
+
+export type RunnerRunSandboxes = (typeof RunnerRunSandboxes)['Type']
+
 export const RunnerCapabilities = Schema.Struct({
   harnesses: Schema.Array(RuntimeImplementationId),
   /** Without an entry for it, a Harness's choices need no sign-in, except OpenCode's (ADR-0117). */
@@ -509,6 +521,8 @@ export const RunnerCapabilities = Schema.Struct({
   versions: Schema.optionalKey(Schema.Boolean),
   /** It reads two revisions' histories for a verification's compare; a Runner without it is offered none. */
   compare: Schema.optionalKey(Schema.Boolean),
+  /** It reads how a Repository Profile differs between two revisions, beside its slots; a Runner without it is offered none. */
+  profileChange: Schema.optionalKey(Schema.Boolean),
   /** It runs a repository's command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /**
@@ -536,7 +550,9 @@ export const RunnerCapabilities = Schema.Struct({
   /** Why it reports no `dockerBuild`, where it has Environments. */
   dockerBuildUnavailable: Schema.optionalKey(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(dockerBuildReasonLimit))
-  )
+  ),
+  /** Where it runs a Run's work when a person chose it; a Runner without it is offered no agents or checks of such a Run. */
+  runSandboxes: Schema.optionalKey(RunnerRunSandboxes)
 })
 
 const mibBytes = 1024 ** 2
@@ -1057,10 +1073,12 @@ export const runnerBeforeVm = (runner: Runner): Runner => {
     return { appliedSettings: readable(kept) }
   }
 
+  const { runSandboxes: _runSandboxes, ...capabilities } = runner.capabilities
+
   return {
     ...rest,
     capabilities: {
-      ...runner.capabilities,
+      ...capabilities,
       sandboxBackends: withoutVm(runner.capabilities.sandboxBackends),
       ...(executionBackends === undefined ? undefined : { executionBackends: withoutVm(executionBackends) }),
       ...(sandboxUnavailable === undefined

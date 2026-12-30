@@ -1164,6 +1164,36 @@
       "definitions": {}
     }
   },
+  "discardBranch": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["reason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": ["deleted"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "rerunPipeline": {
     "request": {
       "dialect": "draft-2020-12",
@@ -2417,16 +2447,8 @@
           "writtenFrom": {
             "type": "object",
             "properties": {
-              "runs": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "taskChanges": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
+              "runs": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+              "taskChanges": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
               "since": {
                 "anyOf": [
                   {
@@ -3342,6 +3364,10 @@
             "type": "string",
             "maxLength": 4000,
             "pattern": "^(?![\\s\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\/\\/(?:[^\\s/?#]*@|[^\\s?#]*\\?)))[\\s\\S]*$"
+          },
+          "sandbox": {
+            "type": "string",
+            "enum": ["vm", "current"]
           }
         },
         "required": ["loop", "input"],
@@ -3405,6 +3431,10 @@
           },
           "paused": {
             "type": "boolean"
+          },
+          "sandbox": {
+            "type": "string",
+            "enum": ["vm", "current"]
           }
         },
         "required": ["runId", "loop", "status", "paused"],
@@ -3451,6 +3481,10 @@
           },
           "paused": {
             "type": "boolean"
+          },
+          "sandbox": {
+            "type": "string",
+            "enum": ["vm", "current"]
           }
         },
         "required": ["runId", "loop", "status", "paused"],
@@ -3497,6 +3531,10 @@
           },
           "paused": {
             "type": "boolean"
+          },
+          "sandbox": {
+            "type": "string",
+            "enum": ["vm", "current"]
           }
         },
         "required": ["runId", "loop", "status", "paused"],
@@ -3540,6 +3578,10 @@
                 },
                 "paused": {
                   "type": "boolean"
+                },
+                "sandbox": {
+                  "type": "string",
+                  "enum": ["vm", "current"]
                 }
               },
               "required": ["runId", "loop", "status", "paused"],
@@ -6763,6 +6805,15 @@
           "queued": {
             "type": "boolean"
           },
+          "unmergeable": {
+            "type": "boolean"
+          },
+          "ahead": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "draft": {
             "type": "boolean"
           },
@@ -6857,6 +6908,37 @@
             "additionalProperties": true
           }
         ]
+      },
+      "definitions": {}
+    }
+  },
+  "dequeueChangeRequest": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "changeRequestId": {
+            "type": "string"
+          }
+        },
+        "required": ["changeRequestId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["dequeued", "left"]
+          }
+        },
+        "required": ["status"],
+        "additionalProperties": true
       },
       "definitions": {}
     }

@@ -414,6 +414,145 @@ const batchedBlobs = (output: string, count: number) => {
   return contents
 }
 
+/** Git's batches of objects are read at most this many bytes at once, or one larger object alone. */
+const largestBatch = 32 * 1024 ** 2
+
+const objectTypes = ['blob', 'tree', 'commit', 'tag'] as const
+
+export type HeldObject = { readonly id: string; readonly type: (typeof objectTypes)[number]; readonly path: string }
+
+/**
+ * The objects that `git rev-list --objects` lists for `reach` and whose bytes, one character each, `holds` is true of. The
+ * others are added to `passed`, and what is in it is not read again. A path is in such characters too.
+ */
+export const objectsHolding = (
+  worktree: string,
+  reach: readonly string[],
+  holds: (bytes: string) => boolean,
+  passed: Set<string>
+) =>
+  Effect.gen(function* () {
+    const at = yield* settledAt(worktree)
+
+    const git = (command: GitCommand, args: readonly string[], input?: string) =>
+      gitBytes(at, worktree, `${at.gitDir}/index`, command, args, input)
+
+    const listed = (yield* git('rev-list', ['--objects', ...reach])).split('\n').flatMap(line => {
+      const named = line.indexOf(' ')
+      const id = named < 0 ? line : line.slice(0, named)
+
+      return id === '' || passed.has(id) ? [] : [{ id, path: named < 0 ? '' : line.slice(named + 1) }]
+    })
+
+    const holding: HeldObject[] = []
+
+    if (listed.length === 0) return holding
+
+    const about = (yield* git(
+      'cat-file',
+      ['--batch-check=%(objecttype) %(objectsize)'],
+      listed.map(({ id }) => `${id}\n`).join('')
+    )).split('\n')
+
+    const batches: (HeldObject & { readonly size: number })[][] = []
+    let batched = largestBatch
+
+    for (const [index, { id, path }] of listed.entries()) {
+      const [named, size] = (about[index] ?? '').split(' ')
+      const type = objectTypes.find(known => known === named)
+
+      if (type === undefined)
+        return yield* new CommandFailed({ command: 'git', reason: `object ${id} of the checkout cannot be read` })
+
+      if (batched + Number(size) > largestBatch) {
+        batches.push([])
+        batched = 0
+      }
+
+      batched += Number(size)
+      batches.at(-1)?.push({ id, path, type, size: Number(size) })
+    }
+
+    for (const batch of batches) {
+      const output = yield* git('cat-file', ['--batch'], batch.map(({ id }) => `${id}\n`).join(''))
+
+      for (const [index, bytes] of batchedBlobs(output, batch.length).entries()) {
+        const object = batch[index]
+
+        if (object === undefined) continue
+
+        if (holds(bytes)) holding.push(object)
+        else passed.add(object.id)
+      }
+    }
+
+    return holding
+  })
+
+/** `tree` with what differs from `base` at `out`, and below it, as `base` has it. */
+const asInBase = (
+  scratch: RepositoryGit,
+  git: (command: GitCommand, args: readonly string[], input?: string) => ReturnType<typeof runCommand>,
+  tree: string,
+  changes: ReturnType<typeof rawChanges>,
+  out: ReturnType<typeof rawChanges>
+) =>
+  Effect.gen(function* () {
+    const outPaths = new Set(out.map(({ path }) => path))
+
+    const isAtOrBelowOut = (path: string) =>
+      path.split('/').some((_name, at, names) => outPaths.has(names.slice(0, at + 1).join('/')))
+
+    const had = changes.filter(({ blob, none, path }) => blob !== none && isAtOrBelowOut(path))
+
+    yield* scratch('read-tree', tree)
+    // What is out goes first, as it is in the way of a directory that `base` has there.
+    yield* git(
+      'update-index',
+      ['-z', '--index-info'],
+      nulEnded([
+        ...out.map(({ none, path }) => `0 ${none}\t${path}`),
+        ...had.map(({ from, blob, path }) => `${from} ${blob}\t${path}`)
+      ])
+    )
+
+    return (yield* scratch('write-tree')).trim()
+  })
+
+/**
+ * `tree` with each file that `holds` is true of the content or path of, and that `base` does not have, as `base` has its
+ * path. `passed` is as in `objectsHolding`.
+ */
+export const treeWithout = (
+  worktree: string,
+  base: string,
+  tree: string,
+  holds: (bytes: string) => boolean,
+  passed: Set<string>
+) =>
+  withScratchIndex(worktree, 'empty', (scratch, index) =>
+    Effect.gen(function* () {
+      const at = yield* settledAt(worktree)
+
+      const git = (command: GitCommand, args: readonly string[], input?: string) =>
+        gitBytes(at, worktree, index, command, args, input)
+
+      const holding = yield* objectsHolding(worktree, [tree, '--not', `${base}^{tree}`], holds, passed)
+
+      if (holding.length === 0) return tree
+
+      const held = new Set(holding.map(({ id }) => id))
+
+      const changes = rawChanges(
+        yield* git('diff', ['-z', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', base, tree])
+      )
+
+      const out = changes.filter(({ id, none, path }) => id !== none && (held.has(id) || holds(path)))
+
+      return yield* asInBase(scratch, git, tree, changes, out)
+    })
+  )
+
 /**
  * `tree` with each link that leads out of the checkout, and that `base` does not have, as `base` has its path, also when
  * that is a directory. The checkout is at `root` for whoever made the links.
@@ -462,25 +601,7 @@ export const withoutLinksOut = (worktree: string, root: string, base: string, tr
 
           if (out.length === 0) return tree
 
-          const outPaths = new Set(out.map(({ path }) => path))
-
-          const isAtOrBelowOut = (path: string) =>
-            path.split('/').some((_name, at, names) => outPaths.has(names.slice(0, at + 1).join('/')))
-
-          const had = changes.filter(({ blob, none, path }) => blob !== none && isAtOrBelowOut(path))
-
-          yield* scratch('read-tree', tree)
-          // Each link goes first, as it is in the way of a directory that `base` has there.
-          yield* git(
-            'update-index',
-            ['-z', '--index-info'],
-            nulEnded([
-              ...out.map(({ none, path }) => `0 ${none}\t${path}`),
-              ...had.map(({ from, blob, path }) => `${from} ${blob}\t${path}`)
-            ])
-          )
-
-          return (yield* scratch('write-tree')).trim()
+          return yield* asInBase(scratch, git, tree, changes, out)
         })
 
       // A link to a path that `base` gives back leads there, not where the link that was in its place did.

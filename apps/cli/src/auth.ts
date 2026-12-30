@@ -86,6 +86,18 @@ export function removeSession(apiUrl: string, path?: string) {
   return withAuthLock(path, removing)
 }
 
+/** Forgets the person signed in to `apiUrl`, and keeps the agent credentials stored for it. */
+export function forgetSignIn(apiUrl: string, path?: string) {
+  const forgetting = Effect.gen(function* () {
+    const auth = yield* readAuthStore(path)
+    const { [normalizeApiUrl(apiUrl)]: _forgotten, ...sessions } = auth.sessions
+
+    yield* writeAuthStore({ ...auth, sessions }, path)
+  })
+
+  return withAuthLock(path, forgetting)
+}
+
 export function removeAllSessions(path?: string) {
   return withAuthLock(path, writeAuthStore({ sessions: {} }, path))
 }

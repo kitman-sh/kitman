@@ -148,6 +148,10 @@ export {
   CloseChangeRequestRequest,
   CloseChangeRequestResult,
   CloseChangeRequestStep,
+  discardBranch,
+  DiscardBranchRequest,
+  DiscardBranchResult,
+  DiscardBranchStep,
   comment,
   CommentRequest,
   CommentStep,
@@ -200,6 +204,10 @@ export {
   Enqueued,
   EnqueueChangeRequestRequest,
   EnqueueChangeRequestStep,
+  dequeueChangeRequest,
+  Dequeued,
+  DequeueChangeRequestRequest,
+  DequeueChangeRequestStep,
   ClaimOffers,
   ClaimOffersRequest,
   ClaimOffersStep,
@@ -533,6 +541,8 @@ export { defaultDeployTarget, DeployOutcome, deployStatusOf, DeployTargetName, r
 export { TagVersions, versions } from './versions'
 
 export { compare, ComparedChange, ComparedSide, Comparison, isLevel } from './compare'
+
+export { ProfileChange, profileChange } from './profile-change'
 
 export { command, CommandResult } from './command'
 

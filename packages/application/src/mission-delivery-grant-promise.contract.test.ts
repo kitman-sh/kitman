@@ -182,6 +182,7 @@ const forge = () => {
     findMerge: ({ number }) =>
       Effect.sync(() => (merged.includes(number) ? { revision: mergeRevisionOf(number) } : null)),
     mergeQueue: () => Effect.succeed({ available: false, queued: false, draft: false }),
+    dequeue: unused,
     pipeline: () => Effect.succeed({ head: sha('head'), jobs: [] }),
     parents: () => Effect.succeed([]),
     contains: () => Effect.succeed(false),
@@ -196,6 +197,7 @@ const forge = () => {
     close: unused,
     rerunFailed: unused,
     rerunAt: unused,
+    deleteBranch: unused,
     branchHead: unused,
     ensureBranch: unused,
     openBetween: unused,

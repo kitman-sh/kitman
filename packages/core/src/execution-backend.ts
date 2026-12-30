@@ -7,6 +7,22 @@ export const RunnerExecutionBackend = Schema.Literals(RunnerExecutionBackendKind
 
 export type RunnerExecutionBackend = (typeof RunnerExecutionBackend)['Type']
 
+export const RunSandboxes = ['vm', 'current'] as const
+
+/**
+ * Where a person has one Run's agents and checks run, whatever its Runner's settings say: in `vm`, or in the Runner's
+ * other backend, its `current` one.
+ */
+export const RunSandbox = Schema.Literals(RunSandboxes)
+
+export type RunSandbox = (typeof RunSandbox)['Type']
+
+/** The choice as a person reads it on their Run. */
+export const runSandboxLabels: Record<RunSandbox, string> = {
+  vm: 'vm',
+  current: "current, the Runner's sandbox other than vm"
+}
+
 export const HarnessWayInKinds = ['api_key', 'subscription'] as const
 
 /** What signs a Harness in: a maker's API key, or the subscription login of its Runner's owner. */

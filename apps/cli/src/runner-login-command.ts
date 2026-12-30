@@ -1,4 +1,4 @@
-import { type RunnerLogin, type RunnerLoginKind, sharedRunnerLoginRefusal } from '@kitman/core'
+import { type RunnerLogin, sharedRunnerLoginRefusal } from '@kitman/core'
 import { claudeLoginIn, hasRunnerLogin, keepClaudeLogin, removeRunnerLogin } from '@kitman/agent-runtime/runner-logins'
 import { resolveRunnerDataDir } from '@kitman/agent-runtime/runner-storage'
 import type { KitmanEffectClient } from '@kitman-sh/sdk/effect'
@@ -20,13 +20,9 @@ import { CliError } from './errors'
 import { storedHerdrRunnerCredential } from './herdr-runner-credential'
 import { onlyMachineRunnerId } from './machine-runners'
 import { printJson } from './output'
+import { howToRevokeLogin, loginKindNames } from './runner-login-text'
 
 const harness = 'claude'
-
-const kindNames: Record<RunnerLoginKind, string> = {
-  setup_token: 'a setup token',
-  normal: 'a normal login'
-}
 
 const riskOf = (name: string) =>
   [
@@ -40,9 +36,6 @@ const riskOf = (name: string) =>
     'The login stays in a file on this computer that only your user reads. Kitman is told that the Runner has one, its kind and when you accepted this. It does not renew the login.',
     ''
   ].join('\n')
-
-const howToRevoke =
-  'The login still works until you revoke it at Anthropic: on claude.ai, open Settings > Account and log it out under "Where you\'re logged in". If it is not there, delete it under Settings > Claude Code.'
 
 type LoginCommand = {
   readonly args: readonly string[]
@@ -110,7 +103,7 @@ const add = (command: LoginCommand, ref: string | undefined) =>
     )
 
     return yield* Console.log(
-      `Runner ${runner.name} now has your Claude login, ${kindNames[login.kind]}. No Step uses it yet.\nRemove it with \`kitman runner login remove claude ${runner.id}\`.`
+      `Runner ${runner.name} now has your Claude login, ${loginKindNames[login.kind]}. No Step uses it yet.\nRemove it with \`kitman runner login remove claude ${runner.id}\`.`
     )
   }).pipe(Effect.catchTag('QuitError', () => Console.log('Nothing stored')))
 
@@ -161,7 +154,7 @@ const remove = (command: LoginCommand, ref: string | undefined) =>
     const deleted = yield* removeRunnerLogin({ dataDir, runnerId, harness })
 
     if (deleted && !command.flags.json)
-      yield* Console.log(`Deleted the Claude login of Runner ${runnerId} from this machine. ${howToRevoke}`)
+      yield* Console.log(`Deleted the Claude login of Runner ${runnerId} from this machine. ${howToRevokeLogin}`)
 
     const { removed } = yield* (yield* connect(command.apiUrl)).removeRunnerLogin(runnerId, harness).pipe(
       Effect.catchIf(
@@ -174,7 +167,9 @@ const remove = (command: LoginCommand, ref: string | undefined) =>
     if (command.flags.json) return yield* printJson({ runnerId, login: harness, deleted, removed })
 
     if (removed)
-      return yield* Console.log(`Kitman no longer records a Claude login on it.${deleted ? '' : ` ${howToRevoke}`}`)
+      return yield* Console.log(
+        `Kitman no longer records a Claude login on it.${deleted ? '' : ` ${howToRevokeLogin}`}`
+      )
 
     return yield* deleted ? Effect.void : Console.log(`Runner ${runnerId} has no Claude login`)
   })

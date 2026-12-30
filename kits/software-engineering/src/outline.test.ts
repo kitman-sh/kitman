@@ -572,6 +572,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
       new Set([
         'stopLeftToPerson',
         'pushShown',
+        'outOfQueue',
         'pushSeen',
         'reviewReused',
         'green',

@@ -123,7 +123,7 @@ const unitSays = (definition: string | undefined) => {
 }
 
 /** Runner `runnerId`'s Engine on this machine: its unit, if written, and its files, where that unit says they are. */
-const engineOf = (runnerId: string) =>
+export const engineOf = (runnerId: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const name = engineServiceName(runnerId)

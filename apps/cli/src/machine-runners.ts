@@ -37,7 +37,7 @@ const serviceFilePattern = (platform: NodeJS.Platform) =>
  * This user's Kitman Runner services: a systemd unit or launchd plist per Runner. One that is only named like them, and
  * does not start the Runner its name gives, or whose name another loaded service holds, is not among them.
  */
-const machineRunnerServices = Effect.gen(function* () {
+export const machineRunnerServices = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const { platform } = yield* ServiceManager
@@ -65,7 +65,7 @@ const machineRunnerServices = Effect.gen(function* () {
   return started.flat()
 })
 
-const serviceApiUrl = (service: RunnerStart, fallback: string) => normalizeApiUrl(service.apiUrl ?? fallback)
+export const serviceApiUrl = (service: RunnerStart, fallback: string) => normalizeApiUrl(service.apiUrl ?? fallback)
 
 /** The owner's Runners in each of their Workspaces, or undefined unless every list could be read. */
 const ownersRunners = (apiUrl: string) =>
@@ -102,36 +102,12 @@ const runnerAsItself = (apiUrl: string, runnerId: string) =>
     )
   }).pipe(Effect.orElseSucceed(() => undefined))
 
-/**
- * Removes Runner `runnerId` with its own credential. `refused` when Kitman refuses that credential, which it does both
- * once the Runner is gone and once it is re-keyed or revoked; undefined when this machine holds no credential for it.
- */
-const removeAsItself = (apiUrl: string, runnerId: string) =>
-  Effect.gen(function* () {
-    const credential = yield* storedHerdrRunnerCredential(apiUrl, runnerId)
-
-    if (credential === undefined) return undefined
-    const { client } = yield* createHerdrRunnerClient({ apiUrl, runnerId, credential })
-
-    return yield* client.removeRunner(runnerId).pipe(
-      Effect.as('removed' as const),
-      Effect.catchIf(
-        error => error.status === 404,
-        () => Effect.succeed('removed' as const)
-      ),
-      Effect.catchIf(
-        error => error.status === 401 || error.status === 403,
-        () => Effect.succeed('refused' as const)
-      )
-    )
-  })
-
-/** Says how to remove the Engine a removed Runner leaves, which is a service of its own. */
+/** Says how to remove what a Runner that Kitman no longer has leaves. */
 const noteEngineLeft = (runnerId: string) =>
   Effect.gen(function* () {
     if ((yield* ServiceManager).platform === 'linux' && (yield* engineInstalled(runnerId)))
       yield* Console.log(
-        `Its Engine still runs here; remove it with \`kitman runner engine remove --runner ${runnerId}\``
+        `Its Engine still runs here; remove it, with all else the Runner left, with \`kitman runner remove --runner ${runnerId}\``
       )
   })
 
@@ -226,7 +202,7 @@ export const onlyMachineRunnerId = Effect.gen(function* () {
 })
 
 /** The service of the Runner whose name, as `kitman runner status` shows it, is `name`. */
-const serviceNamed = (services: readonly RunnerStart[], apiUrl: string, name: string) =>
+export const serviceNamed = (services: readonly RunnerStart[], apiUrl: string, name: string) =>
   Effect.gen(function* () {
     const listed = new Map<string, Map<string, Runner> | undefined>()
 
@@ -304,9 +280,9 @@ export const machineEngineCommand = (action: string | undefined, apiUrl: string,
     )
   })
 
-/** `kitman runner status | logs | restart | remove | install`: the Runners this machine runs as services. */
+/** `kitman runner status | logs | restart | install`: the Runners this machine runs as services. */
 export const machineRunnerCommand = (
-  action: 'status' | 'logs' | 'restart' | 'remove' | 'install',
+  action: 'status' | 'logs' | 'restart' | 'install',
   apiUrl: string,
   options: { readonly runnerId?: string; readonly follow: boolean }
 ) =>
@@ -324,50 +300,6 @@ export const machineRunnerCommand = (
       yield* restartRunnerService(runnerServiceName(runnerId))
 
       return yield* Console.log(`Restarted Runner ${runnerId}`)
-    }
-
-    if (action === 'remove') {
-      const service = yield* chosenService(yield* machineRunnerServices, options.runnerId)
-      const runnerId = options.runnerId ?? service?.runnerId
-
-      if (runnerId === undefined) return yield* new CliError({ message: 'runner remove requires --runner <runner-id>' })
-      const url = service === undefined ? normalizeApiUrl(apiUrl) : serviceApiUrl(service, apiUrl)
-      const foreign = yield* foreignRunnerServiceFile(runnerId)
-
-      if (foreign !== undefined) yield* Console.log(foreignRunnerServiceNote(foreign, runnerId))
-      const session = yield* sessionForApiWithRefresh(url)
-
-      const removal =
-        session === undefined
-          ? yield* removeAsItself(url, runnerId)
-          : yield* (yield* clientFor(url, session)).removeRunner(runnerId).pipe(
-              Effect.as('removed' as const),
-              Effect.catchIf(
-                error => error instanceof KitmanClientError && error.status === 404,
-                () => Effect.succeed('removed' as const)
-              )
-            )
-
-      if (removal === undefined)
-        return yield* new CliError({
-          message: `This machine holds no credential for Runner ${runnerId}, and nobody is signed in to ${url} here to remove it. Remove it on the Runners page, or sign in with \`kitman login --api-url ${url}\`, then run this again.`
-        })
-
-      if (service !== undefined) yield* removeRunnerService(runnerServiceName(runnerId))
-      yield* removeAgentCredential(url, `herdr-runner:${runnerId}`)
-      yield* noteEngineLeft(runnerId)
-
-      const here =
-        foreign === undefined
-          ? 'this machine'
-          : `this machine's stored credentials, while ${foreign} is still installed`
-
-      if (removal === 'refused')
-        return yield* Console.log(
-          `Removed Runner ${runnerId} from ${here}. Kitman refused this machine's credential for it, so it may still exist: if the Runners page lists it, remove it there.`
-        )
-
-      return yield* Console.log(`Removed Runner ${runnerId} from Kitman and ${here}`)
     }
 
     const runners = yield* adoptRunnerServices(apiUrl)

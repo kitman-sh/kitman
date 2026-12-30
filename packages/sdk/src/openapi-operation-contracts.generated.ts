@@ -4312,6 +4312,36 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 ],
 "additionalProperties": false
 },
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -4912,6 +4942,36 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -6514,6 +6574,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -10256,6 +10323,9 @@ false
 "withoutAgents": {
 "type": "boolean"
 },
+"withoutVmRuns": {
+"type": "boolean"
+},
 "carriesOn": {
 "type": "array",
 "items": {
@@ -11310,6 +11380,13 @@ true
 "docker"
 ]
 },
+"runSandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "secrets": {
 "type": "object",
 "additionalProperties": {
@@ -11588,6 +11665,13 @@ true
 "linux",
 "macos",
 "windows"
+]
+},
+"runSandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
 ]
 },
 "deployNeedsSshAgent": {
@@ -11908,6 +11992,26 @@ true
 "additionalProperties": false
 },
 "compare": {
+"type": "object",
+"properties": {
+"base": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"head": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"base",
+"head"
+],
+"additionalProperties": false
+},
+"profileChange": {
 "type": "object",
 "properties": {
 "base": {
@@ -13377,6 +13481,68 @@ true
 ],
 "additionalProperties": false
 },
+"profileChange": {
+"type": "object",
+"properties": {
+"base": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+},
+"head": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+},
+"changed": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"path": {
+"type": "string",
+"maxLength": 1000
+},
+"change": {
+"type": "string",
+"enum": [
+"added",
+"removed",
+"changed"
+]
+}
+},
+"required": [
+"path",
+"change"
+],
+"additionalProperties": false
+},
+"maxItems": 500
+},
+"files": {
+"type": "array",
+"items": {
+"type": "string",
+"maxLength": 1000
+},
+"maxItems": 500
+},
+"config": {
+"type": "string",
+"maxLength": 1000
+},
+"kitConfig": {
+"type": "string",
+"maxLength": 1000
+}
+},
+"required": [
+"base",
+"head",
+"changed",
+"files"
+],
+"additionalProperties": false
+},
 "train": {
 "type": "object",
 "properties": {
@@ -14441,6 +14607,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -17270,6 +17443,68 @@ true
 "mergeBase",
 "ahead",
 "behind"
+],
+"additionalProperties": false
+},
+"profileChange": {
+"type": "object",
+"properties": {
+"base": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+},
+"head": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+},
+"changed": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"path": {
+"type": "string",
+"maxLength": 1000
+},
+"change": {
+"type": "string",
+"enum": [
+"added",
+"removed",
+"changed"
+]
+}
+},
+"required": [
+"path",
+"change"
+],
+"additionalProperties": false
+},
+"maxItems": 500
+},
+"files": {
+"type": "array",
+"items": {
+"type": "string",
+"maxLength": 1000
+},
+"maxItems": 500
+},
+"config": {
+"type": "string",
+"maxLength": 1000
+},
+"kitConfig": {
+"type": "string",
+"maxLength": 1000
+}
+},
+"required": [
+"base",
+"head",
+"changed",
+"files"
 ],
 "additionalProperties": false
 },
@@ -25009,6 +25244,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -35540,6 +35782,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -35596,6 +35840,7 @@ true
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -35934,6 +36179,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -35990,6 +36237,7 @@ true
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -40870,6 +41118,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -42289,6 +42544,9 @@ false
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -42324,6 +42582,53 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -52759,6 +53064,9 @@ null
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -52794,6 +53102,53 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -54147,6 +54502,9 @@ null
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -54182,6 +54540,53 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -57694,6 +58099,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -57750,6 +58157,7 @@ true
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -58088,6 +58496,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -58144,6 +58554,7 @@ true
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -59299,6 +59710,9 @@ true
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -59334,6 +59748,53 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -67378,6 +67839,36 @@ false
 ],
 "additionalProperties": false
 },
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -68528,6 +69019,13 @@ false
 },
 "paused": {
 "type": "boolean"
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 }
 },
 "required": [
@@ -70775,6 +71273,9 @@ true
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -70810,6 +71311,53 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -72153,6 +72701,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -76150,6 +76705,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -77048,6 +77610,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -87178,6 +87770,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -89455,6 +90054,8 @@ false
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -89511,6 +90112,7 @@ false
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -89920,6 +90522,8 @@ false
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -89976,6 +90580,7 @@ false
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -90468,6 +91073,13 @@ false
 },
 "overrideBlockers": {
 "type": "boolean"
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 }
 },
 "required": [
@@ -92103,6 +92715,9 @@ false
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -92138,6 +92753,53 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -93168,6 +93830,36 @@ null
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -94244,6 +94936,21 @@ null
 "required": [
 "kind",
 "sandbox"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"login_removed"
+]
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": false
 },
@@ -95665,6 +96372,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -97683,6 +98397,9 @@ false
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -97718,6 +98435,53 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -98623,6 +99387,9 @@ false
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -98658,6 +99425,53 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -106269,6 +107083,9 @@ true
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -106304,6 +107121,53 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -107781,6 +108645,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -116746,6 +117617,9 @@ null
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -116781,6 +117655,53 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -123656,6 +124577,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -124520,6 +125448,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -125512,6 +126470,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -126376,6 +127341,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -127368,6 +128363,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -128232,6 +129234,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -129224,6 +130256,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -130088,6 +131127,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -131718,6 +132787,36 @@ false
 ],
 "additionalProperties": false
 },
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -132680,6 +133779,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -133725,6 +134831,15 @@ false
 ],
 "additionalProperties": false
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"host",
+"srt",
+"docker",
+"vm"
+]
+},
 "fallback": {
 "type": "object",
 "properties": {
@@ -134521,6 +135636,36 @@ false
 ],
 "additionalProperties": false
 },
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -135092,6 +136237,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -138662,6 +139837,13 @@ false
 },
 "overrideBlockers": {
 "type": "boolean"
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 }
 },
 "required": [
@@ -139249,6 +140431,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -141668,6 +142857,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -145952,6 +147148,9 @@ true
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -145987,6 +147186,53 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -147746,6 +148992,9 @@ null
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -147781,6 +149030,53 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -153443,6 +154739,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -154249,6 +155552,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
