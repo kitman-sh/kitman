@@ -1,0 +1,60 @@
+# Gives pods that ask for `devic.es/kvm` their node's /dev/kvm, so they need no privilege for it. Skip it if your cluster
+# has a device plug-in for KVM, and name that one's resource in kitman-runner.yaml instead.
+# https://github.com/squat/generic-device-plugin
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: kvm-device-plugin
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: kvm-device-plugin
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kvm-device-plugin
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kvm-device-plugin
+    spec:
+      priorityClassName: system-node-critical
+      automountServiceAccountToken: false
+      tolerations:
+        - operator: Exists
+          effect: NoExecute
+        - operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: plugin
+          image: ghcr.io/squat/generic-device-plugin@sha256:53898d86f5924e28739db357e2bfb08c48556cb2a52da1bf43d3a3d0c7b4ca48
+          args:
+            - --domain=devic.es
+            - --device
+            # Several pods of a node may share the device.
+            - |
+              name: kvm
+              groups:
+                - count: 100
+                  paths:
+                    - path: /dev/kvm
+          resources:
+            requests:
+              cpu: 50m
+              memory: 20Mi
+            limits:
+              memory: 64Mi
+          # The kubelet takes devices only from a plug-in that writes to a directory of the node's.
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: device-plugins
+              mountPath: /var/lib/kubelet/device-plugins
+            - name: dev
+              mountPath: /dev
+      volumes:
+        - name: device-plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+        - name: dev
+          hostPath:
+            path: /dev

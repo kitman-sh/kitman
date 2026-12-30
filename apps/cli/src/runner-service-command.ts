@@ -241,7 +241,8 @@ const systemdWords = (command: string) =>
     )
   )
 
-const systemdCommand = (definition: string) => {
+/** The words of the one command a systemd unit runs, its specifiers and `$$` as written; none when it runs several. */
+export const systemdCommand = (definition: string) => {
   const [command = '', ...others] = unitAssignments(definition, 'ExecStart')
   const words = systemdWords(command)
 

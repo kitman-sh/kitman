@@ -926,7 +926,7 @@ export const workProcessesByEnvironment = Effect.gen(function* () {
 
 /**
  * The Runner Problem for a Runner whose agents can start a process its Steps' end cannot find: one that leaves its
- * session and clears its environment. A scope, srt's PID namespace on Linux and a container each hold every process.
+ * session and clears its environment. A scope, srt's PID namespace on Linux, a container and a VM each hold every process.
  */
 export const stepProcessesUncontained = (input: {
   readonly sandbox: RunnerExecutionBackend
@@ -935,7 +935,13 @@ export const stepProcessesUncontained = (input: {
 }): RunnerProblemReport | undefined => {
   const platform = input.platform ?? process.platform
 
-  if (input.scoped || input.sandbox === 'docker' || (input.sandbox === 'srt' && platform === 'linux')) return undefined
+  if (
+    input.scoped ||
+    input.sandbox === 'docker' ||
+    input.sandbox === 'vm' ||
+    (input.sandbox === 'srt' && platform === 'linux')
+  )
+    return undefined
 
   return {
     code: 'processes_uncontained',

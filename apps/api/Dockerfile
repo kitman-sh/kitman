@@ -3,6 +3,8 @@
 ARG BUN_IMAGE=oven/bun@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d
 # cc, not base: the secure-exec sidecar links libgcc.
 ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa
+# trixie-slim: smolvm and herdr-core need glibc.
+ARG RUNNER_BASE_IMAGE=debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 # Only scripts/check-migrate-out.sh sets it.
 ARG MIGRATE_BUILD_PLATFORM
 
@@ -124,6 +126,31 @@ ENV XDG_CACHE_HOME=/tmp/cache
 USER 1000:1000
 EXPOSE 3000
 ENTRYPOINT ["/app/kitman-api"]
+
+# A Runner with its Engine and Egress in one container, as deploy/kubernetes runs it.
+FROM ${RUNNER_BASE_IMAGE} AS runner
+ARG TARGETARCH
+ARG HERDR_CORE_VERSION=0.1.23
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl git git-lfs openssh-client procps tini \
+  && rm -rf /var/lib/apt/lists/* \
+  && case "$TARGETARCH" in \
+    amd64) arch=x86_64 sha256=c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d ;; \
+    arm64) arch=aarch64 sha256=7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d ;; \
+    *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
+  esac \
+  && curl -fsSL --retry 3 -o /tmp/herdr-core.tar.gz "https://releases.herdr.dev/core/$HERDR_CORE_VERSION/herdr-core-linux-$arch.tar.gz" \
+  && echo "$sha256  /tmp/herdr-core.tar.gz" | sha256sum -c - \
+  && tar -xzf /tmp/herdr-core.tar.gz -C /usr/local/bin herdr-core \
+  && rm /tmp/herdr-core.tar.gz \
+  && groupadd --gid 1000 kitman \
+  && useradd --uid 1000 --gid 1000 --create-home kitman
+COPY --from=runner-build --chmod=0755 /out/runner/kitman-linux-${TARGETARCH} /usr/local/bin/kitman
+ENV HOME=/home/kitman
+USER 1000:1000
+WORKDIR /home/kitman
+# tini reaps the VMs, which outlive the Engine that started them.
+ENTRYPOINT ["tini", "--", "kitman", "runner", "pod"]
 
 # The release's official Kits: built here, held by the migrate image. release:migrate's steps are bundled, so the image
 # carries them, the migrations and the builds, not the toolchain.

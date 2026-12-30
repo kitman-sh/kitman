@@ -1,4 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { describe, expect, test } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -178,6 +179,43 @@ describe('the image workflow', () => {
         action => !/^(?:\.\/|(?:actions|github)\/[\w./-]+@[0-9a-f]{40}$|oven-sh\/setup-bun@[0-9a-f]{40}$)/u.test(action)
       )
     ).toEqual([])
+  })
+})
+
+describe('the Kubernetes manifest of a Runner', () => {
+  test('starts no pod by itself, and asks for no root, privilege, capability or host path', () => {
+    const documents = textOf('deploy/kubernetes/kitman-runner.yaml')
+      .split(/^---$/mu)
+      .map(text => Bun.YAML.parse(text))
+
+    const statefulSet = documents.find(
+      document => RuntimeType.isObject(document) && 'kind' in document && document.kind === 'StatefulSet'
+    )
+
+    expect(statefulSet).toMatchObject({
+      spec: {
+        replicas: 0,
+        template: {
+          spec: {
+            securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: 'RuntimeDefault' } },
+            containers: [
+              {
+                securityContext: {
+                  allowPrivilegeEscalation: false,
+                  readOnlyRootFilesystem: true,
+                  capabilities: { drop: ['ALL'] }
+                },
+                resources: { limits: { 'devic.es/kvm': 1 } }
+              }
+            ]
+          }
+        },
+        volumeClaimTemplates: [{ metadata: { name: 'home' } }]
+      }
+    })
+    expect(textOf('deploy/kubernetes/kitman-runner.yaml')).not.toMatch(
+      /hostPath|privileged|hostNetwork|hostPID|hostIPC/u
+    )
   })
 })
 

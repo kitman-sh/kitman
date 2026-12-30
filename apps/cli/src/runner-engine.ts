@@ -40,6 +40,7 @@ import {
   installEgress,
   removeEgress
 } from './runner-egress'
+import { runnerPodName, serviceLog } from './runner-pod-advice'
 import { cutOffSwitch, forgetCutOffSwitch, type ServiceUpdate, switchService } from './service-switch'
 import {
   commandWord,
@@ -167,7 +168,13 @@ export const engineInstalled = (runnerId: string) =>
 
 /** What to do when Runner `runnerId`'s own Engine starts no VM. */
 export const runnerEngineFix = (runnerId: string) =>
-  `Look at the Engine with \`kitman runner engine status --runner ${runnerId}\` and at its log with \`journalctl --user --unit ${engineServiceName(runnerId)}.service\`. Once it is fixed, restart the Runner.`
+  Effect.gen(function* () {
+    const log = yield* serviceLog(`${engineServiceName(runnerId)}.service`)
+
+    return (yield* runnerPodName) === undefined
+      ? `Look at the Engine with \`kitman runner engine status --runner ${runnerId}\` and at its log with ${log}. Once it is fixed, restart the Runner.`
+      : `Look at the Engine's log with ${log}. Once it is fixed, delete the pod, which comes back as the same Runner.`
+  })
 
 /** Where Runner `runnerId`'s Engine has its files on this machine, and the image it boots, or why it has none. */
 export const runnerEnvironments = (runnerId: string) =>
@@ -477,7 +484,7 @@ const install = (engine: Engine) =>
 
     if (!running && !(yield* engineAnswers(files.socket, version, '30 seconds')))
       return yield* new CliError({
-        message: `The Engine was installed, but ${unit} does not answer on ${files.socket}. \`journalctl --user --unit ${unit}\` shows why; then run this again.`
+        message: `The Engine was installed, but ${unit} does not answer on ${files.socket}. ${yield* serviceLog(unit)} shows why; then run this again.`
       })
 
     return yield* Console.log(`Runner ${runnerId}: its Engine, smolvm ${version}, runs as ${unit}`)

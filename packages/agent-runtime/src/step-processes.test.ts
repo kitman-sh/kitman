@@ -801,6 +801,7 @@ describe('Step processes', () => {
     expect(stepProcessesUncontained({ sandbox: 'host', scoped: true, platform: 'linux' })).toBeUndefined()
     expect(stepProcessesUncontained({ sandbox: 'srt', scoped: false, platform: 'linux' })).toBeUndefined()
     expect(stepProcessesUncontained({ sandbox: 'docker', scoped: false, platform: 'darwin' })).toBeUndefined()
+    expect(stepProcessesUncontained({ sandbox: 'vm', scoped: false, platform: 'linux' })).toBeUndefined()
   })
 
   it.live('tells a command an agent started from what ran before it, in this host’s own process table', () =>
