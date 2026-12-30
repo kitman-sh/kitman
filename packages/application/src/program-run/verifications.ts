@@ -9,6 +9,7 @@ import {
   type SelectedCheck,
   type VerifyTier,
   type BuildArchitecture,
+  platformRefusal,
   platformsBuiltOn,
   type ProjectPlatform,
   projectPlatformsOf,
@@ -852,6 +853,9 @@ export const verificationsStore = ({
           if (launch.command !== undefined) {
             const verificationId = createId()
             const { command } = launch
+            const misplaced = platformRefusal(command)
+
+            if (misplaced !== undefined) return yield* new ApplicationError('step_refused', misplaced)
 
             const manifest = yield* runManifest(tx, run)
             const declared = declaredSecrets(manifest)

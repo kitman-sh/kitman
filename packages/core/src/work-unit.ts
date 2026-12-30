@@ -769,6 +769,12 @@ export const CommandSpec = Schema.Struct({
   emulate: Schema.optionalKey(Schema.Boolean)
 })
 
+/** Why a `command` Step's `platform` is refused, if it is: `build` alone lists platforms, and alone may push images. */
+export const platformRefusal = ({ run, platform }: { readonly run: string; readonly platform?: BuildPlatform }) =>
+  platform === undefined || run === buildCommandName
+    ? undefined
+    : `Only the \`${buildCommandName}\` command takes a \`platform\`, and this Step runs \`${run}\``
+
 /** The Run's branch a command's change is pushed to: it runs at the Run's head in a Loop that writes its checkout. */
 const CommandBranch = Schema.String.check(Schema.isMinLength(1))
 

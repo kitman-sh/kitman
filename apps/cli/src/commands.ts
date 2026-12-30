@@ -49,6 +49,7 @@ import type {
   Proposal,
   ProposalTargetType,
   RepoBindingCreate,
+  BuildArchitecture,
   ProjectPlatform,
   RepoBindingCredentialRef,
   RepoTokenPurpose,
@@ -251,7 +252,7 @@ import {
   type RunnerSiblings,
   supervisedSiblings
 } from './runner-siblings'
-import { noVmForImageBuild } from './image-build-vm'
+import { noVmForImageBuild, type VmHold } from './image-build-vm'
 import { runRunnerSupervisor } from './runner-supervisor'
 import { takeWorkerEnvironment, type WorkerHeld } from './runner-supervisor-ipc'
 import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
@@ -4334,11 +4335,20 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     let dockerBuild: DockerBuildSupport | undefined
 
-    /** What its test build came to, unless its machine has since lost KVM. */
+    /** What has kept an image build from starting since its test build worked, as the last heartbeat found it. */
+    let imageBuildHeld: VmHold | undefined
+
     const dockerBuildNow = () =>
-      dockerBuild !== undefined && live.vmProblem !== undefined && live.vmProblem.code !== 'egress_down'
-        ? dockerBuildUnavailable(live.vmProblem.message)
-        : dockerBuild
+      imageBuildHeld === undefined ? dockerBuild : dockerBuildUnavailable(imageBuildHeld.reason)
+
+    const buildArchitectureNow = () => {
+      const builds = dockerBuildNow()
+
+      return builds !== undefined && 'architecture' in builds ? builds.architecture : undefined
+    }
+
+    /** `buildArchitectureNow` as Kitman last heard it: it offers the builds that wait for one only from then on. */
+    let heardBuildArchitecture: BuildArchitecture | undefined
 
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
@@ -4526,18 +4536,23 @@ function startCanonicalHerdrRunnerCommand(input: {
     /** Heartbeats with the update its services wait to make and where its programs run, as far as Kitman takes them. */
     const heartbeatReporting = <A, E, R>(
       heartbeat: (reported: NewerReports) => Effect.Effect<A, E, R>,
-      onProgramsHeardAnew: Effect.Effect<void>
+      onOfferedMore: Effect.Effect<void>
     ) =>
       Effect.suspend(() => {
         const programsInVm = programsInVms()
+        const buildArchitecture = buildArchitectureNow()
         const reports = { servicesUpdate: services?.report(), programsInVm: keepsSettings && programsInVm }
 
         return reportingNewer(reports, heartbeat).pipe(
           Effect.tap(() => {
-            const isNew = heardProgramsInVms !== programsInVm
-            heardProgramsInVms = programsInVm
+            const offeredMore =
+              heardProgramsInVms !== programsInVm ||
+              (buildArchitecture !== undefined && heardBuildArchitecture !== buildArchitecture)
 
-            return isNew ? onProgramsHeardAnew : Effect.void
+            heardProgramsInVms = programsInVm
+            heardBuildArchitecture = buildArchitecture
+
+            return offeredMore ? onOfferedMore : Effect.void
           })
         )
       })
@@ -5120,7 +5135,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           const checkSandboxOrVm = (projectPlatform: ProjectPlatform | undefined) =>
             (checksNow().sandbox === 'vm' ? checkVm(projectPlatform) : undefined) ?? checksOutsideVm(projectPlatform)
 
-          /** Looked at for each `build`: heartbeats look at KVM and Egress only where the settings use `vm`. */
+          /** Looked at apart from `live.vmProblem`, which holds KVM and Egress only where the settings use `vm`. */
           const imageBuildHold = Effect.gen(function* () {
             // Egress may not answer until its switch ends.
             if (services?.claiming() === false)
@@ -5173,6 +5188,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               yield* Effect.logWarning('runner_docker_build_unavailable', dockerBuild.unavailable)
               yield* Effect.sleep(held?.passes === true ? '1 minute' : '15 minutes')
             }
+          })
+
+          /** Has Kitman offer the builds it could not start now to other Runners, until it can again. */
+          const refreshImageBuildHeld = Effect.gen(function* () {
+            if (dockerBuild === undefined || 'unavailable' in dockerBuild) return
+            imageBuildHeld = yield* imageBuildHold
           })
 
           // Making an Environment outlasts the start of a Runner, which reports what it finds with its next heartbeat.
@@ -5688,7 +5709,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         refreshVmProblem,
                         measureOthers,
                         readAcceptedDeploys,
-                        room?.problems ?? Effect.succeed([])
+                        room?.problems ?? Effect.succeed([]),
+                        refreshImageBuildHeld
                       ]),
                       ([unreaped, disk, stalled, , , , short]) =>
                         heartbeatReporting(

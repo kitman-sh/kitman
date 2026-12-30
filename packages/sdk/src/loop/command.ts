@@ -1,6 +1,6 @@
 import type { BuildPlatform } from '@kitman/core/build-platform'
 import type { ResourceClass } from '@kitman/core/resource-class'
-import { buildCommandName, CommandResult, commandTimeoutMillisLimit } from '@kitman/core/work-unit'
+import { CommandResult, commandTimeoutMillisLimit, platformRefusal } from '@kitman/core/work-unit'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import { DurableDeferred } from 'effect/workflow'
@@ -69,11 +69,9 @@ export const command = (
           reason: 'A command may run for between a second and 3 hours'
         })
 
-      if (request.platform !== undefined && request.run !== buildCommandName)
-        return yield* new StepFailed({
-          step: name,
-          reason: `Only the \`${buildCommandName}\` command takes a \`platform\`, and this Step runs \`${request.run}\``
-        })
+      const misplaced = platformRefusal(request)
+
+      if (misplaced !== undefined) return yield* new StepFailed({ step: name, reason: misplaced })
 
       if (request.platform === undefined && request.emulate !== undefined)
         return yield* new StepFailed({ step: name, reason: '`emulate` needs the `platform` to emulate beside it' })

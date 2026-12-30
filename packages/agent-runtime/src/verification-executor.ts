@@ -34,6 +34,7 @@ import {
   commandTimeoutMillisDefault,
   commandTextLimit,
   buildCommandName,
+  platformRefusal,
   type BuildPlatform,
   buildPlatformVariable,
   deployCommandName,
@@ -3953,7 +3954,7 @@ const buildListsRepositories = new ImagePushRefused({
 
 /**
  * The `build` command for one `platform`, as the Step's own revision has it: another revision may build other platforms,
- * or in another way. It holds the Run to no constraints of that revision's Profile, which is not its base branch's.
+ * or in another way. The Run is still held to the constraints of its base branch's Profile, not that revision's.
  */
 const buildAtRevision = (
   work: VerificationWorkUnit,
@@ -3963,21 +3964,22 @@ const buildAtRevision = (
 ) =>
   Effect.gen(function* () {
     const { read, at } = yield* profileAtHeadOf(work, checkouts, work.revision, work.revision)
-    const line = yield* repositoryCommand(read, command.run)
+    const base = yield* profileAtBaseWhere(work, checkouts)
+    const line = yield* repositoryCommand(read, buildCommandName)
     const images = profileImageBuild(read)
 
     const from = {
       // The commit its Profile was read at, as a branch or tag can move meanwhile.
       revision: at.revision ?? work.revision,
       platform: profileAtHead(read, work.revision).platform,
-      constraints: undefined
+      constraints: profileAtHead(base.read, base.at.branch)
     }
 
     if (line === undefined) return { missing: true as const, ...from, seeds: false }
 
     if (images === undefined || !images.platforms.includes(platform))
       return yield* new ImagePushRefused({
-        message: `the \`${command.run}\` command at ${work.revision} does not list ${platform}: ${
+        message: `the \`${buildCommandName}\` command at ${work.revision} does not list ${platform}: ${
           images === undefined ? 'it names no `platforms`' : `its \`platforms\` are ${images.platforms.join(' and ')}`
         }`
       })
@@ -3985,18 +3987,16 @@ const buildAtRevision = (
     // Refused on every Runner, not only on one that would emulate, so the Step ends the same wherever it runs.
     if (command.emulate === true && !images.emulates)
       return yield* new ImagePushRefused({
-        message: `the Step lets ${platform} be emulated, and the \`${command.run}\` command at ${work.revision} has no \`emulate: true\``
+        message: `the Step lets ${platform} be emulated, and the \`${buildCommandName}\` command at ${work.revision} has no \`emulate: true\``
       })
 
-    if (profileRepositories(read, command.run).length > 0) return yield* buildListsRepositories
+    if (profileRepositories(read, buildCommandName).length > 0) return yield* buildListsRepositories
 
     const approvedBuild =
       images.connection === undefined ? undefined : yield* approvedImageBuild(work, checkouts, images.connection, line)
 
     // An unmerged revision may not choose the hosts it reaches.
-    const network =
-      approvedBuild?.network ??
-      (yield* approvedNetwork(work, checkouts, (yield* profileAtBaseWhere(work, checkouts)).read))
+    const network = approvedBuild?.network ?? (yield* approvedNetwork(work, checkouts, base.read))
 
     return {
       resolved: runnable(command, line),
@@ -4279,6 +4279,9 @@ export const verificationExecutor =
           Effect.gen(function* () {
             if (work.command !== undefined) {
               const { released, platform: buildsFor } = work.command
+              const misplaced = platformRefusal(work.command)
+
+              if (misplaced !== undefined) return notStartedOutcome({ failed: misplaced })
 
               const declared =
                 released !== undefined

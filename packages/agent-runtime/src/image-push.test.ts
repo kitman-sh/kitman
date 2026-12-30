@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
-import type { RegistryPushAccess } from '@kitman/core'
+import type { ProfileConstraints, RegistryPushAccess } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toIso, wallClockMillis } from '@kitman/core/time'
 import { TestFailure } from '@kitman/core/test-failure'
@@ -38,6 +38,7 @@ interface Profile {
   }
   readonly repositories?: readonly { readonly repository: string; readonly access: string; readonly command: string }[]
   readonly network?: readonly string[]
+  readonly constraints?: readonly string[]
   readonly sandbox?: { readonly registry: string }
 }
 
@@ -415,7 +416,7 @@ describe.skipIf(process.platform !== 'linux')('a `build` with `platforms`', () =
 describe.skipIf(process.platform !== 'linux')('a `build` for one platform', () => {
   const says = (
     what: string,
-    pushes: Pick<Profile, 'network' | 'sandbox'> = { sandbox: pushing.sandbox },
+    pushes: Pick<Profile, 'network' | 'constraints' | 'sandbox'> = { sandbox: pushing.sandbox },
     build: { readonly emulate?: boolean } = {}
   ) =>
     config({
@@ -506,6 +507,45 @@ describe.skipIf(process.platform !== 'linux')('a `build` for one platform', () =
         failureSummary: expect.stringMatching(/does not list linux\/arm64: it names no `platforms`$/u)
       })
       expect(here.memory.ran).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('is refused for any other command, though `build` lists the platform and may push', () =>
+    Effect.gen(function* () {
+      const { here, asked, options } = yield* runner()
+      const origin = yield* checkedOrigin({ main: config(pushing), feature: {} })
+      const work = commanding(origin, 'other')
+
+      expect(
+        yield* verifying(options, { ...work, command: { ...work.command, platform: 'linux/amd64' } })
+      ).toMatchObject({
+        status: 'failed',
+        failureSummary: 'Only the `build` command takes a `platform`, and this Step runs `other`'
+      })
+      expect(asked).toEqual([])
+      expect(here.memory.ran).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("holds the Run to its base branch's constraints, and to none of its own revision's", () =>
+    Effect.gen(function* () {
+      const { options } = yield* runner()
+      const held: ProfileConstraints[] = []
+
+      const origin = yield* checkedOrigin({
+        main: says('base', { constraints: ['No new dependencies'] }),
+        feature: says('feature', { constraints: ['Anything goes'] })
+      })
+
+      const outcome = yield* verifying(
+        { ...options, holdConstraints: (_work, profile) => Effect.sync(() => (held.push(profile), { added: [] })) },
+        { ...building(origin, origin.feature, { platform: 'linux/amd64' }), baseline: 'origin/main' }
+      )
+
+      expect(outcome.evidence?.commanded).toMatchObject({ lastLine: 'feature for linux/amd64' })
+      expect(held).toEqual([
+        { file: 'kitman.config.ts', constraints: ['No new dependencies'], platform: 'linux', branch: 'main' }
+      ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

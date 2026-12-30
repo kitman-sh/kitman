@@ -253,7 +253,7 @@ export const buildForArm64 = (tag: string) =>
 
 - Only a Runner that builds for that CPU architecture gets it: `linux/arm64` one on an arm64 machine, `linux/amd64` one on an x86_64 machine. Each Runner with Environments finds out as it starts whether Docker builds an image in one, and `kitman runner doctor` shows its architecture as `dockerBuild`, or why it gets no such build. While no online Runner has the architecture, the Run waits and says which one is missing.
 - The command reads its platform in `KITMAN_BUILD_PLATFORM`, as in `docker buildx build --platform "$KITMAN_BUILD_PLATFORM"`.
-- The command and its `platforms` come from the `kitman.config.ts` at the Step's `revision`, not from the base branch, so an older tag builds as it did then. A `platform` that file does not list fails the Step by name. The hosts it may reach are still those the base branch lists, or the default branch for a build that pushes.
+- The command and its `platforms` come from the `kitman.config.ts` at the Step's `revision`, not from the base branch, so an older tag builds as it did then. A `platform` that file does not list fails the Step by name, and any command but `build` is refused one. The Run's constraints are still the base branch's, and the hosts it may reach are those the base branch lists, or the default branch for a build that pushes.
 - The build pushes no change to the Run's branch.
 - A build whose Runner stops ends `interrupted`, as any command does.
 

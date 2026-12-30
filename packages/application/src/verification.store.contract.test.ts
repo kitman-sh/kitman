@@ -5268,6 +5268,36 @@ contract('Evidence against Postgres', () => {
         })
       )
 
+      it.live('is refused on the server for any other command, storing none', () =>
+        Effect.gen(function* () {
+          const { run: admitted, lease } = yield* commander()
+
+          for (const name of ['test', 'deploy'])
+            expect(
+              yield* failure(
+                Effect.flatMap(ProgramRunStore, store =>
+                  store.startVerification(lease, {
+                    step: name,
+                    deferredName: `command/${name}`,
+                    command: { run: name, platform: 'linux/arm64' }
+                  })
+                )
+              )
+            ).toBe('step_refused')
+
+          const stored = yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select({ id: runVerifications.id })
+                .from(runVerifications)
+                .where(eq(runVerifications.runId, admitted.id))
+            )
+          )
+
+          expect(stored).toEqual([])
+        })
+      )
+
       it.live('is claimed by a Runner of its architecture, with its platform, and passed over by the others', () =>
         Effect.gen(function* () {
           const runId = yield* buildFor('claimed', { platform: 'linux/arm64' })

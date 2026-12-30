@@ -496,7 +496,9 @@ needs no network, and deletes that Environment. Its next heartbeat reports what 
 - A Runner whose test build fails gets no such build. `kitman runner doctor` says why under its table, and as
   `dockerBuildUnavailable` with `--json`. The Runner tries again every 15 minutes, and each minute while it only waits for
   Egress, room on the disk, or an update.
-- A Runner set to `vm` that loses KVM reports no `dockerBuild` until KVM is back.
+- After its test build worked, each heartbeat looks at what such a build needs, whatever the Runner's sandbox. While KVM
+  or Egress is gone, the disk of its Environments is full, or an update holds back new Environments, the Runner reports
+  no `dockerBuild` and why, so new builds wait for it or go to another Runner. It reports it again once that has passed.
 - A Runner without an Engine reports neither.
 
 #### Access to KVM

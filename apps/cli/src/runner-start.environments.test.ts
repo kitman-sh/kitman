@@ -886,8 +886,16 @@ export default defineRepository({
 describe('a Runner with an Engine, as it starts', () => {
   const Reports = Schema.Struct({ capabilities: RunnerCapabilities })
 
-  /** What it reports of Docker builds, and what doctor then says of it. */
-  const reporting = (docker: CommandExit, options: { readonly image?: string; readonly kvm?: KvmAccess } = {}) =>
+  /** One whose test build ends with `docker`, set to run its checks in srt. */
+  const starting = (
+    docker: CommandExit,
+    options: {
+      readonly image?: string
+      readonly kvm?: () => KvmAccess
+      readonly egress?: () => RunnerProblemReport | undefined
+      readonly claimed?: Effect.Effect<void>
+    } = {}
+  ) =>
     Effect.gen(function* () {
       const memory = makeInMemoryEngine({
         run: ({ print }) => Effect.as(print('Cannot connect to the Docker daemon'), docker)
@@ -899,16 +907,21 @@ describe('a Runner with an Engine, as it starts', () => {
       const rpc = yield* fakeRunnerRpc(undefined)
 
       const runner = yield* Effect.forkChild(
-        start(kitman.fetch, () => Effect.map(rpc.open(), client => ({ ...client, claim: () => Effect.never }))).pipe(
+        start(kitman.fetch, () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: () => (options.claimed === undefined ? Effect.never : Effect.as(options.claimed, {}))
+          }))
+        ).pipe(
           onCore(makeFakeHerdrCore()),
           Effect.provideService(RunnerHostPressureReader, idleHost),
           Effect.provideService(OpenRunnerEngine, () => Effect.succeed(engine)),
-          Effect.provideService(RunnerEgressProblem, () => Effect.undefined),
+          Effect.provideService(RunnerEgressProblem, () => Effect.sync(() => options.egress?.())),
           Effect.provideService(EnvironmentImageRelease, options.image ?? environmentImage),
           Effect.provideService(RunnerDockerBuildProbe, probeDockerBuild),
           Effect.provideService(
             RunnerKvmDevice,
-            Effect.succeed({ open: Effect.succeed(options.kvm ?? { kind: 'open' }) })
+            Effect.succeed({ open: Effect.sync((): KvmAccess => options.kvm?.() ?? { kind: 'open' }) })
           )
         )
       )
@@ -921,14 +934,26 @@ describe('a Runner with an Engine, as it starts', () => {
         return reports.at(-1)
       }
 
-      for (let seconds = 0; seconds < 120; seconds += 1) {
-        const reported = latest()
+      const until = (reached: (reported: RunnerCapabilities | undefined) => boolean) =>
+        Effect.gen(function* () {
+          for (let seconds = 0; seconds < 120; seconds += 1) {
+            if (reached(latest())) return
+            yield* settle
+            yield* TestClock.adjust('1 second')
+          }
 
-        if (reported?.dockerBuild !== undefined || reported?.dockerBuildUnavailable !== undefined) break
-        yield* settle
-        yield* TestClock.adjust('1 second')
-      }
+          return yield* Effect.die('it did not report that within two minutes')
+        })
 
+      return { engine, runner, latest, until }
+    })
+
+  /** What it reports of Docker builds, and what doctor then says of it. */
+  const reporting = (...given: Parameters<typeof starting>) =>
+    Effect.gen(function* () {
+      const { engine, runner, latest, until } = yield* starting(...given)
+
+      yield* until(reported => reported?.dockerBuild !== undefined || reported?.dockerBuildUnavailable !== undefined)
       yield* Fiber.interrupt(runner)
       const capabilities = latest()
 
@@ -980,12 +1005,50 @@ describe('a Runner with an Engine, as it starts', () => {
     cliTest(() =>
       Effect.gen(function* () {
         const unpinned = yield* reporting({ exitCode: 0 }, { image: 'registry.test/environment:latest' })
-        const noKvm = yield* reporting({ exitCode: 0 }, { kvm: { kind: 'missing' } })
+        const noKvm = yield* reporting({ exitCode: 0 }, { kvm: () => ({ kind: 'missing' }) })
 
         expect(unpinned.capabilities).not.toHaveProperty('dockerBuild')
         expect(unpinned.doctor).toMatch(/gets no `build` for a platform: .*without a sha256 digest/u)
         expect(noKvm.capabilities).not.toHaveProperty('dockerBuild')
         expect(noKvm.doctor).toMatch(/gets no `build` for a platform: This machine has no KVM device/u)
+      })
+    )
+  )
+
+  it.effect('reports none while it could start no build, whatever its sandbox, and claims again once it can', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let kvm: KvmAccess = { kind: 'open' }
+        let egress: RunnerProblemReport | undefined
+        let claims = 0
+
+        const { latest, runner, until } = yield* starting(
+          { exitCode: 0 },
+          { kvm: () => kvm, egress: () => egress, claimed: Effect.sync(() => void (claims += 1)) }
+        )
+
+        const builds = (reported: RunnerCapabilities | undefined) => reported?.dockerBuild !== undefined
+        const withheld = (reported: RunnerCapabilities | undefined) => reported?.dockerBuildUnavailable !== undefined
+
+        yield* until(builds)
+
+        kvm = { kind: 'missing' }
+        yield* until(withheld)
+        expect(latest()).not.toHaveProperty('dockerBuild')
+        expect(latest()?.dockerBuildUnavailable).toMatch(/no KVM device/u)
+
+        kvm = { kind: 'open' }
+        egress = { code: 'egress_down', message: 'Egress does not run.', fix: 'Restart it.' }
+        yield* until(reported => reported?.dockerBuildUnavailable === 'Egress does not run.')
+
+        egress = undefined
+        yield* settle
+        const before = claims
+        yield* until(builds)
+        // On the same second as the heartbeat: no other claim is due for a while.
+        yield* settle
+        expect(claims).toBeGreaterThan(before)
+        yield* Fiber.interrupt(runner)
       })
     )
   )
