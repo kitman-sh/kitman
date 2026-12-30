@@ -1141,6 +1141,36 @@ export const RunnerHarnessHoldClearResult = Schema.Struct({
   cleared: Schema.Int
 })
 
+/** The makers whose subscription login a personal Runner takes, by the Harness that signs in with it. */
+export const RunnerLoginHarnesses = ['claude'] as const
+
+/** `setup_token` is made for scripts by `claude setup-token`; `normal` is one a person signs in with. */
+export const RunnerLoginKinds = ['setup_token', 'normal'] as const
+
+/** That a Runner's machine keeps its owner's subscription login. The login itself never reaches Kitman. */
+export const RunnerLogin = Schema.Struct({
+  harness: Schema.Literals(RunnerLoginHarnesses),
+  kind: Schema.Literals(RunnerLoginKinds),
+  /** When the owner accepted what the login risks. */
+  acceptedAt: Timestamp
+})
+
+export const RunnerLoginInput = Schema.Struct({
+  kind: Schema.Literals(RunnerLoginKinds)
+})
+
+export const RunnerLoginList = Schema.Struct({
+  items: Schema.Array(RunnerLogin)
+})
+
+export const RunnerLoginRemoveResult = Schema.Struct({
+  removed: Schema.Boolean
+})
+
+/** Why shared Runner `name` takes no subscription login, and what it takes instead. */
+export const sharedRunnerLoginRefusal = (name: string) =>
+  `${name} is a shared Runner, and only a personal Runner takes a subscription login. Shared Runners use API keys: set ANTHROPIC_API_KEY for it instead.`
+
 /** Another Workspace a personal Runner serves, for the Teams its owner can read there, while the owner is a member. */
 export const RunnerWorkspaceAttachment = Schema.Struct({
   runnerId: Id,
@@ -2200,6 +2230,18 @@ export type RunnerHarnessHoldEntry = (typeof RunnerHarnessHoldEntry)['Type']
 export type RunnerHarnessHoldList = (typeof RunnerHarnessHoldList)['Type']
 
 export type RunnerHarnessHoldClearResult = (typeof RunnerHarnessHoldClearResult)['Type']
+
+export type RunnerLogin = (typeof RunnerLogin)['Type']
+
+export type RunnerLoginHarness = RunnerLogin['harness']
+
+export type RunnerLoginKind = RunnerLogin['kind']
+
+export type RunnerLoginInput = (typeof RunnerLoginInput)['Type']
+
+export type RunnerLoginList = (typeof RunnerLoginList)['Type']
+
+export type RunnerLoginRemoveResult = (typeof RunnerLoginRemoveResult)['Type']
 
 export type RunnerWorkspaceAttachment = (typeof RunnerWorkspaceAttachment)['Type']
 
