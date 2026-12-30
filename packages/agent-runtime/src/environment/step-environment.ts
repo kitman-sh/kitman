@@ -666,6 +666,7 @@ export const openStepEnvironment = (
         }
 
         yield* own(environment, settle, guestConfigDir, attemptTempDirectory(guestConfigDir))
+
         if (subscription?.kind === 'normal')
           yield* executed(environment, {
             command: ['sh', '-c', mountLogin, 'sh', guestHome, `${guestLogin}/${subscription.file}`],
