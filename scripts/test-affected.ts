@@ -16,6 +16,7 @@ import {
   distances,
   endsIn,
   importsIn,
+  readsIn,
   isCode,
   isTest,
   runSeconds,
@@ -606,12 +607,15 @@ export const vitestFilesOf = (files: readonly string[]) =>
 export const choiceAt = Effect.fnUntraced(function* (root: string, changed: readonly string[], workers: number) {
   const { files, texts } = yield* repositoryAt(root)
 
-  const distanceOf = distances(files, importsIn(root, files, texts), changed)
+  const tests = vitestFilesOf(files)
+  const readers = readsIn(files, texts, tests)
+  const distanceOf = distances(files, importsIn(root, files, texts), changed, readers)
   const others = chooseSuites(changed, distanceOf, workers)
 
   return {
     vitest: chooseTests({
-      tests: vitestFilesOf(files),
+      tests,
+      readers,
       distanceOf,
       changed,
       workers,

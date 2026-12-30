@@ -1,11 +1,13 @@
 import {
   CatchUp,
+  changeDiscarded,
   createId,
   durableTextLimit,
   isTargetLayer,
   madeFrom,
   parallelFailuresHeader,
   runActorId,
+  runBranch,
   type ActorType,
   type ForgeKind
 } from '@kitman/core'
@@ -39,7 +41,7 @@ import {
   type ShippedCommits
 } from '../mission-delivery-grant'
 import { linkBySignal, linkedTaskIds, tasksOf } from '../change-request-tasks'
-import { observedChangeRequest, runMilestone, type RunWriteBackMilestone } from '../notifications'
+import { notify, observedChangeRequest, runMilestone, type RunWriteBackMilestone } from '../notifications'
 import { keptBranchChain, layerBranches, type LayerBranch } from '../kept-branches'
 import type { Transaction } from '../program-journal'
 import { latestReportedPipeline, type ReportedPipeline } from '../reported-pipeline'
@@ -245,6 +247,15 @@ export interface ForgeEffectsStore {
     base?: boolean
   ) => Effect.Effect<RunChangeRequestTarget | IntegrationTarget, Error>
   /**
+   * Checks the lease and `change_request`, and names the repository and the branch Kitman made for this Run alone;
+   * refused for a Task's or an epic's branch, and while a ChangeRequest from it is open.
+   */
+  readonly discardTarget: (
+    lease: ProgramLease
+  ) => Effect.Effect<{ readonly repository: ChangeRequestRepository; readonly branch: string }, Error>
+  /** Checks the lease as `discardTarget` does, and tells the Run's Delivery Owner once why its change was dropped. */
+  readonly changeDiscarded: (lease: ProgramLease, reason: string) => Effect.Effect<void, Error>
+  /**
    * Checks the lease as `integrationTarget` does, and records `branch` as the Run's integration branch on the repository
    * once; gives the branch recorded, which an earlier call may have recorded first.
    */
@@ -368,7 +379,8 @@ export interface ForgeEffectsStore {
   ) => Effect.Effect<void, Error>
   /**
    * Checks the lease and `merge_change_request`, and that a merge in a Mission needs no delivery grant, was approved by
-   * a person, or has a live grant, whose act it records as started. Fails with `DeliveryGrantRequired` otherwise.
+   * a person, or has a live grant and brings that Mission's work alone, whose act it records as started. Fails with
+   * `DeliveryGrantRequired` otherwise.
    */
   readonly authorizeMerge: (
     lease: ProgramLease,
@@ -909,6 +921,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           verification.deployJson !== null ||
           verification.versionsJson !== null ||
           verification.compareJson !== null ||
+          verification.profileChangeJson !== null ||
           verification.trainJson !== null ||
           verification.commandJson !== null ||
           verification.treeFingerprint === null ||
@@ -998,6 +1011,44 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           repository: repository.target,
           baseBranch: run.baseBranch ?? repository.row.defaultTargetBranch
         }
+      })
+    ),
+  discardTarget: lease =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireGranted(tx, lease, 'change_request')
+        const { row, target } = yield* runRepository(tx, run)
+
+        if (run.branch === null || run.branch !== runBranch(run.id))
+          return yield* new ApplicationError('step_refused', 'The Run has no branch of its own to delete')
+
+        const [open] = yield* tx
+          .select({ number: changeRequests.externalId })
+          .from(changeRequests)
+          .where(
+            and(
+              eq(changeRequests.repoBindingId, row.id),
+              eq(changeRequests.sourceBranch, run.branch),
+              inArray(changeRequests.status, ['draft', 'open'])
+            )
+          )
+          .limit(1)
+
+        if (open !== undefined)
+          return yield* new ApplicationError(
+            'step_refused',
+            `ChangeRequest ${open.number} is open from ${run.branch}, so its branch stays`
+          )
+
+        return { repository: target, branch: run.branch }
+      })
+    ),
+  changeDiscarded: (lease, reason) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireGranted(tx, lease, 'change_request')
+
+        yield* noticed(notify(tx, { run, kind: 'run_finished', cause: changeDiscarded, reason }))
       })
     ),
   integrationTarget: (lease, repoBindingId, base) =>

@@ -128,7 +128,7 @@ export const MeasureNoValue = Schema.Literals([
   'unrecorded',
   /** No change it counts has happened since it was added and its Vision became active. */
   'no_change',
-  /** Its recording Schedule has not fired since a change it counts, or not at all. */
+  /** It waits for the next fire of its recording Schedule that records: none has fired, or none since a change. */
   'awaiting_schedule',
   /** A change it counts has happened, so Kitman should have recorded a value. */
   'overdue',
@@ -147,7 +147,11 @@ export const VisionRecordMeasure = Schema.Struct({
   baseline: Schema.optionalKey(Schema.Finite),
   /** Its newest values, newest first. */
   values: Schema.Array(Schema.Struct({ value: Schema.Finite, at: Schema.String })),
-  noValue: Schema.optionalKey(MeasureNoValue)
+  /** What a catalog measure counts. */
+  counts: Schema.optionalKey(Schema.String),
+  noValue: Schema.optionalKey(MeasureNoValue),
+  /** Why an `overdue` measure should have a value. */
+  overdueReason: Schema.optionalKey(Schema.String)
 })
 
 export type VisionRecordMeasure = typeof VisionRecordMeasure.Type

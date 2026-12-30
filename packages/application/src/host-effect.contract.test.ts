@@ -25,6 +25,7 @@ import {
   organizations,
   missionDeliveryGrants,
   missions as projects,
+  notifications,
   citedProposals,
   proposalRevisions,
   proposals,
@@ -438,6 +439,7 @@ const forge = () => {
         return Effect.succeed(asOpened(found))
       }),
     branchHead: input => Effect.sync(() => branches.get(input.branch) ?? null),
+    deleteBranch: input => Effect.sync(() => branches.delete(input.branch)),
     parents: input => Effect.sync(() => parents.get(input.revision) ?? []),
     contains: input => Effect.sync(() => descends(input.revision, input.ancestor)),
     ensureBranch: input =>
@@ -4464,6 +4466,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
             if (planTask?.missionId == null) return
 
+            yield* db.update(tasks).set({ missionId: planTask.missionId }).where(eq(tasks.id, ticket))
             yield* db.insert(missionDeliveryGrants).values({
               id: createId(),
               workspaceId,
@@ -5606,6 +5609,75 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       )
 
       expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+    })
+  )
+
+  it.effect(
+    'deletes the branch of a Run that drops its change, and tells its Delivery Owner why in place of its end',
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* run(orchestrate(tidier))
+        const branch = `kitman/run/${runId}`
+        host.branches.set(branch, 'dropped')
+
+        const discard = Effect.flatMap(HostEffects, effects =>
+          effects.discardBranch(lease, { step: 'discarded', reason: 'It also changes checks.unit' })
+        )
+
+        const told = Effect.flatMap(KitmanDb, db =>
+          db
+            .select({
+              kind: notifications.kind,
+              cause: notifications.cause,
+              reason: sql<string>`${notifications.payloadJson}->>'reason'`
+            })
+            .from(notifications)
+            .where(eq(notifications.subjectId, runId))
+        )
+
+        expect(yield* run(discard)).toEqual({ deleted: true })
+        expect(host.branches.has(branch)).toBe(false)
+        expect(yield* run(discard)).toEqual({ deleted: false })
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.finish(lease, { status: 'completed', output: { status: 'refused' } })
+          )
+        )
+        expect(yield* run(told)).toEqual([
+          { kind: 'run_finished', cause: 'discarded', reason: 'It also changes checks.unit' }
+        ])
+      })
+  )
+
+  it.effect("keeps a Task's branch, one a ChangeRequest is open from, and any for a Run not granted it", () =>
+    Effect.gen(function* () {
+      const refusedOf = (lease: ProgramLease) =>
+        run(
+          Effect.flip(
+            Effect.flatMap(HostEffects, effects => effects.discardBranch(lease, { step: 'discarded', reason: 'No' }))
+          )
+        )
+
+      const opens = yield* run(orchestrate(tidier))
+      const branch = `kitman/run/${opens.runId}`
+      host.branches.set(branch, 'kept')
+      yield* run(
+        Effect.flatMap(HostEffects, effects =>
+          effects.perform(opens.lease, {
+            step: 'change-request',
+            effect: { kind: 'change_request', title: 'Tidy', body: 'One cleanup' }
+          })
+        )
+      )
+      expect((yield* refusedOf(opens.lease)).message).toContain(`is open from ${branch}`)
+      expect(host.branches.get(branch)).toBe('kept')
+
+      const onTask = yield* run(orchestrate(tidier, { taskId }))
+      expect((yield* refusedOf(onTask.lease)).message).toContain('no branch of its own')
+
+      const reads = yield* run(orchestrate(conductor))
+      expect(yield* refusedOf(reads.lease)).toMatchObject({ code: 'capability_denied' })
     })
   )
 

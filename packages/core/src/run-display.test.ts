@@ -83,6 +83,27 @@ describe('runDisplay', () => {
     ).toEqual({ state: 'needs_you', retried: false, summary: 'Which scope?' })
   })
 
+  test('a Run whose agent asked for a host, its own or a Child Run’s, shows as working', () => {
+    const request = {
+      ...question('Step "build" asks to reach docs.example.com'),
+      networkHost: { host: 'docs.example.com' }
+    }
+
+    expect(
+      runDisplay(
+        input(run('running'), {
+          steps: [step('build', 'running')],
+          questions: [request],
+          questionsBelow: [{ name: 'review', question: request }]
+        })
+      )
+    ).toEqual({ state: 'running', retried: false, summary: 'In build' })
+    expect(runDisplay(input(run('running'), { questions: [request, question('Which scope?')] }))).toMatchObject({
+      state: 'needs_you',
+      summary: 'Which scope?'
+    })
+  })
+
   test('an unsettled Run whose Child Run asks a person needs you, naming the Child Run and its Question', () => {
     const asked = { ...question('Which limit?'), id: 'question-limit', runId: 'child-build' }
 

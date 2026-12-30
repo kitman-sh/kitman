@@ -444,6 +444,8 @@ const readRunGraphs = (
                           id: latest.agentId,
                           ...(latest.ranHarness === null ? undefined : { harness: latest.ranHarness }),
                           ...(latest.ranModel === null ? undefined : { model: latest.ranModel }),
+                          ...(latest.ranIn === null ? undefined : { sandbox: latest.ranIn }),
+                          ...(latest.wayIn === null ? undefined : { wayIn: latest.wayIn }),
                           ...(latest.runnerId === null || latest.runnerName === null
                             ? undefined
                             : { runner: { id: latest.runnerId, name: latest.runnerName } })

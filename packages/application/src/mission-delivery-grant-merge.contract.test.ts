@@ -258,6 +258,7 @@ const forge = (seen: Effect.Effect<void, Error>) => {
     close: unused,
     rerunFailed: unused,
     rerunAt: unused,
+    deleteBranch: unused,
     branchHead: unused,
     ensureBranch: unused,
     openBetween: unused,
@@ -818,6 +819,187 @@ contract("a merge in a Mission, held to the Mission's delivery grant", () => {
 
         yield* mergeWith(lease, { changeRequestId })
         expect(yield* actsOf(missionId)).toMatchObject([{ outcome: 'merged', grantId, detail: null }])
+      })
+    )
+  })
+
+  describe("another Mission's work, under a live grant", () => {
+    const taskOf = (missionId: string | null, teamId = gatedTeam) =>
+      Effect.gen(function* () {
+        const taskId = createId()
+        const number = ++numbered
+        const key = teamId === gatedTeam ? 'GAT' : 'AUT'
+
+        yield* inDb(db =>
+          Effect.gen(function* () {
+            yield* seedTask(db, {
+              id: taskId,
+              workspaceId,
+              teamId,
+              key,
+              number,
+              title: `${key}-${number}`,
+              state: 'Done'
+            })
+            yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))
+          })
+        )
+
+        return taskId
+      })
+
+    const delivering = (
+      taskIds: readonly string[],
+      values: Partial<typeof changeRequests.$inferInsert> = {},
+      unlinkedAt: Date | null = null
+    ) =>
+      Effect.gen(function* () {
+        const changeRequest = yield* changeRequestOf(values)
+
+        if (taskIds.length > 0)
+          yield* inDb(db =>
+            db.insert(changeRequestTasks).values(
+              taskIds.map(taskId => ({
+                changeRequestId: changeRequest.changeRequestId,
+                taskId,
+                workspaceId,
+                linkedByActorType: 'agent' as const,
+                linkedByActorId: 'run:build',
+                unlinkedAt
+              }))
+            )
+          )
+
+        return changeRequest
+      })
+
+    const mergedInto = (
+      targetBranch: string,
+      minutesAgo: number,
+      { taskIds = [], ...values }: Partial<typeof changeRequests.$inferInsert> & { readonly taskIds?: string[] } = {}
+    ) =>
+      delivering(taskIds, {
+        targetBranch,
+        status: 'merged',
+        mergeRevision: createId(),
+        mergedAt: toDate(wallClockMillis() - minutesAgo * 60_000),
+        ...values
+      })
+
+    const granted = Effect.gen(function* () {
+      const missionId = yield* missionOf()
+
+      yield* grantOf(missionId)
+
+      return { missionId, ...(yield* leased({ missionId })) }
+    })
+
+    const merges = (lease: ProgramLease, merge: Merge) =>
+      Effect.map(mergeWith(lease, merge), result => expect(result).toMatchObject({ success: { status: 'merged' } }))
+
+    it.effect('is refused a merge and an enqueue before the forge, though its own work comes along', () =>
+      Effect.gen(function* () {
+        const { missionId, lease } = yield* granted
+        const theirs = yield* missionOf({ name: 'Billing' })
+        const hidden = yield* missionOf({ name: 'Secret', visibility: 'private' })
+
+        const changeRequest = yield* delivering([
+          yield* taskOf(missionId),
+          yield* taskOf(theirs),
+          yield* taskOf(hidden)
+        ])
+
+        const writes = host.writes.length
+        const refused = yield* mergeWith(lease, changeRequest)
+
+        expectRefused(refused, '1 in the Mission "Billing"')
+        expectRefused(refused, '1 in another Mission')
+        expect(failureOf(refused)?.message).not.toContain('Secret')
+        expectRefused(yield* enqueueWith(lease, changeRequest), '1 in the Mission "Billing"')
+        expect(host.writes.length).toBe(writes)
+        expect(yield* actsOf(missionId)).toMatchObject([
+          { stepKey: 'landed/merge', outcome: 'refused' },
+          { stepKey: 'queued/enqueue', outcome: 'refused' }
+        ])
+      })
+    )
+
+    it.effect('merges once a person says so', () =>
+      Effect.gen(function* () {
+        const { missionId } = yield* granted
+        const changeRequest = yield* delivering([yield* taskOf(yield* missionOf())])
+        const { runId, lease } = yield* leased({ missionId, input: { changeRequestId: changeRequest.changeRequestId } })
+
+        yield* answered(runId, { step: 'merge-grant-fallback', value: 'Merge', head })
+        yield* expectNoGrantNeeded(missionId, yield* mergeWith(lease, changeRequest))
+      })
+    )
+
+    it.effect("does not hold back the Mission's own Tasks, or one unlinked since", () =>
+      Effect.gen(function* () {
+        const { missionId, lease } = yield* granted
+
+        yield* merges(lease, yield* delivering([yield* taskOf(missionId)]))
+        yield* merges(lease, {
+          ...(yield* delivering([yield* taskOf(yield* missionOf())], {}, toDate(wallClockMillis()))),
+          step: 'unlinked/merge'
+        })
+      })
+    )
+
+    it.effect("holds a Task in no Mission back unless its Team's own merges wait for nobody", () =>
+      Effect.gen(function* () {
+        const { lease } = yield* granted
+
+        yield* merges(lease, yield* delivering([yield* taskOf(null, autoTeam)]))
+        expectRefused(
+          yield* mergeWith(lease, { ...(yield* delivering([yield* taskOf(null)])), step: 'loose/merge' }),
+          '1 in no Mission'
+        )
+      })
+    )
+
+    it.effect('is refused when only the branch that lands carries it, directly or through another', () =>
+      Effect.gen(function* () {
+        const { lease } = yield* granted
+        const theirs = yield* missionOf({ name: 'Search' })
+        const landing = `mission/${createId()}`
+        const epic = `epic/${createId()}`
+
+        yield* mergedInto(epic, 30, { taskIds: [yield* taskOf(theirs)] })
+        expectRefused(
+          yield* mergeWith(lease, { ...(yield* changeRequestOf({ sourceBranch: epic })), step: 'epic/merge' }),
+          '1 in the Mission "Search"'
+        )
+
+        yield* mergedInto(landing, 20, { sourceBranch: epic })
+        expectRefused(
+          yield* mergeWith(lease, yield* changeRequestOf({ sourceBranch: landing })),
+          '1 in the Mission "Search"'
+        )
+      })
+    )
+
+    it.effect('does not count what the target branch has already, a revert, a fork or another repository', () =>
+      Effect.gen(function* () {
+        const { missionId, lease } = yield* granted
+        const theirs = yield* taskOf(yield* missionOf())
+        const shared = `develop/${createId()}`
+
+        yield* mergedInto(shared, 50, { taskIds: [theirs] })
+        yield* mergedInto('main', 40, { sourceBranch: shared })
+        yield* mergedInto(shared, 30, { taskIds: [yield* taskOf(missionId)] })
+        yield* mergedInto(shared, 20, { taskIds: [theirs], revertedAt: toDate(wallClockMillis()) })
+        yield* mergedInto(shared, 20, { taskIds: [theirs], repoBindingId: otherRepoBindingId })
+        yield* merges(lease, yield* changeRequestOf({ sourceBranch: shared }))
+
+        const reused = `fix/${createId()}`
+
+        yield* mergedInto(reused, 10, { taskIds: [theirs] })
+        yield* merges(lease, {
+          ...(yield* changeRequestOf({ sourceBranch: reused, providerMetadataJson: { forked: true } })),
+          step: 'fork/merge'
+        })
       })
     )
   })

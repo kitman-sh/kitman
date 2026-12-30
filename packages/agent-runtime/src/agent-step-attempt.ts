@@ -2,6 +2,7 @@ import {
   withoutBlockedHosts,
   type AgentSandboxPolicy,
   type BlockedPolicies,
+  type RunnerExecutionBackend,
   type RunnerStepAttempt,
   type StepBrief
 } from '@kitman/core'
@@ -89,6 +90,8 @@ export type AgentStepLaunch = {
   readonly secrets?: Readonly<Record<string, string>>
   /** For each of `secrets`, whose it is and the hosts its reference may be swapped for its value at. */
   readonly secretDestinations?: Readonly<Record<string, SecretDestination>>
+  /** Where the Harness's machine has the subscription login it runs on, which `kitman mcp` keeps out of what it sends. */
+  readonly loginFile?: string
   /** What is blocked for the Step, which its launch takes away from the Harness. */
   readonly policies?: BlockedPolicies
   /** A setup archive the brief's `kits` names, by digest, as Kitman stores it. */
@@ -99,6 +102,9 @@ export type AgentStepLaunch = {
 /** `systemBrief`: the Harness has the brief in its system prompt, so the message only starts the work. */
 export const firstMessage = (agent: AgentStepLaunch, worktree: string, systemBrief = false) => {
   const notes = (agent.session?.notes ?? []).map(note => `\n\n${note}`).join('')
+
+  if (agent.session?.parkedIn !== undefined)
+    return `Kitman paused this Step while it waited for an answer from a person. Your conversation, your workspace and its machine are as you left them; only the programs of your last turn were stopped. Continue where you left off; read the brief again with step_brief if you need it.${notes}`
 
   if (agent.session?.transcript !== undefined)
     return `Kitman moved this Step to another machine after the last one stopped. Your conversation and your workspace are restored to the last checkpoint, and the workspace is now ${worktree}. Continue where you left off; read the brief again with step_brief if you need it.${notes}`
@@ -118,6 +124,8 @@ export type AgentWorkspace = {
   readonly path: string
   /** The RepoBinding's path prefix in the checkout; skills fit what is under it. */
   readonly pathPrefix?: string
+  /** The repository it is a checkout of; none for a Step without one. */
+  readonly repoBindingId?: string
   readonly cleanup?: Effect.Effect<void>
 }
 
@@ -227,12 +235,18 @@ export type PreparedHarness = {
 export const prepareHarness = (input: {
   readonly attempt: RunnerStepAttempt
   readonly agent: AgentStepLaunch
+  /** Where the Harness finds its workspace. */
   readonly workspace: string
+  /** The workspace on this machine, where that is another path. */
+  readonly checkout?: string
   readonly pathPrefix?: string
+  /** Where the Harness finds its config directory; the session's by default, or a new one. */
+  readonly configDir?: string
   /** The operator's home directory. */
   readonly home: string
   /** The Harness's binary in place of its adapter's, such as the install that starts in srt. */
   readonly binary?: string
+  readonly sandbox: RunnerExecutionBackend
 }) =>
   Effect.gen(function* () {
     const adapter = harnessAdapter(input.agent.brief.harness)
@@ -262,11 +276,14 @@ export const prepareHarness = (input: {
     const effort = input.agent.brief.effort
 
     const configDir =
+      input.configDir ??
       input.agent.session?.configDir ??
       (yield* tempDirectoryScoped(fs, { prefix: 'kitman-harness-' }).pipe(Effect.orDie))
 
     const fitting =
-      kitSetup === undefined ? [] : yield* fittingSkills(input.workspace, kitSetup.fitRules, input.pathPrefix)
+      kitSetup === undefined
+        ? []
+        : yield* fittingSkills(input.checkout ?? input.workspace, kitSetup.fitRules, input.pathPrefix)
 
     const mcp: KitmanMcpLaunch = {
       ...input.agent.kitmanMcp,
@@ -274,7 +291,10 @@ export const prepareHarness = (input: {
         KITMAN_STEP_CREDENTIAL: input.agent.stepCredential,
         KITMAN_API_URL: input.agent.apiUrl,
         KITMAN_STEP_WORKSPACE: input.workspace,
-        ...(toolless ? { KITMAN_STEP_TOOLS: 'output' } : { KITMAN_STEP_LOG_DIR: attemptTempDirectory(configDir) }),
+        ...(input.agent.loginFile === undefined ? undefined : { KITMAN_STEP_LOGIN_FILE: input.agent.loginFile }),
+        ...(toolless
+          ? { KITMAN_STEP_TOOLS: 'output' }
+          : { KITMAN_STEP_SANDBOX: input.sandbox, KITMAN_STEP_LOG_DIR: attemptTempDirectory(configDir) }),
         ...(kitSetup === undefined || kitSetup.loadableSkills.length === 0
           ? undefined
           : { KITMAN_STEP_SKILLS_DIR: `${configDir}/${kitSetup.loadableRoot}` }),

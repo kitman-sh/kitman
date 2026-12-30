@@ -81,6 +81,7 @@ import type {
   Question,
   RepoBindingCredentialRef,
   RepoBindingProvider,
+  NetworkHostProposal,
   NotificationKind,
   NotificationPayload,
   PairingProgress,
@@ -96,6 +97,7 @@ import type {
   RunnerServicesUpdateReport,
   RunnerUpdateDrainReport,
   RunnerCapabilities,
+  RunnerExecutionBackend,
   RunnerSettingsUpdate,
   RunnerProblem,
   RunnerRole,
@@ -118,6 +120,9 @@ import type {
   LoopLayer,
   SkippedChoice,
   HarnessHoldReason,
+  HarnessWayIn,
+  RunnerLoginHarness,
+  RunnerLoginKind,
   PassOverReason,
   StepRoutingProvenance,
   TaskOutcome,
@@ -184,6 +189,10 @@ export type ProgramStepLaunch = {
   readonly ranModel?: string
   /** A lease of this attempt started its Harness: its Runner reported what it spent, or its agent submitted an Output. */
   readonly harnessRan?: true
+  /** What its Runner said the Harness ran in; absent from one that does not say. */
+  readonly ranIn?: RunnerExecutionBackend
+  /** What signed its Harness in to `vm`: as the claim chose, or as its Runner said once the Harness started. */
+  readonly wayIn?: HarnessWayIn
   /** What earlier attempts failed to start on for this Step's own reason; `model` is `''` for the Harness's own. */
   readonly failedToStart?: readonly {
     readonly harness: string
@@ -1817,6 +1826,21 @@ export const runnerHarnessHolds = pgTable(
   ]
 )
 
+/** That a personal Runner's machine keeps its owner's subscription login, which never reaches Kitman itself. */
+export const runnerLogins = pgTable(
+  'runner_logins',
+  {
+    runnerId: text('runner_id')
+      .notNull()
+      .references(() => runners.id, { onDelete: 'cascade' }),
+    harness: text('harness').$type<RunnerLoginHarness>().notNull(),
+    kind: text('kind').$type<RunnerLoginKind>().notNull(),
+    /** When the owner accepted what it risks. */
+    acceptedAt: timestamp('accepted_at').notNull()
+  },
+  table => [primaryKey({ columns: [table.runnerId, table.harness] })]
+)
+
 /** Each lease a Runner lost: a Step's attempt or a verification it stopped responding in. */
 export const runnerLosses = pgTable(
   'runner_losses',
@@ -1912,6 +1936,8 @@ export const runnerSizes = pgTable(
     cpuMillis: doublePrecision('cpu_millis').notNull(),
     durationMillis: doublePrecision('duration_millis').notNull(),
     partial: boolean('partial').notNull(),
+    /** The memory its Environment had, when the work ran out of it. */
+    outOfMemoryMib: doublePrecision('out_of_memory_mib'),
     endedAt: timestamp('ended_at').notNull()
   },
   table => [
@@ -2928,6 +2954,14 @@ export const questions = pgTable(
     refusedPush: text('refused_push').$type<'working' | 'finished'>(),
     /** The verification whose finished work waits for the answer to its `refused_push`. */
     heldVerificationId: text('held_verification_id'),
+    /** The host an agent asked to reach, which the answer allows or refuses. */
+    networkHost: text('network_host'),
+    /** Why the agent asked for `network_host`, in its own words, which a ChangeRequest that adds it says. */
+    networkHostReason: text('network_host_reason'),
+    /** The attempts that asked for `network_host`, which work on meanwhile and are each told the answer. */
+    networkHostStepAttemptIdsJson: jsonb('network_host_step_attempt_ids_json').$type<readonly string[]>(),
+    /** What proposes `network_host` for the repository since its answer, which that answer started or found. */
+    networkHostProposalJson: jsonb('network_host_proposal_json').$type<NetworkHostProposal>(),
     pmMissionId: text('pm_mission_id'),
     /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
     pmTargetDate: date('pm_target_date', { mode: 'string' }),
@@ -2961,6 +2995,9 @@ export const questions = pgTable(
     uniqueIndex('questions_open_deploy_approval_uidx')
       .on(table.approvesDeployId)
       .where(sql`${table.status} = 'open' AND ${table.approvesDeployId} IS NOT NULL`),
+    uniqueIndex('questions_open_network_host_uidx')
+      .on(table.runId, table.networkHost)
+      .where(sql`${table.status} = 'open' AND ${table.networkHost} IS NOT NULL`),
     uniqueIndex('questions_open_held_verification_uidx')
       .on(table.heldVerificationId)
       .where(sql`${table.status} = 'open' AND ${table.heldVerificationId} IS NOT NULL`),

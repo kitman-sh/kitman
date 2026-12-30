@@ -2,6 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
 import { writeAuthStore } from './auth'
 import { runEffect } from './commands'
 import { writeUserConfig } from './config'
@@ -48,6 +49,21 @@ const users = {
   ]
 }
 
+const openBugsCounts = 'Open bugs in the Vision’s Projects'
+
+const { latest: _latest, ...valueless } = { ...users, values: [] }
+
+const openBugs = {
+  ...valueless,
+  id: 'measure-2',
+  name: 'Open bugs',
+  unit: 'bugs',
+  direction: 'down',
+  target: 5,
+  source: 'open_bugs',
+  counts: openBugsCounts
+}
+
 /** The value as kept; one dated before the latest leaves the latest as it was. */
 const recordedAs = (measure: typeof users, body: JsonObject | undefined) => {
   const given = body?.['at']
@@ -57,14 +73,19 @@ const recordedAs = (measure: typeof users, body: JsonObject | undefined) => {
   return Response.json({ recorded, measure: at < measure.latest.at ? measure : { ...measure, latest: recorded } })
 }
 
-const fakeApi = (measures: readonly (typeof users)[] = [users]) => {
+const fakeApi = (measures: readonly JsonObject[] = [users]) => {
   const requests: Recorded[] = []
   const base = '/v1/workspaces/workspace-1/visions'
 
   const routes = {
     [`GET ${base}`]: () => Response.json({ items: [vision] }),
     [`GET ${base}/vision-1/measures`]: () => Response.json({ items: measures }),
-    [`POST ${base}/vision-1/measures`]: body => Response.json({ ...users, ...body, latest: undefined, values: [] }),
+    [`POST ${base}/vision-1/measures`]: body =>
+      Response.json(
+        body?.['source'] === 'open_bugs'
+          ? { ...openBugs, ...body, noValue: 'no_change' }
+          : { ...valueless, ...body, noValue: 'unrecorded' }
+      ),
     [`POST ${base}/vision-1/measures/measure-1/values`]: body => recordedAs(users, body),
     [`POST ${base}/vision-1/measures/measure-2/values`]: body => recordedAs({ ...users, id: 'measure-2' }, body)
   } satisfies Record<string, (body: JsonObject | undefined) => Response>
@@ -108,6 +129,116 @@ describe('kitman vision measure', () => {
     )
   )
 
+  it.live('lists what a catalog measure counts beside its value', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi([users, { ...openBugs, latest: users.latest, values: users.values }])
+
+        yield* kitman(['vision', 'measure', 'list', 'Growth'], api.fetch)
+
+        expect((yield* logged).trim().split('\n')).toEqual([
+          'Weekly users: 40 users, target 100, higher is better, 1 value since active',
+          `Open bugs: 40 bugs, target 5, lower is better, recorded by Kitman (open_bugs), counts: ${openBugsCounts}, 1 value since active`
+        ])
+      })
+    )
+  )
+
+  for (const { state, measure, status } of [
+    {
+      state: 'overdue with a reason',
+      measure: { ...openBugs, noValue: 'overdue', overdueReason: 'Kitman recorded no value for a change' },
+      status: 'overdue (Kitman recorded no value for a change)'
+    },
+    {
+      state: 'overdue without a reason',
+      measure: { ...openBugs, noValue: 'overdue' },
+      status: 'overdue (A value is overdue because Kitman should have recorded one.)'
+    },
+    { state: 'no_change', measure: { ...openBugs, noValue: 'no_change' }, status: 'no counted change yet' },
+    {
+      state: 'awaiting_schedule',
+      measure: { ...openBugs, noValue: 'awaiting_schedule' },
+      status: 'awaiting recording schedule'
+    },
+    {
+      state: 'hidden',
+      measure: { ...openBugs, noValue: 'hidden' },
+      status: 'values hidden from some Vision readers'
+    }
+  ])
+    it.live(`lists why a catalog measure has no value: ${state}`, () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          yield* loggedIn
+          yield* kitman(['vision', 'measure', 'list', 'Growth'], fakeApi([measure]).fetch)
+
+          expect((yield* logged).trim()).toBe(
+            `Open bugs: ${status}, target 5, lower is better, recorded by Kitman (open_bugs), counts: ${openBugsCounts}, 0 values since active`
+          )
+        })
+      )
+    )
+
+  for (const { state, measure } of [
+    { state: 'unrecorded', measure: { ...valueless, noValue: 'unrecorded' } },
+    { state: 'no reason given', measure: valueless }
+  ])
+    it.live(`lists a recorded measure without a value as having none yet: ${state}`, () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          yield* loggedIn
+          yield* kitman(['vision', 'measure', 'list', 'Growth'], fakeApi([measure]).fetch)
+
+          expect((yield* logged).trim()).toBe(
+            'Weekly users: no value yet, target 100, higher is better, 0 values since active'
+          )
+        })
+      )
+    )
+
+  it.live('lists measures as JSON with what they count and why they have no value', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const measures = [
+          users,
+          { ...valueless, noValue: 'unrecorded' },
+          { ...openBugs, noValue: 'overdue', overdueReason: 'Kitman recorded no value for a change' },
+          { ...openBugs, noValue: 'no_change' }
+        ]
+
+        yield* kitman(['vision', 'measure', 'list', 'Growth', '--json'], fakeApi(measures).fetch)
+
+        expect(yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(yield* logged)).toEqual({
+          items: measures
+        })
+      })
+    )
+  )
+
+  it.live('adds a catalog measure, saying what it counts', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi()
+
+        yield* kitman(
+          ['vision', 'measure', 'add', 'Growth', 'Open bugs', '--source', 'open_bugs', '--target', '5'],
+          api.fetch
+        )
+
+        expect((yield* logged).trim()).toBe(
+          `Added to Growth: Open bugs: no counted change yet, target 5, lower is better, recorded by Kitman (open_bugs), counts: ${openBugsCounts}, 0 values since active`
+        )
+      })
+    )
+  )
+
   it.live('adds a measure with its unit, direction, target and baseline', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -139,7 +270,9 @@ describe('kitman vision measure', () => {
           path: '/v1/workspaces/workspace-1/visions/vision-1/measures',
           body: { name: 'Churn', unit: '%', direction: 'down', target: 2, baseline: 5 }
         })
-        expect(yield* logged).toContain('Added to Growth: Churn: no value yet, target 2, lower is better, baseline 5')
+        expect(yield* logged).toContain(
+          'Added to Growth: Churn: no value yet, target 2, lower is better, baseline 5, 0 values since active'
+        )
       })
     )
   )

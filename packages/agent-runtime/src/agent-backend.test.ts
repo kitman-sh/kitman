@@ -1382,7 +1382,7 @@ describe('stepSandboxPolicy', () => {
 
     const settings = srtSettings(
       stepSandboxPolicy({
-        policy: agentStepSandboxPolicy(work, 'https://kitman.test', runner),
+        policy: agentStepSandboxPolicy(work, 'https://kitman.test', runner, 'srt'),
         adapter,
         workspace: '/runner/.kitman/runs/run-1/attempt-1',
         configDir: '/tmp/kitman-harness-1',

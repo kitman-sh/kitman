@@ -24,7 +24,7 @@ export type LoopNotes = {
 
 /** The groups of the "All Loops" page, with their Loops in reading order. Every shipped Loop is in one. */
 export const loopGroups: readonly { readonly title: string; readonly loops: readonly LoopKey[] }[] = [
-  { title: 'Change the code', loops: ['build', 'errand', 'tidy', 'hillclimb', 'sweep'] },
+  { title: 'Change the code', loops: ['build', 'errand', 'tidy', 'hillclimb', 'sweep', 'allow-host'] },
   { title: 'Think first', loops: ['plan', 'research', 'file-tasks'] },
   {
     title: 'Get it merged',
@@ -61,6 +61,13 @@ export const loopNotes: NotesByLoop = {
     web: run,
     terminal: ['kitman run start errand "fix the typo on the login page"'],
     agent: 'Start a Kitman Errand: fix the typo on the login page.'
+  },
+  'allow-host': {
+    says: 'Adds a host you allowed for a repository to its `kitman.config.ts`, as one pull request.',
+    web: 'Answer an agent that asks to reach a host with **This repository**. Kitman starts it; you cannot start it yourself.',
+    terminal: ["kitman run answer <run> 'This repository'"],
+    agent: 'Which hosts are my Kitman Runs asking me for?',
+    inputs: ['host', 'reason']
   },
   tidy: {
     trick: 'Groom',

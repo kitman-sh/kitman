@@ -19,6 +19,18 @@ The CLI keeps the address, so later commands need no `--api-url`. `kitman pair` 
 
 `kitman pair <pairing code> --deploy <repository> <target> [--allow <name>,<name>]` joins a machine that should only deploy; see [Deploy Targets](/docs/missions-and-views#what-each-deploy-target-runs).
 
+### Join a machine for virtual machines
+
+Add `--vm` on a Linux machine with KVM, x86_64 or arm64, to join it as a Runner that works in virtual machines:
+
+```sh
+kitman pair <pairing code> --vm
+```
+
+The install command takes it too, after the code, and then installs only the CLI. **Run work in virtual machines (new)**, under the pairing command in the web, adds it for you, and the web then shows how far the machine is, or what stopped it and the fix. The machine needs no Docker, herdr-core or Harness. The command first starts and stops a virtual machine, before it registers anything. Then it registers the Runner, sets its [sandbox](/docs/runner-operations#runner-settings) to `vm`, starts its services, and runs a first check in a virtual machine, whose time it prints. It ends by saying what agents still need, such as an API key for Claude Code, and where to put it.
+
+If the machine cannot start virtual machines, or a later step fails, the command says why and what to run. Then run the same command again: it goes on where it stopped and registers one Runner.
+
 ## Repair a machine or a checkout
 
 Run this in a repository when something looks wrong:
@@ -72,7 +84,7 @@ kitman validate
 kitman validate packages/api --json
 ```
 
-Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A check whose test reports name only skipped tests, such as contract tests skipped for want of a database, shows as `skipped` and does not fail the run; each check lists the tests it skipped. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--changed` runs only what your changes concern: each check's `changedCommand`, else its `affected`, and none whose `paths` match no changed file. It leaves out `gate` checks, which run once before a change lands, unless you name one, and says what it left out. `--json` prints each check's result, with `status` `passed`, `failed` or `skipped`:
+Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A check whose test reports name only skipped tests, such as contract tests skipped for want of a database, shows as `skipped` and does not fail the run; each check lists the tests it skipped. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--changed` runs only what your changes concern: each check's `changedCommand`, else its `affected`, and none whose `paths` match no changed file. It leaves out `gate` checks, which run once before a change lands, unless you name one, and says what it left out. `--json` prints each check's result, with `status` `passed`, `failed` or `skipped`. In a repository without a config, `kitman verify list --json` also gives the task runner's `conventionalCommands`, such as `setup`:
 
 ```sh
 kitman verify list

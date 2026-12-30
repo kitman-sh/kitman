@@ -202,7 +202,8 @@ describe('deployFilesAt', () => {
         'one.ts': busy('{}'),
         'two.ts': busy('{}')
       },
-      /two\.ts: it did not finish within a second/u
+      // Each has time enough alone. Which one the shared second ends in depends on the machine.
+      /it did not finish within a second/u
     ],
     [
       'it extends a git tag, which can move',

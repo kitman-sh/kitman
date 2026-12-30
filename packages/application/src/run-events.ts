@@ -703,7 +703,11 @@ const lostItsRunnerIn = (tx: Transaction, runId: string, deferredName: string) =
     const [newest] = yield* tx
       .select({ lossId: runnerLosses.id })
       .from(stepAttempts)
-      .leftJoin(runnerLosses, eq(runnerLosses.workUnitId, stepAttempts.id))
+      // An attempt goes on after a loss of its Environment, so only a loss that ended it counts.
+      .leftJoin(
+        runnerLosses,
+        and(eq(runnerLosses.workUnitId, stepAttempts.id), eq(runnerLosses.lostAt, stepAttempts.completedAt))
+      )
       .where(and(eq(stepAttempts.runId, runId), eq(stepAttempts.deferredName, deferredName)))
       .orderBy(desc(stepAttempts.attempt))
       .limit(1)

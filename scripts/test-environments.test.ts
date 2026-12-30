@@ -146,6 +146,10 @@ describe('the real-VM tests', () => {
       'scripts/platform-images.sh',
       'scripts/compile-kitman.ts',
       'packages/agent-runtime/src/certificate-trust.ts',
+      'packages/agent-runtime/src/catch-up.ts',
+      'packages/agent-runtime/src/conflict-resolution.ts',
+      'packages/agent-runtime/src/merged-change.ts',
+      'packages/agent-runtime/src/transcript-relay.ts',
       'packages/agent-runtime/src/step-secrets.ts',
       'packages/agent-runtime/src/tcp-forwarder.ts',
       'packages/agent-runtime/src/unresolved-dependencies.ts',
@@ -201,12 +205,22 @@ describe('the real-VM tests', () => {
     // In commands of their own, as nobody knows yet how long they take.
     expect(added.flat()).toEqual(expect.arrayContaining(['one-more', 'another']))
     expect(added.flat().toSorted()).toEqual([...realVmJobs.flat(), 'one-more', 'another'].toSorted())
-    expect(added).toHaveLength(realVmJobs.length)
+
+    // They fill the jobs there are before they get one of their own.
+    const room = realVmJobs.reduce((sum, commands) => sum + commandsPerJob - commands.length, 0)
+    expect(added).toHaveLength(realVmJobs.length + (room < 2 ? 1 : 0))
 
     const many = realVmJobsOf([...names, ...Array.from({ length: 30 }, (_, index) => `new-${index}`)])
 
     expect(Math.max(...many.map(commands => commands.length))).toBe(commandsPerJob)
     expect(many.flat().flatMap(files => files.split(' '))).toHaveLength(names.length + 30)
+  })
+
+  test('fill the last step of a job before a new file opens another', () => {
+    const files = ['lint', 'harness-agents']
+
+    expect(realVmJobsOf([...files, 'one-more'])).toEqual([[...files, 'one-more']])
+    expect(realVmJobsOf([...files, 'one-more', 'another'])).toEqual([[...files, 'another'], ['one-more']])
   })
 
   test('have no command for a file that is gone', () => {

@@ -1,5 +1,9 @@
 import {
   type AcceptedDeploy,
+  type DetectedHarnessId,
+  DetectedHarnessIds,
+  harnessRunsInVm,
+  type HarnessWaysIn,
   runnerDefaultHarness,
   type SshAgentState,
   type ProjectPlatform,
@@ -7,6 +11,7 @@ import {
   type RunnerCapabilities,
   type RunnerExecutionBackend
 } from '@kitman/core'
+import type { DockerBuildSupport } from './docker-build-probe'
 import type { HarnessDetection } from './harness-detection'
 import { herdrNativeExtensionIds } from './native-extensions'
 import { deployProjectPlatforms, hostProjectPlatforms, type SandboxHost } from './sandbox-host'
@@ -29,35 +34,52 @@ type HerdrRunnerProfile = {
   readonly sandbox?: SandboxHost
   /** A shared Runner takes agent Steps only where it can sandbox them. */
   readonly shared?: boolean
+  /** Runs the agents that do not run in `vm`; itself `vm` where the machine has nothing else for them. */
   readonly agentSandbox?: RunnerExecutionBackend
+  /** Whether the agents that can run in `vm` do. */
+  readonly agentsInVm?: boolean
+  /** What it can sign each Harness in with in `vm`. */
+  readonly waysInVm?: HarnessWaysIn
   /** The platforms whose projects it runs; what its host runs by default. */
   readonly projectPlatforms?: readonly ProjectPlatform[]
   /** The Harnesses that start in srt, which it reports when it runs macOS projects. */
   readonly harnessesInSrt?: readonly string[]
   /** The deploys its machine accepts. */
   readonly acceptedDeploys?: readonly AcceptedDeploy[]
+  /** What it found of Docker in its Environments; left out until it has tried. */
+  readonly dockerBuild?: DockerBuildSupport
 }
 
-const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnessesUnsupportedInDocker, vm: [] }
+const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnessesUnsupportedInDocker }
 
-/** The detected Harnesses this Runner can launch, and why the others are unavailable. */
-const launchableHarnesses = (input: HerdrRunnerProfile) => {
-  const unsupported = input.agentSandbox === undefined ? [] : unsupportedIn[input.agentSandbox]
+const notOffered = (harness: DetectedHarnessId, sandbox: RunnerExecutionBackend | undefined) => {
+  if (sandbox === 'vm')
+    return `${harness} cannot run in vm ${harnessRunsInVm(harness) ? 'now' : 'yet'}, and this machine has no other sandbox for it; give it srt or docker to offer it`
 
-  const refused = input.harnesses.harnesses.filter(harness => unsupported.includes(harness))
+  return sandbox === 'srt' && !harnessesUnsupportedInDocker.includes(harness)
+    ? `${harness} cannot run in srt yet; set the Runner's sandbox to docker or host to offer it`
+    : `${harness} cannot run in ${sandbox} yet; set the Runner's sandbox to host to offer it`
+}
+
+/** The Harnesses this Runner can launch, and why the others are unavailable. */
+const launchableHarnesses = ({ harnesses: detected, agentSandbox, agentsInVm = false }: HerdrRunnerProfile) => {
+  // An Environment brings its Harness along, whatever the machine has.
+  const inVm = agentsInVm ? DetectedHarnessIds.filter(harnessRunsInVm) : []
+
+  const refused = detected.harnesses.filter(harness => {
+    if (inVm.includes(harness) || agentSandbox === undefined) return false
+
+    return agentSandbox === 'vm' || unsupportedIn[agentSandbox].some(unsupported => unsupported === harness)
+  })
 
   return {
-    harnesses: input.harnesses.harnesses.filter(harness => !refused.includes(harness)),
+    harnesses: [
+      ...inVm.filter(harness => !detected.harnesses.includes(harness)),
+      ...detected.harnesses.filter(harness => !refused.includes(harness))
+    ],
     unavailable: [
-      ...input.harnesses.unavailable,
-      ...refused.map(harness => ({
-        harness,
-        missing: [
-          input.agentSandbox === 'srt' && !harnessesUnsupportedInDocker.includes(harness)
-            ? `${harness} cannot run in srt yet; set the Runner's sandbox to docker or host to offer it`
-            : `${harness} cannot run in ${input.agentSandbox} yet; set the Runner's sandbox to host to offer it`
-        ]
-      }))
+      ...detected.unavailable.filter(({ harness }) => !inVm.some(running => running === harness)),
+      ...refused.map(harness => ({ harness, missing: [notOffered(harness, agentSandbox)] }))
     ]
   }
 }
@@ -122,6 +144,14 @@ const reportedRepoBinding = ({ repoBinding, reachable }: RepositoryReached, sshA
   authenticated: reachable && !(needsSshAgent(repoBinding) && (sshAgent === 'empty' || sshAgent === 'unreachable'))
 })
 
+const reportedDockerBuild = (support: DockerBuildSupport | undefined) => {
+  if (support === undefined) return undefined
+
+  return 'unavailable' in support
+    ? { dockerBuildUnavailable: support.unavailable }
+    : { dockerBuild: { architecture: support.architecture } }
+}
+
 export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabilities {
   const bunVersion = process.versions.bun
   const sandboxBackends = (input.sandbox?.backends ?? []).filter(backend => backend !== 'host')
@@ -147,6 +177,9 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     sandboxBackends,
     ...(unavailable.length === 0 ? undefined : { sandboxUnavailable: [...unavailable] }),
     projectPlatforms,
+    ...(input.waysInVm === undefined || Object.keys(input.waysInVm).length === 0
+      ? undefined
+      : { harnessWaysInVm: input.waysInVm }),
     ...(input.harnessesInSrt === undefined || !projectPlatforms.includes('macos')
       ? undefined
       : { harnessesInSrt: [...input.harnessesInSrt] }),
@@ -184,11 +217,13 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     deployUnderMemoryPressure: true,
     deployFromRelease: true,
     deploySecrets: true,
+    ...reportedDockerBuild(input.dockerBuild),
     ...(input.acceptedDeploys === undefined ? undefined : { acceptedDeploys: input.acceptedDeploys }),
     versions: true,
     compare: true,
     command: true,
     profile: true,
+    profileChange: true,
     isolate: true,
     applyChange: true,
     finishedWork: true

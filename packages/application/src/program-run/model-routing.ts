@@ -427,7 +427,7 @@ export const canClaimAttemptAtFleetBest = (input: {
 }): boolean => {
   const choices = placedStepChoices(input.launch).map(({ choice }) => choice)
   const passed = passedOver(input.launch, input.now)
-  const needs = stepNeeds(input.launch, input.projectPlatform)
+  const needs = stepNeeds(input.launch, input.projectPlatform, input.work.requestedByUserId)
   const runnerCapabilities = harnessesThatCanRun(input.runner.capabilities, needs)
 
   const eligibleFleet = claimantsOf(input.onlineRunners, input.work, {
@@ -435,6 +435,7 @@ export const canClaimAttemptAtFleetBest = (input: {
     choices,
     sandbox: input.launch.sandbox ?? null,
     projectPlatform: input.projectPlatform,
+    login: needs.login,
     capabilities: agentStepCapabilities({
       appliesChange: input.launch.applyChange !== undefined,
       finishedWork: input.launch.finishedWork === true,

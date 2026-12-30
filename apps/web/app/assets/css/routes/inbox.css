@@ -340,7 +340,7 @@
 }
 
 /* An open Question is the one thing here that waits on you. */
-.kitman-inbox-action:has(.kitman-question-option) {
+.kitman-inbox-action:has(.kitman-question-option, .kitman-host-request) {
   background: var(--kitman-attention-soft);
 }
 

@@ -1,4 +1,11 @@
 {
+  "allow-host": [
+    {
+      "name": "opened",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.opened"
+    }
+  ],
   "backport": [
     {
       "name": "relanded",

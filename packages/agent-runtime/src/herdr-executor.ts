@@ -1,14 +1,20 @@
 import {
   agentNetworkAllowlist,
+  environmentNetworkHosts,
+  kitmanHostsWithPorts,
   openNetworkRunnerHosts,
   runnerAgentSandboxPolicy,
   type AgentSandboxPolicy,
   type AgentStepWorkUnit,
+  type RunnerExecutionBackend,
   type RunnerStepAttempt,
   type WorkUnitHeartbeatResult
 } from '@kitman/core'
+import { PrivateNetworkHost } from '@kitman/core/network-host'
+import * as Schema from 'effect/Schema'
 import { repositoryClone } from './agent-step-executor'
 import { harnessAdapter, harnessNetworkHosts } from './harness-adapters'
+import type { WithPrivateHosts } from './repository-profile'
 import { runnerPackageCacheEnvironment, workspacePackageCache } from './package-cache'
 
 /** Where a Runner keeps what its Steps must not read. */
@@ -51,11 +57,58 @@ export const runnerStateSandboxPolicy = (
 export const blockedHostNames = (work: { readonly blockedHosts?: readonly { readonly host: string }[] }) =>
   (work.blockedHosts ?? []).map(blocked => blocked.host)
 
+const isPrivateHost = Schema.is(PrivateNetworkHost)
+
+/** What the Step may reach in `backend`. An Environment opens no network, whatever its Agent asks for. */
+const agentStepNetwork = (
+  work: AgentStepWorkUnit & WithPrivateHosts,
+  apiUrl: string,
+  blocked: readonly string[],
+  backend: RunnerExecutionBackend
+): Pick<AgentSandboxPolicy, 'network' | 'privateHosts' | 'runnerHosts'> => {
+  const reached = {
+    apiUrl,
+    storageOrigin: work.storageOrigin,
+    repoBindingHost: work.repoBinding?.host
+  }
+
+  const providerHosts = harnessNetworkHosts(harnessAdapter(work.brief.harness))
+
+  if (backend === 'vm')
+    return {
+      network: {
+        hosts: environmentNetworkHosts({
+          ...reached,
+          providerHosts,
+          hosts: [
+            ...(work.network === undefined || work.network === 'open' ? [] : work.network.hosts),
+            ...(work.hosts ?? [])
+          ],
+          blocked
+        })
+      },
+      // Kitman itself may be on a private network, as the other sandboxes let it be.
+      privateHosts: [...kitmanHostsWithPorts(reached).filter(isPrivateHost), ...(work.privateHosts ?? [])]
+    }
+
+  return {
+    network: agentNetworkAllowlist({
+      ...reached,
+      providerHosts,
+      ...(work.network === undefined ? undefined : { agent: work.network }),
+      ...(work.hosts === undefined ? undefined : { allowed: work.hosts }),
+      blocked
+    }),
+    ...(work.network === 'open' ? { runnerHosts: openNetworkRunnerHosts(reached) } : undefined)
+  }
+}
+
 /** Denies reading the Runner's state, but allows back the clone the Step's checkout is a worktree of. */
 export const agentStepSandboxPolicy = (
-  work: AgentStepWorkUnit,
+  work: AgentStepWorkUnit & WithPrivateHosts,
   apiUrl: string,
-  runner: RunnerStatePaths
+  runner: RunnerStatePaths,
+  backend: RunnerExecutionBackend
 ): AgentSandboxPolicy => {
   const blockedHosts = blockedHostNames(work)
 
@@ -77,24 +130,7 @@ export const agentStepSandboxPolicy = (
           writablePaths: [...new Set([...base.writablePaths, packageCache])],
           environment: { ...base.environment, ...runnerPackageCacheEnvironment(packageCache) }
         }),
-    network: agentNetworkAllowlist({
-      apiUrl,
-      storageOrigin: work.storageOrigin,
-      providerHosts: harnessNetworkHosts(harnessAdapter(work.brief.harness)),
-      ...(work.repoBinding === undefined ? undefined : { repoBindingHost: work.repoBinding.host }),
-      ...(work.network === undefined ? undefined : { agent: work.network }),
-      ...(work.hosts === undefined ? undefined : { allowed: work.hosts }),
-      blocked: blockedHosts
-    }),
-    ...(work.network === 'open'
-      ? {
-          runnerHosts: openNetworkRunnerHosts({
-            apiUrl,
-            storageOrigin: work.storageOrigin,
-            repoBindingHost: work.repoBinding?.host
-          })
-        }
-      : undefined),
+    ...agentStepNetwork(work, apiUrl, blockedHosts, backend),
     blockedHosts
   }
 }

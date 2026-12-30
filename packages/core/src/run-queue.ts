@@ -1,3 +1,4 @@
+import type { BuildArchitecture } from './build-platform'
 import type { ProviderSignIn } from './runner-eligibility'
 import { toDate, toIso } from './time'
 import { projectPlatformNames, type ProjectPlatform } from './project-platform'
@@ -292,6 +293,7 @@ export type RunnerCapability =
   | 'versions'
   | 'command'
   | 'profile'
+  | 'profileChange'
   | 'isolate'
   | 'applyChange'
   | 'finishedWork'
@@ -303,17 +305,23 @@ export type RunnerLack =
   | { readonly kind: 'agent_steps' }
   /** The platform the project needs. */
   | { readonly kind: 'platform'; readonly platform: ProjectPlatform }
+  /** It reports no Docker builds on any of the `architectures` that may build the platform a `build` is for. */
+  | { readonly kind: 'docker_build'; readonly architectures: readonly BuildArchitecture[] }
   /**
    * None of the choices the Step may launch on, for want of `harnesses`, of the sign-ins `signIns` or of a provider in
-   * the name of `models`; with none of them, it launches on the default Harness.
+   * the name of `models`, or as the Step may not use the only login of `subscriptions`, its Harnesses signed in to with
+   * its owner's subscription alone; with none of them, it launches on the default Harness.
    */
   | {
       readonly kind: 'harness'
       readonly harnesses: readonly string[]
       readonly signIns?: readonly ProviderSignIn[]
       readonly models?: readonly string[]
+      readonly subscriptions?: readonly string[]
     }
   | { readonly kind: 'sandbox'; readonly sandbox: string }
+  /** It gives an Environment no more memory than the work ran out of. */
+  | { readonly kind: 'memory'; readonly ranOutAtMib: number }
   /** The Loop opens the network, and the Runner runs its programs in `vm`. */
   | { readonly kind: 'open_network_in_vm' }
 
@@ -338,6 +346,7 @@ const capabilityWords: Record<RunnerCapability, string> = {
   versions: 'version reads',
   command: 'commands',
   profile: 'work that reads kitman.config.ts',
+  profileChange: 'reads of what a change does to kitman.config.ts',
   isolate: 'isolated checks',
   applyChange: 'applyChange Steps',
   finishedWork: 'Steps whose finished work waits to be pushed'
@@ -374,18 +383,27 @@ export const signInWords = (signIns: readonly ProviderSignIn[]) =>
 const harnessLackWords = ({
   harnesses,
   signIns = [],
-  models = []
+  models = [],
+  subscriptions = []
 }: Extract<RunnerLack, { readonly kind: 'harness' }>) => {
   const words = [
     ...(harnesses.length === 0 ? [] : [`has none of its Harnesses (${listed(harnesses)})`]),
     ...(signIns.length === 0 ? [] : [`is not signed in to ${signInWords(signIns)}`]),
     ...(models.length === 0
       ? []
-      : [`cannot launch ${listed(models)}, which ${models.length === 1 ? 'names' : 'name'} no provider`])
+      : [`cannot launch ${listed(models)}, which ${models.length === 1 ? 'names' : 'name'} no provider`]),
+    ...(subscriptions.length === 0
+      ? []
+      : [
+          `signs in to ${listed(subscriptions)} in vm only with a subscription, which serves only Runs its owner requested`
+        ])
   ]
 
   return words.length === 0 ? 'has no default Harness' : listed(words)
 }
+
+/** An amount of memory as people read it. */
+export const inGib = (memoryMib: number) => `${Number((memoryMib / 1024).toFixed(1))} GiB`
 
 const lackWords = (runner: LackingRunner) => {
   switch (runner.lack.kind) {
@@ -395,10 +413,14 @@ const lackWords = (runner: LackingRunner) => {
       return 'takes no agent Steps'
     case 'platform':
       return `runs no ${projectPlatformNames[runner.lack.platform]} projects`
+    case 'docker_build':
+      return `does not build Docker images on ${runner.lack.architectures.join(' or ')}`
     case 'harness':
       return harnessLackWords(runner.lack)
     case 'sandbox':
       return `has no ${runner.lack.sandbox} sandbox`
+    case 'memory':
+      return `gives an Environment no more than the ${inGib(runner.lack.ranOutAtMib)} of memory it ran out of`
     case 'open_network_in_vm':
       return 'runs Loop programs in vm, where none opens the network'
   }

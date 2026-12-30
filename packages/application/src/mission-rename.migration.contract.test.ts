@@ -133,6 +133,9 @@ const unrecordedClaimsMigration = await Effect.runPromise(migrationNamed('unreco
 
 const deployNeedsSshAgentMigration = await Effect.runPromise(migrationNamed('deploy_needs_ssh_agent'))
 
+/** Adds the Runner logins a Work Unit's eligibility reads. */
+const runnerLoginsMigration = await Effect.runPromise(migrationNamed('runner_logins'))
+
 /** Adds the repository columns an admission reads. */
 const repoTokensMigration = await Effect.runPromise(migrationNamed('repo_tokens'))
 
@@ -352,7 +355,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes, project platforms, the Runners Deploy Targets name and a deploy's need of an SSH agent. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes, project platforms, the Runners Deploy Targets name, a deploy's need of an SSH agent and Runner logins. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
@@ -370,7 +373,8 @@ contract('the Mission rename runbook', () => {
     deployTargetRunnersMigration,
     deployNeedsSshAgentMigration,
     unrecordedLeasesMigration,
-    unrecordedClaimsMigration
+    unrecordedClaimsMigration,
+    runnerLoginsMigration
   ]
 
   const check = run(missionCutoverCheck([]))

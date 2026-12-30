@@ -1,5 +1,6 @@
 import { defineKit } from '@kitman-sh/sdk/loop'
 import {
+  allowHost,
   backport,
   build,
   deploy,
@@ -196,6 +197,7 @@ export {
 /** Kitman's Kit for building software: its Loops, the Agents they run, and the skills those use. */
 export default defineKit({
   loops: [
+    allowHost,
     backport,
     build,
     deploy,

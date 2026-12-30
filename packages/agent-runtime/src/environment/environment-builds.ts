@@ -116,13 +116,16 @@ case $refused in *://*)
 esac
 
 exec 3<&0
+# Told to end before it knows the build, it ends that as soon as it does.
+build= ended=
+trap 'ended=1; [ -z "$build" ] || kill "$build" 2>/dev/null' HUP INT TERM
 if [ -n "$fromInput" ]; then
   printf '%s\\n' "$input" | start "$offer" "$@" 3<&- &
 else
   start "$offer" "$@" <&3 3<&- &
 fi
-build=$! ended=
-trap 'ended=1; kill "$build" 2>/dev/null' HUP INT TERM
+build=$!
+[ -z "$ended" ] || kill "$build" 2>/dev/null
 code=0
 wait "$build" || code=$?
 while kill -0 "$build" 2>/dev/null; do wait "$build"; code=$?; done

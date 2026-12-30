@@ -49,6 +49,7 @@ import { type DeliveryGrantRow, liveDeliveryGrantIn } from '../mission-delivery-
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
+import { allowThroughQuestionIn } from '../network-host-questions'
 import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
 import { drivingPmIn, runningRun } from './driving-pm'
 import { humanOnlyClass } from './human-only'
@@ -415,7 +416,8 @@ export const announceQuestionWithPmTurnIn = (
         kind: 'question_waiting',
         cause: stored.waitId,
         shown: stored.stepKey,
-        ...(addressee === undefined ? undefined : { addressee })
+        ...(addressee === undefined ? undefined : { addressee }),
+        ...(stored.networkHost === null ? undefined : { requestedHost: stored.networkHost })
       })
 
     return asked
@@ -1453,13 +1455,14 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     const deploys = question.approvesDeployId
 
     // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy. So does one
-    // about held work: its Run waits on the verification that pushes it.
+    // about held work: its Run waits on the verification that pushes it. Nothing waits on one about a host.
     const resumes =
       question.deferredName !== null &&
       !question.settlesAsEvent &&
       approves === null &&
       deploys === null &&
-      question.heldVerificationId === null
+      question.heldVerificationId === null &&
+      question.networkHost === null
 
     if (approves !== null)
       yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)
@@ -1477,6 +1480,12 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
         : yield* confirmThroughQuestionIn(tx, { ...question, confirmsFeedbackDraftId: confirms }, answer, feedbackFiler)
 
     const now = yield* currentDate
+
+    const networkHostProposal =
+      question.networkHost === null
+        ? undefined
+        : yield* allowThroughQuestionIn(tx, { ...question, networkHost: question.networkHost }, answer, now)
+
     const answeringAgent = answer.answeredByAgent ?? (answer.byAgent === true ? delegatedAgent : undefined)
 
     if (question.deferredName !== null && resumes)
@@ -1504,6 +1513,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
           answeredAt: now.toISOString(),
           idempotencyKey: answer.idempotencyKey
         },
+        ...(networkHostProposal === undefined ? undefined : { networkHostProposalJson: networkHostProposal }),
         ...(question.pmTurn === 'open' ? endedPmTurn(now) : undefined),
         resolvedAt: now,
         updatedAt: now

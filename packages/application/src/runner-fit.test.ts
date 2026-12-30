@@ -1,4 +1,4 @@
-import { claimCapabilities, type RunnerCapabilities } from '@kitman/core'
+import { claimCapabilities, type HarnessWayIn, type RunnerCapabilities } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   ableRunners,
@@ -163,6 +163,57 @@ describe('which online Runner claims an OpenCode Step', () => {
   })
 })
 
+describe('a Harness its Runner signs in to in vm only with a subscription', () => {
+  const inVm = (
+    owner: string,
+    waysIn: readonly HarnessWayIn[],
+    recorded: readonly string[] = ['claude']
+  ): OnlineRunner => {
+    const runner = personal(owner, { harnesses: ['claude'] })
+
+    return {
+      ...runner,
+      capabilities: { ...runner.capabilities, vmLogins: { waysIn: { claude: waysIn }, ownerUserId: owner, recorded } }
+    }
+  }
+
+  const step = {
+    kind: 'agent_step',
+    choices: [{ harness: 'claude' }],
+    sandbox: null,
+    login: { requestedByUserId: 'ada', secrets: [] }
+  } as const
+
+  const adasRun = { teamId: 'team-1', requestedByUserId: 'ada', heldFor: null }
+
+  test('is named as the reason when only the subscription stands in the way of another person’s Run', () => {
+    expect(unrunnable([inVm('bob', ['subscription'])], adasRun, step)).toMatchObject({
+      why: 'Runner "bob-laptop" signs in to claude in vm only with a subscription, which serves only Runs its owner requested',
+      lacking: [{ lack: { kind: 'harness', harnesses: [], subscriptions: ['claude'] } }]
+    })
+  })
+
+  test('takes its owner’s own Run, and with a key everyone’s', () => {
+    expect(unrunnable([inVm('ada', ['subscription'])], adasRun, step)).toBeUndefined()
+    expect(unrunnable([inVm('bob', ['api_key', 'subscription'])], adasRun, step)).toBeUndefined()
+  })
+
+  test('is refused to a Run without a requester, and to its owner while Kitman has no record of the login', () => {
+    const nobodys = { ...step, login: { requestedByUserId: null, secrets: [] } }
+
+    expect(
+      unrunnable([inVm('ada', ['subscription'])], { ...adasRun, requestedByUserId: null }, nobodys)?.why
+    ).toContain('only with a subscription')
+    expect(unrunnable([inVm('ada', ['subscription'], [])], adasRun, step)?.why).toContain('only with a subscription')
+  })
+
+  test('is no reason for a Step that never signs in with its Runner’s logins', () => {
+    const { login: _, ...elsewhere } = step
+
+    expect(unrunnable([inVm('bob', ['subscription'])], adasRun, elsewhere)).toBeUndefined()
+  })
+})
+
 describe('the platform a project needs', () => {
   const inTeam = { ...teamless, teamId: 'team-1' }
   const macosStep = { ...codexStep, choices: [{ harness: 'pi' }], projectPlatform: 'macos' } as const
@@ -218,6 +269,7 @@ describe('why no online Runner can run a Work Unit', () => {
     resolve: false,
     versions: false,
     compare: false,
+    profileChange: false,
     command: false,
     profile: false,
     heldWork: false,
@@ -225,8 +277,41 @@ describe('why no online Runner can run a Work Unit', () => {
     resourceClass: 'compute' as const,
     requestedByUserId: null,
     verificationPlatform: null,
-    namedDeploy: null
+    buildPlatform: null,
+    emulatesBuild: false,
+    namedDeploy: null,
+    outOfMemory: null
   }
+
+  test('a build for one platform waits for a Runner whose Docker builds on its architecture, which it names', () => {
+    const build = { ...verification, deploy: false, deployScriptFound: false, command: true }
+    const arm64 = verificationNeed({ ...build, buildPlatform: 'linux/arm64' })
+    const emulated = verificationNeed({ ...build, buildPlatform: 'linux/arm64', emulatesBuild: true })
+    const amd64 = verificationNeed({ ...build, buildPlatform: 'linux/amd64', emulatesBuild: true })
+
+    const reporting = (dockerBuild?: RunnerCapabilities['dockerBuild']) =>
+      personal('ada', { command: true, profile: true, ...(dockerBuild === undefined ? undefined : { dockerBuild }) })
+
+    const none = reporting()
+    const onAmd64 = reporting({ architecture: 'amd64' })
+    const onArm64 = reporting({ architecture: 'arm64' })
+    const inTeam = { ...teamless, teamId: 'team-1' }
+    const why = (runner: typeof none, need: typeof arm64) => unrunnable([runner], inTeam, need)?.why
+
+    expect(why(onAmd64, arm64)).toBe('Runner "ada-laptop" does not build Docker images on arm64')
+    expect(why(none, arm64)).toBe('Runner "ada-laptop" does not build Docker images on arm64')
+    expect(why(onArm64, arm64)).toBeUndefined()
+    expect(unrunnable([onAmd64, onArm64], inTeam, arm64)).toBeUndefined()
+
+    expect(why(none, emulated)).toBe('Runner "ada-laptop" does not build Docker images on arm64 or amd64')
+    expect(why(onAmd64, emulated)).toBeUndefined()
+
+    // Emulating amd64 on arm64 was never tried.
+    expect(why(onArm64, amd64)).toBe('Runner "ada-laptop" does not build Docker images on amd64')
+    expect(why(onAmd64, amd64)).toBeUndefined()
+
+    expect(why(none, verificationNeed(build))).toBeUndefined()
+  })
 
   test('a command, or a verify Kitman selects checks for, waits for a Runner that reads the Repository Profile', () => {
     const command = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, command: true })
@@ -429,6 +514,7 @@ describe('which work a Runner claims beside its slots', () => {
     resolve: false,
     versions: false,
     compare: false,
+    profileChange: false,
     command: false,
     profile: false,
     heldWork: false,
@@ -436,7 +522,10 @@ describe('which work a Runner claims beside its slots', () => {
     resourceClass: 'compute' as const,
     requestedByUserId: 'ada',
     verificationPlatform: null,
-    namedDeploy: null
+    buildPlatform: null,
+    emulatesBuild: false,
+    namedDeploy: null,
+    outOfMemory: null
   }
 
   const script = verificationNeed({ ...verification, deploy: true })
@@ -620,6 +709,19 @@ describe('which online Runners hold work back under host pressure', () => {
     expect(heldBackByHostPressure([short], inTeam, checks)).toEqual([short])
     expect(heldBackByHostPressure([short], inTeam, check)).toEqual([])
     expect(heldBackByHostPressure([short], work, { ...step, environment: 'agents' })).toEqual([])
+
+    const agents = {
+      ...short,
+      inEnvironments: ['agents'],
+      capabilities: capabilities({ harnesses: ['claude', 'pi'] })
+    } as const
+
+    const agentOn = (...harnesses: readonly string[]) =>
+      ({ ...step, environment: 'agents', choices: harnesses.map(harness => ({ harness })) }) as const
+
+    expect(heldBackByHostPressure([agents], work, agentOn('claude', 'pi'))).toEqual([agents])
+    expect(heldBackByHostPressure([agents], work, agentOn('codex', 'claude'))).toEqual([agents])
+    expect(heldBackByHostPressure([agents], work, agentOn('pi', 'claude'))).toEqual([])
     expect(heldBackByHostPressure([short, { ...personal('ada'), id: 'ada-desktop' }], inTeam, checks)).toEqual([])
     expect(heldBackByHostPressure([{ ...short, takesCompute: false, takesWork: false }], inTeam, checks)).toEqual([])
   })

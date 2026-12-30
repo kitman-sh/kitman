@@ -34,6 +34,7 @@ import type {
   ReleasedDeploy,
   VersionsSpec,
   CompareSpec,
+  ProfileChangeSpec,
   TrainSpec,
   CommandLaunched,
   CommandRepository,
@@ -44,6 +45,7 @@ import type {
   RunMessagePayload
 } from '@kitman/core'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
+import type { RanOutOfMemory } from '@kitman/core/runner-size'
 import { organizations, teams } from './better-auth'
 import { missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
 import { events } from './trigger-dispatch'
@@ -882,6 +884,8 @@ export const runVerifications = pgTable(
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */
     compareJson: jsonb('compare_json').$type<CompareSpec>(),
+    /** A `profileChange` Step's revisions, between which it reads the Repository Profile's difference in place of checks. */
+    profileChangeJson: jsonb('profile_change_json').$type<ProfileChangeSpec>(),
     /** A `buildTrain` Step's heads, which it merges and pushes as one branch in place of checks. */
     trainJson: jsonb('train_json').$type<TrainSpec>(),
     /** A `command` Step's request, which runs one Repository Command in place of checks. */
@@ -892,6 +896,8 @@ export const runVerifications = pgTable(
     repositoriesJson: jsonb('repositories_json').$type<readonly CommandRepository[]>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
     rerunFailed: boolean('rerun_failed').default(false).notNull(),
+    /** How often it ran out of memory, and what of it did last; null while it never did. */
+    outOfMemoryJson: jsonb('out_of_memory_json').$type<RanOutOfMemory & { readonly times: number }>(),
     status: text('status').$type<'waiting' | 'completed' | 'failed' | 'canceled'>().default('waiting').notNull(),
     attempt: integer('attempt').default(1).notNull(),
     /** Each check its Runner ended as stalled, oldest first. */

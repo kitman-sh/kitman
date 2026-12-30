@@ -92,6 +92,35 @@ test('an answered plan review shows the changes it requested, not its raw answer
   expect(banner).not.toContain('planReview')
 })
 
+test.each([
+  ['the Run that proposes it', { runId: 'run-9' }, '/runs/run-9', 'another Run'],
+  [
+    'its open ChangeRequest',
+    { runId: 'run-9', changeRequest: { id: 'cr-1', url: 'https://code.example/pull/1' } },
+    'https://code.example/pull/1',
+    'a ChangeRequest'
+  ]
+])('an answer that proposed a host for the repository links %s', async (_what, networkHostProposal, href, words) => {
+  const [question] = shown.questions
+
+  if (question === undefined) throw new Error('The Run has no Question')
+
+  vi.stubGlobal('fetch', async () => Response.json({ ...shown, questions: [{ ...question, networkHostProposal }] }))
+
+  const wrapper = await mountSuspended(RunStepView, {
+    props: { runId: `run-${words}`, nodeId: 'question/review:2', now: new Date(at), retryable: false, pending: false }
+  })
+
+  await flushPromises()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  await flushPromises()
+
+  const link = wrapper.get('[data-network-host-proposal] a')
+
+  expect(link.text()).toBe(words)
+  expect(link.attributes('href')).toBe(href)
+})
+
 test('a Child Run’s Steps mark the one that ran on a fallback', async () => {
   const child = { runId: 'run-2', loopTitle: 'Build', display: { state: 'running' as const, retried: false } }
 

@@ -1339,13 +1339,36 @@ contract('ProgramRunStore journal against Postgres', () => {
           expect(preparing.step).toBeDefined()
           expect(preparing.step?.fallback).toBeUndefined()
 
-          yield* run(withStore(store => store.heartbeatAgentStep(stepLease(second), undefined, true)))
+          yield* run(withStore(store => store.heartbeatAgentStep(stepLease(second), undefined, {})))
 
           const fallback = { harness: 'claude', model, firstChoice: { harness: 'pi', model, reason: 'out_of_quota' } }
           const started = yield* shownBuild()
 
           expect(started.step?.fallback).toMatchObject(fallback)
           expect(started.node?.fallback).toMatchObject(fallback)
+          expect(started.node?.agent).not.toHaveProperty('sandbox')
+        })
+      )
+
+      it.live('shows what its Runner says the Harness runs in, also when another lease of the attempt starts it', () =>
+        Effect.gen(function* () {
+          const { runId, shownBuild } = yield* launchOnPiThenClaude(ownModel())
+          const claimed = yield* run(claimStepOf(runId, { harnesses: ['claude'] }))
+
+          for (const ranIn of ['srt', 'vm'] as const) {
+            yield* run(withStore(store => store.heartbeatAgentStep(stepLease(claimed), undefined, { ranIn })))
+            expect((yield* shownBuild()).node?.agent).toMatchObject({ harness: 'claude', sandbox: ranIn })
+          }
+
+          const says = (ranIn: 'srt' | 'vm') =>
+            run(
+              withStore(store => store.heartbeatAgentStep(stepLease(claimed), undefined, { ranIn, wayIn: 'api_key' }))
+            )
+
+          yield* says('vm')
+          expect((yield* shownBuild()).node?.agent).toMatchObject({ wayIn: 'api_key' })
+          yield* says('srt')
+          expect((yield* shownBuild()).node?.agent).not.toHaveProperty('wayIn')
         })
       )
 

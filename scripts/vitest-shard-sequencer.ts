@@ -7,45 +7,47 @@ export const DEFAULT_FILE_WEIGHT = 2.6
  * Seconds each test file took on GitHub, with a real Postgres and no VMs, plus the same 2.6 for its start, transform and
  * imports: from 4 CI runs of 2026-12-29 with six workers on 4 processors, the hosts' speeds evened out. Taken while the
  * processors are full, they count a file that computes for more than one that waits. Only files whose tests took 1.5
- * seconds or more are here.
+ * seconds or more are here. Those off by over 4 seconds in 775 shards of 2026-12-30 have the time they took there.
  * Keys are repo-relative POSIX paths matching `toRelativePosixPath(config.root, spec.moduleId)`.
  */
 export const FILE_DURATION_SECONDS = {
-  'packages/agent-runtime/src/agent-step-executor.core.test.ts': 66.6,
   'packages/agent-runtime/src/verification-executor.checks.test.ts': 65.6,
-  'apps/cli/src/runner-start.environments.test.ts': 61.7,
+  'apps/cli/src/runner-start.environments.ended.test.ts': 59.3,
   'packages/agent-runtime/src/verification-executor.postgres.test.ts': 56.9,
-  'packages/agent-runtime/src/check-environment.lifecycle.test.ts': 54.9,
-  'apps/cli/src/runner-start.deploys-and-pressure.test.ts': 49.9,
-  'packages/agent-runtime/src/check-environment.test.ts': 49.9,
-  'packages/agent-runtime/src/environment-snapshots.kept.test.ts': 47.8,
-  'apps/cli/src/runner-start.herdr-core.test.ts': 45.9,
+  'packages/agent-runtime/src/check-environment.test.ts': 55.6,
+  'packages/agent-runtime/src/agent-step-executor.core.test.ts': 53.9,
+  'apps/cli/src/services-update.lifecycle.test.ts': 52.9,
+  'apps/cli/src/runner-start.herdr-core.test.ts': 50.4,
+  'packages/agent-runtime/src/verification-executor.runs.test.ts': 50.1,
+  'packages/agent-runtime/src/check-environment.lifecycle.test.ts': 45.7,
+  'apps/cli/src/runner-start.environments.test.ts': 45.6,
   'packages/application/src/pm-moved-read.contract.test.ts': 45.1,
-  'packages/application/src/host-effect.contract.test.ts': 44.5,
   'packages/agent-runtime/src/check-postgres.test.ts': 44.4,
+  'apps/cli/src/runner-start.deploys-and-pressure.test.ts': 44,
   'packages/agent-runtime/src/agent-step-executor.apply-change.test.ts': 42.2,
-  'packages/agent-runtime/src/verification-executor.runs.test.ts': 41.3,
+  'packages/application/src/kit-install.core.contract.test.ts': 42.1,
+  'packages/application/src/host-effect.contract.test.ts': 41.7,
+  'packages/agent-runtime/src/environment-snapshots.kept.test.ts': 41.4,
   'packages/application/src/program-run.store.runs.contract.test.ts': 40.6,
-  'packages/agent-runtime/src/transcript-relay.test.ts': 40,
-  'apps/cli/src/services-update.lifecycle.test.ts': 39.9,
-  'apps/api/src/live/runner-rpc.real-postgres.test.ts': 39.7,
   'packages/application/src/claim-order.contract.test.ts': 39.7,
-  'packages/agent-runtime/src/environment-snapshots.test.ts': 38.4,
+  'apps/api/src/live/runner-rpc.real-postgres.test.ts': 38.5,
   'packages/agent-runtime/src/agent-step-executor.apply-change-reverts.test.ts': 38,
-  'packages/agent-runtime/src/project-image.test.ts': 37.4,
   'packages/application/src/kit-install.follow.contract.test.ts': 37.3,
+  'apps/cli/src/runner-start.startup.test.ts': 37.2,
   'apps/cli/src/runner-supervisor.test.ts': 37,
   'apps/cli/src/runner-start.host-problems.test.ts': 36.8,
   'packages/agent-runtime/src/environment-work.test.ts': 36.5,
+  'packages/agent-runtime/src/environment-snapshots.test.ts': 36.1,
+  'packages/agent-runtime/src/transcript-relay.test.ts': 34.6,
   'packages/agent-runtime/src/agent-step-executor.refused-push.test.ts': 33.9,
   'packages/agent-runtime/src/check-environment.secrets.test.ts': 33.5,
   'packages/application/src/pm-reads.contract.test.ts': 33.1,
-  'apps/cli/src/runner-start.startup.test.ts': 32.9,
   'apps/cli/src/runner-engine.test.ts': 31.4,
-  'packages/application/src/program-run.store.events.contract.test.ts': 31.1,
-  'packages/application/src/kit-install.core.contract.test.ts': 30.1,
+  'packages/agent-runtime/src/runner-replica.test.ts': 29.8,
+  'packages/agent-runtime/src/project-image.test.ts': 29.6,
   'packages/application/src/program-run.store.missions.contract.test.ts': 28.9,
   'apps/cli/src/runner-start.updates.test.ts': 28.7,
+  'packages/application/src/mission-delivery-grant-deploy.contract.test.ts': 26.9,
   'apps/mcp/src/code-mode.test.ts': 26.8,
   'packages/agent-runtime/src/herdr-core-agent-backend.test.ts': 26.4,
   'packages/application/src/verification.store.contract.test.ts': 26.1,
@@ -55,18 +57,19 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/program-run.store.steps.contract.test.ts': 24.1,
   'apps/api/src/routes/hosted-mcp.test.ts': 23.3,
   'apps/cli/src/engine-suite-teardown.test.ts': 23.3,
+  'packages/agent-runtime/src/environment-reports.test.ts': 22.4,
   'packages/application/src/program-run.store.steps-choices.contract.test.ts': 21.7,
+  'packages/agent-runtime/src/image-push.test.ts': 21,
   'apps/web/app/components/missions/MissionPage.nuxt.test.ts': 20.9,
   'packages/sdk/src/build/kit.test.ts': 20.9,
-  'packages/agent-runtime/src/runner-replica.test.ts': 19.8,
+  'packages/application/src/program-run.store.events.contract.test.ts': 20.1,
   'apps/cli/src/services-update.waiting.test.ts': 19.7,
   'packages/agent-runtime/src/agent-step-executor.transcript.test.ts': 19.5,
-  'packages/application/src/mission-delivery-grant-deploy.contract.test.ts': 19.2,
   'apps/cli/src/runner-update.test.ts': 18.9,
+  'apps/web/app/components/runs/PlanReview.nuxt.test.ts': 18.3,
   'packages/agent-runtime/src/verification-executor.shared-runner.test.ts': 18.3,
   'packages/agent-runtime/src/agent-step-executor.runtime.test.ts': 18,
   'apps/mcp/src/http.test.ts': 17.9,
-  'packages/agent-runtime/src/network-host-watch.test.ts': 17.7,
   'packages/application/src/task-events.contract.test.ts': 17.3,
   'packages/agent-runtime/src/agent-step-executor.profile.test.ts': 16.9,
   'packages/sdk/src/repository/evaluate.test.ts': 16.7,
@@ -75,16 +78,19 @@ export const FILE_DURATION_SECONDS = {
   'packages/agent-runtime/src/program-process.test.ts': 15.7,
   'apps/api/src/index.test.ts': 15.5,
   'apps/web/app/components/MarkdownText.nuxt.test.ts': 15.4,
+  'packages/tasks/src/catalog-measures.contract.test.ts': 14.8,
   'apps/api/src/persons-own-agent.real-postgres.test.ts': 14.5,
+  'apps/web/app/components/shell/SectionTabs.nuxt.test.ts': 14.2,
   'packages/application/src/task-hold.contract.test.ts': 14.2,
   'packages/db/src/mission-cutover.test.ts': 14.1,
   'packages/application/src/claims.contract.test.ts': 13.7,
   'packages/db/src/lone-test.real-postgres.test.ts': 13.6,
   'apps/mcp/src/server.test.ts': 13.3,
+  'packages/agent-runtime/src/network-host-watch.test.ts': 13.3,
   'packages/application/src/run-graph.test.ts': 12.3,
   'apps/cli/src/runner-start.operations.test.ts': 12.2,
   'apps/cli/src/verify.test.ts': 12.1,
-  'apps/web/app/components/runs/PlanReview.nuxt.test.ts': 11.8,
+  'packages/application/src/catalog-measures.contract.test.ts': 11.6,
   'packages/application/src/program-events.contract.test.ts': 11.5,
   'packages/application/src/mission-delivery-grant-merge.contract.test.ts': 11.4,
   'apps/web/app/components/inbox/InboxItems.nuxt.test.ts': 11.3,
@@ -96,7 +102,6 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/npm-registry.test.ts': 10.5,
   'apps/api/src/routes/converse-credential.real-postgres.test.ts': 10.4,
   'packages/core/src/run-outline.test.ts': 10.4,
-  'packages/tasks/src/catalog-measures.contract.test.ts': 10.4,
   'apps/web/app/components/visions/VisionPage.nuxt.test.ts': 10.3,
   'packages/agent-runtime/src/agent-step-executor.transcript-outcomes.test.ts': 10.3,
   'packages/application/src/release-records.contract.test.ts': 10.3,
@@ -105,7 +110,6 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/program-run/follow-up.contract.test.ts': 10.2,
   'packages/agent-runtime/src/compiled-helper-scripts.test.ts': 10.1,
   'packages/agent-runtime/src/verification-executor.part-of.test.ts': 10,
-  'apps/web/app/components/shell/SectionTabs.nuxt.test.ts': 9.6,
   'packages/agent-runtime/src/materialization-plan.test.ts': 9.6,
   'packages/agent-runtime/src/verification-executor.refused-push.test.ts': 9.6,
   'apps/api/src/routes/team-tasks.test.ts': 9.5,
@@ -141,8 +145,8 @@ export const FILE_DURATION_SECONDS = {
   'apps/web/app/components/missions/MissionDeliveryGrant.nuxt.test.ts': 7.6,
   'packages/agent-runtime/src/runner-authority.test.ts': 7.6,
   'apps/web/app/layouts/mobile-top-bar.nuxt.test.ts': 7.5,
-  'packages/application/src/catalog-measures.contract.test.ts': 7.5,
   'packages/application/src/deploy-approvals.contract.test.ts': 7.5,
+  'packages/db/src/vision-rename-migration.test.ts': 7.5,
   'packages/application/src/program-run/kitman-faults.contract.test.ts': 7.4,
   'packages/agent-runtime/src/egress/egress-secrets.test.ts': 7.2,
   'apps/api/src/app.test.ts': 7.1,
@@ -150,11 +154,13 @@ export const FILE_DURATION_SECONDS = {
   'packages/db/src/migration-history.test.ts': 7.1,
   'packages/db/src/step-attempt-tokens-live-migration.test.ts': 7.1,
   'packages/application/src/question-split.contract.test.ts': 7,
+  'packages/db/src/only-the-cli-client-migration.test.ts': 7,
   'apps/api/src/routes/vision-record.real-postgres.test.ts': 6.9,
   'apps/web/app/pages/settings/dialogs.nuxt.test.ts': 6.9,
   'apps/web/app/components/waiting-reasons.nuxt.test.ts': 6.8,
   'packages/db/src/mission-rename-migration.test.ts': 6.8,
   'packages/tasks/src/task-delivery.contract.test.ts': 6.8,
+  'apps/web/app/components/runs/ChangeRequestDiff.nuxt.test.ts': 6.7,
   'packages/agent-runtime/src/commit-history.test.ts': 6.7,
   'apps/api/src/kit-installs.real-postgres.test.ts': 6.6,
   'apps/web/app/components/destructive-actions.nuxt.test.ts': 6.6,
@@ -243,6 +249,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/delivery-events.contract.test.ts': 5,
   'packages/db/src/claim-rank-migration.test.ts': 5,
   'packages/db/src/inbox-state-category-migration.test.ts': 5,
+  'packages/sdk/src/program/engine.test.ts': 5,
   'packages/tasks/src/tasks.contract.test.ts': 5,
   'apps/api/src/private-teams.scenario.real-postgres.test.ts': 4.9,
   'apps/api/src/repo-tokens.real-postgres.test.ts': 4.9,
@@ -268,8 +275,8 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/marketplace.contract.test.ts': 4.6,
   'packages/application/src/mission-delivery.contract.test.ts': 4.6,
   'apps/web/app/pages/settings/members.nuxt.test.ts': 4.5,
-  'packages/application/src/blocked-millis.test.ts': 4.5,
   'packages/application/src/cited-proposals.contract.test.ts': 4.5,
+  'packages/application/src/held-up.test.ts': 4.5,
   'packages/application/src/my-teams.contract.test.ts': 4.5,
   'packages/application/src/pm.contract.test.ts': 4.5,
   'packages/application/src/release-pages.contract.test.ts': 4.5,
@@ -298,7 +305,6 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/task-closes-builds.contract.test.ts': 4.2,
   'packages/db/src/conductor-rename-migration.test.ts': 4.2,
   'packages/db/src/mission-cutover-fixture.real-postgres.test.ts': 4.2,
-  'packages/sdk/src/program/engine.test.ts': 4.2,
   'packages/tasks/src/visions.contract.test.ts': 4.2,
   'apps/api/src/standing-orders-brief.real-postgres.test.ts': 4.1
 } satisfies Record<string, number>
@@ -343,6 +349,33 @@ export const weightOf = (
   return Math.max(0, raw)
 }
 
+/** Whether the test files of `filePath`'s project share worker processes: "isolate: false" in its `vitest.config.ts`. */
+export const sharesProcess = (filePath: string) =>
+  /^(?:apps\/(?:api|web)|packages\/(?:application|core|db|sdk|tasks))\//u.test(filePath) &&
+  !filePath.endsWith('.nuxt.test.ts')
+
+/** Whether the tests of `filePath` use the test Postgres, which its name tells. */
+export const usesPostgres = (filePath: string) =>
+  /^packages\/db\/|\.(?:contract|real-postgres)\.test\.ts$/u.test(filePath)
+
+/** Worker seconds a file takes in a shard beside its tests, for its process, transform and imports. */
+const startSeconds = { ownProcess: 3.4, shared: 1.5 }
+
+/**
+ * What a recorded second of a file's tests adds to a shard. The Postgres server works on the shard's own processors
+ * while its tests wait, so in a shard full of them each takes longer.
+ */
+const testFactor = { postgres: 1.4, other: 0.7 }
+
+/**
+ * The worker seconds `filePath` adds to a shard, which takes about 15 seconds and a sixth of their sum. Fitted, as are
+ * the numbers above, to 775 shards on GitHub of 2026-12-30, whose hosts took 0.8 to 1.3 times that, nine in ten.
+ */
+export const shardWeightOf = (filePath: string, weights?: Readonly<Record<string, number>>) =>
+  (sharesProcess(filePath) ? startSeconds.shared : startSeconds.ownProcess) +
+  (usesPostgres(filePath) ? testFactor.postgres : testFactor.other) *
+    Math.max(0, weightOf(filePath, weights) - DEFAULT_FILE_WEIGHT)
+
 const compareByWeightThenPath = (
   left: { readonly path: string; readonly weight: number },
   right: { readonly path: string; readonly weight: number }
@@ -365,7 +398,7 @@ export const assignShards = <T>(
     .map(item => {
       const path = getPath(item)
 
-      return { item, path, weight: weightOf(path, weights) }
+      return { item, path, weight: shardWeightOf(path, weights) }
     })
     .toSorted(compareByWeightThenPath)
 

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest'
+import type { DockerBuildSupport } from './docker-build-probe'
 import {
   assertHerdrRunnerCapability,
   herdrRunnerCapabilities,
@@ -24,6 +25,13 @@ describe('herdr Runner capabilities', () => {
     expect(() => assertHerdrRunnerCapability(capabilities)).not.toThrow()
   })
 
+  test('report each Harness’s ways in to vm, and nothing while it has none', () => {
+    const waysInVm = { claude: ['api_key', 'subscription'] } as const
+
+    expect(herdrRunnerCapabilities({ harnesses: pi, waysInVm }).harnessWaysInVm).toEqual(waysInVm)
+    expect(herdrRunnerCapabilities({ harnesses: pi, waysInVm: {} })).not.toHaveProperty('harnessWaysInVm')
+  })
+
   test('leave out a Harness that cannot run in srt when agents run there, so its Steps go elsewhere', () => {
     const codex = { harnesses: ['codex' as const, 'claude' as const], unavailable: [] }
     const inSrt = herdrRunnerCapabilities({ harnesses: codex, agentSandbox: 'srt' })
@@ -38,6 +46,41 @@ describe('herdr Runner capabilities', () => {
       herdrRunnerCapabilities({ harnesses: { harnesses: ['codex'], unavailable: [] }, agentSandbox: 'srt' }).runs
         ?.stepKinds
     ).toEqual([])
+  })
+
+  test('offer Claude Code in vm wherever the machine has it, and other Harnesses as its other sandbox runs them', () => {
+    const detected = {
+      harnesses: ['codex' as const, 'pi' as const],
+      unavailable: [{ harness: 'claude', missing: ['`claude` is not installed'] }]
+    }
+
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'srt', agentsInVm: true })).toMatchObject({
+      harnesses: ['claude', 'pi'],
+      harnessUnavailable: [{ harness: 'codex', missing: [expect.stringContaining('srt')] }]
+    })
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'srt' }).harnesses).toEqual(['pi'])
+  })
+
+  test('offer Claude Code alone in vm on a machine that has no other sandbox', () => {
+    const detected = { harnesses: ['pi' as const, 'claude' as const], unavailable: [] }
+
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'vm', agentsInVm: true })).toMatchObject({
+      harnesses: ['claude'],
+      harnessUnavailable: [{ harness: 'pi', missing: [expect.stringContaining('cannot run in vm yet')] }]
+    })
+  })
+
+  test('offer no Harness while a machine that has no other sandbox starts no VMs', () => {
+    const detected = { harnesses: ['pi' as const, 'claude' as const], unavailable: [] }
+
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'vm', agentsInVm: false })).toMatchObject({
+      harnesses: [],
+      harnessUnavailable: [
+        { harness: 'pi', missing: [expect.stringContaining('cannot run in vm yet')] },
+        { harness: 'claude', missing: [expect.stringContaining('cannot run in vm now')] }
+      ],
+      runs: { stepKinds: [] }
+    })
   })
 
   test('report the platforms whose projects the Runner runs', () => {
@@ -124,6 +167,18 @@ describe('herdr Runner capabilities', () => {
     expect(capabilities.deliveryTools).toEqual([expect.objectContaining({ kind: 'glab', authenticated: usable })])
     expect(capabilities.repoBindings).toEqual([expect.objectContaining({ authenticated: usable, canPush: usable })])
     expect(herdrRunnerCapabilities(input).repoBindings).toEqual([expect.objectContaining({ authenticated: usable })])
+  })
+
+  test('report the architecture Docker builds on, or why it does not, and neither before that was tried', () => {
+    const found = (dockerBuild?: DockerBuildSupport) => {
+      const reported = herdrRunnerCapabilities({ harnesses: pi, ...(dockerBuild && { dockerBuild }) })
+
+      return { dockerBuild: reported.dockerBuild, dockerBuildUnavailable: reported.dockerBuildUnavailable }
+    }
+
+    expect(found({ architecture: 'arm64' })).toEqual({ dockerBuild: { architecture: 'arm64' } })
+    expect(found({ unavailable: 'no Docker' })).toEqual({ dockerBuildUnavailable: 'no Docker' })
+    expect(found()).toEqual({})
   })
 
   test('advertise host execution and no SandboxBackend', () => {

@@ -34,6 +34,9 @@ import {
   commandTimeoutMillisDefault,
   commandTextLimit,
   buildCommandName,
+  platformRefusal,
+  type BuildPlatform,
+  buildPlatformVariable,
   deployCommandName,
   type CommandResult,
   type CommandWork,
@@ -54,6 +57,7 @@ import {
   type VerificationWorkUnit,
   type VersionsSpec,
   type CompareSpec,
+  type ProfileChangeSpec,
   type Train,
   type TrainSpec,
   type TreeEvidence,
@@ -132,6 +136,7 @@ import {
   ChangeNotBroughtBack,
   checkEnvironment,
   CheckEnvironmentLost,
+  CheckRanOutOfMemory,
   checkRepository,
   readingLockfile,
   setupScript,
@@ -147,6 +152,7 @@ import {
 import type { CheckEnvironments } from './check-environments'
 import { isKeepableCheckFile } from './check-files'
 import { deployTag } from './deploy-script'
+import { readProfileChange } from './profile-change'
 import { failedSetup, refusedToStart, releasedDeployCommand, type NotStarted } from './released-deploy'
 import {
   approvedCommand,
@@ -197,6 +203,7 @@ import {
   type EnvironmentSnapshots,
   secretNamedIn,
   snapshotBase,
+  type SnapshotKey,
   snapshotKey,
   SnapshotNotMade
 } from './environment-snapshots'
@@ -239,6 +246,7 @@ import {
   noRepositoryNetwork,
   postgresChecks,
   profileAtHead,
+  profileAtHeadOf,
   profileAtBaseWhere,
   profileChecks,
   profileImage,
@@ -781,7 +789,7 @@ const offeredSnapshots = (
         yield* wanted?.started(environment) ?? Effect.void
       }).pipe(Effect.scoped)
 
-    const built = (key: string, image: EnvironmentImage) =>
+    const built = (key: SnapshotKey, image: EnvironmentImage) =>
       builds
         ? snapshots.build(owner, key, revision, file =>
             Effect.gen(function* () {
@@ -2912,6 +2920,41 @@ const compareRevisions = (work: VerificationWorkUnit, spec: CompareSpec, checkou
     return yield* completed({ history: read.history })
   })
 
+/** What `spec.head` changed of the Repository Profile since it left `spec.base`. */
+const profileChanged = (
+  work: VerificationWorkUnit,
+  spec: ProfileChangeSpec,
+  checkouts: ReturnType<typeof runCheckouts>
+) =>
+  Effect.gen(function* () {
+    const checkout = yield* checkouts.checkout(
+      { runId: work.runId, id: work.id, baseRevision: work.revision },
+      work.repoBinding,
+      undefined,
+      { seed: false, removeOnClose: true }
+    )
+
+    const read: WorkUnitOutcome = {
+      status: 'completed',
+      evidence: {
+        head: {
+          revision: (yield* gitAt(checkout)('rev-parse', 'HEAD')).trim(),
+          tree: yield* treeOf(checkout),
+          checks: []
+        },
+        profileChange: yield* readProfileChange(work, spec, checkout, checkouts)
+      }
+    }
+
+    return read
+  }).pipe(
+    Effect.catchTag('ProfileChangeUnread', ({ message }) => {
+      const unread: WorkUnitOutcome = { status: 'failed', failureSummary: message }
+
+      return Effect.succeed(unread)
+    })
+  )
+
 /** A verification given back while a person is asked about its push: Kitman offers it again once they answer. */
 export type HeldBack = { readonly status: 'deferred' } & {
   readonly [Field in Exclude<keyof WorkUnitOutcome, 'status'>]?: never
@@ -3498,13 +3541,21 @@ const runApprovedCommand = <E, R>(
       command: script,
       cwd,
       filesDir,
-      env: { ...prepared.env, ...env },
+      env: {
+        ...prepared.env,
+        ...env,
+        ...(command.platform === undefined ? undefined : { [buildPlatformVariable]: command.platform })
+      },
       timeout: Duration.millis(timeoutMillis),
       ...registry,
       ...(images === undefined ? undefined : { usesEnvironmentDocker: true }),
       ...(images?.push === undefined ? undefined : { dockerConfig: images.push.dockerConfig }),
       onOutput: chunk => sink.writeAll(chunk)
-    })
+    }).pipe(
+      Effect.mapError(error =>
+        error instanceof CheckRanOutOfMemory ? withImages(error, images?.push?.pushed(error.images ?? [])) : error
+      )
+    )
 
     const durationMs = (yield* Clock.currentTimeMillis) - startedAt
 
@@ -3538,6 +3589,9 @@ const runApprovedCommand = <E, R>(
       }
     })
   }).pipe(Effect.scoped)
+
+const withImages = ({ work, memoryMib }: CheckRanOutOfMemory, images: readonly PushedImage[] = []) =>
+  new CheckRanOutOfMemory({ work, memoryMib, ...(images.length === 0 ? undefined : { images }) })
 
 /** Far below what a failure's summary may hold. */
 const alreadyPushedLimit = 3_000
@@ -3654,6 +3708,12 @@ const deliverChange = <R>(
       const { failure } = pushed
 
       if (failure instanceof CheckEnvironmentLost) return yield* failure
+
+      if (failure instanceof CheckRanOutOfMemory) {
+        const { commanded } = evidence
+
+        return yield* withImages(failure, commanded?.status === 'exited' ? commanded.images : undefined)
+      }
 
       if (failure instanceof WorkflowPushRefused)
         return yield* holdPush(work, worktree, failure, evidence, command.runBase, checkouts, holdRefusedPush)
@@ -3907,11 +3967,7 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
     const config = configProfile(read)
     const images = command.run === buildCommandName ? profileImageBuild(read) : undefined
 
-    if (images !== undefined && approved !== undefined)
-      return yield* new ImagePushRefused({
-        message:
-          'a `build` with `platforms` runs in an Environment, where a command with further `repositories` cannot run yet; leave out one of them'
-      })
+    if (images !== undefined && approved !== undefined) return yield* buildListsRepositories
 
     const approvedBuild =
       images?.connection === undefined ? undefined : yield* approvedImageBuild(work, checkouts, images.connection)
@@ -3940,6 +3996,68 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
       signOff: config !== undefined && profileSignsOff(config.profile),
       snapshots: merged === undefined ? { read, at, network } : undefined,
       ...from
+    }
+  }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
+
+const buildListsRepositories = new ImagePushRefused({
+  message:
+    'a `build` with `platforms` runs in an Environment, where a command with further `repositories` cannot run yet; leave out one of them'
+})
+
+/**
+ * The `build` command for one `platform`, as the Step's own revision has it: another revision may build other platforms,
+ * or in another way. The Run is still held to the constraints of its base branch's Profile, not that revision's.
+ */
+const buildAtRevision = (
+  work: VerificationWorkUnit,
+  { branch: _branch, ...command }: CommandWork,
+  platform: BuildPlatform,
+  checkouts: RunCheckouts
+) =>
+  Effect.gen(function* () {
+    const { read, at } = yield* profileAtHeadOf(work, checkouts, work.revision, work.revision)
+    const base = yield* profileAtBaseWhere(work, checkouts)
+    const line = yield* repositoryCommand(read, buildCommandName)
+    const images = profileImageBuild(read)
+
+    const from = {
+      // The commit its Profile was read at, as a branch or tag can move meanwhile.
+      revision: at.revision ?? work.revision,
+      platform: profileAtHead(read, work.revision).platform,
+      constraints: profileAtHead(base.read, base.at.branch)
+    }
+
+    if (line === undefined) return { missing: true as const, ...from, seeds: false }
+
+    if (images === undefined || !images.platforms.includes(platform))
+      return yield* new ImagePushRefused({
+        message: `the \`${buildCommandName}\` command at ${work.revision} does not list ${platform}: ${
+          images === undefined ? 'it names no `platforms`' : `its \`platforms\` are ${images.platforms.join(' and ')}`
+        }`
+      })
+
+    // Refused on every Runner, not only on one that would emulate, so the Step ends the same wherever it runs.
+    if (command.emulate === true && !images.emulates)
+      return yield* new ImagePushRefused({
+        message: `the Step lets ${platform} be emulated, and the \`${buildCommandName}\` command at ${work.revision} has no \`emulate: true\``
+      })
+
+    if (profileRepositories(read, buildCommandName).length > 0) return yield* buildListsRepositories
+
+    const approvedBuild =
+      images.connection === undefined ? undefined : yield* approvedImageBuild(work, checkouts, images.connection, line)
+
+    // An unmerged revision may not choose the hosts it reaches.
+    const network = approvedBuild?.network ?? (yield* approvedNetwork(work, checkouts, base.read))
+
+    return {
+      resolved: runnable(command, line),
+      network,
+      approved: undefined,
+      images: { approved: approvedBuild },
+      signOff: false,
+      ...from,
+      seeds: approvedBuild === undefined
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
@@ -4048,6 +4166,8 @@ export const verificationExecutor =
     readonly threadBudget?: number | undefined
     /** Per-verification CPU, RAM, and worker budget enforced via env vars and (on Linux) systemd scopes. */
     readonly budget?: VerificationBudget | undefined
+    /** `budget` for work in an Environment; the same by default. */
+    readonly environmentBudget?: VerificationBudget | undefined
     /** Linux systemd user scope options for enforcing `CPUQuota`/`MemoryHigh`/`MemoryMax` on verification checks. */
     readonly systemdScope?: VerificationSystemdOptions | undefined
     /** Where a check or deploy script on the host, other than a pipeline check, sends its Docker clients; the host's Docker by default. */
@@ -4085,6 +4205,7 @@ export const verificationExecutor =
           : yield* openWorkspacePackageCache(input.packageCacheDir, work.workspaceId)
 
       const threadBudget = input.threadBudget
+      const environmentBudget = input.environmentBudget ?? input.budget
       const processes = input.processes ?? (yield* workProcessesByEnvironment)
 
       const inherited = yield* inheritedEnvironment(srtInheritedEnv)
@@ -4105,7 +4226,7 @@ export const verificationExecutor =
           inherited,
           threadBudget,
           input.hostDocker,
-          input.budget,
+          sandbox?.backend === 'vm' ? environmentBudget : input.budget,
           input.systemdScope,
           sharesPackages ? packageCache : undefined,
           input.checksUnderWay
@@ -4124,7 +4245,7 @@ export const verificationExecutor =
               source,
               processes,
               repositoryClone(input.rootDir, work.repoBinding.id),
-              input.budget,
+              environmentBudget,
               threadBudget,
               kind
             )
@@ -4139,6 +4260,8 @@ export const verificationExecutor =
       if (work.versions !== undefined) return yield* readVersions(work, work.versions, checkouts)
 
       if (work.compare !== undefined) return yield* compareRevisions(work, work.compare, checkouts)
+
+      if (work.profileChange !== undefined) return yield* profileChanged(work, work.profileChange, checkouts)
 
       if (work.train !== undefined) return yield* buildTrain(work, work.train, checkouts, input.holdRefusedPush)
 
@@ -4212,14 +4335,23 @@ export const verificationExecutor =
         Effect.scoped(
           Effect.gen(function* () {
             if (work.command !== undefined) {
-              const { released } = work.command
+              const { released, platform: buildsFor } = work.command
+              const misplaced = platformRefusal(work.command)
+
+              if (misplaced !== undefined) return notStartedOutcome({ failed: misplaced })
 
               const declared =
-                released === undefined
-                  ? yield* commandAtBase(work, work.command, checkouts).pipe(Effect.catch(notStarted(work.command.run)))
-                  : yield* commandAtRelease(work, work.command, released, checkouts).pipe(
+                released !== undefined
+                  ? yield* commandAtRelease(work, work.command, released, checkouts).pipe(
                       Effect.catch(notStarted(work.command.run))
                     )
+                  : buildsFor !== undefined
+                    ? yield* buildAtRevision(work, work.command, buildsFor, checkouts).pipe(
+                        Effect.catch(notStarted(work.command.run))
+                      )
+                    : yield* commandAtBase(work, work.command, checkouts).pipe(
+                        Effect.catch(notStarted(work.command.run))
+                      )
 
               if ('failed' in declared) return notStartedOutcome(declared)
 
@@ -4325,7 +4457,7 @@ export const verificationExecutor =
                       work,
                       network,
                       input.followHosts,
-                      input.budget,
+                      environmentBudget,
                       {
                         clone: repositoryClone(input.rootDir, work.repoBinding.id),
                         worktrees: [head],
@@ -4444,7 +4576,7 @@ export const verificationExecutor =
                             work,
                             atBase.network,
                             input.followHosts,
-                            input.budget,
+                            environmentBudget,
                             {
                               clone: repositoryClone(input.rootDir, work.repoBinding.id),
                               worktrees,
@@ -4618,7 +4750,7 @@ export const verificationExecutor =
                     ...inEnvironment,
                     network: environmentNetwork(inEnvironment, work, atBase.network ?? noRepositoryNetwork),
                     listed: yield* hostsAtClaim(work),
-                    budget: input.budget,
+                    budget: environmentBudget,
                     project: ownImage,
                     workUnitId: work.id
                   })
@@ -4670,7 +4802,7 @@ export const verificationExecutor =
                     work,
                     atBase.network ?? noRepositoryNetwork,
                     input.followHosts,
-                    input.budget,
+                    environmentBudget,
                     {
                       clone: repositoryClone(input.rootDir, work.repoBinding.id),
                       worktrees: [head, baseline],
@@ -5201,7 +5333,14 @@ export const verificationExecutor =
                     : yield* onFreshService(check, `${attempt}-whole`, onPostgres)
                 })
 
-                const again = yield* skippedOnlyRerun ? rerun.pipe(Effect.orElseSucceed(() => undefined)) : rerun
+                const again = yield* skippedOnlyRerun
+                  ? rerun.pipe(
+                      Effect.catchIf(
+                        error => !(error instanceof CheckRanOutOfMemory),
+                        () => Effect.undefined
+                      )
+                    )
+                  : rerun
 
                 if (again === undefined)
                   return skippedOnHead.length === 0
@@ -5392,6 +5531,12 @@ export const verificationExecutor =
         PrepareFailed: error => Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
         ProjectImageRefused: error =>
           Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
+        CheckRanOutOfMemory: ({ message, work: ranOut, memoryMib, images }) =>
+          Effect.succeed<WorkUnitOutcome>({
+            status: 'failed',
+            failureSummary: message,
+            outOfMemory: { work: ranOut, memoryMib, ...(images === undefined ? undefined : { images }) }
+          }),
         ServicesUnavailable: error =>
           Effect.succeed<WorkUnitOutcome>({
             status: 'failed',

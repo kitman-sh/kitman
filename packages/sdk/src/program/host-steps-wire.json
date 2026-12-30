@@ -1164,6 +1164,36 @@
       "definitions": {}
     }
   },
+  "discardBranch": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["reason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": ["deleted"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "rerunPipeline": {
     "request": {
       "dialect": "draft-2020-12",
@@ -4483,9 +4513,15 @@
                         "additionalProperties": true
                       }
                     },
+                    "counts": {
+                      "type": "string"
+                    },
                     "noValue": {
                       "type": "string",
                       "enum": ["unrecorded", "no_change", "awaiting_schedule", "overdue", "hidden"]
+                    },
+                    "overdueReason": {
+                      "type": "string"
                     }
                   },
                   "required": ["id", "name", "unit", "direction", "target", "values"],
@@ -5499,9 +5535,15 @@
                     "additionalProperties": true
                   }
                 },
+                "counts": {
+                  "type": "string"
+                },
                 "noValue": {
                   "type": "string",
                   "enum": ["unrecorded", "no_change", "awaiting_schedule", "overdue", "hidden"]
+                },
+                "overdueReason": {
+                  "type": "string"
                 }
               },
               "required": ["id", "name", "unit", "direction", "target", "values"],

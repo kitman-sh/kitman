@@ -3,7 +3,7 @@ import { describe, expect, it } from '@effect/vitest'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
-import { herdrCoreProgram } from './own-herdr-core.test-support'
+import { herdrCoreProgram } from './herdr-core-program'
 
 /** A folder that holds a `herdr-core` with `content`, which may be run. */
 const folderWith = (content: string) =>
@@ -37,7 +37,7 @@ describe('the herdr-core program of this machine', () => {
     Effect.gen(function* () {
       const script = yield* folderWith(guard)
 
-      expect((yield* Effect.flip(foundOn(script))).message).toBe('herdr-core is not installed')
+      expect((yield* Effect.flip(foundOn(script))).message).toMatch(/^herdr-core is not installed/u)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

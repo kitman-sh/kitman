@@ -1,8 +1,8 @@
 import { teamMembers, teams } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import type { KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import type { Transaction } from './program-journal'
 import type { SecretActor } from './secret.store'
 
 /** Who changes a Team's resource: the actor's person, their Workspace role and the Private Teams hidden from them. */
@@ -19,7 +19,7 @@ export const managesWorkspace = (actor: TeamResourceActor) =>
  * `resources` is what a refusal says they may not change, such as `network hosts`.
  */
 export const requireTeamResourceChangeable = (
-  db: KitmanDbValue,
+  db: Pick<Transaction, 'select'>,
   {
     workspaceId,
     teamId,

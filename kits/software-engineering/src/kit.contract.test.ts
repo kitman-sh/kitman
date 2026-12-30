@@ -263,6 +263,13 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
 
 /** What each Loop but Build and Hillclimb is held to, word for word as KIT-603 gives it. */
 const declaredIntents = {
+  'allow-host': {
+    goal: "Propose the host it was given as a change to the repository's `network`, or say why it did not.",
+    doneWhen: [
+      "The Output's `status` is one of `opened` and `refused`, and its `reason` says why the Run ended there.",
+      'When `status` is `opened`, the Output has `changeRequest`.'
+    ]
+  },
   backport: {
     goal: "Apply the merged ChangeRequest's change to the branch it was asked for and land it there, or say why it did not.",
     doneWhen: [
@@ -476,6 +483,19 @@ const endingsOf = <Outputs extends object>(ending: {
 }) => ending
 
 const endings = {
+  'allow-host': endingsOf({
+    conditions: [
+      endedWith('reason'),
+      [
+        '`status` is not `opened`, or `changeRequest` is present',
+        output => output.status !== 'opened' || output.changeRequest !== undefined
+      ]
+    ],
+    outputs: {
+      opened: { status: 'opened', reason: 'It proposes api.example.com for the repository.', changeRequest },
+      refused: { status: 'refused', reason: 'It also changes checks.unit' }
+    }
+  }),
   backport: endingsOf({
     conditions: [
       endedWith('reason'),

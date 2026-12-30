@@ -54,17 +54,24 @@ const definition = (args: string) => `{
   }
 }`
 
-/** Runs the plugin before a stand-in for the image's buildx. */
+/** Runs the plugin before a stand-in for the image's buildx; `isSlow` when it takes a while to learn which its build is. */
 const plugin = (
   args: readonly string[],
-  { env = {}, stdin = '' }: { readonly env?: Record<string, string>; readonly stdin?: string } = {}
+  {
+    env = {},
+    stdin = '',
+    isSlow = false
+  }: { readonly env?: Record<string, string>; readonly stdin?: string; readonly isSlow?: boolean } = {}
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-buildx-' })
     yield* fs.writeFileString(`${directory}/image-buildx`, imageBuildx, { mode: 0o755 })
-    yield* fs.writeFileString(`${directory}/docker-buildx`, buildxPlugin(`${directory}/image-buildx`), { mode: 0o755 })
+    const script = buildxPlugin(`${directory}/image-buildx`)
+    const slowed = script.replace('\nbuild=$!', '\nsleep 0.3; build=$!')
+    expect(slowed).not.toBe(script)
+    yield* fs.writeFileString(`${directory}/docker-buildx`, isSlow ? slowed : script, { mode: 0o755 })
 
     const { stdout, stderr, exitCode } = yield* spawner.spawn(
       ChildProcess.make(`${directory}/docker-buildx`, args, {
@@ -212,9 +219,12 @@ describe("an Environment's docker-buildx", () => {
     })
   )
 
-  it.live('ends the build when it is told to end', () =>
+  it.live.each([
+    { when: 'told to end', isSlow: false },
+    { when: 'told to end before it knows which it is', isSlow: true }
+  ])('ends the build when it is $when', ({ isSlow }) =>
     Effect.gen(function* () {
-      const { said, complained } = yield* plugin(['build', '.'], { env: { HANGS: 'yes' } })
+      const { said, complained } = yield* plugin(['build', '.'], { env: { HANGS: 'yes' }, isSlow })
 
       expect(said).toContain('ended\n')
       expect(complained).toBe('')
