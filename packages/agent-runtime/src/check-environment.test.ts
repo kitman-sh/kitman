@@ -9,7 +9,7 @@ import { CheckEnvironmentLost } from './check-environment'
 import { budget, failing, none, passing, reportedBy, sandboxed } from './check-environment.test-support'
 import { makeCheckEnvironments } from './check-environments'
 import { CheckStalled, makeCheckHistory } from './check-stall'
-import { checkedOrigin, checkedWork } from './checked-origin.test-support'
+import { checkedOrigin, checkedWork, checkedWorkId } from './checked-origin.test-support'
 import { processAlive } from './detached-process.test-support'
 import { HarnessAdapters, harnessNetworkHosts, modelHosts } from './harness-adapters'
 import { lfsObject, withLfsObject } from './git-lfs.test-support'
@@ -88,7 +88,7 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
       expect(specs).toEqual([
         {
           runnerId: 'runner-1',
-          work: { kind: 'check', runId: 'run-1', workUnitId: 'verification-1', repoBindingId: 'repo-1' },
+          work: { kind: 'check', runId: 'run-1', workUnitId: checkedWorkId, repoBindingId: 'repo-1' },
           image,
           cpus: 3,
           memory: 5,
