@@ -1405,6 +1405,47 @@ const resolveDeployPlan = (input: Input) =>
         } satisfies DeployPlan)
   })
 
+/** What `deployReady` checks for a target and optional promote mode, leaving out `promote` when unset. */
+const deployReadyRequest = ({
+  target,
+  promote
+}: {
+  readonly target: string
+  readonly promote?: boolean | undefined
+}): typeof deployReady.payloadSchema.Type => ({
+  target,
+  ...(promote === undefined ? undefined : { promote })
+})
+
+/**
+ * What the pre-draft SSH-agent check inspects: the Input's deploy when set, else what the Mission's delivery grant
+ * alone settles without asking. `undefined` skips the check. Uses its own `grant-order:ready` read so `grant-order`
+ * stays free for `resolveDeployPlan` after approval (which can take the grant's place).
+ */
+const preDraftDeployReady = (input: Input) =>
+  Effect.gen(function* () {
+    if (input.deploy === false) return undefined
+
+    const fallback = deployReadyRequest(ungrantedDeploy(input))
+
+    if (!leavesDeployOpen(input)) return fallback
+
+    const { missionDeliveryGrant: grant, order = [] } = yield* deployTarget('grant-order:ready', {
+      target: defaultTarget
+    })
+
+    if (grant === undefined) return fallback
+
+    const plan = deriveGrantDeployPlan(grant, order)
+
+    if (plan.kind === 'ask' || !plan.deploy) return undefined
+
+    return deployReadyRequest({
+      target: plan.deployTarget,
+      promote: plan.deployPromote && input.deployPromote !== false
+    })
+  })
+
 /** `plan` after the Release was approved again: what the grant settled gives way once it no longer decides. */
 const planApprovedAgain = (name: string, plan: DeployPlan, input: Input) =>
   Effect.gen(function* () {
@@ -1902,13 +1943,8 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           } satisfies Output
         }
 
-        const hindered =
-          input.deploy === false
-            ? undefined
-            : yield* deployHindrance({
-                target: input.deployTarget ?? defaultTarget,
-                ...(input.deployPromote === undefined ? undefined : { promote: input.deployPromote })
-              })
+        const readyCheck = yield* preDraftDeployReady(input)
+        const hindered = readyCheck === undefined ? undefined : yield* deployHindrance(readyCheck)
 
         if (hindered !== undefined)
           return { status: 'deploy_not_ready', reason: hindered.reason, revision: gated } satisfies Output
