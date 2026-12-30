@@ -52094,7 +52094,7 @@ null
 "dimensions": {
 "type": "integer",
 "minimum": 1,
-"maximum": 9007199254740991
+"maximum": 4000
 },
 "state": {
 "type": "string",
@@ -52161,7 +52161,7 @@ null
 "dimensions": {
 "type": "integer",
 "minimum": 1,
-"maximum": 9007199254740991
+"maximum": 4000
 },
 "firstSeenAt": {
 "type": "string",
@@ -126348,7 +126348,7 @@ null
 "dimensions": {
 "type": "integer",
 "minimum": 1,
-"maximum": 9007199254740991
+"maximum": 4000
 },
 "state": {
 "type": "string",
@@ -126415,7 +126415,7 @@ null
 "dimensions": {
 "type": "integer",
 "minimum": 1,
-"maximum": 9007199254740991
+"maximum": 4000
 },
 "firstSeenAt": {
 "type": "string",

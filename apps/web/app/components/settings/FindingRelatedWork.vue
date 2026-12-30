@@ -239,7 +239,13 @@ const submit = async () => {
         </fieldset>
 
         <div v-if="canChange" class="flex items-center gap-3">
-          <UButton type="submit" label="Save embedder" :loading="saving" :disabled="!dirty || saving" />
+          <UButton
+            type="submit"
+            label="Save embedder"
+            :loading="saving"
+            :disabled="!dirty || saving"
+            :title="saving ? 'Wait for the Workspace Embedder to be saved' : dirty ? undefined : 'Nothing has changed'"
+          />
         </div>
 
         <UAlert
