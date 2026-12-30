@@ -1,7 +1,7 @@
 import { Atom } from '@effect/atom-vue'
 import type { PmAction, PmShow, PmTokens } from '@kitman-sh/sdk/effect'
 import { narratePmFacts, pmFactDetails } from '@kitman/core/narration'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 
 export type PmSubjectRef = { readonly workspaceId: string; readonly kind: 'vision' | 'mission'; readonly id: string }
 
@@ -41,7 +41,7 @@ export const pmShowAtom = Atom.family((key: string) => {
 
   return kitmanRuntime
     .atom(showPm({ workspaceId, kind: kind === 'vision' ? 'vision' : 'mission', id }))
-    .pipe(Atom.withReactivity([pmShowReactivity]))
+    .pipe(taggedWith([pmShowReactivity]))
 })
 
 export const pmShowKey = (subject: PmSubjectRef) => `${subject.workspaceId}:${subject.kind}:${subject.id}`

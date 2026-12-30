@@ -4,7 +4,7 @@ import type { DisplayStep, LoopDisplayStep, LoopStepsSource, RunStepsSource, Ste
 import type { Run, RunGraphNode } from './loop'
 import type { LoopOutline, OutlineNode } from './loop-outline'
 import type { RunGraphStep } from './run-graph'
-import { activityKey, launchOf, launchPrefixes, type RunOutlineNode } from './run-outline'
+import { activityKeyIn, launchOf, launchPrefixes, type RunOutlineNode } from './run-outline'
 import { sequencesOf } from './run-outline-align'
 import type { RunPhase, PhaseRounds } from './run-phases'
 import type { RunVisit } from './run-tickets'
@@ -286,20 +286,22 @@ const visitNumber = /#(\d+)$/u
 
 type Journaled = ReachedStep & { readonly key: string; readonly isRecord: boolean }
 
-const journaledAs = (outline: LoopOutline, { step, node }: ReachedStep): readonly Journaled[] => {
-  if (step.kind !== 'activity') return [{ step, node, key: step.name, isRecord: false }]
-  const [prefix = ''] = step.name.split('/')
+const journaledAs =
+  (activityKey: ReturnType<typeof activityKeyIn>) =>
+  ({ step, node }: ReachedStep): readonly Journaled[] => {
+    if (step.kind !== 'activity') return [{ step, node, key: step.name, isRecord: false }]
+    const [prefix = ''] = step.name.split('/')
 
-  if (bookkeeping.has(prefix)) return []
-  const isRecord = prefix === 'step'
+    if (bookkeeping.has(prefix)) return []
+    const isRecord = prefix === 'step'
 
-  return [{ step, node, key: isRecord ? step.name.slice('step/'.length) : activityKey(outline, step.name), isRecord }]
-}
+    return [{ step, node, key: isRecord ? step.name.slice('step/'.length) : activityKey(step.name), isRecord }]
+  }
 
 const decodeRounds = Schema.decodeUnknownOption(Schema.Struct({ maxRounds: Schema.Int }))
 
 const journaledSteps = (input: RunStepsInput): readonly DisplayStep[] => {
-  const entries = input.reached.flatMap(entry => journaledAs(input.outline ?? [], entry))
+  const entries = input.reached.flatMap(journaledAs(activityKeyIn(input.outline ?? [])))
 
   const defined = new Set(
     entries.flatMap(({ key, isRecord }) => {

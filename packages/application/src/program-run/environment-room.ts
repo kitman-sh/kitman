@@ -1,0 +1,76 @@
+import type { HeldBackWork, RunnerVmWork, SizedWork, VerificationToSize, WorkSize } from '@kitman/core'
+import type { runVerifications } from '@kitman/db'
+import * as Data from 'effect/Data'
+import * as Effect from 'effect/Effect'
+import { expectedSize } from '../expected-size'
+import type { Transaction } from '../program-journal'
+
+/** What a claim says of the Environments its Runner runs work in. */
+export interface EnvironmentClaim {
+  /** The work this Runner runs in Environments; none when left out. */
+  readonly inEnvironments?: readonly RunnerVmWork[] | undefined
+  /** The memory the Runner has for one more Environment; no limit when left out. */
+  readonly freeMemoryMib?: number | undefined
+  /** Offered no work that needs an Environment of its own. */
+  readonly withoutEnvironments?: boolean | undefined
+}
+
+export const leavesOut = ({ withoutEnvironments, inEnvironments }: EnvironmentClaim, work: RunnerVmWork) =>
+  withoutEnvironments === true && inEnvironments?.includes(work) === true
+
+/** The first work in line that needs an Environment does not fit: the claim is made again without any that needs one. */
+export class WorkHeldBack extends Data.TaggedError('WorkHeldBack')<{ readonly heldBack: HeldBackWork }> {
+  override get message() {
+    const { workUnitId, neededMemoryMib, freeMemoryMib } = this.heldBack
+
+    return `Work Unit ${workUnitId} needs ${neededMemoryMib} MiB of memory, and its Runner has ${freeMemoryMib} MiB`
+  }
+}
+
+/** What a Runner is expected to need for work it runs in an Environment. */
+export const sizeInEnvironment = (
+  tx: Transaction,
+  claim: EnvironmentClaim & { readonly runnerId: string },
+  work: RunnerVmWork,
+  sized: { readonly work: SizedWork | VerificationToSize; readonly repoBindingId: string | null }
+): Effect.Effect<WorkSize | undefined, Error> =>
+  claim.inEnvironments?.includes(work) === true
+    ? expectedSize(tx, {
+        runnerId: claim.runnerId,
+        repoBindingId: sized.repoBindingId ?? undefined,
+        work: sized.work
+      })
+    : Effect.undefined
+
+/** Fails with `WorkHeldBack` when the claim's Runner has too little memory for what `unit` is expected to need. */
+export const holdUnlessItFits = (
+  { freeMemoryMib }: EnvironmentClaim,
+  unit: Pick<HeldBackWork, 'workUnitId' | 'runId' | 'step'>,
+  expected: WorkSize | undefined
+) =>
+  expected === undefined || freeMemoryMib === undefined || expected.memoryMib <= freeMemoryMib
+    ? Effect.void
+    : Effect.fail(new WorkHeldBack({ heldBack: { ...unit, neededMemoryMib: expected.memoryMib, freeMemoryMib } }))
+
+type Verification = typeof runVerifications.$inferSelect
+
+/** The names of a Verification's checks, once its Runner selected them or where whoever launched it named them. */
+const checksKnown = ({ checksJson, requestJson }: Pick<Verification, 'checksJson' | 'requestJson'>) => {
+  if (checksJson.length > 0) return checksJson.map(({ name }) => name)
+
+  return requestJson?.checks === undefined
+    ? undefined
+    : [...new Set([...requestJson.checks, ...(requestJson.extra ?? []).map(({ name }) => name)])]
+}
+
+/** How a verification that runs in an Environment is sized. */
+export const verificationSized = (
+  verification: Pick<Verification, 'checksJson' | 'requestJson' | 'measureJson' | 'commandJson'>
+): SizedWork | VerificationToSize => {
+  if (verification.measureJson !== null) return { kind: 'measure' }
+
+  if (verification.commandJson !== null) return { kind: 'command' }
+  const checks = checksKnown(verification)
+
+  return { kind: 'verification', ...(checks === undefined ? undefined : { checks }) }
+}

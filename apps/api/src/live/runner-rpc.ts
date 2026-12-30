@@ -12,6 +12,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   Canceled,
   LeaseRevoked,
+  NetworkHostsChanged,
   RunSettled,
   SessionUpdated,
   RunnerAuthentication,
@@ -52,6 +53,7 @@ import type { BetterAuthService } from '../auth/auth'
 import { databaseFailureKind } from '../database-failure'
 import { errorStatus, isDeliberate } from '../error-status'
 import { loggedFailure } from '../logged-failure'
+import { CurrentWork } from '../main-thread-watch'
 import { invalidateAgentSessionCache, resolveActor } from '../plugins/actor'
 import { isRefused, presigned, runFileRecord, uploadRecord } from '../services/run-file-records'
 import { RunnerService, type ProgramCaller } from '../services/runner.service'
@@ -312,7 +314,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
     )
 
   const authentication = Layer.succeed(RunnerAuthentication)(
-    RunnerAuthentication.of((effect, { client, headers }) =>
+    RunnerAuthentication.of((effect, { client, headers, rpc }) =>
       Effect.gen(function* () {
         if (!callers.has(client.id)) callers.set(client.id, yield* Effect.cached(authenticate(headers)))
 
@@ -331,12 +333,17 @@ export const runnerRpcLayer = Effect.gen(function* () {
             Effect.logError('runner_rpc_defect', loggedFailure(defect)),
             Effect.fail(maskedReply(defect, internalFailure))
           )
-        )
+        ),
+        Effect.provideService(CurrentWork, `Runner RPC ${rpc._tag}`)
       )
     )
   )
 
-  const signals = (clientId: number, runner: RunnerCaller, runnerReplicaId: string) =>
+  const signals = (
+    clientId: number,
+    runner: RunnerCaller,
+    { runnerReplicaId, networkHosts }: { readonly runnerReplicaId: string; readonly networkHosts?: true }
+  ) =>
     Stream.unwrap(
       Effect.gen(function* () {
         const subscribe = yield* required(runners.subscribeWorkSignals)
@@ -347,7 +354,10 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         const stopped = (held: HeldWorkUnit, signal: RunnerSignal) =>
           Effect.andThen(
-            Effect.sync(() => runner.held.delete(held.workUnitId)),
+            // The connection may have claimed the Work Unit again while its lease was read.
+            Effect.sync(() => {
+              if (runner.held.get(held.workUnitId) === held) runner.held.delete(held.workUnitId)
+            }),
             offer(signal)
           )
 
@@ -364,15 +374,14 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         const check = (held: HeldWorkUnit, notification: WorkSignalFanoutNotification) =>
           Effect.gen(function* () {
+            const lease = { workUnitId: held.workUnitId, leaseId: held.lease.leaseId }
+
             if (notification.workUnitId === held.workUnitId) {
-              const state = yield* leaseState(runner.actor, runner.runnerId, {
-                workUnitId: held.workUnitId,
-                leaseId: held.lease.leaseId
-              })
+              const state = yield* leaseState(runner.actor, runner.runnerId, lease)
 
-              if (state === 'revoked') return yield* stopped(held, LeaseRevoked.make({ workUnitId: held.workUnitId }))
+              if (state === 'revoked') return yield* stopped(held, LeaseRevoked.make(lease))
 
-              if (state === 'settled') return yield* stopped(held, Settled.make({ workUnitId: held.workUnitId }))
+              if (state === 'settled') return yield* stopped(held, Settled.make(lease))
 
               if (held.kind === 'agent_step' && notification.sessionUpdated === true)
                 yield* offer(SessionUpdated.make({ workUnitId: held.workUnitId }))
@@ -385,8 +394,17 @@ export const runnerRpcLayer = Effect.gen(function* () {
               })
 
               if (commands.items.some(command => command.kind === 'cancel' && command.status === 'accepted'))
-                yield* offer(Canceled.make({ workUnitId: held.workUnitId }))
+                yield* offer(Canceled.make(lease))
             }
+          }).pipe(Effect.catch(error => Effect.logWarning('runner_signal_check_failed', loggedFailure(error))))
+
+        /** Read from the leases: `runner.held` is empty on a connection made since the claims. */
+        const pushNetworkHosts = (notification: WorkSignalFanoutNotification) =>
+          Effect.gen(function* () {
+            const heldUnder = yield* required(runners.heldUnderNetworkHosts)
+
+            for (const workUnitId of yield* heldUnder(runner.runnerId, runnerReplicaId, notification))
+              yield* offer(NetworkHostsChanged.make({ workUnitId }))
           }).pipe(Effect.catch(error => Effect.logWarning('runner_signal_check_failed', loggedFailure(error))))
 
         // A (re)connected replica rechecks for work it may have missed while disconnected.
@@ -399,8 +417,11 @@ export const runnerRpcLayer = Effect.gen(function* () {
           yield* offer(UpdateAvailable.make({ version: update.version }))
 
         yield* Effect.acquireRelease(
-          subscribe(runner.actor, runner.runnerId, notification =>
-            notification.updateVersion !== undefined
+          subscribe(runner.actor, runner.runnerId, notification => {
+            if (notification.networkHostsChange !== undefined)
+              return networkHosts === true ? pushNetworkHosts(notification) : Effect.void
+
+            return notification.updateVersion !== undefined
               ? notification.runnerId === runner.runnerId
                 ? offer(
                     UpdateAvailable.make({
@@ -427,7 +448,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
                     { discard: true }
                   )
                 )
-          ).pipe(call),
+          }).pipe(call),
           subscription => Effect.ignore(subscription.dispose())
         )
 
@@ -501,7 +522,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return work === undefined || runners.storageOrigin === undefined
           ? result
-          : { workUnit: { ...work, storageOrigin: runners.storageOrigin } }
+          : { ...result, workUnit: { ...work, storageOrigin: runners.storageOrigin } }
       }),
     Heartbeat: (input, { client }) =>
       Effect.gen(function* () {
@@ -527,8 +548,15 @@ export const runnerRpcLayer = Effect.gen(function* () {
         if (runner.held.get(input.workUnitId)?.lease.leaseId === input.lease.leaseId)
           runner.held.delete(input.workUnitId)
       }),
-    Signals: ({ runnerReplicaId }, { client }) =>
-      Stream.unwrap(Effect.map(caller(client.id), runner => signals(client.id, runner, runnerReplicaId))),
+    Signals: (replica, { client }) =>
+      Stream.unwrap(Effect.map(caller(client.id), runner => signals(client.id, runner, replica))),
+    NetworkHosts: ({ lease }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const networkHosts = yield* required(runners.networkHosts)
+
+        return yield* call(networkHosts(runner.actor, runner.runnerId, lease))
+      }),
     ReportSteer: (report, { client }) =>
       Effect.gen(function* () {
         const runner = yield* caller(client.id)
@@ -549,6 +577,27 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const reportSizes = yield* required(runners.reportSizes)
 
         return yield* call(reportSizes(runner.actor, runner.runnerId, sizes))
+      }),
+    ExpectedSize: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const expectedSize = yield* required(runners.expectedSize)
+
+        return yield* call(expectedSize(runner.actor, runner.runnerId, input))
+      }),
+    ReportEnvironments: ({ ends }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const reportEnvironments = yield* required(runners.reportEnvironments)
+
+        return yield* call(reportEnvironments(runner.actor, runner.runnerId, ends))
+      }),
+    ReportUnclaimedEnvironment: (environment, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const reportUnclaimedEnvironment = yield* required(runners.reportUnclaimedEnvironment)
+
+        return yield* call(reportUnclaimedEnvironment(runner.actor, runner.runnerId, environment))
       }),
     CreateCheckpointFile: ({ lease, format, ...file }, { client }) =>
       Effect.gen(function* () {
@@ -594,6 +643,20 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const save = yield* required(runners.saveCheckpoint)
 
         return yield* call(save(runner.actor, runner.runnerId, input))
+      }),
+    AskAboutRefusedPush: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const ask = yield* required(runners.askAboutRefusedPush)
+
+        return yield* call(ask(runner.actor, runner.runnerId, input))
+      }),
+    HoldRefusedPush: (input, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const hold = yield* required(runners.holdRefusedPush)
+
+        return yield* call(hold(runner.actor, runner.runnerId, input))
       }),
     ResumeCheckpoint: ({ lease }, { client }) =>
       Effect.gen(function* () {
@@ -671,6 +734,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const settledRunStates = yield* required(runners.settledRunStates)
 
         return yield* call(settledRunStates(runner.actor, runner.runnerId, runIds))
+      }),
+    WorkUnitHolds: ({ workUnitIds }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const workUnitHolds = yield* required(runners.workUnitHolds)
+
+        return yield* call(workUnitHolds(runner.actor, runner.runnerId, workUnitIds))
       }),
     KnownEvidence: ({ lease, trees, targetHead, sameTree }, { client }) =>
       Effect.gen(function* () {
@@ -980,11 +1050,8 @@ export const runnerRpcLayer = Effect.gen(function* () {
         step,
         options: askedBy(client.id, waitsWhenUnconfirmed === true)
       }),
-    PipelineStatus: ({ lease, step, changeRequestId, behind }, { client }) =>
-      hostStepHandlers.pipelineStatus(
-        { changeRequestId, ...(behind === true ? { behind } : undefined) },
-        { lease, step, options: askedBy(client.id) }
-      ),
+    PipelineStatus: ({ lease, step, ...request }, { client }) =>
+      hostStepHandlers.pipelineStatus(request, { lease, step, options: askedBy(client.id) }),
     ReportPipeline: ({ lease, step, ...request }, { client }) =>
       hostStepHandlers.reportPipeline(request, { lease, step, options: askedBy(client.id) }),
     ReviewThreads: ({ lease, step, changeRequestId }, { client }) =>

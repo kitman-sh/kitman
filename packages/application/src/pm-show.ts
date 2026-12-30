@@ -12,6 +12,7 @@ import { decodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   deploys,
+  events,
   missions,
   pmRuns,
   questions,
@@ -40,6 +41,8 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { missionStatusChangedEvent } from './mission-events'
+import { pmEventKeys } from './mission-event-names'
 import { missionOfRun } from './mission-of-run'
 import type { Transaction } from './program-journal'
 import type { PmSubject } from './pm'
@@ -69,11 +72,11 @@ export type PmSpend = {
   readonly perTask: (TokenTotal & { readonly incomplete: boolean }) | 'none yet'
 }
 
-/** Questions the subject's PM Runs asked or handed on to a person, and how their addressees rated them. */
+/** Questions the subject's PM Runs asked or handed on to a person, and how the person who rates each rated them. */
 export type PmInterruptions = {
   readonly asked: number
   readonly rated: number
-  /** Rated as the addressee's to decide. */
+  /** Rated as the rater's to decide. */
   readonly mine: number
 }
 
@@ -101,11 +104,16 @@ export type PmLapsedTurn = {
   readonly ageSeconds: number
 }
 
+/** An active Mission with no Child Run driving it, or a paused one, while the PM is on, and since when. */
+export type PmUndrivenMission = { readonly missionId: string; readonly name: string; readonly since: string }
+
 export type PmShow = {
   readonly state: PmState
   readonly runId: string | null
   /** The PM Run and its Child Runs driving Missions the reader can see, while a PM is on. */
   readonly runs: readonly PmRunVersion[]
+  /** The active Missions the reader can see that no Child Run drives, or only a paused one, while a PM is on. */
+  readonly undrivenMissions: readonly PmUndrivenMission[]
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
   readonly lapsedTurns: readonly PmLapsedTurn[]
   readonly spend: PmSpend
@@ -124,6 +132,14 @@ const defaultLimit = 50
 const lapsedTurnLimit = 50
 
 const zero: TokenTotal = { input: '0', output: '0', cached: '0' }
+
+/** What the StepAttempts selected spent; as text, as a sum can pass what a JS number holds exactly. */
+export const attemptSpend = {
+  input: sql<string>`coalesce(sum(${stepAttempts.inputTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
+  output: sql<string>`coalesce(sum(${stepAttempts.outputTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
+  cached: sql<string>`coalesce(sum(${stepAttempts.cachedTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
+  unreported: sql<number>`(count(*) FILTER (WHERE ${stepAttempts.tokensReported} IS NOT TRUE AND (${stepAttempts.status} IN ('completed', 'failed') OR (${stepAttempts.status} = 'canceled' AND ${stepAttempts.startedAt} IS NOT NULL))))::int`
+}
 
 const invalidCursor = () => new ApplicationError('invalid_cursor', 'The cursor is invalid')
 
@@ -240,6 +256,39 @@ const subjectOf = (tx: Transaction, workspaceId: string, subject: PmSubject) =>
     }
   })
 
+/** Since when each active Mission of `missionIds` has had no Child Run of the PM Run `pmRunId` driving it, longest first. */
+const undrivenMissionsIn = (tx: Transaction, pmRunId: string | null, missionIds: readonly string[]) =>
+  Effect.gen(function* () {
+    if (pmRunId === null || missionIds.length === 0) return []
+
+    const missionId = sql`${missions}.id`
+    const lastDriverEnded = sql`(SELECT max(driver.completed_at) FROM ${runs} AS driver WHERE driver.parent_run_id = ${pmRunId} AND driver.loop_id = ${pmMissionLoop} AND driver.input_json->>'missionId' = ${missionId})`
+    const lastActivated = sql`(SELECT max(activated.occurred_at) FROM ${events} AS activated WHERE activated.workspace_id = ${missions}.workspace_id AND activated.dedupe_scope = ${pmEventKeys(missionStatusChangedEvent, '', '').scope} || ${missionId} AND activated.payload_json->>'to' = 'active')`
+
+    const rows = yield* tx
+      .select({
+        missionId: missions.id,
+        name: missions.name,
+        since:
+          sql<string>`to_char(greatest(${lastDriverEnded}, ${lastActivated}, ${runs.pausedAt}, ${pmRuns.startedAt} AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`.as(
+            'since'
+          )
+      })
+      .from(missions)
+      .innerJoin(pmRuns, eq(pmRuns.runId, pmRunId))
+      .leftJoin(runs, and(eq(runs.id, missions.pmChildRunId), inArray(runs.status, [...unsettledStatuses])))
+      .where(
+        and(
+          inArray(missions.id, [...missionIds]),
+          eq(missions.status, 'active'),
+          or(isNull(runs.id), isNotNull(runs.pausedAt))
+        )
+      )
+      .orderBy(sql`since`, missions.id)
+
+    return rows satisfies readonly PmUndrivenMission[]
+  })
+
 const interruptionRun = alias(runs, 'interrupting_run')
 
 /**
@@ -300,7 +349,6 @@ const interruptionsIn = (
       .where(
         and(
           eq(questions.workspaceId, workspaceId),
-          isNotNull(questions.pmKind),
           or(inArray(questions.askedByRunId, attributed), inArray(questions.handedOnByRunId, attributed)),
           readableRunAs(getTableName(runs), reader),
           readableMission(aboutMission, reader)
@@ -363,13 +411,7 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
       counted.length === 0
         ? []
         : yield* tx
-            .select({
-              // As text: a sum can pass what a JS number holds exactly.
-              input: sql<string>`coalesce(sum(${stepAttempts.inputTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
-              output: sql<string>`coalesce(sum(${stepAttempts.outputTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
-              cached: sql<string>`coalesce(sum(${stepAttempts.cachedTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
-              unreported: sql<number>`(count(*) FILTER (WHERE ${stepAttempts.tokensReported} IS NOT TRUE AND (${stepAttempts.status} IN ('completed', 'failed') OR (${stepAttempts.status} = 'canceled' AND ${stepAttempts.startedAt} IS NOT NULL))))::int`
-            })
+            .select(attemptSpend)
             .from(stepAttempts)
             .where(and(inArray(stepAttempts.runId, counted), isNotNull(stepAttempts.deferredName)))
 
@@ -550,6 +592,8 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
         })
     )
 
+    const undrivenMissions = yield* undrivenMissionsIn(tx, found.pmRunId, missionIds)
+
     const lapsed =
       children.length === 0
         ? []
@@ -592,6 +636,7 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
       state,
       runId: found.pmRunId,
       runs: versions,
+      undrivenMissions,
       actions: {
         items: actions,
         ...(last === undefined ? undefined : { nextCursor: encodeCursor(last) })

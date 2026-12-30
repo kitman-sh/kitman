@@ -57,10 +57,10 @@ import * as Effect from 'effect/Effect'
 import type * as Fiber from 'effect/Fiber'
 import * as FiberSet from 'effect/FiberSet'
 import * as Layer from 'effect/Layer'
-import * as Result from 'effect/Result'
 import * as Schedule from 'effect/Schedule'
 import * as Semaphore from 'effect/Semaphore'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
+import { CurrentWork } from '../main-thread-watch'
 import { isMemorySubjectScopeSql, memorySubjectReviewer, readableMemorySubject } from '@kitman/db/memory-reviewer'
 import { BadRequestError, ForbiddenError, HttpError, InternalError, NotFoundError, toApiError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
@@ -461,12 +461,11 @@ function toLiveEvent(row: LiveEventRow): LiveEvent {
   }
 }
 
-function toLiveWebEvent(row: LiveEventRow): LiveWebEvent {
+/** None for an event the browser contract does not know, such as one an older version of Kitman stored. */
+function toLiveWebEvent(row: LiveEventRow): LiveWebEvent | undefined {
   const event = toLiveEvent(row)
 
-  if (!LiveWebEventValidator(event)) throw new BadRequestError('Stored live event is not web-compatible')
-
-  return event
+  return LiveWebEventValidator(event) ? event : undefined
 }
 
 function combineConditions(first: SQL, ...rest: (SQL | undefined)[]) {
@@ -906,6 +905,10 @@ function validateStoredEventScopes(database: Pick<DbValue, 'select'>, events: re
   })
 }
 
+const webDelivery = 'delivering live events to a browser'
+
+const eventCatchup = 'catching up on live events'
+
 type LiveEventServiceConstruction = {
   readonly service: LiveEventServiceValue
   readonly fanoutSubscriptions: readonly { readonly dispose: () => Effect.Effect<void, Error> }[]
@@ -944,10 +947,14 @@ export const LiveEventServiceLive = Layer.effect(
     const testHooks = liveEventServiceTestHooks
     const workspaceAccess = yield* WorkspaceAccessService
     const fanout = yield* LiveEventFanoutService
-    const runBackground = yield* FiberSet.makeRuntime<never, void, never>()
+    const runFork = yield* FiberSet.makeRuntime<never, void, never>()
+
+    const runBackground = (work: string, job: Effect.Effect<void>) =>
+      runFork(Effect.provideService(job, CurrentWork, work))
 
     /** Starts `job` in the background and returns the Deferred that settles when it finishes. */
     const startCoalescedJob = (
+      work: string,
       register: (done: Deferred.Deferred<void, Error>) => void,
       unregister: () => void,
       job: Effect.Effect<void, Error>
@@ -955,6 +962,7 @@ export const LiveEventServiceLive = Layer.effect(
       const done = Deferred.makeUnsafe<void, Error>()
       register(done)
       runBackground(
+        work,
         job.pipe(
           Effect.onExit(exit => Effect.andThen(Effect.sync(unregister), Deferred.done(done, exit))),
           Effect.ignore
@@ -1339,7 +1347,8 @@ export const LiveEventServiceLive = Layer.effect(
           return yield* new LiveCursorExpiredError()
       })
 
-    const replayWeb = (
+    /** The page of the log after a cursor: the rows of it this actor may see, and how far it reaches. */
+    const scanLog = (
       actor: ActorContext,
       candidate: LiveWebReplayInputValue,
       replayHead?: bigint,
@@ -1407,43 +1416,17 @@ export const LiveEventServiceLive = Layer.effect(
         }
 
         const scannedThrough = pageRows[pageRows.length - 1]?.commitPosition ?? latest
-        const events: LiveWebEvent[] = []
-
-        for (const row of visibleRows) {
-          const converted = yield* Effect.result(Effect.try({ try: () => toLiveWebEvent(row), catch: toApiError }))
-
-          if (Result.isFailure(converted)) {
-            liveTelemetry.counter('live_replay_bad_total', {
-              reason_code: 'stored_event_not_web_compatible'
-            })
-            liveTelemetry.log('live.replay.event.invalid', {
-              outcome: 'invalid_contract',
-              event_id: row.id
-            })
-
-            return yield* new HttpError(
-                500,
-                'live_event_contract_invalid',
-                'A visible stored event does not satisfy the browser replay contract.'
-              )
-          }
-
-          webEventCommittedAt.set(converted.success, row.committedAt.getTime())
-          events.push(converted.success)
-        }
-
-        const result = {
-          events,
-          scannedThrough: cursorForPosition(scannedThrough),
-          hasMore: rows.length > scanLimit
-        } satisfies LiveWebReplayResultValue
 
         liveTelemetry.log('live.replay.completed', {
           projection: 'live_events',
           outcome: 'ok'
         })
 
-        return result
+        return {
+          rows: visibleRows,
+          scannedThrough: cursorForPosition(scannedThrough),
+          hasMore: rows.length > scanLimit
+        }
       }).pipe(
         Effect.tapError(() =>
           Effect.sync(() => {
@@ -1454,6 +1437,32 @@ export const LiveEventServiceLive = Layer.effect(
           })
         )
       )
+
+    const replayWeb = (...input: Parameters<typeof scanLog>) =>
+      Effect.map(scanLog(...input), ({ rows, ...page }): LiveWebReplayResultValue => {
+        const events: LiveWebEvent[] = []
+
+        for (const row of rows) {
+          const event = toLiveWebEvent(row)
+
+          if (event === undefined) {
+            liveTelemetry.counter('live_replay_legacy_rows_skipped_total', {
+              reason_code: 'stored_event_not_web_compatible'
+            })
+            liveTelemetry.log('live.replay.event.invalid', {
+              outcome: 'invalid_contract',
+              event_id: row.id,
+              event_type: row.type
+            })
+            continue
+          }
+
+          webEventCommittedAt.set(event, row.committedAt.getTime())
+          events.push(event)
+        }
+
+        return { ...page, events, ...(events.length < rows.length ? { readAgain: true } : undefined) }
+      })
 
     const replayLegacyCommitPrefix = (
       actor: ActorContext,
@@ -1650,7 +1659,7 @@ export const LiveEventServiceLive = Layer.effect(
       }
     }
 
-    const liveFramesForEvent = (record: WebSubscriptionRecord, event: LiveWebEvent) => {
+    const liveFramesForEvent = (record: WebSubscriptionRecord, event: LiveWebEvent, readAgain: true | undefined) => {
       const eventFrame = {
         kind: 'live_event',
         subscriptionId: record.subscriptionId,
@@ -1658,22 +1667,16 @@ export const LiveEventServiceLive = Layer.effect(
         event
       } satisfies LiveFrameValue
 
-      const watermarkFrame = {
-        kind: 'live_watermark',
-        subscriptionId: record.subscriptionId,
-        sequence: nextWebSequence(record),
-        scannedThrough: event.cursor
-      } satisfies LiveFrameValue
-
-      return [eventFrame, watermarkFrame] as const
+      return [eventFrame, liveWatermarkFrame(record, event.cursor, readAgain)] as const
     }
 
-    const liveWatermarkFrame = (record: WebSubscriptionRecord, scannedThrough: LiveCursor) =>
+    const liveWatermarkFrame = (record: WebSubscriptionRecord, scannedThrough: LiveCursor, readAgain?: true) =>
       ({
         kind: 'live_watermark',
         subscriptionId: record.subscriptionId,
         sequence: nextWebSequence(record),
-        scannedThrough
+        scannedThrough,
+        ...(readAgain === undefined ? undefined : { readAgain })
       }) satisfies LiveFrameValue
 
     const isTerminalRecoveryError = <ErrorType>(error: ErrorType) =>
@@ -1839,13 +1842,19 @@ export const LiveEventServiceLive = Layer.effect(
               (fromAcknowledged || !record.emittedEventIds.has(event.id))
           )
 
-          for (const event of events) yield* enqueueWebFrames(record, liveFramesForEvent(record, event))
+          // The page's first watermark says so, or a client could resume past a refused event it never heard of.
+          let { readAgain } = page
+
+          for (const event of events) {
+            yield* enqueueWebFrames(record, liveFramesForEvent(record, event, readAgain))
+            readAgain = undefined
+          }
 
           if (
             events.at(-1)?.cursor !== page.scannedThrough &&
             record.lastScheduledWatermarkCursor !== page.scannedThrough
           )
-            yield* enqueueWebFrames(record, [liveWatermarkFrame(record, page.scannedThrough)])
+            yield* enqueueWebFrames(record, [liveWatermarkFrame(record, page.scannedThrough, readAgain)])
 
           if (record.disposed) return
           record.lastScannedCursor = page.scannedThrough
@@ -1868,6 +1877,7 @@ export const LiveEventServiceLive = Layer.effect(
 
       // One drain runs per subscription; requests made while it runs fold into another pass.
       const running = record.drainState.running ?? startCoalescedJob(
+        webDelivery,
         done => (record.drainState.running = done),
         () => delete record.drainState.running,
         Effect.gen(function* () {
@@ -1943,7 +1953,7 @@ export const LiveEventServiceLive = Layer.effect(
           if (subscription.replaying) return Effect.void
 
           const recover = (cursor: bigint): Effect.Effect<void, Error> =>
-            replayWeb(
+            scanLog(
               subscription.actor,
               {
                 scope: subscription.scope,
@@ -1955,11 +1965,10 @@ export const LiveEventServiceLive = Layer.effect(
             ).pipe(
               Effect.flatMap(page =>
                 Effect.gen(function* () {
-                  for (const event of page.events) {
-                    if (subscription.deliveredEventIds.has(event.id)) continue
-                    // SAFETY: only persisted live events flow through this subscription.
-                    yield* deliverToSink(subscription.sink, event as LiveEvent)
-                    rememberLegacyDelivered(subscription, event.id)
+                  for (const row of page.rows) {
+                    if (subscription.deliveredEventIds.has(row.id)) continue
+                    yield* deliverToSink(subscription.sink, toLiveEvent(row))
+                    rememberLegacyDelivered(subscription, row.id)
                   }
 
                   subscription.lastScannedCommitPosition = positionFromCursor(page.scannedThrough)
@@ -2018,6 +2027,7 @@ export const LiveEventServiceLive = Layer.effect(
       const running =
         catchupState.running ??
         startCoalescedJob(
+          eventCatchup,
           done => (catchupState.running = done),
           () => delete catchupState.running,
           Effect.gen(function* () {
@@ -2133,7 +2143,7 @@ export const LiveEventServiceLive = Layer.effect(
             const starts = subscription.drainState.running === undefined
             const drained = requestWebDrain(subscription)
 
-            if (starts) runBackground(drained.pipe(Effect.tapError(recordWebDeliveryFailure), Effect.ignore))
+            if (starts) runBackground(webDelivery, drained.pipe(Effect.tapError(recordWebDeliveryFailure), Effect.ignore))
           }).pipe(
             Effect.tapError(error =>
               disposeWebSubscription(subscription.subscriptionId, recoveryReasonForError(error))
@@ -2217,7 +2227,7 @@ export const LiveEventServiceLive = Layer.effect(
     yield* Effect.forkScoped(
       Effect.schedule(
         Effect.sync(() => {
-          if (hasCatchupWork()) runBackground(requestCatchup())
+          if (hasCatchupWork()) runBackground(eventCatchup, requestCatchup())
         }),
         Schedule.fixed(Math.max(limits.fanoutCatchupIntervalMs, 1))
       )
@@ -2423,6 +2433,7 @@ export const LiveEventServiceLive = Layer.effect(
       const delayMs = Math.max((parseDate(entry.expiresAt)?.getTime() ?? Number.NaN) - (yield* Clock.currentTimeMillis), 0)
 
       const timer = runBackground(
+        'expiring live presence',
         Effect.sleep(delayMs).pipe(
           Effect.andThen(
             Effect.suspend(() => {
@@ -2663,7 +2674,8 @@ export const LiveEventServiceLive = Layer.effect(
           kind: 'replay_complete',
           subscriptionId,
           sequence: nextWebSequence(record),
-          scannedThrough: replayPage.scannedThrough
+          scannedThrough: replayPage.scannedThrough,
+          ...(replayPage.readAgain === undefined ? undefined : { readAgain: replayPage.readAgain })
         } satisfies LiveFrameValue
 
         frames.push(replayComplete)
@@ -2786,7 +2798,7 @@ export const LiveEventServiceLive = Layer.effect(
           // The replay-complete acknowledgement must return before post-boundary callbacks begin.
           // Otherwise the RPC waits for the entire durable backlog while the browser is still
           // buffering pre-ready frames, creating a handshake deadlock/backpressure loop.
-          runBackground(Effect.sleep(0).pipe(Effect.andThen(requestWebDrain(subscription)), Effect.ignore))
+          runBackground(webDelivery, Effect.sleep(0).pipe(Effect.andThen(requestWebDrain(subscription)), Effect.ignore))
         }
 
         subscription.lastAckedCursor = input.cursor
@@ -2933,7 +2945,7 @@ export const LiveEventServiceLive = Layer.effect(
       validateWebCursor: (actor: ActorContext, input: LiveWebSubscribeInputValue) =>
         Effect.gen(function* () {
           const validatedInput = validateWebSubscribeInput(input)
-          yield* replayWeb(actor, { ...validatedInput, limit: 1 })
+          yield* scanLog(actor, { ...validatedInput, limit: 1 })
         }).pipe(Effect.asVoid),
       currentWebHeadCursor: latestCommitPosition().pipe(Effect.map(cursorForPosition)),
       subscribe,

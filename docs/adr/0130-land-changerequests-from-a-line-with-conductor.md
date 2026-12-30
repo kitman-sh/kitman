@@ -16,7 +16,7 @@ Shepherd is replaced by Conductor, with no alias. `conductor_rename` moves setti
 
 **Health is off the turn.** Fixing a pipeline, settling a conflict and answering review threads happen beside whichever Run is landing. A branch that is only behind is not caught up early, as the next merge would undo that.
 
-**The forge's queue goes first.** Where the target has a GitHub merge queue, or its GitLab project merge trains, Conductor enqueues the head, gives the turn on and watches. It builds no train and runs no check there. It takes the turn to enqueue so that a person's hold on the branch keeps holding.
+**The forge's queue goes first.** Where the target has a GitHub merge queue, or its GitLab project merge trains, Conductor enqueues the head, gives the turn on and watches. It builds no train and runs no check there. It takes the turn to enqueue so that a person's hold on the branch keeps holding. A head the queue refuses was not thrown out: Conductor tries it again after a wait, and stops for a person at the fifth refusal. A head taken out for a conflict was not either: Conductor merges the target in and enqueues again. When the conflict is with an entry ahead in the queue, it first waits for the target to show it, tries the queue again now and then in case that entry left without merging, and stops for a person after about four days.
 
 **Otherwise a train.** A Run waiting for the claim offers its approved, green head. The holder:
 
@@ -29,6 +29,8 @@ A train is as large as the line is long, so load sets its size and no setting do
 **Each check runs in one place.** Where the forge runs CI, Conductor watches its pipeline on the train's branch and never runs those checks on a Runner. Only a check that reads the target and that the forge did not run under the same name goes to a Runner, once. Where the forge runs no CI, a Runner runs the repository's checks once for the train.
 
 **A failing train is diagnosed before anyone is blamed.** The failed checks run once more, for a flake, then at the target's own head, for a red target, which is waited out and raised as before. Otherwise Conductor halves the train until it has the first ChangeRequest that breaks it. Those before it land, those after it ride the next train, and it gets the evidence as a comment and merges the target in, so that what broke shows in its own pipeline. The same head thrown out twice, or three heads in all, stops for a person.
+
+**A stop reaches someone.** A Conductor that stops for good leaves the landing to the PM that drives its Task. When none does, it asks a person itself, also when another Run called it, because it knows the reason and can try again, while a caller that forgot to ask would leave the landing to nobody. A held or unattended one leaves it to the Loop waiting on it.
 
 ## Consequences
 

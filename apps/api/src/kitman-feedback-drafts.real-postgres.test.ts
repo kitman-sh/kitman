@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { FeedbackConfirmQuestion, FeedbackDraft, PreparedBug } from '@kitman/core/kitman-feedback'
@@ -254,6 +254,8 @@ const seeded = Effect.runSync(
 )
 
 contract("An agent's idea drafts on real PostgreSQL", () => {
+  beforeAll(() => Effect.runPromise(Effect.all([started, seeded], { discard: true })))
+
   it.effect(
     'keeps an agent idea as a local draft that only people who may read its Run read, edit, discard or send as their own',
     () =>

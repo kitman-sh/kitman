@@ -187,7 +187,8 @@ export const LivePayloadKinds = [
   'task_settings',
   'decision_asker_writing',
   'decision_message',
-  'pairing'
+  'pairing',
+  'change_request'
 ] as const
 
 const LivePayloadKind = Schema.Literals(LivePayloadKinds)
@@ -468,6 +469,13 @@ const DecisionMessageLiveEventPayload = Schema.Struct({
 /** A joining machine reported how far it is; the report stays in the Pairing Code's status. */
 const PairingLiveEventPayload = Schema.Struct({ kind: Schema.Literal('pairing'), ...LivePayloadBase, pairingId: Id })
 
+/** Names the ChangeRequest that changed; what it says now is read through the API. */
+const ChangeRequestLiveEventPayload = Schema.Struct({
+  kind: Schema.Literal('change_request'),
+  ...LivePayloadBase,
+  changeRequestId: Id
+})
+
 export const LiveEventPayload = Schema.Union([
   TaskLiveEventPayload,
   TaskDependencyLiveEventPayload,
@@ -493,7 +501,8 @@ export const LiveEventPayload = Schema.Union([
   TaskSettingsLiveEventPayload,
   DecisionAskerWritingLiveEventPayload,
   DecisionMessageLiveEventPayload,
-  PairingLiveEventPayload
+  PairingLiveEventPayload,
+  ChangeRequestLiveEventPayload
 ])
 
 /**
@@ -701,6 +710,17 @@ const workUnitWebEventTypes = [
   LiveEventTypes.RunnerWorkUnitHeartbeatRecorded
 ]
 
+const changeRequestWebEventTypes = [
+  LiveEventTypes.ChangeRequestCreated,
+  LiveEventTypes.ChangeRequestOpened,
+  LiveEventTypes.ChangeRequestUpdated,
+  LiveEventTypes.ChangeRequestReadyForReview,
+  LiveEventTypes.ChangeRequestReviewSubmitted,
+  LiveEventTypes.ChangeRequestChecksChanged,
+  LiveEventTypes.ChangeRequestMerged,
+  LiveEventTypes.ChangeRequestReviewRecorded
+]
+
 export const LiveWebEvent = Schema.Union([
   ...taskWebEventTypes.map(type => liveWebEvent(type, TaskLiveEventPayload)),
   ...taskDependencyWebEventTypes.map(type => liveWebEvent(type, TaskDependencyLiveEventPayload)),
@@ -730,7 +750,8 @@ export const LiveWebEvent = Schema.Union([
   liveWebEvent(LiveEventTypes.TaskSettingsChanged, TaskSettingsLiveEventPayload),
   liveWebEvent(LiveEventTypes.DecisionAskerWriting, DecisionAskerWritingLiveEventPayload),
   liveWebEvent(LiveEventTypes.DecisionMessageCreated, DecisionMessageLiveEventPayload),
-  liveWebEvent(LiveEventTypes.PairingReported, PairingLiveEventPayload)
+  liveWebEvent(LiveEventTypes.PairingReported, PairingLiveEventPayload),
+  ...changeRequestWebEventTypes.map(type => liveWebEvent(type, ChangeRequestLiveEventPayload))
 ])
 
 export const LiveMutationOutcome = Schema.Union([
@@ -794,11 +815,24 @@ const LiveFrameBase = {
   sequence: LiveFrameSequence
 }
 
+/** The scan passed over an event `LiveWebEvent` does not know, so the subscriber reads what it shows again. */
+const LiveReadAgain = Schema.optionalKey(Schema.Literal(true))
+
 export const LiveFrame = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('replay_event'), ...LiveFrameBase, event: LiveWebEvent }),
-  Schema.Struct({ kind: Schema.Literal('replay_complete'), ...LiveFrameBase, scannedThrough: LiveCursor }),
+  Schema.Struct({
+    kind: Schema.Literal('replay_complete'),
+    ...LiveFrameBase,
+    scannedThrough: LiveCursor,
+    readAgain: LiveReadAgain
+  }),
   Schema.Struct({ kind: Schema.Literal('live_event'), ...LiveFrameBase, event: LiveWebEvent }),
-  Schema.Struct({ kind: Schema.Literal('live_watermark'), ...LiveFrameBase, scannedThrough: LiveCursor })
+  Schema.Struct({
+    kind: Schema.Literal('live_watermark'),
+    ...LiveFrameBase,
+    scannedThrough: LiveCursor,
+    readAgain: LiveReadAgain
+  })
 ])
 
 export const LiveLegacySubscribeInput = Schema.StructWithRest(
@@ -861,7 +895,8 @@ export const LiveAnyReplayInput = Schema.Union([LiveLegacyReplayInput, LiveWebRe
 const LiveReplayResult = Schema.Struct({
   events: Schema.Array(LiveWebEvent).check(Schema.isMaxLength(1000)),
   scannedThrough: LiveCursor,
-  hasMore: Schema.Boolean
+  hasMore: Schema.Boolean,
+  readAgain: LiveReadAgain
 })
 
 export const LiveWebReplayResult = LiveReplayResult

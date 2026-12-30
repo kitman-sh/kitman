@@ -1,11 +1,11 @@
 import { Atom } from '@effect/atom-vue'
-import type { ChangeRequestList, InboxFilter, InboxItem, RunActionSummary, RunnerList } from '@kitman/core'
+import type { ChangeRequestList, InboxFilter, InboxItem, Proposal, RunActionSummary, RunnerList } from '@kitman/core'
 import * as Arr from 'effect/Array'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { innerFamily } from './inner-family'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { memoriesKey } from './knowledge'
 import { scopeKey } from './live-invalidation'
 import { pmShowReactivity } from './pm'
@@ -27,7 +27,7 @@ export const inboxAtom = Atom.family((workspaceId: string) =>
     innerFamily((filter: InboxFilter) =>
       kitmanRuntime
         .atom(withApi(api => api.listInbox(workspaceId, { filter })))
-        .pipe(Atom.withReactivity(inboxReactivity(workspaceId, userId)))
+        .pipe(taggedWith(inboxReactivity(workspaceId, userId)))
     )
   )
 )
@@ -37,7 +37,7 @@ export const inboxCountsAtom = Atom.family((workspaceId: string) =>
   innerFamily((userId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.inboxCounts(workspaceId)))
-      .pipe(Atom.withReactivity(inboxReactivity(workspaceId, userId)))
+      .pipe(taggedWith(inboxReactivity(workspaceId, userId)))
   )
 )
 
@@ -46,7 +46,7 @@ export const myTeamsAtom = Atom.family((workspaceId: string) =>
   innerFamily((userId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.showMyTeams(workspaceId, {})))
-      .pipe(Atom.withReactivity(inboxReactivity(workspaceId, userId)))
+      .pipe(taggedWith(inboxReactivity(workspaceId, userId)))
   )
 )
 
@@ -55,7 +55,7 @@ export const reviewQueueAtom = Atom.family((workspaceId: string) =>
   innerFamily((userId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.showReviewQueue(workspaceId)))
-      .pipe(Atom.withReactivity([...inboxReactivity(workspaceId, userId), memoriesKey(workspaceId)]))
+      .pipe(taggedWith([...inboxReactivity(workspaceId, userId), memoriesKey(workspaceId)]))
   )
 )
 
@@ -128,7 +128,7 @@ export const inboxRunAtom = Atom.family((runId: string) =>
         Effect.all({ shown: api.showRun(runId), actions: api.listRunActions(runId) }, { concurrency: 'unbounded' })
       )
     )
-    .pipe(Atom.withReactivity([runKey(runId)]))
+    .pipe(taggedWith([runKey(runId)]))
 )
 
 /** Each comma-separated Run as shown, with its Questions, by Run; a Run that could not be read is missing. */
@@ -149,11 +149,11 @@ export const inboxQuestionsAtom = Atom.family((runIds: string) => {
         )
       ).pipe(Effect.map(read => new Map(read.flat())))
     )
-    .pipe(Atom.withReactivity(ids.map(runKey)))
+    .pipe(taggedWith(ids.map(runKey)))
 })
 
 export const proposalAtom = Atom.family((proposalId: string) =>
-  kitmanRuntime.atom(withApi(api => api.getProposal(proposalId))).pipe(Atom.withReactivity([`proposal:${proposalId}`]))
+  kitmanRuntime.atom(withApi(api => api.getProposal(proposalId))).pipe(taggedWith([`proposal:${proposalId}`]))
 )
 
 /** The Workspace's Runners; none for an empty id. */
@@ -210,24 +210,25 @@ export const takeRunActionAtom = kitmanRuntime.fn(
     }).pipe(actedOn({ userId: input.userId, keys: [runKey(input.runId)] }))
 )
 
-/** Approves or rejects a Proposal's latest revision, as the approval queue does. */
+/** Approves or rejects a Proposal's latest revision, as the approval queue does; approving a mission Proposal accepts it. */
 export const decideProposalAtom = kitmanRuntime.fn(
   (input: {
     readonly userId: string
-    readonly proposalId: string
+    readonly proposal: Pick<Proposal, 'id' | 'status' | 'target'>
     readonly revisionId: string
     readonly decision: 'approve' | 'reject'
     /** The Team an approved Task Proposal's Task goes to. */
     readonly teamId?: string
   }) =>
-    withApi(api =>
-      input.decision === 'approve'
-        ? Effect.asVoid(
-            api.approveProposal(input.proposalId, {
-              revisionId: input.revisionId,
-              ...(input.teamId === undefined ? undefined : { teamId: input.teamId })
-            })
-          )
-        : Effect.asVoid(api.rejectProposal(input.proposalId, { revisionId: input.revisionId }))
-    ).pipe(actedOn({ userId: input.userId, keys: [`proposal:${input.proposalId}`] }))
+    withApi(api => {
+      const { proposal, revisionId, teamId } = input
+
+      if (input.decision === 'reject') return Effect.asVoid(api.rejectProposal(proposal.id, { revisionId }))
+
+      if (proposal.target.type === 'mission') return Effect.asVoid(api.acceptMissionProposal(proposal, revisionId))
+
+      return Effect.asVoid(
+        api.approveProposal(proposal.id, { revisionId, ...(teamId === undefined ? undefined : { teamId }) })
+      )
+    }).pipe(actedOn({ userId: input.userId, keys: [`proposal:${input.proposal.id}`] }))
 )

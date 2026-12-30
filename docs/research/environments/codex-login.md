@@ -133,7 +133,7 @@ given then stops working, is not known.
 
 ## The repeatable test
 
-`bun run test:environments` has three cases in [`environments.test.ts`](../../../apps/cli/src/environments.test.ts). In each, two
+`bun run test:environments` has three cases in [`environments-harness-agents.test.ts`](../../../apps/cli/src/environments-harness-agents.test.ts). In each, two
 Environments of Kitman's image run Codex on one login, and its access token is refused so that Codex renews it:
 
 - "renews one Codex login from two Environments that share its file and take turns, against a fake sign-in server": three
@@ -149,8 +149,8 @@ way, not that it does. The login is made up, and no case reads a person's. The V
 
 The Engine's interface in Kitman mounts directories read-only, so these cases ask smolvm for the writable mount directly.
 
-The cases need KVM and Docker, and are skipped without them, so Kitman's own checks may not run them: a person runs
-`bun run test:environments` before a merge.
+The cases need KVM and Docker, and Kitman's own checks leave them out: CI runs them
+before a merge.
 
 ## Not tested
 

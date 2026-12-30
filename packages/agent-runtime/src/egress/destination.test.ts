@@ -6,6 +6,9 @@ const read = (bytes: Buffer | string) => nameIn(Buffer.from(bytes))
 
 const request = (...lines: readonly string[]) => [...lines, '', ''].join('\r\n')
 
+/** 253 characters. */
+const longName = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}`
+
 describe('nameIn', () => {
   it('reads the server name of a ClientHello, once all of its record is there', () => {
     const hello = clientHello('Registry.Example.com')
@@ -24,6 +27,10 @@ describe('nameIn', () => {
     expect(read(request('GET http://example.com/a HTTP/1.1', 'Host: example.com'))).toEqual({ host: 'example.com' })
   })
 
+  it('reads the longest name DNS has', () => {
+    expect(read(clientHello(longName))).toEqual({ host: longName })
+  })
+
   it('takes one address in every spelling for the same one', () => {
     for (const host of ['10.0.0.4', '10.4', '0x0a.0.0.4', '167772164'])
       expect([host, read(request('GET / HTTP/1.1', `Host: ${host}`))]).toEqual([host, { host: '10.0.0.4' }])
@@ -31,6 +38,7 @@ describe('nameIn', () => {
 
   it.each([
     ['a ClientHello without a server name', clientHello()],
+    ['a ClientHello with a name longer than DNS allows', clientHello(`${longName}d`)],
     ['a TLS record that is no ClientHello', Buffer.from([0x16, 3, 1, 0, 2, 2, 0])],
     ['a TLS record longer than TLS allows', Buffer.from([0x16, 3, 1, 0xff, 0xff])],
     ['another protocol', 'SSH-2.0-OpenSSH_10.0\r\n'],

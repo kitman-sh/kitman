@@ -3,7 +3,7 @@ import type { KitPreview, MarketplaceAdd, MarketplaceItem, MarketplaceItemKind }
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { innerFamily } from './inner-family'
-import { kitmanRuntime, withApi, type ReadView } from './kitman-atoms'
+import { kitmanRuntime, type ReadView, taggedWith, withApi } from './kitman-atoms'
 
 /** `check` is Add again: it checks npm for a newer version now. */
 export type KitControl = {
@@ -212,7 +212,7 @@ export const marketplaceAtom = Atom.family((workspaceId: string) =>
   innerFamily((teamId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listMarketplace(workspaceId, teamId === '' ? {} : { teamId })))
-      .pipe(Atom.withReactivity([marketplaceKey(workspaceId)]))
+      .pipe(taggedWith([marketplaceKey(workspaceId)]))
   )
 )
 

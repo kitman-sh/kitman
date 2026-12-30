@@ -26,10 +26,14 @@ export type RunnerDataLayout = {
   readonly captures: string
   /** Each Runner's Engine (`<root>/engines/<runnerId>`), made when it is installed. */
   readonly engines: string
-  /** Each Runner's Egress (`<root>/egress/<runnerId>`), made when it first starts. */
+  /** Each Runner's Egress (`<root>/egress/<runnerId>`), made when it is installed. */
   readonly egress: string
   /** What each Runner measured of its Environments and has yet to hand on (`<root>/sizes/<runnerId>.json`). */
   readonly sizes: string
+  /** What each Runner has yet to tell Kitman of the Environments it made without a claim (`<root>/environment-reports/<runnerId>`). */
+  readonly environmentReports: string
+  /** Each Runner's certificate authorities (`<root>/authorities/<runnerId>`), whose keys only its user reads. */
+  readonly authorities: string
 }
 
 /**
@@ -50,7 +54,9 @@ export const runnerDataLayout = (dataDir: string): RunnerDataLayout => {
     captures: `${normalized}/captures`,
     engines: `${normalized}/engines`,
     egress: `${normalized}/egress`,
-    sizes: `${normalized}/sizes`
+    sizes: `${normalized}/sizes`,
+    environmentReports: `${normalized}/environment-reports`,
+    authorities: `${normalized}/authorities`
   }
 }
 

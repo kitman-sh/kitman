@@ -25,6 +25,7 @@ import {
 } from './run-outline-align'
 import type { FirstSettled } from './run-outline-condition'
 import type { RunPhase } from './run-phases'
+import { inOneGo, type Turns } from './turns'
 
 /** Where a Run is on one node of its Loop's outline (ADR-0102). */
 export const OutlineStates = ['upcoming', 'running', 'needs_you', 'succeeded', 'failed', 'not_taken'] as const
@@ -50,7 +51,10 @@ export type RunOutlineNode = {
   readonly paths?: readonly RunOutlinePath[]
   /** A repeat's or list's body and a defined Step's Steps, as their latest visit has them; a run-time part's fill. */
   readonly nodes?: readonly RunOutlineNode[]
-  /** Each time a repeat, list or defined Step ran, oldest first. */
+  /**
+   * Each time a repeat, list or defined Step ran, oldest first. In one that is over, but for the latest, a part the Run
+   * reached no Step in has nothing inside it, as a Run of many visits would hold the Loop's whole outline once for each.
+   */
   readonly visits?: readonly RunOutlineVisit[]
 }
 
@@ -277,8 +281,16 @@ const kindFits = (node: OutlineNode, kind: RunGraphNode['kind']) => {
   return !launchedKinds.has(kind)
 }
 
-/** A Step that asks again under another name when what its first try gave is refused. */
-const asksAgain = (node: OutlineNode) => node.kind === 'step' && node.step === 'agentWorkOnce'
+/** What a Step that goes on under other names adds to its own: to ask again, or to read what its first read lacked. */
+const laterNames: ReadonlyMap<string, readonly string[]> = new Map([
+  ['agentWorkOnce', [':again']],
+  ['pipelineStatus', [':profile', ':again']]
+])
+
+const namedLater = (node: OutlineNode) =>
+  node.kind === 'step'
+    ? node.names.flatMap(name => (laterNames.get(node.step) ?? []).map(suffix => `${name}${suffix}`))
+    : []
 
 const isDefined = (node: OutlineNode): node is OutlineStep => node.kind === 'step' && node.defined === true
 
@@ -416,14 +428,14 @@ const visitPattern = (step: string) => new RegExp(`^${escaped(step)}(?:\\[([^\\]
 type Found = Happening & Omit<Item, 'rounds' | 'start' | 'capture'>
 
 /** Gives each journaled Step of one scope to the outline node it is, and keeps the ones it is none of. */
-const assign = (
+const assign = function* (
   outline: readonly OutlineNode[],
   entries: readonly Entry[],
   records: readonly Entry[],
   { firsts, failures, phasesEntered }: Scope,
   prefix: string,
   ending: Ending | undefined
-) => {
+) {
   const candidates = nodesOf(outline)
   const phaseAround = phasesAround(outline)
 
@@ -520,7 +532,7 @@ const assign = (
             node,
             names: [
               ...node.names.map(name => ({ name, again: false })),
-              ...(asksAgain(node) ? node.names.map(name => ({ name: `${name}:again`, again: true })) : [])
+              ...namedLater(node).map(name => ({ name, again: true }))
             ].map(({ name, again }) => {
               const { parts, holes } = readWritten(name)
 
@@ -584,13 +596,15 @@ const assign = (
 
   const happenings: Found[] = []
 
-  const found = local.flatMap(entry => {
+  const found: { readonly entry: Entry; readonly options: readonly HappeningOption[] }[] = []
+
+  for (const entry of local) {
+    yield
     const options = fitting(entry.key, node => kindFits(node, entry.node.kind))
 
     if (options === undefined) unmatched.push(entry)
-
-    return options === undefined ? [] : [{ entry, options: enteredBy(entry.start, options) }]
-  })
+    else found.push({ entry, options: enteredBy(entry.start, options) })
+  }
 
   const keyOf = itemKeys(
     outline,
@@ -678,7 +692,7 @@ const assign = (
     ...(settled === undefined ? undefined : { settled })
   })
 
-  const { placements, end } = alignOutline(
+  const { placements, end } = yield* alignOutline(
     outline,
     happenings,
     happening => mayWait && unended(happening),
@@ -812,8 +826,21 @@ const leaf = (entry: Entry, prefix: string, { failures }: Scope, unlisted: boole
 
 const visitLabel = (index: number) => `Visit ${index + 1}`
 
+type PlacedItem = { readonly node: OutlineNode; readonly item: Item }
+
+/** What is at or in each node that holds a Step, oldest first. */
+type Held = ReadonlyMap<OutlineNode, readonly PlacedItem[]>
+
+const parentsIn = (outline: readonly OutlineNode[]) => {
+  const parents = new Map<OutlineNode, OutlineNode>()
+
+  for (const node of nodesOf(outline)) for (const inner of sequencesOf(node).flat()) parents.set(inner, node)
+
+  return parents
+}
+
 /** A scope's outline with its journaled Steps laid over it: a Loop's own, or one visit of a defined Step's. */
-const overlayScope = (
+const overlayScope = function* (
   outline: readonly OutlineNode[],
   entries: readonly Entry[],
   records: readonly Entry[],
@@ -821,40 +848,45 @@ const overlayScope = (
   /** What its Steps' full names start with: its visit's name, as `green#2/`. */
   prefix: string,
   done: boolean,
-  ending?: Ending
-): Draft[] => {
+  ending?: Ending,
+  /** Whether a part with no Step in it is drawn with what is inside it. */
+  whole = true
+): Turns<Draft[]> {
   const apartOutline = apart(outline)
-  const { items, unlisted } = assign(apartOutline, entries, records, scope, prefix, ending)
+  const { items, unlisted } = yield* assign(apartOutline, entries, records, scope, prefix, ending)
+  const parentOf = parentsIn(apartOutline)
 
-  const within = (node: OutlineNode, allowed: ReadonlySet<Item> | undefined) => {
-    const found: Item[] = []
+  const heldBy = (placed: readonly PlacedItem[]): Held => {
+    const held = new Map<OutlineNode, PlacedItem[]>()
 
-    const collect = (inner: OutlineNode) => {
-      for (const item of items.get(inner) ?? []) if (allowed === undefined || allowed.has(item)) found.push(item)
+    for (const one of placed)
+      for (let node: OutlineNode | undefined = one.node; node !== undefined; node = parentOf.get(node)) {
+        const inside = held.get(node)
 
-      sequencesOf(inner).flat().forEach(collect)
-    }
+        if (inside === undefined) held.set(node, [one])
+        else inside.push(one)
+      }
 
-    sequencesOf(node).flat().forEach(collect)
-
-    return found.toSorted((a, b) => a.start - b.start)
+    return held
   }
 
   /** A repeat's Steps split into its rounds, and a list's into its items. */
-  const rounds = (node: OutlineNode, allowed: ReadonlySet<Item> | undefined) => {
-    const groups = new Map<string | number, Set<Item>>()
+  const rounds = (node: OutlineNode, held: Held) => {
+    const groups = new Map<string | number, PlacedItem[]>()
 
-    for (const item of within(node, allowed)) {
+    for (const placed of held.get(node) ?? []) {
+      const { item } = placed
       const key = node.kind === 'many' ? (item.capture ?? '') : (item.rounds.get(node) ?? 0)
       const group = groups.get(key)
 
-      if (group === undefined) groups.set(key, new Set([item]))
-      else group.add(item)
+      if (group === undefined) groups.set(key, [placed])
+      else group.push(placed)
     }
 
-    return [...groups].map(([key, grouped], index) => ({
+    return [...groups].map(([key, placed], index) => ({
       label: node.kind === 'many' && key !== '' ? `${key}` : visitLabel(index),
-      items: grouped
+      placed,
+      items: new Set(placed.map(({ item }) => item))
     }))
   }
 
@@ -864,20 +896,41 @@ const overlayScope = (
     )
   )
 
-  const sequence = (nodes: readonly OutlineNode[], allowed: ReadonlySet<Item> | undefined): Draft[] =>
-    nodes.map(node => one(node, allowed))
+  const sequence = function* (nodes: readonly OutlineNode[], held: Held, whole: boolean): Turns<Draft[]> {
+    const drafts: Draft[] = []
 
-  const visitDraft = (node: OutlineStep, visit: Visit) => {
+    for (const node of nodes) drafts.push(yield* one(node, held, whole))
+
+    return drafts
+  }
+
+  const pathDrafts = function* (
+    paths: readonly OutlinePath[],
+    held: Held,
+    whole: boolean,
+    /** The paths that can run on once what holds them is over. */
+    running: ReadonlySet<string> = new Set()
+  ): Turns<DraftPath[]> {
+    const drafts: DraftPath[] = []
+
+    for (const { label, nodes } of paths)
+      drafts.push({ label, taken: false, nodes: yield* sequence(nodes, held, whole || running.has(label)) })
+
+    return drafts
+  }
+
+  const visitDraft = function* (node: OutlineStep, visit: Visit, whole: boolean): Turns<VisitDraft> {
     const recorded = visit.record === undefined ? undefined : outlineStateOf(visit.record.node.status)
 
-    const nodes = overlayScope(
+    const nodes = yield* overlayScope(
       node.outline ?? [],
       visit.entries,
       visit.records,
       scope,
       `${prefix}${visit.name}/`,
       scope.settled || visit.record !== undefined,
-      recorded === 'succeeded' || recorded === 'failed' ? { state: recorded } : undefined
+      recorded === 'succeeded' || recorded === 'failed' ? { state: recorded } : undefined,
+      whole
     )
 
     const starts = [...visit.entries, ...visit.records, ...(visit.record === undefined ? [] : [visit.record])].map(
@@ -893,32 +946,39 @@ const overlayScope = (
     }
   }
 
-  const stepDraft = (
+  const stepDraft = function* (
     node: Extract<OutlineNode, { kind: 'step' | 'call' }>,
     base: Draft,
-    mine: readonly Item[]
-  ): Draft => {
-    const runtime = node.runtime === true ? { runtime: true } : undefined
-    const loop = node.kind === 'call' && node.loop !== undefined ? { loop: node.loop } : undefined
+    mine: readonly Item[],
+    whole: boolean
+  ): Turns<Draft> {
     const [oldest] = mine
     const newest = mine.at(-1)
     const times = oldest === undefined || newest === undefined ? undefined : { first: oldest.start, last: newest.start }
 
     if (isDefined(node)) {
       const visits = mine.flatMap(item => (item.visit === undefined ? [] : [item.visit]))
-      const drafts = visits.map(visit => visitDraft(node, visit))
+      const drafts: VisitDraft[] = []
+
+      for (const [index, visit] of visits.entries()) {
+        const isOver = done || visit.record !== undefined
+
+        // One a `first` kept can run on past the round it started in.
+        drafts.push(yield* visitDraft(node, visit, !isOver || (whole && index === visits.length - 1)))
+      }
+
       const latest = drafts.at(-1)
 
       return {
         ...base,
-        ...runtime,
         ...times,
         names: visits.map(visit => `${prefix}${visit.name}`),
         state: latest?.state ?? 'upcoming',
         ...(latest?.steps === undefined
           ? undefined
           : { steps: latest.steps, broke: latest.steps.some(step => scope.failures.has(step)) }),
-        nodes: latest?.nodes ?? overlayScope(node.outline ?? [], [], [], { ...scope, firsts: [] }, prefix, false),
+        nodes:
+          latest?.nodes ?? (yield* overlayScope(node.outline ?? [], [], [], { ...scope, firsts: [] }, prefix, false)),
         ...(drafts.length === 0 ? undefined : { visits: drafts.map(({ last: _last, ...visit }) => visit) }),
         ...(latest === undefined || newest === undefined ? undefined : { last: Math.max(latest.last, newest.start) })
       }
@@ -929,8 +989,6 @@ const overlayScope = (
 
     return {
       ...base,
-      ...runtime,
-      ...loop,
       ...times,
       ...(latest === undefined
         ? undefined
@@ -944,19 +1002,32 @@ const overlayScope = (
     }
   }
 
-  const one = (node: OutlineNode, allowed: ReadonlySet<Item> | undefined): Draft => {
-    const base: Draft = { kind: node.kind, label: outlineLabel(node), state: 'upcoming', at: node.at, source: node }
-    const mine = (items.get(node) ?? []).filter(item => allowed === undefined || allowed.has(item))
+  const one = function* (node: OutlineNode, held: Held, whole: boolean): Turns<Draft> {
+    const inside = held.get(node)
+
+    const base: Draft = {
+      kind: node.kind,
+      label: outlineLabel(node),
+      state: 'upcoming',
+      at: node.at,
+      source: node,
+      ...(node.kind === 'runtime' ? { nodes: [] } : undefined),
+      ...(node.kind === 'runtime' || ('runtime' in node && node.runtime === true) ? { runtime: true } : undefined),
+      ...(node.kind === 'call' && node.loop !== undefined ? { loop: node.loop } : undefined)
+    }
+
+    if (inside === undefined && !whole) return base
+    const mine = (inside ?? []).flatMap(({ node: at, item }) => (at === node ? [item] : []))
 
     switch (node.kind) {
       case 'step':
       case 'call':
-        return stepDraft(node, base, mine)
+        return yield* stepDraft(node, base, mine, whole)
       case 'branch':
         return {
           ...base,
-          ...(node.nodes === undefined ? undefined : { tried: sequence(node.nodes, allowed) }),
-          paths: node.paths.map(path => ({ label: path.label, taken: false, nodes: sequence(path.nodes, allowed) }))
+          ...(node.nodes === undefined ? undefined : { tried: yield* sequence(node.nodes, held, whole) }),
+          paths: yield* pathDrafts(node.paths, held, whole)
         }
       case 'all':
       case 'first': {
@@ -965,13 +1036,18 @@ const overlayScope = (
         return {
           ...base,
           ...(settled === undefined ? undefined : { settled }),
-          paths: node.paths.map(path => ({ label: path.label, taken: false, nodes: sequence(path.nodes, allowed) }))
+          paths: yield* pathDrafts(
+            node.paths,
+            held,
+            whole,
+            new Set(done ? [] : settled?.kept.map(({ entry }) => entry))
+          )
         }
       }
 
       case 'repeat':
       case 'many': {
-        const found = rounds(node, allowed)
+        const found = rounds(node, held)
 
         const spans = node.kind !== 'many' || done ? [] : found.map(round => spanOf(round.items))
 
@@ -985,27 +1061,32 @@ const overlayScope = (
             ? spans.map((_, index) => index < spans.length - 1)
             : overAmong(spans)
 
-        const visits = found.map((round, index) => ({
-          label: round.label,
-          nodes: sequence(node.nodes, round.items),
-          ...(over[index] === true ? { over: true } : undefined)
-        }))
+        const visits: NonNullable<Draft['visits']> = []
+
+        for (const [index, round] of found.entries()) {
+          yield
+          const isOver = done || node.kind === 'repeat' || over[index] === true
+
+          visits.push({
+            label: round.label,
+            state: 'upcoming',
+            nodes: yield* sequence(node.nodes, heldBy(round.placed), whole && (index === found.length - 1 || !isOver)),
+            ...(over[index] === true ? { over: true } : undefined)
+          })
+        }
 
         return {
           ...base,
-          nodes: visits.at(-1)?.nodes ?? sequence(node.nodes, new Set()),
-          ...(visits.length === 0
-            ? undefined
-            : { visits: visits.map(visit => ({ ...visit, state: 'upcoming' as const })) })
+          nodes: visits.at(-1)?.nodes ?? (yield* sequence(node.nodes, new Map(), whole)),
+          ...(visits.length === 0 ? undefined : { visits })
         }
       }
 
       case 'phase':
-        return { ...base, nodes: sequence(node.nodes, allowed) }
+        return { ...base, nodes: yield* sequence(node.nodes, held, whole) }
       case 'end':
         return {
           ...base,
-          ...(node.runtime === true ? { runtime: true } : undefined),
           ...(mine[0] === undefined
             ? undefined
             : { state: endsFailing(node) ? 'failed' : 'succeeded', last: mine[0].start })
@@ -1013,13 +1094,19 @@ const overlayScope = (
       case 'runtime':
         return {
           ...base,
-          runtime: true,
           nodes: mine.flatMap(({ entry }) => (entry === undefined ? [] : [leaf(entry, prefix, scope, false)]))
         }
     }
   }
 
-  const drafts = sequence(apartOutline, undefined)
+  const placed = nodesOf(apartOutline)
+    .flatMap(node => (items.get(node) ?? []).map((item): PlacedItem => ({ node, item })))
+    .toSorted((a, b) => a.item.start - b.item.start)
+
+  yield
+  const drafts = yield* sequence(apartOutline, heldBy(placed), whole)
+
+  yield
 
   place(drafts, unlisted, prefix, scope)
 
@@ -1042,6 +1129,8 @@ const childrenOf = (node: Draft): Draft[] => [
 ]
 
 type DraftPath = NonNullable<Draft['paths']>[number]
+
+type VisitDraft = NonNullable<Draft['visits']>[number] & { readonly last: number }
 
 type Placed = { readonly node: Draft; readonly within: Draft[] }
 
@@ -1068,20 +1157,28 @@ const isLeaf = (node: Draft) => node.kind === 'step' || node.kind === 'call' || 
 
 /** Marks the Steps the outline lacks, each after the Step that started last before it, in the sequence that is in. */
 const place = (drafts: Draft[], unlisted: readonly Entry[], prefix: string, scope: Scope) => {
-  for (const entry of unlisted.toSorted((a, b) => a.start - b.start)) {
-    const previous = positions(drafts, true).reduce<Placed | undefined>(
-      (latest, placed) =>
-        isLeaf(placed.node) &&
-        placed.node.first !== undefined &&
-        placed.node.first <= entry.start &&
-        (latest?.node.first === undefined || placed.node.first >= latest.node.first)
-          ? placed
-          : latest,
-      undefined
-    )
+  if (unlisted.length === 0) return
 
-    if (previous === undefined) drafts.unshift(leaf(entry, prefix, scope, true))
-    else previous.within.splice(previous.within.indexOf(previous.node) + 1, 0, leaf(entry, prefix, scope, true))
+  const started = positions(drafts, true)
+    .flatMap(({ node, within }) =>
+      isLeaf(node) && node.first !== undefined ? [{ node, within, first: node.first }] : []
+    )
+    .toSorted((a, b) => a.first - b.first)
+
+  let next = 0
+  let previous: Placed | undefined
+
+  for (const entry of unlisted.toSorted((a, b) => a.start - b.start)) {
+    for (let at = started[next]; at !== undefined && at.first <= entry.start; at = started[next]) {
+      previous = at
+      next += 1
+    }
+
+    const node = leaf(entry, prefix, scope, true)
+    const within: Draft[] = previous?.within ?? drafts
+
+    within.splice(previous === undefined ? 0 : within.indexOf(previous.node) + 1, 0, node)
+    previous = { node, within }
   }
 }
 
@@ -1186,16 +1283,6 @@ const scopeEnd = (ending: Ending): ScopeEnd => ({
   closenesses: endFits.flatMap((fit, closeness) => (fit === 'none' ? [] : [closeness])),
   mayFallOff: ending.state === 'succeeded' && (ending.returned ?? []).length === 0
 })
-
-const earliest = (node: Draft): number | undefined => {
-  const inner = [
-    node.first,
-    ...childrenOf(node).map(earliest),
-    ...(node.visits ?? []).flatMap(visit => visit.nodes.map(earliest))
-  ].filter((start): start is number => start !== undefined)
-
-  return inner.length === 0 ? undefined : Math.min(...inner)
-}
 
 const latestOf = (nodes: readonly Draft[]) =>
   nodes.reduce<Draft | undefined>(
@@ -1501,7 +1588,6 @@ const finish = (node: Draft): void => {
 
     node.state = aggregate(visited)
     node.last = latestOf(visited)?.last
-    node.first = earliest(node)
 
     return
   }
@@ -1671,6 +1757,8 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     task_criteria: ['taskCriteria'],
     run_file_room: ['runFileRoom'],
     task_split: ['taskSplit'],
+    pm_standing: ['pmStanding'],
+    blockers_in_base: ['blockersInBase'],
     list_missions: ['listMissions'],
     get_mission: ['getMission'],
     mission_standing: ['missionStanding'],
@@ -1699,6 +1787,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     diagnosis_grounds: ['diagnosisGrounds'],
     narrow_task: ['narrowTask'],
     stop_idle_run: ['stopIdleRun'],
+    landing_grounds: ['landingGrounds'],
     propose_lesson: ['proposeLesson'],
     file_kitman_bug: ['fileKitmanBug'],
     send_kitman_bug: ['sendKitmanBug'],
@@ -1707,6 +1796,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     unpark_tasks: ['unparkTasks'],
     release_backlog: ['releaseBacklog'],
     open_question: ['openQuestion'],
+    withdraw_question: ['withdrawQuestion'],
     proposal: ['proposal'],
     next_events: ['nextEvents'],
     next_events_again: ['nextEvents'],
@@ -1717,6 +1807,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     child_runs: ['childRuns'],
     start_run: ['startRun'],
     run_result: ['runResult'],
+    run_artifact: ['runArtifact'],
     merged_change_request: ['mergedChangeRequest'],
     record_revert: ['recordRevert'],
     transcripts: ['transcripts'],
@@ -1733,6 +1824,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     let_go: ['letGo'],
     claim_end: [],
     deploy: ['runDeploy'],
+    profile: ['pipelineStatus'],
     resolve: ['resolveRevisions'],
     compare: ['compare'],
     surfaces: ['surfaces'],
@@ -1760,11 +1852,7 @@ const asksFor = (outline: readonly OutlineNode[], steps: readonly string[], key:
 
     if (node.kind !== 'step') return false
 
-    if (node.defined !== true)
-      return (
-        steps.includes(node.step) &&
-        named(asksAgain(node) ? [...node.names, ...node.names.map(name => `${name}:again`)] : node.names)
-      )
+    if (node.defined !== true) return steps.includes(node.step) && named([...node.names, ...namedLater(node)])
     const visit = visitPattern(node.step).exec(key)?.[0]
 
     return (
@@ -1775,15 +1863,17 @@ const asksFor = (outline: readonly OutlineNode[], steps: readonly string[], key:
   })
 
 /** An Activity's name under the visit it ran in, where `deploy/count` can also be one of an author's own in `deploy`. */
-export const activityKey = (outline: LoopOutline, name: string) => {
-  const launch = launchOf(name)
+export const activityKeyIn = (outline: LoopOutline) => {
+  const defined = new Set(nodesOf(outline).flatMap(node => (isDefined(node) ? [node.step] : [])))
 
-  if (launch === undefined) return name
-  const { prefix, steps, key } = launch
+  return (name: string) => {
+    const launch = launchOf(name)
 
-  return nodesOf(outline).some(node => isDefined(node) && node.step === prefix) && !asksFor(outline, steps, key)
-    ? name
-    : key
+    if (launch === undefined) return name
+    const { prefix, steps, key } = launch
+
+    return defined.has(prefix) && !asksFor(outline, steps, key) ? name : key
+  }
 }
 
 export const launchOf = (name: string) => {
@@ -1809,18 +1899,23 @@ const settledStatuses: readonly Run['status'][] = ['completed', 'failed', 'expir
  * each Step that resolved as a failure, as a red check does not; by default, of each that reads failed. `phases`, the
  * ones the Run entered, tell apart a Step written both in a phase and outside it.
  */
-export const runOutline = (
+export const runOutline = (...laid: Parameters<typeof runOutlineInTurns>): RunOutlineNode[] =>
+  inOneGo(runOutlineInTurns(...laid))
+
+/** `runOutline`, a turn at a time. */
+export const runOutlineInTurns = function* (
   outline: LoopOutline,
   nodes: readonly RunGraphNode[] = [],
   run?: ReturnedRun,
   firsts: readonly SettledFirst[] = [],
   failures: ReadonlySet<string> = new Set(nodes.flatMap(node => (node.status === 'failed' ? [node.id] : []))),
   phases: readonly RunPhase[] = []
-): RunOutlineNode[] => {
+): Turns<RunOutlineNode[]> {
   const settled = run !== undefined && settledStatuses.includes(run.status)
   const entries: Entry[] = []
   const records: Entry[] = []
 
+  const activityKey = activityKeyIn(outline)
   const stops = new Set(firsts.map(({ name }) => `stop/${name}`))
 
   for (const node of nodes) {
@@ -1834,7 +1929,7 @@ export const runOutline = (
     }
 
     if (node.name.startsWith('step/')) records.push({ node, key: node.name.slice('step/'.length), start })
-    else entries.push({ node, key: activityKey(outline, node.name), start })
+    else entries.push({ node, key: activityKey(node.name), start })
   }
 
   const state = run?.status === 'completed' ? 'succeeded' : run?.status === 'failed' ? 'failed' : undefined
@@ -1846,8 +1941,11 @@ export const runOutline = (
 
   const phasesEntered = new Map(phases.toReversed().map(({ title, enteredAt }) => [title, Date.parse(enteredAt)]))
   const scope: Scope = { settled, firsts: inOrder, failures, phasesEntered }
+  const drafts = yield* overlayScope(outline, entries, records, scope, '', settled, ending)
 
-  return stripped(overlayScope(outline, entries, records, scope, '', settled, ending))
+  yield
+
+  return stripped(drafts)
 }
 
 /** The phase that holds each node `apart` took out of one. */

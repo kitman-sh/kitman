@@ -30,6 +30,8 @@ export type ForgeTokenRequest = {
   readonly purpose?: ForgeAccessPurpose | undefined
   /** Refuses the request where only the connection's own token would serve it. */
   readonly narrowOnly?: boolean
+  /** A push may change workflow files, as a person allowed the Run. */
+  readonly workflows?: boolean
 }
 
 interface ForgeTokensValue {
@@ -323,7 +325,12 @@ export const ForgeTokensLive = Layer.effect(
             connection,
             request.purpose === undefined
               ? undefined
-              : { owner: binding.owner, name: binding.name, contents: request.purpose === 'push' ? 'write' : 'read' }
+              : {
+                  owner: binding.owner,
+                  name: binding.name,
+                  contents: request.purpose === 'push' ? 'write' : 'read',
+                  ...(request.purpose === 'push' && request.workflows === true ? { workflows: true } : undefined)
+                }
           )
 
           return token

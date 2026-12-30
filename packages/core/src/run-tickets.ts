@@ -137,7 +137,7 @@ const endedAtOf = (nodes: readonly RunGraphNode[], last: RunVisit) =>
 /** A ticket's outcome so far, and whether nothing more can change it. */
 const reachedOf = (key: string, nodes: readonly RunGraphNode[], visits: readonly RunVisit[]) => {
   const built = visits.findLast(visit => isVisitOf(`ticketBuilt[${key}]`, visit.name))
-  const retried = visits.findLast(visit => isVisitOf(`retried[${key}]`, visit.name))
+  const retried = visits.findLast(visit => isVisitOf(`retried[${key}]`, visit.name) && visit.outcome !== 'RetryBehind')
   const retrying = nodes.some(node => isInVisitOf(`retried[${key}]`, node))
   const last = retried ?? (retrying ? undefined : built)
 
@@ -152,7 +152,8 @@ const reachedOf = (key: string, nodes: readonly RunGraphNode[], visits: readonly
 
 /**
  * A Plan Run's tickets in their waves, each with its state, once it implements them: the tickets are those its `filed`
- * visit took, and a ticket's state is its `ticketBuilt` and `retried` visits' and their Steps'. None for another Run.
+ * visit took, and a ticket's state is its `ticketBuilt` and `retried` visits' and their Steps', and `ticketBased`'s
+ * while it waits for its blockers. None for another Run.
  */
 export const runTickets = (
   run: Pick<Run, 'status'>,
@@ -170,7 +171,7 @@ export const runTickets = (
 
   const ticketOf = ({ key, title, blockedBy }: FiledTicket): RunGraphTicket => {
     const own = nodes
-      .filter(node => isInVisitOf(`ticketBuilt[${key}]`, node) || isInVisitOf(`retried[${key}]`, node))
+      .filter(node => ['ticketBased', 'ticketBuilt', 'retried'].some(step => isInVisitOf(`${step}[${key}]`, node)))
       .toSorted((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt))
 
     const reached = reachedOf(key, own, visits)

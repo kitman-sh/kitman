@@ -4,9 +4,10 @@ import { and, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { MissionCompletion, MissionEvents, type MissionCompletedBy, type MissionStanding } from '../application'
-import { gateReady, missionDone, MissionId, TaskId, UserId, VisionId } from '../domain'
+import { gateReady, missionDone, missionEndedReason, MissionId, TaskId, UserId, VisionId } from '../domain'
 import { currentDate } from '../application/clock'
 import { TasksDb } from './db'
+import { makeDeliveryGrants } from './delivery-grants'
 import { makeTaskDeliveryRepository } from './task-delivery-repository'
 import { announceSettings } from './task-live'
 
@@ -15,6 +16,7 @@ export const makeMissionCompletion = Effect.gen(function* () {
   const db = yield* TasksDb
   const deliveries = yield* makeTaskDeliveryRepository
   const events = yield* MissionEvents
+  const deliveryGrants = yield* makeDeliveryGrants
 
   // Event waits first: a Task change holds them before it settles, and recording mission.completed takes them.
   const lock = (workspaceId: string) =>
@@ -154,6 +156,8 @@ export const makeMissionCompletion = Effect.gen(function* () {
         .returning({ workspaceId: missions.workspaceId, visionId: missions.visionId, revision: missions.revision })
 
       if (completed === undefined) return undefined
+
+      yield* deliveryGrants.revokeDeliveryGrant(missionId, { reason: missionEndedReason, at })
 
       yield* events.completed({
         workspaceId: completed.workspaceId,

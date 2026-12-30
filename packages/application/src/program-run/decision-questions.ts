@@ -230,9 +230,12 @@ export const dueUnansweredOption = (row: QuestionRow, now: Date) =>
     ? row.unansweredJson.applies
     : undefined
 
-/** Whether the Question's asker can act on a drafted option: an agent always, code only when it declares `drafts`. */
-export const acceptsDrafts = (row: Pick<QuestionRow, 'stepAttemptId' | 'draftsJson'>) =>
-  row.stepAttemptId !== null || row.draftsJson !== null
+/**
+ * Whether the Question's asker can act on a drafted option: an agent always, code only when it declares `drafts`, and
+ * Kitman never, when it asks about a Step's refused push.
+ */
+export const acceptsDrafts = (row: Pick<QuestionRow, 'stepAttemptId' | 'refusedPush' | 'draftsJson'>) =>
+  (row.stepAttemptId !== null && row.refusedPush === null) || row.draftsJson !== null
 
 /** The option an answer picks among those drafted in the Question's conversation, whole; undefined for any other. */
 export const draftedAnswerOf = (

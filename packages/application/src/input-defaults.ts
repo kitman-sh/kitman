@@ -17,7 +17,7 @@ import {
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { formerWhenClauseName, whenClauseName } from '@kitman/core/kit-declarations'
-import { loopInputDefaults, missions, tasks, teams } from '@kitman/db'
+import { loopInputDefaults, missions, type runs, tasks, teams } from '@kitman/db'
 import { readableMission, readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, eq, isNull, or, sql } from 'drizzle-orm'
 import { Compile } from 'typebox/schema'
@@ -250,6 +250,23 @@ export const defaultedInput = (
     }
 
     return { input: resolved.input, sources: resolved.sources }
+  })
+
+/** The Loop-wide Input Default for each field of `loop` a Child Run of `run` takes where its call gives none. */
+export const childInputDefaults = (tx: Reader, run: typeof runs.$inferSelect, loop: string) =>
+  Effect.gen(function* () {
+    const { workspaceId } = run
+
+    const projectId = yield* missionOf(
+      tx,
+      { workspaceId, taskId: run.taskId ?? undefined, requestedByUserId: undefined },
+      {},
+      {}
+    )
+
+    const defaults = yield* inputDefaultsFor(tx, { workspaceId, teamId: run.teamId ?? undefined, projectId }, loop)
+
+    return resolveInputDefaults({ schema: {}, own: {}, defaults }).input
   })
 
 /** The Input fields a Loop-wide Input Default sets for a Run a person starts here, so it need not give them. */

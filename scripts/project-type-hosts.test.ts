@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { EnvironmentDefaultHosts } from '@kitman/core/agent-sandbox-policy'
 import * as Effect from 'effect/Effect'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as FileSystem from 'effect/FileSystem'
@@ -163,6 +164,21 @@ test.each([
     'the first failure when none is of a connection',
     'npm error Exit\nnpm error A complete log is elsewhere',
     'npm error Exit'
+  ],
+  [
+    'the request that Gradle could not make, and not the reset below it',
+    "> Could not GET 'https://tools.test/a.pom'.\n> Connection reset\nBUILD FAILED in 32s",
+    "> Could not GET 'https://tools.test/a.pom'."
+  ],
+  [
+    'what follows the heading Gradle puts above every failure',
+    "FAILURE: Build failed with an exception.\n- Plugin Repositories (could not resolve plugin artifact 'a')\nBUILD FAILED in 15s",
+    "- Plugin Repositories (could not resolve plugin artifact 'a')"
+  ],
+  [
+    'an exception, and not the end of its stack trace',
+    'Exception in thread "main" javax.net.ssl.SSLHandshakeException: Remote host terminated the handshake\nat a.b(C.java:1)\n... 11 more',
+    'Exception in thread "main" javax.net.ssl.SSLHandshakeException: Remote host terminated the handshake'
   ]
 ])('quotes %s', (_, says, failure) =>
   Effect.runPromise(find({ install: reaches => reaches('tools.test') }, { says: () => says })).then(({ needed }) => {
@@ -292,6 +308,64 @@ test('the page is the one its files give, and has every type', () =>
 
     for (const { title } of projectTypes.values()) expect(page).toContain(`## ${title}\n`)
   }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise))
+
+/** Hosts that serve only the image layers of a registry, by that registry: of no use without it. */
+const layerHosts = new Map([['pkg-containers.githubusercontent.com', 'ghcr.io']])
+
+/**
+ * Hosts that a download names in place of another, by that other, depending on where it is asked. The types ran in one
+ * place and never met them: Docker Hub sent GitHub's runners to this one for some layers.
+ */
+const standIns = new Map([
+  ['docker-images-prod.s3.dualstack.us-east-1.amazonaws.com', 'production.cloudfront.docker.com']
+])
+
+test('EnvironmentDefaultHosts has what the types need, in the groups of the page, and nothing else', () =>
+  Effect.gen(function* () {
+    const results = yield* readResults(projectTypesDirectory)
+    const needed = results.flatMap(({ addresses }) => addresses)
+    const listed = EnvironmentDefaultHosts.flatMap(({ group, hosts }) => hosts.map(entry => ({ group, ...entry })))
+    const names = listed.map(({ host }) => host)
+
+    const installsWith = (host: string) =>
+      needed.some(({ address, neededBy }) => address === host && neededBy === 'install')
+
+    const isOfNoUse = (host: string) => {
+      const registry = layerHosts.get(host)
+
+      return registry !== undefined && !names.includes(registry)
+    }
+
+    // The types only install what they have locked; a note that starts with a host says when a change to that needs it.
+    const neededByChanges = results
+      .flatMap(({ notes }) => notes)
+      .flatMap(note => /^`([^`]+)`.*\badds or updates\b/su.exec(note)?.[1] ?? [])
+
+    const required = [
+      ...needed
+        .filter(({ address, uploads }) => !isOfNoUse(address) && (uploads === undefined || installsWith(address)))
+        .map(({ address }) => address),
+      ...neededByChanges
+    ]
+
+    expect(neededByChanges).not.toEqual([])
+    expect(required.filter(host => !names.includes(host))).toEqual([])
+    expect(names.filter(isOfNoUse)).toEqual([])
+    expect([...standIns.keys()].filter(host => !names.includes(host))).toEqual([])
+    expect(names).toEqual([...new Set(names)])
+
+    for (const { host, group, takesUploads } of listed) {
+      const facts = needed.find(({ address }) => address === (standIns.get(host) ?? host))
+
+      if (facts === undefined) expect(neededByChanges).toContain(host)
+      else expect({ host, group }).toEqual({ host, group: facts.class })
+
+      expect({ host, hasReason: takesUploads !== undefined }).toEqual({ host, hasReason: facts?.uploads !== undefined })
+
+      if (takesUploads !== undefined) expect({ host, installs: installsWith(host) }).toEqual({ host, installs: true })
+      expect(usageDataAddresses).not.toContain(host)
+    }
+  }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 
 test('a page marks uploads, wildcards and usage data, and says why a step cannot pass', () =>
   Effect.gen(function* () {

@@ -5,6 +5,7 @@ import {
   type Runner,
   type RunnerCredentialProvisionInput
 } from '@kitman/core'
+import { hmacSha256 } from '@kitman/core/crypto'
 import { decodeJsonString, encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
@@ -65,6 +66,11 @@ export function readRunnerCredentialFile(path: string) {
 
     return { apiUrl: file.apiUrl, runnerId: file.runnerId, credential: file }
   })
+}
+
+/** The key a Runner signs its notes in an Environment with: the same after a restart, and telling nothing of the credential. */
+export function runnerNoteKey({ privateKeyJwk }: StoredAgentCredential) {
+  return hmacSha256(encodeJsonStringSync(privateKeyJwk), 'kitman-environment-notes.v1', 'base64url')
 }
 
 /** Whether the server accepts this machine's stored credential for Runner `runnerId`, asked with its first heartbeat. */

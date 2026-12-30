@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
 import {
   actionsOfJournal,
+  type ArtifactRequest,
   capabilitiesOf,
+  type RunArtifactRead,
+  RunArtifactStep,
   scriptedFailure,
   type StepRecord,
   testLoop,
@@ -261,6 +264,488 @@ describe('pm on a Vision', () => {
 
     expect(ran.result).toEqual(expect.objectContaining({ value: expect.objectContaining({ status: 'completed' }) }))
     expect(ran.childRuns.map(child => child.status)).toEqual(['completed'])
+  })
+
+  it('starts a new Child Run for an active Mission whose Child Run failed, and claims the Mission for it', async () => {
+    const end = visionStatus('active', 'canceled')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        missions: { missions: [mission('m-1', 'active', { visionId })], cursor: 0 },
+        'events:2': { events: [end], cursor: end.sequence }
+      },
+      childSettlements: {
+        'mission:m-1': { status: 'failed', failure: { summary: 'Its program crashed', code: 'ProgramCrashed' } }
+      }
+    })
+
+    const requested = (kind: string) =>
+      ran.hostRequests.filter(asked => asked.kind === kind).map(({ request }) => request)
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.childRuns.map(child => child.status)).toEqual(['failed', 'canceled'])
+    expect(requested('start_child')).toEqual([
+      expect.objectContaining({ loop: 'pm-mission', input: expect.objectContaining({ missionId: 'm-1' }) }),
+      expect.objectContaining({ loop: 'pm-mission', input: expect.objectContaining({ missionId: 'm-1' }) })
+    ])
+    expect(requested('claim_mission_pm')).toEqual(
+      ran.childRuns.map(child => ({ missionId: 'm-1', childRunId: child.runId }))
+    )
+  })
+
+  const crashed = (settlement: { readonly handledThrough?: number; readonly newerVersion?: string } = {}) => ({
+    status: 'failed' as const,
+    failure: { summary: 'Its program crashed 5 times: a Step was too large to keep' },
+    ...settlement
+  })
+
+  const startsOf = (ran: Awaited<ReturnType<typeof run>>) =>
+    ran.hostRequests.filter(asked => asked.kind === 'start_child').map(({ request }) => request)
+
+  const drivenFrom = (after: number) =>
+    expect.objectContaining({ loop: 'pm-mission', input: { missionId: 'm-1', after } })
+
+  const questionsOf = (ran: Awaited<ReturnType<typeof run>>) => ran.steps.filter(step => step.kind === 'open_question')
+
+  /** A read that hands the PM the settlement of its Child Run, as its own Event does. */
+  const settledEvent = (step: string, status: string, failure?: { readonly summary: string }) =>
+    event('run.settled', {
+      runId: childOf('m-1', step),
+      parentRunId: 'test-run',
+      loop: 'pm-mission',
+      status,
+      ...(failure === undefined ? undefined : { failure })
+    })
+
+  const active = { missions: [mission('m-1', 'active', { visionId })], cursor: 0 }
+
+  it('starts the new Child Run after the last Event the failed one dealt with, and records the failure and the start', async () => {
+    const end = visionStatus('active', 'canceled')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: { missions: active, 'events:2': { events: [end], cursor: end.sequence } },
+      childSettlements: { 'mission:m-1': crashed({ handledThrough: 42 }) }
+    })
+
+    expect(startsOf(ran)).toEqual([drivenFrom(0), drivenFrom(42)])
+
+    const actions = workActionsOf(ran.journal.activities).map(({ entry }) => entry)
+
+    expect(actions.map(({ kind }) => kind)).toEqual(['child_started', 'child_failed', 'child_started', 'child_stopped'])
+    expect(actions[1]).toMatchObject({
+      subject: { type: 'mission', id: 'm-1' },
+      failure: { runId: childOf('m-1'), summary: 'Its program crashed 5 times: a Step was too large to keep' }
+    })
+    expect(actions[2]?.fact).toMatchObject({
+      kind: 'child_started',
+      missionId: 'm-1',
+      cause: {
+        kind: 'child-failed',
+        runId: childOf('m-1'),
+        detail: 'Its program crashed 5 times: a Step was too large to keep'
+      }
+    })
+  })
+
+  it('starts a Child Run each time the failed one got further than the one before', async () => {
+    const end = visionStatus('active', 'canceled')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: { missions: active, 'events:3': { events: [end], cursor: end.sequence } },
+      childSettlements: {
+        'mission:m-1': crashed({ handledThrough: 42 }),
+        'mission:m-1#2': crashed({ handledThrough: 43 })
+      }
+    })
+
+    expect(startsOf(ran)).toEqual([drivenFrom(0), drivenFrom(42), drivenFrom(43)])
+    expect(questionsOf(ran)).toEqual([])
+  })
+
+  it('starts no third Child Run when the second got no further, and tells its person once, with the cause', async () => {
+    const end = visionStatus('active', 'canceled')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: { missions: active, 'events:6': { events: [end], cursor: end.sequence } },
+      childSettlements: {
+        'mission:m-1': crashed({ handledThrough: 42 }),
+        'mission:m-1#2': crashed({ handledThrough: 42 })
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(startsOf(ran)).toEqual([drivenFrom(0), drivenFrom(42)])
+    expect(questionsOf(ran)).toHaveLength(1)
+
+    const asked = ran.hostRequests.filter(({ kind }) => kind === 'open_question').map(({ request }) => request)
+
+    expect(asked).toEqual([
+      expect.objectContaining({
+        prompt: expect.stringContaining('Its program crashed 5 times: a Step was too large to keep'),
+        recommended: 'Wait for a new version'
+      })
+    ])
+    expect(actionKinds(ran.journal.activities)).toContain('child_given_up m-1')
+  })
+
+  it('starts a Child Run it gave up on again once its Loop has a newer version, though no Event wakes it', async () => {
+    const end = visionStatus('active', 'canceled')
+    const given = childOf('m-1', 'mission:m-1#2')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        missions: active,
+        [`child_version:${given}:2:3`]: {
+          runId: given,
+          loop: 'pm-mission',
+          status: 'failed',
+          newerVersion: '1.1.0'
+        },
+        'events:4': { events: [end], cursor: end.sequence }
+      },
+      childSettlements: {
+        'mission:m-1': crashed({ handledThrough: 42 }),
+        'mission:m-1#2': crashed({ handledThrough: 42 })
+      }
+    })
+
+    expect(startsOf(ran)).toEqual([drivenFrom(0), drivenFrom(42), drivenFrom(42)])
+    expect(ran.childRuns.map(child => child.status)).toEqual(['failed', 'failed', 'canceled'])
+    expect(
+      workActionsOf(ran.journal.activities).flatMap(({ entry: { fact } }) =>
+        fact?.kind === 'child_started' ? [fact.cause] : []
+      )
+    ).toContainEqual({ kind: 'newer-version', version: '1.1.0' })
+
+    const waited = ran.hostRequests.filter(({ kind }) => kind === 'next_events').map(({ request }) => request)
+
+    expect(waited[2]).toEqual(expect.objectContaining({ until: expect.any(String) }))
+  })
+
+  it('follows the same Child Runs when a version move has it read every Event again at once', async () => {
+    const onNewer = 'mission:m-1:after:2:1.1.0'
+    const givenUpOn = childOf('m-1', 'mission:m-1#2')
+    const end = { ...visionStatus('active', 'canceled'), sequence: 5 }
+
+    const script = {
+      input: { visionId },
+      hostSteps: {
+        missions: active,
+        [`child_version:${givenUpOn}:2:3`]: {
+          runId: givenUpOn,
+          loop: 'pm-mission',
+          status: 'failed',
+          newerVersion: '1.1.0'
+        }
+      }
+    }
+
+    const ran = await run({
+      ...script,
+      hostSteps: { ...script.hostSteps, 'events:6': { events: [end], cursor: end.sequence } },
+      childSettlements: { 'mission:m-1': crashed(), 'mission:m-1#2': crashed(), [onNewer]: crashed() }
+    })
+
+    expect(startedSteps(ran)).toEqual(['mission:m-1', 'mission:m-1#2', onNewer])
+    expect(questionsOf(ran)).toHaveLength(2)
+
+    const moved = {
+      ...ran.journal,
+      activities: Object.fromEntries(
+        Object.entries(ran.journal.activities).filter(([name]) => !name.startsWith('next_events'))
+      )
+    }
+
+    // As the first Run recorded them; between the last two it withdrew its first Question.
+    const history = [
+      ['mission:m-1', 1],
+      ['mission:m-1#2', 2],
+      [onNewer, 4]
+    ] as const
+
+    const settled = history.map(([step, at]) => ({ ...settledEvent(step, 'failed'), sequence: at }))
+
+    const replayed = await run({ ...script, journal: moved, recordedEvents: [...settled, end] })
+
+    expect(replayed.result).toEqual(ran.result)
+    expect(startedSteps(replayed)).toEqual(startedSteps(ran))
+    expect(questionsOf(replayed).map(({ name }) => name)).toEqual(questionsOf(ran).map(({ name }) => name))
+    expect(replayed.steps.filter(({ kind }) => kind === 'stop_child')).toEqual([])
+  })
+
+  it('withdraws its Question once the Child Run is started again, and as its Mission is canceled', async () => {
+    const given = childOf('m-1', 'mission:m-1#2')
+    const twiceFailed = { 'mission:m-1': crashed(), 'mission:m-1#2': crashed() }
+
+    const withdrawn = (ran: Awaited<ReturnType<typeof run>>) =>
+      ran.steps.filter(step => step.kind === 'withdraw_question').map(step => step.name)
+
+    const released = await run({
+      input: { visionId },
+      hostSteps: {
+        missions: active,
+        [`child_version:${given}:2:3`]: { runId: given, loop: 'pm-mission', status: 'failed', newerVersion: '1.1.0' },
+        'events:5': { events: [visionStatus('active', 'canceled')], cursor: sequence }
+      },
+      childSettlements: twiceFailed
+    })
+
+    expect(withdrawn(released)).toEqual([`withdraw:test-question/ask_child_failed:${given}`])
+
+    const canceled = await run({
+      input: { visionId },
+      hostSteps: {
+        missions: active,
+        'events:3': { events: [statusChanged('m-1', 'active', 'canceled')], cursor: sequence },
+        'events:4': { events: [visionStatus('active', 'canceled')], cursor: sequence }
+      },
+      childSettlements: twiceFailed
+    })
+
+    expect(withdrawn(canceled)).toEqual([`withdraw:test-question/ask_child_failed:${given}`])
+  })
+
+  it('tries a newer version Kitman refuses once, and records why', async () => {
+    const end = visionStatus('active', 'canceled')
+    const given = childOf('m-1', 'mission:m-1#2')
+    const newer = { runId: given, loop: 'pm-mission', status: 'failed', newerVersion: '1.1.0' }
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        missions: active,
+        [`child_version:${given}:2:3`]: newer,
+        [`child_version:${given}:2:4`]: newer,
+        'mission:m-1:after:2:1.1.0': scriptedFailure('It needs a secret that is not set'),
+        'events:6': { events: [end], cursor: end.sequence }
+      },
+      childSettlements: { 'mission:m-1': crashed(), 'mission:m-1#2': crashed() }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(startedSteps(ran).filter(step => step.includes(':after:'))).toHaveLength(1)
+    expect(
+      workActionsOf(ran.journal.activities)
+        .map(({ entry }) => entry)
+        .filter(({ kind }) => kind === 'child_not_started')
+    ).toEqual([expect.objectContaining({ reason: expect.stringContaining('It needs a secret that is not set') })])
+  })
+
+  it('looks for a newer version no more than every 30 minutes, also after a long pause', async () => {
+    const end = visionStatus('active', 'canceled')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: { missions: active, 'events:5': { events: [end], cursor: end.sequence } },
+      childSettlements: { 'mission:m-1': crashed(), 'mission:m-1#2': crashed() }
+    })
+
+    const untils = ran.hostRequests
+      .filter(({ kind }) => kind === 'next_events')
+      .flatMap(({ request }) =>
+        Option.toArray(Schema.decodeUnknownOption(Schema.Struct({ until: Schema.String }))(request))
+      )
+      .map(({ until }) => Date.parse(until))
+
+    expect(untils.length).toBeGreaterThan(1)
+    expect(untils.every(until => until > Date.now() + 25 * 60 * 1000)).toBe(true)
+  })
+
+  it('starts a Child Run again after one that failed another way, but not after the same way or a third', async () => {
+    const failing = (code: string) => ({ status: 'failed' as const, failure: { code } })
+
+    const failingAs = (...codes: readonly string[]) =>
+      run({
+        input: { visionId },
+        hostSteps: {
+          missions: active,
+          'events:8': { events: [visionStatus('active', 'canceled')], cursor: sequence }
+        },
+        childSettlements: Object.fromEntries(
+          codes.map((code, index) => [index === 0 ? 'mission:m-1' : `mission:m-1#${index + 1}`, failing(code)])
+        )
+      })
+
+    const outage = await failingAs('RunnerStopped', 'RunnerUpdated')
+
+    expect(startsOf(outage)).toHaveLength(3)
+    expect(questionsOf(outage)).toEqual([])
+
+    const stopped = await failingAs('RunnerStopped', 'RunnerStopped')
+
+    expect(startsOf(stopped)).toHaveLength(2)
+    expect(questionsOf(stopped)).toHaveLength(1)
+
+    const ever = await failingAs('RunnerStopped', 'RunnerUpdated', 'ProgramCrashed')
+
+    expect(startsOf(ever)).toHaveLength(3)
+    expect(questionsOf(ever)).toHaveLength(1)
+  })
+
+  it('counts a start after its Mission was paused and resumed as one more in place of the failed one', async () => {
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        missions: active,
+        'events:3': { events: [statusChanged('m-1', 'active', 'paused')], cursor: 2 },
+        'events:4': { events: [statusChanged('m-1', 'paused', 'active')], cursor: 2 },
+        'events:8': { events: [visionStatus('active', 'canceled')], cursor: sequence }
+      },
+      childSettlements: { 'mission:m-1': crashed(), 'mission:m-1#2': crashed(), 'mission:m-1#3': crashed() }
+    })
+
+    expect(startedSteps(ran)).toEqual(['mission:m-1', 'mission:m-1#2', 'mission:m-1#3'])
+    expect(questionsOf(ran)).toHaveLength(2)
+    expect(ran.steps.filter(step => step.kind === 'withdraw_question')).toHaveLength(1)
+  })
+
+  it('tells its person when Kitman refuses to read the Mission of a failed Child Run', async () => {
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        missions: active,
+        [`failed_mission:${childOf('m-1')}:1`]: scriptedFailure('The Mission is not readable now'),
+        'events:3': { events: [visionStatus('active', 'canceled')], cursor: sequence }
+      },
+      childSettlements: { 'mission:m-1': crashed() }
+    })
+
+    expect(startedSteps(ran)).toEqual(['mission:m-1'])
+    expect(actionKinds(ran.journal.activities)).toContain('child_given_up m-1')
+    expect(questionsOf(ran)).toHaveLength(1)
+  })
+
+  it('stops a failed Child Run a person resumed when its Mission has another PM by then', async () => {
+    const failed = settledEvent('mission:m-1', 'failed')
+    const key = `${childOf('m-1')}:${failed.sequence}`
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        missions: active,
+        [`child_result:${key}`]: { runId: childOf('m-1'), loop: 'pm-mission', status: 'running' },
+        [`claim:${key}`]: scriptedFailure('Another PM drives it', 'not_the_pm')
+      },
+      recordedEvents: [failed, visionStatus('active', 'canceled')]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.steps.filter(step => step.kind === 'stop_child').map(step => step.name)).toEqual([`stop:${key}`])
+  })
+
+  it('starts a Child Run it gave up on again when its person says so', async () => {
+    const end = visionStatus('active', 'canceled')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: { missions: active, 'events:4': { events: [end], cursor: end.sequence } },
+      childSettlements: { 'mission:m-1': crashed(), 'mission:m-1#2': crashed() },
+      answers: { [`ask_child_failed:${childOf('m-1', 'mission:m-1#2')}`]: 'Start it again now' }
+    })
+
+    expect(startsOf(ran)).toEqual([drivenFrom(0), drivenFrom(0), drivenFrom(0)])
+    expect(ran.childRuns.map(child => child.status)).toEqual(['failed', 'failed', 'canceled'])
+  })
+
+  it("starts a Child Run for a Mission whose Child Run failed on an earlier version, at the PM's next turn", async () => {
+    const before = await run({
+      input: { visionId },
+      hostSteps: { missions: active },
+      recordedEvents: [visionStatus('active', 'canceled')]
+    })
+
+    // What that version journaled up to the failure; moving to this one takes its Event reads out.
+    const kept = Object.entries(before.journal.activities).filter(([name]) =>
+      /^(list_missions|start_child|claim_mission_pm|mission_catch_up|action\/child_started)/.test(name)
+    )
+
+    const failed = settledEvent('mission:m-1', 'failed', { summary: 'Its program crashed' })
+
+    const ran = await run({
+      input: { visionId },
+      journal: { ...before.journal, activities: Object.fromEntries(kept), deferreds: {} },
+      hostSteps: {
+        [`child_result:${childOf('m-1')}:${failed.sequence}`]: {
+          runId: childOf('m-1'),
+          loop: 'pm-mission',
+          status: 'failed',
+          handledThrough: 77
+        }
+      },
+      recordedEvents: [failed, visionStatus('active', 'canceled')]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(startsOf(ran)).toEqual([drivenFrom(77)])
+    expect(ran.steps.filter(step => step.kind === 'claim_mission_pm').map(step => step.name)).toContain(
+      'claim:mission:m-1#2'
+    )
+  })
+
+  it('starts no Child Run again when it was canceled, or its Mission completed', async () => {
+    const canceled = await run({
+      input: { visionId },
+      hostSteps: { missions: active },
+      recordedEvents: [settledEvent('mission:m-1', 'canceled'), visionStatus('active', 'canceled')]
+    })
+
+    expect(startedSteps(canceled)).toEqual(['mission:m-1'])
+    expect(actionKinds(canceled.journal.activities)).toEqual(['child_started m-1'])
+
+    const completed = await run({
+      input: { visionId },
+      hostSteps: { missions: active },
+      recordedEvents: [settledEvent('mission:m-1', 'completed'), visionStatus('active', 'canceled')]
+    })
+
+    expect(startedSteps(completed)).toEqual(['mission:m-1'])
+
+    const failed = settledEvent('mission:m-1', 'failed')
+
+    const failedAfterwards = await run({
+      input: { visionId },
+      hostSteps: {
+        missions: active,
+        [`child_result:${childOf('m-1')}:${failed.sequence}`]: {
+          runId: childOf('m-1'),
+          loop: 'pm-mission',
+          status: 'failed'
+        },
+        [`failed_mission:${childOf('m-1')}:${failed.sequence}`]: {
+          ...mission('m-1', 'completed', { visionId }),
+          may: { updateTargetDate: false, moveGateToPickup: false }
+        }
+      },
+      recordedEvents: [failed, visionStatus('active', 'canceled')]
+    })
+
+    expect(startedSteps(failedAfterwards)).toEqual(['mission:m-1'])
+  })
+
+  it('drives on with a failed Child Run a person resumed, and starts no other', async () => {
+    const failed = settledEvent('mission:m-1', 'failed')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        missions: active,
+        [`child_result:${childOf('m-1')}:${failed.sequence}`]: {
+          runId: childOf('m-1'),
+          loop: 'pm-mission',
+          status: 'running'
+        }
+      },
+      recordedEvents: [failed, visionStatus('active', 'canceled')]
+    })
+
+    expect(startedSteps(ran)).toEqual(['mission:m-1'])
+    expect(ran.steps.filter(step => step.kind === 'claim_mission_pm')).toHaveLength(2)
+    expect(ran.childRuns.map(child => child.status)).toEqual(['canceled'])
   })
 })
 
@@ -653,6 +1138,23 @@ describe('pm and Runs that fail on a Runner host', () => {
     ])
   })
 
+  it('leaves the Task of a partial Run to the unsettled Run it has when Kitman refuses its Conductor', async () => {
+    const first = hostFailed('build-1', 'm-1')
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...twoMissions,
+        'conductor_host:land-2:1': scriptedFailure('TSK-2 already has Run build-9', 'task_run_unsettled'),
+        ...thenRead(answered(askedAbout(first), hostFixed))
+      },
+      recordedEvents: [first, hostPartial('land-2', 'm-2', { changeRequestId: 'cr-2', taskId: 'task-2' })]
+    })
+
+    expect(actionKinds(ran.journal.activities)).toContain('not_needed land-2')
+    expect(actionKinds(ran.journal.activities)).not.toContain('not_retried land-2')
+  })
+
   it('names no Child Run: its parent reports the host cause as its own', async () => {
     const ran = await run({
       input: { visionId },
@@ -688,6 +1190,32 @@ describe('pm and Runs that fail on a Runner host', () => {
     expect(prompts(ran)).toHaveLength(1)
     expect(prompts(ran)[0]).toContain('failed 2 Runs on its host: its disk is full')
     expect(prompts(ran)[0]).toContain('build-1, build-2')
+  })
+
+  it('says how many failed Runs it did not catch up on when one read does not hold them all', async () => {
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...twoMissions,
+        'host_catch_up:mission:m-1': {
+          failedRuns: [],
+          openQuestions: [],
+          omitted: { failedRuns: 7, openQuestions: 0 }
+        },
+        'host_catch_up:mission:m-2': {
+          failedRuns: [],
+          openQuestions: [],
+          omitted: { failedRuns: 0, openQuestions: 3 }
+        }
+      },
+      recordedEvents: [visionStatus('active', 'canceled')]
+    })
+
+    expect(
+      workActionsOf(ran.journal.activities).flatMap(({ entry }) =>
+        entry.kind === 'not_caught_up' ? [[entry.subject?.id, entry.reason]] : []
+      )
+    ).toEqual([['m-1', expect.stringMatching(/: 7 failed Runs$/u)]])
   })
 
   it('retries once, from the attempt that failed, each Run its Question named after a person says the host is fixed', async () => {
@@ -1520,6 +2048,553 @@ describe('pm planning an accepted Mission', () => {
     expect(activations(ran)).toEqual([`activate:m-1:${retryRunId}`])
   })
 
+  const openConcern = 'api bundles two domains'
+
+  /** A PM whose Plan Run fails with `code`, its lead then answering Plan again. */
+  const replannedAfter = (code: string, hostSteps: NonNullable<Parameters<typeof testLoop>[1]['hostSteps']> = {}) => {
+    const question = `plan_again:m-1:${planRunId}`
+
+    return run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        ...withGate(planRunId, null),
+        [`replan:test-question/${question}`]: read('m-1'),
+        'proposal:m-1#2': revision,
+        ...endingAt(5),
+        ...hostSteps
+      },
+      answers: { [question]: 'Plan again' },
+      childSettlements: {
+        'plan:m-1#1': { status: 'failed', failure: { summary: `${code}: Still raised: ${openConcern}`, code } }
+      },
+      recordedEvents: [acceptance]
+    })
+  }
+
+  const planInputs = (ran: Awaited<ReturnType<typeof run>>) =>
+    ran.startedRuns.map(
+      ({ request }) =>
+        Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Record(Schema.String, Schema.Json) }))(request).input
+    )
+
+  /** How a Plan Run failed; `open` is how many concerns its kept plan leaves, none when it kept no plan. */
+  type FailedPlan = { readonly code: string; readonly open?: number }
+
+  const runnerStopped: FailedPlan = { code: 'RunnerStopped' }
+
+  const notConverging = (open?: number): FailedPlan => ({
+    code: 'ReviewNotConverging',
+    ...(open === undefined ? undefined : { open })
+  })
+
+  const keptPlanWith = (open: number) => ({
+    artifact: {
+      artifactId: 'kept',
+      title: 'In plan review: Carts',
+      text: openConcern,
+      data: {
+        missionId: 'm-1',
+        asked: 'A buyer can save a cart.',
+        plan: {
+          title: 'Carts',
+          spec: 'Buyers save a cart.',
+          tickets: [
+            {
+              key: 'api',
+              title: 'Save carts',
+              body: 'Store them.',
+              promise: 'A cart is kept',
+              outOfScope: [],
+              acceptanceCriteria: ['A saved cart is there on the next visit'],
+              blockedBy: []
+            }
+          ],
+          uiWork: { level: 'none', reason: 'Only the API changes' },
+          outOfScope: [],
+          afterMerge: []
+        },
+        concerns: Array.from({ length: open }, (_, index) => ({
+          id: `c${index + 1}`,
+          ticket: 'api',
+          concern: openConcern
+        }))
+      }
+    }
+  })
+
+  const keptPlan = keptPlanWith(1)
+
+  const keptPlanStep = (runId: string) => `keptPlanRead[${runId}]/kept-plan`
+
+  const reasonsGiven = (ran: Awaited<ReturnType<typeof run>>) =>
+    ran.openedQuestions.map(question => question.request.pm?.reason)
+
+  const goesOn = 'A new Plan Run goes on from the last plan kept and any concerns still open on it.'
+
+  const startsOver = 'A new Plan Run starts over from the accepted Proposal.'
+
+  /** A PM whose nth Plan Run, `plan-run-n`, fails as the nth of `failures` says; one more runs on until the PM ends. */
+  const failingPlans = (
+    failures: readonly FailedPlan[],
+    script: Partial<Parameters<typeof testLoop>[1]> = {},
+    endsAt = failures.length + 2
+  ) => {
+    const runs = [...failures, undefined].map((failed, index) => ({
+      failed,
+      n: index + 1,
+      runId: `plan-run-${index + 1}`
+    }))
+
+    return run({
+      input: { visionId },
+      attended: true,
+      recordedEvents: [acceptance],
+      ...script,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        ...Object.assign(
+          {},
+          ...runs.map(({ failed, n, runId }) => ({
+            [`proposal:m-1#${n}`]: revision,
+            [`plan:m-1#${n}`]: { runId, status: 'running' },
+            ...withGate(runId, null),
+            ...(failed?.open === undefined ? undefined : { [keptPlanStep(runId)]: keptPlanWith(failed.open) })
+          }))
+        ),
+        ...endingAt(endsAt),
+        ...script.hostSteps
+      },
+      childSettlements: Object.fromEntries(
+        failures.map(({ code }, index) => [
+          `plan:m-1#${index + 1}`,
+          { status: 'failed' as const, failure: { summary: `${code}: Still raised: ${openConcern}`, code } }
+        ])
+      )
+    })
+  }
+
+  const prompted = (ran: Awaited<ReturnType<typeof run>>) => ran.openedQuestions.map(({ request }) => request.prompt)
+
+  const plannedFrom = (ran: Awaited<ReturnType<typeof run>>) => planInputs(ran).map(input => input.fromPlanRunId)
+
+  it('plans again from the last revised plan, without a Question, when plan review did not converge', async () => {
+    const ran = await failingPlans([notConverging(3)])
+    const [first, again] = planInputs(ran)
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(asks(ran)).toEqual([])
+    expect(planInputs(ran)).toHaveLength(2)
+    expect(first).not.toHaveProperty('fromPlanRunId')
+    expect(again).toEqual({ ...first, fromPlanRunId: 'plan-run-1' })
+  })
+
+  it('plans again from the plan a Plan Run kept before its Runner stopped, without a Question', async () => {
+    const ran = await failingPlans([{ ...runnerStopped, open: 1 }])
+
+    expect(asks(ran)).toEqual([])
+    expect(plannedFrom(ran)).toEqual([undefined, 'plan-run-1'])
+    expect(plannedAgain(ran).map(({ reason }) => reason)).toEqual([
+      expect.stringContaining('goes on from the last plan it kept')
+    ])
+  })
+
+  it('goes on planning again while each revision leaves fewer concerns open', async () => {
+    const ran = await failingPlans([notConverging(3), notConverging(2), notConverging(1)])
+
+    expect(asks(ran)).toEqual([])
+    expect(plannedFrom(ran)).toEqual([undefined, 'plan-run-1', 'plan-run-2', 'plan-run-3'])
+  })
+
+  it.each([
+    ['as many concerns', 2, 2],
+    ['more concerns', 2, 3],
+    ['no plan the PM can read, twice', undefined, undefined]
+  ])('asks the lead, with the cause in words, when a second plan review leaves %s', async (_, before, now) => {
+    const ran = await failingPlans([notConverging(before), notConverging(now)])
+
+    expect(planInputs(ran)).toHaveLength(2)
+    expect(asks(ran)).toEqual([askedToPlanAgain('I will plan it')])
+    expect(prompted(ran)).toEqual([
+      'Planning Mission m-1 failed again: its Plan Run plan-run-2 failed: its plan review did not converge, so the reviewer still held concerns about the last revised plan, and nothing shows it came closer than the Plan before it that failed so. It stays planned. Plan it again, or will you plan it?'
+    ])
+
+    expect(ran.openedQuestions[0]?.request.pm?.reason).toBe(
+      `Plan review did not converge again, and no plan the PM could read left fewer concerns open, so a new Plan Run would likely end the same. ${now === undefined ? startsOver : goesOn}`
+    )
+
+    const shown = JSON.stringify([
+      ran.openedQuestions.map(question => question.request),
+      workActionsOf(ran.journal.activities)
+    ])
+
+    expect(shown).not.toContain(openConcern)
+    expect(shown).not.toContain('Still raised')
+  })
+
+  it('asks the lead, with the cause in words, when the Runner of a second Plan Run stops', async () => {
+    const ran = await failingPlans([runnerStopped, runnerStopped])
+
+    expect(planInputs(ran)).toHaveLength(2)
+    expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
+    expect(ran.openedQuestions[0]?.request.pm?.reason).toContain('check the Runners first')
+    expect(prompted(ran)).toEqual([
+      expect.stringContaining('failed again: its Plan Run plan-run-2 failed: its Runner stopped responding')
+    ])
+  })
+
+  it('goes on from the last revised plan the lead has it plan again from, and asks again when that comes no closer', async () => {
+    const ran = await failingPlans(
+      [notConverging(2), notConverging(2), notConverging(2)],
+      {
+        answers: { 'plan_again:m-1:plan-run-2': 'Plan again' },
+        hostSteps: { 'replan:test-question/plan_again:m-1:plan-run-2': read('m-1') }
+      },
+      6
+    )
+
+    expect(plannedFrom(ran)).toEqual([undefined, 'plan-run-1', 'plan-run-2'])
+    expect(ran.openedQuestions.map(({ step }) => step)).toEqual([
+      'plan_again:m-1:plan-run-2',
+      'plan_again:m-1:plan-run-3'
+    ])
+  })
+
+  it('goes on from the revised plan a stopped Plan Run was itself going on from', async () => {
+    const question = 'plan_again:m-1:plan-run-1'
+
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        missions: { missions: [plannedFromProposal({ planRunId: 'plan-run-1' })], cursor: 0 },
+        'plan_run:plan-run-1': {
+          ...planResult('failed'),
+          failure: { code: 'RunnerStopped' }
+        },
+        [keptPlanStep('plan-run-1')]: {},
+        [`${keptPlanStep('plan-run-1')}-run`]: { ...planResult('failed'), input: { fromPlanRunId: 'plan-run-0' } },
+        [keptPlanStep('plan-run-0')]: keptPlan,
+        ...withGate('plan-run-1'),
+        [`replan:test-question/${question}`]: read('m-1'),
+        'proposal:m-1#2': revision,
+        ...endingAt(3)
+      },
+      answers: { [question]: 'Plan again' }
+    })
+
+    expect(plannedFrom(ran)).toEqual(['plan-run-0'])
+    expect(plannedAgain(ran).map(({ reason }) => reason)).toEqual([expect.not.stringContaining('goes on from')])
+  })
+
+  it.each(['PlanInputRefused', 'InputInvalid'])(
+    'asks the lead at once when Plan refuses its Input with %s',
+    async code => {
+      const ran = await failingPlans([{ code }])
+
+      expect(planInputs(ran)).toHaveLength(1)
+      expect(asks(ran)).toEqual([askedToPlanAgain('I will plan it')])
+      expect(ran.openedQuestions[0]?.request.pm?.reason).toContain('would refuse it again')
+      expect(prompted(ran)).toEqual([expect.stringContaining('Plan refused the Input it was given')])
+    }
+  )
+
+  it('asks the lead about a canceled Plan Run, whatever its failure code', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
+        'plan_run:plan-run-1': { ...planResult('canceled'), failure: { code: 'RunnerStopped' } },
+        ...withGate('plan-run-1'),
+        ...endingAt(1)
+      }
+    })
+
+    expect(starts(ran)).toEqual([])
+    expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
+  })
+
+  const plannedAgain = (ran: Awaited<ReturnType<typeof run>>) =>
+    workActionsOf(ran.journal.activities)
+      .map(({ entry }) => entry)
+      .filter(({ kind }) => kind === 'planned_again')
+
+  it('records each new Plan in its actions with the failure it answers, and starts none twice on replay', async () => {
+    const ran = await failingPlans([notConverging(1), runnerStopped])
+
+    const stalled =
+      'its Plan Run plan-run-1 failed: its plan review did not converge, so the reviewer still held concerns about the last revised plan'
+
+    const stopped = 'its Plan Run plan-run-2 failed: its Runner stopped responding'
+
+    const about = {
+      v: 1 as const,
+      at: expect.any(String),
+      kind: 'planned_again',
+      subject: { type: 'mission' as const, id: 'm-1' }
+    }
+
+    expect(plannedAgain(ran)).toEqual([
+      {
+        ...about,
+        reason: `Started Plan Run plan-run-2, which goes on from the last plan it kept, after ${stalled}`,
+        failure: { runId: 'plan-run-1', summary: stalled }
+      },
+      {
+        ...about,
+        reason: `Started Plan Run plan-run-3 after ${stopped}`,
+        failure: { runId: 'plan-run-2', summary: stopped }
+      }
+    ])
+
+    const replayed = await failingPlans([notConverging(1), runnerStopped], { journal: ran.journal })
+
+    expect(replayed.activities).toEqual([])
+    expect(replayed.result).toEqual(ran.result)
+  })
+
+  it('records the Plan the lead had it start again too', async () => {
+    const ran = await replannedAfter('NeedsDecision')
+
+    expect(plannedAgain(ran)).toMatchObject([
+      { failure: { runId: planRunId, summary: `its Plan Run ${planRunId} failed (NeedsDecision)` } }
+    ])
+  })
+
+  it('keeps the Question an earlier Loop version asked about a failed Plan, and starts none beside it', async () => {
+    const ran = await failingPlans([runnerStopped], {
+      hostSteps: { 'plan_standing:m-1:plan-run-1': { needed: false, why: 'before_version' } }
+    })
+
+    expect(planInputs(ran)).toHaveLength(1)
+    expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
+  })
+
+  it('ends every sequence of failing Plans in a Question', async () => {
+    const outcomes = [
+      runnerStopped,
+      notConverging(),
+      notConverging(1),
+      notConverging(2),
+      { code: 'PlanInputRefused' },
+      { code: 'unknown' }
+    ]
+
+    const longest = 7
+    let unasked: (readonly FailedPlan[])[] = [[]]
+
+    for (let length = 1; unasked.length > 0; length++) {
+      expect(length).toBeLessThanOrEqual(longest)
+
+      const longer = unasked.flatMap(failures => outcomes.map(failed => [...failures, failed]))
+      const asked = await Promise.all(longer.map(async failures => asks(await failingPlans(failures)).length))
+
+      unasked = longer.filter((_, index) => asked[index] === 0)
+    }
+  }, 30_000)
+
+  it('plans again from the last revision and its open concerns after a Plan Run failed in its recheck', async () => {
+    const drafted = {
+      title: 'Carts',
+      spec: 'Buyers save a cart in their browser.',
+      tickets: [
+        {
+          key: 'api',
+          title: 'Save carts',
+          body: 'Store them.',
+          promise: 'A cart is kept',
+          outOfScope: ['Sharing carts'],
+          acceptanceCriteria: ['A saved cart is there on the next visit'],
+          blockedBy: []
+        }
+      ],
+      uiWork: { level: 'none', reason: 'Only the API changes' },
+      outOfScope: ['wishlists'],
+      afterMerge: []
+    }
+
+    const revised = { ...drafted, spec: 'Buyers save a cart to their account.' }
+    const kept = new Map<string, (typeof ArtifactRequest.Type)[]>()
+
+    const planRun = (runId: string, input: Schema.Json, outputs: Parameters<typeof testLoop>[1]['outputs'] = {}) =>
+      Effect.runPromise(
+        testLoop(plan, {
+          context: { task: undefined },
+          input,
+          fullAuto: true,
+          outputs,
+          activities: {
+            artifact: {
+              run: request =>
+                Effect.sync(() => {
+                  kept.set(runId, [...(kept.get(runId) ?? []), request])
+
+                  return { artifactId: `${runId}:${request.kind}` }
+                })
+            }
+          }
+        })
+      )
+
+    using _ = spyOn(RunArtifactStep, 'double').mockImplementation(() => ({ runId, kind }) => {
+      const newest = kept.get(runId)?.findLast(artifact => artifact.kind === kind)
+
+      const read: RunArtifactRead =
+        newest === undefined
+          ? {}
+          : {
+              artifact: {
+                artifactId: `${runId}:${kind}`,
+                title: newest.title,
+                text: newest.text,
+                ...(newest.data === undefined ? undefined : { data: newest.data })
+              }
+            }
+
+      return Effect.succeed(read)
+    })
+
+    const input = {
+      mode: 'file',
+      missionId: 'm-1',
+      goal: revision.mission.promise,
+      scope: revision.mission.scope,
+      teamId: revision.mission.teamId
+    }
+
+    const failed = await planRun(planRunId, input, {
+      plan: drafted,
+      'plan-review': { concerns: [{ ticket: 'api', concern: openConcern }] },
+      'reviewRevised[1]/plan-review:revise': { ...revised, declined: [] },
+      'reviewRevised[1]/plan-review:recheck': scriptedFailure('git could not read the repository')
+    })
+
+    expect(Exit.isFailure(failed.result)).toBe(true)
+    expect(failed.agentLaunches.at(-1)?.step).toBe('reviewRevised[1]/plan-review:recheck')
+
+    const [first, again] = planInputs(await replannedAfter('StepFailed'))
+
+    expect(first).toEqual(input)
+
+    const next = await planRun('plan-run-2', again ?? {})
+    const [resumed] = next.agentLaunches
+
+    expect(resumed?.step).not.toBe('plan')
+    expect(resumed?.prompt).toContain(revised.spec)
+    expect(resumed?.prompt).toContain(openConcern)
+  })
+
+  it.each(['StepFailed', 'unknown'])(
+    'goes on from the plan a Plan Run kept before it failed with %s, and says so',
+    async code => {
+      const ran = await replannedAfter(code, { [keptPlanStep(planRunId)]: keptPlan })
+      const [first, again] = planInputs(ran)
+
+      expect(again).toEqual({ ...first, fromPlanRunId: planRunId })
+      expect(reasonsGiven(ran)).toEqual([expect.stringContaining(goesOn)])
+    }
+  )
+
+  it('goes on from the plan a failed Plan Run had taken over when it failed before it kept one', async () => {
+    const secondRunId = `test-started/plan/key:${encodeURIComponent(`plan:m-1:test-question/plan_again:m-1:${planRunId}`)}`
+
+    const [first, second] = [planRunId, secondRunId].map(runId => `plan_again:m-1:${runId}`)
+    const failed = { status: 'failed' as const, failure: { summary: 'git failed', code: 'StepFailed' } }
+
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        'proposal:m-1#2': revision,
+        'proposal:m-1#3': revision,
+        ...withGate(planRunId, null),
+        ...withGate(secondRunId, null),
+        [`replan:test-question/${first}`]: read('m-1'),
+        [`replan:test-question/${second}`]: read('m-1'),
+        [keptPlanStep(planRunId)]: keptPlan,
+        [`keptPlanRead[${planRunId}]#2/kept-plan`]: keptPlan,
+        [keptPlanStep(secondRunId)]: {},
+        [`keptPlanRead[${secondRunId}]/kept-plan-run`]: {
+          runId: secondRunId,
+          loop: 'plan',
+          status: 'failed',
+          input: { fromPlanRunId: planRunId }
+        },
+        ...endingAt(8)
+      },
+      answers: { [first ?? '']: 'Plan again', [second ?? '']: 'Plan again' },
+      childSettlements: { 'plan:m-1#1': failed, 'plan:m-1#2': failed },
+      recordedEvents: [acceptance]
+    })
+
+    expect(planInputs(ran).map(input => input.fromPlanRunId)).toEqual([undefined, planRunId, planRunId])
+    expect(reasonsGiven(ran)).toEqual([expect.stringContaining(goesOn), expect.stringContaining(goesOn)])
+  })
+
+  it('hands on a Plan Run whose kept plan it may not read, and says that it cannot tell', async () => {
+    const ran = await replannedAfter('StepFailed', {
+      [keptPlanStep(planRunId)]: scriptedFailure(`Run ${planRunId} not found`, 'not_found')
+    })
+
+    expect(planInputs(ran)[1]).toMatchObject({ fromPlanRunId: planRunId })
+    expect(reasonsGiven(ran)).toEqual([
+      expect.stringMatching(/goes on from the last plan kept.*or starts over.*may not read which/)
+    ])
+  })
+
+  it.each(['PlanInputRefused', 'NeedsDecision', 'unknown'])(
+    'plans again from the accepted Proposal alone after a Plan Run failed with %s before it kept a plan, and says so',
+    async code => {
+      const ran = await replannedAfter(code)
+      const [first, again] = planInputs(ran)
+
+      expect(first).toMatchObject({ mode: 'file', goal: 'A buyer can save a cart.' })
+      expect(again).toEqual(first)
+      expect(reasonsGiven(ran)).toEqual([expect.stringContaining(startsOver)])
+    }
+  )
+
+  it("plans again without a Question when the Plan Run's Runner stopped", async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        ...withGate(planRunId, null),
+        'proposal:m-1#2': revision,
+        ...endingAt(3)
+      },
+      childSettlements: {
+        'plan:m-1#1': { status: 'failed', failure: { summary: 'Its Runner stopped', code: 'RunnerStopped' } }
+      },
+      recordedEvents: [acceptance]
+    })
+
+    const fromProposal = {
+      mode: 'file',
+      missionId: 'm-1',
+      goal: 'A buyer can save a cart.',
+      scope: { in: ['saved carts'], out: ['wishlists'] },
+      teamId: 'team-1'
+    }
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect({ questions: asks(ran), planned: planInputs(ran) }).toEqual({
+      questions: [],
+      planned: [fromProposal, fromProposal]
+    })
+  })
+
   it('plans nothing for an acceptance of a Mission no longer planned, however often it is read', async () => {
     const again = accepted()
 
@@ -1674,6 +2749,69 @@ describe('pm planning an accepted Mission', () => {
     expect(Exit.isSuccess(ran.result)).toBe(true)
     expect(starts(ran)).toEqual([])
     expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
+  })
+
+  describe.each([
+    ['RunnerStopped', 'at start', []],
+    ['ReviewNotConverging', 'at start', []],
+    ['RunnerStopped', 'while it follows it', [planSettles('failed')]],
+    ['ReviewNotConverging', 'while it follows it', [planSettles('failed')]]
+  ])("an earlier PM's Plan Run that failed with %s %s", (code, _, settlements) => {
+    const failedPlan = { ...planResult('failed'), failure: { code } }
+    const question = 'plan_again:m-1:plan-run-1'
+
+    /** A PM turned on again, which cannot tell what the lead told the earlier one. */
+    const turnedOnAgain = (script: Partial<Parameters<typeof testLoop>[1]> = {}, endsAt = 3) =>
+      run({
+        input: { visionId },
+        attended: true,
+        recordedEvents: settlements,
+        ...script,
+        hostSteps: {
+          missions: { missions: [plannedFromProposal({ planRunId: 'plan-run-1' })], cursor: 0 },
+          'plan_run:plan-run-1': settlements.length === 0 ? failedPlan : planResult('running'),
+          ...Object.fromEntries(settlements.map(settled => [`plan_result:plan-run-1:${settled.sequence}`, failedPlan])),
+          ...withGate('plan-run-1', null),
+          [keptPlanStep('plan-run-1')]: keptPlanWith(2),
+          ...endingAt(endsAt),
+          ...script.hostSteps
+        }
+      })
+
+    it.each([undefined, 'I will plan it'])(
+      'is asked about and not planned again when the lead answers %s',
+      async answer => {
+        const ran = await turnedOnAgain(answer === undefined ? {} : { answers: { [question]: answer } })
+
+        expect(Exit.isSuccess(ran.result)).toBe(true)
+        expect(starts(ran)).toEqual([])
+        expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
+        expect(prompted(ran)).toEqual([expect.stringContaining('An earlier PM started that Plan Run')])
+        expect(reasonsGiven(ran)).toEqual([expect.stringContaining(goesOn)])
+      }
+    )
+
+    it('counts, so the Plan the lead then has it start is asked about when it fails so and comes no closer', async () => {
+      const ran = await turnedOnAgain(
+        {
+          answers: { [question]: 'Plan again' },
+          hostSteps: {
+            [`replan:test-question/${question}`]: read('m-1'),
+            'proposal:m-1#2': revision,
+            'plan:m-1#2': { runId: 'plan-run-2', status: 'running' },
+            ...withGate('plan-run-2', null),
+            [keptPlanStep('plan-run-2')]: keptPlanWith(2)
+          },
+          childSettlements: { 'plan:m-1#2': { status: 'failed', failure: { summary: code, code } } }
+        },
+        settlements.length + 3
+      )
+
+      expect(starts(ran)).toHaveLength(1)
+      expect(ran.openedQuestions.map(({ step }) => step)).toEqual([question, 'plan_again:m-1:plan-run-2'])
+      expect(prompted(ran)[1]).toContain('failed again')
+      expect(prompted(ran)[1]).not.toContain('An earlier PM')
+    })
   })
 
   it.each(['running', 'completed'])(

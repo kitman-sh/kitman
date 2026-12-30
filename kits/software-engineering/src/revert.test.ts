@@ -61,6 +61,10 @@ const output = <A>(result: Exit.Exit<A, unknown>) => {
   return result.value
 }
 
+const notPublished = { code: 'loop_not_published', reason: 'Loop "conductor" is not published' }
+
+const leftOpen = [expect.stringContaining('is open for a person to merge')]
+
 describe('revert', () => {
   it('names the original but no Task key in its title, so its merge completes none of the Tasks it reopens', () => {
     expect(revertTitle(original)).toBe('Revert !123 Sign in with passkeys')
@@ -301,5 +305,31 @@ describe('revert', () => {
     )
 
     expect(opened[0]?.body).toContain('!123 is in no Release Kitman recorded.')
+  })
+
+  it('asks what to do with its ChangeRequest while Kitman finds no Conductor', async () => {
+    const reverting = (answers: Readonly<Record<string, string>>, children = {}) =>
+      Effect.runPromise(
+        testLoop(revert, {
+          input: { changeRequestId: 'cr-123' },
+          hostSteps: { original, 'record-revert': recorded },
+          outputs: { revert: { status: 'applied', revision: 'r1', settled: [] } },
+          refusedChildren: { conductor: notPublished },
+          answers,
+          children,
+          activities: opening().activities
+        })
+      )
+
+    const takenOver = await reverting({ 'relanded/unpublished': 'Taken over' })
+    const again = await reverting({ 'relanded/unpublished': 'Try again' }, { 'relanded/land': merged })
+
+    expect(output(takenOver.result)).toMatchObject({
+      status: 'opened',
+      changeRequest: { id: 'cr-200' },
+      unsettled: leftOpen
+    })
+    expect(output(again.result)).toMatchObject({ status: 'reverted', landed: merged })
+    expect(output(again.result)).not.toHaveProperty('unsettled')
   })
 })

@@ -18,6 +18,9 @@ import type {
   MissionUpdateDraftList as ProjectUpdateDraftListSchema,
   MissionAutoPostView as MissionAutoPostViewSchema,
   MissionAutoPostSet as MissionAutoPostSetSchema,
+  MissionDeliveryGrantActList as MissionDeliveryGrantActListSchema,
+  MissionDeliveryGrantSet as MissionDeliveryGrantSetSchema,
+  MissionDeliveryGrantView as MissionDeliveryGrantViewSchema,
   MissionUpdateList as ProjectUpdateListSchema,
   MissionUpdatePost as ProjectUpdatePostSchema,
   MissionUpdateView as ProjectUpdateViewSchema,
@@ -133,6 +136,8 @@ import type {
   RunnerWorkspaceAttachmentList,
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
+  RunnerEnvironments,
+  RunnerEnvironmentsQuery,
   RunnerSizes,
   RunnerSettingsUpdate,
   RunnerRescope,
@@ -396,6 +401,7 @@ import type {
   DeployTargets,
   DeployTargetsView,
   MissionDelivery as ProjectDelivery,
+  PersonsDecision,
   MissionReleaseRequest as ProjectReleaseRequest,
   MissionReleaseResult as ProjectReleaseResult,
   EntityRef,
@@ -602,6 +608,15 @@ export type MissionAutoPost = (typeof MissionAutoPostViewSchema)['Encoded']
 
 export type MissionAutoPostSet = (typeof MissionAutoPostSetSchema)['Encoded']
 
+/** How far a Mission's PM may deliver its work without asking, and who allowed it. */
+export type MissionDeliveryGrant = (typeof MissionDeliveryGrantViewSchema)['Encoded']
+
+export type MissionDeliveryGrantSet = (typeof MissionDeliveryGrantSetSchema)['Encoded'] & PersonsDecision
+
+export type MissionDeliveryGrantActList = (typeof MissionDeliveryGrantActListSchema)['Encoded']
+
+export type MissionDeliveryGrantActsOptions = { readonly limit?: number; readonly cursor?: string }
+
 export type ProjectProgress = (typeof ProjectProgressSchema)['Encoded']
 
 export type ProjectTaskList = (typeof ProjectTaskListSchema)['Encoded']
@@ -615,7 +630,7 @@ export type VisionCreate = (typeof VisionCreateSchema)['Encoded']
 export type VisionUpdate = (typeof VisionUpdateSchema)['Encoded']
 
 /** Turning a PM on: a retry with the same `idempotencyKey` from the same person returns the Run the first started. */
-export type PmStart = { readonly idempotencyKey?: string }
+export type PmStart = PersonsDecision & { readonly idempotencyKey?: string }
 
 /** A Vision's or Mission's PM Run, as turning the PM on or off leaves it. */
 export type PmRunStarted = { readonly runId: string; readonly status: string }
@@ -670,6 +685,8 @@ export type PmShow = {
   readonly runId: string | null
   /** The PM Run and its Child Runs driving Missions you can see, while a PM is on; left out by an older server. */
   readonly runs?: readonly PmRunVersion[]
+  /** The active Missions you can see that no Child Run drives, or only a paused one, while a PM is on, and since when; absent from an older server. */
+  readonly undrivenMissions?: readonly { readonly missionId: string; readonly name: string; readonly since: string }[]
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
   /** Questions whose PM turn lapsed unanswered, newest first; absent from an older server. */
   readonly lapsedTurns?: readonly PmLapsedTurn[]
@@ -703,9 +720,9 @@ export type Measure = (typeof MeasureViewSchema)['Encoded']
 
 export type MeasureList = (typeof MeasureListSchema)['Encoded']
 
-export type MeasureAdd = (typeof MeasureAddSchema)['Encoded']
+export type MeasureAdd = (typeof MeasureAddSchema)['Encoded'] & PersonsDecision
 
-export type MeasureUpdate = (typeof MeasureUpdateSchema)['Encoded']
+export type MeasureUpdate = (typeof MeasureUpdateSchema)['Encoded'] & PersonsDecision
 
 export type MeasureRecord = (typeof MeasureRecordSchema)['Encoded']
 
@@ -906,7 +923,7 @@ export type ProposalDetail = {
 }
 
 /** `revisionId` is the revision reviewed, refused once a newer one exists; a mission Proposal requires it. */
-export type ProposalApproval = { readonly teamId?: string; readonly revisionId?: string }
+export type ProposalApproval = PersonsDecision & { readonly teamId?: string; readonly revisionId?: string }
 
 /** With `revision`, the Proposal with only that revision. */
 export type ProposalGetOptions = { readonly revision?: number }
@@ -915,7 +932,7 @@ export type MissionProposalList = {
   readonly items: readonly { readonly proposal: Proposal; readonly revision: ProposalRevision }[]
 }
 
-export type ProposalApplicationInput = {
+export type ProposalApplicationInput = PersonsDecision & {
   readonly revisionId: string
   readonly targetVersionBefore?: string
   readonly targetVersionAfter?: string
@@ -2112,6 +2129,53 @@ export class KitmanEffectClient {
     )
   }
 
+  getMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string
+  ): Effect.Effect<MissionDeliveryGrant, KitmanClientError> {
+    return this.request(
+      'getMissionDeliveryGrant',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant`,
+      { headers: this.headers() }
+    )
+  }
+
+  setMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string,
+    input: MissionDeliveryGrantSet
+  ): Effect.Effect<MissionDeliveryGrant, KitmanClientError> {
+    return this.request(
+      'setMissionDeliveryGrant',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  revokeMissionDeliveryGrant(
+    workspaceId: string,
+    missionId: string,
+    input?: PersonsDecision
+  ): Effect.Effect<MissionDeliveryGrant, KitmanClientError> {
+    return this.request(
+      'revokeMissionDeliveryGrant',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant`,
+      { method: 'DELETE', ...this.decided(input) }
+    )
+  }
+
+  listMissionDeliveryGrantActs(
+    workspaceId: string,
+    missionId: string,
+    options: MissionDeliveryGrantActsOptions = {}
+  ): Effect.Effect<MissionDeliveryGrantActList, KitmanClientError> {
+    return this.request(
+      'listMissionDeliveryGrantActs',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-grant/acts${deliveryGrantActsQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
   listMissionDrafts(workspaceId: string, missionId: string): Effect.Effect<ProjectUpdateDraftList, KitmanClientError> {
     return this.request(
       'listMissionDrafts',
@@ -2312,22 +2376,24 @@ export class KitmanEffectClient {
 
   requestVisionPmProposals(
     workspaceId: string,
-    visionId: string
+    visionId: string,
+    input?: PersonsDecision
   ): Effect.Effect<ProposalsRequested, KitmanClientError> {
     return this.request(
       'requestVisionPmProposals',
       `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/pm/shape`,
-      {
-        method: 'POST',
-        headers: this.headers()
-      }
+      { method: 'POST', ...this.decided(input) }
     )
   }
 
-  stopVisionPm(workspaceId: string, visionId: string): Effect.Effect<PmRunStarted, KitmanClientError> {
+  stopVisionPm(
+    workspaceId: string,
+    visionId: string,
+    input?: PersonsDecision
+  ): Effect.Effect<PmRunStarted, KitmanClientError> {
     return this.request('stopVisionPm', `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/pm`, {
       method: 'DELETE',
-      headers: this.headers()
+      ...this.decided(input)
     })
   }
 
@@ -2343,10 +2409,14 @@ export class KitmanEffectClient {
     })
   }
 
-  stopMissionPm(workspaceId: string, missionId: string): Effect.Effect<PmRunStarted, KitmanClientError> {
+  stopMissionPm(
+    workspaceId: string,
+    missionId: string,
+    input?: PersonsDecision
+  ): Effect.Effect<PmRunStarted, KitmanClientError> {
     return this.request('stopMissionPm', `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/pm`, {
       method: 'DELETE',
-      headers: this.headers()
+      ...this.decided(input)
     })
   }
 
@@ -2430,12 +2500,13 @@ export class KitmanEffectClient {
   deleteVisionMeasure(
     workspaceId: string,
     visionId: string,
-    measureId: string
+    measureId: string,
+    input?: PersonsDecision
   ): Effect.Effect<MeasureList, KitmanClientError> {
     return this.request(
       'deleteVisionMeasure',
       `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/measures/${segment(measureId)}`,
-      { method: 'DELETE', headers: this.headers() }
+      { method: 'DELETE', ...this.decided(input) }
     )
   }
 
@@ -3398,6 +3469,22 @@ export class KitmanEffectClient {
     })
   }
 
+  /**
+   * Accepts a mission Proposal: approves `revisionId`, unless the Proposal is approved already, and applies it, which
+   * creates its Mission once. When only applying fails, the error's `operation` is `applyProposal` and accepting it
+   * again finishes it.
+   */
+  acceptMissionProposal(
+    proposal: Pick<Proposal, 'id' | 'status'>,
+    revisionId: string
+  ): Effect.Effect<ProposalApplicationResult, KitmanClientError> {
+    const apply = this.applyProposal(proposal.id, { revisionId })
+
+    return proposal.status === 'approved' || proposal.status === 'applied'
+      ? apply
+      : Effect.andThen(this.approveProposal(proposal.id, { revisionId }), apply)
+  }
+
   rejectProposal(
     proposalId: string,
     input: ProposalApplicationInput
@@ -4346,6 +4433,18 @@ export class KitmanEffectClient {
     })
   }
 
+  /** Over the Runner's last 200 Runs that used `vm`, or with `since` over every such Run that began after it. */
+  getRunnerEnvironments(
+    runnerId: string,
+    options: RunnerEnvironmentsQuery = {}
+  ): Effect.Effect<RunnerEnvironments, KitmanClientError> {
+    const query = options.since === undefined ? '' : `?${new URLSearchParams({ since: options.since }).toString()}`
+
+    return this.request('getRunnerEnvironments', `/runners/${segment(runnerId)}/environments${query}`, {
+      headers: this.headers()
+    })
+  }
+
   setRunnerDefaultHarness(
     runnerId: string,
     input: RunnerDefaultHarnessInput
@@ -4923,6 +5022,13 @@ export class KitmanEffectClient {
     return headers
   }
 
+  /** The headers and body of a call that carries nothing but the person's words, and no body without them. */
+  private decided(input: PersonsDecision | undefined): Pick<RequestInit, 'headers' | 'body'> {
+    return input === undefined
+      ? { headers: this.headers() }
+      : { headers: this.headers(true), body: JSON.stringify(input) }
+  }
+
   private request<T>(
     operation: string,
     path: string,
@@ -5191,6 +5297,16 @@ function memoryQuery(options: MemoryListOptions): string {
   if (options.visionId !== undefined) search.set('visionId', options.visionId)
 
   if (options.missionId !== undefined) search.set('missionId', options.missionId)
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
+function deliveryGrantActsQuery(options: MissionDeliveryGrantActsOptions): string {
+  const search = new URLSearchParams()
 
   if (options.limit !== undefined) search.set('limit', String(options.limit))
 

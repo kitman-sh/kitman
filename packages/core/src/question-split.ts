@@ -56,10 +56,13 @@ const offersExactly = (values: readonly string[]) =>
 /** Why a split's entries cannot be asked as they are, before the Task is read; undefined when they can. */
 export const splitEntriesProblem = (
   entries: readonly SplitEntry[],
-  options: readonly QuestionOption[] | undefined
+  options: readonly QuestionOption[] | undefined,
+  freeText = false
 ): string | undefined => {
   if (!offersExactly(options?.map(optionValue) ?? []))
     return `A Question with \`split\` has exactly the options "${splitAnswer}" and "${buildWholeAnswer}".`
+
+  if (freeText) return 'A Question with `split` takes no answer in words: leave out `freeText`.'
 
   return entriesProblem(entries)
 }

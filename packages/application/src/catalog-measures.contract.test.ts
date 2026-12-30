@@ -19,8 +19,10 @@ import {
   runs,
   runners,
   scheduleVersions,
+  taskReleases,
   users,
-  visionMeasures
+  visionMeasures,
+  visionMeasureValues
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
@@ -328,14 +330,12 @@ const build = (taskId: string, outcome: 'succeeded' | 'partial' | 'failed', team
     )
   })
 
-/** A Task released when a full Release contains the revision its merged ChangeRequest left. */
-const shipped = (taskId: string) =>
+/** A repository, and a merged ChangeRequest of it linked to the Task. */
+const merged = (taskId: string) =>
   Effect.gen(function* () {
     const db = yield* KitmanDb
-    const now = toDate(wallClockMillis())
     const repoBindingId = createId()
     const changeRequestId = createId()
-    const releaseId = createId()
     const revision = createId()
 
     yield* db.insert(repoBindings).values({
@@ -363,7 +363,7 @@ const shipped = (taskId: string) =>
       targetBranch: 'main',
       status: 'merged',
       mergeRevision: revision,
-      lastObservedAt: now,
+      lastObservedAt: toDate(wallClockMillis()),
       createdByActorType: 'human',
       createdByActorId: ada
     })
@@ -374,21 +374,50 @@ const shipped = (taskId: string) =>
       linkedByActorType: 'human',
       linkedByActorId: ada
     })
+
+    return { taskId, repoBindingId, changeRequestId, revision }
+  })
+
+type Merged = Effect.Success<ReturnType<typeof merged>>
+
+/** Publishes a Release that contains the change, by the forge's clock `ahead` milliseconds ahead of Kitman's. */
+const publish = (
+  { taskId, repoBindingId, revision }: Merged,
+  { version = '1.0.0', prerelease = false, ahead = 0 } = {}
+) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const releaseId = createId()
+    const publishedAt = toDate(wallClockMillis() + ahead)
+
     yield* db.insert(releases).values({
       id: releaseId,
       workspaceId,
       repoBindingId,
-      tag: 'v1.0.0',
-      version: '1.0.0',
-      prerelease: false,
+      tag: `v${version}`,
+      version,
+      prerelease,
       source: 'forge',
-      publishedAt: now
+      publishedAt
     })
     yield* db.insert(releaseCommits).values({ releaseId, revision })
     yield* db.transaction(tx => settleTaskReleasesIn(tx, [taskId]))
 
-    return changeRequestId
+    return { releaseId, publishedAt }
   })
+
+/** A Task released when a full Release contains the revision its merged ChangeRequest left. */
+const shipped = (taskId: string) =>
+  Effect.gen(function* () {
+    const change = yield* merged(taskId)
+
+    yield* publish(change)
+
+    return change.changeRequestId
+  })
+
+const releasesOf = (taskId: string) =>
+  Effect.flatMap(KitmanDb, db => db.select().from(taskReleases).where(eq(taskReleases.taskId, taskId)))
 
 const reverted = (taskId: string, changeRequestId: string) =>
   Effect.flatMap(KitmanDb, db =>
@@ -422,6 +451,62 @@ contract('Catalog measures from Kitman’s own facts on Postgres', () => {
       expect(yield* run(movedOf(rate.id))).toEqual([
         expect.objectContaining({ previous: 100, value: 50, moved: 'away', onTarget: false })
       ])
+    })
+  )
+
+  it.live('records the first build_finish_rate on a succeeded or failed Build, not a partial or stopped one', () =>
+    Effect.gen(function* () {
+      for (const { outcome, value } of [
+        { outcome: 'succeeded', value: 100 },
+        { outcome: 'failed', value: 0 }
+      ] as const) {
+        const space = yield* run(vision(`First ${outcome}`))
+        const rate = yield* run(measureOf(space, 'build_finish_rate'))
+        const work = yield* run(taskIn(space.missionId))
+
+        yield* build(work.id, 'partial')
+
+        const stopping = yield* run(admit(work.id))
+
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(stopping.id, 'Not needed')))
+        expect(yield* run(valuesOf(space, rate.id))).toEqual([])
+
+        yield* build(work.id, outcome)
+        expect(yield* run(valuesOf(space, rate.id))).toEqual([value])
+      }
+    })
+  )
+
+  it.live('tells a measure no change has reached yet from one that should have a value', () =>
+    Effect.gen(function* () {
+      const space = yield* run(vision('Awaited'))
+      const rate = yield* run(measureOf(space, 'build_finish_rate'))
+      const lead = yield* run(measureOf(space, 'task_lead_time'))
+      const work = yield* run(taskIn(space.missionId))
+
+      const awaited = run(
+        Effect.flatMap(CatalogMeasures, measures => measures.awaited(space.visionId)).pipe(
+          Effect.map(reasons => Object.fromEntries(reasons))
+        )
+      )
+
+      expect(yield* awaited).toEqual({ [rate.id]: 'no_change', [lead.id]: 'no_change' })
+
+      yield* build(work.id, 'succeeded')
+
+      expect(yield* awaited).toEqual({ [lead.id]: 'no_change' })
+
+      // As if Kitman had missed the Build's end.
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.andThen(
+            db.delete(visionMeasureValues).where(eq(visionMeasureValues.measureId, rate.id)),
+            db.update(visionMeasures).set({ valueCount: 0 }).where(eq(visionMeasures.id, rate.id))
+          )
+        )
+      )
+
+      expect(yield* awaited).toEqual({ [rate.id]: 'overdue', [lead.id]: 'no_change' })
     })
   )
 
@@ -479,6 +564,88 @@ contract('Catalog measures from Kitman’s own facts on Postgres', () => {
       expect(yield* run(valuesOf(space, released.id))).toEqual([0, 1, 0])
       // SAFETY: vision.measure_moved payloads carry the recorded value.
       expect((yield* run(movedOf(released.id))).map(event => (event as { value: number }).value)).toEqual([1, 0])
+    })
+  )
+
+  it.live('counts a Release the forge dates ahead of Kitman from when Kitman reads it, and its revert after that', () =>
+    Effect.gen(function* () {
+      const space = yield* run(vision('Ahead'))
+      const released = yield* run(measureOf(space, 'released_tasks'))
+      const work = yield* run(taskIn(space.missionId))
+      const change = yield* run(merged(work.id))
+      const { releaseId, publishedAt } = yield* run(publish(change, { ahead: 5000 }))
+      const readBy = wallClockMillis()
+
+      expect(yield* run(valuesOf(space, released.id))).toEqual([0, 1])
+
+      const [row] = yield* run(releasesOf(work.id))
+
+      expect(row?.releasedAt.getTime()).toBeLessThanOrEqual(readBy)
+
+      const [kept] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.select({ publishedAt: releases.publishedAt }).from(releases).where(eq(releases.id, releaseId))
+        )
+      )
+
+      expect(kept?.publishedAt).toEqual(publishedAt)
+
+      yield* Effect.sleep('1 second')
+      yield* run(reverted(work.id, change.changeRequestId))
+      expect(wallClockMillis()).toBeLessThan(publishedAt.getTime())
+
+      const { items } = yield* run(
+        Effect.flatMap(VisionMeasures, measures => measures.list({ workspaceId, visionId: space.visionId }))
+      )
+
+      const measure = items.find(item => item.id === released.id)
+
+      expect(measure?.values.map(({ value }) => value)).toEqual([0, 1, 0])
+      expect(measure?.latest?.value).toBe(0)
+
+      for (const { at, recordedAt } of measure?.values ?? [])
+        expect(Date.parse(at)).toBeLessThanOrEqual(Date.parse(recordedAt))
+    })
+  )
+
+  it.live('dates a Task to the earlier of two Releases the forge dates ahead, whichever Kitman reads first', () =>
+    Effect.gen(function* () {
+      const space = yield* run(vision('Ahead twice'))
+      const work = yield* run(taskIn(space.missionId))
+      const change = yield* run(merged(work.id))
+
+      yield* run(publish(change, { version: '1.0.1', ahead: 60_000 }))
+      yield* run(publish(change, { version: '1.0.0', ahead: 30_000 }))
+
+      const readBy = wallClockMillis()
+      const rows = yield* run(releasesOf(work.id))
+
+      expect(rows.map(row => row.releaseTag)).toEqual(['v1.0.0'])
+      expect(rows[0]?.releasedAt.getTime()).toBeLessThanOrEqual(readBy)
+    })
+  )
+
+  it.live('counts no Task a prerelease contains, or one of whose merged ChangeRequests no full Release does', () =>
+    Effect.gen(function* () {
+      const space = yield* run(vision('Unreleased'))
+      const work = yield* run(taskIn(space.missionId))
+      const halfway = yield* run(taskIn(space.missionId))
+      const released = yield* run(measureOf(space, 'released_tasks'))
+      const change = yield* run(merged(work.id))
+
+      yield* run(publish(change, { version: '1.0.0-rc.1', prerelease: true }))
+
+      const first = yield* run(merged(halfway.id))
+      const second = yield* run(merged(halfway.id))
+
+      yield* run(publish(first))
+
+      expect([...(yield* run(releasesOf(work.id))), ...(yield* run(releasesOf(halfway.id)))]).toEqual([])
+      expect(yield* run(valuesOf(space, released.id))).toEqual([])
+
+      yield* run(publish(change))
+      yield* run(publish(second))
+      expect(yield* run(valuesOf(space, released.id))).toEqual([1, 2])
     })
   )
 

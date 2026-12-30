@@ -4,6 +4,17 @@
 name=$1
 shift
 
+budget="${VITEST_MAX_WORKERS:-${GOMAXPROCS:-}}"
+
+case "$budget" in
+  ''|0*|*[!0-9]*) max_concurrency='' ;;
+  *) max_concurrency="--max-concurrency=$budget" ;;
+esac
+
+if [ -n "$max_concurrency" ]; then
+  set -- "$max_concurrency" "$@"
+fi
+
 if [ -n "$KITMAN_RUN_FILES_DIR" ]; then
   exec bun test --timeout=60000 --reporter=junit --reporter-outfile="$KITMAN_RUN_FILES_DIR/$name-junit.xml" "$@"
 fi

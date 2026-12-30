@@ -6,6 +6,7 @@ import { AuditEventList, AuditEventListQuery } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
 import { teamReaderOf, type ActorContext } from '../auth/actor-context'
+import { personCalling } from '../auth/person-deciding'
 import { BadRequestError, ForbiddenError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { AuditService } from '../services/audit.service'
@@ -49,22 +50,28 @@ export const AuditEventRoutes = new Elysia({ prefix: '/workspaces/:workspaceId/a
           return yield* new BadRequestError('entityType and entityId must be provided together')
         }
 
+        const reader = teamReaderOf(actor)
+        const doneFor = query.mine === undefined ? undefined : personCalling(actor)
+
+        if (query.mine !== undefined && doneFor === undefined)
+          return yield* new ForbiddenError('Only a person, or their own agent outside any Run, lists what they did')
+
         if (query.entityType === 'task' && query.entityId !== undefined) {
           const taskService = yield* TaskService
           const task = yield* taskService.get(query.entityId)
 
           if (task.workspaceId !== params.workspaceId) return yield* new NotFoundError('Task not found')
           yield* hideForbiddenTaskAccess(requireTeamContentAccessForActor(workspaceAccess, actor, task))
-        } else if (!hasWorkspaceAuditAccess(membership)) {
+        } else if (doneFor === undefined && !hasWorkspaceAuditAccess(membership)) {
           return yield* new ForbiddenError('Workspace audit search requires an admin role')
         }
 
         const service = yield* AuditService
-        const reader = teamReaderOf(actor)
 
         const result = yield* service.list({
           workspaceId: params.workspaceId,
           ...(reader === undefined ? undefined : { reader }),
+          ...(doneFor === undefined ? undefined : { doneFor }),
           ...(query.entityType === undefined ? undefined : { entityType: query.entityType }),
           ...(query.entityId === undefined ? undefined : { entityId: query.entityId }),
           ...(query.action === undefined ? undefined : { action: query.action }),

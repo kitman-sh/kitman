@@ -6,6 +6,7 @@ import {
   capabilitiesOf,
   type ComparedChange,
   defineLoop,
+  type DeployTargetResult,
   type LoopServices,
   type Comparison,
   type ReleaseChange,
@@ -25,8 +26,11 @@ import * as DateTime from 'effect/DateTime'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Schema from 'effect/Schema'
+import { TestClock } from 'effect/testing'
 import { releaseShortfall } from '@kitman/core'
+import * as kit from '../kitman.config'
 import deployLoop from './deploy'
 import { loops } from './index'
 import land from './land'
@@ -302,10 +306,12 @@ describe('release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'ready/target',
           'notes/draft',
           'approve/ask',
           'release-notes',
           'deploy-target',
+          'ready#2/target',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -315,8 +321,10 @@ describe('release', () => {
         expect(run.visits.map(visit => [visit.name, visit.outcome])).toEqual([
           ['gate', 'Gated'],
           ['cut', 'Cut'],
+          ['ready', 'DeployReady'],
           ['notes', 'Drafted'],
           ['approve', 'Approved'],
+          ['ready#2', 'DeployReady'],
           ['publish', 'Published'],
           ['deploy', 'Deployed']
         ])
@@ -362,7 +370,14 @@ describe('release', () => {
           reason: 'The checks fail at abc123, and again alone on its Runner process in a fresh checkout: test',
           revision: 'abc123'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry', 'gate/code-failure'])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'gate/verify',
+          'gate/retry',
+          'gate/code-failure',
+          'cut/version',
+          'cut/contents',
+          'notes/draft'
+        ])
         // What tells the code's failure from the environment's: the retry ran with nothing beside it.
         expect(stored).toEqual([
           expect.objectContaining({
@@ -380,6 +395,265 @@ describe('release', () => {
         expect(released).toEqual([])
       })
     ))
+
+  describe('when a Runner cannot start the services its checks need', () => {
+    const reason = 'The checks need a Postgres, which this Runner could not start: docker is not running'
+    const unstarted = scriptedFailure(reason, 'ServicesUnavailable')
+    const passing: VerifyResult = { ...failing, passed: true, checks: [] }
+
+    /** Runs the Release on a clock that moves on whenever it waits. */
+    const releasedOverTime = (script: TestLoopScript) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const running = yield* Effect.forkChild(releaseRun(script))
+
+          while (running.pollUnsafe() === undefined) {
+            yield* TestClock.adjust('1 minute')
+            yield* TestClock.withLive(Effect.sleep('1 millis'))
+          }
+
+          return yield* Fiber.join(running)
+        }).pipe(Effect.provide(TestClock.layer()))
+      )
+
+    const waitsOf = (run: Awaited<ReturnType<typeof releasedOverTime>>) =>
+      Object.keys(run.journal.deferreds).filter(name => name.startsWith('DurableClock/'))
+
+    it.each([
+      ['second', { 'gate/verify': unstarted, 'gate/verify:2': passing }, 1],
+      ['third', { 'gate/verify': unstarted, 'gate/verify:2': unstarted, 'gate/verify:3': passing }, 2]
+    ])('passes the gate when the %s try works, waiting before each', async (_, verifications, waits) => {
+      const { released, stored, activities } = host()
+
+      const run = await releasedOverTime({
+        input: { revision: 'abc123' },
+        outputs: { 'notes/draft': drafted },
+        verifications,
+        answers: { 'approve/ask': 'Approve' },
+        activities
+      })
+
+      expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'abc123' })
+      expect(run.verifyLaunches).toEqual(
+        Object.keys(verifications).map(step => ({ step, revision: 'abc123', rerunFailed: true, reuseProof: true }))
+      )
+      expect(waitsOf(run)).toHaveLength(waits)
+      expect(released).toHaveLength(1)
+      expect(stored.map(artifact => artifact.kind)).not.toContain('gate_code_failure')
+    })
+
+    it('ends after the third try saying the services did not start, never that the code failed', async () => {
+      const { released, stored, activities } = host()
+
+      const run = await releasedOverTime({
+        input: { revision: 'abc123' },
+        verifications: { 'gate/verify': unstarted, 'gate/verify:2': unstarted, 'gate/verify:3': unstarted },
+        activities
+      })
+
+      expect(value(run.result)).toEqual({
+        releaseWhen: releaseContext.releaseTrigger,
+        status: 'services_not_started',
+        reason: `The services the checks need did not start in 3 tries, so the code at abc123 was not tested: ${reason}`,
+        revision: 'abc123'
+      })
+      expect(run.verifyLaunches.map(launch => launch.step)).toEqual(['gate/verify', 'gate/verify:2', 'gate/verify:3'])
+      expect(stored).toEqual([])
+      expect(released).toEqual([])
+    })
+
+    it("ends the same way when a fork's own gate fails with the Kit's ServicesNotStarted", async () => {
+      const fork = defineLoop({
+        ...kit.loops.release,
+        provide: kit.steps.gate.layer(() => Effect.fail(new kit.ServicesNotStarted({ reason, revision: 'abc123' })))
+      })
+
+      const run = await Effect.runPromise(releaseRun({ input: { revision: 'abc123' } }, fork))
+
+      expect(value(run.result)).toMatchObject({ status: 'services_not_started', reason, revision: 'abc123' })
+      expect(run.verifyLaunches).toEqual([])
+    })
+
+    it('tries the second run of a failed check again too, still only once when its services start', async () => {
+      const { stored, activities } = host()
+
+      const run = await releasedOverTime({
+        input: { revision: 'abc123' },
+        verifications: { 'gate/verify': failingBusy, 'gate/retry': unstarted, 'gate/retry:2': failingAlone },
+        activities
+      })
+
+      expect(value(run.result)).toMatchObject({ status: 'gate_failed' })
+      expect(run.verifyLaunches.map(launch => launch.step)).toEqual(['gate/verify', 'gate/retry', 'gate/retry:2'])
+      expect(stored.map(artifact => artifact.kind)).toEqual(['gate_code_failure'])
+    })
+
+    it('does not charge the code with a failed check whose second run never got its services', async () => {
+      const { stored, activities } = host()
+
+      const run = await releasedOverTime({
+        input: { revision: 'abc123' },
+        verifications: {
+          'gate/verify': failingBusy,
+          'gate/retry': unstarted,
+          'gate/retry:2': unstarted,
+          'gate/retry:3': unstarted
+        },
+        activities
+      })
+
+      expect(value(run.result)).toMatchObject({
+        status: 'services_not_started',
+        reason: `The services the checks need did not start in 3 tries, so what failed once at abc123 (test) could not run again to tell whether the code fails it: ${reason}`
+      })
+      expect(stored).toEqual([])
+    })
+
+    it('fails at once, with no other try, when the verify fails for another reason', async () => {
+      const run = await releasedOverTime({
+        input: { revision: 'abc123' },
+        verifications: { 'gate/verify': scriptedFailure('bun install failed') },
+        activities: host().activities
+      })
+
+      expect(Exit.isFailure(run.result)).toBe(true)
+      expect(run.verifyLaunches.map(launch => launch.step)).toEqual(['gate/verify'])
+      expect(waitsOf(run)).toEqual([])
+    })
+  })
+
+  describe('when the runs name their failed tests', () => {
+    const engine = 'packages/oversight/src/runner-engine.test.ts > settles a Step'
+    const vision = 'apps/web/app/VisionPage.nuxt.test.ts > shows the Vision'
+    const outline = 'packages/core/src/run-outline.test.ts > reads an outline'
+
+    const failingTests = (from: VerifyResult, failedTests: readonly string[]): VerifyResult => ({
+      ...from,
+      checks: from.checks.map(check => ({ ...check, failedTests }))
+    })
+
+    const gatedOn = async (first: VerifyResult, retry: VerifyResult) => {
+      const { released, stored, activities } = host()
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: { revision: 'abc123' },
+          verifications: { 'gate/verify': first, 'gate/retry': retry },
+          activities
+        })
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'gate_failed', revision: 'abc123' })
+      expect(released).toEqual([])
+
+      return { stored, reason: String(Object(value(run.result)).reason) }
+    }
+
+    it('does not charge the code when the retry failed other tests than the first run, naming both and the load', async () => {
+      const { stored, reason } = await gatedOn(
+        { ...failingTests(failingBusy, [engine]), environment: environment(false, 0, 40.123) },
+        { ...failingTests(failingAlone, [vision, outline]), environment: environment(true, 0, 95) }
+      )
+
+      const said = `These checks failed at abc123, and again in a fresh checkout of it, but no test they name failed both times, so their named tests do not show that the code fails them: test (first run: \`${engine}\`, retry: \`${vision}\`; \`${outline}\`). A failure that names no test, such as a coverage threshold, would show only in their output. The first run's host had a load of 40.1 when it started and 40.1 when it finished, on 8 cores. The retry's host had a load of 95 when it started and 95 when it finished, on 8 cores.`
+
+      expect(reason).toBe(said)
+      expect(stored).toEqual([
+        {
+          kind: 'gate_unrepeated_failure',
+          title: 'test failed twice at abc123, each time on other tests',
+          text: said,
+          data: {
+            revision: 'abc123',
+            checks: [
+              {
+                name: 'test',
+                failedEvidenceId: 'e1',
+                retryEvidenceId: 'e2',
+                outputTail: 'expected 3 Runs, got 2',
+                failedTests: [engine],
+                retryFailedTests: [vision, outline]
+              }
+            ],
+            environment: { gate: environment(false, 0, 40.123), retry: environment(true, 0, 95) }
+          }
+        }
+      ])
+    })
+
+    it('charges the code with a test that failed in both runs, naming only that test', async () => {
+      const { stored, reason } = await gatedOn(
+        failingTests(failingBusy, [engine, vision]),
+        failingTests(failingAlone, [outline, engine])
+      )
+
+      expect(stored).toEqual([
+        expect.objectContaining({
+          kind: 'gate_code_failure',
+          text: expect.stringContaining(`the code fails them: test (failed both times: \`${engine}\`).`),
+          data: expect.objectContaining({ checks: [expect.objectContaining({ failedInBoth: [engine] })] })
+        })
+      ])
+      expect(reason).toBe(
+        `The checks fail at abc123, and again alone on its Runner process in a fresh checkout: test (failed both times: \`${engine}\`)`
+      )
+    })
+
+    it('charges the code only with the check whose test failed twice, when another failed on other tests', async () => {
+      const two = (from: VerifyResult, unit: string): VerifyResult => ({
+        ...from,
+        checks: from.checks.flatMap(check => [
+          { ...check, name: 'unit', failedTests: [unit] },
+          { ...check, name: 'web', failedTests: [vision] }
+        ])
+      })
+
+      const { stored, reason } = await gatedOn(two(failingBusy, engine), two(failingAlone, outline))
+
+      expect(stored.map(artifact => [artifact.kind, artifact.title])).toEqual([
+        ['gate_unrepeated_failure', 'unit failed twice at abc123, each time on other tests'],
+        ['gate_code_failure', 'web failed at abc123, and again alone on its Runner process']
+      ])
+      expect(reason).toContain(`web (failed both times: \`${vision}\`)`)
+      expect(reason).toContain(
+        `no test they name failed both times, so their named tests do not show that the code fails them: unit (first run: \`${engine}\`, retry: \`${outline}\`)`
+      )
+    })
+
+    it('does not blame other work either when a retry beside it failed other tests', async () => {
+      const { stored } = await gatedOn(failingTests(failingBusy, [engine]), {
+        ...failingTests(failingAlone, [vision]),
+        environment: environment(true, 2, 9)
+      })
+
+      expect(stored.map(artifact => artifact.kind)).toEqual(['gate_unrepeated_failure'])
+    })
+
+    it('says so when a Runner did not report how busy it was', async () => {
+      const { stored, reason } = await gatedOn(failingTests(failing, [engine]), failingTests(failing, [vision]))
+
+      expect(stored.map(artifact => artifact.kind)).toEqual(['gate_unrepeated_failure'])
+      expect(reason).toContain(
+        "The first run's Runner did not report its load. The retry's Runner did not report its load."
+      )
+    })
+
+    it('charges the code, naming the retry’s tests, when the names cannot tell whether one failed twice', async () => {
+      const { stored, reason } = await gatedOn(
+        failingTests(failingBusy, ['a.test.ts > reads /tmp/x-1a/in.json']),
+        failingTests(failingAlone, ['a.test.ts > reads /tmp/x-2b/in.json'])
+      )
+
+      expect(stored.map(artifact => artifact.kind)).toEqual(['gate_code_failure'])
+      expect(reason).toContain('test (failed in the retry: `a.test.ts > reads /tmp/x-2b/in.json`)')
+    })
+
+    it('charges the check as before when one run names no failed test', async () => {
+      const { stored } = await gatedOn(failingTests(failingBusy, [engine]), failingAlone)
+
+      expect(stored.map(artifact => artifact.kind)).toEqual(['gate_code_failure'])
+    })
+  })
 
   it('does not charge the code with a retry that failed beside other work', () =>
     Effect.runPromise(
@@ -401,7 +675,14 @@ describe('release', () => {
           reason: 'The checks fail at abc123, and again in a fresh checkout that did not run alone: test',
           revision: 'abc123'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry', 'gate/unisolated-failure'])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'gate/verify',
+          'gate/retry',
+          'gate/unisolated-failure',
+          'cut/version',
+          'cut/contents',
+          'notes/draft'
+        ])
         expect(stored).toEqual([
           expect.objectContaining({
             kind: 'gate_unisolated_failure',
@@ -457,7 +738,14 @@ describe('release', () => {
           reason: 'The checks fail at abc123, and again alone on its Runner process in a fresh checkout: test',
           revision: 'abc123'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry', 'gate/code-failure'])
+        expect(run.steps.map(step => step.name)).toEqual([
+          'gate/verify',
+          'gate/retry',
+          'gate/code-failure',
+          'cut/version',
+          'cut/contents',
+          'notes/draft'
+        ])
         expect(stored).toEqual([expect.objectContaining({ kind: 'gate_code_failure' })])
         expect(released).toEqual([])
       })
@@ -613,10 +901,12 @@ describe('release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'ready/target',
           'notes/draft',
           'approve/ask',
           'release-notes',
           'deploy-target',
+          'ready#2/target',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -762,6 +1052,155 @@ describe('release', () => {
         expect(run.childLaunches[0]?.input).toEqual({ tag: 'v1.4.0', target: 'production', previous: 'v1.3.2' })
       })
     ))
+
+  describe("while a Runner's SSH agent the deploy needs is unusable", () => {
+    /** Reads each Deploy Target as `reads` gives it, in turn, the last of them from then on. */
+    const targets = (reads: readonly Partial<DeployTargetResult>[]) => {
+      const asked: string[] = []
+
+      return {
+        asked,
+        deploy: {
+          target: ({ target }: { readonly target: string }) =>
+            Effect.sync((): DeployTargetResult => {
+              asked.push(target)
+
+              return { target, ...reads[Math.min(asked.length, reads.length) - 1] }
+            })
+        }
+      }
+    }
+
+    const empty = { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
+
+    const emptyReason =
+      "The deploy to production needs its Runner's SSH agent, so nothing was tagged: the SSH agent of Runner ops holds no keys: load one into it with `ssh-add`, or unlock it with `ssh-add -X` if it is locked. Then start the Release again."
+
+    it('stops once it has cut a version, asking nobody and tagging nothing', async () => {
+      const { released, activities } = host()
+
+      const run = await Effect.runPromise(
+        releaseRun({ input: {}, activities: { ...activities, deploy: targets([empty]).deploy } })
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'deploy_not_ready', reason: emptyReason })
+      expect(run.steps.map(step => step.name)).toEqual([
+        'gate/verify',
+        'repository',
+        'cut/version',
+        'cut/contents',
+        'ready/target'
+      ])
+      expect(released).toEqual([])
+    })
+
+    it('stops right before it tags when the agent failed since the gate', async () => {
+      const { released, activities } = host()
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: {},
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          activities: { ...activities, deploy: targets([{}, empty]).deploy }
+        })
+      )
+
+      expect(value(run.result)).toMatchObject({
+        status: 'deploy_not_ready',
+        reason: emptyReason,
+        notesArtifactId: 'artifact-1'
+      })
+      expect(value(run.result)).not.toHaveProperty('tag')
+      expect(run.steps.map(step => step.name).slice(-2)).toEqual(['deploy-target', 'ready#2/target'])
+      expect(released).toEqual([])
+      expect(run.childLaunches).toEqual([])
+    })
+
+    it('reads each target a promotion passes on its way, and none after', async () => {
+      const { released, activities } = host()
+      const order = ['dev', 'staging', 'production', 'later']
+      const read = targets([{ order }, {}, { unusableSshAgents: [{ runner: 'stage', state: 'unreachable' }] }])
+
+      const run = await Effect.runPromise(
+        releaseRun({ input: { deployPromote: true }, activities: { ...activities, deploy: read.deploy } })
+      )
+
+      expect(read.asked).toEqual(['production', 'dev', 'staging'])
+      expect(value(run.result)).toMatchObject({
+        status: 'deploy_not_ready',
+        reason: expect.stringContaining('the SSH agent of Runner stage does not answer')
+      })
+      expect(released).toEqual([])
+    })
+
+    it("reads the targets the Deploy Loop's own Input Default has it promote through", async () => {
+      const { released, activities } = host()
+      const order = ['staging', 'production']
+      const read = targets([{ order, promotes: true }, { unusableSshAgents: [{ runner: 'stage', state: 'empty' }] }])
+
+      const run = await Effect.runPromise(releaseRun({ input: {}, activities: { ...activities, deploy: read.deploy } }))
+
+      expect(read.asked).toEqual(['production', 'staging'])
+      expect(value(run.result)).toMatchObject({
+        status: 'deploy_not_ready',
+        reason: expect.stringContaining('the SSH agent of Runner stage holds no keys')
+      })
+      expect(released).toEqual([])
+    })
+
+    it('reads only its target when `deployPromote: false` wins over that Input Default', async () => {
+      const { released, activities } = host()
+      const read = targets([{ order: ['staging', 'production'], promotes: true }])
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: { deployPromote: false },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          activities: { ...activities, deploy: read.deploy }
+        })
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'deployed' })
+      expect(read.asked).toEqual(['production', 'production'])
+      expect(released).toHaveLength(1)
+    })
+
+    it('drafts the notes all the same with `stopAfter: notes`, which tags nothing', async () => {
+      const { activities } = host()
+      const read = targets([empty])
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: { stopAfter: 'notes' },
+          outputs: { 'notes/draft': drafted },
+          activities: { ...activities, deploy: read.deploy }
+        })
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'drafted' })
+      expect(read.asked).toEqual([])
+    })
+
+    it('releases all the same with `deploy: false`, which needs no agent', async () => {
+      const { released, activities } = host()
+      const read = targets([empty])
+
+      const run = await Effect.runPromise(
+        releaseRun({
+          input: { deploy: false },
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          activities: { ...activities, deploy: read.deploy }
+        })
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'published' })
+      expect(read.asked).toEqual([])
+      expect(released).toHaveLength(1)
+    })
+  })
 
   it('grants its Deploy Child Run running the deploy command, as it does through every Loop that calls it', () => {
     const callers = Object.values(loops).filter(loop => loop.calls?.().includes(release))
@@ -3434,9 +3873,11 @@ describe('a fork of Release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'ready/target',
           'approve/ask',
           'release-notes',
           'deploy-target',
+          'ready#2/target',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -3831,8 +4272,10 @@ describe('release in two halves', () => {
         expect(run.steps.map(step => step.name)).toEqual([
           'gate/verify',
           'repository',
+          'ready/target',
           'release-notes',
           'deploy-target',
+          'ready#2/target',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -3858,9 +4301,10 @@ describe('release in two halves', () => {
         })
 
         expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
-        expect(run.steps.map(step => step.name).slice(0, 4)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
           'gate/verify',
           'repository',
+          'ready/target',
           'approve/ask',
           'release-notes'
         ])

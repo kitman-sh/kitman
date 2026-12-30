@@ -61,6 +61,9 @@ export type ScriptedSettlement = {
   /** The Output was too large to carry, so `output` is left out. */
   readonly outputTooLarge?: boolean
   readonly failure?: { readonly summary?: string; readonly code?: string }
+  /** What `runResult` says of a Child Run besides. */
+  readonly handledThrough?: number
+  readonly newerVersion?: string
 }
 
 /** The parent Run's id in a test Run. */

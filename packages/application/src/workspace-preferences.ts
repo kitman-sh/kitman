@@ -4,6 +4,7 @@ import * as Schema from 'effect/Schema'
 import {
   DecisionLimits,
   defaultDecisionLimits,
+  AcceptableProviderId,
   DefaultReleaseChannel,
   defaultWorkspaceModelRoutingPolicy,
   ReleaseChannels,
@@ -65,6 +66,8 @@ export function workspaceReleaseChannel<Metadata>(metadata: Metadata): ReleaseCh
 
 const decodeWorkspaceModelRoutingPolicy = Schema.decodeUnknownOption(WorkspaceModelRoutingPolicy)
 
+const isAcceptableProvider = Schema.is(AcceptableProviderId)
+
 /** A Workspace's model routing policy from its stored metadata, as text or parsed; defaults when absent or malformed. */
 export function workspaceModelRouting<Metadata>(metadata: Metadata): Required<WorkspaceModelRoutingPolicy> {
   const parsed = parsedMetadata(metadata)
@@ -78,7 +81,12 @@ export function workspaceModelRouting<Metadata>(metadata: Metadata): Required<Wo
     return defaultWorkspaceModelRoutingPolicy
   }
 
-  return Option.match(decodeWorkspaceModelRoutingPolicy(value), {
+  const accepted = Object.getOwnPropertyDescriptor(value, 'acceptedProviders')?.value
+
+  // A provider taken off the list since must not turn the rest of the stored policy into the defaults.
+  const acceptedProviders = Array.isArray(accepted) ? accepted.filter(isAcceptableProvider) : []
+
+  return Option.match(decodeWorkspaceModelRoutingPolicy({ ...value, acceptedProviders }), {
     onNone: () => defaultWorkspaceModelRoutingPolicy,
     onSome: decoded => ({
       posture: decoded.posture ?? defaultWorkspaceModelRoutingPolicy.posture,
@@ -86,7 +94,8 @@ export function workspaceModelRouting<Metadata>(metadata: Metadata): Required<Wo
       disabledModels: decoded.disabledModels ?? defaultWorkspaceModelRoutingPolicy.disabledModels,
       customModels: decoded.customModels ?? defaultWorkspaceModelRoutingPolicy.customModels,
       overrides: decoded.overrides ?? defaultWorkspaceModelRoutingPolicy.overrides,
-      crossVendorReview: decoded.crossVendorReview ?? defaultWorkspaceModelRoutingPolicy.crossVendorReview
+      crossVendorReview: decoded.crossVendorReview ?? defaultWorkspaceModelRoutingPolicy.crossVendorReview,
+      acceptedProviders
     })
   })
 }

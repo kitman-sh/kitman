@@ -79,7 +79,7 @@ const runnerLiveFrom = ({ eligibleRunners, othersEligibleUntil, now }: RunDispla
 
 /**
  * When a Run entered the display state `runDisplay` gives it, as an ISO instant; null when Kitman does not know
- * (ADR-0117). While a Run waits on Child Runs it is queued whenever they all are, and nothing records when they began
+ * (ADR-0144). While a Run waits on Child Runs it is queued whenever they all are, and nothing records when they began
  * or stopped holding it up, so it reads null then, and running until it next enters a state of its own.
  */
 export const runDisplaySince = (input: RunDisplaySinceInput): string | null => {

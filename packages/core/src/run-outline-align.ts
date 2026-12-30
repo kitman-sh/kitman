@@ -13,6 +13,7 @@ import {
   type FirstBefore,
   type FirstSettled
 } from './run-outline-condition'
+import { inOneGo, type Turns } from './turns'
 
 /** One thing the journal says happened in a scope: a Step, a defined Step's visit, or a `first` that settled. */
 export type Happening = {
@@ -345,6 +346,9 @@ const costs = {
 
 const beamWidth = 32
 
+/** How many of the ways on it compares in one turn, a few milliseconds' work. */
+const keysATurn = 256
+
 /** A list's visit its Steps' names do not tell apart. */
 const unkeyed = ''
 
@@ -458,12 +462,12 @@ const grouped = <Item, Key>(items: readonly Item[], key: (item: Item) => Key) =>
  * part with no Step unasked for before it, or nowhere. `waiting` is whether the Run goes on, so a Step it waits for that
  * a `first` kept can be one it asked for again; `ending` is how a scope that is over ended.
  */
-export const alignOutline = <H extends Happening>(
+export const alignOutline = function* <H extends Happening>(
   outline: readonly OutlineNode[],
   happenings: readonly H[],
   waiting: (happening: H) => boolean,
   ending: ScopeEnd | undefined
-): Aligned<H> => {
+): Turns<Aligned<H>> {
   const framesOf = new Map<OutlineNode, readonly Frame[]>()
   const order = new Map<OutlineNode, number>()
 
@@ -1682,13 +1686,15 @@ export const alignOutline = <H extends Happening>(
 
   /** Goes on from each of `ways`, which stay apart from whatever goes on beside them. */
   const goAmong = (ways: Alternatives<H>, goFrom: (reached: Reached<H>) => readonly Move<H>[]) => {
-    const found = likeliest(
-      ways.flatMap(way =>
-        goFrom(way.reached).map(move => ({
-          cost: way.cost + move.cost,
-          reached: move.reached,
-          trail: joined(way.trail, move.trail)
-        }))
+    const found = inOneGo(
+      likeliest(
+        ways.flatMap(way =>
+          goFrom(way.reached).map(move => ({
+            cost: way.cost + move.cost,
+            reached: move.reached,
+            trail: joined(way.trail, move.trail)
+          }))
+        )
       )
     )
 
@@ -2236,21 +2242,24 @@ export const alignOutline = <H extends Happening>(
     }))
   }
 
-  const likeliest = (ways: readonly Way<H>[]) => {
-    const least = Math.min(...ways.map(({ cost }) => cost))
+  const likeliest = function* (ways: readonly Way<H>[]): Turns<Way<H>[]> {
+    const least = ways.reduce((lowest, { cost }) => Math.min(lowest, cost), Number.POSITIVE_INFINITY)
 
     const sorted = ways.filter(({ cost }) => cost <= least + costs.hopeless).toSorted((a, b) => a.cost - b.cost)
 
     if (sorted.length <= 1) return sorted
-    const seen = new Set<number>()
+    const kept = new Map<number, Way<H>>()
 
-    return sorted
-      .filter(({ reached }) => {
-        const key = keyOf(reached)
+    for (const [index, way] of sorted.entries()) {
+      if (index % keysATurn === 0) yield
+      const key = keyOf(way.reached)
 
-        return seen.has(key) ? false : seen.add(key)
-      })
-      .slice(0, beamWidth)
+      if (!kept.has(key)) kept.set(key, way)
+
+      if (kept.size === beamWidth) break
+    }
+
+    return [...kept.values()]
   }
 
   /** What a Run that goes on has asked for again: the Step it waits for, else what it surely has. */
@@ -2333,29 +2342,37 @@ export const alignOutline = <H extends Happening>(
     .map(happening => ({ happening, written: written(happening) }))
     .toSorted((a, b) => a.happening.start - b.happening.start || a.written - b.written)
 
+  /** Every way `way` can go on to take in `happening`, the `placed`th to happen. */
+  const onwardWith = (way: Way<H>, happening: H, placed: number): Way<H>[] => {
+    const moved = moveWays(way, happening, happening.start, placed)
+
+    if (happening.unnamed === true)
+      return [
+        ...moved.filter(({ cost }) => cost < way.cost + likelier(skipping)),
+        {
+          ...way,
+          cost: way.cost + costs.outside,
+          outside: { after: way.last, how: happening.stuck === true ? 'stuck' : 'ended' }
+        }
+      ]
+
+    return happening.settles === undefined || moved.some(({ cost }) => cost === way.cost)
+      ? moved
+      : [...moved, { ...way, cost: way.cost + costs.recordUnplaced }]
+  }
+
   let ways: Way<H>[] = [{ cost: 0, reached: nothing, trail: undefined }]
 
-  happened.forEach(({ happening }, index) => {
-    ways = likeliest(
-      ways.flatMap(way => {
-        const moved = moveWays(way, happening, happening.start, index)
+  for (const [index, { happening }] of happened.entries()) {
+    const next: Way<H>[][] = []
 
-        if (happening.unnamed === true)
-          return [
-            ...moved.filter(({ cost }) => cost < way.cost + likelier(skipping)),
-            {
-              ...way,
-              cost: way.cost + costs.outside,
-              outside: { after: way.last, how: happening.stuck === true ? 'stuck' : 'ended' }
-            }
-          ]
+    for (const way of ways) {
+      yield
+      next.push(onwardWith(way, happening, index))
+    }
 
-        return happening.settles === undefined || moved.some(({ cost }) => cost === way.cost)
-          ? moved
-          : [...moved, { ...way, cost: way.cost + costs.recordUnplaced }]
-      })
-    )
-  })
+    ways = yield* likeliest(next.flat())
+  }
 
   const [found] =
     ending?.state === 'succeeded'

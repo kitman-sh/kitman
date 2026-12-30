@@ -76,6 +76,6 @@ Mostly for the Loops that start this one.
 | `team` | The Team that holds the ChangeRequest, when elsewhere. |
 | `conflicts` | With hold, the files of a conflict with `target` Conductor could not settle; Kitman tells the Mission's lead when a delivery Event started the Run. |
 | `conductor` | What Conductor did with the ChangeRequest. |
-| `unsettled` | What still stands because another Run held the branch, or with `waitForBranch` another Team the ChangeRequest, so the Run reads partial. |
+| `unsettled` | What still stands because another Run held the branch, or with `waitForBranch` another Team the ChangeRequest, or because no Conductor could start, so the Run reads partial. |
 
 ::

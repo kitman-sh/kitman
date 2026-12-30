@@ -12,6 +12,7 @@ import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
 import { heldLeaseWhere } from '../lease'
 import { leaseHolderServes, runnerServesRepository } from '../runner-eligibility'
+import { workflowsGrantedIn } from './refused-push'
 import { claimOf, requireLease, type ProgramLease, type StoreContext } from './shared'
 
 type RepoBindingRow = typeof repoBindings.$inferSelect
@@ -28,6 +29,8 @@ export interface ForgeAccessStore {
     purpose: ForgeAccessPurpose,
     repository?: string
   ) => Effect.Effect<RepoBindingRow, Error>
+  /** Whether a person allowed the Run of Work Unit `workUnitId` to push workflow files. */
+  readonly workflowsGranted: (workUnitId: string) => Effect.Effect<boolean, Error>
   /**
    * Records the `listed` further repositories of the command the held verification runs, in place of any recorded
    * before. Fails, naming it, for one that is not bound in the Workspace where the Runner serves it, is a private
@@ -163,6 +166,12 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
           return yield* refused('This Work Unit has a read checkout, so it cannot push')
 
         return held.repoBinding
+      }),
+    workflowsGranted: workUnitId =>
+      Effect.gen(function* () {
+        const [unit] = yield* db.select({ runId: workUnits.runId }).from(workUnits).where(eq(workUnits.id, workUnitId))
+
+        return unit !== undefined && (yield* workflowsGrantedIn(db, unit.runId))
       }),
     commandRepositories: (lease, listed, connected) =>
       Effect.gen(function* () {

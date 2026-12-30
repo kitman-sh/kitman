@@ -4,7 +4,7 @@ import {
   isPhaseEnd,
   isPhaseRecord,
   isRunTicketsPart,
-  runGraph,
+  runGraphInTurns,
   runPhasesOf,
   RunVisitRecord,
   safeFailureSummary,
@@ -43,6 +43,7 @@ import { stepNode } from './program-journal'
 import type { ProgramRunStore } from './program-run.store'
 import { launchedColumns, runDisplaysWithSlots, stepFallback } from './run-displays'
 import { runFromRow } from './run.service'
+import { takingTurns } from './taking-turns'
 
 export const succeeded = (exit: JsonValue) =>
   Effect.option(decodeJournalExit(exit)).pipe(
@@ -199,18 +200,21 @@ const byRun = <Row extends { readonly runId: string }>(rows: readonly Row[]) => 
   return (runId: string): readonly Row[] => grouped.get(runId) ?? []
 }
 
-/** The Run graph of each of these Runs, from their journals and the records their Steps keep (ADR-0072). */
-export const runGraphsOf = (
+/**
+ * Reads what the Run graph of each of these Runs is worked out from, and gives the work itself: with an outline it takes
+ * long, so a caller in a transaction does it after that.
+ */
+const readRunGraphs = (
   db: KitmanDb['Service'],
   store: ProgramRunStore['Service'],
   shown: readonly (typeof runs.$inferSelect)[],
   now: Date,
   outlineOf: (run: typeof runs.$inferSelect) => LoopOutline | undefined = () => undefined
-): Effect.Effect<(runId: string) => RunGraph, Error> =>
+): Effect.Effect<() => Effect.Effect<(runId: string) => RunGraph>, Error> =>
   Effect.gen(function* () {
     const runIds = shown.map(run => run.id)
 
-    if (runIds.length === 0) return () => ({ columns: [], needs: [] })
+    if (runIds.length === 0) return () => Effect.succeed(() => ({ columns: [], needs: [] }))
 
     const reader = yield* TeamReader
 
@@ -567,22 +571,27 @@ export const runGraphsOf = (
           }
         })
 
-        return runGraph(
-          { status: run.status, output: run.outputJson },
-          [...steps, ...waits],
-          blocks,
-          visits,
-          outlineOf(run),
-          firsts,
-          { phases, maxRounds: Option.getOrUndefined(maxRoundsOf(run.inputJson))?.maxRounds }
+        return yield* takingTurns(() =>
+          runGraphInTurns(
+            { status: run.status, output: run.outputJson },
+            [...steps, ...waits],
+            blocks,
+            visits,
+            outlineOf(run),
+            firsts,
+            { phases, maxRounds: Option.getOrUndefined(maxRoundsOf(run.inputJson))?.maxRounds }
+          )
         )
       })
 
-    const graphs = new Map(
-      yield* Effect.forEach(shown, run => Effect.map(graphOf(run), graph => [run.id, graph] as const))
-    )
+    return () =>
+      Effect.forEach(shown, run => Effect.map(graphOf(run), graph => [run.id, graph] as const)).pipe(
+        Effect.map(drawn => {
+          const graphs = new Map(drawn)
 
-    return (runId: string) => graphs.get(runId) ?? { columns: [], needs: [] }
+          return (runId: string) => graphs.get(runId) ?? { columns: [], needs: [] }
+        })
+      )
   })
 
 /** The title of the Step each of these Runs is in, by its id (ADR-0118). */
@@ -611,16 +620,24 @@ export const currentStepTitles = (
     )
   })
 
-/** The Run graph of a Run, with its Loop's outline laid under its journal (ADR-0072, ADR-0102). */
-export const runGraphOf = (
+/** The Run graph of each of these Runs, from their journals and the records their Steps keep (ADR-0072). */
+export const runGraphsOf = (
+  ...read: Parameters<typeof readRunGraphs>
+): Effect.Effect<(runId: string) => RunGraph, Error> => Effect.flatMap(readRunGraphs(...read), graphs => graphs())
+
+/**
+ * Reads what the Run graph of a Run is worked out from, with its Loop's outline laid under its journal (ADR-0072,
+ * ADR-0102), and gives the work itself, to do outside a transaction.
+ */
+export const readRunGraph = (
   db: KitmanDb['Service'],
   store: ProgramRunStore['Service'],
   run: typeof runs.$inferSelect,
   now: Date
-): Effect.Effect<RunGraph, Error> =>
+): Effect.Effect<() => Effect.Effect<RunGraph>, Error> =>
   Effect.gen(function* () {
     const outline = manifestOutline(yield* runManifest(db, run))
-    const graphOf = yield* runGraphsOf(db, store, [run], now, () => outline)
+    const graphs = yield* readRunGraphs(db, store, [run], now, () => outline)
 
-    return graphOf(run.id)
+    return () => Effect.map(graphs(), graphOf => graphOf(run.id))
   })

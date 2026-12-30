@@ -1,4 +1,4 @@
-import { createId, LiveEventTypes } from '@kitman/core'
+import { createId, type LiveEventPayload, LiveEventTypes } from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import {
   liveEventFanoutChannel,
@@ -135,7 +135,16 @@ export const postRunNote = (
         type: LiveEventTypes.TaskThreadEntryCreated,
         source: `/workspaces/${run.workspaceId}/tasks/${task.id}/thread-entries/${entry.id}`,
         subject: entry.id,
-        dataJson: { threadEntryId: entry.id, kind: entry.kind },
+        dataJson: {
+          kind: 'task_detail',
+          operation: 'created',
+          workspaceId: run.workspaceId,
+          teamId: task.teamId,
+          taskId: task.id,
+          detailKind: 'thread_entry',
+          detailId: entry.id,
+          detailOperation: 'created'
+        } satisfies LiveEventPayload,
         invalidationKeys: [`task:${task.id}`, `task:${task.id}:timeline`],
         ...actor,
         createdAt: entry.createdAt

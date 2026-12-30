@@ -57,6 +57,10 @@ export const PmCause = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('answer'), questionId: Schema.String }),
   /** A later Run took the work on. */
   Schema.Struct({ kind: Schema.Literal('superseded'), byRunId: Schema.optionalKey(Schema.String) }),
+  /** The Child Run that drove its Mission failed; `detail` is why. */
+  Schema.Struct({ kind: Schema.Literal('child-failed'), runId: Schema.String, detail: Schema.String }),
+  /** The PM's Loop has a version newer than the one its Child Run failed on. */
+  Schema.Struct({ kind: Schema.Literal('newer-version'), version: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ kind: Schema.Literal('deploy-failed'), deployIds: Schema.Array(Schema.String) }),
   /** Kitman refused what the PM tried; `detail` is its message. */
   Schema.Struct({ kind: Schema.Literal('refused'), detail: Schema.String }),

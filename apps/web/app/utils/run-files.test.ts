@@ -78,6 +78,22 @@ describe('Run Files on the Run page', () => {
     ])
   })
 
+  test('tells the logs two tries of a check kept apart', () => {
+    const tried = { name: 'test.log', step: 'verify:2', kind: 'text', madeBy: 'check' } as const
+
+    const view = runFilesView(
+      {
+        files: [file({ ...tried, verificationAttempt: 1 }), file({ ...tried, id: 'rf_second', verificationAttempt: 2 })]
+      },
+      { filter: 'all' }
+    )
+
+    expect(view.state === 'files' && view.groups[0]?.files.map(shown => shown.label)).toEqual([
+      'test.log, log, recorded by kitman, 1 KiB',
+      'test.log, log, recorded by kitman, 1 KiB, try 2'
+    ])
+  })
+
   test("orders a Step's walkthrough by the order its captioned screenshots were kept", () => {
     const uncaptioned = file({ name: 'raw.png', createdAt: '2026-10-25T14:32:00.000Z' })
     const view = runFilesView({ files: [narrow, preview, after, uncaptioned, before] }, { filter: 'all' })

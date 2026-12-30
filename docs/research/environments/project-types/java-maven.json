@@ -1,0 +1,102 @@
+{
+  "title": "Java with Maven",
+  "repository": "https://github.com/murraco/spring-boot-jwt",
+  "commit": "1777455a50bd70c906f68620276230c8c3b66aac",
+  "date": "2026-12-27",
+  "image": "sha256:f625d191d8c0db2d305caef5a53aa2b39d2495c7fc4ea2638d0df5ec44f0bfa4",
+  "engine": "smolvm 1.45.0",
+  "architecture": "x64",
+  "cpus": 2,
+  "memoryMib": 4096,
+  "steps": [
+    {
+      "step": "install",
+      "command": "mise use --global java@17.0.21.1+2 && ./mvnw --batch-mode --no-transfer-progress dependency:go-offline",
+      "exitCode": 0,
+      "seconds": 36,
+      "refused": [
+        "repo1.maven.org",
+        "oss.sonatype.org",
+        "repo.gradle.org",
+        "s3.amazonaws.com",
+        "maven.pkg.github.com",
+        "red-gate.pkgs.visualstudio.com",
+        "repository.jboss.org",
+        "repo.spring.io",
+        "repo.eclipse.org"
+      ]
+    },
+    {
+      "step": "test",
+      "command": "./mvnw --batch-mode --no-transfer-progress test",
+      "exitCode": 0,
+      "seconds": 34,
+      "refused": []
+    },
+    {
+      "step": "build",
+      "command": "docker build .",
+      "exitCode": 0,
+      "seconds": 97,
+      "refused": [
+        "repo.spring.io"
+      ]
+    }
+  ],
+  "addresses": [
+    {
+      "address": "repo.maven.apache.org",
+      "class": "registries and their file hosts",
+      "neededBy": "install",
+      "failure": "curl: Failed to fetch https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.3/apache-maven-3.10.3-bin.tar.gz"
+    },
+    {
+      "address": "mise-java.jdx.dev",
+      "class": "toolchain downloads",
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://mise-java.jdx.dev/jvm/ga/linux/x86_64.json attempt 3 failed after 1.8ms (transient): error sending request; retrying in 2.375146027s"
+    },
+    {
+      "address": "github.com",
+      "class": "GitHub downloads",
+      "uploads": {
+        "how": "anyone with an account can push to a repository",
+        "source": "https://docs.github.com/en/get-started/using-git/pushing-commits-to-a-remote-repository"
+      },
+      "neededBy": "install",
+      "failure": "mise WARN  HTTP GET https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21.1_2.tar.gz attempt 3 failed after 2.6ms (transient): error sending request; retrying in 3.063549522s"
+    },
+    {
+      "address": "release-assets.githubusercontent.com",
+      "class": "GitHub downloads",
+      "neededBy": "install",
+      "failure": "mise ERROR Failed to install core:java@17.0.21.1+2: error sending request: client error (Connect): Connection reset by peer (os error 104)"
+    },
+    {
+      "address": "registry-1.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "uploads": {
+        "how": "anyone with an account can push an image",
+        "source": "https://docs.docker.com/docker-hub/repos/manage/hub-images/push/"
+      },
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: eclipse-temurin:17-jre: failed to resolve source metadata for docker.io/library/eclipse-temurin:17-jre: failed to do request: Head \"https://registry-1.docker.io/v2/library/eclipse-temurin/manifests/17-jre\": read tcp 100.96.0.2:55242->198.18.0.2:443: read: con…"
+    },
+    {
+      "address": "auth.docker.io",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: failed to fetch anonymous token: Get \"https://auth.docker.io/token\": read tcp 100.96.0.2:54344->198.18.0.2:443: read: connection reset by peer"
+    },
+    {
+      "address": "production.cloudfront.docker.com",
+      "class": "Docker Hub and other public image registries",
+      "neededBy": "build",
+      "failure": "ERROR: failed to build: failed to solve: maven:3.9-eclipse-temurin-17: failed to resolve source metadata for docker.io/library/maven:3.9-eclipse-temurin-17: failed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://production.cloudfront.docker.com/registry-v2/docker/registry/v2…"
+    }
+  ],
+  "notes": [
+    "mise fetches every tool this project needs, so its image has to hold nothing more. The project's `mvnw` fetches Maven itself from `repo.maven.apache.org`.",
+    "`dependency:go-offline` also asks the repositories that packages name in their own `pom.xml`, such as `repo.spring.io` and `maven.pkg.github.com`. It does without them, as all this project needs is on Maven Central."
+  ]
+}

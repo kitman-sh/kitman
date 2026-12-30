@@ -41,12 +41,19 @@ const tokenIssuingEndpoints: readonly { readonly path: string; readonly hosts?: 
   { path: '/api/oauth/claude_cli/create_api_key' }
 ]
 
-/** The path as a server reads it: decoded, without its query, repeated or trailing slashes, in lower case. */
+/** The path as a server reads it: decoded, without its query, dot segments, repeated or trailing slashes, in lower case. */
 const normalizedPath = (target: string) => {
   const path = (URL.canParse(target) ? new URL(target).pathname : target).split(/[?#]/, 1)[0] ?? ''
   const decoded = Option.getOrElse(Option.liftThrowable(decodeURIComponent)(path), () => path)
 
-  return `/${decoded.toLowerCase().split('/').filter(Boolean).join('/')}`
+  const segments: string[] = []
+
+  for (const segment of decoded.toLowerCase().split('/')) {
+    if (segment === '..') segments.pop()
+    else if (segment !== '' && segment !== '.') segments.push(segment)
+  }
+
+  return `/${segments.join('/')}`
 }
 
 const issuesTokens = (request: SecretRequest) => {

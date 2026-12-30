@@ -73,7 +73,7 @@ export const readDeployFilesAt = (
 }
 
 /** The Deploy Target a deploy goes to, as its command is told it. */
-const deployTargetOf = ({ commandJson }: Pick<Verification, 'commandJson'>) =>
+export const deployTargetOf = ({ commandJson }: Pick<Verification, 'commandJson'>) =>
   commandJson?.env?.[deployTargetVariable] || defaultDeployTarget
 
 /** Text a repository controls as a code span, with nothing that ends it. */

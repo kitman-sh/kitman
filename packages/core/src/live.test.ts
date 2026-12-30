@@ -532,7 +532,8 @@ describe('T1 live collaboration contracts', () => {
       'task_settings',
       'decision_asker_writing',
       'decision_message',
-      'pairing'
+      'pairing',
+      'change_request'
     ])
 
     const taskPayload = {
@@ -641,7 +642,8 @@ describe('T1 live collaboration contracts', () => {
         kind: 'live_watermark',
         subscriptionId: 'sub_01',
         sequence: 4,
-        scannedThrough: 'cursor_04'
+        scannedThrough: 'cursor_04',
+        readAgain: true
       })
     ).toBe(true)
     expect(

@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import {
   disposeStorage,
@@ -352,6 +352,8 @@ const rowsOf = (workspaceId: string) =>
   )
 
 contract('Deleting a Workspace on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.live(
     'erases every row of the Workspace but its audit and lifecycle record, and leaves other Workspaces alone',
     () =>

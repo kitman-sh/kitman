@@ -386,6 +386,7 @@ export const smokeTestedRelease = defineLoop({
     }).pipe(
       Effect.catchTags({
         GateFailed: () => Effect.succeed({ status: 'gate_failed' }),
+        ServicesNotStarted: () => Effect.succeed({ status: 'services_not_started' }),
         NothingToRelease: () => Effect.succeed({ status: 'nothing_to_release' }),
         VersionTaken: () => Effect.succeed({ status: 'version_taken' }),
         Rejected: () => Effect.succeed({ status: 'rejected' }),

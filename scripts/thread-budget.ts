@@ -29,14 +29,14 @@ export const withThreads = (args: readonly string[], budget: number | undefined)
  * Shards run side by side share the budget, so their thread pools together stay within it. Each gets at least
  * minThreads, as a shard's own helper threads make a smaller share cost more than it is given.
  */
-export const shardPlan = (shards: number, budget: number | undefined, minThreads = 1) => {
-  if (budget === undefined) return { concurrency: 'unbounded' as const, threadsPerShard: undefined }
-
+export const shardPlan = (shards: number, budget: number, minThreads = 1) => {
   const concurrency = Math.max(1, Math.min(Math.floor(budget / minThreads), shards))
 
   return { concurrency, threadsPerShard: Math.floor(budget / concurrency) }
 }
 
 /** The variables Go (GOMAXPROCS) and Rayon (RAYON_NUM_THREADS) pools size themselves from. */
-export const threadEnv = (threads: number | undefined): Record<string, string> =>
-  threads === undefined ? {} : { GOMAXPROCS: String(threads), RAYON_NUM_THREADS: String(threads) }
+export const threadEnv = (threads: number) => ({
+  GOMAXPROCS: String(threads),
+  RAYON_NUM_THREADS: String(threads)
+})

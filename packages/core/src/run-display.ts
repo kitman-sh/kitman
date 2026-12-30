@@ -1,6 +1,7 @@
 import * as Predicate from 'effect/Predicate'
 import type { Question, Run, RunDisplay, RunDisplayState, RunQueuePlace, RunShow, RunWaiting } from './loop'
 import { queueWords } from './run-queue'
+import { unconfirmedStepOf } from './unconfirmed-clock'
 import { isReleaseRun, releaseShortfall } from './release-outcome'
 
 /** What says whether a Run is held up by Runner slots alone. */
@@ -81,6 +82,17 @@ export const turnWords = (entry: Extract<RunWaiting, { readonly kind: 'claim' }>
     ? `Waiting for its turn on ${entry.resource}, held by ${entry.heldBy.name ?? entry.heldBy.actorId} since ${entry.heldBy.since}: ${entry.heldBy.reason}`
     : `Waiting for its turn on ${entry.resource}, held by ${entry.holder === undefined ? 'a Run of a private Team' : `Run ${entry.holder.runId} of ${entry.holder.loopId}`}`
 
+/** The Step a forge that did not answer holds up, and when it asks again; undefined for a wait on anything else. */
+export const forgeWaitWords = (entry: RunWaiting) => {
+  const step = entry.kind === 'clock' ? unconfirmedStepOf(entry.name) : undefined
+
+  return entry.kind === 'clock' && step !== undefined
+    ? `The forge did not answer ${step}, asking again at ${entry.firesAt}`
+    : undefined
+}
+
+const onForge = ({ waiting }: RunDisplayInput) => waiting.map(forgeWaitWords).find(words => words !== undefined)
+
 const inTurn = ({ waiting }: RunDisplayInput) => {
   const [first] = waiting.flatMap(entry => (entry.kind === 'claim' ? [entry] : []))
 
@@ -89,7 +101,9 @@ const inTurn = ({ waiting }: RunDisplayInput) => {
 
 const inSteps = ({ steps, waiting }: RunDisplayInput) => {
   const names = new Set([
-    ...waiting.filter(entry => !isQueued(entry) && !isTurn(entry)).map(entry => entry.name),
+    ...waiting
+      .filter(entry => !isQueued(entry) && !isTurn(entry) && forgeWaitWords(entry) === undefined)
+      .map(entry => entry.name),
     ...steps.filter(step => going.includes(step.status)).map(step => step.name)
   ])
 
@@ -205,14 +219,14 @@ export const runDisplay = (shown: RunDisplayInput): RunDisplay => {
 
   switch (run.status) {
     case 'pending':
-      return display('queued', summaryOf(inTurn(input), inQueue(input), inSteps(input)))
+      return display('queued', summaryOf(inTurn(input), onForge(input), inQueue(input), inSteps(input)))
     case 'running':
       return !input.claimed || waitsOnQueuedChildren(input)
-        ? display('queued', summaryOf(inTurn(input), inQueue(input), inSteps(input)))
-        : display('running', summaryOf(inTurn(input), inSteps(input), inQueue(input)))
+        ? display('queued', summaryOf(inTurn(input), onForge(input), inQueue(input), inSteps(input)))
+        : display('running', summaryOf(inTurn(input), onForge(input), inSteps(input), inQueue(input)))
 
     case 'blocked':
-      return display('running', summaryOf(inTurn(input), inSteps(input), inQueue(input)))
+      return display('running', summaryOf(inTurn(input), onForge(input), inSteps(input), inQueue(input)))
     case 'failed':
     case 'expired':
       return display('failed', run.failureSummary)

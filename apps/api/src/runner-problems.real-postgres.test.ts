@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { deployedLoop } from '@kitman/application/deployed-loop'
 import { createId, LiveEventTypes, type RunnerProblemReport } from '@kitman/core'
@@ -356,6 +356,8 @@ const waitingDeploy = (workspaceId: string, requestedByUserId: string, tag: stri
   )
 
 contract('Runner Problems on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.effect(
     'a heartbeat carrying a Problem needs attention and tells the owner once, until a heartbeat clears it',
     () =>
@@ -460,6 +462,27 @@ contract('Runner Problems on real PostgreSQL', () => {
 
       expect(refused.status).toBe(400)
       expect(yield* storedProblems(laptop)).toEqual([])
+    })
+  )
+
+  it.effect('a heartbeat that says work waits for memory shows it and tells nobody', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, laptop } = yield* seedWorkspace
+
+      const short: RunnerProblemReport = {
+        code: 'memory_short',
+        message: 'Step "verify" is first in line and does not fit.',
+        fix: 'Wait for running work to finish, or free memory on the host.',
+        reading: '9 GiB needed, 4 GiB free'
+      }
+
+      yield* asRunner(laptop).heartbeatRunner(laptop, { problems: [short] })
+
+      expect((yield* listed(ada, workspaceId, laptop))?.state).toMatchObject({
+        kind: 'needs_attention',
+        problems: [short]
+      })
+      expect(yield* runnerProblemNotifications(laptop)).toEqual([])
     })
   )
 

@@ -34,6 +34,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
 import { Failed, Merged, steps } from '@kitman-sh/software-engineering'
+import { durableRun } from './durable-run.test-support'
 import { missionWithPromise } from './mission-gate.test-support'
 import plan from './plan'
 
@@ -56,6 +57,7 @@ const drafted = (tickets: readonly ReturnType<typeof ticket>[], title = 'Single 
   title,
   spec: `# ${title}\n\nAdmins sign in with SSO.`,
   tickets,
+  uiWork: { level: 'none', reason: 'Only the API changes' },
   outOfScope: ['SAML', 'Self-service sign-up'],
   afterMerge: []
 })
@@ -194,8 +196,12 @@ const approvals = Object.fromEntries(
   Array.from({ length: 8 }, (_, index) => [`planReviewed[${index + 1}]/review`, approved])
 )
 
+/** The context of a Plan Run on no Task. */
+const taskless = { task: undefined }
+
 /** A Plan Run whose every revision a person approves, unless the script answers its review itself. */
-const planLoop = (script: TestLoopScript) => testLoop(plan, { ...script, answers: { ...approvals, ...script.answers } })
+const planLoop = (script: TestLoopScript) =>
+  testLoop(plan, { context: taskless, ...script, answers: { ...approvals, ...script.answers } })
 
 const builds = (run: { readonly childLaunches: readonly { readonly step: string; readonly input: unknown }[] }) =>
   run.childLaunches.map(launch => [launch.step, RuntimeType.toJsonValue(launch.input)] as const)
@@ -224,6 +230,7 @@ describe('plan', () => {
 
         expect(Exit.isSuccess(run.result) && run.result.value.outOfScope).toEqual(['SAML', 'Self-service sign-up'])
         expect(stored.find(entry => entry.kind === 'plan_spec')?.data).toEqual({
+          uiWork: { level: 'none', reason: 'Only the API changes' },
           outOfScope: ['SAML', 'Self-service sign-up']
         })
       })
@@ -488,7 +495,7 @@ describe('plan', () => {
       Effect.gen(function* () {
         const { merging, activities } = host()
 
-        yield* planLoop({
+        const run = yield* planLoop({
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
           answers: { 'chosen/next': 'Implement now' },
@@ -497,6 +504,9 @@ describe('plan', () => {
         })
 
         expect(merging).toEqual([{ changeRequestId: 'cr-api', head: 'r-api', rebase: true }])
+        expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual(['merged'])
+        expect(builds(run).map(([step]) => step)).toEqual(['ticketBuilt[api]/buildTried/build'])
+        expect(run.questions.filter(question => question.step.endsWith('/conflict'))).toEqual([])
       })
     ))
 
@@ -712,6 +722,298 @@ describe('plan', () => {
         expect(run.questions.map(question => question.step)).not.toContain('ticketBuilt[web]/mergeTried/conflict')
       })
     ))
+
+  it("says why it leaves the Mission's target branch", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* planLoop({
+          input: {
+            words: 'add SSO',
+            missionId: 'mission-1',
+            branch: 'develop',
+            missionBranchUnused: { branch: 'integration/inbox', layer: 'input' }
+          },
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('web')]) },
+          answers: { 'chosen/next': 'Finish' },
+          activities: host().activities
+        })
+
+        expect(run.hostRequests.filter(({ kind }) => kind === 'artifact')).toContainEqual(
+          expect.objectContaining({
+            request: {
+              kind: 'delivery',
+              title: "Not delivered to the Mission's branch integration/inbox",
+              text: expect.stringContaining('this Run was given a branch of its own')
+            }
+          })
+        )
+      })
+    ))
+
+  describe('a ticket whose blocker another plan delivered', () => {
+    const integration = 'kitman/PLAN-1/integration'
+    const elsewhere = 'kitman/OTHER-1/integration'
+
+    const read = (state: 'landed' | 'merged_in' | 'behind' | 'missing', mainAt = 'main-2') => ({
+      status: 'read',
+      repoBindingId: 'repo-a',
+      base: { branch: integration, revision: 'head-0' },
+      madeFrom: { branch: 'main', revision: mainAt },
+      blockers: [{ key: 'KIT-7', integration: elsewhere, state }],
+      readAt: '2026-12-28T10:00:00.000Z'
+    })
+
+    const landed = {
+      type: 'change_request.closed',
+      payload: { merged: true, targetBranch: 'main', repository: 'repo-a' }
+    } as const
+
+    const scripted = (hosted: ReturnType<typeof host>, script: Partial<TestLoopScript>): TestLoopScript => ({
+      input: { words: 'add SSO to the admin app' },
+      outputs: { ...planned, 'drafted/plan': drafted([ticket('web')]) },
+      answers: { 'chosen/next': 'Implement now' },
+      children: { 'ticketBuilt[web]/buildTried/build': buildOutput('web') },
+      activities: hosted.activities,
+      ...script
+    })
+
+    const based = 'ticketBased[web]'
+    const caughtUp = 'integrationCaughtUp[repo-a:main-2]'
+
+    it('waits for the landing, then merges its base into the integration branch before the Build starts', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const hosted = host()
+
+          const run = yield* planLoop(
+            scripted(hosted, {
+              hostSteps: {
+                [`${based}/blockersAwaited/baseLooked/read`]: read('missing'),
+                [`${based}/blockersAwaited/baseLooked#2/read`]: read('behind')
+              },
+              events: { [`${based}/blockersAwaited/baseLooked/landed`]: landed }
+            })
+          )
+
+          expect(run.waits).toMatchObject([
+            {
+              event: 'change_request.closed',
+              filter: { merged: true, targetBranch: integration, repository: 'repo-a' },
+              since: '2026-12-28T10:00:00.000Z',
+              or: [
+                {
+                  event: 'change_request.closed',
+                  filter: { merged: true, targetBranch: 'main', repository: 'repo-a' }
+                },
+                { event: 'run.steered' }
+              ]
+            }
+          ])
+          expect(run.hostRequests.find(({ kind }) => kind === 'blockers_in_base')?.request).toEqual({
+            ticket: { taskId: 'task-web', repoBindingId: 'repo-a' }
+          })
+          expect(hosted.opened[0]).toMatchObject({
+            source: `${integration}-base/main-2`,
+            target: integration,
+            repoBindingId: 'repo-a'
+          })
+          // The catch-up merged first, so the Build starts from the head that has the blocker's change.
+          expect(hosted.merging.map(({ changeRequestId }) => changeRequestId)).toEqual(['cr-final-1', 'cr-web'])
+          expect(builds(run).map(([, input]) => input)).toMatchObject([{ taskId: 'task-web', revision: 'head-1' }])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual(['merged'])
+
+          const said = run.hostRequests
+            .filter(({ step, kind }) => kind === 'artifact' && step.startsWith(based))
+            .map(({ request }) => request)
+
+          expect(said).toMatchObject([
+            { title: 'Waiting for KIT-7', text: expect.stringContaining(elsewhere) },
+            { title: 'main has KIT-7', text: expect.stringContaining(`merged into \`${integration}\``) }
+          ])
+        })
+      ))
+
+    it('builds at once, saying so, when the integration branch has the change already', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const hosted = host()
+
+          const run = yield* planLoop(
+            scripted(hosted, { hostSteps: { [`${based}/blockersAwaited/baseLooked/read`]: read('merged_in') } })
+          )
+
+          expect(run.waits).toEqual([])
+          expect(hosted.merging.map(({ changeRequestId }) => changeRequestId)).toEqual(['cr-web'])
+          expect(
+            run.hostRequests.filter(({ step, kind }) => kind === 'artifact' && step.startsWith(based))
+          ).toMatchObject([{ request: { text: expect.stringContaining(`merged into \`${integration}\``) } }])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual(['merged'])
+        })
+      ))
+
+    it('has Conductor settle a conflict between the two, and builds nothing when it cannot', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const hosted = host(['cr-final-1'])
+
+          const run = yield* planLoop(
+            scripted(hosted, {
+              hostSteps: { [`${based}/blockersAwaited/baseLooked/read`]: read('behind') },
+              children: {
+                [`${caughtUp}/ticketCaughtUp/conductor`]: {
+                  status: 'needs_you',
+                  reason: 'The branches conflict',
+                  unsettled: [],
+                  fixRounds: 0,
+                  replies: 0
+                }
+              },
+              answers: {
+                'chosen/next': 'Implement now',
+                'retried[web]/failureAnswered/failed': 'Skip it and its dependents'
+              }
+            })
+          )
+
+          expect(builds(run).map(([step]) => step)).toEqual([`${caughtUp}/ticketCaughtUp/conductor`])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'web', status: 'failed', reason: expect.stringContaining('main could not be merged into') }
+          ])
+        })
+      ))
+  })
+
+  describe('tickets built side by side that need the same catch-up', () => {
+    const caughtUp = 'integrationCaughtUp[repo-a:main-2]'
+
+    const both = (conducted: { readonly status: string; readonly reason: string }) => {
+      const hosted = host(['cr-final-1'])
+
+      const behind = {
+        status: 'read',
+        repoBindingId: 'repo-a',
+        base: { branch: 'kitman/PLAN-1/integration', revision: 'head-0' },
+        madeFrom: { branch: 'main', revision: 'main-2' },
+        blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state: 'behind' }],
+        readAt: '2026-12-28T10:00:00.000Z'
+      }
+
+      return Effect.map(
+        planLoop({
+          input: { words: 'add SSO to the admin app' },
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web')]) },
+          answers: {
+            'chosen/next': 'Implement now',
+            'retried[api]/failureAnswered/failed': 'Skip it and its dependents',
+            'retried[web]/failureAnswered/failed': 'Skip it and its dependents'
+          },
+          hostSteps: {
+            'ticketBased[api]/blockersAwaited/baseLooked/read': behind,
+            'ticketBased[web]/blockersAwaited/baseLooked/read': behind
+          },
+          children: {
+            [`${caughtUp}/ticketCaughtUp/conductor`]: { ...conducted, unsettled: [], fixRounds: 0, replies: 0 },
+            'ticketBuilt[api]/buildTried/build': buildOutput('api'),
+            'ticketBuilt[web]/buildTried/build': buildOutput('web')
+          },
+          activities: hosted.activities
+        }),
+        run => ({ run, catchUps: hosted.opened.filter(entry => 'target' in entry && entry.target !== undefined) })
+      )
+    }
+
+    const conductors = (run: Parameters<typeof builds>[0]) =>
+      builds(run).filter(([step]) => step.endsWith('/conductor'))
+
+    it('has one Conductor settle the conflict for them all', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, catchUps } = yield* both({ status: 'merged', reason: 'Merged' })
+
+          expect(catchUps).toHaveLength(1)
+          expect(conductors(run)).toHaveLength(1)
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual([
+            'merged',
+            'merged'
+          ])
+        })
+      ))
+
+    it('fails each of them, with the reason, when it cannot be settled', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* both({ status: 'needs_you', reason: 'The branches conflict' })
+
+          expect(conductors(run)).toHaveLength(1)
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'api', status: 'failed', reason: expect.stringContaining('The branches conflict') },
+            { key: 'web', status: 'failed', reason: expect.stringContaining('The branches conflict') }
+          ])
+        })
+      ))
+  })
+
+  describe('a plan for a Task whose blocker another plan delivered', () => {
+    const read = (state: 'landed' | 'behind' | 'missing') => ({
+      status: 'read',
+      repoBindingId: 'repo-a',
+      base: { branch: 'main', revision: 'main-1' },
+      ...(state === 'behind'
+        ? {
+            base: { branch: 'kitman/docs', revision: 'docs-1' },
+            madeFrom: { branch: 'main', revision: 'main-2' },
+            start: 'own_work'
+          }
+        : undefined),
+      blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state }],
+      readAt: '2026-12-28T10:00:00.000Z'
+    })
+
+    const task = { id: 'task-1', type: { id: 'feature', name: 'Feature' } }
+
+    const planOfTask = (hostSteps: TestLoopScript['hostSteps']) =>
+      planLoop({
+        context: { task },
+        input: { words: 'add SSO to the admin app' },
+        outputs: { ...planned, 'drafted/plan': drafted([ticket('web')]) },
+        answers: { 'chosen/next': 'Finish' },
+        ...(hostSteps === undefined ? undefined : { hostSteps }),
+        activities: host().activities
+      })
+
+    it('drafts nothing until its base has the change, and says both', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* planOfTask({
+            'blockersAwaited/baseLooked/read': read('missing'),
+            'blockersAwaited/baseLooked#2/read': read('landed')
+          })
+
+          expect(run.steps.map(({ name }) => name).slice(0, 6)).toEqual([
+            'blockersAwaited/baseLooked/read',
+            'blockersAwaited/baseLooked/waiting',
+            'blockersAwaited/baseLooked/landed',
+            'blockersAwaited/baseLooked#2/read',
+            'blockersAwaited/baseLooked#2/held',
+            'drafted/plan'
+          ])
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+
+    it('goes on from its own older branch once the branch its tickets build on has the change', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* planOfTask({ 'blockersAwaited/baseLooked/read': read('behind') })
+
+          expect(run.waits).toEqual([])
+          expect(run.hostRequests.find(({ step }) => step === 'blockers-held')?.request).toMatchObject({
+            title: 'main has KIT-7'
+          })
+          expect(Exit.isSuccess(run.result)).toBe(true)
+        })
+      ))
+  })
 
   describe('verifying what merged together', () => {
     const checkedAt = (revision: string, status: 'passed' | 'failed') => ({
@@ -1640,6 +1942,815 @@ describe('plan', () => {
       ))
   })
 
+  describe('starting each ticket once its own blockers are merged', () => {
+    const buildStep = (key: string) => `ticketBuilt[${key}]/buildTried/build`
+
+    const settledBuilds = (...keys: readonly string[]) =>
+      Object.fromEntries(keys.map(key => [buildStep(key), buildOutput(key)]))
+
+    const branchCheck = (visit = '', repo = 'repo-a') => `branchVerified[${repo}]${visit}/branchChecked/verify`
+
+    const passing = (revision: string) => ({ revision, tree: revision, passed: true, checks: [] })
+
+    const failing = (revision: string) => ({
+      revision,
+      tree: revision,
+      passed: false,
+      checks: [
+        {
+          name: 'test',
+          command: 'bun run test',
+          status: 'failed',
+          preExisting: false,
+          durationMs: 1,
+          evidenceId: `test-${revision}`
+        }
+      ]
+    })
+
+    /** What has the branch checks fail after both repairs, and a person stop the plan there. */
+    const stoppedAsBroken = {
+      ...Object.fromEntries(
+        ['', '#2', '#3'].map(visit => [`branchVerified[repo-a]/branchChecked${visit}/verify`, failing('broken')])
+      ),
+      ...Object.fromEntries(
+        ['', '#2'].map(visit => [
+          `branchVerified[repo-a]/branchRepaired${visit}/ticketBuilt[repair]/buildTried/build`,
+          buildOutput('repair')
+        ])
+      ),
+      'branchVerified[repo-a]/branchRepaired#3/broken': 'Stop here'
+    }
+
+    const failedQuestion = 'retried[api]/failureAnswered/failed'
+
+    const steerQuestion = 'retried[api]/failureAnswered/steer'
+
+    const steered = { [failedQuestion]: 'Retry with a steer', [steerQuestion]: 'Use the v2 endpoint' }
+
+    const retryBuild = 'retried[api]/ticketBuilt[api]/buildTried/build'
+
+    /**
+     * A Plan Run on the Runner's engine that implements these tickets, with every Build still open. `retrying` is the
+     * failed Build whose retry a person started, still building. `blockersOf` reads what a ticket's Task waits for of
+     * other plans, given whether the integration branch was caught up.
+     */
+    const implementing = (
+      tickets: readonly ReturnType<typeof ticket>[],
+      retrying?: string,
+      blockersOf: (taskId: string | undefined, caughtUp: boolean) => Schema.Json = () => ({ status: 'none' })
+    ) =>
+      Effect.gen(function* () {
+        const merged: string[] = []
+
+        const run = durableRun(plan, {
+          input: { words: 'add SSO' },
+          granted: plan.capabilities,
+          hostStep: ({ hostStep, request }) => {
+            const asked = RuntimeType.isJsonObject(request) ? request : {}
+            const repoBindingId = RuntimeType.isString(asked.repoBindingId) ? asked.repoBindingId : 'repo-a'
+
+            switch (hostStep) {
+              case 'createTasks':
+                return { tasks: tickets.map(({ key }) => ({ key, taskId: `task-${key}` })) }
+              case 'integrationBranch':
+                return { repoBindingId, branch: 'integration', revision: ['base', ...merged].join('+'), created: false }
+              case 'blockersInBase':
+                return blockersOf(
+                  RuntimeType.isJsonObject(asked.ticket) && RuntimeType.isString(asked.ticket.taskId)
+                    ? asked.ticket.taskId
+                    : undefined,
+                  merged.includes('final')
+                )
+              case 'branch':
+                return { repoBindingId, branch: 'integration-base', revision: 'main-2', created: true }
+              case 'mergeChangeRequest':
+                if (asked.changeRequestId === 'cr-final') return { status: 'conflict', reason: 'behind' }
+
+                if (RuntimeType.isString(asked.changeRequestId)) merged.push(asked.changeRequestId.slice('cr-'.length))
+
+                return { status: 'merged', revision: 'merged' }
+              case 'changeRequestBetween':
+                return { status: 'open', ...built('final'), opened: true }
+              case 'childRuns':
+                return {
+                  children:
+                    retrying === undefined
+                      ? []
+                      : [
+                          {
+                            runId: 'retry-1',
+                            loop: 'build',
+                            step: retriedChildStep(retrying, `run-${retrying}`),
+                            status: 'running',
+                            paused: false
+                          }
+                        ]
+                }
+              default:
+                return { artifactId: 'artifact' }
+            }
+          }
+        })
+
+        yield* run.settle({
+          'drafted/plan': drafted(tickets),
+          'drafted/plan-review': noConcerns,
+          'drafted/criteria-check': noneMet,
+          'planReviewed[1]/review': { answer: approved, by: 'person' },
+          'chosen/next': 'Implement now'
+        })
+
+        return {
+          ...run,
+          merged,
+          /** The integration head the retry of `api` started from, once it did. */
+          retriedFrom: () => {
+            const input = run.children.find(({ step }) => step === retryBuild)?.input
+
+            return RuntimeType.isJsonObject(input) ? input.revision : undefined
+          },
+          /** Each ticket whose Build started, with the integration head it started from. */
+          started: () =>
+            run.children.map(({ step, input }) => [
+              step.slice('ticketBuilt['.length, step.indexOf(']')),
+              RuntimeType.isJsonObject(input) && RuntimeType.isString(input.revision) ? input.revision : undefined
+            ]),
+          statuses: () => {
+            const output = run.output()
+
+            return RuntimeType.isJsonObject(output) && Array.isArray(output.tickets)
+              ? output.tickets.map(entry => (RuntimeType.isJsonObject(entry) ? [entry.key, entry.status] : entry))
+              : run.failure()
+          }
+        }
+      })
+
+    it('builds a ticket on its merged blocker while an unrelated ticket is still building', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([ticket('slow'), ticket('api'), ticket('web', ['api'])])
+
+          expect(run.failure()).toBeUndefined()
+          expect(run.started()).toEqual([
+            ['slow', 'base'],
+            ['api', 'base']
+          ])
+          expect(yield* run.settle(settledBuilds('api'))).toBe('suspended')
+          expect(run.started().slice(2)).toEqual([['web', 'base+api']])
+          expect(yield* run.settle(settledBuilds('web'))).toBe('suspended')
+          expect(run.merged).toEqual(['api', 'web'])
+          expect(yield* run.settle(settledBuilds('slow'))).toBe('suspended')
+          // It landed on what merged while it was building, so the merged result is verified before it is delivered.
+          expect(run.verifications).toEqual([{ step: branchCheck(), revision: 'base+api+web+slow' }])
+          expect(yield* run.settle({ [branchCheck()]: passing('base+api+web+slow') })).toBe('completed')
+          expect(run.statuses()).toEqual([
+            ['slow', 'merged'],
+            ['api', 'merged'],
+            ['web', 'merged']
+          ])
+        })
+      ))
+
+    it('builds a ticket only once every one of its blockers is merged, from a head with all of them', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([ticket('api'), ticket('cli', [], 'repo-b'), ticket('web', ['api', 'cli'])])
+
+          yield* run.settle(settledBuilds('api'))
+          expect(run.started().map(([key]) => key)).toEqual(['api', 'cli'])
+          yield* run.settle(settledBuilds('cli'))
+          expect(run.started().slice(2)).toEqual([['web', 'base+api+cli']])
+          expect(run.verifications).toEqual([])
+        })
+      ))
+
+    it('holds a ticket while the merge of its blocker is verified with others, and builds on the verified head', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([
+            ticket('slow'),
+            ticket('api'),
+            ticket('cli'),
+            ticket('web', ['api']),
+            ticket('e2e', ['slow'])
+          ])
+
+          yield* run.settle(settledBuilds('api', 'cli'))
+          expect(run.verifications).toEqual([{ step: branchCheck(), revision: 'base+api+cli' }])
+          expect(run.started()).toHaveLength(3)
+
+          // Its merge is not in the head being verified, so what it blocks waits for the next.
+          yield* run.settle(settledBuilds('slow'))
+          expect(run.started()).toHaveLength(3)
+
+          yield* run.settle({ [branchCheck()]: passing('base+api+cli') })
+          expect(run.started().slice(3)).toEqual([['web', 'base+api+cli']])
+          expect(run.verifications.slice(1)).toEqual([{ step: branchCheck('#2'), revision: 'base+api+cli+slow' }])
+
+          yield* run.settle({ [branchCheck('#2')]: passing('base+api+cli+slow') })
+          expect(run.started().slice(4)).toEqual([['e2e', 'base+api+cli+slow']])
+        })
+      ))
+
+    it('skips only the dependents of a failed ticket, while its Question is open and other tickets go on', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([
+            ticket('api'),
+            ticket('cli'),
+            ticket('web', ['api']),
+            ticket('e2e', ['web']),
+            ticket('docs', ['cli'])
+          ])
+
+          yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
+          yield* run.settle(settledBuilds('cli'))
+          expect(run.started().slice(2)).toEqual([['docs', 'base+cli']])
+
+          yield* run.settle(settledBuilds('docs'))
+          expect(yield* run.settle({ 'retried[api]/failureAnswered/failed': 'Skip it and its dependents' })).toBe(
+            'completed'
+          )
+          expect(run.statuses()).toEqual([
+            ['api', 'failed'],
+            ['cli', 'merged'],
+            ['web', 'skipped'],
+            ['e2e', 'skipped'],
+            ['docs', 'merged']
+          ])
+        })
+      ))
+
+    it('asks about a failed ticket only once what merged beside it is verified, as a retry builds on it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([ticket('api'), ticket('cli'), ticket('docs')])
+          const asked = 'retried[api]/failureAnswered/failed'
+
+          yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
+          expect(run.questions).toContain(asked)
+
+          const beside = yield* implementing([ticket('cli'), ticket('docs'), ticket('api')])
+
+          yield* beside.settle(settledBuilds('cli', 'docs'))
+          yield* beside.fail({ [buildStep('api')]: 'the tests never passed' })
+          expect(beside.questions).not.toContain(asked)
+          yield* beside.settle({ [branchCheck()]: passing('base+cli+docs') })
+          expect(beside.questions).toContain(asked)
+        })
+      ))
+
+    it('starts nothing more once told to stop, asks about no other failed ticket, and lands what is building', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([
+            ticket('api'),
+            ticket('cli'),
+            ticket('slow'),
+            ticket('web', ['api']),
+            ticket('e2e', ['slow'])
+          ])
+
+          yield* run.fail({ [buildStep('api')]: 'the tests never passed', [buildStep('cli')]: 'no flag parser' })
+          expect(run.questions).toContain('retried[api]/failureAnswered/failed')
+          expect(yield* run.settle({ 'retried[api]/failureAnswered/failed': 'Stop here' })).toBe('suspended')
+          expect(yield* run.settle(settledBuilds('slow'))).toBe('completed')
+          expect(run.started()).toHaveLength(3)
+          expect(run.questions).not.toContain('retried[cli]/failureAnswered/failed')
+          expect(run.statuses()).toEqual([
+            ['api', 'failed'],
+            ['cli', 'failed'],
+            ['slow', 'merged'],
+            ['web', 'skipped'],
+            ['e2e', 'skipped']
+          ])
+        })
+      ))
+
+    it('withdraws the Question about a failed ticket once told to stop, and starts no retry of it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([ticket('api'), ticket('cli'), ticket('docs'), ticket('web', ['api'])])
+
+          yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
+          yield* run.settle({ [failedQuestion]: 'Retry with a steer' })
+          expect(run.questions).toContain(steerQuestion)
+          yield* run.settle(settledBuilds('cli', 'docs'))
+
+          expect(yield* run.settle(stoppedAsBroken)).toBe('completed')
+          expect(run.stopped).toContain(`ask/${steerQuestion}`)
+          expect(run.retriedFrom()).toBeUndefined()
+          expect(run.statuses()).toEqual([
+            ['api', 'failed'],
+            ['cli', 'merged'],
+            ['docs', 'merged'],
+            ['web', 'skipped']
+          ])
+        })
+      ))
+
+    it('starts no retry a person asked for that still waited for the checks when the plan was stopped', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([ticket('api'), ticket('cli'), ticket('docs')])
+
+          yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
+          yield* run.settle(settledBuilds('cli', 'docs'))
+          yield* run.settle(steered)
+
+          expect(yield* run.settle(stoppedAsBroken)).toBe('completed')
+          expect(run.retriedFrom()).toBeUndefined()
+          expect(run.statuses()).toContainEqual(['api', 'failed'])
+        })
+      ))
+
+    it('lands a retry that was building when told to stop, and asks nothing more when it fails', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const stoppedBeside = Effect.gen(function* () {
+            const run = yield* implementing([ticket('api'), ticket('cli'), ticket('docs')])
+
+            yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
+            yield* run.settle(steered)
+            expect(run.retriedFrom()).toBe('base')
+            yield* run.settle(settledBuilds('cli', 'docs'))
+            expect(yield* run.settle(stoppedAsBroken)).toBe('suspended')
+
+            return run
+          })
+
+          const landing = yield* stoppedBeside
+
+          expect(yield* landing.settle({ [retryBuild]: buildOutput('api') })).toBe('completed')
+          expect(landing.statuses()).toContainEqual(['api', 'merged'])
+
+          const failingAgain = yield* stoppedBeside
+
+          expect(yield* failingAgain.fail({ [retryBuild]: 'v2 has no login' })).toBe('completed')
+          expect(failingAgain.questions).not.toContain('retried[api]/failureAnswered#2/failed')
+          expect(failingAgain.statuses()).toContainEqual(['api', 'failed'])
+        })
+      ))
+
+    it('lands a retry a person started of the failed Build that was still building when told to stop', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([ticket('api'), ticket('cli'), ticket('docs')], buildStep('api'))
+
+          yield* run.fail({ [buildStep('api')]: 'the Runner deleted its workspace' })
+          yield* run.settle(settledBuilds('cli', 'docs'))
+          expect(yield* run.settle(stoppedAsBroken)).toBe('suspended')
+          expect(run.stopped).toContain(`ask/${failedQuestion}`)
+
+          expect(yield* run.settleRetry(buildStep('api'), buildOutput('api'))).toBe('completed')
+          expect(run.statuses()).toContainEqual(['api', 'merged'])
+        })
+      ))
+
+    it('starts a retry answered while the branch is checked or repaired only from the head that passes', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([ticket('api'), ticket('cli'), ticket('docs')])
+
+          yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
+          yield* run.settle(settledBuilds('cli', 'docs'))
+          yield* run.settle(steered)
+          expect(run.retriedFrom()).toBeUndefined()
+
+          yield* run.settle({
+            [branchCheck()]: failing('base+cli+docs'),
+            'branchVerified[repo-a]/branchRepaired/ticketBuilt[repair]/buildTried/build': buildOutput('repair')
+          })
+          expect(run.retriedFrom()).toBeUndefined()
+
+          yield* run.settle({ 'branchVerified[repo-a]/branchChecked#2/verify': passing('base+cli+docs+repair') })
+          expect(run.retriedFrom()).toBe('base+cli+docs+repair')
+
+          // Nothing merged since the head it was built on, so its own checks cover the merged result.
+          expect(yield* run.settle({ [retryBuild]: buildOutput('api') })).toBe('completed')
+          expect(run.verifications).toHaveLength(2)
+        })
+      ))
+
+    it('starts a retry from the last verified head while later merges are checked', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing(['cli', 'docs', 'api', 'e2e', 'slow'].map(key => ticket(key)))
+
+          yield* run.settle(settledBuilds('cli', 'docs'))
+          yield* run.settle({ [branchCheck()]: passing('base+cli+docs') })
+          yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
+          yield* run.settle(settledBuilds('e2e'))
+          yield* run.settle(steered)
+          expect(run.retriedFrom()).toBe('base+cli+docs')
+
+          yield* run.settle({ [branchCheck('#2')]: passing('base+cli+docs+e2e') })
+          yield* run.settle({ [retryBuild]: buildOutput('api') })
+          expect(run.verifications.slice(2)).toEqual([{ step: branchCheck('#3'), revision: 'base+cli+docs+e2e+api' }])
+        })
+      ))
+
+    it('verifies a retry a person started of the failed Build with what merged since that Build started', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([ticket('api'), ticket('cli')])
+
+          yield* run.settle(settledBuilds('cli'))
+          yield* run.fail({ [buildStep('api')]: 'the Runner deleted its workspace' })
+          yield* run.settleRetry(buildStep('api'), buildOutput('api'))
+
+          expect(run.verifications).toEqual([{ step: branchCheck(), revision: 'base+cli+api' }])
+          expect(yield* run.settle({ [branchCheck()]: passing('base+cli+api') })).toBe('completed')
+        })
+      ))
+
+    it('holds a ticket while the merge of its blocker is verified in another repository', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([
+            ticket('cli', [], 'repo-b'),
+            ticket('cli2', [], 'repo-b'),
+            ticket('web', ['cli'], 'repo-a')
+          ])
+
+          yield* run.settle(settledBuilds('cli', 'cli2'))
+          expect(run.verifications).toEqual([{ step: branchCheck('', 'repo-b'), revision: 'base+cli+cli2' }])
+          expect(run.started()).toHaveLength(2)
+
+          yield* run.settle({ [branchCheck('', 'repo-b')]: passing('base+cli+cli2') })
+          expect(run.started().slice(2)).toEqual([['web', 'base+cli+cli2']])
+        })
+      ))
+
+    it('starts a ticket with no blocker among the merges its repository first verifies, from the head before them', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([
+            ticket('api', [], 'repo-a'),
+            ticket('docs', [], 'repo-a'),
+            ticket('cli', [], 'repo-b'),
+            ticket('web', ['cli'], 'repo-a')
+          ])
+
+          yield* run.settle(settledBuilds('api', 'docs'))
+          expect(run.verifications).toHaveLength(1)
+          yield* run.settle(settledBuilds('cli'))
+          expect(run.started().slice(3)).toEqual([['web', 'base']])
+        })
+      ))
+
+    it('builds a ticket on what its blockers were built on, though a later batch is still being verified', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([
+            ticket('api'),
+            ticket('docs'),
+            ticket('cli', ['api']),
+            ticket('web', ['cli'])
+          ])
+
+          yield* run.settle(settledBuilds('api'))
+          // It builds on api's merge, finds nothing to change, and merges no ChangeRequest that the checks would name.
+          yield* run.settle(settledBuilds('docs'))
+          yield* run.settle({
+            [buildStep('cli')]: {
+              status: 'nothing_to_do',
+              summary: 'api has it',
+              claims: [],
+              criteria: [],
+              revision: 'base+api',
+              tree: 'tree'
+            }
+          })
+          expect(run.started()).toHaveLength(3)
+
+          yield* run.settle({ [branchCheck()]: passing('base+api+docs') })
+          expect(run.started().slice(3)).toEqual([['web', 'base+api+docs']])
+        })
+      ))
+
+    it('holds a ticket that names no repository while its blocker is verified in the default one', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* implementing([
+            ticket('api', [], 'repo-a'),
+            ticket('cli', [], 'repo-a'),
+            ticket('web', ['api'])
+          ])
+
+          yield* run.settle(settledBuilds('api', 'cli'))
+          expect(run.started()).toHaveLength(2)
+          yield* run.settle({ [branchCheck()]: passing('base+api+cli') })
+          expect(run.started().slice(2)).toEqual([['web', 'base+api+cli']])
+        })
+      ))
+
+    describe('beside a blocker another plan delivered', () => {
+      const read = (state: 'missing' | 'behind' | 'merged_in') => ({
+        status: 'read',
+        repoBindingId: 'repo-a',
+        base: { branch: 'integration', revision: 'base' },
+        madeFrom: { branch: 'main', revision: 'main-2' },
+        blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state }],
+        readAt: '2026-12-28T10:00:00.000Z'
+      })
+
+      const landed = { type: 'change_request.closed', payload: { merged: true } }
+      const conductor = 'integrationCaughtUp[repo-a:main-2]/ticketCaughtUp/conductor'
+      const conducted = { unsettled: [], fixRounds: 0, replies: 0 }
+
+      const waitOf = (key: string) => `ticketBased[${key}]/blockersAwaited/baseLooked/landed`
+
+      const conductors = (run: { readonly children: readonly { readonly step: string }[] }) =>
+        run.children.flatMap(({ step }) => (step.endsWith('/conductor') ? [step] : []))
+
+      it('builds other tickets and their dependents while a ticket waits for it', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            let state: 'missing' | 'merged_in' = 'missing'
+
+            const run = yield* implementing(
+              [ticket('held'), ticket('api'), ticket('web', ['api'])],
+              undefined,
+              taskId => (taskId === 'task-held' ? read(state) : { status: 'none' })
+            )
+
+            yield* run.settle(settledBuilds('api'))
+            expect(run.started()).toEqual([
+              ['api', 'base'],
+              ['web', 'base+api']
+            ])
+
+            state = 'merged_in'
+            yield* run.settle({ [waitOf('held')]: landed })
+            expect(run.started().slice(2)).toEqual([['held', 'base+api']])
+
+            expect(yield* run.settle(settledBuilds('web', 'held'))).toBe('suspended')
+            expect(yield* run.settle({ [branchCheck()]: passing('base+api+web+held') })).toBe('completed')
+          })
+        ))
+
+      it('catches the branch up once for every ticket that needs it, however often the Run is resumed', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* implementing(
+              [ticket('api'), ticket('web'), ticket('cli'), ticket('docs', ['cli'])],
+              undefined,
+              (taskId, caughtUp) =>
+                taskId === 'task-cli' ? { status: 'none' } : read(caughtUp ? 'merged_in' : 'behind')
+            )
+
+            // `docs` starts to need it while it is going.
+            yield* run.settle(settledBuilds('cli'))
+            expect(conductors(run)).toEqual([conductor])
+            expect(run.children).toHaveLength(2)
+
+            run.merged.push('final')
+            yield* run.settle({ [conductor]: { status: 'merged', reason: 'Merged', ...conducted } })
+            expect(run.children.slice(2).map(({ step }) => step)).toEqual(['api', 'web', 'docs'].map(buildStep))
+
+            for (const key of ['docs', 'web', 'api']) yield* run.settle(settledBuilds(key))
+            expect(run.failure()).toBeUndefined()
+            expect(conductors(run)).toEqual([conductor])
+            expect(run.children).toHaveLength(5)
+            expect(yield* run.settle({ [branchCheck()]: passing('all'), [branchCheck('#2')]: passing('all') })).toBe(
+              'completed'
+            )
+            expect(run.statuses()).toEqual(['api', 'web', 'cli', 'docs'].map(key => [key, 'merged']))
+          })
+        ))
+
+      it('starts no Build of a ticket that still waits for it, or for a catch-up, once told to stop', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* implementing(
+              [ticket('api'), ticket('held'), ticket('behind'), ticket('web', ['held'])],
+              undefined,
+              taskId =>
+                taskId === 'task-held'
+                  ? read('missing')
+                  : taskId === 'task-behind'
+                    ? read('behind')
+                    : { status: 'none' }
+            )
+
+            yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
+            expect(yield* run.settle({ [failedQuestion]: 'Stop here' })).toBe('completed')
+            expect(run.stopped).toContain(`wait_for/${waitOf('held')}`)
+            expect(run.stopped).toContain(`call/${conductor}`)
+            expect(run.statuses()).toEqual([
+              ['api', 'failed'],
+              ['held', 'skipped'],
+              ['behind', 'skipped'],
+              ['web', 'skipped']
+            ])
+          })
+        ))
+
+      describe('when a retry needs the catch-up too', () => {
+        const again = 'integrationCaughtUp[repo-a:main-2]#2/ticketCaughtUp/conductor'
+        const needsYou = { status: 'needs_you', reason: 'The branches conflict', ...conducted }
+        const resumedBuild = 'retried[api]#2/ticketBuilt[api]/buildTried/build'
+
+        /** `api` failed as the catch-up it needs did, and its steered retry has that catch-up going again. */
+        const retrying = (...others: readonly ReturnType<typeof ticket>[]) =>
+          Effect.gen(function* () {
+            const run = yield* implementing([ticket('api'), ...others], undefined, (taskId, caughtUp) =>
+              taskId === 'task-api' || taskId === 'task-later'
+                ? read(caughtUp ? 'merged_in' : 'behind')
+                : { status: 'none' }
+            )
+
+            yield* run.settle({ [conductor]: needsYou })
+            yield* run.settle(steered)
+            expect(conductors(run)).toEqual([conductor, again])
+
+            return run
+          })
+
+        it('shares it with a ticket that becomes ready meanwhile, and builds both on what it merged', () =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const run = yield* retrying(ticket('cli'), ticket('later', ['cli']))
+
+              yield* run.settle(settledBuilds('cli'))
+              expect(conductors(run)).toEqual([conductor, again])
+
+              run.merged.push('final')
+              yield* run.settle({ [again]: { status: 'merged', reason: 'Merged', ...conducted } })
+              expect(conductors(run)).toEqual([conductor, again])
+
+              const builds = run.children.filter(({ step }) => [resumedBuild, buildStep('later')].includes(step))
+
+              expect(builds.map(({ input }) => input)).toEqual([
+                expect.objectContaining({ revision: 'base+cli+final' }),
+                expect.objectContaining({ revision: 'base+cli+final' })
+              ])
+              expect(JSON.stringify(builds.find(({ step }) => step === resumedBuild)?.input)).toContain(
+                'Use the v2 endpoint'
+              )
+
+              yield* run.settle({ [resumedBuild]: buildOutput('api'), ...settledBuilds('later') })
+              expect(yield* run.settle({ [branchCheck()]: passing('all') })).toBe('completed')
+              expect(run.statuses()).toEqual(['api', 'cli', 'later'].map(key => [key, 'merged']))
+            })
+          ))
+
+        it('asks about the ticket again, and about no other meanwhile, when it fails again', () =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const run = yield* retrying(ticket('cli'))
+
+              yield* run.fail({ [buildStep('cli')]: 'no flag parser' })
+              expect(run.questions).not.toContain('retried[cli]/failureAnswered/failed')
+
+              yield* run.settle({ [again]: needsYou })
+              expect(run.questions).toContain('retried[api]#2/failureAnswered/failed')
+              expect(run.questions).not.toContain('retried[cli]/failureAnswered/failed')
+
+              yield* run.settle({ 'retried[api]#2/failureAnswered/failed': 'Skip it and its dependents' })
+              expect(run.questions).toContain('retried[cli]/failureAnswered/failed')
+            })
+          ))
+
+        it('stops it and starts no retry once the plan is stopped', () =>
+          Effect.runPromise(
+            Effect.gen(function* () {
+              const run = yield* retrying(ticket('cli'), ticket('docs'), ticket('web', ['api']))
+
+              yield* run.settle(settledBuilds('cli', 'docs'))
+              expect(yield* run.settle(stoppedAsBroken)).toBe('completed')
+              expect(run.stopped).toContain(`call/${again}`)
+              expect(run.children.map(({ step }) => step)).not.toContain(resumedBuild)
+              expect(run.statuses()).toEqual([
+                ['api', 'failed'],
+                ['cli', 'merged'],
+                ['docs', 'merged'],
+                ['web', 'skipped']
+              ])
+            })
+          ))
+      })
+
+      it('verifies a ticket that lands after a catch-up its Build started before', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* implementing([ticket('api'), ticket('web')], undefined, (taskId, caughtUp) =>
+              taskId === 'task-api' ? read(caughtUp ? 'merged_in' : 'behind') : { status: 'none' }
+            )
+
+            run.merged.push('final')
+            yield* run.settle({ [conductor]: { status: 'merged', reason: 'Merged', ...conducted } })
+            yield* run.settle(settledBuilds('web'))
+            expect(run.verifications).toEqual([{ step: branchCheck(), revision: 'base+final+web' }])
+          })
+        ))
+
+      it('verifies nothing when the first ticket to land after a catch-up was built on it', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* implementing([ticket('api')], undefined, (_, caughtUp) =>
+              read(caughtUp ? 'merged_in' : 'behind')
+            )
+
+            run.merged.push('final')
+            yield* run.settle({ [conductor]: { status: 'merged', reason: 'Merged', ...conducted } })
+            expect(yield* run.settle(settledBuilds('api'))).toBe('completed')
+            expect(run.verifications).toEqual([])
+          })
+        ))
+
+      it('verifies nothing when a ticket that waited lands alone on the head read once its wait ended', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            let state: 'missing' | 'merged_in' = 'missing'
+
+            const run = yield* implementing([ticket('held'), ticket('api')], undefined, taskId =>
+              taskId === 'task-held' ? read(state) : { status: 'none' }
+            )
+
+            yield* run.settle(settledBuilds('api'))
+            state = 'merged_in'
+            yield* run.settle({ [waitOf('held')]: landed })
+            expect(run.started().slice(1)).toEqual([['held', 'base+api']])
+            expect(yield* run.settle(settledBuilds('held'))).toBe('completed')
+            expect(run.verifications).toEqual([])
+          })
+        ))
+    })
+
+    it('starts no Build of a ticket whose wait ends as it is told to stop', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          let hasLanded = false
+          const landing = 'ticketBased[held]/blockersAwaited/baseLooked/landed'
+
+          const run = yield* implementing([ticket('api'), ticket('held')], undefined, taskId =>
+            taskId === 'task-held' && !hasLanded
+              ? {
+                  status: 'read',
+                  repoBindingId: 'repo-a',
+                  base: { branch: 'integration', revision: 'base' },
+                  blockers: [{ key: 'KIT-7', integration: 'kitman/OTHER-1/integration', state: 'missing' }],
+                  readAt: '2026-12-28T10:00:00.000Z'
+                }
+              : { status: 'none' }
+          )
+
+          yield* run.fail({ [buildStep('api')]: 'the tests never passed' })
+          hasLanded = true
+
+          const ended = yield* run.settle({
+            [failedQuestion]: 'Stop here',
+            [landing]: { type: 'change_request.closed', payload: { merged: true } }
+          })
+
+          expect(ended).toBe('completed')
+          expect(run.started()).toHaveLength(1)
+          expect(run.statuses()).toEqual([
+            ['api', 'failed'],
+            ['held', 'skipped']
+          ])
+        })
+      ))
+
+    it('starts each Build once, whichever order the Builds settle in and however often the Run is resumed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const tickets = [
+            ticket('a'),
+            ticket('b'),
+            ticket('c'),
+            ticket('d', ['c']),
+            ticket('e', ['b', 'd']),
+            ticket('f', ['a'])
+          ]
+
+          const run = yield* implementing(tickets)
+          let checks = 0
+
+          for (const key of ['c', 'd', 'b', 'e', 'a', 'f']) {
+            yield* run.settle(settledBuilds(key))
+
+            for (; checks < run.verifications.length; checks++) {
+              const { step, revision = '' } = run.verifications[checks] ?? { step: '' }
+
+              yield* run.settle({ [step]: passing(revision) })
+            }
+          }
+
+          expect(run.failure()).toBeUndefined()
+          expect(run.statuses()).toEqual(tickets.map(({ key }) => [key, 'merged']))
+          expect(run.started().map(([key]) => key)).toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
+
+          for (const [key, revision] of run.started())
+            for (const blocker of tickets.find(entry => entry.key === key)?.blockedBy ?? [])
+              expect(revision?.split('+')).toContain(blocker)
+        })
+      ))
+  })
+
   it('stops building when told to after a failed ticket, and says so for the rest', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -1710,6 +2821,8 @@ describe('plan', () => {
           '# Single sign-on',
           '# Single sign-on',
           'Admins sign in with SSO.',
+          '## UI work',
+          '`none`: Only the API changes',
           '## Out of scope',
           '- SAML\n- Self-service sign-up',
           '## Tickets',
@@ -1728,7 +2841,7 @@ describe('plan', () => {
           revision: 1,
           comments: [
             placed('c1', 'Admins', 5, 'Members sign in too.'),
-            placed('c2', 'Build api', 14, 'Name what the API does.'),
+            placed('c2', 'Build api', 18, 'Name what the API does.'),
             { id: 'c3', quote: 'gone', body: 'Not in the plan.', line: 2 }
           ]
         }
@@ -1736,6 +2849,7 @@ describe('plan', () => {
         const revised = { ...drafted([ticket('api')]), spec: '# Single sign-on\n\nEveryone signs in with SSO.' }
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO to the admin app' },
           outputs: {
             ...planned,
@@ -1775,7 +2889,7 @@ describe('plan', () => {
 
         expect(revise?.agent).toBe('planner')
         expect(revise?.prompt).toContain('c1, on line 5: "Admins"\nMembers sign in too.')
-        expect(revise?.prompt).toContain('c2, on line 14: "Build api"\nName what the API does.')
+        expect(revise?.prompt).toContain('c2, on line 18: "Build api"\nName what the API does.')
         expect(revise?.prompt).toContain('c3, on line 2: "gone"\nNot in the plan.')
         expect(revise?.prompt).toContain('Admins sign in with SSO.')
 
@@ -1789,7 +2903,7 @@ describe('plan', () => {
               revision: 1,
               comments: [
                 { ...review.comments[0], quote: 'Admins', line: 5 },
-                { ...review.comments[1], quote: 'Build api', line: 14 },
+                { ...review.comments[1], quote: 'Build api', line: 18 },
                 review.comments[2]
               ]
             },
@@ -1817,6 +2931,7 @@ describe('plan', () => {
           planReviewAnswer({ revision: 2, comments })
         ]) {
           const run = yield* testLoop(plan, {
+            context: taskless,
             input: { words: 'add SSO' },
             outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
             answers: { 'planReviewed[1]/review': words, 'chosen/next': 'Finish' }
@@ -1847,6 +2962,7 @@ describe('plan', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
@@ -1986,6 +3102,7 @@ describe('plan', () => {
         const stored: { readonly kind: string; readonly text: string }[] = []
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
@@ -2053,6 +3170,7 @@ describe('plan', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
@@ -2117,6 +3235,7 @@ describe('plan', () => {
         const draft = drafted([web])
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
@@ -2193,6 +3312,7 @@ describe('plan', () => {
         const stored: { readonly kind: string; readonly data?: unknown }[] = []
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: {
             ...planned,
@@ -2391,6 +3511,185 @@ describe('plan', () => {
       })
     ))
 
+  describe('UI work', () => {
+    const needsDesign = { level: 'needs_design', reason: 'Adds a sign-in screen' }
+    const section = '## UI work\n\n`needs_design`: Adds a sign-in screen'
+
+    const definitions = [
+      '`needs_design`: a new screen, a new flow, a layout change or a new component pattern.',
+      '`minor`: copy, spacing, or reuse of existing components where they already belong.',
+      '`none`: nothing a person sees changes.',
+      'When unsure, `needs_design`.'
+    ]
+
+    const { uiWork: _uiWork, ...unstated } = drafted([ticket('api')])
+
+    const storing = () => {
+      const stored: { readonly kind: string; readonly text: string; readonly data?: unknown }[] = []
+
+      return {
+        textOf: (kind: string) => stored.findLast(entry => entry.kind === kind)?.text,
+        dataOf: (kind: string) => stored.findLast(entry => entry.kind === kind)?.data,
+        artifact: {
+          run: (request: (typeof stored)[number]) =>
+            Effect.sync(() => {
+              stored.push(request)
+
+              return { artifactId: `artifact-${stored.length}` }
+            })
+        }
+      }
+    }
+
+    const modes = [
+      { mode: 'interactively', input: { words: 'add SSO' }, made: 'drafted/' },
+      {
+        mode: 'in file mode',
+        input: {
+          mode: 'file',
+          missionId: 'mission-1',
+          goal: 'add SSO',
+          scope: { in: [], out: [] },
+          teamId: 'team-1'
+        },
+        made: ''
+      }
+    ]
+
+    describe.each(modes)('$mode', ({ input, made }) => {
+      it.each([
+        ['no uiWork', unstated],
+        ['an unknown level', { ...unstated, uiWork: { level: 'major', reason: 'Adds a screen' } }],
+        ['an empty reason', { ...unstated, uiWork: { level: 'none', reason: '' } }],
+        ['a blank reason', { ...unstated, uiWork: { level: 'none', reason: ' \n' } }]
+      ])('refuses a plan with %s', (_, refused) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const run = yield* planLoop({
+              input,
+              outputs: { [`${made}plan`]: refused },
+              sentBack: { [`${made}plan`]: [refused] }
+            })
+
+            expect(Exit.isFailure(run.result) && Exit.findErrorOption(run.result)).toMatchObject({
+              value: expect.any(OutputInvalid)
+            })
+            expect(run.agentLaunches[1]?.prompt).toContain('uiWork')
+          })
+        )
+      )
+
+      it('shows the level and reason after the spec, stores them with it, and defines the levels to planner and reviewer', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { textOf, dataOf, artifact } = storing()
+
+            const run = yield* planLoop({
+              input,
+              outputs: {
+                [`${made}plan`]: { ...drafted([ticket('api')]), uiWork: needsDesign },
+                [`${made}plan-review`]: noConcerns,
+                [`${made}criteria-check`]: noneMet
+              },
+              answers: { 'chosen/next': 'Finish' },
+              activities: { ...missionWithPromise({ promise: 'People sign in' }).activities, artifact }
+            })
+
+            expect(Exit.isSuccess(run.result)).toBe(true)
+            expect(textOf('plan_document')).toContain(`Admins sign in with SSO.\n\n${section}\n\n## Out of scope`)
+            expect(dataOf('plan_spec')).toMatchObject({ uiWork: needsDesign })
+
+            for (const step of ['plan', 'plan-review']) {
+              const prompt = run.agentLaunches.find(launch => launch.step === `${made}${step}`)?.prompt
+
+              for (const definition of definitions) expect(prompt).toContain(definition)
+            }
+
+            expect(run.agentLaunches.find(launch => launch.step === `${made}plan-review`)?.prompt).toContain(section)
+          })
+        ))
+    })
+
+    it('revises a level the reviewer holds wrong, and says in the changelog that it changed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { textOf, dataOf, artifact } = storing()
+          const refinedPlan = drafted([ticket('api'), ticket('web')])
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO' },
+            outputs: {
+              ...planned,
+              'drafted/plan': drafted([ticket('api')]),
+              'refined/refine-plan': refinedPlan,
+              'refined/plan-review': { concerns: [{ concern: 'web adds a screen, so its UI work needs a design' }] },
+              'refined/plan-review:revise': { ...refinedPlan, uiWork: needsDesign, declined: [] },
+              'refined/plan-review:recheck': noConcerns,
+              'refined/criteria-check': noneMet
+            },
+            answers: {
+              'chosen/next': 'Refine',
+              'refined/refine': 'Add a sign-in screen',
+              'chosen#2/next': 'Finish'
+            },
+            activities: { artifact }
+          })
+
+          expect(Exit.isSuccess(run.result)).toBe(true)
+
+          const prompt = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt
+
+          expect(prompt('refined/plan-review:revise')).toContain('c1: web adds a screen, so its UI work needs a design')
+
+          for (const step of ['refine-plan', 'plan-review', 'plan-review:revise', 'plan-review:recheck'])
+            for (const definition of definitions) expect(prompt(`refined/${step}`)).toContain(definition)
+
+          expect(prompt('refined/plan-review:recheck')).toContain(section)
+          expect(textOf('plan_document')).toContain(section)
+          expect(dataOf('plan_spec')).toMatchObject({ uiWork: needsDesign })
+          expect(textOf('plan_changes')).toBe(
+            [
+              'Asked: Add a sign-in screen',
+              '- Added web: Build web',
+              '- Changed the UI work from `none` to `needs_design`: Adds a sign-in screen'
+            ].join('\n')
+          )
+        })
+      ))
+
+    it('revises a wrong level in file mode before it files the plan', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { textOf, dataOf, artifact } = storing()
+          const mission = missionWithPromise({ promise: 'People sign in' })
+
+          const run = yield* planLoop({
+            input: modes[1]?.input ?? {},
+            outputs: {
+              plan: drafted([ticket('api')]),
+              'plan-review': { concerns: [{ concern: 'api adds a screen, so its UI work needs a design' }] },
+              'reviewRevised[1]/plan-review:revise': {
+                ...drafted([ticket('api')]),
+                uiWork: needsDesign,
+                declined: []
+              },
+              'reviewRevised[1]/plan-review:recheck': noConcerns,
+              'criteria-check': noneMet
+            },
+            activities: { ...mission.activities, artifact }
+          })
+
+          expect(Exit.isSuccess(run.result)).toBe(true)
+
+          for (const { step, prompt } of run.agentLaunches.filter(launch => launch.step.startsWith('reviewRevised')))
+            for (const definition of definitions) expect(prompt, step).toContain(definition)
+
+          expect(textOf('plan_document')).toContain(section)
+          expect(dataOf('plan_spec')).toMatchObject({ uiWork: needsDesign })
+        })
+      ))
+  })
+
   it("files a ticket's Promise and Out of scope list, and shows them in the plan a person reviews", () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -2452,6 +3751,7 @@ describe('plan', () => {
             const { created, activities } = host()
 
             const run = yield* testLoop(plan, {
+              context: taskless,
               input: { words: 'add SSO', implement: true },
               outputs,
               children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
@@ -2482,6 +3782,7 @@ describe('plan', () => {
           const stored: string[] = []
 
           yield* testLoop(plan, {
+            context: taskless,
             input: { words: 'add SSO' },
             outputs: otherPromise,
             activities: {
@@ -2508,6 +3809,7 @@ describe('plan', () => {
           const { created, building, planReviewed, activities } = host()
 
           const run = yield* testLoop(plan, {
+            context: taskless,
             input: { words: 'add SSO', implement: true },
             outputs: otherPromise,
             answers: { 'planReviewed[1]/review': approved, 'chosen/next': 'File as Tasks', 'chosen#2/next': 'Finish' },
@@ -2528,6 +3830,7 @@ describe('plan', () => {
           const { created, activities } = host()
 
           const run = yield* testLoop(plan, {
+            context: taskless,
             input: { words: 'add SSO', implement: true },
             outputs: otherConcern,
             answers: { 'planReviewed[1]/review': approved },
@@ -2548,6 +3851,7 @@ describe('plan', () => {
         Effect.gen(function* () {
           for (const outputs of [{ ...planned, 'drafted/plan': drafted([ticket('api')]) }]) {
             const run = yield* testLoop(plan, {
+              context: taskless,
               input: { words: 'add SSO', implement: true },
               outputs,
               answers: { 'chosen/next': 'Finish' }
@@ -2571,6 +3875,7 @@ describe('plan', () => {
         const { created, activities } = host()
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO', implement: true },
           outputs: {
             ...planned,
@@ -2612,6 +3917,7 @@ describe('plan', () => {
         const { planReviewed, building, activities } = host()
 
         const run = yield* testLoop(plan, {
+          context: taskless,
           ...script,
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
           activities
@@ -2660,7 +3966,7 @@ describe('plan', () => {
               { input: { words: 'add SSO' }, outputs: disputing, answers, fullAuto: true }
             ]) {
               const { planReviewed, activities } = host()
-              const run = yield* testLoop(plan, { ...script, activities })
+              const run = yield* testLoop(plan, { context: taskless, ...script, activities })
 
               expect(Exit.isFailure(run.result)).toBe(true)
               expect(planReviewed).toEqual([])
@@ -2697,6 +4003,7 @@ describe('plan', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const waiting = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) }
         })
@@ -2707,6 +4014,7 @@ describe('plan', () => {
         const implementing = host()
 
         const implemented = yield* testLoop(plan, {
+          context: taskless,
           input: { words: 'add SSO', implement: true },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
           children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
@@ -2748,6 +4056,9 @@ describe('plan', () => {
           ['ticketBuilt[api]', 'Failed'],
           ['retried[api]/failureAnswered', 'Steer'],
           ['retried[api]/integrated[default]', 'succeeded'],
+          ['retried[api]/ticketBased[api]/blockersAwaited/baseLooked', 'NoneElsewhere'],
+          ['retried[api]/ticketBased[api]/blockersAwaited', 'NoneElsewhere'],
+          ['retried[api]/ticketBased[api]', 'Based'],
           ['retried[api]/ticketBuilt[api]/buildTried', 'Failed'],
           ['retried[api]/ticketBuilt[api]', 'Failed'],
           ['retried[api]/failureAnswered#2', 'SkipIt'],
@@ -2795,8 +4106,8 @@ describe('plan', () => {
           ['integrated[default]', 'succeeded'],
           ['ticketBuilt[api]', 'Merged'],
           ['ticketBuilt[cli]', 'Failed'],
-          ['retried[cli]', 'Skipped'],
           ['integrated[default]#2', 'succeeded'],
+          ['retried[cli]', 'Skipped'],
           ['ticketBuilt[web]', 'Merged'],
           ['delivered', 'Delivered']
         ])
@@ -2935,6 +4246,7 @@ describe('plan', () => {
         })
 
         const run = yield* testLoop(fork, {
+          context: taskless,
           input: { words: 'add SSO' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('cli'), ticket('web', ['api'])]) },
           answers: {
@@ -3058,6 +4370,7 @@ describe('plan', () => {
 
       return Effect.map(
         testLoop(plan, {
+          context: taskless,
           fullAuto: true,
           ...script,
           input: { ...fileInput, ...script.input },
@@ -3164,7 +4477,7 @@ describe('plan', () => {
         })
       ))
 
-    it('fails with ReviewNotConverging when a revision still holds a concern raised before on the same ticket', () =>
+    it('fails with ReviewNotConverging when a concern is held again on a ticket the revision left as it was', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const { run, mission } = yield* fileLoop({
@@ -3179,7 +4492,153 @@ describe('plan', () => {
           })
 
           expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(String(failure(run.result))).toContain('raised before on api, which the revision left as it was')
           expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('fails with ReviewNotConverging when a concern on the whole plan is held again and the plan is as it was', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: reworked,
+              'plan-review': { concerns: [{ concern: 'No ticket covers sign-out' }, ...concerns('web').concerns] },
+              'reviewRevised[1]/plan-review:revise': { ...reworked, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [{ concern: 'No ticket covers sign-out', earlier: 'c1' }]
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(String(failure(run.result))).toContain('raised before on the whole plan')
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('fails with ReviewNotConverging when a concern is held again on a ticket the revision only renamed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: drafted([ticket('api'), ticket('web')]),
+              'plan-review': concerns('api', 'web'),
+              'reviewRevised[1]/plan-review:revise': {
+                ...drafted([{ ...ticket('api'), key: 'sign-in-api', title: 'Build the sign-in API' }, ticket('web')]),
+                declined: []
+              },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [{ ticket: 'sign-in-api', concern: 'It is still too big', earlier: 'c1' }]
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(String(failure(run.result))).toContain('raised before on sign-in-api (api before)')
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('follows a concern onto a ticket split from its own, until a revision leaves that ticket as it was', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const split = drafted([ticket('api-login'), ticket('api-logout'), ticket('web')])
+
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: drafted([ticket('api'), ticket('web')]),
+              'plan-review': {
+                concerns: [...concerns('api', 'web').concerns, { ticket: 'web', concern: 'No limits' }]
+              },
+              'reviewRevised[1]/plan-review:revise': { ...split, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [
+                  { ticket: 'api-logout', concern: 'It is still too big', earlier: 'c1' },
+                  { ticket: 'web', concern: 'It names no route' }
+                ]
+              },
+              'reviewRevised[2]/plan-review:revise': {
+                ...drafted([ticket('api-login'), ticket('api-logout'), { ...ticket('web'), body: 'Serve /login' }]),
+                declined: []
+              },
+              'reviewRevised[2]/plan-review:recheck': {
+                concerns: [{ ticket: 'api-logout', concern: 'It is still too big', earlier: 'c1' }]
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 2 })
+          expect(String(failure(run.result))).toContain(
+            'raised before on api-logout, which the revision left as it was'
+          )
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('revises again when a revision cuts 18 concerns to 8, one of them raised before on a ticket it changed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const raised = (count: number, about: string) =>
+            Array.from({ length: count }, (_, index) => ({ ticket: 'api', concern: `${about} ${index + 1} is open` }))
+
+          const followRetry = ticket('deploy-job-follow-retry')
+          const revisedApi = { ...ticket('api'), body: 'What api needs, with each decision made' }
+
+          const revisedFollowRetry = {
+            ...followRetry,
+            title: 'Follow a retried deploy job',
+            body: 'Follow the job a retry starts, up to its end',
+            acceptanceCriteria: ['A retried deploy job is followed to its end']
+          }
+
+          const revised = drafted([
+            revisedApi,
+            revisedFollowRetry,
+            ticket('deploy-log-read'),
+            ticket('deploy-log-show', ['deploy-log-read']),
+            ticket('deploy-state')
+          ])
+
+          const settled = drafted([
+            { ...revisedApi, body: 'What api needs, with its limits stated' },
+            { ...revisedFollowRetry, body: 'Follow the job a retry starts, up to its end or its timeout' },
+            ...revised.tickets.slice(2)
+          ])
+
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: drafted([ticket('api'), followRetry, ticket('deploy-log'), ticket('deploy-status')]),
+              'plan-review': {
+                concerns: [
+                  { ticket: 'deploy-job-follow-retry', concern: 'It does not say when following ends' },
+                  { ticket: 'deploy-log', concern: 'It leaves the log format open' },
+                  { ticket: 'deploy-status', concern: 'It leaves the state names open' },
+                  ...raised(15, 'Decision')
+                ]
+              },
+              'reviewRevised[1]/plan-review:revise': { ...revised, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [
+                  {
+                    ticket: 'deploy-job-follow-retry',
+                    concern: 'It does not say what happens at a timeout',
+                    earlier: 'c1'
+                  },
+                  { ticket: 'deploy-log-read', concern: 'It leaves the log format open', earlier: 'c2' },
+                  { ticket: 'deploy-state', concern: 'It leaves the state names open', earlier: 'c3' },
+                  ...raised(5, 'Limit')
+                ]
+              },
+              'reviewRevised[2]/plan-review:revise': { ...settled, declined: [] },
+              'reviewRevised[2]/plan-review:recheck': noConcerns,
+              'criteria-check': noneMet
+            }
+          })
+
+          expect(failure(run.result)).toBeUndefined()
+          expect(run.agentLaunches.map(launch => launch.step)).toContain('reviewRevised[2]/plan-review:revise')
+          expect(mission.requests).toHaveLength(1)
         })
       ))
 
@@ -3202,6 +4661,267 @@ describe('plan', () => {
         })
       ))
 
+    it('ends every sequence of reviews, at the latest after as many revisions as the first review held concerns', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const first = 3
+          const counts = [0, 1, 2, 3]
+          const sequences = counts.flatMap(one => counts.flatMap(two => counts.map(three => [one, two, three])))
+
+          const held = (count: number) =>
+            Array.from({ length: count }, (_, index) => ({ ticket: 'api', concern: `Decision ${index + 1} is open` }))
+
+          const revisedIn = (round: number) => drafted([{ ...ticket('api'), body: `What api needs, take ${round}` }])
+
+          for (const sequence of sequences) {
+            const { run, mission } = yield* fileLoop({
+              outputs: {
+                plan: drafted([ticket('api')]),
+                'plan-review': { concerns: held(first) },
+                ...Object.fromEntries(
+                  sequence.flatMap((count, index) => [
+                    [`reviewRevised[${index + 1}]/plan-review:revise`, { ...revisedIn(index + 1), declined: [] }],
+                    [
+                      `reviewRevised[${index + 1}]/plan-review:recheck`,
+                      { concerns: held(count).map((concern, at) => ({ ...concern, earlier: `c${at + 1}` })) }
+                    ]
+                  ])
+                ),
+                'criteria-check': noneMet
+              }
+            })
+
+            const ended = failure(run.result)
+            const revised = run.agentLaunches.filter(launch => launch.step.endsWith(':revise')).length
+
+            expect(revised, sequence.join()).toBeLessThanOrEqual(first)
+
+            if (sequence[revised - 1] === 0) {
+              expect(ended, sequence.join()).toBeUndefined()
+              expect(mission.requests, sequence.join()).toHaveLength(1)
+            } else {
+              expect(ended, sequence.join()).toMatchObject({ _tag: 'ReviewNotConverging', revisions: revised })
+              expect(mission.requests, sequence.join()).toEqual([])
+            }
+          }
+        })
+      ))
+
+    describe('from an earlier Plan Run', () => {
+      const keptPlanStep = 'keptPlanRead[plan-run-1]/kept-plan'
+
+      const lastRevised = { ...reworked, spec: 'Admins sign in with SSO, through the identity gateway.' }
+
+      const stillRaised = { ticket: 'api', concern: 'api bundles two domains', earlier: 'c1' }
+
+      /** The newest plan a failed Plan Run kept, as Kitman would give it to a later one. */
+      const keptBy = (outputs: TestLoopScript['outputs'], input?: { readonly reviewRevisions: number }) =>
+        Effect.gen(function* () {
+          const kept: {
+            readonly kind: string
+            readonly title: string
+            readonly text: string
+            readonly data?: Schema.Json | undefined
+          }[] = []
+
+          const { run, mission } = yield* fileLoop({
+            ...(input === undefined ? undefined : { input }),
+            outputs: outputs ?? {},
+            activities: {
+              artifact: {
+                run: request => Effect.sync(() => (kept.push(request), { artifactId: request.title }))
+              }
+            }
+          })
+
+          expect(Exit.isFailure(run.result)).toBe(true)
+          expect(mission.requests).toEqual([])
+          expect(new Set(kept.map(({ kind }) => kind))).toEqual(new Set(['plan_unsettled']))
+
+          return kept
+            .map(({ title, text, data }) => ({
+              artifactId: 'kept',
+              title,
+              text,
+              ...(data === undefined ? undefined : { data })
+            }))
+            .at(-1)
+        })
+
+      const unsettled = keptBy({
+        plan: reworked,
+        'plan-review': concerns('api'),
+        'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+        'reviewRevised[1]/plan-review:recheck': { concerns: [stillRaised] }
+      })
+
+      const continued = (artifact: Schema.Json | undefined, outputs: TestLoopScript['outputs']) =>
+        fileLoop({
+          input: { fromPlanRunId: 'plan-run-1' },
+          hostSteps: { [keptPlanStep]: artifact === undefined ? {} : { artifact } },
+          outputs: outputs ?? {}
+        })
+
+      it('revises the last revised plan against its open concerns, and files it only once reviewed again', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { run, mission } = yield* continued(yield* unsettled, {
+              'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': noConcerns,
+              'criteria-check': noneMet
+            })
+
+            expect(Exit.isSuccess(run.result)).toBe(true)
+            expect(run.agentLaunches.map(launch => launch.step)).toEqual([
+              'reviewRevised[1]/plan-review:revise',
+              'reviewRevised[1]/plan-review:recheck',
+              'criteria-check'
+            ])
+            expect(run.agentLaunches[0]?.prompt).toContain(lastRevised.spec)
+            expect(run.agentLaunches[0]?.prompt).toContain(stillRaised.concern)
+
+            const steps = run.steps.map(({ name }) => name)
+
+            expect(steps.indexOf('file-tasks')).toBeGreaterThan(steps.indexOf('reviewRevised[1]/plan-review:recheck'))
+            expect(mission.requests).toHaveLength(1)
+          })
+        ))
+
+      it('files nothing when the reviewer still holds the concern, and keeps the plan for the next Run', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { run, mission } = yield* continued(yield* unsettled, {
+              'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': { concerns: [stillRaised] }
+            })
+
+            expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+            expect(mission.requests).toEqual([])
+            expect(run.steps.map(({ name }) => name)).toContain('reviewRevised[1]/rechecked-plan')
+          })
+        ))
+
+      it('keeps the plan too when reviewRevisions spent its revisions', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const kept = yield* keptBy({ plan: reworked, 'plan-review': concerns('api') }, { reviewRevisions: 0 })
+
+            expect(kept?.text).toContain('api is too big')
+          })
+        ))
+
+      it('reviews a kept plan no review ended on before it files it', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const kept = yield* keptBy({ plan: lastRevised, 'plan-review': scriptedFailure('git failed') })
+
+            const { run, mission } = yield* continued(kept, { 'plan-review': noConcerns, 'criteria-check': noneMet })
+
+            expect(run.agentLaunches.map(launch => launch.step)).toEqual(['plan-review', 'criteria-check'])
+            expect(run.agentLaunches[0]?.prompt).toContain(lastRevised.spec)
+            expect(mission.requests).toHaveLength(1)
+          })
+        ))
+
+      it('goes on past plan review when the kept plan had no concerns left', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const kept = yield* keptBy({
+              plan: reworked,
+              'plan-review': concerns('api'),
+              'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': noConcerns,
+              'criteria-check': scriptedFailure('git failed')
+            })
+
+            const { run, mission } = yield* continued(kept, { 'criteria-check': noneMet })
+
+            expect(run.agentLaunches.map(launch => launch.step)).toEqual(['criteria-check'])
+            expect(run.agentLaunches[0]?.prompt).toContain(lastRevised.spec)
+            expect(mission.requests).toHaveLength(1)
+          })
+        ))
+
+      it('goes on from the plan that Run had taken over when it kept none of its own', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const artifact = yield* unsettled
+
+            const { run } = yield* fileLoop({
+              input: { fromPlanRunId: 'plan-run-2' },
+              hostSteps: {
+                'keptPlanRead[plan-run-2]/kept-plan': {},
+                'keptPlanRead[plan-run-2]/kept-plan-run': {
+                  runId: 'plan-run-2',
+                  loop: 'plan',
+                  status: 'failed',
+                  input: { ...fileInput, fromPlanRunId: 'plan-run-1' }
+                },
+                [keptPlanStep]: artifact === undefined ? {} : { artifact }
+              },
+              outputs: {
+                'reviewRevised[1]/plan-review:revise': { ...lastRevised, declined: [] },
+                'reviewRevised[1]/plan-review:recheck': noConcerns,
+                'criteria-check': noneMet
+              }
+            })
+
+            expect(Exit.isSuccess(run.result)).toBe(true)
+            expect(run.agentLaunches[0]?.step).toBe('reviewRevised[1]/plan-review:revise')
+            expect(run.agentLaunches[0]?.prompt).toContain(stillRaised.concern)
+          })
+        ))
+
+      const anew = {
+        plan: reworked,
+        'plan-review': noConcerns,
+        'criteria-check': noneMet
+      }
+
+      it.each([
+        ['Mission', { missionId: 'another-mission' }],
+        ['goal', { goal: 'Admins sign in with a passkey' }],
+        ['scope', { scope: { in: ['Passkeys'], out: [] } }]
+      ])('refuses a Run that planned another %s, planning and filing nothing', (_, input) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const artifact = yield* unsettled
+
+            const { run, mission } = yield* fileLoop({
+              input: { fromPlanRunId: 'plan-run-1', ...input },
+              hostSteps: { [keptPlanStep]: artifact === undefined ? {} : { artifact } },
+              outputs: {}
+            })
+
+            expect(failure(run.result)).toMatchObject({ _tag: 'PlanInputRefused' })
+            expect(String(failure(run.result))).toContain('plan-run-1 planned another Mission, goal or scope')
+            expect(run.agentLaunches).toEqual([])
+            expect(mission.requests).toEqual([])
+          })
+        )
+      )
+
+      it.each([
+        ['kept none', {}],
+        ['kept one this Plan cannot read', { artifact: { artifactId: 'a', title: 'Plan', text: 'Plan', data: {} } }],
+        ['may not be read', scriptedFailure('Run plan-run-1 not found', 'not_found')]
+      ])('plans anew, and reviews that plan, when the Run it goes on from %s', (_, read) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const { run, mission } = yield* fileLoop({
+              input: { fromPlanRunId: 'plan-run-1' },
+              hostSteps: { [keptPlanStep]: read },
+              outputs: anew
+            })
+
+            expect(Exit.isSuccess(run.result)).toBe(true)
+            expect(run.agentLaunches.map(launch => launch.step)).toEqual(['plan', 'plan-review', 'criteria-check'])
+            expect(mission.requests).toHaveLength(1)
+          })
+        )
+      )
+    })
+
     it('refuses mode file with implement true, planning nothing', () =>
       Effect.runPromise(
         Effect.gen(function* () {
@@ -3217,7 +4937,10 @@ describe('plan', () => {
     it('refuses file mode fields in a Run not in mode file, planning nothing', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(plan, { input: { words: 'Add SSO', goal: 'Admins sign in with SSO' } })
+          const run = yield* testLoop(plan, {
+            context: taskless,
+            input: { words: 'Add SSO', goal: 'Admins sign in with SSO' }
+          })
 
           expect(failure(run.result)).toMatchObject({ _tag: 'PlanInputRefused' })
           expect(String(failure(run.result))).toContain('goal only apply in mode file')

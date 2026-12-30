@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
@@ -248,6 +248,8 @@ const bind = (name: string) =>
   })
 
 contract('GitLab connections on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.live(
     'connects through OAuth, rotates both tokens once under concurrent use, degrades on a revoked grant, and owns project webhooks',
     () =>

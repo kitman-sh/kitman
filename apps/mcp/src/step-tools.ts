@@ -16,13 +16,18 @@ import {
   type RunFileRecord,
   type RunFileUpload,
   runFileContentBytes,
+  runFileTryWords,
   type StepBrief,
   StepDecisionAsk,
   type StepCheckOutput,
   type StepFailedCheck,
   type StepFailedChecks,
   type StepOutputSubmissionResult,
-  type StepRunFile
+  type StepRunFile,
+  VisionRecordKinds,
+  type VisionRecordPage,
+  visionRecordPageLimit,
+  VisionRunOutcomes
 } from '@kitman/core'
 import { makeCompression, sniffCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
@@ -243,7 +248,7 @@ export const blockExamples: readonly JsonObject[] = [
 ]
 
 const AskDescription = [
-  'Ask the person who started this Run one question and wait for the answer: the id of the option they pick, or the value your answerSchema takes. It reaches them in their Inbox, the CLI and the Run page. Ask one question at a time.',
+  'Ask the person who started this Run one question and wait for the answer: the id of the option they pick, or the value your answerSchema takes. It reaches them in their Inbox, the CLI and the Run page. Ask one question at a time. To wait, await this call and nothing else: Kitman may stop you meanwhile, and starts you again in this conversation with the answer. If the call moves to the background, first do the work that does not depend on the answer, then only sleep, in calls that do nothing else and last as long as one call allows, until you are told the answer. Do not poll for it, and do not end your turn.',
   `Example: ${askExample({
     question: 'The old and new layouts both pass. Which ships?',
     options: [
@@ -284,6 +289,7 @@ const legacyAskBody = (args: JsonObject) => {
   return {
     prompt: RuntimeType.isString(args.prompt) ? args.prompt : '',
     ...(options === undefined ? undefined : { options }),
+    ...(args.freeText === true ? { freeText: true } : undefined),
     ...(RuntimeType.isString(args.recommended) ? { recommended: args.recommended } : undefined),
     ...(RuntimeType.isString(args.recommendationReason)
       ? { recommendationReason: args.recommendationReason }
@@ -315,7 +321,7 @@ const askBody = (args: JsonObject): { readonly body: JsonValue } | { readonly re
 
     const refused =
       recommendationProblem(body) ??
-      (body.split === undefined ? undefined : splitEntriesProblem(body.split, body.options))
+      (body.split === undefined ? undefined : splitEntriesProblem(body.split, body.options, body.freeText))
 
     return refused === undefined ? { body } : { refused: `Question not asked. ${refused}` }
   }
@@ -394,7 +400,7 @@ const failedTestLines = (check: StepFailedCheck) =>
   check.failedTests === undefined ? [] : ['Failing tests:', ...check.failedTests.map(test => `- ${test}`)]
 
 const checkLine = (check: StepFailedCheck) =>
-  `- ${check.name} (\`${check.command}\`, ${check.step}, tree ${check.tree}, evidence ${check.evidenceId})${check.preExisting ? ' also fails on the base' : ''}`
+  `- ${check.name} (\`${check.command}\`, ${check.step}, tree ${check.tree}, evidence ${check.evidenceId})${check.preExisting ? ' also fails where the branch began' : ''}`
 
 const checkLines = (check: StepFailedCheck) =>
   [checkLine(check), ...failedTestLines(check).map(line => `  ${line}`)].join('\n')
@@ -479,6 +485,33 @@ const TestFailuresArguments: JsonObject = {
     until: { type: 'string', description: 'Only include failures at or before this ISO timestamp.' },
     limit: { type: 'integer', minimum: 1, description: 'Maximum failing test summaries to return.' }
   },
+  additionalProperties: false
+}
+
+const VisionRecordArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    read: {
+      type: 'string',
+      enum: [...VisionRecordKinds],
+      description:
+        "What to read. runs: the Vision's Runs and Builds with their failures and spend. bug_tasks: open Bug Tasks. firewatch_runs: Firewatch Runs. releases: Releases. unplanned_tasks: open Tasks in no Mission. inbox: your Delivery Owner's open Inbox items. description, measures, missions and proposals: the Vision's own. teams: the Teams you can name."
+    },
+    id: {
+      type: 'string',
+      description: 'One item by its id, with its texts whole; a Task also by its key and a Release by its tag.'
+    },
+    since: {
+      type: 'string',
+      description:
+        'Only Runs running or ended, Releases published, Tasks created and Inbox items changed at or after this ISO timestamp.'
+    },
+    outcome: { type: 'string', enum: [...VisionRunOutcomes], description: 'Only Runs with this outcome.' },
+    loop: { type: 'string', description: 'Only Runs of this Loop id, such as build.' },
+    limit: { type: 'integer', minimum: 1, maximum: visionRecordPageLimit, description: 'Most items to return.' },
+    cursor: { type: 'string', description: "The page's `next`, to read the page after it." }
+  },
+  required: ['read'],
   additionalProperties: false
 }
 
@@ -795,7 +828,10 @@ export function registerStepTools(
           const summary = [
             ...(result.matches.length === 0
               ? [`No matches across ${result.filesScanned} file${result.filesScanned === 1 ? '' : 's'}.`]
-              : result.matches.map(hit => `${hit.file.name}:${hit.lineNumber} (${hit.link}): ${hit.line}`)),
+              : result.matches.map(
+                  hit =>
+                    `${[`${hit.file.name}:${hit.lineNumber}`, ...runFileTryWords(hit.file)].join(', ')} (${hit.link}): ${hit.line}`
+                )),
             ...(result.stoppedBy === undefined
               ? []
               : ['This search stopped after reading as much as one request may; more files remain.']),
@@ -852,6 +888,35 @@ export function registerStepTools(
             content: [{ type: 'text', text: summary }],
             structuredContent: result
           }
+        })
+      )
+  )
+
+  server.registerTool(
+    'vision_record',
+    {
+      description:
+        "Read what a Vision's PM ranks Missions by, newest first, a page at a time: its Runs and Builds with their failures and spend, open Bug Tasks, Firewatch Runs, Releases, Tasks in no Mission and your Delivery Owner's Inbox. A list cuts long texts and counts the failed Steps it leaves out as moreFailedSteps; an id gives one item whole. Only the agent of a Vision's PM may; it shows what its Delivery Owner may see and changes nothing.",
+      inputSchema: adapt(VisionRecordArguments),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: true, idempotentHint: true }
+    },
+    args =>
+      run(
+        Effect.gen(function* () {
+          const params = new URLSearchParams()
+
+          for (const key of ['read', 'id', 'since', 'outcome', 'loop', 'cursor']) {
+            const value = args[key]
+
+            if (RuntimeType.isString(value) && value.length > 0) params.set(key, value)
+          }
+
+          if (RuntimeType.isNumber(args.limit)) params.set('limit', String(args.limit))
+
+          const page = yield* request<VisionRecordPage>(`/vision-record?${params.toString()}`)
+
+          return { content: [{ type: 'text', text: encodeJsonStringSync(page) }], structuredContent: page }
         })
       )
   )

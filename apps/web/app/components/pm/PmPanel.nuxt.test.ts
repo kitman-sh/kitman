@@ -20,7 +20,8 @@ const action = (minute: number, kind: string) => ({
 const mountWith = async (
   spend: PmShow['spend'],
   newest: readonly object[] = [action(5, 'handed_on')],
-  interruptions: PmShow['interruptions'] | null = { asked: 2, rated: 1, mine: 1 }
+  interruptions: PmShow['interruptions'] | null = { asked: 2, rated: 1, mine: 1 },
+  undrivenMissions?: PmShow['undrivenMissions']
 ) => {
   const sent = new Array<string>()
 
@@ -36,7 +37,8 @@ const mountWith = async (
         runId: 'run-pm',
         actions: cursor === null ? { items: newest, nextCursor: 'page-2' } : { items: [action(1, 'child_started')] },
         spend,
-        ...(interruptions === null ? undefined : { interruptions })
+        ...(interruptions === null ? undefined : { interruptions }),
+        undrivenMissions
       })
     )
   }
@@ -68,6 +70,24 @@ describe('PmPanel', () => {
 
     expect(wrapper.text()).toContain('Tasks released while a PM was on')
     expect(wrapper.text()).not.toContain('PM interruptions')
+  })
+
+  test('names the active Missions with no running PM, and since when', async () => {
+    const { wrapper } = await mountWith(
+      {
+        tokens: { input: '0', output: '0', cached: '0' },
+        unreportedAttempts: 0,
+        releasedTasks: 0,
+        perTask: 'none yet'
+      },
+      [],
+      null,
+      [{ missionId: 'mission-7', name: 'Stable API', since: '2026-12-26T03:32:00.000Z' }]
+    )
+
+    expect(wrapper.get('[role="status"]').text()).toContain('Active Missions with no running PM')
+    expect(wrapper.get('[role="status"]').text()).toContain('Stable API')
+    expect(wrapper.get('[role="status"] time').attributes('datetime')).toBe('2026-12-26T03:32:00.000Z')
   })
 
   test('marks the spend and its per-Task figure incomplete, and shows older actions after the newest', async () => {
