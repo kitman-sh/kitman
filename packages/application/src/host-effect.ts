@@ -384,6 +384,8 @@ export type RunReleases = {
   }) => Effect.Effect<RunRelease | null, Error>
   /** Where `tag` points, whoever made it, with its release's URL and notes when the forge has one; null for no tag. */
   readonly tagged: (input: { readonly tag: string }) => Effect.Effect<TaggedRelease | null, Error>
+  /** Every tag on the repository mapped to its peeled commit SHA. */
+  readonly listTags: () => Effect.Effect<Readonly<Record<string, string>>, Error>
 }
 
 /** A tag on the forge, and its release where one was published. */

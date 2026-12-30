@@ -2364,3 +2364,263 @@ export const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSele
       openedByRunId: run.id
     } satisfies RunChangeRequestTarget
   })
+
+/** How the Runner's release command ended before post-run forge verification ran. */
+export type CommandReleaseStatus = 'succeeded' | 'failed' | 'interrupted'
+
+/** A forge-state integrity violation detected after a release command ran. */
+export type CommandReleaseViolation =
+  | {
+      readonly kind: 'wrong-revision'
+      readonly tag: string
+      readonly expectedRevision: string
+      readonly actualRevision: string
+    }
+  | {
+      readonly kind: 'branch-moved'
+      readonly branch: string
+      readonly expectedHead: string | null
+      readonly actualHead: string | null
+    }
+  | {
+      readonly kind: 'extra-tag'
+      readonly tags: readonly { readonly name: string; readonly revision: string }[]
+    }
+
+export type VerifyCommandReleaseInput = {
+  /** Target release tag name expected to have been pushed. */
+  readonly tag: string
+  /** Commit SHA the target tag must point at (peeled commit SHA). */
+  readonly expectedRevision: string
+  /** Default/release branch whose head must not have moved. */
+  readonly branch: string
+  /** Head SHA of `branch` captured before the release command ran (`null` if absent). */
+  readonly preRunBranchHead: string | null
+  /** Tag name -> peeled commit SHA snapshot captured before the release command ran. */
+  readonly preRunTags: Readonly<Record<string, string>>
+  /** Whether the release command exited 0 (`succeeded`), exited non-zero (`failed`), or was `interrupted`. */
+  readonly commandStatus: CommandReleaseStatus
+}
+
+export type CommandReleaseMetadata = {
+  readonly url?: string | undefined
+  readonly title?: string | undefined
+  readonly notes?: string | undefined
+  readonly prerelease?: boolean | undefined
+}
+
+export type VerifyCommandReleaseResult =
+  | ({
+      readonly status: 'published'
+      readonly tag: string
+      readonly revision: string
+    } & CommandReleaseMetadata)
+  | ({
+      readonly status: 'command-failed-after-push'
+      readonly commandStatus: 'failed' | 'interrupted'
+      readonly tag: string
+      readonly revision: string
+      readonly reason: string
+    } & CommandReleaseMetadata)
+  | {
+      readonly status: 'tag-missing'
+      readonly tag: string
+      readonly reason: string
+    }
+  | {
+      readonly status: 'violation'
+      readonly tag: string
+      readonly violations: readonly CommandReleaseViolation[]
+      readonly reason: string
+    }
+  | {
+      readonly status: 'unverifiable'
+      readonly tag: string
+      readonly reason: string
+      readonly detail: string
+    }
+
+export type CommandReleaseVerifierDeps = {
+  readonly releases: {
+    readonly tagged: (input: {
+      readonly tag: string
+    }) => Effect.Effect<({ readonly revision: string } & CommandReleaseMetadata) | null, Error>
+    readonly listTags: () => Effect.Effect<Readonly<Record<string, string>>, Error>
+  }
+  readonly changeRequests: {
+    readonly branchHead: (input: { readonly branch: string }) => Effect.Effect<string | null, Error>
+    readonly contains: (input: {
+      readonly revision: string
+      readonly ancestor: string
+    }) => Effect.Effect<boolean, Error>
+  }
+  /** Records the verified tag (must NOT call `writer.publish`). */
+  readonly recordRelease: (
+    verified: { readonly tag: string; readonly revision: string } & CommandReleaseMetadata
+  ) => Effect.Effect<void, Error>
+}
+
+const sameRevision = (left: string, right: string) => left.toLowerCase() === right.toLowerCase()
+
+const sameNullableRevision = (left: string | null, right: string | null) =>
+  left === null || right === null ? left === right : sameRevision(left, right)
+
+const formatCommandReleaseViolation = (violation: CommandReleaseViolation) => {
+  switch (violation.kind) {
+    case 'wrong-revision':
+      return `tag "${violation.tag}" points at ${violation.actualRevision}, expected ${violation.expectedRevision}`
+    case 'branch-moved':
+      return `branch "${violation.branch}" moved from ${violation.expectedHead ?? 'absent'} to ${violation.actualHead ?? 'absent'}`
+    case 'extra-tag':
+      return `unexpected extra tag(s): ${violation.tags.map(tag => `${tag.name} (${tag.revision})`).join(', ')}`
+  }
+}
+
+/**
+ * Verifies forge state after a Runner release command ran, using authoritative control-plane reads
+ * (`tagged`, `branchHead`, `listTags`, and `contains` for unknown new-tag commits).
+ *
+ * Extra-tag rule for any tag absent from `preRunTags` whose name differs from `input.tag`:
+ * - pointing at `expectedRevision`: violation (`extra-tag`);
+ * - pointing at a commit already in `preRunTags` values or equal to `preRunBranchHead`: ignored;
+ * - otherwise, if `preRunBranchHead` is non-null and `contains(preRunBranchHead, sha)` is true: ignored;
+ * - otherwise (not previously present/reachable on the forge): violation (`extra-tag`).
+ *
+ * Any forge read failure returns `status: 'unverifiable'` without calling `recordRelease`, so callers
+ * do not retry, auto-continue, or settle a `started` delivery grant act.
+ * When `tag` points at `expectedRevision` with no violation, `recordRelease` is called for both
+ * `succeeded` and `failed`/`interrupted` commands so retries continue without re-running the release command.
+ */
+export const verifyCommandRelease = (
+  input: VerifyCommandReleaseInput,
+  deps: CommandReleaseVerifierDeps
+): Effect.Effect<VerifyCommandReleaseResult, Error> =>
+  Effect.gen(function* () {
+    const unverifiable = (error: Error): VerifyCommandReleaseResult => ({
+      status: 'unverifiable',
+      tag: input.tag,
+      reason: `Unable to verify release tag "${input.tag}" on the forge`,
+      detail: error.message
+    })
+
+    const read = yield* Effect.all({
+      tagged: deps.releases.tagged({ tag: input.tag }),
+      actualBranchHead: deps.changeRequests.branchHead({ branch: input.branch }),
+      postRunTags: deps.releases.listTags()
+    }).pipe(
+      Effect.map(value => ({ ok: true as const, value })),
+      Effect.catch(error => Effect.succeed({ ok: false as const, result: unverifiable(error) }))
+    )
+
+    if (!read.ok) return read.result
+
+    const { tagged, actualBranchHead, postRunTags } = read.value
+    const expectedLower = input.expectedRevision.toLowerCase()
+    const knownPreExisting = new Set(Object.values(input.preRunTags).map(sha => sha.toLowerCase()))
+
+    if (input.preRunBranchHead !== null) knownPreExisting.add(input.preRunBranchHead.toLowerCase())
+
+    const reachabilityCache = new Map<string, boolean>()
+    const extraTags: { readonly name: string; readonly revision: string }[] = []
+
+    const newTags = Object.entries(postRunTags)
+      .filter(([name]) => name !== input.tag && !Object.hasOwn(input.preRunTags, name))
+      .toSorted(([left], [right]) => left.localeCompare(right))
+
+    for (const [name, revision] of newTags) {
+      const revisionLower = revision.toLowerCase()
+
+      if (revisionLower === expectedLower) {
+        extraTags.push({ name, revision })
+        continue
+      }
+
+      if (knownPreExisting.has(revisionLower)) continue
+
+      if (input.preRunBranchHead === null) {
+        extraTags.push({ name, revision })
+        continue
+      }
+
+      let reachable = reachabilityCache.get(revisionLower)
+
+      if (reachable === undefined) {
+        const checked = yield* deps.changeRequests
+          .contains({ revision: input.preRunBranchHead, ancestor: revision })
+          .pipe(
+            Effect.map(value => ({ ok: true as const, value })),
+            Effect.catch(error => Effect.succeed({ ok: false as const, result: unverifiable(error) }))
+          )
+
+        if (!checked.ok) return checked.result
+        reachable = checked.value
+        reachabilityCache.set(revisionLower, reachable)
+      }
+
+      if (!reachable) extraTags.push({ name, revision })
+    }
+
+    const violations: CommandReleaseViolation[] = []
+
+    if (tagged !== null && !sameRevision(tagged.revision, input.expectedRevision))
+      violations.push({
+        kind: 'wrong-revision',
+        tag: input.tag,
+        expectedRevision: input.expectedRevision,
+        actualRevision: tagged.revision
+      })
+
+    if (!sameNullableRevision(input.preRunBranchHead, actualBranchHead))
+      violations.push({
+        kind: 'branch-moved',
+        branch: input.branch,
+        expectedHead: input.preRunBranchHead,
+        actualHead: actualBranchHead
+      })
+
+    if (extraTags.length > 0) violations.push({ kind: 'extra-tag', tags: extraTags })
+
+    if (violations.length > 0)
+      return {
+        status: 'violation',
+        tag: input.tag,
+        violations,
+        reason: `Release verification failed for "${input.tag}": ${violations.map(formatCommandReleaseViolation).join('; ')}`
+      }
+
+    if (tagged === null)
+      return {
+        status: 'tag-missing',
+        tag: input.tag,
+        reason: `Release tag "${input.tag}" was not found on the forge after the release command ran`
+      }
+
+    const metadata: CommandReleaseMetadata = {
+      ...(tagged.url === undefined ? undefined : { url: tagged.url }),
+      ...(tagged.title === undefined ? undefined : { title: tagged.title }),
+      ...(tagged.notes === undefined ? undefined : { notes: tagged.notes }),
+      ...(tagged.prerelease === undefined ? undefined : { prerelease: tagged.prerelease })
+    }
+
+    yield* deps.recordRelease({ tag: input.tag, revision: tagged.revision, ...metadata })
+
+    if (input.commandStatus !== 'succeeded') {
+      const verb = input.commandStatus === 'interrupted' ? 'was interrupted' : 'failed'
+
+      return {
+        status: 'command-failed-after-push',
+        commandStatus: input.commandStatus,
+        tag: input.tag,
+        revision: tagged.revision,
+        ...metadata,
+        reason: `The release command ${verb} after pushing tag "${input.tag}" at ${tagged.revision}`
+      }
+    }
+
+    return {
+      status: 'published',
+      tag: input.tag,
+      revision: tagged.revision,
+      ...metadata
+    }
+  })

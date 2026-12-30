@@ -1867,4 +1867,61 @@ describe('DeliveryForge on GitHub', () => {
       expect(pulls[0]?.body).toBe('More evidence\n\n<!-- kitman-effect:marker-1 -->')
     })
   )
+
+  it.effect('lists lightweight and annotated tags mapped to their peeled commit SHAs across pages', () =>
+    Effect.gen(function* () {
+      const page1 = Array.from({ length: 100 }, (_, index) => ({
+        name: `v0.${index}.0`,
+        commit: { sha: index.toString(16).padStart(40, '0') }
+      }))
+
+      const { forge, sent } = github(request => {
+        if (request.method === 'GET' && ends(request, '/tags')) {
+          const page = request.url.searchParams.get('page')
+
+          return page === '1' ? page1 : [{ name: 'v1.0.0', commit: { sha: B } }]
+        }
+
+        return undefined
+      })
+
+      const listed = yield* forge.listTags()
+
+      expect(Object.keys(listed)).toHaveLength(101)
+      expect(listed['v0.0.0']).toBe('0'.repeat(40))
+      expect(listed['v1.0.0']).toBe(B)
+      expect(
+        sent.filter(request => ends(request, '/tags')).map(request => request.url.searchParams.get('page'))
+      ).toEqual(['1', '2'])
+    })
+  )
+
+  it.effect('peels nested annotated tags when reading a GitHub tag', () =>
+    Effect.gen(function* () {
+      const { forge } = github(request => {
+        if (request.method === 'GET' && ends(request, '/git/ref/tags/v2.0.0'))
+          return { ref: 'refs/tags/v2.0.0', object: { type: 'tag', sha: C } }
+
+        if (request.method === 'GET' && ends(request, `/git/tags/${C}`))
+          return { sha: C, object: { type: 'tag', sha: D } }
+
+        if (request.method === 'GET' && ends(request, `/git/tags/${D}`))
+          return { sha: D, object: { type: 'commit', sha: B } }
+
+        return response({ message: 'Not Found' }, 404)
+      })
+
+      expect(yield* forge.readTagged({ tag: 'v2.0.0' })).toEqual({ revision: B })
+    })
+  )
+
+  it.effect('rejects a GitHub tag listing containing a malformed commit SHA', () =>
+    Effect.gen(function* () {
+      const { forge } = github(request =>
+        request.method === 'GET' && ends(request, '/tags') ? [{ name: 'bad', commit: { sha: 'not-a-sha' } }] : undefined
+      )
+
+      expect(yield* Effect.flip(forge.listTags())).toMatchObject({ code: 'MALFORMED_PROVIDER_RESPONSE' })
+    })
+  )
 })

@@ -219,7 +219,11 @@ const forge = (seen: Effect.Effect<void, Error>) => {
         const revision = byHand.get(tag)
 
         return revision === undefined ? null : { revision }
-      })
+      }),
+    listTags: () =>
+      Effect.sync(() =>
+        Object.fromEntries([...byHand.entries(), ...published.map(entry => [entry.tag, entry.revision] as const)])
+      )
   }
 
   return {

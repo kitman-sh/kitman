@@ -231,7 +231,8 @@ const forge = () => {
 
         return revision === undefined ? null : releaseOf(tag, revision)
       }),
-    tagged: () => Effect.succeed(null)
+    tagged: () => Effect.succeed(null),
+    listTags: () => Effect.sync(() => Object.fromEntries(tagged.entries()))
   }
 
   return {

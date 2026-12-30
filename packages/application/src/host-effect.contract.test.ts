@@ -645,7 +645,11 @@ const forge = () => {
         const bare = tags.get(input.tag)
 
         return bare === undefined ? null : { revision: bare }
-      })
+      }),
+    listTags: () =>
+      Effect.sync(() =>
+        Object.fromEntries([...tags.entries(), ...released.map(entry => [entry.tag, entry.revision] as const)])
+      )
   }
 
   return {
