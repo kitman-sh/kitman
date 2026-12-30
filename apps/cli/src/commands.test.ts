@@ -19,6 +19,7 @@ import {
   agentStepRunOutcome,
   deferredStalledVerification,
   deferredUnfetchedVerification,
+  deferredWithoutEnvironment,
   herdrRunnerRootDir,
   loopRunnerCapabilities,
   parseCommand,
@@ -5024,11 +5025,28 @@ describe('agentStepRan', () => {
   const inVm = { sandbox: 'vm', lacksLoginSecret: false } as const
 
   test('gives back the Step of an attempt that lost its Environment, and settles any other', () => {
-    const lost = new CheckEnvironmentLost({ reason: 'its VM ended' })
+    const lost = new CheckEnvironmentLost({ reason: 'its VM ended', opened: true })
     const failed = { status: 'failed', reason: 'step_timeout', summary: 'It took too long.' } as const
 
     expect(Effect.runSyncExit(agentStepRan(environmentLostOutcome(lost), inVm))).toEqual(Exit.fail(lost))
     expect(Effect.runSyncExit(agentStepRan(failed, inVm))).toEqual(Exit.succeed(agentStepRunOutcome(failed, inVm)))
+  })
+})
+
+describe('deferredWithoutEnvironment', () => {
+  const inVm = { sandbox: 'vm', lacksLoginSecret: false } as const
+
+  test.each([
+    { name: 'was open for its agent', opened: true, says: { environmentLost: true } },
+    { name: 'never opened, as with the Engine away', opened: undefined, says: {} }
+  ] as const)('says that the Environment was lost only when it $name', ({ opened, says }) => {
+    const lost = new CheckEnvironmentLost({ reason: 'its VM ended', ...(opened === true ? { opened } : undefined) })
+    const reported = Effect.runSync(Effect.flip(agentStepRan(environmentLostOutcome(lost), inVm)))
+
+    expect(deferredWithoutEnvironment(reported)).toEqual({
+      status: 'deferred',
+      crashed: { reason: 'The work lost its Environment: its VM ended', ...says }
+    })
   })
 })
 

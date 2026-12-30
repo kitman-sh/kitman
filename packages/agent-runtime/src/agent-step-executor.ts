@@ -69,6 +69,7 @@ import {
   mergeInto,
   settleCheckout,
   stageAll,
+  takeTree,
   withScratchIndex,
   type Git,
   type RepositoryGit
@@ -80,6 +81,7 @@ import { appliedMessage, authorOf, changeSpan, needsNothing } from './merged-cha
 import { harnessAdapter, modelHosts, type HarnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
 import type { ParkedStep } from './environment/parked-step'
+import { stepCheckout } from './environment/step-checkout'
 import { warmBases, type SeedWorktreeResult, type WarmBases } from './warm-bases'
 import { workspaceRetention, type SettledRunInfo, type WorkspaceRetention } from './workspace-retention'
 import {
@@ -1355,6 +1357,13 @@ export const rpcStepCheckpoints = (
   }
 }
 
+/** The files of a Step's workspace as they are now, written to its repository as a tree. */
+export type CheckpointTree = Effect.Effect<
+  string,
+  Error,
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+>
+
 /** The Harness session an agent Step starts, or resumes from an earlier attempt's checkpoint. */
 export type StepSession = {
   readonly id: string
@@ -1368,6 +1377,11 @@ export type StepSession = {
   readonly notes?: readonly string[]
   /** Asked once the agent was stopped: whether its Environment is kept, paused, until a person answered. */
   readonly parks?: Effect.Effect<boolean>
+  /**
+   * Says where checkpoints of a workspace in an Environment are read from now on. With none, as before it is there and
+   * once it is out of reach, no checkpoint is taken.
+   */
+  readonly checkpointsRead?: (tree: CheckpointTree | undefined) => Effect.Effect<void>
   /** The commit the workspace was checked out at. */
   readonly revision?: string
   /** The Environment an earlier attempt was parked in, which holds the Step's workspace and session. */
@@ -2154,31 +2168,27 @@ const pushCheckpointRef = (worktree: string, refspec: readonly string[], access:
   ).pipe(Effect.mapError(pushFailure))
 
 /**
- * Commits the worktree as it stands, leaving its HEAD and index alone, and pushes it to the attempt's hidden ref: as
+ * Commits `tree` on the worktree's HEAD, leaving its HEAD and index alone, and pushes it to the attempt's hidden ref: as
  * that commit, or with `bundle` as a git bundle of it, which a forge that refuses its workflow files takes.
  */
 const pushCheckpoint = (
   worktree: string,
+  tree: string,
   ref: string,
   previousTree: string | undefined,
   access: TransferAccess,
   bundle?: BundledSince & { readonly delivery?: HeldDelivery }
 ) =>
-  withScratchIndex(worktree, 'copy', (git, index) =>
-    Effect.gen(function* () {
-      yield* stageAll(worktree, index)
-      const tree = (yield* git('write-tree')).trim()
+  Effect.gen(function* () {
+    if (tree === previousTree) return undefined
 
-      if (tree === previousTree) return undefined
+    const commit = (yield* gitAt(worktree)('commit-tree', tree, '-p', 'HEAD', '-m', 'Kitman checkpoint')).trim()
+    const revision = bundle === undefined ? commit : yield* bundled(worktree, { ref, revision: commit, ...bundle })
 
-      const commit = (yield* git('commit-tree', tree, '-p', 'HEAD', '-m', 'Kitman checkpoint')).trim()
-      const revision = bundle === undefined ? commit : yield* bundled(worktree, { ref, revision: commit, ...bundle })
+    yield* pushCheckpointRef(worktree, ['--force', `${revision}:${ref}`], access)
 
-      yield* pushCheckpointRef(worktree, ['--force', `${revision}:${ref}`], access)
-
-      return { tree, ref, revision }
-    })
-  )
+    return { tree, ref, revision }
+  })
 
 /**
  * Points `ref` back at the revision Kitman last recorded for it, or deletes it when Kitman recorded none. A lease lost
@@ -2465,7 +2475,14 @@ export const holdRefusedWork = <R>({ worktree, work, refused, pushAccess, bundle
     if (record === undefined) return notHeld('This Runner keeps no checkpoints.')
 
     return yield* Effect.gen(function* () {
-      kept ??= yield* pushCheckpoint(worktree, checkpointRef(work), undefined, yield* pushAccess, bundle)
+      kept ??= yield* pushCheckpoint(
+        worktree,
+        yield* checkoutTree(worktree),
+        checkpointRef(work),
+        undefined,
+        yield* pushAccess,
+        bundle
+      )
 
       if (kept !== undefined) yield* record({ ref: kept.ref, revision: kept.revision, commit })
     }).pipe(
@@ -2612,18 +2629,34 @@ const carriedOnIn = (
   {
     adapter,
     configDir,
-    worktree
+    worktree,
+    isPlain
   }: {
     readonly adapter: HarnessAdapter
     readonly configDir: string
     readonly worktree: string
+    /** The workspace holds no merge or change of the Runner's own, so the files of its commit are all it has. */
+    readonly isPlain: boolean
   }
 ) =>
   Effect.gen(function* () {
-    const tree = (yield* isCheckout(worktree)) ? yield* checkoutTree(worktree) : undefined
+    const from = parked.checkout
+    const treeNow = Effect.flatMap(isCheckout(worktree), is => (is ? checkoutTree(worktree) : Effect.undefined))
+    let tree = yield* treeNow
+
+    // The attempt that was parked may have begun from a checkpoint, whose files this machine's repository still has.
+    if (
+      isPlain &&
+      from !== undefined &&
+      tree !== from.tree &&
+      (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim() === from.revision
+    ) {
+      yield* Effect.ignore(takeTree(worktree, from.tree))
+      tree = yield* treeNow
+    }
 
     // The agent's change is brought back as a change to these files.
-    if (tree !== parked.checkout?.tree)
+    if (tree !== from?.tree)
       return yield* Effect.as(parked.discard('its workspace starts from other files now'), undefined)
 
     const home = dockerHome(configDir)
@@ -2681,33 +2714,41 @@ const stepAttempt =
           ? yield* input.parkedStep(work.id)
           : undefined
 
-      const restored =
-        repoBinding === undefined || saved === undefined
-          ? undefined
-          : yield* checkouts
-              .checkout(work, repoBinding, saved)
-              .pipe(
-                Effect.catch(error =>
-                  Effect.as(Effect.logWarning('runner_checkpoint_not_restored', error.message), undefined)
-                )
-              )
+      const checkedOutFrom = (checkpoint: typeof saved) =>
+        Effect.gen(function* () {
+          const restored =
+            repoBinding === undefined || checkpoint === undefined
+              ? undefined
+              : yield* checkouts
+                  .checkout(work, repoBinding, checkpoint)
+                  .pipe(
+                    Effect.catch(error =>
+                      Effect.as(Effect.logWarning('runner_checkpoint_not_restored', error.message), undefined)
+                    )
+                  )
 
-      const checkedOut =
-        restored ??
-        (repoBinding === undefined
-          ? yield* checkouts.scratch(work)
-          : yield* checkouts
-              .checkout(startingWhere(work, parkedBefore), repoBinding)
-              .pipe(Effect.catchTag('ForgeUnreachable', Effect.succeed)))
+          const worktree =
+            restored ??
+            (repoBinding === undefined
+              ? yield* checkouts.scratch(work)
+              : yield* checkouts.checkout(startingWhere(work, parkedBefore), repoBinding))
+
+          return {
+            worktree,
+            isRestored: restored !== undefined,
+            revision:
+              input.parkedStep === undefined || repoBinding === undefined
+                ? undefined
+                : (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
+          }
+        }).pipe(Effect.catchTag('ForgeUnreachable', Effect.succeed))
+
+      // The Environment a Step was parked in has newer work than its checkpoint, over the files it began with.
+      let checkedOut = yield* checkedOutFrom(parkedBefore === undefined ? saved : undefined)
 
       if (checkedOut instanceof ForgeUnreachable) return unstartedOutcome(checkedOut)
 
-      const worktree = checkedOut
-
-      const revision =
-        input.parkedStep === undefined || repoBinding === undefined
-          ? undefined
-          : (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
+      const { worktree } = checkedOut
 
       // The Step's sandbox, and an after-merge command's, may reach the hosts the base branch's Profile names.
       const hosted: StepProfile =
@@ -2805,7 +2846,19 @@ const stepAttempt =
       const parkedIn =
         parkedBefore === undefined || adapter === undefined
           ? undefined
-          : yield* carriedOnIn(parkedBefore, { adapter, configDir, worktree })
+          : yield* carriedOnIn(parkedBefore, {
+              adapter,
+              configDir,
+              worktree,
+              isPlain: merging === undefined && applying === undefined
+            })
+
+      if (parkedBefore !== undefined && parkedIn === undefined && saved !== undefined)
+        checkedOut = yield* checkedOutFrom(saved)
+
+      if (checkedOut instanceof ForgeUnreachable) return unstartedOutcome(checkedOut)
+
+      const { isRestored, revision } = checkedOut
 
       const backend = parkedIn === undefined ? sandboxOf(agentWork) : 'vm'
 
@@ -2843,29 +2896,41 @@ const stepAttempt =
               : { home }
 
       // A conversation without the workspace it left would tell the agent its work is there when it is not.
-      const storedSession = saved !== undefined && restored === undefined ? undefined : point?.session
+      const storedSession =
+        point?.ref !== undefined && !isRestored && parkedIn === undefined ? undefined : point?.session
 
       const transcript =
         parkedIn?.transcript ??
         (storedSession === undefined || adapter?.session?.resume === undefined || storedSession.harness !== adapter.id
           ? undefined
-          : yield* restoreSession(adapter, { ...sessions, worktree, session: storedSession }).pipe(
+          : yield* restoreSession(adapter, {
+              ...sessions,
+              // Where the Harness writes the session on, as it works there.
+              worktree: backend === 'vm' ? stepCheckout : worktree,
+              session: storedSession
+            }).pipe(
               Effect.catch(error =>
                 Effect.as(Effect.logWarning('runner_session_not_restored', error.message), undefined)
               )
             ))
 
       let isParking = false
+      let treeInEnvironment: CheckpointTree | undefined
 
       const session: PlacedSession = {
         id: transcript?.id ?? (yield* newSessionId),
         sandbox: backend,
         ...(transcript === undefined ? undefined : { transcript: transcript.path }),
-        workspaceRestored: restored !== undefined,
+        workspaceRestored: isRestored,
         configDir,
         ...(notes.length === 0 ? undefined : { notes }),
         ...(backend === 'vm' && input.parkedStep !== undefined
           ? { parks: Effect.sync(() => isParking), ...(revision === undefined ? undefined : { revision }) }
+          : undefined),
+        ...(backend === 'vm'
+          ? {
+              checkpointsRead: (tree: CheckpointTree | undefined) => Effect.sync(() => void (treeInEnvironment = tree))
+            }
           : undefined),
         ...(parkedIn === undefined ? undefined : { parkedIn: parkedIn.step }),
         ...(forge?.access === undefined ? undefined : { forge: forge.access })
@@ -2877,7 +2942,7 @@ const stepAttempt =
       // that is the revision Kitman holds for it.
       let last: Checkpointed = saved?.ref === checkpointRef(work) ? saved : {}
       // The checkpoint that holds this attempt's workspace; a refused one does not.
-      let workCheckpoint = restored === undefined ? undefined : saved?.ref
+      let workCheckpoint = isRestored ? saved?.ref : undefined
       const rolloutDirectories: RolloutDirectories = new Map()
       const sessionFiles = input.sessionFiles ?? harnessSessionFiles
       const checkpointTurn = Semaphore.makeUnsafe(1)
@@ -2909,13 +2974,17 @@ const stepAttempt =
         return !running
       })
 
-      // An Environment holds the agent's work, so a checkpoint of this machine's workspace would lose it without a word.
-      const checkpoints = backend === 'vm' ? undefined : input.checkpoints
+      const { checkpoints } = input
 
       // `ended`: the attempt's Harness was stopped, so what it resumes from beside its session file may be read.
       const takeCheckpoint = (ended: boolean) =>
         Effect.gen(function* () {
           if (checkpoints === undefined || checkpointsDone) return
+
+          const readTree = backend === 'vm' ? treeInEnvironment : checkoutTree(worktree)
+
+          // This machine's workspace is without the agent's work while an Environment holds it.
+          if (writable && readTree === undefined) return
 
           // Skip pushing a checkpoint ref or uploading a session once the Step has settled or submitted its Output.
           const state = yield* input.heartbeat(work).pipe(
@@ -2934,23 +3003,26 @@ const stepAttempt =
           // Kept to put the ref back: a lease lost before the save gets no other credential.
           const pushAccess = writable ? yield* checkouts.transferAccess(repoBinding, 'push') : undefined
 
-          const push = (access: TransferAccess) =>
+          const push = (access: TransferAccess, tree: string) =>
             pushCheckpoint(
               worktree,
+              tree,
               checkpointRef(work),
               last.tree,
               access,
               refusedPush === undefined ? undefined : stepSince(work)
             )
 
+          const tree = pushAccess === undefined || readTree === undefined ? undefined : yield* readTree
+
           const workspace =
-            pushAccess === undefined
+            pushAccess === undefined || tree === undefined
               ? undefined
-              : yield* push(pushAccess).pipe(
+              : yield* push(pushAccess, tree).pipe(
                   Effect.catchTag('WorkflowPushRefused', error => {
                     refusedPush = error
 
-                    return push(pushAccess)
+                    return push(pushAccess, tree)
                   })
                 )
 
@@ -3173,11 +3245,13 @@ const stepAttempt =
       const canPark = backend === 'vm' ? input.parkedStep !== undefined : checkpoints !== undefined
 
       // Stopping an agent to park it is the Runner's choice, so it stays running until a checkpoint holds its work. In
-      // `vm` its Environment holds it.
+      // `vm` its Environment holds it, and the checkpoint is for the loss of that.
       const parks = Effect.gen(function* () {
         const kept = yield* Effect.uninterruptible(takeCheckpoint(false)).pipe(
           Effect.as(true),
-          Effect.catch(error => Effect.as(Effect.logWarning('runner_park_checkpoint_failed', error.message), false))
+          Effect.catch(error =>
+            Effect.as(Effect.logWarning('runner_park_checkpoint_failed', error.message), backend === 'vm')
+          )
         )
 
         isParking = kept && (yield* questionOpen)

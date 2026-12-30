@@ -1,5 +1,10 @@
 import { AgentBackend } from '@kitman/agent-runtime/agent-backend'
-import { agentStepExecutor, type ForgeAccess } from '@kitman/agent-runtime/agent-step-executor'
+import {
+  agentStepExecutor,
+  type ForgeAccess,
+  type StepCheckpoints,
+  type StepCheckpointValue
+} from '@kitman/agent-runtime/agent-step-executor'
 import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
 import { runCommand } from '@kitman/agent-runtime/command'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
@@ -43,8 +48,24 @@ import { freePort } from './user-unit'
 
 export type AgentSandbox = 'srt' | 'vm'
 
-/** What the agent of a Step that carries on in its Environment is told. */
-const carriesOn = 'Kitman paused this Step while it waited for an answer from a person.'
+/** What the agent of a Step that carries on is told: in its Environment, and in another from its last checkpoint. */
+const carriesOn = [
+  'Kitman paused this Step while it waited for an answer from a person.',
+  'Kitman moved this Step to another machine after the last one stopped.'
+]
+
+/** The checkpoints of one Step, as Kitman keeps them for whichever Runner has it. */
+export const keptCheckpoints = () => {
+  const saved: StepCheckpointValue[] = []
+
+  const checkpoints: StepCheckpoints = {
+    resume: () => Effect.sync(() => saved.at(-1)),
+    save: (_work, checkpoint) => Effect.sync(() => void saved.push(checkpoint)),
+    sessionUpdated: () => Effect.never
+  }
+
+  return { checkpoints, last: () => saved.at(-1) }
+}
 
 /** Kitman's API for one StepAttempt, which takes only its `credential`. Nobody answers its Questions. */
 export const fakeStepKitman = (credential: string) => {
@@ -145,6 +166,7 @@ export const agentStepsOn = Effect.gen(function* () {
       executionTimeoutMs,
       forgeAccess,
       renewForgeEvery,
+      checkpoints,
       until = Effect.never
     }: {
       readonly in?: AgentSandbox
@@ -161,6 +183,8 @@ export const agentStepsOn = Effect.gen(function* () {
       readonly helpers?: Readonly<Record<string, readonly ClaudeCall[]>>
       readonly steering?: StepSteering
       readonly executionTimeoutMs?: number
+      /** Where the Step's checkpoints go, each second; it has none when left out. */
+      readonly checkpoints?: StepCheckpoints
       /** Has the Runner cancel the Step once it ends. */
       readonly until?: Effect.Effect<void>
       /** Kitman's answers for credentials to the repository's forge. */
@@ -258,6 +282,7 @@ export const agentStepsOn = Effect.gen(function* () {
         parkedStep: attemptId => parkedStep(kept, attemptId),
         parkCheckEvery: '1 second',
         ...(forgeAccess === undefined ? undefined : { forgeAccess }),
+        ...(checkpoints === undefined ? undefined : { checkpoints, checkpointEvery: '1 second' }),
         heartbeat: () =>
           Effect.map(settled, outputSubmitted => ({
             settled: false,

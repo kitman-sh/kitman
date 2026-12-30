@@ -26,6 +26,8 @@ export type RunnerDataLayout = {
   readonly engines: string
   /** Each Runner's Egress (`<root>/egress/<runnerId>`), made when it is installed. */
   readonly egress: string
+  /** The Engine's archive that joining checked, for the install of the Runner's own Engine. */
+  readonly engineArchive: string
   /** What each Runner measured of its Environments and has yet to hand on (`<root>/sizes/<runnerId>.json`). */
   readonly sizes: string
   /** What each Runner has yet to tell Kitman of the Environments it made without a claim (`<root>/environment-reports/<runnerId>`). */
@@ -53,6 +55,7 @@ export const runnerDataLayout = (dataDir: string): RunnerDataLayout => {
     scratch: `${normalized}/scratch`,
     engines: `${normalized}/engines`,
     egress: `${normalized}/egress`,
+    engineArchive: `${normalized}/engine-archive.tar.gz`,
     sizes: `${normalized}/sizes`,
     environmentReports: `${normalized}/environment-reports`,
     authorities: `${normalized}/authorities`,

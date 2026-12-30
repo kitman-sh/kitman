@@ -5839,7 +5839,7 @@ export const RunnerServiceLive = Layer.effect(
 
           return yield* (
             unit.kind === 'agent_step'
-              ? programs.releaseAgentStep(lease, input.tokens, input.ranModel)
+              ? programs.releaseAgentStep(lease, input.tokens, input.ranModel, input.crashed)
               : programs.releaseVerification(lease, input.crashed)
           ).pipe(staleIgnored)
         }),
