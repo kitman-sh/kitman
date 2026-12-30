@@ -11,6 +11,8 @@ import {
   kitsAtom,
   networkHostChangeAtom,
   networkHostsAtom,
+  policiesAtom,
+  policyChangeAtom,
   runFileRetentionChangeAtom,
   secretChangeAtom,
   secretsAtom,
@@ -72,7 +74,9 @@ describe('Settings atoms', () => {
     ],
     ['Deploy Bindings', read(deployBindingsAtom('ws-1')), ['GET /v1/workspaces/ws-1/deploy-bindings']],
     ['Workspace storage', read(workspaceStorageAtom('ws-1')), ['GET /v1/workspaces/ws-1/storage']],
-    ["every level's network hosts", read(networkHostsAtom('ws-1')), ['GET /v1/workspaces/ws-1/network-hosts']]
+    ["every level's network hosts", read(networkHostsAtom('ws-1')), ['GET /v1/workspaces/ws-1/network-hosts']],
+    ['Workspace policies', read(policiesAtom('ws-1')('')), ['GET /v1/workspaces/ws-1/policies?level=workspace']],
+    ['Team policies', read(policiesAtom('ws-1')('p-1')), ['GET /v1/workspaces/ws-1/policies?teamId=p-1']]
   ] as const)('reads %s where it did before', ([, readIn, expected]) =>
     Effect.gen(function* () {
       const { registry, requests } = registryWithApi()
@@ -197,6 +201,69 @@ describe('Settings atoms', () => {
         'GET /v1/workspaces/ws-1/network-hosts'
       ])
       expect(bodies).toEqual([encodeJsonStringSync({ teamId: 'p-1', effect: 'block' })])
+    })
+  )
+
+  it.effect("blocking a Workspace policy refreshes both the Workspace's and a Team's policies", () =>
+    Effect.gen(function* () {
+      const { registry, requests, bodies } = registryWithApi()
+      const workspace = policiesAtom('ws-1')('')
+      const team = policiesAtom('ws-1')('p-1')
+
+      registry.mount(workspace)
+      registry.mount(team)
+      yield* settle(registry, workspace)
+      yield* settle(registry, team)
+
+      registry.set(policyChangeAtom, {
+        kind: 'block',
+        workspaceId: 'ws-1',
+        scope: { level: 'workspace' },
+        policy: 'webSearch'
+      })
+      yield* settle(registry, policyChangeAtom)
+      yield* settle(registry, workspace)
+      yield* settle(registry, team)
+
+      expect(requests.slice(0, 3)).toEqual([
+        'GET /v1/workspaces/ws-1/policies?level=workspace',
+        'GET /v1/workspaces/ws-1/policies?teamId=p-1',
+        'PUT /v1/workspaces/ws-1/policies/webSearch'
+      ])
+      expect(requests.slice(3).toSorted()).toEqual([
+        'GET /v1/workspaces/ws-1/policies?level=workspace',
+        'GET /v1/workspaces/ws-1/policies?teamId=p-1'
+      ])
+      expect(bodies).toEqual([encodeJsonStringSync({ level: 'workspace' })])
+    })
+  )
+
+  it.effect("unblocking a Team policy refreshes only that Team's policies", () =>
+    Effect.gen(function* () {
+      const { registry, requests } = registryWithApi()
+      const workspace = policiesAtom('ws-1')('')
+      const team = policiesAtom('ws-1')('p-1')
+
+      registry.mount(workspace)
+      registry.mount(team)
+      yield* settle(registry, workspace)
+      yield* settle(registry, team)
+
+      registry.set(policyChangeAtom, {
+        kind: 'unblock',
+        workspaceId: 'ws-1',
+        scope: { teamId: 'p-1' },
+        policy: 'subscriptions'
+      })
+      yield* settle(registry, policyChangeAtom)
+      yield* settle(registry, team)
+
+      expect(requests).toEqual([
+        'GET /v1/workspaces/ws-1/policies?level=workspace',
+        'GET /v1/workspaces/ws-1/policies?teamId=p-1',
+        'DELETE /v1/workspaces/ws-1/policies/subscriptions?teamId=p-1',
+        'GET /v1/workspaces/ws-1/policies?teamId=p-1'
+      ])
     })
   )
 
