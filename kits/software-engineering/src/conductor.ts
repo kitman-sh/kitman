@@ -72,7 +72,7 @@ import { approved } from './approved'
 import { landingTier } from './change-request-body'
 import { ConductorInput } from './conductor-input'
 import { epicOf, ownDeliveryTarget } from './delivery'
-import { isGrantRefusal } from './delivery-grant-refusal'
+import { isGrantRefusal, mergeGrantFallback } from './delivery-grant-refusal'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
 import { OutOfScopeFinding } from './out-of-scope'
 import release, { approvalRef } from './release'
@@ -2419,14 +2419,16 @@ const mergeUngranted = (charge: Charge, before: Conducting, pipeline: PipelineSt
         reason: `A person said to merge ${head}, but Kitman refused it again: ${refused.reason}`
       })
 
+    const fallback = mergeGrantFallback(charge.target, head, refused)
+
     const answer = yield* ask('merge-grant-fallback', {
-      prompt: `The ChangeRequest is ready to merge into ${charge.target} at ${head}, but the Mission's delivery grant no longer covers the merge: ${refused.reason}\n\nMerge now?`,
+      prompt: fallback.prompt,
       options: [
         { value: 'Merge', description: 'Merges this head, once it still passes against its target.' },
         { value: 'Wait', description: 'Leaves the merge to a person.' }
       ],
-      recommended: 'Merge',
-      recommendationReason: 'It passed everything a merge waits for; only the delivery grant is missing.',
+      recommended: fallback.recommended,
+      recommendationReason: fallback.recommendationReason,
       default: 'Wait',
       humanOnly: true,
       evidence: { head }
@@ -2438,8 +2440,7 @@ const mergeUngranted = (charge: Charge, before: Conducting, pipeline: PipelineSt
           charge,
           at,
           pipeline,
-          ready:
-            "Ready to merge, but the Mission's delivery grant no longer covers the merge; left for a person to merge"
+          ready: fallback.ready
         })
   })
 
