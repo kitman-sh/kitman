@@ -9,6 +9,7 @@ import {
   type LoopLayer,
   type ActorType,
   type LoopCheckout,
+  PinnedHarnessIds,
   type Run,
   type RunContext,
   type RunResourceRef,
@@ -314,16 +315,10 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
           const taskId = named ?? parent.taskId
           const sandbox = yield* childSandbox(tx, parent, child.sandbox)
 
-          const parentHarness = RuntimeType.isString(parent.triggerJson.metadata.harnessOverride)
-            ? parent.triggerJson.metadata.harnessOverride
-            : undefined
-
-          const parentModel = RuntimeType.isString(parent.triggerJson.metadata.modelOverride)
-            ? parent.triggerJson.metadata.modelOverride
-            : undefined
-
-          const harnessOverride = child.harness ?? parentHarness
-          const modelOverride = child.model ?? parentModel
+          const { harnessOverride, modelOverride } = yield* childHarnessAndModel(tx, parent, {
+            harness: child.harness,
+            model: child.model
+          })
 
           const run = yield* admitIn(tx, {
             workspaceId: parent.workspaceId,
@@ -414,6 +409,63 @@ const childSandbox = (tx: Transaction, parent: typeof runs.$inferSelect, chosen:
       )
 
     return chosen
+  })
+
+const knownPinnedHarnesses = new Set<string>(PinnedHarnessIds)
+
+const maxOverrideLength = 128
+
+/** Harness and model overrides inherited by a Child Run, or chosen by its parent in a family a person started. */
+const childHarnessAndModel = (
+  tx: Transaction,
+  parent: typeof runs.$inferSelect,
+  chosen: { readonly harness?: string | undefined; readonly model?: string | undefined }
+) =>
+  Effect.gen(function* () {
+    const parentHarness = RuntimeType.isString(parent.triggerJson.metadata.harnessOverride)
+      ? parent.triggerJson.metadata.harnessOverride
+      : undefined
+
+    const parentModel = RuntimeType.isString(parent.triggerJson.metadata.modelOverride)
+      ? parent.triggerJson.metadata.modelOverride
+      : undefined
+
+    const harness = chosen.harness === undefined ? undefined : chosen.harness.trim()
+    const model = chosen.model === undefined ? undefined : chosen.model.trim()
+
+    if (
+      harness !== undefined &&
+      (harness.length === 0 || harness.length > maxOverrideLength || !knownPinnedHarnesses.has(harness))
+    )
+      return yield* new ApplicationError(
+        'step_refused',
+        `Harness override \`${chosen.harness}\` is not a supported Harness (${PinnedHarnessIds.join(', ')})`
+      )
+
+    if (model !== undefined && (model.length === 0 || model.length > maxOverrideLength))
+      return yield* new ApplicationError(
+        'step_refused',
+        `Model override must be a non-empty string of at most ${maxOverrideLength} characters`
+      )
+
+    const overridesParent =
+      (harness !== undefined && harness !== parentHarness) || (model !== undefined && model !== parentModel)
+
+    if (overridesParent) {
+      const topId = (yield* ancestryOf(tx, parent)).at(-1) ?? parent.id
+      const [top] = yield* tx.select().from(runs).where(eq(runs.id, topId)).limit(1)
+
+      if (top === undefined || !isPersonStartedRun(top))
+        return yield* new ApplicationError(
+          'step_refused',
+          "A Loop may override `harness` or `model` for a Child Run only in a Run a person started, and none started this one's"
+        )
+    }
+
+    return {
+      harnessOverride: harness ?? parentHarness,
+      modelOverride: model ?? parentModel
+    }
   })
 
 /** Steers a Run just admitted, as an agent of the Run that started it. */

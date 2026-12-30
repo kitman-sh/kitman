@@ -30,10 +30,47 @@ import {
 } from '../cited-proposals'
 import { missionActivityForRun } from '../mission-activity'
 import { postRunNote, transcriptsArtifactKind } from './artifacts'
+import { lostEnvironment } from './lost-runners'
 import { anyPmRunOfIn } from './missions'
 import { requireMissionPm } from './park-task'
 import type { Transaction } from '../program-journal'
 import { type ProgramLease, type StoreContext, requireGranted, rootRunOf, unsettledStatuses } from './shared'
+
+const requestNetworkHostToolPattern = /(?:^|__|_)request_network_host$/u
+
+const envLostTokenPattern = /(?:^|[^a-z0-9_])environment_lost(?:$|[^a-z0-9_])/iu
+
+const envLostPrefixPattern = /^environment_lost(?:\s|:|$)/iu
+
+export const isRequestNetworkHostToolName = (name: string | null | undefined): boolean =>
+  name !== null && name !== undefined && requestNetworkHostToolPattern.test(name)
+
+export const isStructuredEnvironmentLostEvent = (event: {
+  readonly kind?: string | null
+  readonly type?: string | null
+  readonly failureReason?: string | null
+  readonly code?: string | null
+  readonly reason?: string | null
+  readonly text?: string | null
+}): boolean => {
+  if (event.failureReason?.trim().toLowerCase() === 'environment_lost') return true
+
+  if (event.code?.trim().toLowerCase() === 'environment_lost') return true
+
+  const isErrorEvent = event.kind === 'error' || event.kind === 'harness_error' || event.type === 'error'
+
+  if (!isErrorEvent) return false
+
+  if (event.reason !== null && event.reason !== undefined && envLostPrefixPattern.test(event.reason.trim())) return true
+
+  return event.text !== null && event.text !== undefined && envLostTokenPattern.test(event.text)
+}
+
+export const isEnvironmentLostFailureSummary = (summary: string): boolean => {
+  const trimmed = summary.trim()
+
+  return trimmed !== '' && (envLostPrefixPattern.test(trimmed) || trimmed.includes(lostEnvironment))
+}
 
 export interface RunTelemetryEntry {
   readonly runId: string
@@ -492,6 +529,10 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
       if (allowedRoots.length === 0) return { runs: [] }
 
       // Walk descendant Runs per requested root so Build + Review/Fix/Land telemetry rolls up cleanly.
+      const teamAllowed = new Map<string | null, boolean>()
+
+      for (const row of rootRows) teamAllowed.set(row.teamId, admittedTeams.has(row.teamId))
+
       const rootOf = new Map<string, string>()
       let frontier = allowedRoots.map(row => row.id)
 
@@ -499,14 +540,22 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
 
       while (frontier.length > 0) {
         const children = yield* db
-          .select({ id: runs.id, parentRunId: runs.parentRunId })
+          .select({ id: runs.id, parentRunId: runs.parentRunId, teamId: runs.teamId })
           .from(runs)
           .where(and(eq(runs.workspaceId, caller.workspaceId), inArray(runs.parentRunId, frontier)))
+
+        const uncheckedTeams = children.map(child => child.teamId).filter(teamId => !teamAllowed.has(teamId))
+
+        if (uncheckedTeams.length > 0) {
+          const admittedChildren = yield* readableOf(uncheckedTeams, readable)
+
+          for (const teamId of uncheckedTeams) teamAllowed.set(teamId, admittedChildren.has(teamId))
+        }
 
         const next: string[] = []
 
         for (const child of children) {
-          if (child.parentRunId === null || rootOf.has(child.id)) continue
+          if (child.parentRunId === null || rootOf.has(child.id) || teamAllowed.get(child.teamId) !== true) continue
           const rootId = rootOf.get(child.parentRunId)
 
           if (rootId === undefined) continue
@@ -535,19 +584,34 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
         .where(and(eq(stepAttempts.workspaceId, caller.workspaceId), inArray(stepAttempts.runId, allRunIds)))
         .groupBy(stepAttempts.runId)
 
+      const structuredEnvLostSql = sql<boolean>`(
+        lower(coalesce(${transcriptEntries.eventJson} ->> 'failureReason', '')) = 'environment_lost'
+        or lower(coalesce(${transcriptEntries.eventJson} ->> 'code', '')) = 'environment_lost'
+        or (
+          (
+            ${transcriptEntries.eventJson} ->> 'kind' in ('error', 'harness_error')
+            or ${transcriptEntries.eventJson} ->> 'type' = 'error'
+          )
+          and (
+            coalesce(${transcriptEntries.eventJson} ->> 'reason', '') ~* '^environment_lost([[:space:]]|:|$)'
+            or coalesce(${transcriptEntries.eventJson} ->> 'text', '') ~* '(^|[^a-z0-9_])environment_lost($|[^a-z0-9_])'
+          )
+        )
+      )`
+
       const entryRows = yield* db
         .select({
           runId: transcriptEntries.runId,
+          stepAttemptId: transcriptEntries.stepAttemptId,
           kind: sql<string>`coalesce(${transcriptEntries.eventJson} ->> 'kind', '')`,
+          eventType: sql<string>`coalesce(${transcriptEntries.eventJson} ->> 'type', '')`,
           toolName: sql<string | null>`${transcriptEntries.eventJson} ->> 'name'`,
           host: sql<string | null>`${transcriptEntries.eventJson} ->> 'host'`,
           requestedHost: sql<string | null>`${transcriptEntries.eventJson} -> 'arguments' ->> 'host'`,
-          envLost: sql<boolean>`(
-            coalesce(${transcriptEntries.eventJson} ->> 'text', '') ~* 'environment_lost'
-            or coalesce(${transcriptEntries.eventJson} ->> 'output', '') ~* 'environment_lost'
-            or coalesce(${transcriptEntries.eventJson} ->> 'reason', '') ~* 'environment_lost'
-            or coalesce(${transcriptEntries.eventJson} ->> 'code', '') ~* 'environment_lost'
-          )`
+          failureReason: sql<string | null>`${transcriptEntries.eventJson} ->> 'failureReason'`,
+          code: sql<string | null>`${transcriptEntries.eventJson} ->> 'code'`,
+          errorReason: sql<string | null>`${transcriptEntries.eventJson} ->> 'reason'`,
+          errorText: sql<string | null>`${transcriptEntries.eventJson} ->> 'text'`
         })
         .from(transcriptEntries)
         .where(
@@ -556,11 +620,11 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
             inArray(transcriptEntries.runId, allRunIds),
             sql`(
               ${transcriptEntries.eventJson} ->> 'kind' = 'network_host_refused'
-              or (${transcriptEntries.eventJson} ->> 'kind' = 'tool_call' and ${transcriptEntries.eventJson} ->> 'name' = 'request_network_host')
-              or coalesce(${transcriptEntries.eventJson} ->> 'text', '') ~* 'environment_lost'
-              or coalesce(${transcriptEntries.eventJson} ->> 'output', '') ~* 'environment_lost'
-              or coalesce(${transcriptEntries.eventJson} ->> 'reason', '') ~* 'environment_lost'
-              or coalesce(${transcriptEntries.eventJson} ->> 'code', '') ~* 'environment_lost'
+              or (
+                ${transcriptEntries.eventJson} ->> 'kind' = 'tool_call'
+                and coalesce(${transcriptEntries.eventJson} ->> 'name', '') ~ '(^|__|_)request_network_host$'
+              )
+              or ${structuredEnvLostSql}
             )`
           )
         )
@@ -573,7 +637,8 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
           attemptDurationMs: number
           refused: Set<string>
           requested: Set<string>
-          environmentsLost: number
+          lostKeys: Set<string>
+          lostRunIds: Set<string>
         }
       >()
 
@@ -588,7 +653,8 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
           attemptDurationMs: 0,
           refused: new Set<string>(),
           requested: new Set<string>(),
-          environmentsLost: 0
+          lostKeys: new Set<string>(),
+          lostRunIds: new Set<string>()
         }
 
         buckets.set(rootId, created)
@@ -618,21 +684,37 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
 
         if (
           row.kind === 'tool_call' &&
-          row.toolName === 'request_network_host' &&
+          isRequestNetworkHostToolName(row.toolName) &&
           row.requestedHost !== null &&
           row.requestedHost.trim() !== ''
         )
           bucket.requested.add(row.requestedHost.trim())
 
-        if (row.envLost) bucket.environmentsLost += 1
+        if (
+          isStructuredEnvironmentLostEvent({
+            kind: row.kind,
+            type: row.eventType,
+            failureReason: row.failureReason,
+            code: row.code,
+            reason: row.errorReason,
+            text: row.errorText
+          })
+        ) {
+          bucket.lostRunIds.add(row.runId)
+          bucket.lostKeys.add(row.stepAttemptId ? `attempt:${row.stepAttemptId}` : `run:${row.runId}`)
+        }
       }
 
       for (const row of allRunRows) {
         const rootId = rootOf.get(row.id)
 
         if (rootId === undefined || row.failure === null) continue
+        const bucket = bucketOf(rootId)
 
-        if (/environment_lost/iu.test(row.failure)) bucketOf(rootId).environmentsLost += 1
+        if (!bucket.lostRunIds.has(row.id) && isEnvironmentLostFailureSummary(row.failure)) {
+          bucket.lostRunIds.add(row.id)
+          bucket.lostKeys.add(`run:${row.id}`)
+        }
       }
 
       const terminalStatus = (status: string) => {
@@ -669,7 +751,7 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
             tokensReported: bucket.tokensReported,
             networkHostRefused: [...bucket.refused],
             networkHostsRequested: [...bucket.requested],
-            environmentsLost: bucket.environmentsLost
+            environmentsLost: bucket.lostKeys.size
           }
         })
       }

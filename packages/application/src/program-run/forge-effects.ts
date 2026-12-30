@@ -26,7 +26,7 @@ import {
   teams
 } from '@kitman/db'
 import { inRunsBelow } from '@kitman/db/runs-below'
-import { and, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
@@ -45,7 +45,14 @@ import { notify, observedChangeRequest, runMilestone, type RunWriteBackMilestone
 import { keptBranchChain, layerBranches, type LayerBranch } from '../kept-branches'
 import type { Transaction } from '../program-journal'
 import { latestReportedPipeline, type ReportedPipeline } from '../reported-pipeline'
-import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, rootRunOf } from './shared'
+import {
+  type ProgramLease,
+  type StoreContext,
+  requireGranted,
+  requireRunLease,
+  rootRunOf,
+  unsettledStatuses
+} from './shared'
 import { taskBranchLayers } from '../target-branch'
 import { recordReleaseIn } from '../release-records'
 import { announceDelivery } from '../task-delivery'
@@ -1032,18 +1039,25 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
         const { row, target } = yield* runRepository(tx, run, request.repoBindingId ?? run.repoBindingId)
         const branch = request.branch.trim()
 
-        if (branch === '' || branch.includes('..') || branch.startsWith('/'))
+        if (
+          branch === '' ||
+          branch.includes('..') ||
+          branch.startsWith('/') ||
+          branch.endsWith('/') ||
+          /\s/u.test(branch)
+        )
           return yield* new ApplicationError('step_refused', `Refusing to delete unsafe branch "${request.branch}"`)
 
-        const isCompareBranch = branch.startsWith('compare/')
+        const isCompareBranch =
+          /^compare\/(?![.]+(?:\/|$))[a-zA-Z0-9._-]+\/(?![.]+(?:\/|$))[a-zA-Z0-9._-]+\/(current|vm)$/u.test(branch)
 
         if (!isCompareBranch) {
-          const match = /^kitman\/run\/([^/]+)$/u.exec(branch)
+          const match = /^kitman\/run\/([^/\s]+)$/u.exec(branch)
 
           if (match === null || match[1] === undefined)
             return yield* new ApplicationError(
               'step_refused',
-              `Only compare/ or descendant kitman/run/ branches may be deleted (got "${branch}")`
+              `Only compare/<comparison>/<task>/<current|vm> or descendant kitman/run/ branches may be deleted (got "${branch}")`
             )
 
           const targetRunId = match[1]
@@ -1062,6 +1076,25 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
               `Branch "${branch}" does not belong to a descendant Run of ${run.id}`
             )
         }
+
+        const [activeRun] = yield* tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(
+            and(
+              eq(runs.workspaceId, run.workspaceId),
+              eq(runs.repoBindingId, row.id),
+              inArray(runs.status, [...unsettledStatuses]),
+              or(eq(runs.branch, branch), eq(runs.baseBranch, branch))
+            )
+          )
+          .limit(1)
+
+        if (activeRun !== undefined)
+          return yield* new ApplicationError(
+            'step_refused',
+            `Run ${activeRun.id} is still active on ${branch}, so its branch stays`
+          )
 
         const [open] = yield* tx
           .select({ number: changeRequests.externalId })

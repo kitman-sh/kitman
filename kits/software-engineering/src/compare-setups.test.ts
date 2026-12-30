@@ -323,9 +323,16 @@ describe('compare-setups', () => {
     if (Exit.isSuccess(ran.result)) {
       expect(ran.result.value.cleanup).toEqual({
         branchesCreated: 4,
-        branchesDeleted: 4,
+        branchesDeleted: 8,
         changeRequestsClosed: 4
       })
+
+      for (const pair of ran.result.value.pairs) {
+        expect(pair.current.branchDeleted).toBe(true)
+        expect(pair.current.childBranchDeleted).toBe(true)
+        expect(pair.vm.branchDeleted).toBe(true)
+        expect(pair.vm.childBranchDeleted).toBe(true)
+      }
     }
   })
 

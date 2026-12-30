@@ -3,6 +3,7 @@ import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
+import { StartChildRequest } from './child-runs'
 import {
   call,
   childRuns,
@@ -278,6 +279,27 @@ describe('startChild', () => {
           afterResume: [['test-child/build/build-a', 'completed']]
         })
       )
+    })
+  )
+
+  it.effect('validates harness and model overrides on StartChildRequest', () =>
+    Effect.gen(function* () {
+      const decode = Schema.decodeUnknownEffect(StartChildRequest)
+
+      expect(yield* decode({ loop: 'build', input: {}, harness: 'claude', model: 'claude-sonnet-4-6' })).toEqual({
+        loop: 'build',
+        input: {},
+        harness: 'claude',
+        model: 'claude-sonnet-4-6'
+      })
+
+      for (const bad of [
+        { loop: 'build', input: {}, harness: 'unknown-harness' },
+        { loop: 'build', input: {}, model: '' },
+        { loop: 'build', input: {}, model: '  padded  ' },
+        { loop: 'build', input: {}, model: 'x'.repeat(129) }
+      ])
+        expect(Exit.isFailure(yield* Effect.exit(decode(bad)))).toBe(true)
     })
   )
 })

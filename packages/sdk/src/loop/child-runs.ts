@@ -1,6 +1,7 @@
 import { RunSandbox } from '@kitman/core/execution-backend'
 import { RunStatuses, RunSteerInput } from '@kitman/core/loop'
 import { runSettledEvent } from '@kitman/core/event-reads'
+import { PinnedHarnessId, type PinnedHarnessId as PinnedHarnessIdType } from '@kitman/core/runner'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { RecordedEvent } from './activities'
@@ -185,6 +186,13 @@ const ownChildInTest = (test: TestRunEvents, runId: string, step: string) => {
 /** The first steer a started Run's agent reads, held to what a person's steer is. */
 export const SteerText = RunSteerInput.fields.text
 
+/** A non-empty trimmed model identifier override with bounded length. */
+export const ModelOverride = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(128),
+  Schema.isPattern(/^\S(?:.*\S)?$/u)
+)
+
 export const StartChildRequest = Schema.Struct({
   loop: Schema.String,
   input: Schema.Json,
@@ -194,8 +202,8 @@ export const StartChildRequest = Schema.Struct({
   purpose: Schema.optionalKey(Schema.String),
   steer: Schema.optionalKey(SteerText),
   sandbox: Schema.optionalKey(RunSandbox),
-  harness: Schema.optionalKey(Schema.String),
-  model: Schema.optionalKey(Schema.String)
+  harness: Schema.optionalKey(PinnedHarnessId),
+  model: Schema.optionalKey(ModelOverride)
 })
 
 /** The Child Run started, and the Run that started it, which its `run.settled` is correlated by. */
@@ -367,7 +375,7 @@ export type StartChildOptions = CallOptions & {
   /** What the child's first agent Step reads as a steer. */
   readonly steer?: string
   /** Optional Harness override shared by the child and its descendants. */
-  readonly harness?: string
+  readonly harness?: PinnedHarnessIdType
   /** Optional model override shared by the child and its descendants. */
   readonly model?: string
 }

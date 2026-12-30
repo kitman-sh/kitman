@@ -1971,28 +1971,13 @@
               "additionalProperties": true
             }
           },
-          "newestFirst": {
-            "type": "boolean",
-            "enum": [true]
-          },
+          "newestFirst": { "type": "boolean", "enum": [true] },
           "omitted": {
             "type": "object",
             "properties": {
-              "runs": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "taskChanges": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "entries": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              }
+              "runs": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+              "taskChanges": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+              "entries": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
             },
             "required": ["runs", "taskChanges", "entries"],
             "additionalProperties": true
@@ -2465,16 +2450,8 @@
           "writtenFrom": {
             "type": "object",
             "properties": {
-              "runs": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "taskChanges": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
+              "runs": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+              "taskChanges": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
               "since": {
                 "anyOf": [
                   {
@@ -3396,10 +3373,14 @@
             "enum": ["vm", "current"]
           },
           "harness": {
-            "type": "string"
+            "type": "string",
+            "enum": ["claude", "codex", "pi", "opencode", "antigravity"]
           },
           "model": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^\\S(?:.*\\S)?$"
           }
         },
         "required": ["loop", "input"],
@@ -6741,16 +6722,8 @@
           "omitted": {
             "type": "object",
             "properties": {
-              "failedRuns": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "openQuestions": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              }
+              "failedRuns": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+              "openQuestions": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
             },
             "required": ["failedRuns", "openQuestions"],
             "additionalProperties": true
@@ -7302,11 +7275,7 @@
               "additionalProperties": true
             }
           },
-          "omittedTasks": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          }
+          "omittedTasks": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
         },
         "required": ["tasks", "milestones"],
         "additionalProperties": true

@@ -93,7 +93,8 @@ const SetupBuildResult = Schema.Struct({
   networkHostsRequested: Schema.Array(Schema.String),
   environmentsLost: Schema.Int,
   changeRequestClosed: Schema.optionalKey(Schema.Boolean),
-  branchDeleted: Schema.Boolean
+  branchDeleted: Schema.Boolean,
+  childBranchDeleted: Schema.optionalKey(Schema.Boolean)
 })
 
 export type SetupBuildResult = typeof SetupBuildResult.Type
@@ -139,10 +140,12 @@ export const CompareSetupsInput = Schema.Struct({
     description:
       'Past Tasks to compare; without it, the newest finished Tasks with a merged change and passing Review are spread over the Workspace repositories.'
   }),
-  harness: Schema.optional(Schema.String).annotate({
+  harness: Schema.optional(Schema.Literals(['claude', 'codex', 'pi', 'opencode', 'antigravity'])).annotate({
     description: 'The Harness both Builds share so setup is the only variable.'
   }),
-  model: Schema.optional(Schema.String).annotate({
+  model: Schema.optional(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128), Schema.isPattern(/^\S(?:.*\S)?$/u))
+  ).annotate({
     description: 'The model both Builds share so setup is the only variable.'
   }),
   stopAfterPair: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))).annotate({
@@ -307,7 +310,8 @@ const cleanupOf = (pairs: readonly PairResult[]): typeof CleanupSummary.Type => 
 
   return {
     branchesCreated: builds.length,
-    branchesDeleted: builds.filter(item => item.branchDeleted).length,
+    branchesDeleted:
+      builds.filter(item => item.branchDeleted).length + builds.filter(item => item.childBranchDeleted === true).length,
     changeRequestsClosed: builds.filter(item => item.changeRequestClosed === true).length
   }
 }
@@ -716,7 +720,7 @@ export default defineLoop({
           })
 
           // `build` pushes to its own `kitman/run/<childRunId>` branch targeting `entry.branch`; delete it too.
-          yield* deleteBranch(`delete-child:${taskSlug}:${entry.setup}`, {
+          const childDiscarded = yield* deleteBranch(`delete-child:${taskSlug}:${entry.setup}`, {
             branch: childRunBranch(entry.runId),
             repoBindingId: task.repoBindingId
           })
@@ -733,7 +737,8 @@ export default defineLoop({
             networkHostsRequested: [],
             environmentsLost: 0,
             ...(changeRequestClosed === undefined ? undefined : { changeRequestClosed }),
-            branchDeleted: discarded.deleted
+            branchDeleted: discarded.deleted,
+            childBranchDeleted: childDiscarded.deleted
           })
         }
 
