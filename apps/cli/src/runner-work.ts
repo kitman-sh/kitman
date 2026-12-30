@@ -38,9 +38,12 @@ const endHerdrCore = (runnerId: string) =>
     const session = herdrCoreSession(runnerId, false)
     const home = yield* optionalEnv('HOME')
     const state = (yield* optionalEnv('XDG_STATE_HOME')) ?? `${home ?? ''}/.local/state`
-    const directory = `${state}/herdr-core/${session}`
 
-    if (session === undefined || !(yield* fs.exists(directory))) return []
+    if (session === undefined) return []
+    const { herdrCoreMarker, herdrCoreStateDirectory, removeHerdrCoreMarker } = yield* agentRuntime
+    const directory = herdrCoreStateDirectory(state, session)
+
+    if (!(yield* fs.exists(directory))) return []
 
     return yield* (yield* (yield* OpenHerdrCore)({ session })).stopServer.pipe(
       Effect.timeout('10 seconds'),
@@ -50,6 +53,7 @@ const endHerdrCore = (runnerId: string) =>
         // The server can go before its answer comes.
         HerdrCoreConnectionLost: error => (error.method === 'server.stop' ? Effect.void : error)
       }),
+      Effect.andThen(removeHerdrCoreMarker(herdrCoreMarker(directory))),
       Effect.andThen(fs.remove(directory, { recursive: true, force: true })),
       Effect.as<readonly LeftOver[]>([]),
       Effect.catch(({ message }) => Effect.succeed([{ what: `its herdr-core session ${directory}`, why: message }]))

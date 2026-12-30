@@ -3,12 +3,14 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Queue from 'effect/Queue'
 import * as Schema from 'effect/Schema'
+import * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
@@ -25,6 +27,7 @@ import {
   type HerdrCoreValue
 } from './herdr-core-connection'
 import { makeFakeHerdrCore } from './herdr-core-connection.test-support'
+import { endsHerdrCoreSession } from './herdr-core-session.test-support'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 
 const stubCwd = fileURLToPath(new URL('../fixtures', import.meta.url))
@@ -97,9 +100,14 @@ const defaultCorePid = Effect.gen(function* () {
 
 let defaultCorePidBefore: number | undefined
 
+const suite = Scope.makeUnsafe()
+
 beforeAll(() =>
   Effect.runPromise(
-    (realCoreReachable ? defaultCorePid : Effect.undefined).pipe(Effect.provide(BunServices.layer))
+    (realCoreReachable
+      ? Effect.andThen(Scope.provide(endsHerdrCoreSession(suiteSession), suite), defaultCorePid)
+      : Effect.undefined
+    ).pipe(Effect.provide(BunServices.layer))
   ).then(pid => {
     defaultCorePidBefore = pid
   })
@@ -139,8 +147,9 @@ afterAll(() =>
             }
           }).pipe(Effect.provide(realLeg.layer), Effect.ignore)
         )
-        yield* Effect.ignore(runCommand('herdr-core', ['server', 'stop'], { env: { HC_SESSION: suiteSession } }))
       }
+
+      yield* Scope.close(suite, Exit.void)
     }).pipe(Effect.provide(BunServices.layer))
   )
 )

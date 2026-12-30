@@ -609,9 +609,14 @@ export type StepProcessesValue = {
   ) => Effect.Effect<Readonly<Record<string, string>>, never, Scope.Scope>
   /**
    * Stops the herdr-core and every process the attempt, or the Work Unit or check of that id, started and removes what
-   * it created through Docker; the processes left.
+   * it created through Docker; the processes left. `ownStateHome` is the `XDG_STATE_HOME` its Harness has, if not the
+   * Runner's.
    */
-  readonly reapAttempt: (runnerId: string, attemptId: string) => Effect.Effect<readonly StepProcess[]>
+  readonly reapAttempt: (
+    runnerId: string,
+    attemptId: string,
+    ownStateHome?: string
+  ) => Effect.Effect<readonly StepProcess[]>
   /** Whether a process the attempt, or the Work Unit of that id, started still runs. */
   readonly attemptRunning: (runnerId: string, attemptId: string) => Effect.Effect<boolean>
   /** Watches for commands the attempt's agent started, not counting its Harness and what that runs for itself. */
@@ -828,12 +833,12 @@ export const makeStepProcesses = (
     )
 
   /** `reaping` between the two: a process it stops can start a server again. */
-  const withoutHerdrCores = <A>(reaping: Effect.Effect<A>, runnerId: string, id?: string) =>
+  const withoutHerdrCores = <A>(reaping: Effect.Effect<A>, runnerId: string, id?: string, ownStateHome?: string) =>
     herdrCores === undefined
       ? reaping
       : Effect.andThen(
-          herdrCores.stop(runnerId, id),
-          Effect.tap(reaping, () => herdrCores.remove(runnerId, id))
+          herdrCores.stop(runnerId, id, ownStateHome),
+          Effect.tap(reaping, () => herdrCores.remove(runnerId, id, ownStateHome))
         )
 
   return {
@@ -855,8 +860,13 @@ export const makeStepProcesses = (
 
             return environment
           }),
-    reapAttempt: (runnerId, attemptId) =>
-      withoutHerdrCores(reap(`attempt ${attemptId}`, attemptProcesses(runnerId, attemptId)), runnerId, attemptId).pipe(
+    reapAttempt: (runnerId, attemptId, ownStateHome) =>
+      withoutHerdrCores(
+        reap(`attempt ${attemptId}`, attemptProcesses(runnerId, attemptId)),
+        runnerId,
+        attemptId,
+        ownStateHome
+      ).pipe(
         Effect.tap(() =>
           labelling.delete(attemptId) ? removeLabelled(stepAttemptDockerLabel(attemptId)) : Effect.void
         )

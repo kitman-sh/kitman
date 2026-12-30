@@ -45,7 +45,13 @@ import {
 } from './agent-step-attempt'
 import type { EnvironmentSecretRefusal } from './egress/secret-refusals'
 import { claudeKeyVariable, claudeSubscriptionVariable, optionalEnv } from './env'
-import { type HarnessAdapter, providerKeyHosts, referencedLoginSecrets, sandboxedLaunch } from './harness-adapters'
+import {
+  type HarnessAdapter,
+  harnessAdapter,
+  providerKeyHosts,
+  referencedLoginSecrets,
+  sandboxedLaunch
+} from './harness-adapters'
 import { prepareDockerHome } from './docker-home'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
 import {
@@ -887,6 +893,14 @@ const openedEnvironment = (
       )
     }
   })
+
+/** The `XDG_STATE_HOME` a sandboxed attempt gives a Harness that has one in its config directory. */
+const ownStateHome = ({ launch }: AgentBackendRequest) => {
+  const directory = harnessAdapter(launch.brief.harness)?.sandboxHome?.directories.XDG_STATE_HOME
+  const configDir = launch.session?.configDir
+
+  return directory === undefined || configDir === undefined ? undefined : `${configDir}/${directory}`
+}
 
 const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
   Effect.gen(function* () {
@@ -1866,7 +1880,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       )
     )
   }).pipe(
-    Effect.ensuring(Effect.asVoid(options.stepProcesses.reapAttempt(request.runnerId, request.attempt.attempt.id))),
+    Effect.ensuring(Effect.asVoid(options.stepProcesses.reapAttempt(request.runnerId, request.attempt.attempt.id, ownStateHome(request)))),
     Effect.scoped,
     // Outside the scope, whose end notes that the Environment was lost.
     Effect.catchTag('CheckEnvironmentLost', error =>

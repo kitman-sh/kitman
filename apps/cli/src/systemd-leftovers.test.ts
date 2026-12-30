@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import { runCommand } from '@kitman/agent-runtime/command'
 import { optionalEnv } from '@kitman/agent-runtime/env'
+import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { stepHerdrCoreEnvironment } from '@kitman/agent-runtime/step-herdr-core'
 import { StepProcesses, stepProcessesLayer } from '@kitman/agent-runtime/step-processes'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
@@ -13,7 +14,7 @@ import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
-import { systemctl } from './engine-service.test-support'
+import { egressService, systemctl } from './engine-service.test-support'
 
 const canRun =
   unixSocketsAllowed &&
@@ -129,5 +130,37 @@ describe.skipIf(!canRun)('the systemd units of Steps and tests', () => {
         expect(left).toEqual([])
       }).pipe(Effect.scoped, Effect.provide(stepProcessesLayer.pipe(Layer.provideMerge(BunServices.layer)))),
     300_000
+  )
+
+  it.live(
+    'keeps the slice of a test Runner while another of its units runs, and no longer',
+    () =>
+      Effect.gen(function* () {
+        const runnerId = `test-${shortId()}`
+        const neighbour = `kitman-neighbour-${runnerId}.service`
+        const slice = yield* removedWithScope({ of: 'a test Runner', unit: runnerSliceName(runnerId) })
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* egressService(runnerId)
+            yield* runCommand('systemd-run', [
+              ...['--user', '--quiet', '--collect', `--slice=${slice.unit}`, `--unit=${neighbour}`],
+              ...['--', '/usr/bin/sleep', '300']
+            ])
+          })
+        )
+
+        expect(yield* property(neighbour, 'ActiveState')).toBe('active')
+        expect(yield* isLoaded(slice)).toBe(true)
+
+        yield* systemctl('stop', neighbour)
+
+        const isLeft = yield* isLoaded(slice).pipe(
+          Effect.repeat({ schedule: Schedule.spaced('1 second'), times: 60, until: loaded => !loaded })
+        )
+
+        expect(isLeft).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    120_000
   )
 })

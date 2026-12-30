@@ -2464,6 +2464,41 @@ describe('herdr-core Agent Backend', () => {
       })
   )
 
+  it.live('ends the herdr-core a sandboxed OpenCode started with the state directory that attempt has', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-harness-' })
+      const core = fakeCore()
+      const stateHomes: (string | undefined)[] = []
+
+      const stepProcesses = Layer.succeed(
+        StepProcesses,
+        StepProcesses.of({
+          scoped: false,
+          contain: (_runnerId, _attemptId, argv) => Effect.succeed(argv),
+          dockerEnvironment: () => Effect.succeed({}),
+          reapAttempt: (_runnerId, _attemptId, stateHome) => Effect.sync(() => (stateHomes.push(stateHome), [])),
+          attemptRunning: () => Effect.succeed(false),
+          watchCommands: () => () => Effect.succeed(false),
+          watchMemory: () => Effect.undefined,
+          reapRunner: () => Effect.succeed([]),
+          problems: Effect.succeed([])
+        })
+      )
+
+      yield* execute(
+        core,
+        withLaunch({ brief: { ...brief, harness: 'opencode' }, session: { configDir } }, dockerRequest({ hosts: [] })),
+        fakeContainers().containers,
+        undefined,
+        stepProcesses
+      )
+
+      expect(terminalEnv(core)?.XDG_STATE_HOME).toBe(`${configDir}/state`)
+      expect(stateHomes).toEqual([`${configDir}/state`])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('starts one terminal when the core restarts after starting it but before replying', () =>
     Effect.gen(function* () {
       const core = fakeCore()

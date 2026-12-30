@@ -13,6 +13,7 @@ import { processAlive } from './detached-process.test-support'
 import { optionalEnv } from './env'
 import { herdrCoreAgentBackendLayer } from './herdr-core-agent-backend'
 import { HerdrCore, herdrCoreLayer } from './herdr-core-connection'
+import { endsHerdrCoreSession, sessionStateDirectory } from './herdr-core-session.test-support'
 import { stepHerdrCoreEnvironment, stepHerdrCores } from './step-herdr-core'
 import {
   makeStepProcesses,
@@ -53,32 +54,10 @@ const readPid = (file: string) =>
 const areGone = (pids: readonly number[]) =>
   Effect.promise(() => vi.waitFor(() => expect(pids.filter(processAlive)).toEqual([]), { timeout: 10_000 }))
 
-const sessionState = (session: string) =>
-  Effect.gen(function* () {
-    const stateHome = (yield* optionalEnv('XDG_STATE_HOME')) ?? `${yield* optionalEnv('HOME')}/.local/state`
-
-    return `${stateHome}/herdr-core/${session}`
-  })
-
 const sessionStateExists = (session: string) =>
   Effect.gen(function* () {
-    return yield* (yield* FileSystem.FileSystem).exists(yield* sessionState(session))
+    return yield* (yield* FileSystem.FileSystem).exists(yield* sessionStateDirectory(session))
   })
-
-const removeSessionState = (session: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-
-    yield* fs.remove(yield* sessionState(session), { recursive: true, force: true })
-  }).pipe(Effect.ignore)
-
-/** Ends what a failed test leaves in `session`. */
-const stopsSession = (session: string) =>
-  Effect.addFinalizer(() =>
-    Effect.ignore(runCommand('herdr-core', ['server', 'stop'], { env: { HC_SESSION: session, HC_SOCKET: '' } })).pipe(
-      Effect.andThen(removeSessionState(session))
-    )
-  )
 
 /** Ends a script that would otherwise reach the person's own herdr-core. */
 const requiresOwnSession = 'case "$HC_SESSION" in kitman-step-*) ;; *) exit 1 ;; esac'
@@ -199,12 +178,10 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
         yield* fs.writeFileString(`${dir}/pi`, agentScript(dir))
         yield* fs.chmod(`${dir}/pi`, 0o755)
 
-        yield* Effect.addFinalizer(() =>
-          Effect.ignore(runnerCore(['server', 'stop'])).pipe(Effect.andThen(removeSessionState(runnerSession)))
-        )
+        yield* endsHerdrCoreSession(runnerSession)
 
         const session = stepHerdrCoreEnvironment(runnerId, id).HC_SESSION
-        yield* stopsSession(session)
+        yield* endsHerdrCoreSession(session)
 
         const core = herdrCoreLayer({ session: runnerSession }).pipe(Layer.provide(BunServices.layer))
 
@@ -288,7 +265,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
         const session = yield* fs.readFileString(`${dir}/leaves.session`)
 
         expect(session).toMatch(/^kitman-step-/u)
-        yield* stopsSession(session)
+        yield* endsHerdrCoreSession(session)
 
         const left = yield* readPid(`${dir}/left.json`)
         const program = yield* readPid(`${dir}/program.json`)
@@ -317,7 +294,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
           Effect.gen(function* () {
             const own = stepProcessEnvironment(runner, `attempt-${process.pid}`)
 
-            yield* stopsSession(own.HC_SESSION)
+            yield* endsHerdrCoreSession(own.HC_SESSION, env.XDG_STATE_HOME)
             yield* runCommand('sh', ['-c', leavesHerdrCore(dir)], { env: { ...own, ...env } })
 
             return yield* pidsIn(dir)
@@ -339,7 +316,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
         })
 
         const checkSession = yield* fs.readFileString(`${check}/leaves.session`)
-        yield* stopsSession(checkSession)
+        yield* endsHerdrCoreSession(checkSession)
 
         const left = [
           ...(yield* pidsIn(check)),
@@ -376,7 +353,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
         const id = `attempt-late-${process.pid}`
         const env = stepProcessEnvironment(runnerId, id)
 
-        yield* stopsSession(env.HC_SESSION)
+        yield* endsHerdrCoreSession(env.HC_SESSION)
         yield* fs.writeFileString(
           `${dir}/late.sh`,
           `late() {\n${leavesHerdrCore(dir)}\nexit\n}\ntrap late TERM\ntouch "${dir}/ready"\nwhile :; do sleep 0.05; done\n`

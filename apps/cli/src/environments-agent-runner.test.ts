@@ -12,6 +12,7 @@ import { engineFiles } from '@kitman/agent-runtime/environment/engine-files'
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
 import { HerdrCore, herdrCoreLayer } from '@kitman/agent-runtime/herdr-core-connection'
+import { endsHerdrCoreSession } from '@kitman/agent-runtime/herdr-core-session.test-support'
 import { runnerAuthorityDirectory } from '@kitman/agent-runtime/runner-authority'
 import { mintStepCredential } from '@kitman/core/step-brief'
 import { RunnerRpcError } from '@kitman/live/rpc/runner'
@@ -105,9 +106,7 @@ const claimedStep = Effect.fnUntraced(function* (
   const authority = testAuthority('Authority of the hosts')
   const session = `kitman-test-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
 
-  yield* Effect.addFinalizer(() =>
-    Effect.ignore(runCommand('herdr-core', ['server', 'stop'], { env: { HC_SESSION: session, HC_SOCKET: '' } }))
-  )
+  yield* endsHerdrCoreSession(session)
 
   const work = agentWork(origin)
 

@@ -1,4 +1,5 @@
 import { processAlive, stopProcess } from '@kitman/agent-runtime/detached-process.test-support'
+import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -26,8 +27,10 @@ const removeLeftovers = Effect.fnUntraced(function* ({ runnerId, vm, directories
     yield* Effect.ignore(fs.remove(`${units}/${unit}`, { force: true }))
   }
 
+  yield* Effect.ignore(systemctl('stop', runnerSliceName(runnerId)))
+  yield* Effect.ignore(fs.remove(`${units}/${runnerSliceName(runnerId)}.d`, { recursive: true, force: true }))
+
   if (processAlive(vm)) stopProcess(vm)
-  yield* Effect.ignore(systemctl('daemon-reload'))
   yield* Effect.forEach(directories, directory => Effect.ignore(fs.remove(directory, { recursive: true, force: true })))
 })
 
@@ -55,14 +58,19 @@ export const realVmTestProcess = Effect.fnUntraced(function* ([command, ...args]
   return { handle, started }
 })
 
-/** What a test process has for as long as it runs: its units, its VM and its directories. */
-export const allOf = ({ runnerId, directories }: typeof Started.Type) => [...unitsOf(runnerId), 'VM', ...directories]
+/** What a test process has for as long as it runs: its units and their slice, its VM and its directories. */
+export const allOf = ({ runnerId, directories }: typeof Started.Type) => [
+  ...unitsOf(runnerId),
+  runnerSliceName(runnerId),
+  'VM',
+  ...directories
+]
 
-/** Which of the units and the VM still run, and which of the directories still exist. */
+/** Which of the units, their slice and the VM still run, and which of the directories still exist. */
 export const stillThere = Effect.fnUntraced(function* ({ runnerId, vm, directories }: typeof Started.Type) {
   const fs = yield* FileSystem.FileSystem
 
-  const units = yield* Effect.filter(unitsOf(runnerId), unit =>
+  const units = yield* Effect.filter([...unitsOf(runnerId), runnerSliceName(runnerId)], unit =>
     Effect.map(
       systemctl('show', unit, '--property=ActiveState', '--value'),
       state => !['inactive', 'failed'].includes(state.trim())

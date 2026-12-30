@@ -12,7 +12,7 @@ import * as Schema from 'effect/Schema'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
 import { storeAgentCredential } from './auth'
-import { systemctl } from './engine-service.test-support'
+import { startNewUnit, systemctl } from './engine-service.test-support'
 import { generateAgentKeyPair } from './mcp-auth'
 
 const Reported = Schema.Struct({ problems: Schema.NonEmptyArray(Schema.Struct({ code: Schema.String })) })
@@ -113,14 +113,12 @@ export const runnerService = Effect.fnUntraced(function* (
           ''
         ].join('\n')
       )
-      yield* systemctl('daemon-reload')
-      yield* systemctl('start', unit)
+      yield* startNewUnit(unit)
     }),
     () =>
       Effect.gen(function* () {
         yield* Effect.ignore(systemctl('stop', unit))
         yield* Effect.ignore(fs.remove(`${runtime}/systemd/user/${unit}`, { force: true }))
-        yield* Effect.ignore(systemctl('daemon-reload'))
       })
   )
 

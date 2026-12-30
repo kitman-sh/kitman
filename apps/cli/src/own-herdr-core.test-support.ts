@@ -1,10 +1,8 @@
 import { runProcess } from '@kitman/agent-runtime/command'
-import { optionalEnv } from '@kitman/agent-runtime/env'
 import { HerdrCore, herdrCoreLayer } from '@kitman/agent-runtime/herdr-core-connection'
-import * as Config from 'effect/Config'
+import { endsHerdrCoreSession } from '@kitman/agent-runtime/herdr-core-session.test-support'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
-import * as FileSystem from 'effect/FileSystem'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { CliError } from './errors'
@@ -68,10 +66,9 @@ const attachedWindow = (env: Readonly<Record<string, string>>, address: string, 
 
 /**
  * A herdr-core of this scope's own on this machine. The machine's own core serves the operator and other Steps, so each
- * command here names this session, and a core with a terminal in it is never stopped: these tests start none in it.
+ * command here names this session. These tests start no terminal in it.
  */
 export const ownHerdrCore = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
   const session = `kitman-test-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
 
   const env = {
@@ -83,8 +80,6 @@ export const ownHerdrCore = Effect.gen(function* () {
     ),
     HC_SESSION: session
   }
-
-  const states = (yield* optionalEnv('XDG_STATE_HOME')) ?? `${yield* Config.String('HOME')}/.local/state`
 
   const run = (...args: readonly string[]) =>
     runProcess(['herdr-core', ...args], { env, extendEnv: false, timeout: '1 minute' }).pipe(
@@ -102,13 +97,8 @@ export const ownHerdrCore = Effect.gen(function* () {
       return yield* new CliError({ message: `herdr-core session ${session} has terminals no test started` })
   })
 
-  yield* Effect.acquireRelease(requireNoTerminals, () =>
-    requireNoTerminals.pipe(
-      Effect.andThen(run('server', 'stop')),
-      Effect.andThen(fs.remove(`${states}/herdr-core/${session}`, { recursive: true, force: true })),
-      Effect.orDie
-    )
-  )
+  yield* endsHerdrCoreSession(session)
+  yield* Effect.acquireRelease(requireNoTerminals, () => Effect.orDie(requireNoTerminals))
 
   // Fails unless the core speaks the generation Kitman does.
   yield* Effect.scoped(Effect.flatMap(HerdrCore, core => core.connect)).pipe(

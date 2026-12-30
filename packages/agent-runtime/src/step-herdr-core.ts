@@ -4,6 +4,7 @@ import * as FileSystem from 'effect/FileSystem'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
 import { optionalEnv } from './env'
+import { herdrCoreMarker, herdrCoreStateDirectory, removeHerdrCoreMarker, runningHerdrCoreMarkers } from './herdr-core-marker'
 
 const stepSessionPrefix = 'kitman-step-'
 
@@ -35,12 +36,15 @@ export const withStepHerdrCore = (runnerId: string, id: string, argv: readonly s
   ...argv
 ]
 
-/** The herdr-core servers of one StepAttempt, Work Unit or check of a Runner, or without its id of all of them. */
+/**
+ * The herdr-core servers of one StepAttempt, Work Unit or check of a Runner, or without its id of all of them.
+ * `ownStateHome` is the `XDG_STATE_HOME` its Harness has, if not the Runner's.
+ */
 export type StepHerdrCores = {
   /** Stops each server with every program it runs; starts none, and is no error, where none runs. */
-  readonly stop: (runnerId: string, id?: string) => Effect.Effect<void>
+  readonly stop: (runnerId: string, id?: string, ownStateHome?: string) => Effect.Effect<void>
   /** Stops each server again, as something may have started it since, and removes what herdr-core kept for it. */
-  readonly remove: (runnerId: string, id?: string) => Effect.Effect<void>
+  readonly remove: (runnerId: string, id?: string, ownStateHome?: string) => Effect.Effect<void>
 }
 
 export const stepHerdrCores = Effect.gen(function* () {
@@ -73,25 +77,53 @@ export const stepHerdrCores = Effect.gen(function* () {
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
     )
 
-  const removeServer = (session: string) =>
-    stopServer(session).pipe(
+  const removeMarkers = (session: string, markers: readonly string[]) =>
+    Effect.forEach(
+      new Set(markers),
+      marker =>
+        Effect.flatMap(removeHerdrCoreMarker(marker), removed =>
+          removed ? Effect.void : Effect.logWarning('step_herdr_core_marker_left', { session, marker })
+        ),
+      { discard: true }
+    ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
+
+  /** Stops the server and removes its marker, also of one the Step stopped itself. */
+  const endServer = Effect.fnUntraced(function* (session: string, ownStateHome: string | undefined) {
+    const running = yield* runningHerdrCoreMarkers(session).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+    )
+
+    yield* stopServer(session)
+    yield* removeMarkers(session, [
+      ...running,
+      ...[stateHome, ownStateHome].flatMap(home =>
+        home === undefined ? [] : [herdrCoreMarker(herdrCoreStateDirectory(home, session))]
+      )
+    ])
+  })
+
+  const removeServer = (session: string, ownStateHome: string | undefined) =>
+    endServer(session, ownStateHome).pipe(
       Effect.andThen(
-        stateDir === undefined ? Effect.void : fs.remove(`${stateDir}/${session}`, { recursive: true, force: true })
+        stateHome === undefined
+          ? Effect.void
+          : fs.remove(herdrCoreStateDirectory(stateHome, session), { recursive: true, force: true })
       ),
       Effect.catchReason('PlatformError', 'NotFound', () => Effect.void),
       Effect.catch(error => Effect.logWarning('step_herdr_core_left', { session, error: error.message }))
     )
 
   const each =
-    (use: (session: string) => Effect.Effect<void>) =>
-    (runnerId: string, id?: string): Effect.Effect<void> =>
+    (use: (session: string, ownStateHome: string | undefined) => Effect.Effect<void>) =>
+    (runnerId: string, id?: string, ownStateHome?: string): Effect.Effect<void> =>
       Effect.flatMap(id === undefined ? sessionsOf(runnerId) : Effect.succeed([stepSession(runnerId, id)]), sessions =>
-        Effect.forEach(sessions, use, { concurrency: 8, discard: true })
+        Effect.forEach(sessions, session => use(session, ownStateHome), { concurrency: 8, discard: true })
       )
 
   return {
     // `remove` reports a server that would not stop.
-    stop: each(session => Effect.ignore(stopServer(session))),
+    stop: each((session, ownStateHome) => Effect.ignore(endServer(session, ownStateHome))),
     remove: each(removeServer)
   } satisfies StepHerdrCores
 })

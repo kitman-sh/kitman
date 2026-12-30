@@ -6,7 +6,6 @@ import {
   type StepCheckpointValue
 } from '@kitman/agent-runtime/agent-step-executor'
 import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
-import { runCommand } from '@kitman/agent-runtime/command'
 import { egressControl } from '@kitman/agent-runtime/egress/control'
 import { startEgress } from '@kitman/agent-runtime/egress/egress'
 import { egressFilesIn } from '@kitman/agent-runtime/egress/egress-files'
@@ -20,6 +19,7 @@ import type { StepSteering } from '@kitman/agent-runtime/agent-step-attempt'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
 import { herdrCoreAgentBackendLayer } from '@kitman/agent-runtime/herdr-core-agent-backend'
 import { herdrCoreLayer } from '@kitman/agent-runtime/herdr-core-connection'
+import { endsHerdrCoreSession } from '@kitman/agent-runtime/herdr-core-session.test-support'
 import { agentStepSandboxPolicy, runnerStepAttemptFromAgentStep } from '@kitman/agent-runtime/herdr-executor'
 import { kitmanMcpPreflight } from '@kitman/agent-runtime/kitman-mcp-preflight'
 import { runnerAuthority } from '@kitman/agent-runtime/runner-authority'
@@ -146,9 +146,7 @@ export const agentStepsOn = Effect.gen(function* () {
 
   const session = `kitman-test-${runnerId}`
 
-  yield* Effect.addFinalizer(() =>
-    Effect.ignore(runCommand('herdr-core', ['server', 'stop'], { env: { HC_SESSION: session, HC_SOCKET: '' } }))
-  )
+  yield* endsHerdrCoreSession(session)
 
   /** Runs `work` with a model that has the agent make `calls`. */
   const run = Effect.fnUntraced(function* (

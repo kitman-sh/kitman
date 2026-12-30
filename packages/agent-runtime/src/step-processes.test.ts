@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
 import { optionalEnv } from './env'
+import { endsHerdrCoreSession } from './herdr-core-session.test-support'
 import { cpuWeight, verificationBudget } from './resource-budget'
 import { runnerSliceName } from './runner-slice'
 import type { StepContainers } from './step-containers'
@@ -1064,16 +1065,11 @@ const waiting = setInterval(() => {
             const herdrCore = (args: readonly string[]) => runCommand('herdr-core', args, { env })
 
             yield* Effect.addFinalizer(() =>
-              Effect.ignore(herdrCore(['server', 'stop'])).pipe(
-                Effect.andThen(
-                  Effect.ignore(
-                    runCommand('sh', ['-c', `rm -rf "\${XDG_STATE_HOME:-$HOME/.local/state}/herdr-core/${session}"`])
-                  )
-                ),
-                Effect.andThen(Effect.ignore(runCommand('systemctl', ['--user', 'stop', slice]))),
+              Effect.ignore(runCommand('systemctl', ['--user', 'stop', slice])).pipe(
                 Effect.andThen(Effect.ignore(runCommand('systemctl', ['--user', 'revert', slice])))
               )
             )
+            yield* endsHerdrCoreSession(session)
 
             const core = yield* decodePid(yield* herdrCore(['server', 'start']))
             const terminal = yield* decodeAddress(yield* herdrCore(['run', '--bg', 'sleep', '300']))

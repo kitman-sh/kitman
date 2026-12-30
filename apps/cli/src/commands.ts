@@ -4200,9 +4200,9 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const stepProcesses: typeof stepProcessesBase = {
       ...stepProcessesBase,
-      reapAttempt: (runnerId, attemptId) =>
+      reapAttempt: (runnerId, attemptId, ownStateHome) =>
         stepProcessesBase
-          .reapAttempt(runnerId, attemptId)
+          .reapAttempt(runnerId, attemptId, ownStateHome)
           .pipe(Effect.tap(() => Effect.sync(() => void reapedAttempts.add(attemptId))))
     }
 
