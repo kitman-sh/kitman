@@ -13,11 +13,12 @@ import * as Schedule from 'effect/Schedule'
 import type * as Duration from 'effect/Duration'
 import { CliError } from './errors'
 import { runnerServiceFile, runnerServiceState } from './init'
+import { runnerPodName, serviceLog } from './runner-pod-advice'
 import { RunningKitmanVersion } from './running-kitman-version'
 import { cutOffSwitch, forgetCutOffSwitch, type ServiceUpdate, switchService } from './service-switch'
 import { commandWord, freePort, literal, loadedUnit, portIsFree, systemctl, writeUnit } from './user-unit'
 
-const egressServiceName = (runnerId: string) => `kitman-egress-${runnerId}`
+export const egressServiceName = (runnerId: string) => `kitman-egress-${runnerId}`
 
 /** The systemd unit of a Runner's Egress, which `program` starts: a `kitman`, or what runs one from a checkout. */
 export const egressUnit = (spec: {
@@ -74,7 +75,7 @@ const unitSays = (definition: string | undefined) => {
 }
 
 /** Runner `runnerId`'s Egress on this machine: its unit, if written, and its files, where that unit says they are. */
-const egressOf = (runnerId: string) =>
+export const egressOf = (runnerId: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const name = egressServiceName(runnerId)
@@ -170,7 +171,7 @@ export const installEgress = (runnerId: string) =>
 
     if (!running && !(yield* egressAnswers(files, '30 seconds')))
       return yield* new CliError({
-        message: `Egress was installed, but ${unit} does not answer on ${files.socket}. \`journalctl --user --unit ${unit}\` shows why; then run this again.`
+        message: `Egress was installed, but ${unit} does not answer on ${files.socket}. ${yield* serviceLog(unit)} shows why; then run this again.`
       })
 
     return yield* Console.log(`Runner ${runnerId}: its Egress runs as ${unit}`)
@@ -285,7 +286,9 @@ const egressProblem = (runnerId: string, within: Duration.Input) =>
       fix:
         definition === undefined
           ? `Install it with \`kitman runner engine install --runner ${runnerId}\`.`
-          : `Restart it with \`systemctl --user restart ${unit}\`. If it stops again, \`journalctl --user --unit ${unit}\` shows why.`
+          : (yield* runnerPodName) === undefined
+            ? `Restart it with \`systemctl --user restart ${unit}\`. If it stops again, ${yield* serviceLog(unit)} shows why.`
+            : `The pod starts it again by itself. If it stops again, ${yield* serviceLog(unit)} shows why.`
     } satisfies RunnerProblemReport
   }).pipe(
     Effect.catch(({ message }) =>

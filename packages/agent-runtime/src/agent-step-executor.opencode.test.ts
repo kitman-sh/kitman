@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { openCodeRunning, realOpenCode2 } from './real-opencode.test-support'
 import { agentStepExecutor, kitman, services, submitted, work } from './agent-step-executor.test-support'
 
-describe('agentStepExecutor', () => {
+describe.concurrent('agentStepExecutor', () => {
   const openCodeBrief = {
     checkout: 'none',
     brief: { stepAttemptId: 'attempt-1', harness: 'opencode', prompt: 'Draft it', outputSchema: { type: 'object' } }

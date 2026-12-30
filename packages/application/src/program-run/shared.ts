@@ -56,7 +56,7 @@ import {
   attachedWork,
   existsPerRow,
   leaseHolderServes,
-  resolvesRevisions,
+  takenBesideSlots,
   takesAnyWork,
   teamReadableBy,
   unpausedRun
@@ -523,25 +523,26 @@ const lockLeasedRun = (tx: Transaction, lease: ProgramLease) =>
  * Gives a lease back and counts the crashes in a row. The crash that reaches `maxProgramCrashes`, or one of a program
  * Kitman refuses, keeps the lease, so its holder can finish the Run under it: `exhausted`, and `refused` says why.
  */
+export const releaseLeaseIn = (tx: Transaction, lease: ProgramLease, kind: WorkUnitKind, crashed = false) =>
+  Effect.gen(function* () {
+    if (kind === 'orchestration') yield* lockLeasedRun(tx, lease)
+    const unit = yield* requireLease(tx, lease, kind)
+    const now = yield* currentDate
+    const consecutiveCrashes = crashed ? unit.consecutiveCrashes + 1 : 0
+    const refused = crashed && kind === 'orchestration' ? yield* programRefusal(tx, unit.runId) : undefined
+    const exhausted = refused !== undefined || consecutiveCrashes >= maxProgramCrashes
+    yield* tx
+      .update(workUnits)
+      .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, unrecordedLeases: 0, updatedAt: now })
+      .where(eq(workUnits.id, lease.workUnitId))
+
+    if (kind === 'orchestration') yield* recordRunDisplays(tx, [unit.runId], now)
+
+    return { exhausted, refused, runId: unit.runId }
+  })
+
 export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkUnitKind, crashed = false) =>
-  db.transaction(tx =>
-    Effect.gen(function* () {
-      if (kind === 'orchestration') yield* lockLeasedRun(tx, lease)
-      const unit = yield* requireLease(tx, lease, kind)
-      const now = yield* currentDate
-      const consecutiveCrashes = crashed ? unit.consecutiveCrashes + 1 : 0
-      const refused = crashed && kind === 'orchestration' ? yield* programRefusal(tx, unit.runId) : undefined
-      const exhausted = refused !== undefined || consecutiveCrashes >= maxProgramCrashes
-      yield* tx
-        .update(workUnits)
-        .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, unrecordedLeases: 0, updatedAt: now })
-        .where(eq(workUnits.id, lease.workUnitId))
-
-      if (kind === 'orchestration') yield* recordRunDisplays(tx, [unit.runId], now)
-
-      return { exhausted, refused, runId: unit.runId }
-    })
-  )
+  db.transaction(tx => releaseLeaseIn(tx, lease, kind, crashed))
 
 /** Records, on a Work Unit its Runner failed for a cause on its own host, that cause and the Runner. */
 export const recordHostCauseIn = (
@@ -717,7 +718,7 @@ export const claimQueued = (now: Date) =>
   WHERE queued.workspace_id = ${workUnits.workspaceId}
     AND ${queuedForSlot('queued', 'queued_run', now)}
     AND queued.created_at <= ${workUnits.createdAt}
-    AND (queued.id = ${workUnits.id} OR NOT ${resolvesRevisions(sql`queued.id`)})
+    AND (queued.id = ${workUnits.id} OR NOT ${takenBesideSlots(sql`queued.id`)})
     AND ${runReadByEveryReaderOf('queued_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(Number)
 
@@ -731,7 +732,7 @@ export const claimServed = (now: Date) =>
   JOIN ${runs} AS served_run ON served_run.id = served.run_id
   WHERE served.workspace_id = ${workUnits.workspaceId}
     AND ${servedLately('served', now)}
-    AND NOT ${resolvesRevisions(sql`served.id`)}
+    AND NOT ${takenBesideSlots(sql`served.id`)}
     AND ${runReadByEveryReaderOf('served_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(Number)
 
@@ -745,7 +746,7 @@ export const claimLatestOverdue = (now: Date) =>
   JOIN ${runs} AS recorded_run ON recorded_run.id = recorded.run_id
   WHERE recorded.workspace_id = ${workUnits.workspaceId}
     AND recorded.overdue_since IS NOT NULL
-    AND NOT ${resolvesRevisions(sql`recorded.id`)}
+    AND NOT ${takenBesideSlots(sql`recorded.id`)}
     AND ${queuedForSlot('recorded', 'recorded_run', now)}
     AND ${runReadByEveryReaderOf('recorded_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(workUnits.createdAt)
@@ -792,7 +793,7 @@ export const passedBounds = (now: Date, scope?: ClaimScope) => {
       SELECT work.id, work.team_id, work.created_at, work.overdue_since, work.status = 'active' AS active,
         'workspace:' || work.workspace_id AS workspace, 'team:' || work.team_id AS team, 'run:' || work.run_id AS run,
         ${runTeamNotPrivate('work_run')} AS team_shared, ${runContextNotPrivate('work_run')} AS context_shared,
-        ${queuedForSlot('work', 'work_run', now)} AS queued, ${resolvesRevisions(sql`work.id`)} AS beside_slots
+        ${queuedForSlot('work', 'work_run', now)} AS queued, ${takenBesideSlots(sql`work.id`)} AS beside_slots
       FROM ${workUnits} AS work
       -- Looked up per row, as existsPerRow does: joined plainly, a claim can read the Runs of every Workspace.
       CROSS JOIN LATERAL (SELECT * FROM ${runs} AS own_run WHERE own_run.id = work.run_id OFFSET 0) AS work_run
@@ -892,6 +893,12 @@ export const inTeams = (_tx: Pick<Transaction, 'select'>, teamId: AnyPgColumn, i
 
 /** Who asked for the Run, of a query that reads `runs`. */
 export const runRequester = sql<string | null>`${runs.triggerJson}->'metadata'->>'requestedByUserId'`
+
+export const requesterOf = (tx: Pick<Transaction, 'select'>, runId: string) =>
+  Effect.map(
+    tx.select({ requester: runRequester }).from(runs).where(eq(runs.id, runId)).limit(1),
+    ([run]) => run?.requester ?? null
+  )
 
 export const requestedBy = (tx: Pick<Transaction, 'select'>, runId: AnyPgColumn, userId: string) =>
   exists(

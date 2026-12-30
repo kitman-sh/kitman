@@ -48,7 +48,11 @@ interface RepoTokensValue {
   readonly remove: (ref: RepoTokenRef) => Effect.Effect<void, Error>
   /** Forgets the tokens a removed repository kept to have its checkpoint refs deleted, once none is left. */
   readonly forgetUnused: Effect.Effect<void, Error>
-  /** The token entered for the repository and purpose, or only when it ended. For Kitman's own use: no route returns it. */
+  /**
+   * The token entered for the repository and purpose, or only when it ended. For Kitman's own use: no route returns it.
+   * GitLab is asked about an agent's each time, and one that may do more than an agent may fails: it may have been
+   * entered before Kitman refused those.
+   */
   readonly entered: (
     binding: RepoBindingRow,
     purpose: RepoTokenPurpose
@@ -121,6 +125,29 @@ export const RepoTokensLive = Layer.effect(
         metadata: { repository: `${binding.owner}/${binding.name}`, purpose }
       })
 
+    /** When `token` ends, and the connection GitLab was asked through, unless GitLab says it does not fit `purpose`. */
+    const checked = (binding: RepoBindingRow, purpose: RepoTokenPurpose, token: Redacted.Redacted<string>, now: Date) =>
+      Effect.gen(function* () {
+        const connection = yield* bindingForgeConnection(db, binding)
+
+        if (connection === undefined)
+          return yield* new BadRequestError(`Connect GitLab at ${binding.host} before entering a token`)
+
+        const { host, tls } = forgeConnectionSettings(connection)
+        const fetch = yield* forgeFetch('gitlab', tls)
+        const reaching = (value: string) => forgeProvider({ forge: 'gitlab', host, token: value }, fetch)
+
+        const { expiresAt } = yield* checkEnteredToken(
+          {
+            connection: reaching((yield* connections.access(connection)).token),
+            entered: reaching(Redacted.value(token))
+          },
+          { repository: binding, purpose, now }
+        )
+
+        return { connection, expiresAt }
+      })
+
     return RepoTokens.of({
       list: ref =>
         Effect.gen(function* () {
@@ -137,23 +164,8 @@ export const RepoTokensLive = Layer.effect(
 
           if (binding.provider !== 'gitlab') return yield* new BadRequestError('Only a GitLab repository takes a token')
 
-          const connection = yield* bindingForgeConnection(db, binding)
-
-          if (connection === undefined)
-            return yield* new BadRequestError(`Connect GitLab at ${binding.host} before entering a token`)
-
-          const { host, tls } = forgeConnectionSettings(connection)
-          const fetch = yield* forgeFetch('gitlab', tls)
-          const reaching = (token: string) => forgeProvider({ forge: 'gitlab', host, token }, fetch)
           const now = yield* currentDate
-
-          const { expiresAt } = yield* checkEnteredToken(
-            {
-              connection: reaching((yield* connections.access(connection)).token),
-              entered: reaching(Redacted.value(input.token))
-            },
-            { repository: binding, purpose: input.purpose, now }
-          )
+          const { connection, expiresAt } = yield* checked(binding, input.purpose, input.token, now)
 
           const owned = { workspaceId: binding.workspaceId, repoBindingId: binding.id, purpose: input.purpose }
 
@@ -206,10 +218,14 @@ export const RepoTokensLive = Layer.effect(
 
           if (row === undefined) return undefined
 
-          if (row.endsAt !== null && row.endsAt <= (yield* currentDate))
-            return { token: undefined, endedAt: row.endsAt }
+          const now = yield* currentDate
 
-          return { token: yield* keyring.open(row, repoTokenContext(row)) }
+          if (row.endsAt !== null && row.endsAt <= now) return { token: undefined, endedAt: row.endsAt }
+          const token = yield* keyring.open(row, repoTokenContext(row))
+
+          if (purpose === 'agent') yield* checked(binding, purpose, token, now)
+
+          return { token }
         })
     })
   })

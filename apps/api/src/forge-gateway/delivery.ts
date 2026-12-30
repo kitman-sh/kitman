@@ -40,7 +40,7 @@ const operationNeeds: Record<Operation, readonly Need[]> = {
   set_draft_state: ['setDraft', 'threads.get', 'branchHead'],
   publish_check: ['checks.report', 'checks.list'],
   set_change_request_state: ['threads.update', 'threads.get', 'branchHead'],
-  enqueue_merge_queue: ['enqueueMerge', 'isQueued', 'threads.get', 'branchHead'],
+  enqueue_merge_queue: ['enqueueMerge', 'queueEntry', 'threads.get', 'branchHead'],
   delete_merged_branch: ['deleteBranch', 'threads.get', 'branchHead'],
   merge_intermediate: ['threads.merge', 'threads.get', 'branchHead', 'commits.get'],
   merge_final: ['threads.merge', 'threads.get', 'branchHead', 'commits.get']

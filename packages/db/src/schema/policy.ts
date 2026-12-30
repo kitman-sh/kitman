@@ -23,7 +23,7 @@ export const policyBlocks = pgTable(
     blockedAt: timestamp('blocked_at').notNull()
   },
   table => [
-    check('policy_blocks_policy_check', sql`${table.policy} IN ('webSearch')`),
+    check('policy_blocks_policy_check', sql`${table.policy} IN ('webSearch', 'subscriptions')`),
     check('policy_blocks_level_check', sql`${table.teamId} IS NULL OR ${table.runId} IS NULL`),
     uniqueIndex('policy_blocks_workspace_uidx')
       .on(table.workspaceId, table.policy)

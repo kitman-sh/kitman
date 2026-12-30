@@ -40,6 +40,21 @@ export const BaseSync = Schema.Union([
 
 export type BaseSync = typeof BaseSync.Type
 
+/** What a sync that settles nothing did: `unsettled` says what an agent would have to settle, the branch as it was. */
+export const CleanBaseSync = Schema.Union([
+  Schema.Struct({ ...UpToDate.fields, ...reported }),
+  Schema.Struct({ ...merged, catchUp: Schema.optionalKey(CatchUp), ...reported }),
+  Schema.Struct({
+    status: Schema.Literal('unsettled'),
+    /** The files that conflict; empty when the merge was clean and the repository's `after-merge` command failed. */
+    files: Schema.Array(Schema.String),
+    reason: Schema.String,
+    ...reported
+  })
+])
+
+export type CleanBaseSync = typeof CleanBaseSync.Type
+
 const afterMerge =
   "One thing comes before any answer of merged, a clean merge included, and stopping above means stopping after it: before you answer merged, run the `after-merge` command the note names, if it names one, and otherwise what the repository's agent instructions (`AGENTS.md` or `CLAUDE.md`, already in your context) name for after merging the target branch, and read the section that line links when it names no command. Regenerate this branch's database migrations on top of the target's when it adds one, and regenerate each generated file whose source the merge changed, such as API contracts, with the command those instructions name. Do not search the repository for these steps: when the instructions name none, there are none. Leave what that changes in the workspace: Kitman commits it."
 
@@ -53,6 +68,24 @@ const prompt = (target: string) =>
   ]
     .concat(afterMerge)
     .join('\n\n')
+
+const leavingPrompt = (target: string) =>
+  `Kitman tried to merge \`origin/${target}\` into this branch and says what came of it in a note after this brief. Settle nothing and change no file. Answer unsettled, with the files the note names and why, and stop: Kitman then drops the merge, and another Run settles it.`
+
+/**
+ * Merges the target branch's head into the Run's branch as `syncBase` does, but only when nothing has to be settled: it
+ * starts no agent, and an `unsettled` merge, one that conflicts or whose `after-merge` command failed, is dropped and
+ * pushes nothing. For a Run on a branch others work from, whose conflicts are settled elsewhere and checked first.
+ */
+export const syncBaseCleanly = (name: string, options: { readonly agent: string; readonly target?: string }) =>
+  agentWorkAs(syncDeferred, name, {
+    agent: options.agent,
+    // Read only by the agent a Runner from before `leavesConflicts` starts.
+    prompt: leavingPrompt(options.target ?? 'HEAD'),
+    output: CleanBaseSync,
+    mergeTarget: options.target ?? 'HEAD',
+    leavesConflicts: true
+  })
 
 /**
  * Merges the target branch's head into the Run's branch, so a review sees what will merge and a conflict is met while

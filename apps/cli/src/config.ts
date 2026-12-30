@@ -1,7 +1,7 @@
 import { guard } from '@kitman/core/schema'
 import { createId } from '@kitman/core/id'
 import { decodeJsonString, encodePrettyJsonString } from '@kitman/core/json'
-import type { UserAgentPreferences as UserAgentPreferencesValue } from '@kitman/core'
+import { RunnerExecutionBackend, type UserAgentPreferences as UserAgentPreferencesValue } from '@kitman/core'
 import { UserAgentPreferences } from '@kitman/core/agent-environment'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -10,6 +10,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
+import * as Schema from 'effect/Schema'
 import { CliError } from './errors'
 
 const UserAgentPreferencesValidator = guard(UserAgentPreferences)
@@ -155,10 +156,23 @@ export const stepFittingSkillsFromEnv = Config.String('KITMAN_STEP_FITTING_SKILL
   )
 )
 
+/** KITMAN_STEP_LOGIN_FILE, the subscription login the agent's Harness runs on. */
+export const stepLoginFileFromEnv = Config.String('KITMAN_STEP_LOGIN_FILE').pipe(
+  Config.option,
+  Effect.map(Option.getOrUndefined)
+)
+
 /** Whether a Runner launched the agent tool-less: `KITMAN_STEP_TOOLS=output`. */
 export const stepOutputOnlyFromEnv = Config.String('KITMAN_STEP_TOOLS').pipe(
   Config.option,
   Effect.map(tools => Option.getOrUndefined(tools) === 'output')
+)
+
+/** KITMAN_STEP_SANDBOX, what a Runner started the agent's Step in. */
+export const stepSandboxFromEnv = Config.String('KITMAN_STEP_SANDBOX').pipe(
+  Config.option,
+  Effect.map(Option.flatMap(Schema.decodeUnknownOption(RunnerExecutionBackend))),
+  Effect.map(Option.getOrUndefined)
 )
 
 /** KITMAN_MCP_CREDENTIAL_NAME, when set. */
@@ -201,6 +215,36 @@ export const runnerReleaseChannelPath = (runnerId: string) => configFile(`runner
 
 /** The deploys this machine accepts; Kitman can only read what its Runner reports of it. */
 export const acceptedDeploysPath = configFile('accepted-deploys.json')
+
+/** What this machine noted of the Pairing Code it is joining with. */
+export const joiningPath = configFile('joining.json')
+
+/** The one Runner a pod is, with its credential. */
+export const runnerPodIdentityPath = configFile('runner-pod.json')
+
+/** Present once a pod's first check passed. */
+export const runnerPodCheckedPath = configFile('runner-pod-checked.json')
+
+/** The hashes of the pairing codes Kitman refused a pod, each with why. */
+export const refusedPairingCodesPath = configFile('refused-pairing-codes.json')
+
+/** What this machine had before its first Runner joined it. */
+export const joinedPath = configFile('joined.json')
+
+/** Notes of the Runners `kitman runner remove` has begun to remove, by id. */
+export const removingRunnersDir = configFile('removing-runners')
+
+/** What each Runner that started on this machine noted of itself, by id. */
+export const startedRunnersDir = configFile('started-runners')
+
+/** The Runners `directory` has a `<runnerId>.json` of. */
+export const runnersNotedIn = (directory: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const files = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []))
+
+    return files.flatMap(file => /^([\w-]+)\.json$/u.exec(file)?.[1] ?? [])
+  })
 
 /** Present for a Runner that this machine keeps to deploys, whatever role Kitman says it has. */
 export const deployOnlyRunnerPath = (runnerId: string) => configFile(`deploy-only-runners/${runnerId}`)

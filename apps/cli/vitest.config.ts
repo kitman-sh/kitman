@@ -25,6 +25,9 @@ export default defineConfig({
     hookTimeout: 600_000,
     exclude: [...configDefaults.exclude, ...(runsRealVmTests ? [] : [realVmTests])],
     setupFiles: ['@kitman/mcp/code-mode.test-setup'],
-    globalSetup: ['./src/shared-images.test-global-setup.ts']
+    globalSetup: [
+      ...(runsRealVmTests ? ['./src/real-vm-turn.test-global-setup.ts'] : []),
+      './src/shared-images.test-global-setup.ts'
+    ]
   }
 })

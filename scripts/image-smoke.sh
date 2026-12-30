@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Starts a release's api, worker, web and migrate images against a disposable Postgres, and its site and Environment images,
-# on this machine's architecture:
-#   scripts/image-smoke.sh <api image> <worker image> <web image> <site image> <migrate image> <environment image>
+# Starts a release's api, worker, web and migrate images against a disposable Postgres, and its site, Environment and Runner
+# images, on this machine's architecture:
+#   scripts/image-smoke.sh <api image> <worker image> <web image> <site image> <migrate image> <environment image> <runner image>
 # Run it from the checkout the images were built from, after `bun install`. It needs docker.
 set -euo pipefail
 
-[ "$#" = 6 ] || { echo "usage: scripts/image-smoke.sh <api> <worker> <web> <site> <migrate> <environment>" >&2; exit 2; }
-api="$1" worker="$2" web="$3" site="$4" migrate="$5" environment="$6"
+[ "$#" = 7 ] || { echo "usage: scripts/image-smoke.sh <api> <worker> <web> <site> <migrate> <environment> <runner>" >&2; exit 2; }
+api="$1" worker="$2" web="$3" site="$4" migrate="$5" environment="$6" runner="$7"
 
 case "$(uname -m)" in
   x86_64) arch=amd64 ;;
@@ -21,11 +21,11 @@ network="kitman-smoke-$$"
 cleanup() {
   local status=$?
   if [ "$status" -ne 0 ]; then
-    for container in api worker web site environment; do
+    for container in api worker web site environment runner; do
       docker container inspect "${network}-${container}" >/dev/null 2>&1 && docker logs --tail 50 "${network}-${container}" 2>&1
     done
   fi
-  docker rm -f -v "${network}-postgres" "${network}-api" "${network}-worker" "${network}-web" "${network}-site" "${network}-environment" >/dev/null 2>&1 || true
+  docker rm -f -v "${network}-postgres" "${network}-api" "${network}-worker" "${network}-web" "${network}-site" "${network}-environment" "${network}-runner" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null 2>&1 || true
   rm -rf "$work"
   exit "$status"
@@ -69,6 +69,17 @@ check_environment() {
   docker exec "${network}-environment" sh -ec 'docker run --rm "$1" true; git lfs version; mise --version' sh "$alpine" \
     || fail "docker, git lfs or mise failed in the environment image"
   echo "image-smoke: environment tools passed"
+}
+
+check_runner() {
+  # As deploy/kubernetes runs it, with no pairing code yet.
+  docker run -d --name "${network}-runner" --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --tmpfs /tmp --tmpfs /run/kitman:mode=1777 --tmpfs /home/kitman:mode=1777 \
+    -e KITMAN_POD_NAME=kitman-runner-0 -e KITMAN_API_URL=http://localhost:3000 "$runner" >/dev/null
+  wait_for "runner waits for a pairing code" sh -c 'docker logs "$1" 2>&1 | grep -q "no pairing code under 0"' sh "${network}-runner"
+  docker exec "${network}-runner" sh -ec 'herdr-core --version; git lfs version; kitman --version' \
+    || fail "herdr-core, git lfs or kitman failed in the runner image"
+  echo "image-smoke: runner tools passed"
 }
 
 check_api() {
@@ -140,6 +151,8 @@ pids+=("$!") names+=("app-stack")
 pids+=("$!") names+=("site")
 ( set -euo pipefail; check_environment ) &
 pids+=("$!") names+=("environment")
+( set -euo pipefail; check_runner ) &
+pids+=("$!") names+=("runner")
 
 status=0
 for i in "${!pids[@]}"; do

@@ -1,4 +1,10 @@
-import { environmentNetworkHosts, missingDirectoryOutput, sha256Hex } from '@kitman/core'
+import {
+  environmentNetworkHosts,
+  missingDirectoryOutput,
+  type PushedImage,
+  sha256Hex,
+  type SizedWork
+} from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { networkHostsOverlap } from '@kitman/core/network-host'
 import * as Clock from 'effect/Clock'
@@ -33,10 +39,12 @@ import { type OutputSink, type ProcessResult, timedOut, timedOutAfter, withNotes
 import { refusedHostLine, refusedHostsSummary } from './egress/refusal'
 import {
   CheckEnvironmentLost,
+  CheckRanOutOfMemory,
   endedBy,
   environmentRoot,
   environmentShell,
   lost,
+  type ObservedCommand,
   transferTimeout
 } from './environment-shell'
 import {
@@ -55,7 +63,10 @@ import type { EnvironmentSecrets } from './egress/policy'
 import { type EnvironmentSecretRefusal, secretsNotInHeader, secretsPerhapsNotInHeader } from './egress/secret-refusals'
 import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
+import { certificateSecret } from './environment/environment-builds'
 import { environmentBundle } from './environment/environment-trust'
+import { followSecrets, policyRetries } from './environment/follow-secrets'
+import { setupCommandName, sizedWork } from './environment/reported-size'
 import { RunningPostgres, type Snapshot, type SnapshotContent } from './environment-snapshots'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
 import type { ListedHosts } from './network-host-watch'
@@ -74,7 +85,7 @@ import { verificationBudget, type VerificationBudget } from './resource-budget'
 import { workUnitVariable } from './step-processes'
 import { tempDirectoryScoped } from './temp-directory'
 
-export { CheckEnvironmentLost }
+export { CheckEnvironmentLost, CheckRanOutOfMemory }
 
 /** What a command changed in its Environment is not in the Runner's worktree, which is as it was. */
 export class ChangeNotBroughtBack extends Data.TaggedError('ChangeNotBroughtBack')<{ readonly reason: string }> {
@@ -246,6 +257,8 @@ export type EnvironmentCall = {
   readonly stall?: StallBound | undefined
   /** The Secrets whose references `env` holds, which Egress swaps while the script runs, as each change has them. */
   readonly secrets?: SubscriptionRef.SubscriptionRef<EnvironmentSecrets> | undefined
+  /** The files of a Docker configuration directory that this script alone uses, by their path in it. */
+  readonly dockerConfig?: Readonly<Record<string, string>> | undefined
 }
 
 const root = environmentRoot
@@ -364,6 +377,8 @@ const makingOf = (
         size.memory,
         // The commands' variables name it, so none may carry on in an Environment without it.
         environmentBundle,
+        // Its Docker builds are offered it from the start, or not at all.
+        certificateSecret,
         allowed.toSorted(),
         privateHosts.toSorted(),
         blocked.map(({ host, level }) => `${host} ${level}`).toSorted()
@@ -379,7 +394,7 @@ const commonDirOf = (clone: string) =>
   })
 
 /** The Git LFS objects of the commits the checks are at that the Runner's clone holds, and where it has them. */
-const lfsObjectsHeld = ({ clone, commits }: CheckRepository) =>
+export const lfsObjectsHeld = ({ clone, commits }: CheckRepository) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -403,7 +418,7 @@ type LfsObjects = Effect.Success<ReturnType<typeof lfsObjectsHeld>>
  * A bare repository in `directory` with nothing but what the checks need of `clone`: no tag, stash or branch that may be
  * another Run's.
  */
-const packRepository = (
+export const packRepository = (
   { clone, commits, branches }: CheckRepository,
   lfsObjects: LfsObjects,
   directory: string,
@@ -466,7 +481,7 @@ const resetHard = `GIT_LFS_SKIP_SMUDGE=1 git reset --quiet --hard "$revision"
 if [ -d .git/lfs ]; then git lfs checkout >/dev/null; fi`
 
 /** Adds what the repository $1 has to $2, which gets its refs. */
-const addRepository = `set -e
+export const addRepository = `set -e
 cp -alf "$1/objects/." "$2/objects/"
 if [ -d "$1/lfs" ]; then
   mkdir -p "$2/lfs"
@@ -489,7 +504,7 @@ git clean -ffdq`
  * replaces an object's file and never writes in it. One a snapshot has is moved to that commit, and keeps what git
  * ignores there; its index saves reading each file that stays the same.
  */
-const checkOut = `set -e
+export const checkOut = `set -e
 revision=$3 prepared=
 if [ -d "$2/.git" ]; then
   prepared=yes
@@ -510,7 +525,7 @@ ${resetHard}
 if [ -n "$prepared" ]; then git clean -ffdq; fi`
 
 /** The most of a change that is brought back. */
-const largestPatch = 100 * 1024 * 1024
+export const largestPatch = 100 * 1024 * 1024
 
 /**
  * Git over the files of the checkout $1 with the repository $3 and an index in $4, which nothing a command does to its
@@ -534,9 +549,9 @@ untracked >"$change/before"`
  * Writes what changed since as a patch to $4/patch, and prints its size. Without what was there before, what git
  * ignores, and repositories nested in the checkout, whose names end in a slash. A submodule is at the commit the
  * command staged for it, if any, and is gone when its directory is. `git add` would move one to the commit checked out
- * in it.
+ * in it. A file is gone when something git holds nothing of, such as a FIFO, is in its place, as `git add` refuses it.
  */
-const writeChange = `set -e
+export const writeChange = `set -e
 ${changeGit}
 GIT_DIR=$checkout/.git git ls-files -z --stage >"$change/staged" 2>/dev/null || cp "$change/entries" "$change/staged"
 submodules() { LC_ALL=C grep -az '^160000 [0-9a-f]* 0' || :; }
@@ -552,6 +567,10 @@ submodules_as_staged() {
   change_git update-index -z --index-info <"$change/submodules"
 }
 submodules_as_staged
+change_git ls-files -z | xargs -0r sh -c '
+  for path; do
+    if [ -e "$path" ] && ! [ -L "$path" ] && ! [ -f "$path" ] && ! [ -d "$path" ]; then printf "%s\\0" "$path"; fi
+  done' sh | change_git update-index -z --force-remove --stdin
 untracked >"$change/after"
 {
   printf '.\\0'
@@ -570,6 +589,21 @@ stat -c %s "$change/patch"`
 const runScript = `mkdir -p "$3/files" "$3/tmp" || exit 1
 cd -- "$2" 2>/dev/null || { printf %s "$4"; exit 127; }
 exec sh -c "$1"`
+
+/** Where the script that is given one has its Docker configuration. */
+const dockerConfigPath = `${environmentRoot}/docker-config`
+
+/** Makes the directory $1 of the files that follow, each as its path and what it holds. */
+const writeFiles = `set -e
+umask 077
+directory=$1
+shift
+rm -rf "$directory"
+while [ $# -gt 0 ]; do
+  mkdir -p "$(dirname -- "$directory/$1")"
+  printf %s "$2" >"$directory/$1"
+  shift 2
+done`
 
 /** Prints the numbers of the processes that `$1`, a Work Unit's or check's id, started. */
 const markedProcesses = `marked() {
@@ -664,11 +698,14 @@ const dockerKinds = [
 
 const dockerTimeout = '2 minutes'
 
+/** How long a command may take to say how it ended once it was stopped. */
+const stoppedCommandTime = '10 seconds'
+
+/** Past the end of any output, so that only how a command ended is read. */
+const pastOutput = 2 ** 40
+
 /** How long a snapshot's Postgres may take to answer before a new one is started instead. */
 const sparePostgresTime = '10 seconds'
-
-/** Until an Environment's network is changed, a host just blocked is still reached. */
-const networkRetries = Schedule.min([Schedule.exponential('200 millis'), Schedule.spaced('10 seconds')])
 
 /** Go's words for a connection that Egress closed, by the host it was for. */
 const refusedConnection = /"https?:\/\/([^/"\s:]+)[^"\s]*": (?:read tcp \S+: read: connection reset by peer|EOF)/gu
@@ -814,11 +851,13 @@ export type CheckEnvironment = {
 export type EnvironmentResult = ProcessResult & {
   /** How long it ran in all, when an earlier attempt started it. */
   readonly ranMillis?: number
+  /** What a script with a `dockerConfig` pushed, as Egress saw it. */
+  readonly pushedImages?: readonly PushedImage[]
 }
 
 type HostError = Effect.Error<ReturnType<typeof gitAlone>>
 
-type CheckEnvironmentFailure = CheckEnvironmentLost | ProjectImageRefused | HostError
+type CheckEnvironmentFailure = CheckEnvironmentLost | CheckRanOutOfMemory | ProjectImageRefused | HostError
 
 type HostServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 
@@ -944,10 +983,59 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
     /** Marks of scripts whose processes were let run on. */
     const unreaped = new Set<string>()
     let postgresId: string | undefined
+    /** The Environment last made or taken up. */
+    let latest = spec.left?.environment
     /** One an earlier attempt started, which may be gone. */
     let takenPostgres: string | undefined
     /** Whether Egress may still swap what an earlier attempt's script held. */
     let mayHoldSecrets = spec.left !== undefined
+
+    /** What of the Verification runs as `name`, when it is run again with more memory once it runs out of that. */
+    const runAgainWithMore = (name: string | undefined) =>
+      spec.work.kind === 'after_merge' || spec.work.kind === 'preparation'
+        ? undefined
+        : (sizedWork({ work: spec.work, name }) ?? { kind: 'setup' as const })
+
+    const setupWork = runAgainWithMore(setupCommandName)
+
+    const ranOutOfMemory = (work: SizedWork, images: readonly PushedImage[] = []) =>
+      new CheckRanOutOfMemory({
+        work,
+        memoryMib: environmentSize(spec.budget).memory * 1024,
+        ...(images.length === 0 ? undefined : { images })
+      })
+
+    const vmRanOutOfMemory = Effect.suspend(() =>
+      latest === undefined
+        ? Effect.succeed(false)
+        : Effect.map(environments.vmLoss(latest), loss => loss === 'out_of_memory')
+    )
+
+    /** Has a VM that the machine ended for memory while `running` be that, and no lost Environment. */
+    const unlessVmRanOutOfMemory =
+      (work: SizedWork | undefined, pushed: Effect.Effect<readonly PushedImage[]> = Effect.succeed([])) =>
+      <A, E, R>(running: Effect.Effect<A, E, R>) =>
+        Effect.tapError(running, error =>
+          Effect.gen(function* () {
+            if (!(error instanceof CheckEnvironmentLost) || error.engineAway === true) return
+
+            if (work !== undefined && (yield* vmRanOutOfMemory)) return yield* ranOutOfMemory(work, yield* pushed)
+          })
+        )
+
+    /** The images what ran with `dockerConfig` pushed, as Egress saw it. */
+    const imagesPushed = (dockerConfig: EnvironmentCall['dockerConfig']): Effect.Effect<readonly PushedImage[]> =>
+      Effect.suspend(() =>
+        dockerConfig === undefined || latest === undefined
+          ? Effect.succeed([])
+          : engine.pushedImages(latest).pipe(
+              // The images are pushed whether or not Kitman learns of them.
+              Effect.tapError(({ message }) =>
+                Effect.logWarning('pushed_images_not_read', { environment: latest, reason: message })
+              ),
+              Effect.orElseSucceed(() => [])
+            )
+      )
 
     const refusedPullNow = (output: string) =>
       Effect.map(network, ({ allowed, privateHosts = [] }) => refusedPull(output, [...allowed, ...privateHosts]))
@@ -978,7 +1066,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           Effect.tapError(({ message }) =>
             Effect.logWarning('check_environment_network_not_changed', { environment, reason: message })
           ),
-          Effect.retry({ while: ({ _tag }) => _tag !== 'EnvironmentLost', schedule: networkRetries })
+          Effect.retry({ while: ({ _tag }) => _tag !== 'EnvironmentLost', schedule: policyRetries })
         )
       ).pipe(Effect.ignore)
     }
@@ -993,32 +1081,6 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           Effect.tap(() => Effect.sync(() => (mayHoldSecrets = isHolding)))
         )
       })
-
-    /** Gives Egress, which has `applied`, each change of `secrets`, trying the newest again until it is taken. */
-    const followSecrets = (
-      environment: string,
-      secrets: SubscriptionRef.SubscriptionRef<EnvironmentSecrets>,
-      applied: EnvironmentSecrets
-    ) => {
-      let held = applied
-
-      const applyNewest = Effect.gen(function* () {
-        const newest = yield* SubscriptionRef.get(secrets)
-
-        if (newest === held) return
-        yield* engine.setSecrets(environment, newest)
-        held = newest
-      })
-
-      return Stream.runForEach(SubscriptionRef.changes(secrets), () =>
-        applyNewest.pipe(
-          Effect.tapError(({ message }) =>
-            Effect.logWarning('check_environment_secrets_not_changed', { environment, reason: message })
-          ),
-          Effect.retry({ while: ({ _tag }) => _tag !== 'EnvironmentLost', schedule: networkRetries })
-        )
-      ).pipe(Effect.ignore)
-    }
 
     /** What Egress refused of a script that began at `since` because of a Secret, by `until` if that is over. */
     const refusedSince = (environment: string, since: number, until = Infinity) =>
@@ -1108,9 +1170,13 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         return environment
       })
 
-    /** Whether the Engine or Egress is away, which says nothing of the snapshot an Environment started from. */
-    const mayPass = (error: CheckEnvironmentLost) =>
-      error.engineAway === true ? Effect.succeed(true) : Effect.map(egressStart, start => start === undefined)
+    /** Whether what ended an Environment says nothing of the snapshot it started from. */
+    const isNotTheSnapshots = (error: CheckEnvironmentLost) =>
+      Effect.gen(function* () {
+        if (error.engineAway === true || (yield* egressStart) === undefined) return true
+
+        return setupWork !== undefined && (yield* vmRanOutOfMemory)
+      })
 
     /** Makes one, from a snapshot when `startsFrom` has one for it. */
     const newlyMade = (startsFrom: OfferedSnapshots | undefined) =>
@@ -1149,7 +1215,13 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               { workUnitId: spec.work.id, kind: spec.work.kind },
               Effect.map(made, environment => environment.id)
             )
-            .pipe(Effect.tap(environment => Effect.forkScoped(followNetwork(environment, newest))))
+            .pipe(
+              Effect.tap(environment => {
+                latest = environment
+
+                return Effect.forkScoped(followNetwork(environment, newest))
+              })
+            )
 
         const readied = (environment: string, from?: Snapshot) =>
           Effect.gen(function* () {
@@ -1188,7 +1260,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           }).pipe(
             Effect.catchTag('CheckEnvironmentLost', error =>
               Effect.gen(function* () {
-                if (yield* mayPass(error)) return yield* error
+                if (yield* isNotTheSnapshots(error)) return yield* error
 
                 if (restored !== undefined) yield* environments.discard(restored)
 
@@ -1493,9 +1565,15 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
     const checks: CheckEnvironment = {
       refuseWithoutDocker: needing =>
-        project === undefined ? Effect.void : preparing(refuseWithoutDocker(project, needing, dockerAnswers)),
+        project === undefined
+          ? Effect.void
+          : refuseWithoutDocker(project, needing, dockerAnswers).pipe(unlessVmRanOutOfMemory(setupWork), preparing),
       startChange: worktree =>
-        onChange(worktree, startChange, reason => new ChangeNotStarted({ reason })).pipe(Effect.asVoid, preparing),
+        onChange(worktree, startChange, reason => new ChangeNotStarted({ reason })).pipe(
+          Effect.asVoid,
+          unlessVmRanOutOfMemory(setupWork),
+          preparing
+        ),
       bringChange: worktree =>
         Effect.gen(function* () {
           const { environment, patch, said } = yield* onChange(
@@ -1520,13 +1598,13 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               ({ message }) => new ChangeNotBroughtBack({ reason: `its patch does not apply: ${message}` })
             )
           )
-        }).pipe(preparing),
-      postgres: runningPostgres,
+        }).pipe(unlessVmRanOutOfMemory(runAgainWithMore(undefined)), preparing),
+      postgres: id => unlessVmRanOutOfMemory(setupWork)(runningPostgres(id)),
       checkOut: worktree =>
         checkedOut(worktree).pipe(
           Effect.catchTag('CheckEnvironmentLost', error =>
             Effect.gen(function* () {
-              if (untried === undefined || (yield* mayPass(error))) return yield* error
+              if (untried === undefined || (yield* isNotTheSnapshots(error))) return yield* error
               yield* untried.unusable(error.reason)
               yield* startOver(environments.discard)
               yield* checkedOut(worktree)
@@ -1540,6 +1618,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               return used
             })
           ),
+          unlessVmRanOutOfMemory(setupWork),
           preparing
         ),
       leaveSnapshot: preparing(leaveSnapshot),
@@ -1571,6 +1650,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
         Effect.gen(function* () {
           const path = yield* Path.Path
           const environment = yield* opened
+          const work = runAgainWithMore(call.name)
           const checkout = yield* checkoutOf(worktree)
           const directory = path.relative(worktree, call.cwd)
 
@@ -1581,6 +1661,9 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               return yield* new CheckEnvironmentLost({ reason: 'the Postgres of its checks is gone' })
 
             const noted = { checkout: checkout.number, processesId: call.processesId, reaped: call.reaped }
+
+            if (call.dockerConfig !== undefined)
+              yield* own(environment, writeFiles, dockerConfigPath, ...Object.entries(call.dockerConfig).flat())
 
             if (!call.usesDocker) return noted
             yield* dockerReady(environment)
@@ -1634,6 +1717,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               env: {
                 ...(isTrusting ? certificateVariables(environmentBundle) : undefined),
                 ...call.env,
+                ...(call.dockerConfig === undefined ? undefined : { DOCKER_CONFIG: dockerConfigPath }),
                 KITMAN_RUN_FILES_DIR: `${scratchPath(place.number)}/files`,
                 TMPDIR: `${scratchPath(place.number)}/tmp`
               }
@@ -1702,13 +1786,31 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             secrets === undefined || startedAt === undefined || started.ended
               ? followed
               : Effect.gen(function* () {
-                  yield* Effect.forkScoped(followSecrets(environment, secrets, given))
+                  yield* Effect.forkScoped(followSecrets(engine, environment, { secrets, applied: given }))
                   yield* Effect.forkScoped(stopOnceNotInHeader(startedAt))
 
                   return yield* followed
                 }).pipe(Effect.scoped)
 
           const over = yield* ranTooLong ? stoppedBefore : followedWithSecrets
+
+          if (work !== undefined && over.exitCode !== 0) {
+            // What waits for a process the kernel ended may never end by itself.
+            if (over.exitCode === undefined) yield* own(environment, reap, processesId)
+
+            const { outOfMemory } =
+              over.exitCode === undefined
+                ? yield* observed(command, { from: pastOutput }).pipe(
+                    Effect.timeoutOrElse({
+                      duration: stoppedCommandTime,
+                      orElse: (): Effect.Effect<ObservedCommand> => Effect.succeed(timedOut)
+                    })
+                  )
+                : over
+
+            if (outOfMemory === true) return yield* ranOutOfMemory(work, yield* imagesPushed(call.dockerConfig))
+          }
+
           // An earlier attempt did so already before it went on to a later step.
           const exited = isLast ? yield* unlessEgressStoppedSince(started.egressStart, over) : over
 
@@ -1765,6 +1867,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                 Effect.void
             )
 
+          const pushedImages = yield* imagesPushed(call.dockerConfig)
+
           if (call.reaped) {
             yield* own(environment, reap, processesId)
             yield* copyFiles(environment, scratch, call.filesDir)
@@ -1777,8 +1881,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           // An earlier attempt did so already before it went on to a later step.
           if (started.dockerHeld !== undefined && isLast) yield* emptyDocker(environment, started.dockerHeld)
 
-          return { ...ran, ...ranFor }
-        }).pipe(preparing)
+          return { ...ran, ...ranFor, ...(pushedImages.length === 0 ? undefined : { pushedImages }) }
+        }).pipe(unlessVmRanOutOfMemory(runAgainWithMore(call.name), imagesPushed(call.dockerConfig)), preparing)
     }
 
     return checks

@@ -1,8 +1,9 @@
 import { changeRequests, runs, stepAttempts } from '@kitman/db'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject } from '@kitman/core/runtime-type'
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { isBranchSync } from './branch-sync-records'
 import type { KitmanDbValue } from './db'
 import { liveStepAttempt } from './steering'
 import { unsettledStatuses } from './program-run/shared'
@@ -74,6 +75,7 @@ export const reviewRecipient = (db: KitmanDbValue, changeRequestId: string, now:
                 and(
                   eq(runs.repoBindingId, writes.repoBindingId),
                   eq(runs.branch, writes.branch),
+                  sql`NOT ${isBranchSync}`,
                   inArray(runs.status, [...unsettledStatuses])
                 )
               )

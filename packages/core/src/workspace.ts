@@ -220,7 +220,9 @@ export const PairingRedeem = Schema.Struct({
   code: Schema.String,
   publicKey: Schema.optionalKey(RunnerCredentialProvisionInput.fields.publicKey),
   /** The only role the machine joins with: a code for a Runner with another is refused, unspent. */
-  role: RunnerCreate.fields.role
+  role: RunnerCreate.fields.role,
+  /** What the code's Runner runs its work in from now on, set as the person who minted the code. */
+  sandbox: Schema.optionalKey(Schema.Literal('vm'))
 })
 
 /** The credentials `kitman login` stores, for the person and Workspace the code was minted for. */

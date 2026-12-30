@@ -18,6 +18,11 @@ export const MeasureSource = Schema.Union([Schema.Literal('recorded'), CatalogMe
 
 export type MeasureSource = typeof MeasureSource.Type
 
+/** Why a measure shows no value: `MeasureNoValue` in `@kitman/core`, which the domain may not import. */
+export const MeasureNoValue = Schema.Literals(['unrecorded', 'no_change', 'awaiting_schedule', 'overdue', 'hidden'])
+
+export type MeasureNoValue = typeof MeasureNoValue.Type
+
 export const MeasureName = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(120))
 
 export const MeasureNumber = Schema.Finite

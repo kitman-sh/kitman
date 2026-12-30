@@ -1,6 +1,14 @@
 import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import type { HarnessProviders, HeldBackWork, ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
+import {
+  loginNeeds,
+  type BuildArchitecture,
+  type HarnessProviders,
+  type HeldBackWork,
+  type ProjectPlatform,
+  type VmLogins,
+  type WorkUnitClaimInput
+} from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, asc, eq, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
@@ -11,6 +19,7 @@ import { settleAgentStep, type Transaction } from '../program-journal'
 import {
   agentStepCapabilities,
   agentStepNeedColumns,
+  agentStepRunSandbox,
   captureNeed,
   onlineRunnersIn,
   unrunnable,
@@ -63,6 +72,7 @@ type Claimant = TeamReach &
     /** Which of them start in `srt`, where the Runner reports it. */
     readonly harnessesInSrt?: readonly string[]
     readonly harnessProviders?: HarnessProviders
+    readonly vmLogins?: VmLogins | undefined
     readonly sandboxBackends: readonly string[]
     /** The Runner benchmarks a measure. */
     readonly measures: boolean
@@ -80,6 +90,8 @@ type Claimant = TeamReach &
     readonly bringsUpSurfaces?: boolean
     /** The Runner takes `capture` Steps. */
     readonly takesCaptures?: boolean
+    /** The Runner reads what a change does to the Repository Profile. */
+    readonly readsProfileChanges?: boolean
     /** The Runner runs a repository's commands. */
     readonly runsCommands?: boolean
     /** The Runner reads the Repository Profile at a Run's base branch head. */
@@ -88,6 +100,8 @@ type Claimant = TeamReach &
     readonly isolates?: boolean
     /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
     readonly projectPlatforms?: readonly ProjectPlatform[]
+    /** The architecture the Runner reports Docker builds on. */
+    readonly buildArchitecture?: BuildArchitecture
     /** The Runner applies a merged change. */
     readonly appliesChanges?: boolean
     /** The Runner pushes finished work held for a person. */
@@ -120,6 +134,7 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
   'versions',
   'command',
   'profile',
+  'profileChange',
   'isolate',
   'finishedWork'
 ]
@@ -133,6 +148,7 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
   versions: claimant.readsVersions === true,
   command: claimant.runsCommands === true,
   profile: claimant.readsProfiles === true,
+  profileChange: claimant.readsProfileChanges === true,
   isolate: claimant.isolates === true,
   finishedWork: claimant.pushesFinishedWork === true
 })
@@ -146,6 +162,7 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
   profile: readsBaseProfile,
+  profileChange: isNotNull(runVerifications.profileChangeJson),
   isolate: eq(workUnits.resourceClass, 'exclusive'),
   finishedWork: isNotNull(runVerifications.heldWorkJson)
 }
@@ -200,7 +217,8 @@ export interface ClaimOrderStore {
    * is a `resolveRevisions` Step, with `deployOnly` a deploy to a target that names the Runner, and with
    * `unnamedDeployOnly` one to a target that names none. With `withoutChecks` no verify Step, measure or command but
    * `deploy` and those of `carriesOn` is among it, and with `withoutEnvironments` nothing else that needs an Environment
-   * either. With `withoutPrograms` no Run's program is among it. Claim by it with `claimInOrder`.
+   * either. With `withoutPrograms` no Run's program is among it, and with `withoutAgents` no agent Step that needs an
+   * Environment but those of `carriesOn`. Claim by it with `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
@@ -213,6 +231,7 @@ export interface ClaimOrderStore {
         readonly unnamedDeployOnly?: boolean | undefined
         readonly withoutChecks?: boolean | undefined
         readonly withoutPrograms?: boolean | undefined
+        readonly withoutAgents?: boolean | undefined
         readonly carriesOn?: readonly string[] | undefined
         readonly capacitySlot?: string | undefined
       }
@@ -295,6 +314,7 @@ const liveHeads = (
     readonly pool: ResourcePool
     readonly withoutChecks?: boolean | undefined
     readonly withoutPrograms?: boolean | undefined
+    readonly withoutAgents?: boolean | undefined
     readonly carriesOn?: readonly string[] | undefined
   },
   now: Date,
@@ -389,6 +409,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       readsVersions: true,
                       compares: true,
                       bringsUpSurfaces: true,
+                      readsProfileChanges: true,
                       runsCommands: true,
                       readsProfiles: true,
                       isolates: true,
@@ -461,14 +482,35 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
       const waiting = [
         ...captures.map(capture => ({ ...capture, need: captureNeed })),
         ...steps.map(
-          ({ choices, sandbox, appliesChange, usesSurfaces, finishedWork, inRepository, stepPlatform, ...step }) => ({
+          ({
+            choices,
+            sandbox,
+            appliesChange,
+            usesSurfaces,
+            finishedWork,
+            onSubscription,
+            inRepository,
+            stepPlatform,
+            runSandbox,
+            secrets,
+            subscriptionsBlockedBy,
+            ...step
+          }) => ({
             ...step,
             need: {
               kind: 'agent_step',
               choices,
               sandbox,
               capabilities: agentStepCapabilities({ appliesChange, usesSurfaces, finishedWork, inRepository }),
-              projectPlatform: stepPlatform
+              projectPlatform: stepPlatform,
+              ...agentStepRunSandbox({ finishedWork, onSubscription, sandbox, stepPlatform, runSandbox }),
+              ...loginNeeds({
+                requestedByUserId: step.requestedByUserId,
+                secrets,
+                finishedWork,
+                sandbox,
+                subscriptionsBlockedBy
+              })
             } satisfies WorkNeed
           })
         ),

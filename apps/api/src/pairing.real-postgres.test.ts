@@ -577,6 +577,38 @@ contract('Pairing Codes', () => {
     })
   )
 
+  it.live('sets a shared Runner to vm as the admin who minted its code, also over a sandbox set before', () =>
+    Effect.gen(function* () {
+      const admin = yield* person('vm-admin', 'admin')
+      const joined = yield* mint(admin, { kind: 'shared', name: 'vm-builder' })
+      const paired = yield* redeem({ code: joined.code, publicKey: yield* publicKey, sandbox: 'vm' })
+
+      if (!('runnerId' in paired)) return expect.fail('a shared-Runner code redeems for a Runner credential')
+
+      const { runnerId } = paired
+
+      const sandbox = inApp(
+        Effect.flatMap(RunnerService, service => service.get?.(admin, runnerId) ?? Effect.die('RunnerService gets one'))
+      ).pipe(Effect.map(({ settings }) => settings?.sandbox))
+
+      expect(yield* sandbox).toBe('vm')
+
+      yield* inApp(
+        Effect.flatMap(
+          RunnerService,
+          service =>
+            service.updateSettings?.(admin, runnerId, { sandbox: 'srt' }) ??
+            Effect.die('RunnerService updates settings')
+        )
+      )
+
+      const again = yield* mint(admin, { kind: 'runner', runnerId })
+      yield* redeem({ code: again.code, publicKey: yield* publicKey, sandbox: 'vm' })
+
+      expect(yield* sandbox).toBe('vm')
+    })
+  )
+
   it.live('gives a new shared Runner the role its machine asks for, and re-pairs none that has another', () =>
     Effect.gen(function* () {
       const admin = yield* person('deploy-admin', 'admin')

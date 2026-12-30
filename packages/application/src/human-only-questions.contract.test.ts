@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { buildWholeAnswer, createId, mintStepCredential, splitAnswer, type SplitEntry } from '@kitman/core'
+import { JournalStepFailed, journalFailure } from '@kitman/core/run-journal'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
@@ -12,6 +13,7 @@ import {
   runnerReplicas,
   runners,
   runs,
+  stepAttempts,
   teamDeliverySettings,
   teams,
   users
@@ -20,14 +22,20 @@ import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { eq } from 'drizzle-orm'
+import { eq, type SQL, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationError } from './errors'
 import { KitStore, KitStoreLive } from './kit.store'
-import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration } from './program-run.store'
+import {
+  ProgramRunStore,
+  ProgramRunStoreLive,
+  type ClaimedAgentStep,
+  type ClaimedOrchestration
+} from './program-run.store'
+import { carriedBudget, spentTime, withFullBudget } from './program-run/step-budget'
 import { RunService, RunServiceLive, type StepQuestion } from './run.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -218,7 +226,37 @@ contract('Human-only Questions, against Postgres', () => {
     capacitySlot: claimed.lease.capacitySlot
   })
 
-  const agentStep = (options: { readonly task?: string; readonly runTeam?: string; readonly unattended?: boolean }) =>
+  const stepLeaseOf = ({ unit }: ClaimedAgentStep) => ({
+    workUnitId: unit.id,
+    leaseOwnerId: unit.leaseOwnerId ?? '',
+    runnerReplicaId: unit.leaseRunnerReplicaId ?? '',
+    leaseId: unit.leaseId ?? '',
+    attempt: 1,
+    fencingToken: unit.fencingToken ?? '',
+    capacitySlot: unit.capacitySlot ?? ''
+  })
+
+  const claimStep = ProgramRunStore.use(store =>
+    store.claimAgentStep({
+      workspaceId,
+      pool: 'io',
+      teamIds: [teamId, privateTeamId],
+      runnerId,
+      runnerReplicaId: `${runnerId}-replica`,
+      capacitySlot: `slot-${createId()}`,
+      idempotencyKey: createId(),
+      harnesses: ['pi'],
+      defaultHarness: 'pi',
+      sandboxBackends: ['host']
+    })
+  )
+
+  const agentStep = (options: {
+    readonly task?: string
+    readonly runTeam?: string
+    readonly unattended?: boolean
+    readonly timeoutMillis?: number
+  }) =>
     Effect.gen(function* () {
       const runTeam = options.runTeam ?? teamId
 
@@ -280,27 +318,13 @@ contract('Human-only Questions, against Postgres', () => {
             role: 'writer',
             agentId: 'writer',
             prompt: 'Ask',
-            outputSchema: { type: 'object' }
+            outputSchema: { type: 'object' },
+            ...(options.timeoutMillis === undefined ? undefined : { timeoutMillis: options.timeoutMillis })
           })
         )
       )
 
-      const step = yield* run(
-        ProgramRunStore.use(store =>
-          store.claimAgentStep({
-            workspaceId,
-            pool: 'io',
-            teamIds: [teamId, privateTeamId],
-            runnerId,
-            runnerReplicaId: `${runnerId}-replica`,
-            capacitySlot: `slot-${createId()}`,
-            idempotencyKey: createId(),
-            harnesses: ['pi'],
-            defaultHarness: 'pi',
-            sandboxBackends: ['host']
-          })
-        )
-      )
+      const step = yield* run(claimStep)
 
       if (step?.attempt.id !== stepAttemptId || step.unit.leaseId === null || step.unit.fencingToken === null)
         return yield* Effect.die('the agent Step was not claimed')
@@ -316,6 +340,8 @@ contract('Human-only Questions, against Postgres', () => {
       return {
         runId: admitted.id,
         lease,
+        stepAttemptId,
+        stepLease: stepLeaseOf(step),
         ask: (question: StepQuestion) =>
           RunService.use(service =>
             service.askFromStep === undefined
@@ -533,4 +559,368 @@ contract('Human-only Questions, against Postgres', () => {
       })
     )
   )
+
+  describe("a Step's time budget", () => {
+    const hour = 60 * 60_000
+
+    const fromNow = (millis: number) => toDate(wallClockMillis() + millis)
+
+    const expireAt = (at: Date) => run(ProgramRunStore.use(store => store.fireDueClocks(at)))
+
+    const statusOf = (questionId: string) =>
+      run(RunService.use(service => service.getQuestion(questionId))).pipe(Effect.map(question => question.status))
+
+    const answer = (questionId: string) =>
+      run(
+        ProgramRunStore.use(store =>
+          store.answerQuestion({
+            questionId,
+            value: 'Approve',
+            answeredByUserId: ownerId,
+            idempotencyKey: createId()
+          })
+        )
+      )
+
+    const set = (stepAttemptId: string, values: Partial<typeof stepAttempts.$inferInsert>) =>
+      run(KitmanDb.use(db => db.update(stepAttempts).set(values).where(eq(stepAttempts.id, stepAttemptId))))
+
+    const askedAt = (questionId: string, createdAt: Date | SQL) =>
+      run(KitmanDb.use(db => db.update(questions).set({ createdAt }).where(eq(questions.id, questionId))))
+
+    const park = (step: Effect.Success<ReturnType<typeof agentStep>>) =>
+      run(ProgramRunStore.use(store => store.releaseAgentStep(step.stepLease)))
+
+    const heartbeat = (step: Effect.Success<ReturnType<typeof agentStep>>) =>
+      run(ProgramRunStore.use(store => store.heartbeatAgentStep(step.stepLease)))
+
+    const failureOf = (runId: string) =>
+      run(ProgramRunStore.use(store => store.journal(runId))).pipe(
+        Effect.map(({ deferreds }) => deferreds['agent_work/ask'])
+      )
+
+    const minutes = (count: number) => count * 60_000
+
+    it.live('keeps a human-only Question open past it, and the Step goes on with the answer and the time it had', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const asked = yield* run(step.ask({ ...approval, humanOnly: true }))
+        yield* park(step)
+
+        yield* expireAt(fromNow(2 * hour))
+        expect(yield* statusOf(asked.id)).toBe('open')
+
+        yield* answer(asked.id)
+        yield* askedAt(asked.id, sql`${questions.resolvedAt} - interval '8 hours'`)
+        // Waiting for a free slot is not running either.
+        yield* expireAt(fromNow(2 * hour))
+
+        const resumed = yield* run(claimStep)
+
+        expect(resumed).toMatchObject({
+          attempt: { id: step.stepAttemptId, attempt: 1, status: 'waiting' },
+          lastQuestion: { prompt: 'Approve it?', answer: 'Approve' }
+        })
+
+        const left = (resumed?.attempt.deadlineAt?.getTime() ?? 0) - wallClockMillis()
+        expect(left).toBeGreaterThan(hour - minutes(1))
+        expect(left).toBeLessThanOrEqual(hour)
+
+        yield* expireAt(fromNow(2 * hour))
+        expect(yield* failureOf(step.runId)).toEqual(
+          journalFailure(
+            JournalStepFailed.make({
+              step: 'ask',
+              reason: 'The Step ran past its time budget after 1 hour of work and 8 hours waiting on a person',
+              time: { workedMillis: hour, waitedMillis: 8 * hour }
+            })
+          )
+        )
+      })
+    )
+
+    it.live('starts again at once when the answer comes before the Step gave its slot up', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const asked = yield* run(step.ask({ ...approval, humanOnly: true }))
+
+        yield* expireAt(fromNow(2 * hour))
+        expect(yield* heartbeat(step)).toMatchObject({ settled: false, questionOpen: true, budgetSpent: false })
+
+        yield* answer(asked.id)
+        expect(yield* heartbeat(step)).toMatchObject({ settled: false, questionOpen: false, budgetSpent: false })
+
+        yield* expireAt(fromNow(2 * hour))
+        expect(yield* heartbeat(step)).toMatchObject({ settled: true })
+      })
+    )
+
+    it.live('leaves the agent time to act on an answer to what it asked in its last seconds', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        yield* set(step.stepAttemptId, { deadlineAt: fromNow(10_000) })
+
+        const asked = yield* run(step.ask({ ...approval, humanOnly: true }))
+        yield* park(step)
+        yield* answer(asked.id)
+
+        const resumed = yield* run(claimStep)
+
+        expect((resumed?.attempt.deadlineAt?.getTime() ?? 0) - wallClockMillis()).toBeGreaterThan(minutes(4))
+      })
+    )
+
+    it.live('runs on through any other Question, and the failure tells its wait from its work', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: minutes(45) })
+        const asked = yield* run(step.ask(approval))
+        const end = fromNow(minutes(46))
+        yield* askedAt(asked.id, toDate(end.getTime() - minutes(42)))
+
+        yield* expireAt(end)
+
+        expect(yield* statusOf(asked.id)).toBe('cancelled')
+        expect(yield* failureOf(step.runId)).toEqual(
+          journalFailure(
+            JournalStepFailed.make({
+              step: 'ask',
+              reason: 'The Step ran past its time budget after 3 minutes of work and 42 minutes waiting on a person',
+              time: { workedMillis: minutes(3), waitedMillis: minutes(42) }
+            })
+          )
+        )
+      })
+    )
+
+    it.live('tells waits on an agent, a PM, a default or full auto apart from waiting on a person', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const byAgent = yield* run(step.ask(approval))
+        yield* run(
+          ProgramRunStore.use(store =>
+            store.answerQuestion({
+              questionId: byAgent.id,
+              value: 'Approve',
+              answeredByUserId: ownerId,
+              byAgent: true,
+              idempotencyKey: createId()
+            })
+          )
+        )
+        yield* askedAt(byAgent.id, sql`${questions.resolvedAt} - interval '30 minutes'`)
+
+        for (const by of [{ byDefault: true }, { byAuto: true }, { answeredByAgent: 'pm' }]) {
+          const asked = yield* run(step.ask(approval))
+          yield* answer(asked.id)
+          yield* run(
+            KitmanDb.use(db =>
+              db
+                .update(questions)
+                .set({
+                  createdAt: sql`${questions.resolvedAt} - interval '5 minutes'`,
+                  answerJson: {
+                    value: 'Approve',
+                    ...by,
+                    answeredAt: toIso(wallClockMillis()),
+                    idempotencyKey: createId()
+                  }
+                })
+                .where(eq(questions.id, asked.id))
+            )
+          )
+        }
+
+        const withPerson = yield* agentStep({ timeoutMillis: hour })
+        const agentAnswered = yield* run(withPerson.ask(approval))
+        yield* answer(agentAnswered.id)
+        yield* run(
+          KitmanDb.use(db =>
+            db
+              .update(questions)
+              .set({
+                createdAt: sql`${questions.resolvedAt} - interval '30 minutes'`,
+                answerJson: sql`${questions.answerJson} || '{"answeredByAgent": "delegated"}'::jsonb`
+              })
+              .where(eq(questions.id, agentAnswered.id))
+          )
+        )
+        const personAnswered = yield* run(withPerson.ask(approval))
+        yield* answer(personAnswered.id)
+        yield* askedAt(personAnswered.id, sql`${questions.resolvedAt} - interval '10 minutes'`)
+
+        yield* expireAt(fromNow(2 * hour))
+
+        expect(yield* failureOf(step.runId)).toEqual(
+          journalFailure(
+            JournalStepFailed.make({
+              step: 'ask',
+              reason:
+                'The Step ran past its time budget after 15 minutes of work and 45 minutes waiting on other answers',
+              time: { workedMillis: minutes(15), waitedMillis: 0, otherWaitMillis: minutes(45) }
+            })
+          )
+        )
+        expect(yield* failureOf(withPerson.runId)).toEqual(
+          journalFailure(
+            JournalStepFailed.make({
+              step: 'ask',
+              reason:
+                'The Step ran past its time budget after 20 minutes of work, 10 minutes waiting on a person and 30 minutes waiting on other answers',
+              time: { workedMillis: minutes(20), waitedMillis: minutes(10), otherWaitMillis: minutes(30) }
+            })
+          )
+        )
+      })
+    )
+
+    it.live('counts a wait on a person only from when the PM gave the Question up, and none nobody answered', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const replaced = yield* run(step.ask(approval))
+        const handedOn = yield* run(step.ask(approval))
+        yield* answer(handedOn.id)
+        yield* askedAt(replaced.id, sql`${questions.resolvedAt} - interval '5 minutes'`)
+        yield* run(
+          KitmanDb.use(db =>
+            db
+              .update(questions)
+              .set({
+                pmTurn: 'ended',
+                createdAt: sql`${questions.resolvedAt} - interval '35 minutes'`,
+                pmTurnEndedAt: sql`${questions.resolvedAt} - interval '10 minutes'`
+              })
+              .where(eq(questions.id, handedOn.id))
+          )
+        )
+
+        yield* expireAt(fromNow(2 * hour))
+
+        expect(yield* failureOf(step.runId)).toEqual(
+          journalFailure(
+            JournalStepFailed.make({
+              step: 'ask',
+              reason:
+                'The Step ran past its time budget after 20 minutes of work, 10 minutes waiting on a person and 30 minutes waiting on other answers',
+              time: { workedMillis: minutes(20), waitedMillis: minutes(10), otherWaitMillis: minutes(30) }
+            })
+          )
+        )
+      })
+    )
+
+    it.live('says nothing of a person in an unattended Run, whose default is taken at once', () =>
+      fullAuto(
+        Effect.gen(function* () {
+          const step = yield* agentStep({ unattended: true, timeoutMillis: hour })
+          expect((yield* run(step.ask(approval))).answer).toMatchObject({ byDefault: true })
+
+          yield* expireAt(fromNow(2 * hour))
+          expect(yield* failureOf(step.runId)).toEqual(
+            journalFailure(JournalStepFailed.make({ step: 'ask', reason: 'The Step ran past its time budget' }))
+          )
+        })
+      )
+    )
+
+    it.live('stands still in the queue when the answer came while the Runner was giving the slot up', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const asked = yield* run(step.ask({ ...approval, humanOnly: true }))
+        yield* answer(asked.id)
+        yield* park(step)
+
+        yield* expireAt(fromNow(2 * hour))
+
+        const resumed = yield* run(claimStep)
+
+        expect(resumed?.attempt).toMatchObject({ id: step.stepAttemptId, status: 'waiting' })
+        expect((resumed?.attempt.deadlineAt?.getTime() ?? 0) - wallClockMillis()).toBeGreaterThan(hour - minutes(1))
+      })
+    )
+
+    it.live('runs on in the queue after any other Question', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const asked = yield* run(step.ask(approval))
+        yield* answer(asked.id)
+        yield* park(step)
+
+        yield* expireAt(fromNow(2 * hour))
+        expect(yield* failureOf(step.runId)).toBeDefined()
+      })
+    )
+
+    it.live('tells the wait apart when the Runner reports the spent budget first', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        const asked = yield* run(step.ask(approval))
+        yield* answer(asked.id)
+        yield* askedAt(asked.id, sql`${questions.resolvedAt} - interval '20 minutes'`)
+        yield* set(step.stepAttemptId, { deadlineAt: fromNow(-1_000) })
+
+        yield* run(
+          ProgramRunStore.use(store =>
+            store.completeAgentStep(step.stepLease, {
+              status: 'failed',
+              failureSummary: 'The agent did not submit its Output before the Step timed out.'
+            })
+          )
+        )
+
+        expect(yield* failureOf(step.runId)).toEqual(
+          journalFailure(
+            JournalStepFailed.make({
+              step: 'ask',
+              reason: 'The Step ran past its time budget after 40 minutes of work and 20 minutes waiting on a person',
+              time: { workedMillis: minutes(40), waitedMillis: minutes(20) }
+            })
+          )
+        )
+      })
+    )
+
+    it.live('counts the minutes an answer added as work, and nothing from before a new budget began', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        yield* set(step.stepAttemptId, { deadlineAt: fromNow(0) })
+        const before = yield* run(step.ask({ ...approval, humanOnly: true }))
+        yield* answer(before.id)
+        yield* askedAt(before.id, sql`${questions.resolvedAt} - interval '8 hours'`)
+
+        const after = yield* run(step.ask(approval))
+        yield* answer(after.id)
+        yield* askedAt(after.id, sql`${questions.resolvedAt} - interval '20 minutes'`)
+
+        const [attempt] = yield* run(
+          KitmanDb.use(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, step.stepAttemptId)))
+        )
+
+        if (attempt === undefined) return yield* Effect.die('the attempt is gone')
+
+        const spent = (launchJson: typeof attempt.launchJson) =>
+          run(KitmanDb.use(db => spentTime(db, { ...attempt, launchJson }, toDate(wallClockMillis()))))
+
+        expect(yield* spent(attempt.launchJson)).toEqual({
+          workedMillis: minutes(45),
+          waitedMillis: 8 * hour + minutes(20)
+        })
+        expect(yield* spent(withFullBudget(attempt.launchJson, fromNow(-minutes(30))))).toEqual({
+          workedMillis: minutes(40),
+          waitedMillis: minutes(20)
+        })
+        expect(carriedBudget(attempt.launchJson)).toMatchObject({ grantedMillis: minutes(5) })
+      })
+    )
+
+    it.live('starts again when the agent asks a Question anyone may answer instead', () =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ timeoutMillis: hour })
+        yield* run(step.ask({ ...approval, humanOnly: true }))
+        const plain = yield* run(step.ask(approval))
+
+        yield* expireAt(fromNow(2 * hour))
+        expect(yield* statusOf(plain.id)).toBe('cancelled')
+      })
+    )
+  })
 })
