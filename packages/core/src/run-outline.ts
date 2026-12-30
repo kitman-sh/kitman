@@ -1728,6 +1728,8 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     report_pipeline: ['reportPipeline'],
     release: ['release'],
     record_release: ['recordRelease'],
+    prepare_command_release: ['prepareCommandRelease'],
+    verify_command_release: ['verifyCommandRelease'],
     record_deploy: ['recordDeploy'],
     deploy_target: ['deployTarget'],
     live_branches: ['liveBranches'],

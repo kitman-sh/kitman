@@ -972,13 +972,36 @@ export const runnerRpcLayer = Effect.gen(function* () {
     StartVerification: ({ lease, checks, isolated, resourceClass, ...verification }, { client }) => {
       const askedClass = resourceClass ?? (isolated === true ? 'exclusive' : undefined)
 
-      return journal(client.id, lease, store =>
-        store.startVerification(lease, {
-          ...verification,
-          ...(checks === undefined ? undefined : { checks }),
-          ...(askedClass === undefined ? undefined : { resourceClass: askedClass })
-        })
-      )
+      return Effect.gen(function* () {
+        const release = verification.command?.release
+        const hostEffects = runners.programHostEffects
+
+        const releaseShips =
+          release === undefined || hostEffects === undefined
+            ? undefined
+            : yield* Effect.gen(function* () {
+                const program = yield* programCaller(client.id)
+                const effects = yield* call(hostEffects(program.as, program.runnerId, lease))
+
+                return yield* call(
+                  effects.prepareReleaseShips(lease, {
+                    step: verification.step,
+                    tag: release.tag,
+                    revision: release.revision,
+                    ...(release.previousTag === undefined ? undefined : { previousTag: release.previousTag })
+                  })
+                )
+              })
+
+        return yield* journal(client.id, lease, store =>
+          store.startVerification(lease, {
+            ...verification,
+            ...(checks === undefined ? undefined : { checks }),
+            ...(askedClass === undefined ? undefined : { resourceClass: askedClass }),
+            ...(releaseShips === undefined ? undefined : { releaseShips })
+          })
+        )
+      })
     },
     AwaitEvent: ({ lease, timeoutMillis, filter, since, or, ...wait }, { client }) =>
       journal(client.id, lease, store =>

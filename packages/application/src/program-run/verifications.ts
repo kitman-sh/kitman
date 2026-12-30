@@ -44,7 +44,7 @@ import {
   checkOutputTailLimit,
   deployCommandName,
   releaseCommandName,
-  type ReleaseCommandSpec,
+  releaseCommandRefusal,
   type ReleaseShippedCommits,
   type Redact,
   type VerificationEvidence,
@@ -269,8 +269,6 @@ export interface VerificationsStore {
        * when its Repository Profile gives none.
        */
       readonly command?: CommandSpec
-      /** Release metadata for a `release` command, kept in `commandJson` without a DB migration. */
-      readonly release?: ReleaseCommandSpec
       /** Precomputed shipped commits for authorizing a `release` command's `act: 'tag'` lease check without forge HTTP calls in Postgres. */
       readonly releaseShips?: ReleaseShippedCommits
     }
@@ -972,6 +970,16 @@ export const verificationsStore = ({
 
             if (misplaced !== undefined) return yield* new ApplicationError('step_refused', misplaced)
 
+            const releaseRefusal = releaseCommandRefusal(command)
+
+            if (releaseRefusal !== undefined) return yield* new ApplicationError('step_refused', releaseRefusal)
+
+            if (command.release !== undefined && revision.toLowerCase() !== command.release.revision.toLowerCase())
+              return yield* new ApplicationError(
+                'step_refused',
+                `\`release\` metadata revision ${command.release.revision} does not match requested revision ${revision}`
+              )
+
             const build = taggedBuildOf(command)
 
             const unreleased =
@@ -1011,6 +1019,7 @@ export const verificationsStore = ({
             const branch =
               launch.revision === undefined &&
               command.platform === undefined &&
+              command.release === undefined &&
               run.branch !== null &&
               manifestOf(manifest ?? {}).checkout === 'write'
                 ? run.branch
@@ -1044,7 +1053,6 @@ export const verificationsStore = ({
                 ...(branch === undefined
                   ? undefined
                   : { branch, ...(runBase === undefined ? undefined : { runBase }) }),
-                ...(launch.release === undefined ? undefined : { release: launch.release }),
                 ...(launch.releaseShips === undefined ? undefined : { releaseShips: launch.releaseShips })
               }
             })

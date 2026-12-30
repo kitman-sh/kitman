@@ -61,8 +61,10 @@ import type {
   ProjectActivityStep,
   ProposeStep,
   RecordDeployStep,
+  PrepareCommandReleaseStep,
   RecordReleaseStep,
   ReleaseStep,
+  VerifyCommandReleaseStep,
   RerunPipelineStep,
   ReportPipelineStep,
   ReviewThreadsStep,
@@ -221,6 +223,8 @@ export type HostActivities = {
   readonly release: {
     readonly run: RunOf<typeof ReleaseStep>
     readonly record: RunOf<typeof RecordReleaseStep>
+    readonly prepareCommand: RunOf<typeof PrepareCommandReleaseStep>
+    readonly verifyCommand: RunOf<typeof VerifyCommandReleaseStep>
   }
   readonly transcripts: { readonly run: RunOf<typeof TranscriptsStep> }
   readonly runTelemetry: { readonly run: RunOf<typeof RunTelemetryStep> }
@@ -282,6 +286,8 @@ const overriddenSteps = (
     approveChangeRequest: overrides.mergeChangeRequest?.approve,
     release: overrides.release?.run,
     recordRelease: overrides.release?.record,
+    prepareCommandRelease: overrides.release?.prepareCommand,
+    verifyCommandRelease: overrides.release?.verifyCommand,
     transcripts: overrides.transcripts?.run,
     runTelemetry: overrides.runTelemetry?.run,
     comparisonTasks: overrides.comparisonTasks?.run,

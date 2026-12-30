@@ -43,7 +43,7 @@ import * as Redacted from 'effect/Redacted'
 import * as Result from 'effect/Result'
 import { KitmanDb, KitmanDbLive } from './db'
 import { deployedLoop } from './deployed-loop.test-support'
-import { DeliveryGrantRequired } from './errors'
+import { ApplicationError, DeliveryGrantRequired } from './errors'
 import { EventServiceLive } from './event.service'
 import { ExternalEffectLedgerLive } from './external-effect-ledger'
 import { ForgeProviderError, type RunRelease } from './forge-errors'
@@ -227,7 +227,8 @@ const forge = (seen: Effect.Effect<void, Error>) => {
     listTags: () =>
       Effect.sync(() =>
         Object.fromEntries([...byHand.entries(), ...published.map(entry => [entry.tag, entry.revision] as const)])
-      )
+      ),
+    releaseCommand: () => Effect.succeed({ status: 'none' as const })
   }
 
   return {
@@ -1746,11 +1747,13 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
             step,
             deferredName: `command/${step}`,
             revision,
-            command: { run: releaseCommandName },
-            release: {
-              tag,
-              revision,
-              ...(options.previousTag === undefined ? undefined : { previousTag: options.previousTag })
+            command: {
+              run: releaseCommandName,
+              release: {
+                tag,
+                revision,
+                ...(options.previousTag === undefined ? undefined : { previousTag: options.previousTag })
+              }
             },
             releaseShips: options.releaseShips ?? { branches: ['main'], commits: [revision], complete: true }
           })
@@ -2091,7 +2094,7 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
       Effect.gen(function* () {
         const { missionId, grantId, lease } = yield* granted()
 
-        const { verificationId } = yield* run(
+        const error = yield* run(
           Effect.flatMap(ProgramRunStore, store =>
             store.startVerification(lease, {
               step: 'publish-no-metadata',
@@ -2099,15 +2102,12 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
               revision: head,
               command: { run: releaseCommandName }
             })
-          )
+          ).pipe(Effect.flip)
         )
 
-        expect(yield* claimReleaseCommand(verificationId)).toBeUndefined()
-
-        const verification = yield* verificationRow(verificationId)
-
-        expect(verification.status).toBe('failed')
-        expect(verification.failureSummary).toContain('requires release metadata')
+        expect(error).toBeInstanceOf(ApplicationError)
+        expect(error).toMatchObject({ code: 'step_refused' })
+        expect(error.message).toContain('requires release metadata')
         expect((yield* grantRow(grantId)).revokedAt).toBeNull()
         expect(yield* actsOf(missionId)).toEqual([])
       })
@@ -2123,8 +2123,7 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
               step: 'publish-no-ships',
               deferredName: 'command/publish-no-ships',
               revision: head,
-              command: { run: releaseCommandName },
-              release: { tag: '1.1.0', revision: head }
+              command: { run: releaseCommandName, release: { tag: '1.1.0', revision: head } }
             })
           )
         )

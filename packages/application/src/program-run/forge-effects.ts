@@ -6,6 +6,7 @@ import {
   isTargetLayer,
   madeFrom,
   parallelFailuresHeader,
+  releaseCommandName,
   runActorId,
   runBranch,
   type ActorType,
@@ -34,8 +35,10 @@ import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError, DeliveryGrantRequired } from '../errors'
 import {
   authorizeDeliveryActIn,
+  type CommandReleaseOutcome,
   type DeliveryAuthorization,
   needsShippedCommitsIn,
+  settleCommandReleaseTagActIn,
   settleEnqueuedMergeIn,
   settleGrantActIn,
   type ShippedCommits
@@ -138,6 +141,7 @@ export type RunReleaseTarget = Omit<
   'sourceBranch' | 'targetBranch' | 'openedByRunId' | 'supersedes'
 > & {
   readonly baseBranch: string
+  readonly defaultTargetBranch?: string
 }
 
 export type HostEffectTarget = {
@@ -424,6 +428,20 @@ export interface ForgeEffectsStore {
     readonly revision?: string | undefined
     readonly detail?: string | undefined
   }) => Effect.Effect<void, Error>
+  /**
+   * Checks the lease and `publish_release`, and confirms `(runId, stepKey)` is a `release` command verification
+   * targeting `(tag, revision)` so callers cannot dodge revocation or settle another step's `act: 'tag'` row.
+   */
+  readonly requireCommandReleaseStep: (
+    lease: ProgramLease,
+    step: { readonly stepKey: string; readonly tag: string; readonly revision: string }
+  ) => Effect.Effect<void, Error>
+  /** Settles a `commands.release` tag act and revokes the authorizing grant on integrity violations. */
+  readonly settleCommandReleaseTagAct: (settled: {
+    readonly runId: string
+    readonly stepKey: string
+    readonly outcome: CommandReleaseOutcome
+  }) => Effect.Effect<{ readonly settled: boolean; readonly revoked: boolean }, Error>
   /** Records how a merge a delivery grant allowed ended, whoever holds the Run's lease by then. */
   readonly settleMerge: (settled: {
     readonly runId: string
@@ -1035,7 +1053,8 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           runId: run.id,
           rootRunId: yield* rootRunOf(tx, run),
           repository: repository.target,
-          baseBranch: run.baseBranch ?? repository.row.defaultTargetBranch
+          baseBranch: run.baseBranch ?? repository.row.defaultTargetBranch,
+          defaultTargetBranch: repository.row.defaultTargetBranch
         }
       })
     ),
@@ -1485,6 +1504,28 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
       )
       .pipe(Effect.flatMap(Effect.fromResult)),
   settleTag: settled => db.transaction(tx => settleGrantActIn(tx, { act: 'tag', ...settled })),
+  requireCommandReleaseStep: (lease, { stepKey, tag, revision }) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireGranted(tx, lease, 'publish_release')
+
+        const [verification] = yield* tx
+          .select({ commandJson: runVerifications.commandJson })
+          .from(runVerifications)
+          .where(and(eq(runVerifications.runId, run.id), eq(runVerifications.step, stepKey)))
+          .limit(1)
+
+        const release =
+          verification?.commandJson?.run === releaseCommandName ? verification.commandJson.release : undefined
+
+        if (release === undefined || release.tag !== tag || release.revision.toLowerCase() !== revision.toLowerCase())
+          return yield* new ApplicationError(
+            'step_refused',
+            `Step "${stepKey}" is not a "${releaseCommandName}" verification for tag "${tag}" at ${revision}`
+          )
+      })
+    ),
+  settleCommandReleaseTagAct: settled => db.transaction(tx => settleCommandReleaseTagActIn(tx, settled)),
   recordReleased: (lease, release) =>
     db
       .transaction(tx =>

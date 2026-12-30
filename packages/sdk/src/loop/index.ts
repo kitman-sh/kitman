@@ -273,6 +273,16 @@ export {
   RecordReleaseRequest,
   RecordReleaseResult,
   RecordReleaseStep,
+  prepareCommandRelease,
+  PrepareCommandReleaseRequest,
+  PrepareCommandReleaseResult,
+  PrepareCommandReleaseStep,
+  verifyCommandRelease,
+  VerifyCommandReleaseRequest,
+  VerifyCommandReleaseStep,
+  CommandReleaseStatus,
+  CommandReleaseViolation,
+  CommandReleaseVerificationResult,
   reportPipeline,
   ReportPipelineRequest,
   ReportPipelineResult,
@@ -559,7 +569,7 @@ export { ProfileChange, profileChange } from './profile-change'
 
 export { releaseBuild, ReleaseBuild } from './release-build'
 
-export { command, CommandResult } from './command'
+export { command, CommandResult, releaseCommandName, type ReleaseCommandSpec } from './command'
 
 export * from './version-scheme'
 

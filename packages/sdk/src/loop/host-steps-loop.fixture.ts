@@ -86,6 +86,8 @@ import {
   recordDeploy,
   recordRevert,
   recordRelease,
+  prepareCommandRelease,
+  verifyCommandRelease,
   release,
   reportPipeline,
   rerunPipeline,
@@ -179,6 +181,21 @@ export const hostStepsLoop = defineLoop({
           revision: 'hand-tagged',
           title: '0.9.0',
           notes: 'By hand'
+        }),
+        preparedRelease: yield* prepareCommandRelease('prepared-release', {
+          tag: '1.0.0',
+          revision: '1111111111111111111111111111111111111111'
+        }),
+        verifiedRelease: yield* verifyCommandRelease('verified-release', {
+          tag: '1.0.0',
+          revision: '1111111111111111111111111111111111111111',
+          branch: 'main',
+          preRunBranchHead: null,
+          preRunTags: {},
+          commandStatus: 'succeeded',
+          commandStep: 'publish',
+          title: '1.0.0',
+          notes: 'First'
         }),
         transcripts: yield* transcripts('transcripts', { days: 7 }),
         telemetry: yield* runTelemetry('telemetry', { runIds: ['run-1'] }),

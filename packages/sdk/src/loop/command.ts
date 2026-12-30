@@ -1,13 +1,20 @@
 import type { PlatformDigests } from '@kitman/core/build-digests'
 import type { BuildPlatform } from '@kitman/core/build-platform'
 import type { ResourceClass } from '@kitman/core/resource-class'
-import { CommandResult, commandTimeoutMillisLimit, platformRefusal } from '@kitman/core/work-unit'
+import {
+  CommandResult,
+  commandTimeoutMillisLimit,
+  platformRefusal,
+  releaseCommandName,
+  releaseCommandRefusal,
+  type ReleaseCommandSpec
+} from '@kitman/core/work-unit'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import { DurableDeferred } from 'effect/workflow'
 import { CapabilityDenied, launch, LoopRun, resourceClassSent, StepFailed, takeStep, type CommandLaunch } from './steps'
 
-export { CommandResult }
+export { CommandResult, releaseCommandName, type ReleaseCommandSpec }
 
 export const commandDeferred = (step: string) =>
   DurableDeferred.make(`command/${step}`, {
@@ -60,6 +67,8 @@ export const command = (
     readonly tag?: string
     /** The image digests kept on the Release being deployed, by platform, for `deploy` in `KITMAN_BUILD_DIGESTS`. */
     readonly digests?: PlatformDigests
+    /** Metadata for the `release` command: the tag, proved revision, and previous tag when known. */
+    readonly release?: ReleaseCommandSpec
   }
 ) =>
   takeStep(name, 'command', 'run_command', name =>
@@ -90,6 +99,20 @@ export const command = (
       if (request.platform === undefined && request.emulate !== undefined)
         return yield* new StepFailed({ step: name, reason: '`emulate` needs the `platform` to emulate beside it' })
 
+      const releaseRefusal = releaseCommandRefusal(request)
+
+      if (releaseRefusal !== undefined) return yield* new StepFailed({ step: name, reason: releaseRefusal })
+
+      if (
+        request.release !== undefined &&
+        request.revision !== undefined &&
+        request.revision.toLowerCase() !== request.release.revision.toLowerCase()
+      )
+        return yield* new StepFailed({
+          step: name,
+          reason: `\`release\` metadata revision ${request.release.revision} does not match requested revision ${request.revision}`
+        })
+
       const deferred = commandDeferred(name)
 
       const command: CommandLaunch = {
@@ -102,7 +125,8 @@ export const command = (
         ...(request.platform === undefined ? undefined : { platform: request.platform }),
         ...(request.emulate === undefined ? undefined : { emulate: request.emulate }),
         ...(request.tag === undefined ? undefined : { tag: request.tag }),
-        ...(request.digests === undefined ? undefined : { digests: request.digests })
+        ...(request.digests === undefined ? undefined : { digests: request.digests }),
+        ...(request.release === undefined ? undefined : { release: request.release })
       }
 
       const inClass = yield* resourceClassSent(request.resourceClass)

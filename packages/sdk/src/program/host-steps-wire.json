@@ -1971,13 +1971,28 @@
               "additionalProperties": true
             }
           },
-          "newestFirst": { "type": "boolean", "enum": [true] },
+          "newestFirst": {
+            "type": "boolean",
+            "enum": [true]
+          },
           "omitted": {
             "type": "object",
             "properties": {
-              "runs": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
-              "taskChanges": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
-              "entries": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
+              "runs": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "taskChanges": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "entries": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
             },
             "required": ["runs", "taskChanges", "entries"],
             "additionalProperties": true
@@ -2450,8 +2465,16 @@
           "writtenFrom": {
             "type": "object",
             "properties": {
-              "runs": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
-              "taskChanges": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+              "runs": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "taskChanges": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
               "since": {
                 "anyOf": [
                   {
@@ -6760,8 +6783,16 @@
           "omitted": {
             "type": "object",
             "properties": {
-              "failedRuns": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
-              "openQuestions": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
+              "failedRuns": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "openQuestions": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
             },
             "required": ["failedRuns", "openQuestions"],
             "additionalProperties": true
@@ -7348,7 +7379,11 @@
               "additionalProperties": true
             }
           },
-          "omittedTasks": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
+          "omittedTasks": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
         },
         "required": ["tasks", "milestones"],
         "additionalProperties": true
@@ -8021,6 +8056,433 @@
         },
         "required": ["tasks"],
         "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "prepareCommandRelease": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tag": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["tag", "revision"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["none"]
+              }
+            },
+            "required": ["status"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["ready"]
+              },
+              "branch": {
+                "type": "string"
+              },
+              "preRunBranchHead": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "preRunTags": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["status", "branch", "preRunBranchHead", "preRunTags"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["taken"]
+              },
+              "tag": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "releasedByOther": {
+                "type": "boolean"
+              }
+            },
+            "required": ["status", "tag", "reason", "releasedByOther"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["unverifiable"]
+              },
+              "tag": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "tag", "reason", "detail"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    }
+  },
+  "verifyCommandRelease": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tag": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "preRunBranchHead": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preRunTags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "commandStatus": {
+            "type": "string",
+            "enum": ["succeeded", "failed", "interrupted"]
+          },
+          "commandStep": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "prerelease": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previousTag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "squashed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "tag",
+          "revision",
+          "branch",
+          "preRunBranchHead",
+          "preRunTags",
+          "commandStatus",
+          "commandStep",
+          "title",
+          "notes"
+        ],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["published"]
+              },
+              "tag": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "notes": {
+                "type": "string"
+              },
+              "prerelease": {
+                "type": "boolean"
+              }
+            },
+            "required": ["status", "tag", "revision"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["command-failed-after-push"]
+              },
+              "commandStatus": {
+                "type": "string",
+                "enum": ["failed", "interrupted"]
+              },
+              "tag": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "notes": {
+                "type": "string"
+              },
+              "prerelease": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "commandStatus", "tag", "revision", "reason"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["tag-missing"]
+              },
+              "tag": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "tag", "reason"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["violation"]
+              },
+              "tag": {
+                "type": "string"
+              },
+              "violations": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": ["wrong-revision"]
+                        },
+                        "tag": {
+                          "type": "string"
+                        },
+                        "expectedRevision": {
+                          "type": "string"
+                        },
+                        "actualRevision": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["kind", "tag", "expectedRevision", "actualRevision"],
+                      "additionalProperties": true
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": ["branch-moved"]
+                        },
+                        "branch": {
+                          "type": "string"
+                        },
+                        "expectedHead": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "actualHead": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": ["kind", "branch", "expectedHead", "actualHead"],
+                      "additionalProperties": true
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": ["extra-tag"]
+                        },
+                        "tags": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "revision": {
+                                "type": "string"
+                              }
+                            },
+                            "required": ["name", "revision"],
+                            "additionalProperties": true
+                          }
+                        }
+                      },
+                      "required": ["kind", "tags"],
+                      "additionalProperties": true
+                    }
+                  ]
+                }
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "tag", "violations", "reason"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["unverifiable"]
+              },
+              "tag": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": ["status", "tag", "reason", "detail"],
+            "additionalProperties": true
+          }
+        ]
       },
       "definitions": {}
     }
