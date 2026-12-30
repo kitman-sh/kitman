@@ -7,6 +7,7 @@ import {
   choosePullRequestTests,
   everyTest,
   maxShards,
+  recordedContractTests,
   shardSeconds,
   vitestArguments,
   wholeRepositoryTests,
@@ -97,16 +98,26 @@ describe('the tests of a pull request', () => {
     })
   })
 
-  test('name only files Vitest runs as those that read the whole repository', () =>
+  test('are always those of a recorded contract, also when nearer ones fill the shards', () => {
+    const weights = { [near]: maxShards * shardSeconds }
+
+    const distances = new Map([...distanceOf, ...recordedContractTests.map(file => [file, 4] as const)])
+
+    expect(choose({ tests: [...tests, ...recordedContractTests], distanceOf: distances, weights })).toMatchObject({
+      run: expect.arrayContaining([...recordedContractTests]),
+      left: [near]
+    })
+  })
+
+  test('name only files Vitest runs as those that always run', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
+      const always = [...wholeRepositoryTests, ...recordedContractTests]
 
-      const missing = yield* Effect.filter(wholeRepositoryTests, file =>
-        Effect.map(fs.exists(`${root}/${file}`), exists => !exists)
-      )
+      const missing = yield* Effect.filter(always, file => Effect.map(fs.exists(`${root}/${file}`), exists => !exists))
 
       expect(missing).toEqual([])
-      expect(vitestFilesOf(wholeRepositoryTests)).toEqual([...wholeRepositoryTests])
+      expect(vitestFilesOf(always)).toEqual(always)
     }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 })
 

@@ -121,14 +121,85 @@ export const importsIn = (root: string, files: readonly string[], texts: Readonl
   return imports
 }
 
+/** What a test uses to find files from where it is itself. */
+const findsFiles = /import\.meta\.(?:dir|dirname|url|filename|path|glob)\b|process\.cwd\(\)/u
+
+const readsFiles = /\breadFile|\bBun\.file\(|\bexists(?:Sync)?\(/u
+
+/** The recorded seconds up to which a test is run on a guess of what it reads. */
+const shortSeconds = 8
+
+const listsFiles = /\breaddir|readDirectory|\bGlob\b|import\.meta\.glob|ls-files/u
+
+/** `path` from the directory `from`, both from the root; undefined outside the repository. */
+const joined = (from: string, path: string) => {
+  const parts = from === '' ? [] : from.split('/')
+
+  for (const part of path.split('/'))
+    if (part === '..') {
+      if (parts.pop() === undefined) return undefined
+    } else if (part !== '' && part !== '.') parts.push(part)
+
+  return parts.join('/')
+}
+
+/**
+ * The paths each of `tests` reads or lists beside its imports, by the files and directories of `files` its text names;
+ * the empty path is the whole repository. Where the text does not tell, it is a guess, made for short tests only: one that
+ * lists files or names none may read any of its package, and anything when it goes up to the root.
+ */
+export const readsIn = (
+  files: readonly string[],
+  texts: ReadonlyMap<string, string>,
+  tests: readonly string[]
+): ReadonlyMap<string, readonly string[]> => {
+  const known = new Set(files.flatMap(file => Array.from(file.matchAll(/\/|$/gu), ({ index }) => file.slice(0, index))))
+  const reads = new Map<string, readonly string[]>()
+
+  for (const test of tests) {
+    const text = texts.get(test) ?? ''
+    const lists = listsFiles.test(text)
+
+    if (!findsFiles.test(text) || !(lists || readsFiles.test(text))) continue
+
+    const own = test.slice(0, test.lastIndexOf('/'))
+    const home = packageOf(test)
+    const named = new Set<string>()
+    // As in `join(import.meta.dirname, '..', '..')`.
+    let toRoot = (text.match(/'\.\.'/gu) ?? []).length >= own.split('/').length
+
+    for (const [, quoted, template] of text.matchAll(/'([^'\n]*)'|`([^`]*)`/gu))
+      for (const path of (quoted ?? template ?? '').split(/\$\{[^}]*\}/u)) {
+        if (!/^[\w.@/-]*\/[\w.@/-]*$/u.test(path)) continue
+
+        const goesUp = /^[./]+$/u.test(path)
+        const from = path.startsWith('.') ? [own] : ['', home, own]
+        const found = from.map(directory => joined(directory, path)).find(at => at === '' || known.has(at ?? ''))
+
+        if (found === '' && path.startsWith('.')) toRoot = true
+        else if (found !== undefined && found !== '' && !goesUp) named.add(found)
+      }
+
+    const isGuess = (lists || named.size === 0) && weightOf(test) <= shortSeconds
+
+    if (isGuess || named.size > 0) reads.set(test, [...(isGuess ? [toRoot ? '' : home] : []), ...named])
+  }
+
+  return reads
+}
+
+/** Whether `file` is `path` or under it. */
+const isAt = (path: string, file: string) => path === '' || file === path || file.startsWith(`${path}/`)
+
 /**
  * How many imports each file of `files` is from the nearest of `changed`: 0 for a changed one, 1 for one that imports
- * it. Files nothing leads to are left out.
+ * it or, by `reads`, reads it. Files nothing leads to are left out.
  */
 export const distances = (
   files: readonly string[],
   imports: ReadonlyMap<string, ReadonlySet<string>>,
-  changed: readonly string[]
+  changed: readonly string[],
+  reads: ReadonlyMap<string, readonly string[]> = new Map()
 ) => {
   const importers = new Map<string, string[]>()
 
@@ -143,7 +214,9 @@ export const distances = (
 
   const setupOf = new Set(changed.flatMap(file => (isSetup(file) ? [packageOf(file)] : [])))
   const byDistance: string[][] = [[...changed]]
-  byDistance[1] = []
+  byDistance[1] = [...reads].flatMap(([test, paths]) =>
+    paths.some(path => changed.some(file => isAt(path, file))) ? [test] : []
+  )
   byDistance[setupDistance] = files.filter(file => setupOf.has(packageOf(file)))
 
   const found = new Map<string, number>()
@@ -171,7 +244,6 @@ export const runSeconds = 80
  */
 export const runnerSeconds = new Map([
   ['packages/agent-runtime/src/verification-executor.checks.test.ts', 129],
-  ['apps/cli/src/runner-start.environments.test.ts', 93],
   ['packages/agent-runtime/src/agent-step-executor.core.test.ts', 92],
   ['packages/agent-runtime/src/verification-executor.postgres.test.ts', 90],
   ['packages/agent-runtime/src/herdr-core-agent-backend.test.ts', 86],
@@ -224,18 +296,21 @@ export type Choice = {
 
 /**
  * Chooses among `tests` those the change affects that `workers` end within `seconds`: the changed ones, the shortest
- * first so that most of them run; then the nearest others. One that alone takes longer than that never runs, as it would
- * be stopped each time. The same change to the same files always gives the same choice.
+ * first so that most of them run; then the nearest others. Before them all come the short ones of `readers` that read a
+ * changed file, as each takes little and an agent is told of them by no import. One that alone takes longer than that
+ * never runs, as it would be stopped each time. The same change to the same files always gives the same choice.
  */
 export const chooseTests = (options: {
   readonly tests: readonly string[]
   readonly distanceOf: ReadonlyMap<string, number>
   readonly changed: readonly string[]
   readonly workers: number
+  /** The tests that read files by path, as `readsIn` finds them. */
+  readonly readers?: ReadonlyMap<string, unknown>
   readonly seconds?: number
   readonly weights?: Readonly<Record<string, number>>
 }): Choice => {
-  const { tests, distanceOf, changed, workers, seconds = runSeconds, weights } = options
+  const { tests, distanceOf, changed, workers, readers, seconds = runSeconds, weights } = options
   const changedPackages = new Set(changed.map(packageOf))
   const isChanged = new Set(changed)
   const any = affectsEveryTest(changed)
@@ -276,11 +351,19 @@ export const chooseTests = (options: {
     return false
   }
 
+  const first = nearest.filter(
+    file => !isChanged.has(file) && readers?.has(file) && distanceOf.get(file) === 1 && cost(file) <= startSeconds
+  )
+
+  for (const file of first) if (!fits(file, others)) left.push(file)
+
   const changedTests = nearest.filter(file => isChanged.has(file)).toSorted((one, other) => cost(one) - cost(other))
 
   for (const file of changedTests) if (!fits(file, own)) changedLeft.push(file)
 
-  for (const file of nearest) if (!isChanged.has(file) && !fits(file, others)) left.push(file)
+  const taken = new Set([...isChanged, ...first])
+
+  for (const file of nearest) if (!taken.has(file) && !fits(file, others)) left.push(file)
 
   return { run: inOrder(), changedLeft, left }
 }
