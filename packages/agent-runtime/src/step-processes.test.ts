@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
+import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Predicate from 'effect/Predicate'
@@ -89,6 +90,12 @@ const systemdScopesRun =
       Effect.provide(BunServices.layer)
     )
   ))
+
+/** A desktop shows its user an "Out of memory" notice for each process the kernel ends, so tests of that run on GitHub. */
+const onGitHub = await Effect.runPromise(Config.Boolean('GITHUB_ACTIONS').pipe(Config.withDefault(false)))
+
+if (!onGitHub)
+  process.stderr.write('Not run: the tests in which the kernel ends a process for memory. GitHub runs them.\n')
 
 // A detached `sleep 300` with an empty environment, which no marker can find; its pid.
 const startsBareSleep =
@@ -965,32 +972,33 @@ describe('Step processes', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
-    it.live('ends commands that take more memory than a Step may, and never the larger agent that started them', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const runnerId = `runner-memory-${process.pid}`
-        const attemptId = 'attempt-memory'
-        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-step-memory-' })
-        const limit = { memoryMaxBytes: 200 * mib, swapMaxBytes: 5 * mib }
-        const scopes = yield* systemdScopesWithin(limit)
-        const processes = makeStepProcesses(yield* systemProcessTable, { scopes })
+    describe.skipIf(!onGitHub)('on GitHub only', () => {
+      it.live('ends commands that take more memory than a Step may, and never the larger agent that started them', () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const runnerId = `runner-memory-${process.pid}`
+          const attemptId = 'attempt-memory'
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-step-memory-' })
+          const limit = { memoryMaxBytes: 200 * mib, swapMaxBytes: 5 * mib }
+          const scopes = yield* systemdScopesWithin(limit)
+          const processes = makeStepProcesses(yield* systemProcessTable, { scopes })
 
-        yield* Effect.addFinalizer(() =>
-          Effect.ignore(runCommand('systemctl', ['--user', 'stop', runnerSliceName(runnerId)]))
-        )
+          yield* Effect.addFinalizer(() =>
+            Effect.ignore(runCommand('systemctl', ['--user', 'stop', runnerSliceName(runnerId)]))
+          )
 
-        const appears = (file: string) =>
-          fs
-            .exists(`${dir}/${file}`)
-            .pipe(
-              Effect.repeat({ until: exists => exists, schedule: Schedule.spaced('20 millis') }),
-              Effect.timeout('20 seconds')
-            )
+          const appears = (file: string) =>
+            fs
+              .exists(`${dir}/${file}`)
+              .pipe(
+                Effect.repeat({ until: exists => exists, schedule: Schedule.spaced('20 millis') }),
+                Effect.timeout('20 seconds')
+              )
 
-        // Four commands that together take more than the limit, each less than the agent, once `take` is there.
-        yield* fs.writeFileString(
-          `${dir}/agent.cjs`,
-          `const { existsSync, writeFileSync } = require('node:fs')
+          // Four commands that together take more than the limit, each less than the agent, once `take` is there.
+          yield* fs.writeFileString(
+            `${dir}/agent.cjs`,
+            `const { existsSync, writeFileSync } = require('node:fs')
 const { spawn } = require('node:child_process')
 globalThis.held = Buffer.alloc(${50 * mib}, 1)
 writeFileSync('ready', '')
@@ -1006,37 +1014,38 @@ const waiting = setInterval(() => {
   writeFileSync('started', '')
 }, 20)
 `
-        )
+          )
 
-        const [command = '', ...args] = yield* processes.contain(
-          runnerId,
-          attemptId,
-          [process.execPath, `${dir}/agent.cjs`],
-          'io'
-        )
+          const [command = '', ...args] = yield* processes.contain(
+            runnerId,
+            attemptId,
+            [process.execPath, `${dir}/agent.cjs`],
+            'io'
+          )
 
-        const agent = yield* ChildProcess.make(command, args, { cwd: dir })
-        yield* appears('ready')
-        const watch = yield* processes.watchMemory(runnerId, attemptId)
+          const agent = yield* ChildProcess.make(command, args, { cwd: dir })
+          yield* appears('ready')
+          const watch = yield* processes.watchMemory(runnerId, attemptId)
 
-        expect(watch?.limitBytes).toBe(limit.memoryMaxBytes)
+          expect(watch?.limitBytes).toBe(limit.memoryMaxBytes)
 
-        if (watch === undefined) return
+          if (watch === undefined) return
 
-        expect(yield* watch.ended).toBe(0)
-        yield* fs.writeFileString(`${dir}/start`, '')
-        yield* appears('started')
-        expect(yield* watch.ended).toBe(0)
-        yield* fs.writeFileString(`${dir}/take`, '')
-        yield* appears('done')
+          expect(yield* watch.ended).toBe(0)
+          yield* fs.writeFileString(`${dir}/start`, '')
+          yield* appears('started')
+          expect(yield* watch.ended).toBe(0)
+          yield* fs.writeFileString(`${dir}/take`, '')
+          yield* appears('done')
 
-        expect(yield* watch.ended).toBeGreaterThan(0)
-        expect(yield* watch.ended).toBe(0)
-        expect((yield* fs.readFileString(`${dir}/ended`)).trim().split('\n')).toContain('137')
-        expect(yield* agent.isRunning).toBe(true)
-        yield* processes.reapAttempt(runnerId, attemptId)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-    )
+          expect(yield* watch.ended).toBeGreaterThan(0)
+          expect(yield* watch.ended).toBe(0)
+          expect((yield* fs.readFileString(`${dir}/ended`)).trim().split('\n')).toContain('137')
+          expect(yield* agent.isRunning).toBe(true)
+          yield* processes.reapAttempt(runnerId, attemptId)
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+    })
 
     // herdr-core runs its core and terminal holder as systemd services, outside the scope of the agent that started it.
     describe.skipIf(!herdrCoreRuns)('and herdr-core', () => {
