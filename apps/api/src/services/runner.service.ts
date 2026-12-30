@@ -5167,6 +5167,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(unnamedDeployOnly ? { unnamedDeployOnly } : undefined),
               ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
               ...(input.withoutPrograms === true ? { withoutPrograms: true } : undefined),
+              ...(input.withoutAgents === true ? { withoutAgents: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
               inEnvironments,
               ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),
@@ -5386,7 +5387,13 @@ export const RunnerServiceLive = Layer.effect(
                 return { settled: true, outputSubmitted: false, outputMerged: false, questionOpen: false }
 
               const state = yield* withNetworkRevision(
-                yield* programs.heartbeatAgentStep(lease, input.leaseDurationSeconds, input.harnessStarted === true)
+                yield* programs.heartbeatAgentStep(
+                  lease,
+                  input.leaseDurationSeconds,
+                  input.harnessStarted === true
+                    ? { ...(input.ranIn === undefined ? undefined : { ranIn: input.ranIn }) }
+                    : undefined
+                )
               )
 
               if (

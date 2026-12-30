@@ -261,10 +261,15 @@ export const makeCheckEnvironments = ({
           return found
         })
       ),
-    /** The Work Units whose checks run on here and that no attempt of this process follows. */
-    left: Effect.map(engine.list({ runnerId, kind: 'check' }), found => [
+    /** The Work Units whose checks run on here, or whose agent Step is parked here, and that no attempt of this process follows. */
+    left: Effect.map(engine.list({ runnerId }), found => [
       ...new Set(
-        found.filter(isUnused).flatMap(({ state, work }) => (state === 'running' ? (work.workUnitId ?? []) : []))
+        found.flatMap(environment => {
+          const { state, work } = environment
+          const waits = work.kind === 'check' ? state === 'running' : isParked(environment)
+
+          return waits && isUnused(environment) ? (work.workUnitId ?? []) : []
+        })
       )
     ]),
     /** Has one in use by an agent Step paused as its use ends, and kept for the attempt that carries on in it. */

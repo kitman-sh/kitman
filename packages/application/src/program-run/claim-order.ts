@@ -196,7 +196,8 @@ export interface ClaimOrderStore {
    * is a `resolveRevisions` Step, with `deployOnly` a deploy to a target that names the Runner, and with
    * `unnamedDeployOnly` one to a target that names none. With `withoutChecks` no verify Step, measure or command but
    * `deploy` and those of `carriesOn` is among it, and with `withoutEnvironments` nothing else that needs an Environment
-   * either. With `withoutPrograms` no Run's program is among it. Claim by it with `claimInOrder`.
+   * either. With `withoutPrograms` no Run's program is among it, and with `withoutAgents` no agent Step that needs an
+   * Environment but those of `carriesOn`. Claim by it with `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
@@ -209,6 +210,7 @@ export interface ClaimOrderStore {
         readonly unnamedDeployOnly?: boolean | undefined
         readonly withoutChecks?: boolean | undefined
         readonly withoutPrograms?: boolean | undefined
+        readonly withoutAgents?: boolean | undefined
         readonly carriesOn?: readonly string[] | undefined
         readonly capacitySlot?: string | undefined
       }
@@ -291,6 +293,7 @@ const liveHeads = (
     readonly pool: ResourcePool
     readonly withoutChecks?: boolean | undefined
     readonly withoutPrograms?: boolean | undefined
+    readonly withoutAgents?: boolean | undefined
     readonly carriesOn?: readonly string[] | undefined
   },
   now: Date,

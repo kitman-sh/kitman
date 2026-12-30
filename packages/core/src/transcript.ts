@@ -62,6 +62,8 @@ export const AgentEvent = Schema.Union([
     sandbox: Schema.Literals(['srt', 'docker']),
     hosts: Schema.Array(PrivateNetworkHost)
   }),
+  /** `sandbox` opens no network, which the Agent asked for. A Run keeps the first of these alone. */
+  Schema.Struct({ kind: Schema.Literal('open_network_ignored'), sandbox: Schema.Literal('vm') }),
   /** What the Harness said of the error that stopped it, from its session and its own log. */
   Schema.Struct({ kind: Schema.Literal('harness_error'), text: Text }),
   Schema.Struct({

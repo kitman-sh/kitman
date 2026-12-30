@@ -11,6 +11,7 @@ import {
   deployCommandName,
   environmentWorkOf,
   harnessesThatCanRun,
+  harnessRunsInVm,
   projectNeeds,
   projectPlatformsOf,
   runnerOwnershipFromStorage,
@@ -380,7 +381,10 @@ export const agentStepCapabilities = (step: {
   ...(step.inRepository ? (['profile'] as const) : [])
 ]
 
-/** As the claim's offer has it: `applyChange` runs no agent, and an Agent that requires a sandbox runs there. */
+/**
+ * As the claim's offer has it: `applyChange` runs no agent, and an Agent that requires a sandbox runs there. Which
+ * Runners run it in one depends on the choice they launch, as `startsEnvironment` reads.
+ */
 export const agentStepEnvironment = (step: {
   readonly appliesChange: boolean
   readonly sandbox: string | null
@@ -660,12 +664,24 @@ export const heldBackByHostPressure = (
   if (pressured.length > 0) return pressured
 
   const short = taking.flatMap(runner =>
-    need.environment !== undefined && runner.inEnvironments?.includes(need.environment) === true
-      ? underPressure(runner, ({ code }) => code === 'memory_short')
-      : []
+    startsEnvironment(runner, need) ? underPressure(runner, ({ code }) => code === 'memory_short') : []
   )
 
   return short.length === taking.length ? short : []
+}
+
+/** Whether the Runner would start an Environment for work that needs `need`. */
+const startsEnvironment = ({ inEnvironments, capabilities }: OnlineRunner, need: WorkNeed) => {
+  if (need.environment === undefined || inEnvironments?.includes(need.environment) !== true) return false
+
+  if (need.kind !== 'agent_step') return true
+  const { harnesses, defaultHarness } = capabilities
+
+  const launched = need.choices
+    .map(({ harness }) => harness ?? defaultHarness)
+    .find(harness => harness !== undefined && (harness === defaultHarness || harnesses.includes(harness)))
+
+  return launched !== undefined && harnessRunsInVm(launched)
 }
 
 const underPressure = (runner: OnlineRunner, holds: (report: HostPressureReport) => boolean) => {

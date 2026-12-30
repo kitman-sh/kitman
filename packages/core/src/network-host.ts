@@ -54,6 +54,10 @@ export const privateHostsIgnoredLine = ({
   readonly hosts: readonly string[]
 }) => `${sandbox} ignores the private hosts in kitman.config.ts, which only the vm sandbox reaches: ${hosts.join(', ')}`
 
+/** What a Run says where its sandbox does not open the network of an Agent that asks for it. */
+export const openNetworkIgnoredLine = ({ sandbox }: { readonly sandbox: string }) =>
+  `${sandbox} opens no Agent its network: this Run’s agents reach the default hosts and those a repository, Team or Workspace allows`
+
 /** Why Egress refused a host by its policy. */
 export const NetworkHostRefusal = Schema.Literals([
   /** Not listed, or not at that port. */

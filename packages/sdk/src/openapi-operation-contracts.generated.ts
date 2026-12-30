@@ -10203,6 +10203,9 @@ false
 "withoutPrograms": {
 "type": "boolean"
 },
+"withoutAgents": {
+"type": "boolean"
+},
 "carriesOn": {
 "type": "array",
 "items": {
@@ -55020,6 +55023,15 @@ null
 true
 ]
 },
+"ranIn": {
+"type": "string",
+"enum": [
+"host",
+"srt",
+"docker",
+"vm"
+]
+},
 "secrets": {
 "type": "array",
 "items": {
@@ -93647,6 +93659,28 @@ null
 "kind",
 "sandbox",
 "hosts"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"open_network_ignored"
+]
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm"
+]
+}
+},
+"required": [
+"kind",
+"sandbox"
 ],
 "additionalProperties": false
 },
@@ -132779,6 +132813,15 @@ false
 },
 "model": {
 "type": "string"
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"host",
+"srt",
+"docker",
+"vm"
+]
 },
 "runner": {
 "type": "object",

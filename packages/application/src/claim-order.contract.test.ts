@@ -520,6 +520,7 @@ const runner = (
       readonly deploysBesideSlots?: boolean
       readonly withoutChecks?: boolean
       readonly withoutPrograms?: boolean
+      readonly withoutAgents?: boolean
       readonly carriesOn?: readonly string[]
       /** The Runner runs its checks in Environments, and has this much memory for one more; no limit when undefined. */
       readonly inEnvironments?: { readonly freeMemoryMib: number | undefined; readonly work?: readonly RunnerVmWork[] }
@@ -537,6 +538,7 @@ const runner = (
         ...(takes.deploysBesideSlots === undefined ? undefined : { deploysBesideSlots: takes.deploysBesideSlots }),
         ...(takes.withoutChecks === undefined ? undefined : { withoutChecks: takes.withoutChecks }),
         ...(takes.withoutPrograms === undefined ? undefined : { withoutPrograms: takes.withoutPrograms }),
+        ...(takes.withoutAgents === undefined ? undefined : { withoutAgents: takes.withoutAgents }),
         ...(takes.carriesOn === undefined ? undefined : { carriesOn: takes.carriesOn })
       }
 
@@ -579,6 +581,7 @@ const runner = (
               ...capabilities,
               ...environments,
               ...pass,
+              ...deploying,
               idempotencyKey
             }),
             finished_judgement: store.claimAgentStep({
@@ -1920,6 +1923,38 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  it.live('offers a claim without agents those that need no Environment and those it carries on', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+
+      const step = (hours: number, options: Parameters<typeof agentStep>[2]) =>
+        run(Effect.flatMap(openRun(space, hoursAgo(hours)), runId => agentStep(space, runId, options)))
+
+      const onClaude = yield* step(9, { harness: 'claude' })
+      const parked = yield* step(8, { harness: 'claude' })
+      const choices = [{ harness: 'claude' }, { harness: 'pi' }]
+      const claudeFirst = yield* step(7, { harness: 'claude', choices })
+
+      const claudeRefused = yield* step(6, {
+        harness: 'claude',
+        choices,
+        cannotServe: [{ harness: 'claude', model: '', reason: 'login_refused' }]
+      })
+
+      const onPi = yield* step(5, { harness: 'pi' })
+      const { claim } = runner(space, { harnesses: ['claude', 'pi'] })
+
+      const without = () => run(claim(createId(), false, { withoutAgents: true, carriesOn: [parked] }))
+
+      expect((yield* without())?.id).toBe(parked)
+      expect((yield* without())?.id).toBe(claudeRefused)
+      expect((yield* without())?.id).toBe(onPi)
+      expect(yield* without()).toBeUndefined()
+      expect((yield* run(claim()))?.id).toBe(onClaude)
+      expect((yield* run(claim()))?.id).toBe(claudeFirst)
+    })
+  )
+
   describe('a claim of a Runner that runs its checks in Environments', () => {
     const compute = { pool: 'compute', resourceClass: 'compute' } as const
     const takes = (freeMemoryMib?: number) => ({ pool: compute.pool, inEnvironments: { freeMemoryMib } })
@@ -2172,15 +2207,37 @@ contract('Claiming the oldest Run first', () => {
     it.live('is offered an applyChange Step while an agent Step is held back', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)
-        const agent = yield* run(stepping(space, hoursAgo(3)))
+        const agent = yield* run(openRun(space, hoursAgo(3)))
+        yield* run(agentStep(space, agent, { harness: 'claude' }))
         const applying = yield* run(openRun(space, hoursAgo(2)))
         yield* run(agentStep(space, applying, { applyChange: { revision: 'a'.repeat(40) } }))
-        const { answered } = runner(space, { appliesChanges: true })
+        const { answered } = runner(space, { appliesChanges: true, harnesses: ['claude', 'pi'] })
         const inEnvironments = { freeMemoryMib: 100, work: ['agents'] } as const
         const answer = yield* run(answered(createId(), false, { inEnvironments }))
 
         expect(answer.work?.runId).toBe(applying)
         expect(answer.heldBack?.runId).toBe(agent)
+      })
+    )
+
+    it.live('holds back and sizes an agent Step by the Harness it would launch, and one it carries on too', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+
+        const step = (hours: number, harness: string) =>
+          run(Effect.flatMap(openRun(space, hoursAgo(hours)), runId => agentStep(space, runId, { harness })))
+
+        const onClaude = yield* step(3, 'claude')
+        const onPi = yield* step(2, 'pi')
+        const { answered } = runner(space, { harnesses: ['claude', 'pi'] })
+        const inEnvironments = { freeMemoryMib: 100, work: ['agents'] } as const
+
+        const next = () => run(answered(createId(), false, { inEnvironments, carriesOn: [onClaude] }))
+
+        const first = yield* next()
+        expect(first.work?.id).toBe(onPi)
+        expect(first.heldBack?.workUnitId).toBe(onClaude)
+        expect((yield* next()).work).toBeUndefined()
       })
     )
 

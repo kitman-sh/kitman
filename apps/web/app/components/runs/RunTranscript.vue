@@ -244,7 +244,8 @@ const fileVerb = { read: 'Read', changed: 'Changed' } as const
               v-else-if="
                 row.kind === 'network_host_refused' ||
                 row.kind === 'no_web_search' ||
-                row.kind === 'private_hosts_ignored'
+                row.kind === 'private_hosts_ignored' ||
+                row.kind === 'open_network_ignored'
               "
               class="kitman-transcript-steer"
             >

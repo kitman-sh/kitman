@@ -127,6 +127,7 @@ import {
   type RepositoryNetwork,
   setupCommand,
   withHosts,
+  type WithPrivateHosts,
   withProfilePolicies
 } from './repository-profile'
 import { conventionFiles, type SetupStep } from './repository-conventions'
@@ -2208,7 +2209,7 @@ const stepSince = (work: AgentStepWorkUnit): BundledSince => ({
 })
 
 export type AgentStepRun = (
-  work: AgentStepWorkUnit,
+  work: AgentStepWorkUnit & WithPrivateHosts,
   worktree: string,
   session: StepSession,
   /** Records a steer the agent was given in the Step's Transcript. */
@@ -3115,6 +3116,9 @@ const stepAttempt =
             : []),
           ...(privateHosts.length > 0 && (backend === 'srt' || backend === 'docker')
             ? [{ kind: 'private_hosts_ignored' as const, sandbox: backend, hosts: privateHosts }]
+            : []),
+          ...(agentWork.network === 'open' && backend === 'vm'
+            ? [{ kind: 'open_network_ignored' as const, sandbox: backend }]
             : [])
         ])
 

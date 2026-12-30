@@ -8,6 +8,9 @@ import * as Option from 'effect/Option'
  */
 export const claudeSubscriptionVariable = 'CLAUDE_CODE_OAUTH_TOKEN'
 
+/** The Runner's key for Claude Code, which a Step in an Environment holds only as a reference. */
+export const claudeKeyVariable = 'ANTHROPIC_API_KEY'
+
 /** An environment variable read through Effect Config; `undefined` when unset or blank. */
 export const optionalEnv = (name: string): Effect.Effect<string | undefined> =>
   Effect.gen(function* () {

@@ -96,7 +96,7 @@ On a machine:
 
 The Engine is smolvm, the program that runs a Runner's Environments
 ([ADR-0125](../adr/0125-run-every-run-in-a-microvm-of-its-own.md)). Checks set
-to `vm` run in them, and a shared Runner's [Loop programs](#loop-programs-in-vm). `kitman runner engine install` downloads
+and [Claude Code Steps](#claude-code-steps-in-vm) set to `vm` run in them, and a shared Runner's [Loop programs](#loop-programs-in-vm). `kitman runner engine install` downloads
 the one version Kitman pins, for x86_64 or arm64, from smolvm's own release,
 checks its sha256 and unpacks it beside earlier versions. Run again, it changes
 nothing while that version runs and answers; otherwise it repairs what is wrong.
@@ -214,10 +214,10 @@ and takes a new one into use only while no Environment runs on it:
    the Engine's unit instead. While one is there it waits on and reports `update_failed`,
    with how to end them.
 3. After 24 hours it claims no more work that needs an Environment: its claims carry
-   `withoutChecks: true`, and `withoutPrograms: true` where its Loop programs run in `vm`,
-   as while [Egress](#egress) is down, and it keeps no spare. Checks that an earlier
-   process of the Runner left running are named in `carriesOn`, and Kitman offers those
-   all the same, so they end rather than start over. The 24 hours go on
+   `withoutChecks: true`, and `withoutAgents: true` or `withoutPrograms: true` where its agents or
+   Loop programs run in `vm`, as while [Egress](#egress) is down, and it keeps no spare. Checks that an earlier
+   process of the Runner left running, and agent Steps it has a paused Environment for, are named in
+   `carriesOn`, and Kitman offers those all the same, so they end rather than start over. The 24 hours go on
    through a restart of the Runner. Where it cannot use the Egress that runs, it stops at once.
 4. Once none runs, it holds back new Environments, switches the service and has it
    answer at the new version within 60 seconds. It then deletes the older versions,
@@ -298,9 +298,9 @@ runs it from that checkout.
   Environment and reports `egress_down`, with the command that restarts it. Checks,
   measures and commands set to `vm` wait rather than run in another sandbox: its claims
   carry `withoutChecks: true`, and Kitman offers those no verify Step, measure or command
-  but `deploy`. Loop programs set to `vm` wait too, by `withoutPrograms: true`. What a Step needs is known only once a Runner has read the Repository
+  but `deploy`. Loop programs set to `vm` wait too, by `withoutPrograms: true`, and Claude Code Steps, by `withoutAgents: true`. What a Step needs is known only once a Runner has read the Repository
   Profile, so one that would run outside an Environment, such as a command with further
-  repositories, waits too. Deploys and agent Steps go on; a base sync that has to run
+  repositories, waits too. Deploys and Steps on another Harness go on; a base sync that has to run
   `after-merge` is given back until Egress answers. A check or measure that fails after
   Egress stopped under it counts for nothing and is offered again, and a command ends
   interrupted. Within a heartbeat of Egress answering again, the Problem clears and the Runner takes
@@ -424,9 +424,9 @@ containers of a Docker the image starts reach any listed host by name.
 
 #### Secrets in an Environment
 
-A check or `command` Step in `vm` holds each Secret it names as a reference,
-`secret://team/API_TOKEN`. Its value never enters the Environment. While that check or
-command runs, the Runner gives Egress its references, values and hosts with the VM's policy.
+A check, `command` Step or agent Step in `vm` holds each Secret it names as a reference,
+`secret://team/API_TOKEN`. Its value never enters the Environment. While that check,
+command or Step runs, the Runner gives Egress its references, values and hosts with the VM's policy.
 
 - **Egress opens the TLS of a Secret's hosts alone**, with a certificate of the Runner's own
   authority, which the Environment trusts. Every other connection passes as it is, with the
@@ -615,7 +615,7 @@ deleted is made or downloaded again when work next needs it. Each deletion is lo
 `unused_environment_files_deleted`.
 
 While the disk is still nearly full, a Runner whose checks run in `vm` claims none, nor measures, `command` Steps or
-`after-merge`, and builds no snapshot. Agent Steps and deploys go on. It reports `disk_nearly_full` with what it deleted
+`after-merge`, and builds no snapshot. One whose agents run there claims no Claude Code Step either. Other agent Steps and deploys go on. It reports `disk_nearly_full` with what it deleted
 and what still takes room, and claims again by itself once there is room. A budget that is exceeded only by what
 Environments use stops no work.
 
@@ -645,10 +645,10 @@ than these settings is not sent them.
 ### VMs for agents and checks
 
 `sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs checks in a VM, with
-measures, `command` Steps and `after-merge`, and agents not yet. On a shared Runner `sandbox: vm` also runs its
+measures, `command` Steps and `after-merge`, and of the agents those on [Claude Code](#claude-code-steps-in-vm). On a shared Runner `sandbox: vm` also runs its
 [Loop programs](#loop-programs-in-vm) there. Work set to `vm` that cannot run there runs in `srt` or `docker` instead, as with any sandbox that is
 missing, and the Runner reports `sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm),
-an [Engine](#the-engine), an image to boot, or a kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
+an [Engine](#the-engine), an image to boot, or for agents `ANTHROPIC_API_KEY` and a Kitman served over HTTPS. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
 `appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
 
 In `vm`, the checks of one Verification, and their baseline, run in an Environment of their own, deleted when they end:
@@ -718,6 +718,22 @@ the default image:
 Checks and commands that name Secrets [hold references](#secrets-in-an-environment). A `command` Step with further
 repositories still runs in the Runner's other sandbox, as does `kitman verify`. A shared Runner with no other sandbox
 refuses them. A deploy never runs in a VM.
+
+### Claude Code Steps in `vm`
+
+A Runner whose `sandbox` is `vm`, that starts VMs and has `ANTHROPIC_API_KEY` in its environment runs each Claude Code
+Step in an Environment of its own, and lists `vm` in `capabilities.sandboxBackends`. The Environment brings Claude Code, so
+the machine needs none.
+
+- The Step holds the key as `secret://runner/ANTHROPIC_API_KEY`, and each Secret it names as a reference too.
+  [Egress](#secrets-in-an-environment) swaps the key for `api.anthropic.com` alone.
+- `ANTHROPIC_AUTH_TOKEN` and a subscription login do not count as the key: without `ANTHROPIC_API_KEY` the Runner reports
+  `sandbox_missing` and runs Claude Code in its other sandbox.
+- A Step on another Harness, or of an Agent that requires `docker`, runs in the other sandbox: `srt` or `docker`, as
+  this machine has them. A Harness that has none there is not offered.
+- An Agent with `network: 'open'` gets no open network in `vm`. Its Step reaches what any other does, and the first such
+  Step of a Run says so in its Transcript.
+- A Step reports what it ran in as its Harness starts. The Run's graph has it as the agent's `sandbox`.
 
 ### Loop programs in `vm`
 
@@ -1039,7 +1055,7 @@ slices, and builds BuildKit runs inside the daemon, count as other processes.
 
 ### Memory for one more Environment
 
-A Runner whose checks or Loop programs run in `vm` starts another Environment only when its free memory holds what that work is expected
+A Runner whose checks, agents or Loop programs run in `vm` starts another Environment only when its free memory holds what that work is expected
 to need: by its repository and kind of work, or by check, as learned from what the Runner reported it used, and a default
 until then. A `command` Step with further repositories waits for it too, though it then runs outside Environments.
 

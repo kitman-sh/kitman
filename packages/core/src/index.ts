@@ -60,6 +60,8 @@ export * from './further-repository'
 
 export * from './resource-class'
 
+export * from './execution-backend'
+
 export * from './runner'
 
 export * from './runner-environment'

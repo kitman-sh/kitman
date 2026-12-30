@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import {
+  agentSandbox,
   deployProjectPlatforms,
   hostProjectPlatforms,
   probeSandboxHost,
@@ -113,6 +114,35 @@ describe('the platform a project needs', () => {
   })
 })
 
+describe('where a Runner whose agents run in vm runs a Step', () => {
+  const step = (harness: string, secrets?: Record<string, string>) => ({
+    brief: { harness },
+    ...(secrets === undefined ? undefined : { secrets })
+  })
+
+  it('is vm for Claude Code, and its other sandbox for every other Harness', () => {
+    expect(agentSandbox(step('claude'), { inVm: true, otherwise: 'srt' })).toBe('vm')
+
+    for (const harness of ['codex', 'opencode', 'pi'])
+      expect(agentSandbox(step(harness), { inVm: true, otherwise: 'srt' })).toBe('srt')
+  })
+
+  it('is its other sandbox for Claude Code on a subscription login, which Egress never swaps', () => {
+    const secrets = { CLAUDE_CODE_OAUTH_TOKEN: 'token' }
+
+    expect(agentSandbox(step('claude', secrets), { inVm: true, otherwise: 'docker' })).toBe('docker')
+    expect(agentSandbox(step('claude', { GRAFANA_TOKEN: 'token' }), { inVm: true, otherwise: 'docker' })).toBe('vm')
+  })
+
+  it('is its other sandbox while its agents do not run in vm', () => {
+    expect(agentSandbox(step('claude'), { inVm: false, otherwise: 'srt' })).toBe('srt')
+  })
+
+  it('stays docker for an Agent that requires it', () => {
+    expect(stepSandbox({ sandbox: 'docker' }, 'vm', 'linux')).toBe('docker')
+  })
+})
+
 describe('vmSupport', () => {
   const both = ['agents', 'checks'] as const
 
@@ -121,12 +151,16 @@ describe('vmSupport', () => {
     unavailable: [{ backend: 'docker', missing: ['no image'] }]
   }
 
-  it('runs checks in VMs with this kitman, and not agents', () => {
-    expect(vmSupport({ work: both, kvm: 'ready' })).toEqual({
+  it('runs in VMs the work that lacks nothing, and says what the rest lacks', () => {
+    expect(vmSupport({ work: both, kvm: 'ready' })).toEqual({ runs: both, missing: [] })
+    expect(vmSupport({ work: both, kvm: 'ready', lacks: { agents: ['no key is set'] } })).toEqual({
       runs: ['checks'],
-      missing: ['this version of kitman cannot run agents in VMs yet']
+      missing: ['no key is set']
     })
-    expect(vmSupport({ work: ['checks'], kvm: 'ready' })).toEqual({ runs: ['checks'], missing: [] })
+    expect(vmSupport({ work: ['checks'], kvm: 'ready', lacks: { agents: ['no key is set'] } })).toEqual({
+      runs: ['checks'],
+      missing: []
+    })
   })
 
   it('runs nothing in VMs without an image to boot, and says why there is none', () => {
@@ -136,22 +170,14 @@ describe('vmSupport', () => {
     })
   })
 
-  it('names KVM first on a machine that cannot start VMs', () => {
-    expect(vmSupport({ work: both, kvm: 'broken' }).missing).toEqual([
-      'KVM starts no VMs on this machine, as its `no_kvm` Problem explains',
-      'this version of kitman cannot run agents in VMs yet'
-    ])
-  })
-
-  it('runs a kind of work in VMs only where kitman can and a test VM started', () => {
-    expect(vmSupport({ work: both, kvm: 'ready', runnable: both })).toEqual({ runs: both, missing: [] })
-    expect(vmSupport({ work: both, kvm: 'ready', runnable: ['checks'] })).toEqual({
-      runs: ['checks'],
-      missing: ['this version of kitman cannot run agents in VMs yet']
+  it('runs nothing in VMs on a machine that cannot start one, and names that first', () => {
+    expect(vmSupport({ work: both, kvm: 'broken', lacks: { agents: ['no key is set'] } })).toEqual({
+      runs: [],
+      missing: ['KVM starts no VMs on this machine, as its `no_kvm` Problem explains', 'no key is set']
     })
 
-    for (const kvm of ['broken', 'no_engine', 'untested'] as const) {
-      const { runs, missing } = vmSupport({ work: both, kvm, runnable: both })
+    for (const kvm of ['no_engine', 'untested'] as const) {
+      const { runs, missing } = vmSupport({ work: both, kvm })
 
       expect(runs).toEqual([])
       expect(missing).toHaveLength(1)
@@ -166,7 +192,7 @@ describe('vmSupport', () => {
   })
 
   it('offers vm to the work that runs in it alone, and says what is missing for the rest', () => {
-    const checksOnly = vmSupport({ work: both, kvm: 'ready', runnable: ['checks'] })
+    const checksOnly = vmSupport({ work: both, kvm: 'ready', lacks: { agents: ['no key is set'] } })
     const unavailable = [...srtHost.unavailable, { backend: 'vm', missing: checksOnly.missing }]
 
     expect(withVm(srtHost, checksOnly, 'checks')).toEqual({ backends: ['host', 'srt', 'vm'], unavailable })
