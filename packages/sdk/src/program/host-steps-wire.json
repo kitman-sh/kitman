@@ -7134,6 +7134,25 @@
               "additionalProperties": true
             }
           },
+          "needingPerson": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "key", "reason"],
+              "additionalProperties": true
+            }
+          },
           "leadTimes": {
             "type": "object",
             "properties": {

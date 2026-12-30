@@ -56,6 +56,7 @@ import {
   FeedbackIntakeClient,
   httpFeedbackIntakeClient
 } from '../feedback-forwarding'
+import { buildAgainOption, leaveBlockedOption } from '../undeliverable-feedback-questions'
 import { type ProgramLease, ProgramRunStore, ProgramRunStoreLive } from '../program-run.store'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -767,6 +768,146 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
       expect(asked, 'open Questions about the undeliverable Feedback').toHaveLength(1)
       expect(encodeJsonStringSync(asked)).toContain(failure)
     })
+  )
+
+  it.live(
+    'offers Build again to end an undeliverable blocker and unpark its Task, and Leave blocked keeps it parked',
+    () =>
+      Effect.gen(function* () {
+        const m = yield* drivenMission('undeliverable-answer')
+        const failure = 'Feedback is not configured on this control plane'
+
+        yield* run(
+          m.db
+            .update(runs)
+            .set({ grantedCapabilities: ['ask', 'read_mission'] })
+            .where(eq(runs.id, m.pmRunId))
+        )
+
+        const intakeOff = (submissionId: string) =>
+          FeedbackForwarderLive.pipe(
+            Layer.provide(
+              Layer.succeed(FeedbackIntakeClient)(
+                httpFeedbackIntakeClient(
+                  'https://intake.example.test',
+                  HttpClient.make(request =>
+                    Effect.sync(() => {
+                      const ours =
+                        Predicate.isTagged(request.body, 'Uint8Array') &&
+                        new TextDecoder().decode(request.body.body).includes(submissionId)
+
+                      return HttpClientResponse.fromWeb(
+                        request,
+                        Response.json(ours ? { error: { code: 'feedback_not_configured', message: failure } } : {}, {
+                          status: 503
+                        })
+                      )
+                    })
+                  )
+                )
+              )
+            )
+          )
+
+        const failDelivery = (feedbackId: string) =>
+          Effect.gen(function* () {
+            const [row] = yield* run(
+              m.db
+                .select({ submissionId: kitmanFeedback.submissionId })
+                .from(kitmanFeedback)
+                .where(eq(kitmanFeedback.id, feedbackId))
+            )
+
+            yield* run(
+              m.db
+                .update(kitmanFeedback)
+                .set({ forwardState: 'pending', forwardAfter: null, createdAt: toDate(0) })
+                .where(eq(kitmanFeedback.id, feedbackId))
+            )
+            yield* run(
+              FeedbackForwarder.use(({ forward }) => forward).pipe(Effect.provide(intakeOff(row?.submissionId ?? '')))
+            )
+            yield* run(
+              FeedbackForwarder.use(({ forward }) => forward).pipe(Effect.provide(intakeOff(row?.submissionId ?? '')))
+            )
+
+            const [question] = yield* run(
+              m.db
+                .select()
+                .from(questions)
+                .where(and(eq(questions.workspaceId, m.workspaceId), eq(questions.status, 'open')))
+            )
+
+            return question
+          })
+
+        // First fault: answered with "Build again".
+        const first = yield* filedFault(m, 'StepFailed')
+
+        const firstSent = yield* run(
+          m.store.sendKitmanBug(m.lease, {
+            step: 'send-1',
+            missionId: m.missionId,
+            blockerTaskId: first.filed.blockerTaskId,
+            runIds: [first.runId]
+          })
+        )
+
+        const firstQuestion = yield* failDelivery(firstSent.feedbackId)
+
+        expect(firstQuestion?.options).toEqual([buildAgainOption, leaveBlockedOption])
+        expect(firstQuestion?.humanOnly).toBe(true)
+
+        const blockedKey = (yield* run(m.taskRow(first.taskId))).taskKey
+
+        const standingBefore = yield* run(m.store.missionStanding(m.lease, m.missionId))
+
+        expect(standingBefore.needingPerson).toEqual([{ id: first.taskId, key: blockedKey, reason: failure }])
+
+        yield* run(
+          m.store.answerQuestion({
+            questionId: firstQuestion?.id ?? '',
+            value: buildAgainOption,
+            answeredByUserId: m.ada,
+            idempotencyKey: createId()
+          })
+        )
+
+        expect((yield* run(m.taskRow(first.filed.blockerTaskId))).stateCategory).toBe('completed')
+        expect((yield* run(m.taskRow(first.taskId))).stateId).toBe(m.pickup)
+        expect(yield* run(m.labelsOf(first.taskId))).toEqual([])
+        expect((yield* run(m.store.missionStanding(m.lease, m.missionId))).needingPerson).toBeUndefined()
+
+        // Second fault: answered with "Leave blocked".
+        const second = yield* filedFault(m, 'RunnerRpcError')
+
+        const secondSent = yield* run(
+          m.store.sendKitmanBug(m.lease, {
+            step: 'send-2',
+            missionId: m.missionId,
+            blockerTaskId: second.filed.blockerTaskId,
+            runIds: [second.runId]
+          })
+        )
+
+        const secondQuestion = yield* failDelivery(secondSent.feedbackId)
+
+        yield* run(
+          m.store.answerQuestion({
+            questionId: secondQuestion?.id ?? '',
+            value: leaveBlockedOption,
+            answeredByUserId: m.ada,
+            idempotencyKey: createId()
+          })
+        )
+
+        expect((yield* run(m.taskRow(second.filed.blockerTaskId))).stateCategory).toBe('backlog')
+        expect((yield* run(m.taskRow(second.taskId))).stateCategory).toBe('backlog')
+        expect(yield* run(m.labelsOf(second.taskId))).toEqual([parkedByPmLabel])
+        expect((yield* run(m.store.missionStanding(m.lease, m.missionId))).needingPerson).toEqual([
+          { id: second.taskId, key: (yield* run(m.taskRow(second.taskId))).taskKey, reason: failure }
+        ])
+      })
   )
 
   it.live('stays parked, and says so, while its Team has no pickup state', () =>

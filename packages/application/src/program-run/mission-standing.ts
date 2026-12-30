@@ -2,6 +2,9 @@ import { ReadProjectCapability } from '@kitman/core'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
   events,
+  feedbackBlockers,
+  feedbackDrafts,
+  kitmanFeedback,
   labels,
   milestones,
   missions,
@@ -10,13 +13,15 @@ import {
   releases,
   runs,
   taskLabels,
+  taskRelations,
   tasks,
   taskThreadEntries
 } from '@kitman/db'
 import { TeamReader, teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
 import { parkedByPmLabel, TaskId, type TaskDeliveryStatus } from '@kitman/tasks/domain'
 import { makeTaskDeliveryRepository, medianLeadTimeOf } from '@kitman/tasks/infrastructure'
-import { and, asc, desc, eq, exists, gte, inArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gte, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { ApplicationNotFoundError } from '../errors'
 import { inTasksDb } from '../gate-standing'
@@ -25,7 +30,7 @@ import { pmEventKeys } from '../mission-event-names'
 import type { Transaction } from '../program-journal'
 import { readUntilBeforeMove } from './catch-up'
 import { readerOf, visibleMissions } from './missions'
-import { isClosedTask } from './park-task'
+import { closedCategories, isClosedTask } from './park-task'
 import { type ProgramLease, type StoreContext, requireGranted } from './shared'
 import { deadlineAskedIn, unappliedMoveIn } from './target-date'
 
@@ -35,6 +40,7 @@ export type MissionStanding = {
   readonly targetDate?: string
   readonly openTasks: number
   readonly parked: readonly { readonly id: string; readonly key: string }[]
+  readonly needingPerson?: readonly { readonly id: string; readonly key: string; readonly reason: string }[]
   /** Median milliseconds from pickup to completion; `teams` is read only when the Mission's own Tasks give none. */
   readonly leadTimes: { readonly mission?: number; readonly teams?: number }
   readonly reported?: { readonly updateId: string; readonly health: (typeof missionUpdates.$inferSelect)['health'] }
@@ -185,6 +191,49 @@ const sharedTags = (tx: Transaction, runId: string, releaseIds: readonly string[
         rows => new Map(rows.map(({ id, tag }) => [id, tag]))
       )
 
+const blockerTask = alias(tasks, 'blocker_task')
+
+/**
+ * Open Tasks in the Mission blocked by an open Kitman-bug blocker whose Feedback could not be delivered, so a person
+ * must decide whether to build them again.
+ */
+const needingPersonOf = (tx: Transaction, runId: string, missionId: string) =>
+  Effect.gen(function* () {
+    const rows = yield* tx
+      .selectDistinctOn([tasks.id], {
+        id: tasks.id,
+        key: tasks.taskKey,
+        shared: sql<boolean>`${teamReadByEveryReaderOfRun(tasks.teamId, runId)}`,
+        blockerShared: sql<boolean>`${teamReadByEveryReaderOfRun(blockerTask.teamId, runId)}`,
+        forwardError: kitmanFeedback.forwardError
+      })
+      .from(tasks)
+      .innerJoin(taskRelations, and(eq(taskRelations.relatedTaskId, tasks.id), eq(taskRelations.kind, 'blocks')))
+      .innerJoin(blockerTask, eq(blockerTask.id, taskRelations.taskId))
+      .innerJoin(feedbackBlockers, eq(feedbackBlockers.blockerTaskId, blockerTask.id))
+      .leftJoin(feedbackDrafts, eq(feedbackDrafts.id, feedbackBlockers.draftId))
+      .innerJoin(
+        kitmanFeedback,
+        eq(kitmanFeedback.id, sql`coalesce(${feedbackBlockers.feedbackId}, ${feedbackDrafts.sentFeedbackId})`)
+      )
+      .where(
+        and(
+          eq(tasks.missionId, missionId),
+          notInArray(tasks.stateCategory, [...closedCategories]),
+          ne(blockerTask.stateCategory, 'completed'),
+          isNull(feedbackBlockers.fixedAt),
+          eq(kitmanFeedback.forwardState, 'failed')
+        )
+      )
+      .orderBy(tasks.id, asc(feedbackBlockers.createdAt), asc(feedbackBlockers.id))
+
+    return rows.map(({ id, key, shared, blockerShared, forwardError }) => ({
+      id,
+      key: shared ? key : id,
+      reason: blockerShared && forwardError !== null ? forwardError : 'Its Kitman Feedback could not be delivered'
+    }))
+  })
+
 export const missionStandingStore = ({ db }: StoreContext): MissionStandingStore => ({
   missionStanding: (lease, missionId) =>
     db.transaction(tx =>
@@ -192,6 +241,7 @@ export const missionStandingStore = ({ db }: StoreContext): MissionStandingStore
         const { run, mission } = yield* missionFor(tx, lease, missionId)
         const found = yield* tasksOf(tx, run.id, missionId)
         const open = found.filter(task => !isClosedTask(task))
+        const needingPerson = yield* needingPersonOf(tx, run.id, missionId)
         const at = yield* currentDate
         const ownLeadTime = yield* medianLeadTimeOf(eq(tasks.missionId, missionId), at).pipe(inTasksDb(tx))
         const since = ownLeadTime === undefined ? yield* activeSince(tx, run.workspaceId, missionId) : undefined
@@ -216,6 +266,7 @@ export const missionStandingStore = ({ db }: StoreContext): MissionStandingStore
           ...(mission.targetDate === null ? undefined : { targetDate: mission.targetDate }),
           openTasks: open.length,
           parked: found.flatMap(({ id, key, parked, shared }) => (parked ? [{ id, key: shared ? key : id }] : [])),
+          ...(needingPerson.length === 0 ? undefined : { needingPerson }),
           leadTimes: {
             ...(ownLeadTime === undefined ? undefined : { mission: Math.round(ownLeadTime) }),
             ...(teamsLeadTime === undefined ? undefined : { teams: Math.round(teamsLeadTime) })

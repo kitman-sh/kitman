@@ -47,6 +47,7 @@ import { stepFailureMessage } from '@kitman/core/program-failure'
 import { effectUnconfirmed, JournalStepFailed } from '@kitman/core/run-journal'
 import { unconfirmedStepOf } from '@kitman/core/unconfirmed-clock'
 import { waitingOnFrom } from '@kitman/core/waiting-on'
+import { undeliverableFeedbackKind } from './undeliverable-feedback-questions'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
@@ -995,6 +996,7 @@ const resumeRunIn = (
           eq(questions.status, 'cancelled'),
           isNotNull(questions.deferredName),
           isNull(questions.networkHost),
+          ne(questions.stepKey, undeliverableFeedbackKind),
           or(isNull(questions.heldVerificationId), inArray(questions.heldVerificationId, offeredAgain)),
           stopped.size === 0 ? undefined : notInArray(questions.deferredName, [...stopped])
         )

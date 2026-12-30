@@ -20,6 +20,13 @@ export const MissionStanding = Schema.Struct({
   /** Its Tasks with the "Parked by PM" Label. `key` is the id of one someone who may read the calling Run may not read. */
   parked: Schema.Array(Schema.Struct({ id: Schema.String, key: Schema.String })),
   /**
+   * Its open Tasks blocked by a Kitman bug whose Feedback could not be delivered, so they need a person.
+   * `key` is the id of one someone who may read the calling Run may not read.
+   */
+  needingPerson: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ id: Schema.String, key: Schema.String, reason: Schema.String }))
+  ),
+  /**
    * The median milliseconds from a Task's latest move into a pickup state to its completion, over the Mission's
    * completed Tasks, and, when they give none, over those completed since it became active in the Teams of its open Tasks.
    */
