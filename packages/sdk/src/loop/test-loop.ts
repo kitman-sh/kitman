@@ -984,19 +984,15 @@ const scriptedHost = (
             )
         }
 
-        if (settlement === undefined) {
-          runEvents.asks.set(launch.step, askEntry)
+        runEvents.asks.set(launch.step, askEntry)
 
-          return
-        }
+        if (settlement === undefined) return
 
         const { answer, by, at } = settlement
 
         if (at === undefined) {
           askEntry.settled = true
           yield* answered(launch.step, settlement)
-        } else {
-          runEvents.asks.set(launch.step, askEntry)
         }
 
         yield* resolve(
@@ -1107,7 +1103,8 @@ const scriptedHost = (
         })
 
       return Effect.andThen(
-        Effect.sync(() =>
+        Effect.sync(() => {
+          runEvents.asks.set(launch.step, { settled: true, close: () => Effect.void })
           questions.push({
             step: launch.step,
             prompt: launch.prompt,
@@ -1118,7 +1115,7 @@ const scriptedHost = (
             ...(humanOnly ? { humanOnly: true } : undefined),
             ...(launch.to === undefined ? undefined : { to: launch.to })
           })
-        ),
+        }),
         answer === undefined
           ? resolve(
               answerDeferred(launch.step),

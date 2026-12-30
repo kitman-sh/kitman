@@ -307,4 +307,30 @@ describe('withdraw', () => {
       expect(failed).toMatchObject({ step: 'withdraw:other-runs-question', code: 'not_found' })
     })
   )
+
+  it.effect('returns withdrawn: false for an ask that already settled', () =>
+    Effect.gen(function* () {
+      const ran = yield* testLoop(
+        defineLoop({
+          id: 'withdraw-settled-ask',
+          title: 'Withdraw Settled Ask',
+          agents: {},
+          checkout: 'none',
+          capabilities: ['ask'],
+          input: Schema.Struct({}),
+          output: Schema.Unknown,
+          run: () =>
+            Effect.gen(function* () {
+              const answer = yield* ask('confirm', decision)
+              const withdrawn = yield* withdraw('confirm')
+
+              return { answer, withdrawn }
+            })
+        }),
+        { input: {}, attended: true, answers: { confirm: 'merge' } }
+      )
+
+      expect(ran.result).toEqual(Exit.succeed({ answer: 'merge', withdrawn: { name: 'confirm', withdrawn: false } }))
+    })
+  )
 })
