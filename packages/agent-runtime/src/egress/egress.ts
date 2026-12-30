@@ -453,6 +453,7 @@ const decider = (
                   received,
                   refused,
                   trusted: policies.get(vm)?.trusts,
+                  toAgent: policies.get(vm)?.work.kind === 'agent',
                   accept: redirect
                 })
             }
