@@ -29,6 +29,7 @@ import {
   stepOutputOnlyFromEnv,
   stepFittingSkillsFromEnv,
   stepLogDirFromEnv,
+  stepLoginFileFromEnv,
   stepSandboxFromEnv,
   stepSkillsDirFromEnv,
   stepWorkspaceFromEnv,
@@ -103,11 +104,13 @@ export function runMcpServerCommand(input: RunMcpServerCommandInput = {}) {
     const fittingSkills = yield* stepFittingSkillsFromEnv
     const logDir = yield* stepLogDirFromEnv
     const sandbox = yield* stepSandboxFromEnv
+    const loginFile = yield* stepLoginFileFromEnv
 
     if (stepCredential !== undefined)
       return yield* (yield* StepMcpServerStarter)({
         apiUrl: config.apiUrl,
         stepCredential,
+        ...(loginFile === undefined ? undefined : { loginFile }),
         ...((yield* stepOutputOnlyFromEnv)
           ? { outputOnly: true }
           : {

@@ -148,6 +148,7 @@ import {
   type StepBrief,
   type StepCheckOutput,
   type StepRunFile,
+  type StepSessionUpdate,
   type VisionRecordPage,
   type VisionRecordQuery,
   type StepFailedCheck,
@@ -1006,7 +1007,7 @@ export interface RunnerServiceValue {
   readonly recordStepSessionUpdate?: (
     stepAttemptId: string,
     credential: string,
-    update: { readonly kind: string; readonly content: string }
+    update: StepSessionUpdate
   ) => Effect.Effect<void, Error>
   readonly submitStepOutput?: (
     stepAttemptId: string,

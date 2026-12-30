@@ -86,7 +86,7 @@ Then paste the token that `claude setup-token` prints. That login is made for sc
 
 Your login is for your own work only: Kitman never gives it to a Run a teammate requested, or to one nobody requested. Those use the Runner's API key, or wait for another Runner if it has none, and the Run says why.
 
-The login stays in a file that only your user reads. Kitman gets that the Runner has one, its kind and when you accepted, never the login, and does not renew it. `kitman runner login list <runner>` shows the kind and date. `kitman runner login remove claude <runner>` deletes the file and Kitman's record, and says how to revoke the login at Anthropic, which deleting it does not do. A shared Runner takes no subscription login: use an API key there.
+The login stays in a file that only your user reads. Kitman gets that the Runner has one, its kind and when you accepted, never the login, and does not renew it. `kitman runner login list <runner>` shows the kind and date. `kitman runner login remove claude <runner>` deletes the file and Kitman's record, and says how to revoke the login at Anthropic, which deleting it does not do. If a Step's agent writes the login into its work, the Runner replaces it with `[login removed]` in the Transcript, and does not push a commit that holds it: the Step fails and names the file. Kitman then tells you to revoke the login. In the files a Step keeps on its Run and in its Output, the login is replaced only once Steps use it. It finds the login as it is, in base64 and URL-encoded, not changed in another way. A shared Runner takes no subscription login: use an API key there.
 
 #### What the sandbox cannot reach
 
