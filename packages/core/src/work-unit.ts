@@ -1,6 +1,7 @@
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
+import { BuildPlatform } from './build-platform'
 import { CalverFormat } from './calver'
 import { CheckStall } from './check-stall'
 import { Id, Timestamp } from './common'
@@ -164,6 +165,9 @@ export const ApprovedCheck = Schema.Struct({
 
 /** The Repository Command that, with `platforms`, builds and pushes the repository's images. */
 export const buildCommandName = 'build'
+
+/** What a `build` for one platform has that platform in. */
+export const buildPlatformVariable = 'KITMAN_BUILD_PLATFORM'
 
 /** The Repository Command a Deploy runs with the tag and previous tag as its arguments. */
 export const deployCommandName = 'deploy'
@@ -758,7 +762,11 @@ export const CommandSpec = Schema.Struct({
   secrets: Schema.optionalKey(Schema.Array(SecretName).check(Schema.isMaxLength(50))),
   timeoutMillis: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1000), Schema.isLessThanOrEqualTo(commandTimeoutMillisLimit))
-  )
+  ),
+  /** The one platform of the `build` command it builds for, on a Runner of that architecture. */
+  platform: Schema.optionalKey(BuildPlatform),
+  /** Also on a Runner that emulates `platform`, which the `build` command must allow too. */
+  emulate: Schema.optionalKey(Schema.Boolean)
 })
 
 /** The Run's branch a command's change is pushed to: it runs at the Run's head in a Loop that writes its checkout. */
@@ -774,7 +782,8 @@ export const CommandLaunched = Schema.Struct({
 
 /**
  * A command as a Runner is given it: its request, its Secrets' values and, for each, where its reference may be swapped
- * for its value. Its command line the Runner reads from the base branch's Repository Profile.
+ * for its value. Its command line the Runner reads from the base branch's Repository Profile, and that of one with a
+ * `platform` from the Profile at its revision.
  */
 export const CommandWork = Schema.Struct({
   ...CommandLaunched.fields,

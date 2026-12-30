@@ -477,13 +477,27 @@ its one repository, renews it while the build runs, and gives Egress its referen
   `registry_push_refused` on the Runner. Neither holds the token.
 - Docker's config in the Environment holds the reference as `registrytoken`. Neither the credential nor
   the token enters the Environment.
-- The build runs only at a commit merged to the default branch, with that branch's command line, no `env` from
-  its Loop program, and neither a snapshot nor the shared package cache.
+- The build runs only at a commit merged to the default branch, with that branch's command line, or for one
+  `platform` with that commit's own, with no `env` from its Loop program, and neither a snapshot nor the shared
+  package cache.
 - Egress swaps the reference only as the Bearer token of `Authorization`, since a registry may answer with what
   another header held, and only in requests under that repository's `/v2/` paths. Any other request to
   the registry with it gets 403, which names the repository, and a request for a token names what it asked for.
 - Egress notes each manifest the registry took. The Runner reads them when the build ends, for the
   command's result. An Egress that restarts during a build forgets those from before.
+
+#### Which builds a Runner gets
+
+A `build` for one `platform` goes only to a Runner that reports `dockerBuild` with the platform's CPU architecture, or,
+where the Step says `emulate`, to an x86_64 one for `linux/arm64`. Each Runner with an Engine finds out in the background
+as it starts, whatever its sandbox for checks: it builds a small image with the Docker of an Environment of its own, which
+needs no network, and deletes that Environment. Its next heartbeat reports what it found.
+
+- A Runner whose test build fails gets no such build. `kitman runner doctor` says why under its table, and as
+  `dockerBuildUnavailable` with `--json`. The Runner tries again every 15 minutes, and each minute while it only waits for
+  Egress, room on the disk, or an update.
+- A Runner set to `vm` that loses KVM reports no `dockerBuild` until KVM is back.
+- A Runner without an Engine reports neither.
 
 #### Access to KVM
 

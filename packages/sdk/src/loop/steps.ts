@@ -23,6 +23,7 @@ import {
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { decisionNeeded, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import type { WorkDomain } from '@kitman/core'
+import type { BuildPlatform } from '@kitman/core/build-platform'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
@@ -315,6 +316,8 @@ export type CommandLaunch = {
   readonly env?: { readonly [name: string]: string }
   readonly secrets?: readonly string[]
   readonly timeoutMillis?: number
+  readonly platform?: BuildPlatform
+  readonly emulate?: boolean
 }
 
 export type ProfileLaunch = { readonly branch: string }

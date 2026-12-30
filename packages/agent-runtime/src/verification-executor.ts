@@ -34,6 +34,8 @@ import {
   commandTimeoutMillisDefault,
   commandTextLimit,
   buildCommandName,
+  type BuildPlatform,
+  buildPlatformVariable,
   deployCommandName,
   type CommandResult,
   type CommandWork,
@@ -239,6 +241,7 @@ import {
   noRepositoryNetwork,
   postgresChecks,
   profileAtHead,
+  profileAtHeadOf,
   profileAtBaseWhere,
   profileChecks,
   profileImage,
@@ -3498,7 +3501,11 @@ const runApprovedCommand = <E, R>(
       command: script,
       cwd,
       filesDir,
-      env: { ...prepared.env, ...env },
+      env: {
+        ...prepared.env,
+        ...env,
+        ...(command.platform === undefined ? undefined : { [buildPlatformVariable]: command.platform })
+      },
       timeout: Duration.millis(timeoutMillis),
       ...registry,
       ...(images === undefined ? undefined : { usesEnvironmentDocker: true }),
@@ -3907,11 +3914,7 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
     const config = configProfile(read)
     const images = command.run === buildCommandName ? profileImageBuild(read) : undefined
 
-    if (images !== undefined && approved !== undefined)
-      return yield* new ImagePushRefused({
-        message:
-          'a `build` with `platforms` runs in an Environment, where a command with further `repositories` cannot run yet; leave out one of them'
-      })
+    if (images !== undefined && approved !== undefined) return yield* buildListsRepositories
 
     const approvedBuild =
       images?.connection === undefined ? undefined : yield* approvedImageBuild(work, checkouts, images.connection)
@@ -3940,6 +3943,69 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
       signOff: config !== undefined && profileSignsOff(config.profile),
       snapshots: merged === undefined ? { read, at, network } : undefined,
       ...from
+    }
+  }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
+
+const buildListsRepositories = new ImagePushRefused({
+  message:
+    'a `build` with `platforms` runs in an Environment, where a command with further `repositories` cannot run yet; leave out one of them'
+})
+
+/**
+ * The `build` command for one `platform`, as the Step's own revision has it: another revision may build other platforms,
+ * or in another way. It holds the Run to no constraints of that revision's Profile, which is not its base branch's.
+ */
+const buildAtRevision = (
+  work: VerificationWorkUnit,
+  { branch: _branch, ...command }: CommandWork,
+  platform: BuildPlatform,
+  checkouts: RunCheckouts
+) =>
+  Effect.gen(function* () {
+    const { read, at } = yield* profileAtHeadOf(work, checkouts, work.revision, work.revision)
+    const line = yield* repositoryCommand(read, command.run)
+    const images = profileImageBuild(read)
+
+    const from = {
+      // The commit its Profile was read at, as a branch or tag can move meanwhile.
+      revision: at.revision ?? work.revision,
+      platform: profileAtHead(read, work.revision).platform,
+      constraints: undefined
+    }
+
+    if (line === undefined) return { missing: true as const, ...from, seeds: false }
+
+    if (images === undefined || !images.platforms.includes(platform))
+      return yield* new ImagePushRefused({
+        message: `the \`${command.run}\` command at ${work.revision} does not list ${platform}: ${
+          images === undefined ? 'it names no `platforms`' : `its \`platforms\` are ${images.platforms.join(' and ')}`
+        }`
+      })
+
+    // Refused on every Runner, not only on one that would emulate, so the Step ends the same wherever it runs.
+    if (command.emulate === true && !images.emulates)
+      return yield* new ImagePushRefused({
+        message: `the Step lets ${platform} be emulated, and the \`${command.run}\` command at ${work.revision} has no \`emulate: true\``
+      })
+
+    if (profileRepositories(read, command.run).length > 0) return yield* buildListsRepositories
+
+    const approvedBuild =
+      images.connection === undefined ? undefined : yield* approvedImageBuild(work, checkouts, images.connection, line)
+
+    // An unmerged revision may not choose the hosts it reaches.
+    const network =
+      approvedBuild?.network ??
+      (yield* approvedNetwork(work, checkouts, (yield* profileAtBaseWhere(work, checkouts)).read))
+
+    return {
+      resolved: runnable(command, line),
+      network,
+      approved: undefined,
+      images: { approved: approvedBuild },
+      signOff: false,
+      ...from,
+      seeds: approvedBuild === undefined
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
@@ -4212,14 +4278,20 @@ export const verificationExecutor =
         Effect.scoped(
           Effect.gen(function* () {
             if (work.command !== undefined) {
-              const { released } = work.command
+              const { released, platform: buildsFor } = work.command
 
               const declared =
-                released === undefined
-                  ? yield* commandAtBase(work, work.command, checkouts).pipe(Effect.catch(notStarted(work.command.run)))
-                  : yield* commandAtRelease(work, work.command, released, checkouts).pipe(
+                released !== undefined
+                  ? yield* commandAtRelease(work, work.command, released, checkouts).pipe(
                       Effect.catch(notStarted(work.command.run))
                     )
+                  : buildsFor !== undefined
+                    ? yield* buildAtRevision(work, work.command, buildsFor, checkouts).pipe(
+                        Effect.catch(notStarted(work.command.run))
+                      )
+                    : yield* commandAtBase(work, work.command, checkouts).pipe(
+                        Effect.catch(notStarted(work.command.run))
+                      )
 
               if ('failed' in declared) return notStartedOutcome(declared)
 

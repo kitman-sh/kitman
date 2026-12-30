@@ -1,6 +1,12 @@
 import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import type { HarnessProviders, HeldBackWork, ProjectPlatform, WorkUnitClaimInput } from '@kitman/core'
+import type {
+  BuildArchitecture,
+  HarnessProviders,
+  HeldBackWork,
+  ProjectPlatform,
+  WorkUnitClaimInput
+} from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, asc, eq, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
@@ -79,6 +85,8 @@ type Claimant = TeamReach &
     readonly isolates?: boolean
     /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
     readonly projectPlatforms?: readonly ProjectPlatform[]
+    /** The architecture the Runner reports Docker builds on. */
+    readonly buildArchitecture?: BuildArchitecture
     /** The Runner applies a merged change. */
     readonly appliesChanges?: boolean
     /** The Runner pushes finished work held for a person. */

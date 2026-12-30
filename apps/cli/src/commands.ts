@@ -322,6 +322,7 @@ import {
 import { joinedUpdateFailures, servicesUpdater } from './services-update'
 import { environmentsRow, unclaimedEnvironmentsRow } from './runner-environments'
 import { sizeRows } from './runner-sizes'
+import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime/docker-build-probe'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
@@ -3274,6 +3275,13 @@ export const RunnerKvmDevice = Context.Reference<
   defaultValue: () => Effect.flatMap(agentRuntime, runtime => runtime.kvmDevice)
 })
 
+/** Tries a Docker build in an Environment; tests substitute what it finds. */
+export const RunnerDockerBuildProbe = Context.Reference<
+  (options: Parameters<typeof probeDockerBuild>[0]) => Effect.Effect<DockerBuildSupport>
+>('kitman/cli/RunnerDockerBuildProbe', {
+  defaultValue: () => options => Effect.flatMap(agentRuntime, runtime => runtime.probeDockerBuild(options))
+})
+
 /** How this machine contains a Runner's Steps and gives its slice a Priority. */
 export type RunnerMachineValue = {
   readonly scopes: StepScopes | undefined
@@ -3680,6 +3688,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       vmSupport,
       withVm,
       probeDocker,
+      dockerBuildUnavailable,
       kitmanBundles,
       kitmanMcpPreflight,
       lacksLoginSecret,
@@ -4323,12 +4332,23 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* checkSshAgent
 
+    let dockerBuild: DockerBuildSupport | undefined
+
+    /** What its test build came to, unless its machine has since lost KVM. */
+    const dockerBuildNow = () =>
+      dockerBuild !== undefined && live.vmProblem !== undefined && live.vmProblem.code !== 'egress_down'
+        ? dockerBuildUnavailable(live.vmProblem.message)
+        : dockerBuild
+
     const capabilitiesNow = () => {
       const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
+
+      const builds = dockerBuildNow()
 
       const profile = {
         harnesses,
         reached,
+        ...(builds === undefined ? undefined : { dockerBuild: builds }),
         fullAccess,
         sshAgent,
         // A deploy runs on the machine itself, whatever sandboxes it has.
@@ -5123,6 +5143,40 @@ function startCanonicalHerdrRunnerCommand(input: {
 
               return noVmNow === undefined ? vm : { noVmNow }
             })
+
+          /** Tries a Docker build until one works; what keeps it from trying is why it reports none meanwhile. */
+          const tryDockerBuild = Effect.gen(function* () {
+            if (deploysOnly || runnerEngine === undefined || environments === undefined) return
+
+            if (environments.image === undefined) {
+              dockerBuild = dockerBuildUnavailable(environments.imageMissing)
+
+              return
+            }
+
+            const probe = yield* RunnerDockerBuildProbe
+
+            while (true) {
+              const held = yield* imageBuildHold
+
+              dockerBuild =
+                held === undefined
+                  ? yield* probe({
+                      engine: runnerEngine,
+                      runnerId: input.runnerId,
+                      image: environments.image,
+                      processor: process.arch
+                    })
+                  : dockerBuildUnavailable(held.reason)
+
+              if ('architecture' in dockerBuild) return
+              yield* Effect.logWarning('runner_docker_build_unavailable', dockerBuild.unavailable)
+              yield* Effect.sleep(held?.passes === true ? '1 minute' : '15 minutes')
+            }
+          })
+
+          // Making an Environment outlasts the start of a Runner, which reports what it finds with its next heartbeat.
+          yield* Effect.forkScoped(tryDockerBuild)
 
           let preparingSrt = false
 
@@ -9924,6 +9978,7 @@ function runnerDoctorRow(runner: Runner) {
     executionBackends: runner.capabilities.executionBackends?.join(',') ?? '',
     sandboxes: runner.capabilities.sandboxBackends.join(','),
     agentSteps: runner.capabilities.runs?.stepKinds.includes('agent') === true,
+    dockerBuild: runner.capabilities.dockerBuild?.architecture ?? '',
     unavailableSandboxes: (runner.capabilities.sandboxUnavailable ?? [])
       .map(entry => `${entry.backend}: ${entry.missing.join(', ')}`)
       .join('; '),
@@ -10067,19 +10122,28 @@ const printDiagnoses = (
         ...(json === true && vms?.problem !== undefined
           ? { vmsMessage: vms.problem.message, vmsFix: vms.problem.fix }
           : undefined),
-        ...sshAgentRow(runner, json)
+        ...sshAgentRow(runner, json),
+        ...(json === true && runner.capabilities.dockerBuildUnavailable !== undefined
+          ? { dockerBuildUnavailable: runner.capabilities.dockerBuildUnavailable }
+          : undefined)
       })),
       json
     )
 
     if (json === true) return
 
-    for (const { runner, vms } of diagnoses)
+    for (const { runner, vms } of diagnoses) {
       for (const problem of [vms?.problem, sshAgentProblem(runner.capabilities.sshAgent)])
         if (problem !== undefined)
           yield* Console.log(
             `${runner.name} (${runner.id}): ${problem.code}: ${problem.message}\n  fix: ${problem.fix}`
           )
+
+      const { dockerBuildUnavailable } = runner.capabilities
+
+      if (dockerBuildUnavailable !== undefined)
+        yield* Console.log(`${runner.name} (${runner.id}): gets no \`build\` for a platform: ${dockerBuildUnavailable}`)
+    }
   })
 
 function taskRow(task: Task) {
