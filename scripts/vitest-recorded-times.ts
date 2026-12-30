@@ -1,6 +1,6 @@
 import type { Reporter, TestModule, Vitest } from 'vitest/node'
-import { realVmTests } from '../apps/cli/real-vm-tests.ts'
-import { DEFAULT_FILE_WEIGHT, FILE_DURATION_SECONDS, toRelativePosixPath } from './vitest-shard-sequencer.ts'
+import { realVmTests } from '../apps/cli/real-vm-tests'
+import { DEFAULT_FILE_WEIGHT, FILE_DURATION_SECONDS, toRelativePosixPath } from './vitest-shard-sequencer'
 
 /** The most seconds the tests of a file without a recorded time may take: the shards are planned as if they took none. */
 export const MAX_UNRECORDED_SECONDS = 15
