@@ -7,6 +7,9 @@ import { pullImage } from './shared-images.test-support'
 /** Where Claude Code finds its model when nothing tells it otherwise. */
 export const modelHost = 'api.anthropic.com'
 
+/** Where Codex finds its model when nothing tells it otherwise. */
+export const codexModelHost = 'api.openai.com'
+
 /** An address of this machine's loopback, not its usual one, where something else may listen on 443. */
 export const loopbackAddress = Effect.sync(
   () => `127.${[...SecureRandom.randomBytesUnsafe(3)].map(byte => 1 + (byte % 254)).join('.')}`

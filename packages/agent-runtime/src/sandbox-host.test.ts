@@ -120,11 +120,21 @@ describe('where a Runner whose agents run in vm runs a Step', () => {
     ...(secrets === undefined ? undefined : { secrets })
   })
 
-  it('is vm for Claude Code, and its other sandbox for every other Harness', () => {
+  it('is vm for Claude Code and Codex, and its other sandbox for every other Harness', () => {
     expect(agentSandbox(step('claude'), { inVm: true, otherwise: 'srt' })).toBe('vm')
+    expect(agentSandbox(step('codex'), { inVm: true, otherwise: 'srt' })).toBe('vm')
 
-    for (const harness of ['codex', 'opencode', 'pi'])
+    for (const harness of ['opencode', 'pi'])
       expect(agentSandbox(step(harness), { inVm: true, otherwise: 'srt' })).toBe('srt')
+  })
+
+  it('sends Codex to vm only when the Runner reports a way in for it', () => {
+    expect(agentSandbox(step('codex'), { inVm: true, otherwise: 'docker', vmHarnesses: { claude: ['api_key'] } })).toBe(
+      'docker'
+    )
+    expect(agentSandbox(step('codex'), { inVm: true, otherwise: 'docker', vmHarnesses: { codex: ['api_key'] } })).toBe(
+      'vm'
+    )
   })
 
   it('is its other sandbox for Claude Code on a subscription login, which Egress never swaps', () => {

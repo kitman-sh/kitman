@@ -45,7 +45,7 @@ import {
   writeHarnessFiles
 } from './agent-step-attempt'
 import type { EnvironmentSecretRefusal } from './egress/secret-refusals'
-import { claudeKeyVariable, claudeSubscriptionVariable, optionalEnv } from './env'
+import { claudeKeyVariable, claudeSubscriptionVariable, codexKeyVariable, optionalEnv } from './env'
 import { type HarnessAdapter, providerKeyHosts, referencedLoginSecrets, sandboxedLaunch } from './harness-adapters'
 import { prepareDockerHome } from './docker-home'
 import { lacksHarnessKey, withoutSubscriptionToken } from './harness-keys'
@@ -832,30 +832,48 @@ const runnerLogin = (
  * What Egress swaps for a Step in an Environment: its own Secrets, the token of its forge, and the Runner's key unless
  * one of the Secrets is a key or the Step uses the owner's subscription login (whose hosts Egress does not decrypt).
  */
+const vmKeyVariable = (harness: string) => {
+  if (harness === 'claude') return claudeKeyVariable
+
+  return harness === 'codex' ? codexKeyVariable : undefined
+}
+
 const environmentSecrets = (
+  harness: string,
   secrets: Readonly<Record<string, string>>,
   { references, registry }: ReturnType<typeof secretReferences>,
   forge: AgentForgeAccess | undefined,
   usesSubscription: boolean
 ) =>
   Effect.gen(function* () {
-    const key = usesSubscription || claudeKeyVariable in secrets ? undefined : yield* optionalEnv(claudeKeyVariable)
-    const reference = secretReference(runnerSecretOwner, claudeKeyVariable)
+    const keyVariable = vmKeyVariable(harness)
+
+    const key =
+      keyVariable === undefined || usesSubscription || keyVariable in secrets
+        ? undefined
+        : yield* optionalEnv(keyVariable)
+
+    const reference = keyVariable === undefined ? undefined : secretReference(runnerSecretOwner, keyVariable)
 
     const held = yield* environmentSecretRegistry(
       {
         ...registry,
         ...(forge === undefined ? undefined : { [forge.reference]: forge.entry }),
-        ...(key === undefined
+        ...(key === undefined || keyVariable === undefined || reference === undefined
           ? undefined
-          : { [reference]: { value: key, hosts: providerKeyHosts.get(claudeKeyVariable) ?? [] } })
+          : { [reference]: { value: key, hosts: providerKeyHosts.get(keyVariable) ?? [] } })
       },
       references
     )
 
     return {
       ...held,
-      variables: { ...forge?.env, ...(key === undefined ? undefined : { [claudeKeyVariable]: reference }) }
+      variables: {
+        ...forge?.env,
+        ...(key === undefined || keyVariable === undefined || reference === undefined
+          ? undefined
+          : { [keyVariable]: reference })
+      }
     }
   })
 
@@ -877,7 +895,15 @@ const openedEnvironment = (
 
     const forge = request.launch.session?.forge
     const usesSubscription = request.launch.wayIn === 'subscription'
-    const secrets = yield* environmentSecrets(request.launch.secrets ?? {}, referenced, forge, usesSubscription)
+
+    const secrets = yield* environmentSecrets(
+      request.launch.brief.harness,
+      request.launch.secrets ?? {},
+      referenced,
+      forge,
+      usesSubscription
+    )
+
     const openedAt = yield* Clock.currentTimeMillis
 
     const environment = yield* openStepEnvironment(environments, {
@@ -1381,7 +1407,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
           yield* Effect.andThen(
             (yield* FileSystem.FileSystem).makeDirectory(home, { recursive: true }),
-            prepareDockerHome({ adapter, home, workspace, configDir, environment: policy.environment })
+            prepareDockerHome({ adapter, home, workspace, configDir, environment: policy.environment, sandbox: 'vm' })
           ).pipe(Effect.mapError(harnessConfigUnwritable))
 
           return {

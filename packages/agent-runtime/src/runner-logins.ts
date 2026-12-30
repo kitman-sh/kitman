@@ -7,7 +7,7 @@ import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
-import { claudeKeyVariable, optionalEnv } from './env'
+import { claudeKeyVariable, codexKeyVariable, optionalEnv } from './env'
 import { runnerDataLayout } from './runner-storage'
 
 const ClaudeAiOauth = Schema.StructWithRest(Schema.Struct({ accessToken: Schema.NonEmptyString }), [
@@ -108,13 +108,18 @@ export const runnerLoginTexts = (runner: Omit<KeptLogin, 'harness'>) =>
 export const runnerWaysInVm = (kept: Omit<KeptLogin, 'harness'> & { readonly personal: boolean }) =>
   Effect.gen(function* () {
     const hasKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
+    const hasCodexKey = (yield* optionalEnv(codexKeyVariable)) !== undefined
 
     const hasLogin =
       kept.personal && (yield* hasRunnerLogin({ ...kept, harness: 'claude' }).pipe(Effect.orElseSucceed(() => false)))
 
     const claude = [...(hasKey ? (['api_key'] as const) : []), ...(hasLogin ? (['subscription'] as const) : [])]
+    const codex = hasCodexKey ? (['api_key'] as const) : []
 
-    return (claude.length === 0 ? {} : { claude }) satisfies HarnessWaysIn
+    return {
+      ...(claude.length === 0 ? undefined : { claude }),
+      ...(codex.length === 0 ? undefined : { codex })
+    } satisfies HarnessWaysIn
   })
 
 /** Deletes the file; whether there was one. */

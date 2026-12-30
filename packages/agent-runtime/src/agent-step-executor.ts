@@ -3030,6 +3030,8 @@ const stepAttempt =
       const storedSession =
         point?.ref !== undefined && !isRestored && parkedIn === undefined ? undefined : point?.session
 
+      const sessionWorktree = backend === 'vm' ? stepCheckout : worktree
+
       const transcript =
         parkedIn?.transcript ??
         (storedSession === undefined || adapter?.session?.resume === undefined || storedSession.harness !== adapter.id
@@ -3037,7 +3039,7 @@ const stepAttempt =
           : yield* restoreSession(adapter, {
               ...sessions,
               // Where the Harness writes the session on, as it works there.
-              worktree: backend === 'vm' ? stepCheckout : worktree,
+              worktree: sessionWorktree,
               session: storedSession
             }).pipe(
               Effect.catch(error =>
@@ -3169,7 +3171,11 @@ const stepAttempt =
               ? undefined
               : yield* sessionFiles.find(
                   adapter,
-                  { ...sessions, worktree, ...(sessionId === undefined ? undefined : { id: sessionId }) },
+                  {
+                    ...sessions,
+                    worktree: sessionWorktree,
+                    ...(sessionId === undefined ? undefined : { id: sessionId })
+                  },
                   rolloutDirectories
                 )
 
@@ -3343,7 +3349,7 @@ const stepAttempt =
               yield* logins.refresh
               source ??= yield* transcriptSource(adapter, {
                 ...sessions,
-                worktree,
+                worktree: sessionWorktree,
                 startedAt,
                 configDir,
                 ...(sessionId === undefined ? undefined : { id: sessionId })

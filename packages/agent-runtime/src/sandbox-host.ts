@@ -126,9 +126,20 @@ export const agentSandbox = (
     brief,
     secrets = {}
   }: { readonly brief: { readonly harness: string }; readonly secrets?: Readonly<Record<string, string>> },
-  { inVm, otherwise }: { readonly inVm: boolean; readonly otherwise: RunnerExecutionBackend }
+  {
+    inVm,
+    otherwise,
+    vmHarnesses
+  }: {
+    readonly inVm: boolean
+    readonly otherwise: RunnerExecutionBackend
+    readonly vmHarnesses?: Readonly<Record<string, readonly string[]>>
+  }
 ): RunnerExecutionBackend | undefined => {
-  if (inVm && harnessRunsInVm(brief.harness) && !(claudeSubscriptionVariable in secrets)) return 'vm'
+  const canRunInVm =
+    vmHarnesses === undefined ? harnessRunsInVm(brief.harness) : (vmHarnesses[brief.harness]?.length ?? 0) > 0
+
+  if (inVm && harnessRunsInVm(brief.harness) && canRunInVm && !(claudeSubscriptionVariable in secrets)) return 'vm'
 
   return otherwise === 'vm' ? undefined : otherwise
 }

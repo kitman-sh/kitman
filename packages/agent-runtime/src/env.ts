@@ -7,6 +7,9 @@ export { claudeSubscriptionVariable } from '@kitman/core/execution-backend'
 /** The Runner's key for Claude Code, which a Step in an Environment holds only as a reference. */
 export const claudeKeyVariable = 'ANTHROPIC_API_KEY'
 
+/** The Runner's key for Codex, which a Step in an Environment holds only as a reference. */
+export const codexKeyVariable = 'OPENAI_API_KEY'
+
 /** An environment variable read through Effect Config; `undefined` when unset or blank. */
 export const optionalEnv = (name: string): Effect.Effect<string | undefined> =>
   Effect.gen(function* () {

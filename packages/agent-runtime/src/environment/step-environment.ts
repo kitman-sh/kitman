@@ -1,6 +1,4 @@
-import type { PinnedHarnessId } from '@kitman/core'
-import { NetworkHost } from '@kitman/core'
-import type { AgentSandboxPolicy } from '@kitman/core'
+import { harnessRunsInVm, NetworkHost, type AgentSandboxPolicy, type PinnedHarnessId } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
 import { inGib } from '@kitman/core/run-queue'
 import { secretPlaceholder, secretReference } from '@kitman/core/secret'
@@ -25,7 +23,7 @@ import { EgressUnavailable } from '../egress/control'
 import type { EnvironmentSecrets } from '../egress/policy'
 import { CheckEnvironmentLost, endedBy, environmentRoot, environmentShell, lost } from '../environment-shell'
 import type { EnvironmentSnapshots, RunningPostgres, Snapshot, SnapshotOwner } from '../environment-snapshots'
-import type { HarnessLaunch } from '../harness-adapters'
+import { harnessAdapter, type HarnessLaunch } from '../harness-adapters'
 import { herdrCoreThrough } from '../herdr-core-connection'
 import type { ContainerResourceBudget } from '../resource-budget'
 import { claudeLoginKind, readClaudeLogin } from '../runner-logins'
@@ -166,10 +164,10 @@ export const environmentLostIn = ({
 
 /** What cannot run in an Environment yet, by name. */
 const refusal = ({ brief, apiUrl }: AgentStepLaunch) => {
-  if (brief.harness !== 'claude')
+  if (!harnessRunsInVm(brief.harness))
     return new AgentStepFailure({
       reason: 'harness_unsupported_in_sandbox',
-      summary: `${brief.harness} cannot run in vm yet; only Claude Code can. Run this Step with Claude Code, or in another sandbox.`
+      summary: `${brief.harness} cannot run in vm yet; only Claude Code and Codex can. Run this Step with Claude Code or Codex, or in another sandbox.`
     })
 
   if (!apiUrl.startsWith('https://'))
@@ -266,23 +264,31 @@ export const openStepEnvironment = (
 
     const fs = yield* FileSystem.FileSystem
 
+    const harnessId: PinnedHarnessId = step.launch.brief.harness === 'codex' ? 'codex' : 'claude'
+    const sessionsRoot = harnessAdapter(harnessId)?.session?.location.root ?? sessions
+
     const subscription =
       step.launch.wayIn === 'subscription'
-        ? login === undefined
+        ? harnessId !== 'claude'
           ? yield* new AgentStepFailure({
-              reason: 'harness_launch_failed',
-              summary: 'This Runner has no Claude subscription login to mount for this Step.'
+              reason: 'harness_unsupported_in_sandbox',
+              summary: `${harnessId} cannot use a subscription login in vm.`
             })
-          : {
-              directory: login.directory,
-              file: login.file,
-              kind: yield* readClaudeLogin(`${login.directory}/${login.file}`).pipe(
-                Effect.map(claudeLoginKind),
-                Effect.mapError(
-                  error => new AgentStepFailure({ reason: 'harness_launch_failed', summary: error.message })
+          : login === undefined
+            ? yield* new AgentStepFailure({
+                reason: 'harness_launch_failed',
+                summary: 'This Runner has no Claude subscription login to mount for this Step.'
+              })
+            : {
+                directory: login.directory,
+                file: login.file,
+                kind: yield* readClaudeLogin(`${login.directory}/${login.file}`).pipe(
+                  Effect.map(claudeLoginKind),
+                  Effect.mapError(
+                    error => new AgentStepFailure({ reason: 'harness_launch_failed', summary: error.message })
+                  )
                 )
-              )
-            }
+              }
         : undefined
 
     const shell = environmentShell(engine)
@@ -305,7 +311,7 @@ export const openStepEnvironment = (
     const herdrCore = `${guestPrograms}/herdr-core` as const
 
     const made = Effect.gen(function* () {
-      const given = yield* harnesses(['claude']).pipe(
+      const given = yield* harnesses([harnessId]).pipe(
         Effect.mapError(error =>
           error instanceof HarnessUnavailable || error instanceof HarnessArchiveChanged
             ? new AgentStepFailure({ reason: 'harness_launch_failed', summary: error.message })
@@ -313,11 +319,11 @@ export const openStepEnvironment = (
         )
       )
 
-      const claude = given.harnesses.claude
+      const mountedHarness = given.harnesses[harnessId]
       const [mounted] = given.mounts
 
-      if (claude === undefined || mounted === undefined)
-        return yield* Effect.die('the Harnesses of an Environment lack Claude Code')
+      if (mountedHarness === undefined || mounted === undefined)
+        return yield* Effect.die(`the Harnesses of an Environment lack ${harnessId}`)
 
       const { runnerId } = step
 
@@ -361,7 +367,7 @@ export const openStepEnvironment = (
           return {
             environment,
             checkout,
-            harness: inHarnesses(claude.program),
+            harness: inHarnesses(mountedHarness.program),
             kitman,
             env: given.env,
             postgres: from?.postgres
@@ -536,6 +542,7 @@ export const openStepEnvironment = (
         harness,
         kitman,
         env,
+        ...(sessionsRoot === sessions ? undefined : { sessionsRoot }),
         ...(parkedPostgres === undefined ? undefined : { postgres: parkedPostgres })
       })
 
@@ -631,7 +638,7 @@ export const openStepEnvironment = (
     yield* checkpointsRead(checkout.treeNow)
 
     const following = Effect.map(
-      followSessions({ files, environment, guestHome, home: homeHere }),
+      followSessions({ files, environment, guestHome, home: homeHere, sessions: sessionsRoot }),
       ({ lastUpdate }) => void (updateSessions = lastUpdate)
     )
 
@@ -694,7 +701,7 @@ export const openStepEnvironment = (
           yield* own(environment, 'rm -rf "$@"', parts, next)
           // The kept Environment has the sessions themselves, and these are copies of them.
           yield* bringDirectory(environment, step.configDir, `${name}-next`, [
-            `--exclude=.${homeHere.slice(step.configDir.length)}/${sessions}`
+            `--exclude=.${homeHere.slice(step.configDir.length)}/${sessionsRoot}`
           ])
           yield* own(environment, replaceConfig, guestConfigDir, attemptTempDirectory(guestConfigDir), next)
         }

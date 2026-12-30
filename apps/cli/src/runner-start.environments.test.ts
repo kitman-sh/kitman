@@ -221,11 +221,13 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
   const team = { kind: 'team', teamId: 'team-1' } as const
   const kvmOpen = { kind: 'open' } as const
   const withKey = { ANTHROPIC_API_KEY: 'fake-key' }
+  const withCodexKey = { OPENAI_API_KEY: 'fake-openai-key' }
 
   for (const { runner, ownership = personal, env = withKey, kvm = kvmOpen, checkSandbox = 'vm', runs } of [
     { runner: 'a personal Runner with the key', runs: ['agents', 'checks'] },
     { runner: 'a Runner with the key whose checks are set to srt', checkSandbox: 'srt', runs: ['agents'] },
     { runner: 'a shared Runner with the key', ownership: team, runs: ['agents', 'checks'] },
+    { runner: 'a personal Runner with the OpenAI key', env: withCodexKey, runs: ['agents', 'checks'] },
     { runner: 'a Runner without the key', env: {}, runs: ['checks'] },
     { runner: 'a Runner on a subscription login', env: { CLAUDE_CODE_OAUTH_TOKEN: 'fake-login' }, runs: ['checks'] },
     { runner: 'a Runner with the key and no KVM', kvm: { kind: 'missing' }, runs: [] }
@@ -278,11 +280,14 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
             expect(last?.capabilities.sandboxBackends.includes('vm')).toBe(inVm('agents'))
             expect(last?.capabilities.environmentMemoryMib !== undefined).toBe(runs.length > 0)
             expect(last?.capabilities.runs.sandboxBackends.includes('vm')).toBe(inVm('agents'))
-            // It has no Claude Code of its own, which an Environment brings.
-            expect(last?.capabilities.harnesses.includes('claude')).toBe(inVm('agents'))
+            // It has no Claude Code or Codex of its own, which an Environment brings only with that Harness's key.
+            const hasClaudeKey = 'ANTHROPIC_API_KEY' in env
+            const hasCodexKey = 'OPENAI_API_KEY' in env
+            expect(last?.capabilities.harnesses.includes('claude')).toBe(inVm('agents') && hasClaudeKey)
+            expect(last?.capabilities.harnesses.includes('codex')).toBe(inVm('agents') && hasCodexKey)
 
             expect(last?.capabilities.harnessWaysInVm).toEqual(
-              'ANTHROPIC_API_KEY' in env ? { claude: ['api_key'] } : undefined
+              hasClaudeKey ? { claude: ['api_key'] } : hasCodexKey ? { codex: ['api_key'] } : undefined
             )
 
             if (!inVm('agents'))
