@@ -1,16 +1,14 @@
 import type { ReadQuestion, RunArtifact } from '@kitman/core'
 import {
-  PlanApproval,
-  planDecisionAnswer,
   planQuotePlace,
-  planReviewDecision,
   planReviewAnswer,
+  planReviewNotes,
   type PlanAddressed,
   type PlanDeclined,
   type PlanReview as Review,
-  readPlanDecision,
   readPlanReview
 } from '@kitman/core/plan-review'
+import * as Schema from 'effect/Schema'
 import type { FileDiffMetadata } from '@pierre/diffs'
 import { parseDiffFromFile, processFile } from '@pierre/diffs'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
@@ -171,8 +169,26 @@ const commentOn = async (markdown: string, text: string, nth = 0) => {
     ?.trigger('click')
   await flushPromises()
 
-  const decision = readPlanDecision(posted.at(-1)?.body.value ?? '', 1)
-  const sent = decision === undefined || 'approve' in decision ? { revision: 1, comments: [] } : decision.planReview
+  const LegacyReviewAnswer = Schema.Struct({
+    planReview: Schema.Struct({
+      revision: Schema.Int,
+      comments: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          body: Schema.String,
+          quote: Schema.optionalKey(Schema.String),
+          line: Schema.optionalKey(Schema.Int),
+          start: Schema.optionalKey(Schema.Int),
+          end: Schema.optionalKey(Schema.Int),
+          from: Schema.optionalKey(Schema.Int),
+          to: Schema.optionalKey(Schema.Int)
+        })
+      )
+    })
+  })
+
+  const parsed = Schema.decodeOption(Schema.fromJsonString(LegacyReviewAnswer))(posted.at(-1)?.body.value ?? '')
+  const sent = parsed._tag === 'Some' ? parsed.value.planReview : { revision: 1, comments: [] }
   const [comment] = readPlanReview(sent, markdown).comments
 
   return { quote: comment?.quote, line: comment?.line, placed: comment?.from !== undefined }
@@ -351,8 +367,20 @@ describe('PlanReview', () => {
     }
 
     expect(
-      await approving(question('planReviewed[1]/review', { freeText: false, answerSchema: planReviewDecision(1) }))
-    ).toEqual([planDecisionAnswer(PlanApproval)])
+      await approving(
+        question('planReviewed[1]/review', {
+          freeText: false,
+          answerSchema: planReviewNotes(1),
+          decision: {
+            options: [
+              { id: 'approve', label: 'Approve', action: 'Approve plan', consequence: 'Approves this revision.' },
+              { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes.' }
+            ],
+            recommendation: { option: 'approve', why: 'Looks good.' }
+          }
+        })
+      )
+    ).toEqual(['approve'])
     // A Loop before 5.0.0 declares no schema and approves on its old words.
     expect(await approving(question('review:1'))).toEqual(['Approve plan'])
   })

@@ -1,5 +1,5 @@
 import * as Schema from 'effect/Schema'
-import { encodeJsonStringSync } from './json'
+import { decodeJsonStringOption, encodeJsonStringSync } from './json'
 import { loopSafeTextMaxLength } from './loop'
 import { Answer, answerValue, type AnswerOf, type AnswerSchemaOf } from './question-answer'
 
@@ -39,9 +39,10 @@ export type PlanReview = (typeof PlanReview)['Type']
 
 const AnswerOffset = Answer.optional(Answer.integer({ minimum: 0 }))
 
-const CommentAnswer = Answer.struct({
-  id: Answer.string(),
-  body: Answer.string(),
+const NoteAnswer = Answer.struct({
+  ticket: Answer.optional(Answer.string({ minLength: 1 })),
+  note: Answer.string({ minLength: 1 }),
+  id: Answer.optional(Answer.string()),
   quote: Answer.optional(Answer.string()),
   line: Answer.optional(Answer.integer({ minimum: 1 })),
   start: AnswerOffset,
@@ -50,33 +51,31 @@ const CommentAnswer = Answer.struct({
   to: AnswerOffset
 })
 
-const decisionOf = (revision: AnswerSchemaOf<number>, description: string) =>
+const notesOf = (revision: AnswerSchemaOf<number>, description: string) =>
   Answer.describe(
-    Answer.union(
-      Answer.struct({ approve: Answer.literal(true) }),
-      Answer.struct({
-        planReview: Answer.struct({ revision, comments: Answer.array(CommentAnswer, { minItems: 1 }) })
-      })
-    ),
+    Answer.struct({
+      decision: Answer.literal('request_changes'),
+      revision,
+      notes: Answer.array(NoteAnswer, { minItems: 1 })
+    }),
     description
   )
 
 /**
- * The answer schema of the review Question of plan revision `revision`: an approval, or a review of that revision
- * requesting changes, never both.
+ * The structured answer schema for requesting changes on plan revision `revision`: per-ticket or whole-plan notes,
+ * separate from approval (which is the `approve` option id).
  */
-export const planReviewDecision = (revision: number) =>
-  decisionOf(
+export const planReviewNotes = (revision: number) =>
+  notesOf(
     Answer.literal(revision),
-    `{"approve":true} to approve the plan, or {"planReview":{"revision":${revision},"comments":[{"id":"<any id>","body":"<what should change>"}]}} with at least one comment to request changes`
+    `{"decision":"request_changes","revision":${revision},"notes":[{"ticket":"<ticket key, optional>","note":"<what should change>"}]} with at least one note to request changes`
   )
 
-const anyRevisionDecision = decisionOf(Answer.integer({ minimum: 1 }), 'a plan review decision')
+const anyRevisionNotes = notesOf(Answer.integer({ minimum: 1 }), 'plan review change notes')
 
-export type PlanReviewDecision = AnswerOf<ReturnType<typeof planReviewDecision>>
+export type PlanReviewNote = AnswerOf<typeof NoteAnswer>
 
-/** The approval of the revision the review Question shows. */
-export const PlanApproval = { approve: true } as const satisfies PlanReviewDecision
+export type PlanReviewNotes = AnswerOf<ReturnType<typeof planReviewNotes>>
 
 /** What the planner says it did about a review comment, by the comment's id. */
 export const PlanAddressed = Schema.Struct({ comment: Schema.String, how: Schema.String })
@@ -114,16 +113,6 @@ export const planQuotePlace = (markdown: string, quote: string, line: number) =>
   return from < 0 || lineAt(markdown, from) !== line ? undefined : { from, to: from + quote.length }
 }
 
-/** A decision as the answer to the Plan's review Question. */
-export const planDecisionAnswer = (decision: PlanReviewDecision) => encodeJsonStringSync(decision)
-
-/** The decision an answer to a Plan's review Question holds, of `revision` when given; none for any other answer. */
-export const readPlanDecision = (answer: string, revision?: number): PlanReviewDecision | undefined =>
-  // SAFETY: `answerValue` gives only a value the decision's schema takes, which `PlanReviewDecision` types.
-  answerValue(revision === undefined ? anyRevisionDecision : planReviewDecision(revision), answer)?.value as
-    | PlanReviewDecision
-    | undefined
-
 const shortened = (quote: string) =>
   quote.length <= PlanReviewQuoteLimit ? quote : `${quote.slice(0, PlanReviewQuoteLimit - 1)}…`
 
@@ -138,21 +127,56 @@ const sent = (comment: PlanReviewComment): PlanReviewComment => {
     : { id, body, quote: shortened(quote), ...(line === undefined ? undefined : { line }) }
 }
 
-/** The review as the answer to the Plan's review Question. */
+/** The review as a legacy (pre-decision-schema) answer to the Plan's review Question. */
 export const planReviewAnswer = (review: PlanReview) =>
   encodeJsonStringSync({ planReview: { revision: review.revision, comments: review.comments.map(sent) } })
 
+/** The review as a structured `request_changes` answer for the Plan's decision-schema review Question. */
+export const planReviewNotesAnswer = (review: PlanReview) =>
+  encodeJsonStringSync({
+    decision: 'request_changes',
+    revision: review.revision,
+    notes: review.comments.map(comment => {
+      const compact = sent(comment)
+
+      return {
+        id: compact.id,
+        note: compact.body,
+        ...(compact.quote === undefined ? undefined : { quote: compact.quote }),
+        ...(compact.line === undefined ? undefined : { line: compact.line }),
+        ...(compact.from === undefined ? undefined : { from: compact.from }),
+        ...(compact.to === undefined ? undefined : { to: compact.to })
+      }
+    })
+  })
+
+const LegacyReviewAnswer = Schema.Struct({ planReview: PlanReview })
+
+const LegacyApprovalAnswer = Schema.Struct({ approve: Schema.Literal(true) })
+
 /** A plan review decision, in words, as a Run shows the answer to a Plan's review Question; none for any other answer. */
 export const planReviewSummary = (answer: string) => {
-  const decision = readPlanDecision(answer)
+  if (answer === 'approve') return 'Approved the plan'
 
-  if (decision === undefined) return undefined
+  // SAFETY: `answerValue` gives only a value the notes schema takes, which `PlanReviewNotes` types.
+  const notes = answerValue(anyRevisionNotes, answer)?.value as PlanReviewNotes | undefined
 
-  if ('approve' in decision) return 'Approved the plan'
+  if (notes !== undefined)
+    return `Requested changes to revision ${notes.revision}: ${notes.notes.length} note${notes.notes.length === 1 ? '' : 's'}`
 
-  const { revision, comments } = decision.planReview
+  const parsed = decodeJsonStringOption(answer)
 
-  return `Requested changes to revision ${revision}: ${comments.length} comment${comments.length === 1 ? '' : 's'}`
+  if (parsed._tag === 'None') return undefined
+
+  if (Schema.is(LegacyApprovalAnswer)(parsed.value)) return 'Approved the plan'
+
+  if (Schema.is(LegacyReviewAnswer)(parsed.value) && parsed.value.planReview.comments.length > 0) {
+    const { revision, comments } = parsed.value.planReview
+
+    return `Requested changes to revision ${revision}: ${comments.length} comment${comments.length === 1 ? '' : 's'}`
+  }
+
+  return undefined
 }
 
 /** A comment with its quote and line taken back from the place it names in the revision's Markdown. */
