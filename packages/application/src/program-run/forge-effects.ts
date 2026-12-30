@@ -42,6 +42,7 @@ import {
 } from '../mission-delivery-grant'
 import { linkBySignal, linkedTaskIds, tasksOf } from '../change-request-tasks'
 import { notify, observedChangeRequest, runMilestone, type RunWriteBackMilestone } from '../notifications'
+import { keptBranchChain, layerBranches, type LayerBranch } from '../kept-branches'
 import type { Transaction } from '../program-journal'
 import { latestReportedPipeline, type ReportedPipeline } from '../reported-pipeline'
 import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, rootRunOf } from './shared'
@@ -78,6 +79,11 @@ export type RunChangeRequestTarget = {
    * from its Project's and that from the default branch.
    */
   readonly madeFirst?: readonly { readonly branch: string; readonly from: string }[]
+  /**
+   * The branches whose work the source branch starts from, the deepest first, each made from the one before: the Run's
+   * base branch last, which is the source branch itself or what that is made from.
+   */
+  readonly startsFrom?: readonly LayerBranch[]
 }
 
 /**
@@ -1053,7 +1059,9 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
 
           return yield* baseTargetIn(
             tx,
-            isTargetLayer(run.baseBranchLayer) ? run : yield* requireGranted(tx, lease, 'change_request')
+            isTargetLayer(run.baseBranchLayer) || toldTargetBranch(run.inputJson)
+              ? run
+              : yield* requireGranted(tx, lease, 'change_request')
           )
         }
 
@@ -2062,7 +2070,7 @@ const reusableReview = (
   })
 
 /** A repository as its forge names it; none for a plain git remote. */
-const forgeTarget = (row: typeof repoBindings.$inferSelect): ChangeRequestRepository | undefined => {
+export const forgeTarget = (row: typeof repoBindings.$inferSelect): ChangeRequestRepository | undefined => {
   const { provider } = row
 
   return provider === 'generic_git'
@@ -2104,11 +2112,48 @@ export const runRepository = (
     return { row, target }
   })
 
+/** Whether admission had the Run's base branch made and brought up to date before its first Step. */
+const toldTargetBranch = (input: JsonValue | null) =>
+  RuntimeType.isJsonObject(input) && RuntimeType.isString(input.targetBranch)
+
 /** The epic Task a sub-task's Run delivers through, as admission gave it. */
 const epicTaskOf = (input: JsonValue | null) =>
   RuntimeType.isJsonObject(input) && RuntimeType.isJsonObject(input.epic) && RuntimeType.isString(input.epic.taskId)
     ? input.epic.taskId
     : undefined
+
+/** The Run's base branch on its own repository and the branches beneath it, the deepest first; none for the default. */
+const baseBranchChain = (tx: Transaction, run: typeof runs.$inferSelect, row: typeof repoBindings.$inferSelect) =>
+  Effect.gen(function* () {
+    const { baseBranch: branch, baseBranchLayer: layer } = run
+
+    if (branch === null || branch === row.defaultTargetBranch) return []
+
+    const named = layer === 'epic' || isTargetLayer(layer) ? [] : yield* keptBranchChain(tx, row, branch)
+
+    if (named.length > 0) return named
+
+    const epicTaskId = layer === 'epic' ? epicTaskOf(run.inputJson) : undefined
+    const layersOf = epicTaskId ?? run.taskId
+    const layers = layersOf === null ? {} : yield* taskBranchLayers(tx, run.workspaceId, layersOf)
+    const { from, first } = madeFrom(layers, row.defaultTargetBranch, isTargetLayer(layer) ? layer : undefined)
+    const itself = first.findIndex(made => made.branch === branch)
+    // Only the layers beneath the base branch are made before it.
+    const beneath = layerBranches(layers, itself === -1 ? first : first.slice(0, itself))
+
+    return [
+      ...beneath,
+      {
+        branch,
+        from: first[itself]?.from ?? (from === branch ? row.defaultTargetBranch : from),
+        ...(epicTaskId === undefined ? undefined : { epicTaskId }),
+        kept:
+          layer === 'epic' ||
+          (isTargetLayer(layer) && layer !== 'task') ||
+          layerBranches(layers, first).some(made => made.branch === branch && made.kept)
+      } satisfies LayerBranch
+    ]
+  })
 
 /**
  * The Run's base branch: a target branch made from the next layer's, a Milestone's from its Project's and that from the
@@ -2124,13 +2169,8 @@ export const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
         'The Run starts from the default branch, which is there already'
       )
 
-    const layersOf = (run.baseBranchLayer === 'epic' ? epicTaskOf(run.inputJson) : undefined) ?? run.taskId
-    const layers = layersOf === null ? {} : yield* taskBranchLayers(tx, run.workspaceId, layersOf)
-    const above = isTargetLayer(run.baseBranchLayer) ? run.baseBranchLayer : undefined
-    const { from, first } = madeFrom(layers, row.defaultTargetBranch, above)
-    const itself = first.findIndex(made => made.branch === run.baseBranch)
-    // Only the layers beneath the base branch are made before it.
-    const madeFirst = itself === -1 ? first : first.slice(0, itself)
+    const chain = yield* baseBranchChain(tx, run, row)
+    const madeFirst = chain.slice(0, -1).map(({ branch, from }) => ({ branch, from }))
 
     return {
       workspaceId: run.workspaceId,
@@ -2139,8 +2179,9 @@ export const baseTargetIn = (tx: Transaction, run: typeof runs.$inferSelect) =>
       rootRunId: yield* rootRunOf(tx, run),
       repository: target,
       sourceBranch: run.baseBranch,
-      targetBranch: first[itself]?.from ?? (from === run.baseBranch ? row.defaultTargetBranch : from),
+      targetBranch: chain.at(-1)?.from ?? row.defaultTargetBranch,
       ...(madeFirst.length === 0 ? undefined : { madeFirst }),
+      startsFrom: chain,
       openedByRunId: run.id
     } satisfies RunChangeRequestTarget
   })
@@ -2289,19 +2330,24 @@ export const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSele
     const onTarget = isTargetLayer(run.baseBranchLayer) ? run.baseBranchLayer : undefined
     const base = runBaseOn(run, row)
 
+    const layers = run.taskId === null ? {} : yield* taskBranchLayers(tx, run.workspaceId, run.taskId)
+
     const beneath =
       row.id === run.repoBindingId || onTarget === undefined
         ? undefined
-        : madeFrom(
-            run.taskId === null ? {} : yield* taskBranchLayers(tx, run.workspaceId, run.taskId),
-            row.defaultTargetBranch,
-            onTarget
-          )
+        : madeFrom(layers, row.defaultTargetBranch, onTarget)
 
     const madeFirst =
       beneath === undefined
         ? []
         : [...beneath.first, { branch: base, from: beneath.from }].filter(made => made.branch !== made.from)
+
+    const startsFrom =
+      beneath === undefined
+        ? row.id === run.repoBindingId
+          ? yield* baseBranchChain(tx, run, row)
+          : []
+        : layerBranches(onTarget === undefined ? layers : { ...layers, [onTarget]: base }, madeFirst)
 
     const recorded = yield* recordedIntegrationBranch(tx, run.id, row.id)
 
@@ -2314,6 +2360,7 @@ export const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSele
       sourceBranch: recorded ?? integrationBranchName(run, yield* taskKeyOf(tx, run)),
       targetBranch: base,
       ...(madeFirst.length === 0 ? undefined : { madeFirst }),
+      startsFrom,
       openedByRunId: run.id
     } satisfies RunChangeRequestTarget
   })

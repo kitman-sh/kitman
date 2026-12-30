@@ -2873,6 +2873,23 @@ const stepAttempt =
       if (merge?.clean !== undefined && afterMergeFailed === undefined && work.branch !== undefined)
         return yield* deliver(work.branch)
 
+      if (merge !== undefined && work.leavesConflicts === true) {
+        const git = gitAt(worktree)
+
+        yield* backToHead(git)
+        yield* git('reset', '--hard', '--quiet', merge.from)
+
+        return {
+          status: 'completed',
+          revision: merge.from,
+          syncedTarget: merge.target,
+          unsettledSync: {
+            files: [...merge.conflicted],
+            reason: redactCredentials(afterMergeFailed ?? merge.note).slice(0, 4_000)
+          }
+        } satisfies WorkUnitOutcome
+      }
+
       const mergeNote =
         merge === undefined ? [] : [afterMergeFailed === undefined ? merge.note : `${merge.note}\n${afterMergeFailed}`]
 

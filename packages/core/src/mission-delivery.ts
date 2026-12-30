@@ -149,6 +149,30 @@ export const MissionIntegrationBranch = Schema.Struct({
 
 export type MissionIntegrationBranch = typeof MissionIntegrationBranch.Type
 
+/**
+ * How a branch Kitman keeps up to date stands: `level` since its last sync, `due` when its next is, `syncing` in a Run,
+ * `asks` while that Run asks a person what it could not settle, `left` once a person took it on, `failed` when the sync
+ * did not start or finish, which Kitman tries again.
+ */
+export const BranchSyncState = Schema.Literals(['level', 'due', 'syncing', 'asks', 'left', 'failed'])
+
+export type BranchSyncState = typeof BranchSyncState.Type
+
+/** A Mission's, Milestone's or epic's own branch, which Kitman takes the branch it is made from into. */
+export const MissionBranchSync = Schema.Struct({
+  branch: Schema.String,
+  baseBranch: Schema.String,
+  state: BranchSyncState,
+  /** When it last had all of the base's work. */
+  syncedAt: Schema.optionalKey(Timestamp),
+  /** The Run that syncs it, or last did. */
+  runId: Schema.optionalKey(Schema.String),
+  /** Why it is not up to date. */
+  reason: Schema.optionalKey(Schema.String)
+})
+
+export type MissionBranchSync = typeof MissionBranchSync.Type
+
 /** Where a Project's work is in one repository, what waits to be released from it, and what it released. */
 export const MissionRepository = Schema.Struct({
   repoBindingId: Schema.String,
@@ -163,6 +187,8 @@ export const MissionRepository = Schema.Struct({
   delivering: Schema.optionalKey(DeliveringChangeRequest),
   /** The integration branches the Mission's plans build on here and have not delivered, oldest first. */
   integrationBranches: Schema.optionalKey(Schema.Array(MissionIntegrationBranch)),
+  /** The Mission's, its Milestones' and its open epics' own branches here, and how up to date Kitman keeps them. */
+  branchSyncs: Schema.optionalKey(Schema.Array(MissionBranchSync)),
   /** The Project's Tasks merged into `branch` and in no full Release yet, by key. */
   unreleased: Schema.Array(UnreleasedMissionTask),
   /** The Releases of the repository that contain the Project's work or that its Release Runs cut, newest first. */
@@ -291,6 +317,19 @@ export const missionBranchWords = (
     ? `Its work merges into ${repository.targetBranch}; no open ChangeRequest delivers it into ${repository.defaultBranch}.`
     : `Its work merges into ${repository.targetBranch}, delivered into ${repository.defaultBranch} by`
 }
+
+const branchSyncStateWords = {
+  level: sync => `has the recent work of ${sync.baseBranch}`,
+  due: sync => `takes ${sync.baseBranch} in before more work starts from it`,
+  syncing: sync => `is taking ${sync.baseBranch} in; work that starts from it waits`,
+  asks: sync => `could not take ${sync.baseBranch} in, and asks a person; work that starts from it waits`,
+  left: sync => `waits for a person to merge ${sync.baseBranch} into it, as does work that starts from it`,
+  failed: sync => `could not take ${sync.baseBranch} in yet, and tries again; work that starts from it waits`
+} as const satisfies { readonly [state in BranchSyncState]: (sync: MissionBranchSync) => string }
+
+/** How up to date a branch is, in words that follow its name. */
+export const branchSyncWords = (sync: MissionBranchSync) =>
+  `${branchSyncStateWords[sync.state](sync)}${sync.reason === undefined ? '' : `: ${sync.reason}`}`
 
 /** What a Release plan deploys, in words. */
 export const releasePlanDeployWords = (plan: Pick<MissionReleasePlan, 'deployTarget'>) =>

@@ -6653,6 +6653,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -11463,6 +11486,12 @@ true
 "type": "string",
 "minLength": 1
 },
+"leavesConflicts": {
+"type": "boolean",
+"enum": [
+true
+]
+},
 "applyChange": {
 "type": "object",
 "properties": {
@@ -14713,6 +14742,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -17739,6 +17791,27 @@ true
 "up_to_date",
 "merged"
 ]
+},
+"unsettledSync": {
+"type": "object",
+"properties": {
+"files": {
+"type": "array",
+"items": {
+"type": "string"
+}
+},
+"reason": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+}
+},
+"required": [
+"files",
+"reason"
+],
+"additionalProperties": false
 },
 "appliedChange": {
 "anyOf": [
@@ -25350,6 +25423,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -37896,6 +37992,47 @@ true
 "additionalProperties": true
 }
 },
+"branchSyncs": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"baseBranch": {
+"type": "string"
+},
+"state": {
+"type": "string",
+"enum": [
+"level",
+"due",
+"syncing",
+"asks",
+"left",
+"failed"
+]
+},
+"syncedAt": {
+"type": "string",
+"format": "date-time"
+},
+"runId": {
+"type": "string"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"baseBranch",
+"state"
+],
+"additionalProperties": true
+}
+},
 "unreleased": {
 "type": "array",
 "items": {
@@ -41223,6 +41360,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -72903,6 +73063,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -76906,6 +77089,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -87990,6 +88196,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -96612,6 +96841,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -108936,6 +109188,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -124886,6 +125161,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -126779,6 +127077,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -128672,6 +128993,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -130565,6 +130909,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -134089,6 +134456,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -137401,6 +137791,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -140741,6 +141154,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -143167,6 +143603,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -155088,6 +155547,29 @@ false
 "firesAt": {
 "type": "string",
 "format": "date-time"
+},
+"behind": {
+"type": "object",
+"properties": {
+"branch": {
+"type": "string"
+},
+"base": {
+"type": "string"
+},
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"branch",
+"base"
+],
+"additionalProperties": false
 }
 },
 "required": [

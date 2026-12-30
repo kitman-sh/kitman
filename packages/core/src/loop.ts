@@ -866,7 +866,18 @@ export const RunWaiting = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('clock'),
     name: Schema.String.check(Schema.isMinLength(1)),
-    firesAt: Timestamp
+    firesAt: Timestamp,
+    /** The branch the Run starts from, or one beneath it, that lacks its base's recent work, which the Run waits for. */
+    behind: Schema.optionalKey(
+      Schema.Struct({
+        branch: Schema.String,
+        base: Schema.String,
+        /** The Run that syncs it. */
+        runId: Schema.optionalKey(Id),
+        /** Why it is not synced yet. */
+        reason: Schema.optionalKey(Schema.String)
+      })
+    )
   }),
   Schema.Struct({
     kind: Schema.Literal('event'),

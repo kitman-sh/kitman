@@ -2822,6 +2822,7 @@ export const RunnerServiceLive = Layer.effect(
           ...(claimed.launch.mergeTarget === undefined || attempt.checkout !== 'write'
             ? undefined
             : { mergeTarget: claimed.launch.mergeTarget }),
+          ...(claimed.launch.leavesConflicts === true ? { leavesConflicts: true as const } : undefined),
           ...(claimed.launch.applyChange === undefined || attempt.checkout !== 'write'
             ? undefined
             : { applyChange: claimed.launch.applyChange }),
@@ -5813,6 +5814,9 @@ export const RunnerServiceLive = Layer.effect(
                         ? undefined
                         : { syncedTarget: input.outcome.syncedTarget }),
                       ...(input.outcome.cleanSync === undefined ? undefined : { cleanSync: input.outcome.cleanSync }),
+                      ...(input.outcome.unsettledSync === undefined
+                        ? undefined
+                        : { unsettledSync: input.outcome.unsettledSync }),
                       ...(input.outcome.appliedChange === undefined
                         ? undefined
                         : { appliedChange: input.outcome.appliedChange })

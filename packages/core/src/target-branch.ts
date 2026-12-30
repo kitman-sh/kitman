@@ -120,6 +120,9 @@ export const deliveryConflictedEvent = 'delivery.conflicted'
 /** The Events only Kitman records, from what the forge told it; an Event from anywhere else by these names is refused. */
 export const deliveryEvents: readonly string[] = [deliveryMissingEvent, deliveryConflictedEvent]
 
+/** The Event Kitman records when a Mission's, Milestone's or epic's branch lacks its base's recent work. */
+export const branchBehindEvent = 'branch.behind'
+
 /**
  * Whether the forge says a ChangeRequest conflicts: GitHub's `dirty` merge state, GitLab's `conflict`, or GitLab's
  * conflict bit, which it sets apart from its merge status, so `need_rebase` or `cannot_be_merged` alone may only be behind.
