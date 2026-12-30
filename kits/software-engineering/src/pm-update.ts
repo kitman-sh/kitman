@@ -20,7 +20,7 @@ import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { Activity } from 'effect/workflow'
-import { type ComputedHealth, healthOf, healthWords, nextHealthChange } from './mission-health'
+import { type ComputedHealth, healthOf, healthWords, needingPersonReason, nextHealthChange } from './mission-health'
 import { posted, written, writtenFromOf } from './mission-update'
 import { deadlineDue } from './pm-deadline'
 import { clipped } from './pm-reason'
@@ -431,6 +431,7 @@ const reportCause = (
     if (reporting.refused?.health !== health) delete reporting.refused
 
     const needing = needingKey(standing)
+    const needingTasks = standing.needingPerson ?? []
     const newlyNeeding = needing !== '' && needing !== (reporting.needingPerson ?? '')
 
     if (health === last && occasion === undefined && !newlyNeeding) {
@@ -439,15 +440,20 @@ const reportCause = (
       return
     }
 
+    const reportReason =
+      newlyNeeding && health === 'off_track' && needingTasks.length > 0
+        ? `${reason}; ${needingPersonReason(needingTasks)}`
+        : reason
+
     const moved =
       health === last && !newlyNeeding
         ? []
         : [
             last === undefined
-              ? `first health reported, ${healthWords[health]}: ${reason}`
+              ? `first health reported, ${healthWords[health]}: ${reportReason}`
               : health === last
-                ? `health remains ${healthWords[health]}: ${reason}`
-                : `health moved from ${healthWords[last]} to ${healthWords[health]}: ${reason}`
+                ? `health remains ${healthWords[health]}: ${reportReason}`
+                : `health moved from ${healthWords[last]} to ${healthWords[health]}: ${reportReason}`
           ]
 
     const why = clipped(`${capitalized([...(occasion === undefined ? [] : [occasion.why]), ...moved].join('; '))}.`)
@@ -459,7 +465,7 @@ const reportCause = (
       missionId,
       draftKey: cause._tag === 'Event' ? `${cause.event.sequence}:${cause.event.type}` : `time:${cause.due}`,
       health,
-      reason,
+      reason: reportReason,
       occasion: occasion === undefined ? undefined : `${occasion.why}.`,
       report: occasion?.report ?? '',
       update: refusedBefore?.update

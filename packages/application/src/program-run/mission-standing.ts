@@ -20,7 +20,7 @@ import {
 import { TeamReader, teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
 import { parkedByPmLabel, TaskId, type TaskDeliveryStatus } from '@kitman/tasks/domain'
 import { makeTaskDeliveryRepository, medianLeadTimeOf } from '@kitman/tasks/infrastructure'
-import { and, asc, desc, eq, exists, gte, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gte, inArray, isNull, notInArray, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { ApplicationNotFoundError } from '../errors'
@@ -220,7 +220,7 @@ const needingPersonOf = (tx: Transaction, runId: string, missionId: string) =>
         and(
           eq(tasks.missionId, missionId),
           notInArray(tasks.stateCategory, [...closedCategories]),
-          ne(blockerTask.stateCategory, 'completed'),
+          notInArray(blockerTask.stateCategory, [...closedCategories]),
           isNull(feedbackBlockers.fixedAt),
           eq(kitmanFeedback.forwardState, 'failed')
         )

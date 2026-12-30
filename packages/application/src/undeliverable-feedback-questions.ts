@@ -15,7 +15,7 @@ import { openBlockers } from '@kitman/db/task-blockers'
 import { teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
 import { Notifications } from '@kitman/tasks/application'
 import { TaskId, WorkflowStateId } from '@kitman/tasks/domain'
-import { and, asc, eq, exists, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { and, asc, eq, exists, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import { ApplicationError } from './errors'
@@ -23,7 +23,7 @@ import { lockEventWaits } from './event-waits'
 import { notify } from './notifications'
 import { pmQuestionRecipientIn } from './pm-questions'
 import type { Transaction } from './program-journal'
-import { parkedByPmLabelIn } from './program-run/park-task'
+import { closedCategories, parkedByPmLabelIn } from './program-run/park-task'
 import { pickupStatesOf, type StoreContext } from './program-run/shared'
 import { runQuestionAskedIn } from './run-events'
 
@@ -39,6 +39,8 @@ const deferredPrefix = `${undeliverableFeedbackKind}/`
 
 export const undeliverableFeedbackDeferred = (feedbackId: string, blockerTaskId: string) =>
   `${deferredPrefix}${feedbackId}/${blockerTaskId}`
+
+export const isUndeliverableFeedbackDeferred = (deferredName: string) => deferredName.startsWith(deferredPrefix)
 
 /** Parses the Feedback and blocker Task a `feedback_undeliverable` Question names in its deferred name. */
 export const parseUndeliverableFeedbackDeferred = (
@@ -119,7 +121,7 @@ export const openUndeliverableFeedbackQuestionsIn = (tx: Transaction, feedbackId
       .where(
         and(
           isNull(feedbackBlockers.fixedAt),
-          ne(tasks.stateCategory, 'completed'),
+          notInArray(tasks.stateCategory, [...closedCategories]),
           sql`coalesce(${feedbackBlockers.feedbackId}, ${feedbackDrafts.sentFeedbackId}) = ${feedbackId}`
         )
       )
@@ -153,6 +155,18 @@ export const openUndeliverableFeedbackQuestionsIn = (tx: Transaction, feedbackId
 
       if (run === undefined) continue
 
+      const [blockerVisibility] = yield* tx
+        .select({ shared: sql<boolean>`${teamReadByEveryReaderOfRun(tasks.teamId, run.id)}` })
+        .from(tasks)
+        .where(eq(tasks.id, blocker.blockerTaskId))
+        .limit(1)
+
+      const blockerShared = blockerVisibility?.shared === true
+      const blockerName = blockerShared ? `blocker ${blocker.blockerTaskKey}` : 'a blocking Task in a private Team'
+      const blockerSubject = blockerShared ? blocker.blockerTaskKey : 'that blocking Task'
+      const reasonClause = blockerShared ? `: ${failureReason}` : ''
+      const recommendationDetail = blockerShared ? ` (${failureReason})` : ''
+
       const blockedRows = yield* tx
         .select({
           id: tasks.id,
@@ -185,7 +199,7 @@ export const openUndeliverableFeedbackQuestionsIn = (tx: Transaction, feedbackId
           runId: run.id,
           stepKey: undeliverableFeedbackKind,
           waitId,
-          prompt: `Kitman Feedback ${feedbackId} for blocker ${blocker.blockerTaskKey} could not be delivered: ${failureReason}. Because no intake accepted it, ${blocker.blockerTaskKey} will not complete on its own and ${blockedList} remain blocked. What should happen?`,
+          prompt: `Kitman Feedback ${feedbackId} for ${blockerName} could not be delivered${reasonClause}. Because no intake accepted it, ${blockerSubject} will not complete on its own and ${blockedList} remain blocked. What should happen?`,
           deferredName,
           options: [buildAgainOption, leaveBlockedOption],
           optionDescriptionsJson: {
@@ -193,7 +207,7 @@ export const openUndeliverableFeedbackQuestionsIn = (tx: Transaction, feedbackId
             [leaveBlockedOption]: 'Keeps the blocking Task open and its blocked Tasks waiting'
           },
           recommended: buildAgainOption,
-          recommendationReason: `No intake accepted Feedback ${feedbackId} (${failureReason}), so waiting on a fix will leave ${blockedList} blocked.`,
+          recommendationReason: `No intake accepted Feedback ${feedbackId}${recommendationDetail}, so waiting on a fix will leave ${blockedList} blocked.`,
           humanOnly: true,
           settlesAsEvent: true,
           pmMissionId: blocker.missionId,
@@ -251,6 +265,24 @@ export const answerUndeliverableFeedbackIn = (
 
     if (answer.value !== buildAgainOption) return
 
+    if (question.pmMissionId === null || question.taskId !== target.blockerTaskId) return
+
+    const [matching] = yield* tx
+      .select({ id: feedbackBlockers.id })
+      .from(feedbackBlockers)
+      .leftJoin(feedbackDrafts, eq(feedbackDrafts.id, feedbackBlockers.draftId))
+      .where(
+        and(
+          eq(feedbackBlockers.workspaceId, question.workspaceId),
+          eq(feedbackBlockers.missionId, question.pmMissionId),
+          eq(feedbackBlockers.blockerTaskId, target.blockerTaskId),
+          sql`coalesce(${feedbackBlockers.feedbackId}, ${feedbackDrafts.sentFeedbackId}) = ${target.feedbackId}`
+        )
+      )
+      .limit(1)
+
+    if (matching === undefined) return
+
     const [blocker] = yield* tx
       .select({ id: tasks.id, teamId: tasks.teamId, stateCategory: tasks.stateCategory })
       .from(tasks)
@@ -295,7 +327,7 @@ export const answerUndeliverableFeedbackIn = (
       .where(
         and(
           eq(tasks.workspaceId, question.workspaceId),
-          question.pmMissionId === null ? undefined : eq(tasks.missionId, question.pmMissionId),
+          eq(tasks.missionId, question.pmMissionId),
           eq(tasks.stateCategory, 'backlog'),
           inArray(tasks.id, blocked),
           exists(parkedByPmLabelIn(tx))

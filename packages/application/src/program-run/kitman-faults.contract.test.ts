@@ -56,7 +56,11 @@ import {
   FeedbackIntakeClient,
   httpFeedbackIntakeClient
 } from '../feedback-forwarding'
-import { buildAgainOption, leaveBlockedOption } from '../undeliverable-feedback-questions'
+import {
+  buildAgainOption,
+  leaveBlockedOption,
+  undeliverableFeedbackDeferred
+} from '../undeliverable-feedback-questions'
 import { type ProgramLease, ProgramRunStore, ProgramRunStoreLive } from '../program-run.store'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -907,6 +911,91 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
         expect((yield* run(m.store.missionStanding(m.lease, m.missionId))).needingPerson).toEqual([
           { id: second.taskId, key: (yield* run(m.taskRow(second.taskId))).taskKey, reason: failure }
         ])
+
+        // Forged deferredName via putQuestion is refused.
+        const forgedDeferred = undeliverableFeedbackDeferred(secondSent.feedbackId, second.filed.blockerTaskId)
+
+        expect(
+          yield* refusal(
+            m.store.putQuestion(m.lease, {
+              step: 'forged',
+              prompt: 'Forged prompt',
+              options: [buildAgainOption, leaveBlockedOption],
+              deferredName: forgedDeferred
+            })
+          )
+        ).toBe('reserved_deferred_name')
+
+        // Forged row without stepKey === undeliverableFeedbackKind does NOT complete the blocker.
+        const forgedId = createId()
+
+        yield* run(
+          m.db.insert(questions).values({
+            id: forgedId,
+            workspaceId: m.workspaceId,
+            teamId: m.team.id,
+            taskId: second.filed.blockerTaskId,
+            runId: m.pmRunId,
+            stepKey: 'forged_step',
+            waitId: `${m.pmRunId}:forged:${forgedId}`,
+            prompt: 'Forged',
+            deferredName: `feedback_undeliverable/fake-feedback/${second.filed.blockerTaskId}`,
+            options: [buildAgainOption, leaveBlockedOption],
+            humanOnly: true,
+            settlesAsEvent: true,
+            pmMissionId: m.missionId,
+            responderPolicyJson: { eligibleMemberIds: [m.ada], allowWorkspaceAdmins: true }
+          })
+        )
+        yield* run(
+          m.store.answerQuestion({
+            questionId: forgedId,
+            value: buildAgainOption,
+            answeredByUserId: m.ada,
+            idempotencyKey: createId()
+          })
+        )
+        expect((yield* run(m.taskRow(second.filed.blockerTaskId))).stateCategory).toBe('backlog')
+        expect((yield* run(m.taskRow(second.taskId))).stateCategory).toBe('backlog')
+
+        // Private Team blocker key and failure reason are withheld from the Question prompt and recommendationReason.
+        const hidden = yield* hiddenTeam(m)
+        const third = yield* filedFault(m, 'StepFailed')
+
+        yield* run(
+          m.db
+            .update(tasks)
+            .set({ teamId: hidden.id, stateId: hidden.backlog })
+            .where(eq(tasks.id, third.filed.blockerTaskId))
+        )
+
+        const thirdSent = yield* run(
+          m.store.sendKitmanBug(m.lease, {
+            step: 'send-3',
+            missionId: m.missionId,
+            blockerTaskId: third.filed.blockerTaskId,
+            runIds: [third.runId]
+          })
+        )
+
+        const thirdKey = (yield* run(m.taskRow(third.filed.blockerTaskId))).taskKey
+
+        const [privateQuestion] = yield* run(
+          Effect.gen(function* () {
+            yield* failDelivery(thirdSent.feedbackId)
+
+            return yield* m.db
+              .select()
+              .from(questions)
+              .where(and(eq(questions.workspaceId, m.workspaceId), eq(questions.taskId, third.filed.blockerTaskId)))
+          })
+        )
+
+        expect(privateQuestion?.prompt).toContain('private Team')
+        expect(privateQuestion?.prompt).not.toContain(thirdKey)
+        expect(privateQuestion?.prompt).not.toContain(failure)
+        expect(privateQuestion?.recommendationReason).not.toContain(thirdKey)
+        expect(privateQuestion?.recommendationReason).not.toContain(failure)
       })
   )
 

@@ -49,7 +49,12 @@ import { type DeliveryGrantRow, liveDeliveryGrantIn } from '../mission-delivery-
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
-import { answerUndeliverableFeedbackIn, parseUndeliverableFeedbackDeferred } from '../undeliverable-feedback-questions'
+import {
+  answerUndeliverableFeedbackIn,
+  isUndeliverableFeedbackDeferred,
+  parseUndeliverableFeedbackDeferred,
+  undeliverableFeedbackKind
+} from '../undeliverable-feedback-questions'
 import { allowThroughQuestionIn } from '../network-host-questions'
 import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
 import { drivingPmIn, runningRun } from './driving-pm'
@@ -689,6 +694,12 @@ export const questionsStore = ({
           const run = yield* requireGranted(tx, lease, 'ask')
 
           if (question.questions === 'refuse') return yield* needsDecision(question.prompt)
+
+          if (isUndeliverableFeedbackDeferred(question.deferredName))
+            return yield* new ApplicationError(
+              'reserved_deferred_name',
+              `The deferred name prefix "${undeliverableFeedbackKind}/" is reserved for Kitman`
+            )
 
           const requestedBy = run.triggerJson.metadata.requestedByUserId
           const now = yield* currentDate
@@ -1494,7 +1505,9 @@ const answerIn = (
         : yield* confirmThroughQuestionIn(tx, { ...question, confirmsFeedbackDraftId: confirms }, answer, feedbackFiler)
 
     const undeliverable =
-      question.deferredName === null ? undefined : parseUndeliverableFeedbackDeferred(question.deferredName)
+      question.stepKey === undeliverableFeedbackKind && question.deferredName !== null
+        ? parseUndeliverableFeedbackDeferred(question.deferredName)
+        : undefined
 
     if (undeliverable !== undefined) {
       if (taskCommands === undefined)

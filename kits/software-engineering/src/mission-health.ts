@@ -31,6 +31,9 @@ const taskListWords = (tasks: readonly { readonly key: string }[]) => {
     .join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
 
+export const needingPersonReason = (needingPerson: readonly { readonly key: string }[]) =>
+  `${taskListWords(needingPerson)} ${needingPerson.length === 1 ? 'needs a person: its' : 'need a person: their'} Kitman Feedback could not be delivered`
+
 export type ComputedHealth = { readonly health: MissionHealth; readonly reason: string }
 
 /** The Mission's health as it was read, and why. */
@@ -43,11 +46,7 @@ export const healthOf = (standing: MissionStanding): ComputedHealth => {
   if (deadline !== undefined && at >= deadline)
     return { health: 'off_track', reason: `its target date ${targetDate} passed before it was completed` }
 
-  if (needingPerson.length > 0)
-    return {
-      health: 'at_risk',
-      reason: `${taskListWords(needingPerson)} ${needingPerson.length === 1 ? 'needs a person: its' : 'need a person: their'} Kitman Feedback could not be delivered`
-    }
+  if (needingPerson.length > 0) return { health: 'at_risk', reason: needingPersonReason(needingPerson) }
 
   if (parked.length > 0) return { health: 'at_risk', reason: `the PM parked ${taskListWords(parked)}` }
 
