@@ -244,6 +244,10 @@ jobs:
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           sudo apt-get -o Acquire::Retries=5 update -q
           sudo apt-get -o Acquire::Retries=5 install -yq --no-install-recommends ripgrep bubblewrap socat btrfs-progs
+      # GitHub's machines are VMs too, so a memory access of ours goes through two hosts' page tables. With pages of 4 KB
+      # the test `lint` took 200 s on some of them, and 100 with these of 2 MB.
+      - name: Back the VMs' memory with huge pages
+        run: echo always | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
       # A case with a snapshot writes 9 GB, most of it copies of the image's disk, which the runner's own disk takes over a
       # minute for. btrfs clones them. What is left stays in memory, as nothing here outlasts the job.
       - name: Put the tests' files on a file system that clones

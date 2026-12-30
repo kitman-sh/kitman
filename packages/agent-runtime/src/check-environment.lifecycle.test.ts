@@ -77,8 +77,10 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
 
         expect(yield* here.engine.list({})).toMatchObject([{ id: 'environment-1', state: 'running' }])
 
+        // It ran this long before anyone follows it again, however long that takes to come.
+        yield* Effect.sleep('600 millis')
         const carriedOn = yield* Effect.forkChild(again(verification))
-        yield* Effect.sleep('1 second')
+        yield* Effect.sleep('400 millis')
         yield* open
         const outcome = yield* Fiber.join(carriedOn)
 
