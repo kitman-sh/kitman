@@ -35,7 +35,9 @@ import { approvalCause, awaitsPersonApproval, waitedChangeRequest } from './even
 import { runManifest } from './loop-catalog'
 import { openApprovalQuestionIn, settleApprovalQuestionsIn } from './approval-questions'
 import { fromPmIn } from './pm-questions'
+import { currentDate } from '@kitman/core/time'
 import { revertLandedIn } from './program-run/reverts'
+import { settleChangeRequestFindingsIn } from './review-findings'
 import { eligibleRunnerOnline } from './run-displays'
 import { missingParts } from './runs-below'
 import type { Transaction } from './program-journal'
@@ -788,6 +790,21 @@ export const observedChangeRequest = (input: {
 
     if (transitions.includes('merged') || transitions.includes('closed'))
       yield* resolveLeftOpen(input.tx, { workspaceId: after.workspaceId, changeRequestIds: [after.id] })
+
+    if (transitions.includes('merged'))
+      yield* settleChangeRequestFindingsIn(input.tx, {
+        changeRequestId: after.id,
+        outcome: 'merged',
+        source: input.observationId,
+        now: yield* currentDate
+      })
+    else if (transitions.includes('closed'))
+      yield* settleChangeRequestFindingsIn(input.tx, {
+        changeRequestId: after.id,
+        outcome: 'closed',
+        source: input.observationId,
+        now: yield* currentDate
+      })
 
     // A forge approval wakes the Run itself; a request for changes settles it only from a person Kitman knows.
     for (const outcome of transitions.filter(

@@ -41,6 +41,9 @@ import type {
   CommandRepository,
   ControlCommand,
   RunnerExecutionBackend,
+  ReviewFindingFate,
+  ReviewFindingFateEntry,
+  ReviewFindingSeverity,
   RunClosureKind,
   RunEvent,
   RunMessage,
@@ -49,7 +52,7 @@ import type {
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import type { RanOutOfMemory } from '@kitman/core/runner-size'
 import { organizations, teams } from './better-auth'
-import { missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
+import { changeRequests, missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
 import { events } from './trigger-dispatch'
 
 const immutableTimestamps = { createdAt: timestamp('created_at').defaultNow().notNull() }
@@ -1077,6 +1080,41 @@ export const workspaceTranscriptSettings = pgTable(
     updatedAt: timestamp('updated_at').defaultNow().notNull()
   },
   table => [check('workspace_transcript_settings_retention_check', sql`${table.retentionDays} >= 1`)]
+)
+
+/** Each Review finding, keyed by its lineage and finding id, linked to its raising attempts and fate history. */
+export const reviewFindings = pgTable(
+  'review_findings',
+  {
+    reviewLineage: text('review_lineage').notNull(),
+    findingId: text('finding_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    reviewRunId: text('review_run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    taskId: text('task_id').references(() => tasks.id, { onDelete: 'set null' }),
+    changeRequestId: text('change_request_id').references(() => changeRequests.id, { onDelete: 'set null' }),
+    raisedBy: text('raised_by').array().notNull(),
+    seats: text('seats').array().notNull(),
+    severity: text('severity').$type<ReviewFindingSeverity>().notNull(),
+    blocking: boolean('blocking').notNull(),
+    fate: text('fate').$type<ReviewFindingFate>().notNull(),
+    fateHistoryJson: jsonb('fate_history_json').$type<readonly ReviewFindingFateEntry[]>().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.reviewLineage, table.findingId] }),
+    index('review_findings_review_run_idx').on(table.reviewRunId, table.findingId),
+    index('review_findings_change_request_idx').on(table.changeRequestId, table.reviewLineage, table.findingId),
+    index('review_findings_workspace_lineage_idx').on(table.workspaceId, table.reviewLineage),
+    check('review_findings_severity_check', sql`${table.severity} IN ('blocker', 'major', 'minor')`),
+    check(
+      'review_findings_fate_check',
+      sql`${table.fate} IN ('open', 'fixed', 'changed', 'still_there', 'dismissed', 'out_of_scope', 'merged_unfixed', 'abandoned')`
+    ),
+    check('review_findings_fate_history_array_check', sql`jsonb_typeof(${table.fateHistoryJson}) = 'array'`)
+  ]
 )
 
 export const runTables = {

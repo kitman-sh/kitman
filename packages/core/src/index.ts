@@ -116,6 +116,8 @@ export * from './revert'
 
 export * from './change-request-review'
 
+export * from './review-finding'
+
 export * from './change-request-review-comment'
 
 export * from './delivery-policy'
