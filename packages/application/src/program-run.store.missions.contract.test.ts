@@ -13,6 +13,7 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { moveTargetDateOption } from '@kitman/core/target-date-answer'
 import { currentDate, toDate, wallClockMillis } from '@kitman/core/time'
 import {
+  deploys,
   missionDeliveryGrants,
   missions,
   members,
@@ -39,11 +40,13 @@ import { readableRun } from '@kitman/db/team-reader'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as Schedule from 'effect/Schedule'
 import { KitmanDb } from './db'
 import { UserId } from '@kitman/tasks/domain'
 import { InboxQueries } from '@kitman/tasks/application'
+import { actionsOfJournal, testLoop, type RecordedEvent } from '@kitman-sh/sdk/loop'
 import { type ProgramLease } from './program-run.store'
 import { notify } from './notifications'
 import { questionFromRow } from './run.service'
@@ -63,6 +66,7 @@ import {
   withOperations,
   withDb
 } from './program-run.store.test-support'
+import pmMission from '../../../kits/software-engineering/src/pm-mission'
 
 contract('ProgramRunStore journal against Postgres', () => {
   const h = createProgramRunHarness('missions')
@@ -200,6 +204,105 @@ contract('ProgramRunStore journal against Postgres', () => {
             const running = yield* run(releaseRun({ inputJson, status: 'running', outputJson: null }))
 
             expect(yield* run(standing(lease, publishing))).toMatchObject({ byRunId: running.id })
+          })
+        )
+
+        it.live('asks nothing about a failed Deploy once another Milestone deployed to the same target', () =>
+          Effect.gen(function* () {
+            const lease = yield* run(pmLease)
+            const target = 'production'
+
+            /** A Release of its own Milestone that published `tag`, with the Deploy it started and its `release.finished`. */
+            const deployedAs = (sequence: number, tag: string, status: 'deployed' | 'failed') =>
+              Effect.gen(function* () {
+                const revision = 'f'.repeat(40)
+                const outcome = status === 'deployed' ? 'deployed' : 'deploy_failed'
+
+                const release = yield* releaseRun({
+                  inputJson: { ...milestone(`${id}-${tag}`), deployTarget: target },
+                  outputJson: { status: outcome, tag, revision },
+                  publishes: tag
+                })
+
+                const settledAt = toDate(Date.parse(release.failedAt))
+
+                const deploy = yield* releaseRun({
+                  parentRunId: release.id,
+                  loopId: 'deploy',
+                  role: null,
+                  inputJson: { tag, target },
+                  outputJson: { status },
+                  createdAt: settledAt,
+                  updatedAt: settledAt,
+                  completedAt: settledAt
+                })
+
+                const deployId = `${deploy.id}-recorded`
+
+                yield* withDb(db =>
+                  db.insert(deploys).values({
+                    id: deployId,
+                    workspaceId,
+                    teamId,
+                    repoBindingId: `${id}-repo`,
+                    target,
+                    tag,
+                    revision,
+                    status,
+                    source: 'run',
+                    runId: deploy.id,
+                    sourceKey: `run:${deploy.id}:deploy`,
+                    deployedAt: settledAt
+                  })
+                )
+
+                const finished: RecordedEvent = {
+                  sequence,
+                  id: `${release.id}-finished`,
+                  type: 'release.finished',
+                  occurredAt: release.failedAt,
+                  correlation: { missionId, runId: release.id },
+                  data: {
+                    missionId,
+                    runId: release.id,
+                    outcome: 'published',
+                    status: outcome,
+                    tag,
+                    ...(status === 'failed' ? { failure: outcome } : undefined),
+                    deploys: [
+                      { runId: deploy.id, deployIds: [deployId], status: status === 'failed' ? 'failed' : 'succeeded' }
+                    ]
+                  }
+                }
+
+                return { ...release, finished }
+              })
+
+            const failed = yield* run(deployedAs(1, `${id}-5.0.0`, 'failed'))
+            const later = yield* run(deployedAs(2, `${id}-5.1.0`, 'deployed'))
+
+            const ran = yield* testLoop(pmMission, {
+              input: { missionId },
+              recordedEvents: [
+                failed.finished,
+                later.finished,
+                {
+                  sequence: 3,
+                  id: `${missionId}-completed`,
+                  type: 'mission.completed',
+                  occurredAt: later.failedAt,
+                  correlation: { missionId },
+                  data: { missionId }
+                }
+              ],
+              hostSteps: { 'release_standing:1': yield* run(standing(lease, failed)) }
+            })
+
+            expect(Exit.isSuccess(ran.result)).toBe(true)
+            expect(ran.openedQuestions).toEqual([])
+            expect(actionsOfJournal(ran.journal.activities).map(({ entry }) => entry)).toContainEqual(
+              expect.objectContaining({ kind: 'not_needed', subject: { type: 'release', id: failed.id } })
+            )
           })
         )
 
