@@ -110,6 +110,36 @@ describe.concurrent('a login of the Runner', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live(
+    'that the agent committed leaves the checkpoint the rest of its work, on the commit the Step started from',
+    () =>
+      Effect.gen(function* () {
+        const origin = yield* forge
+
+        const { saved, events } = yield* attempt(origin, (_work, worktree, session) =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem
+            yield* writeSession(session, 'I committed my notes.')
+            yield* fs.writeFileString(`${worktree}/notes.txt`, login)
+            yield* fs.writeFileString(`${worktree}/kept.txt`, 'work\n')
+            yield* git(worktree, 'add', '--all')
+            yield* git(worktree, '-c', 'user.name=A', '-c', 'user.email=a@example.test', 'commit', '-qm', 'notes')
+            yield* fs.writeFileString(`${worktree}/later.txt`, 'more\n')
+
+            return stopped
+          }).pipe(Effect.provide(services), Effect.orDie)
+        )
+
+        const checkpoint = saved.at(-1)
+        const revision = checkpoint?.revision ?? ''
+
+        expect(checkpoint?.session).toBeDefined()
+        expect(yield* git(origin, 'ls-tree', '-r', '--name-only', revision)).toBe('README.md\nkept.txt\nlater.txt\n')
+        expect(yield* git(origin, 'rev-parse', `${revision}^`)).toBe(yield* git(origin, 'rev-parse', 'main'))
+        expect(told(events)).toBe(1)
+      }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   it.live('has the push of a tracked file that holds it refused, and the file named without the login', () =>
     Effect.gen(function* () {
       const origin = yield* forge

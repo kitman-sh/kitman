@@ -2169,12 +2169,12 @@ const pushCheckpointRef = (worktree: string, refspec: readonly string[], access:
   ).pipe(Effect.mapError(pushFailure))
 
 /**
- * Commits `tree` on the worktree's HEAD, leaving its HEAD and index alone, and pushes it to the attempt's hidden ref: as
+ * Commits `tree` on `parent`, leaving the worktree's HEAD and index alone, and pushes it to the attempt's hidden ref: as
  * that commit, or with `bundle` as a git bundle of it, which a forge that refuses its workflow files takes.
  */
 const pushCheckpoint = (
   worktree: string,
-  tree: string,
+  { tree, parent }: { readonly tree: string; readonly parent: string },
   ref: string,
   previousTree: string | undefined,
   access: TransferAccess,
@@ -2183,7 +2183,7 @@ const pushCheckpoint = (
   Effect.gen(function* () {
     if (tree === previousTree) return undefined
 
-    const commit = (yield* gitAt(worktree)('commit-tree', tree, '-p', 'HEAD', '-m', 'Kitman checkpoint')).trim()
+    const commit = (yield* gitAt(worktree)('commit-tree', tree, '-p', parent, '-m', 'Kitman checkpoint')).trim()
     const revision = bundle === undefined ? commit : yield* bundled(worktree, { ref, revision: commit, ...bundle })
 
     yield* pushCheckpointRef(worktree, ['--force', `${revision}:${ref}`], access)
@@ -2493,7 +2493,7 @@ export const holdRefusedWork = <R>({ worktree, work, refused, pushAccess, bundle
     return yield* Effect.gen(function* () {
       kept ??= yield* pushCheckpoint(
         worktree,
-        yield* checkoutTree(worktree),
+        { tree: yield* checkoutTree(worktree), parent: 'HEAD' },
         checkpointRef(work),
         undefined,
         yield* pushAccess,
@@ -2756,7 +2756,7 @@ const stepAttempt =
             worktree,
             isRestored: restored !== undefined,
             revision:
-              input.parkedStep === undefined || repoBinding === undefined
+              (input.parkedStep === undefined && input.logins === undefined) || repoBinding === undefined
                 ? undefined
                 : (yield* gitAt(worktree)('rev-parse', 'HEAD')).trim()
           }
@@ -3012,29 +3012,29 @@ const stepAttempt =
           // Kept to put the ref back: a lease lost before the save gets no other credential.
           const pushAccess = writable ? yield* checkouts.transferAccess(repoBinding, 'push') : undefined
 
-          const push = (access: TransferAccess, tree: string) =>
+          const push = (access: TransferAccess, files: { readonly tree: string; readonly parent: string }) =>
             pushCheckpoint(
               worktree,
-              tree,
+              files,
               checkpointRef(work),
               last.tree,
               access,
               refusedPush === undefined ? undefined : stepSince(work)
             )
 
-          const tree =
+          const files =
             pushAccess === undefined || readTree === undefined
               ? undefined
-              : yield* logins.treeWithoutLogins(worktree, yield* readTree)
+              : yield* logins.withoutLogins(worktree, yield* readTree, revision)
 
           const workspace =
-            pushAccess === undefined || tree === undefined
+            pushAccess === undefined || files === undefined
               ? undefined
-              : yield* push(pushAccess, tree).pipe(
+              : yield* push(pushAccess, files).pipe(
                   Effect.catchTag('WorkflowPushRefused', error => {
                     refusedPush = error
 
-                    return push(pushAccess, tree)
+                    return push(pushAccess, files)
                   })
                 )
 

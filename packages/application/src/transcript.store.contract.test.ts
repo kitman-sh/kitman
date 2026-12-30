@@ -133,6 +133,60 @@ contract('Transcripts against Postgres', () => {
       return attemptId
     })
 
+  /** `ownerUserId`'s personal Runner, which leases the StepAttempt. */
+  const leasingRunner = (ownerUserId: string, runId: string, stepAttemptId: string) =>
+    Effect.gen(function* () {
+      const runnerId = `${id}-runner-${createId()}`
+      const now = toDate(wallClockMillis())
+
+      yield* db(db =>
+        Effect.gen(function* () {
+          yield* db.insert(agentHosts).values({ id: `${runnerId}-host`, createdAt: now, updatedAt: now })
+          yield* db.insert(agents).values({
+            id: `${runnerId}-agent`,
+            name: runnerId,
+            hostId: `${runnerId}-host`,
+            mode: 'autonomous',
+            publicKey: '{}',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(runners).values({
+            id: runnerId,
+            workspaceId,
+            agentIdentityId: `${runnerId}-agent`,
+            scopeKind: 'personal',
+            ownerUserId,
+            teamAccessMode: 'all',
+            name: runnerId,
+            status: 'active',
+            capabilitiesJson: {
+              harnesses: [],
+              configWriters: [],
+              sandboxBackends: [],
+              deliveryTools: [],
+              bun: { available: true },
+              secretProviderTypes: [],
+              resourceLimits: {},
+              profile: true
+            },
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(workUnits).values({
+            id: stepAttemptId,
+            workspaceId,
+            teamId,
+            runId,
+            kind: 'agent_step',
+            leaseOwnerId: runnerId
+          })
+        })
+      )
+
+      return runnerId
+    })
+
   const sequences = (runId: string, stepAttemptId: string, limit: number) =>
     Effect.gen(function* () {
       const pages: number[][] = []
@@ -292,78 +346,41 @@ contract('Transcripts against Postgres', () => {
       })
   )
 
-  it.live('tells the Runner’s owner to revoke a login that was removed from a Transcript', () =>
+  it.live('tells the owner of each Runner whose login was removed from a Run’s Transcripts, once, to revoke it', () =>
     Effect.gen(function* () {
       const admitted = yield* admit(ownerId)
-      const attemptId = yield* stepAttempt(admitted.id)
-      const runnerId = `${id}-runner`
-      const now = toDate(wallClockMillis())
 
-      yield* db(db =>
+      const steps = yield* Effect.forEach([ownerId, otherId], (userId, index) =>
         Effect.gen(function* () {
-          yield* db.insert(agentHosts).values({ id: `${runnerId}-host`, createdAt: now, updatedAt: now })
-          yield* db.insert(agents).values({
-            id: `${runnerId}-agent`,
-            name: runnerId,
-            hostId: `${runnerId}-host`,
-            mode: 'autonomous',
-            publicKey: '{}',
-            createdAt: now,
-            updatedAt: now
-          })
-          yield* db.insert(runners).values({
-            id: runnerId,
-            workspaceId,
-            agentIdentityId: `${runnerId}-agent`,
-            scopeKind: 'personal',
-            ownerUserId: ownerId,
-            teamAccessMode: 'all',
-            name: runnerId,
-            status: 'active',
-            capabilitiesJson: {
-              harnesses: [],
-              configWriters: [],
-              sandboxBackends: [],
-              deliveryTools: [],
-              bun: { available: true },
-              secretProviderTypes: [],
-              resourceLimits: {},
-              profile: true
-            },
-            createdAt: now,
-            updatedAt: now
-          })
-          yield* db.insert(workUnits).values({
-            id: attemptId,
-            workspaceId,
-            teamId,
-            runId: admitted.id,
-            kind: 'agent_step',
-            leaseOwnerId: runnerId
-          })
+          const attemptId = yield* stepAttempt(admitted.id, index + 1)
+
+          return { userId, attemptId, runnerId: yield* leasingRunner(userId, admitted.id, attemptId) }
         })
       )
 
-      yield* transcripts(store =>
-        store.append({ stepAttemptId: attemptId, entries: [{ sequence: 1, event: { kind: 'login_removed' } }] })
-      )
+      for (const { attemptId } of [...steps, ...steps])
+        yield* transcripts(store =>
+          store.append({ stepAttemptId: attemptId, entries: [{ sequence: 1, event: { kind: 'login_removed' } }] })
+        )
 
-      const told = yield* db(db =>
-        db
-          .select({ recipient: notifications.recipientUserId, payload: notifications.payloadJson })
-          .from(notifications)
-          .where(eq(notifications.subjectId, runnerId))
-      )
+      for (const { userId, runnerId } of steps) {
+        const told = yield* db(db =>
+          db
+            .select({ recipient: notifications.recipientUserId, payload: notifications.payloadJson })
+            .from(notifications)
+            .where(eq(notifications.subjectId, runnerId))
+        )
 
-      expect(told).toEqual([
-        {
-          recipient: ownerId,
-          payload: expect.objectContaining({
-            problem: expect.stringContaining(admitted.id),
-            fix: expect.stringMatching(/revoke/iu)
-          })
-        }
-      ])
+        expect(told).toEqual([
+          {
+            recipient: userId,
+            payload: expect.objectContaining({
+              problem: expect.stringContaining(admitted.id),
+              fix: expect.stringMatching(/revoke/iu)
+            })
+          }
+        ])
+      }
     })
   )
 

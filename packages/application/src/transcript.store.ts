@@ -239,6 +239,10 @@ export const TranscriptStoreLive = Layer.effect(
 
           yield* db.transaction(tx =>
             Effect.gen(function* () {
+              // Each Runner has its own login, so its people are told even where the Run's Transcript says it already.
+              if (input.entries.some(({ event }) => event.kind === 'login_removed'))
+                yield* noticed(tellOfFoundLogin(tx, attempt))
+
               let entries = input.entries
 
               for (const kind of saidOnce) entries = yield* unsaid(tx, attempt.runId, entries, kind)
@@ -260,9 +264,6 @@ export const TranscriptStoreLive = Layer.effect(
                 )
                 .onConflictDoNothing()
                 .returning({ sequence: transcriptEntries.sequence })
-
-              if (entries.some(({ event }) => event.kind === 'login_removed'))
-                yield* noticed(tellOfFoundLogin(tx, attempt))
 
               if (stored.length > 0) yield* announce(attempt, Math.max(...stored.map(row => row.sequence)), createdAt)
             })

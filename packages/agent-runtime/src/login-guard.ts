@@ -53,11 +53,11 @@ export const loginGuard = (kept: KeptLogins = Effect.succeed([])) => {
 
   const readable = (path: string) => text(Buffer.from(path, 'latin1').toString())
 
-  /** Fails when a commit of the checkout's HEAD that the forge does not have holds a login. */
-  const requireCleanCommits = (worktree: string) =>
+  /** Fails when a commit that `revision` reaches and the forge does not have holds a login. */
+  const requireCleanCommits = (worktree: string, revision = 'HEAD') =>
     Effect.gen(function* () {
       if (known.size === 0) return
-      const holding = yield* objectsHolding(worktree, ['HEAD', '--not', '--remotes=origin'], holds, clean)
+      const holding = yield* objectsHolding(worktree, [revision, '--not', '--remotes=origin'], holds, clean)
 
       if (holding.length === 0) return
 
@@ -101,11 +101,24 @@ export const loginGuard = (kept: KeptLogins = Effect.succeed([])) => {
       return { next: (part: Uint8Array) => noting(bytes.next(part)), end: () => noting(bytes.end()) }
     },
     requireCleanCommits,
-    /** `tree` with each file that holds a login as HEAD has it, or left out where HEAD has none. */
-    treeWithoutLogins: (worktree: string, tree: string) =>
-      known.size === 0
-        ? Effect.succeed(tree)
-        : Effect.andThen(requireCleanCommits(worktree), treeWithout(worktree, 'HEAD', tree, holds, clean)),
+    /**
+     * The commit for a checkpoint of `tree` to go on, and `tree` with each file that holds a login as that commit has it,
+     * or left out where it has none. The commit is HEAD, or `start`, where the attempt began, once a commit since holds
+     * a login.
+     */
+    withoutLogins: (worktree: string, tree: string, start: string | undefined) =>
+      Effect.gen(function* () {
+        if (known.size === 0) return { tree, parent: 'HEAD' }
+
+        const parent = yield* requireCleanCommits(worktree).pipe(
+          Effect.as('HEAD'),
+          Effect.catchTag('LoginInCommit', error =>
+            start === undefined ? Effect.fail(error) : Effect.as(requireCleanCommits(worktree, start), start)
+          )
+        )
+
+        return { tree: yield* treeWithout(worktree, parent, tree, holds, clean), parent }
+      }),
     /** How the Run's owner is told of a login that was found. */
     tellThrough: (told: Effect.Effect<void>) => {
       telling = told
