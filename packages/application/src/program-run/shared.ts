@@ -14,9 +14,12 @@ import {
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { currentDate } from '@kitman/core/time'
 import {
+  changeRequests,
   kits,
   kitVersions,
   questions,
+  releaseDrainMerges,
+  repoBindings,
   resourceClaims,
   runnerReplicas,
   stepAttempts,
@@ -813,21 +816,45 @@ export const claimOverdueSince = (now: Date, scope: ClaimScope) =>
 /** `ClaimOrdered.overdueRecorded` in SQL. */
 export const claimOverdueRecorded = sql<boolean>`(${workUnits.overdueSince} IS NOT NULL)`.mapWith(Boolean)
 
+export const unsettledStatuses: readonly Run['status'][] = ['pending', 'running', 'blocked']
+
+/** The Loop whose Run lands its ChangeRequest from start to end; a Build calls it to land its own. */
+export const conductorLoop = 'conductor'
+
 /**
- * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, or a Run holding a branch's merge turn.
- * Read at the claim, as a Run takes and lets go of the turn while it waits.
+ * Whether the Run of `lineage` holds a `drain` Release back though it lands nothing more: a Conductor whose
+ * ChangeRequest merged into its repository's default branch while merges wait there.
+ */
+const mergedConductorHoldsDrain = sql`(
+  lineage.loop_id = ${conductorLoop} AND ${inArray(sql`lineage.status`, [...unsettledStatuses])} AND EXISTS (
+    SELECT 1 FROM ${changeRequests} landed
+    JOIN ${repoBindings} repository
+      ON repository.id = landed.repo_binding_id AND repository.default_target_branch = landed.target_branch
+    JOIN ${releaseDrainMerges} waiting ON waiting.repo_binding_id = repository.id
+    WHERE landed.id = lineage.change_request_id AND landed.workspace_id = lineage.workspace_id
+      AND landed.status = 'merged'
+  )
+)`
+
+/**
+ * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, a Run holding a branch's merge turn, or
+ * a merged Conductor a `drain` Release waits for. Read at the claim, as each changes while the Work Unit waits.
  */
 export const claimShips = sql<boolean>`EXISTS (
   WITH RECURSIVE lineage AS (
-    SELECT run.id, run.parent_run_id, run.role FROM ${runs} run WHERE run.id = ${workUnits.runId}
+    SELECT run.id, run.parent_run_id, run.role, run.workspace_id, run.loop_id, run.status,
+      run.input_json->>'changeRequestId' AS change_request_id
+    FROM ${runs} run WHERE run.id = ${workUnits.runId}
     UNION ALL
-    SELECT parent.id, parent.parent_run_id, parent.role FROM ${runs} parent JOIN lineage ON parent.id = lineage.parent_run_id
+    SELECT parent.id, parent.parent_run_id, parent.role, parent.workspace_id, parent.loop_id, parent.status,
+      parent.input_json->>'changeRequestId'
+    FROM ${runs} parent JOIN lineage ON parent.id = lineage.parent_run_id
   )
   SELECT 1 FROM lineage
   WHERE lineage.role = 'release' OR EXISTS (
     SELECT 1 FROM ${resourceClaims} turn
     WHERE turn.run_id = lineage.id AND turn.resource LIKE ${`${mergeTurnResource(undefined, '')}%`}
-  )
+  ) OR ${mergedConductorHoldsDrain}
 )`.mapWith(Boolean)
 
 /**
@@ -997,5 +1024,3 @@ export const pickupStatesOf = (tx: Transaction, teamIds: readonly string[]) =>
       })
     )
   })
-
-export const unsettledStatuses: readonly Run['status'][] = ['pending', 'running', 'blocked']
