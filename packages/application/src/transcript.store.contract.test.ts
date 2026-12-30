@@ -4,18 +4,23 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
+  agentHosts,
+  agents,
   teams,
   liveEvents,
   members,
   missionMembers,
   missions,
+  notifications,
   organizations,
   questions,
   runMessages,
+  runners,
   runs,
   stepAttempts,
   transcriptEntries,
-  users
+  users,
+  workUnits
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { TeamReader } from '@kitman/db/team-reader'
@@ -249,39 +254,116 @@ contract('Transcripts against Postgres', () => {
     })
   )
 
-  it.live('says once in a Run that its sandbox opens no network, whichever of its Steps say so first', () =>
+  it.live.each([{ kind: 'open_network_ignored', sandbox: 'vm' }, { kind: 'login_removed' }] satisfies AgentEvent[])(
+    'says $kind once in a Run, whichever of its Steps say so first',
+    event =>
+      Effect.gen(function* () {
+        const admitted = yield* admit(ownerId)
+        const other = yield* admit(ownerId)
+        const steps = [yield* stepAttempt(admitted.id, 1), yield* stepAttempt(admitted.id, 2)]
+        const ofOther = yield* stepAttempt(other.id)
+
+        const start = (stepAttemptId: string) =>
+          transcripts(store =>
+            store.append({
+              stepAttemptId,
+              entries: [
+                { sequence: 1, event: { kind: 'lifecycle', state: 'started' } },
+                { sequence: 2, event },
+                { sequence: 3, event: message('starting') }
+              ]
+            })
+          )
+
+        const kinds = (runId: string, stepAttemptId: string) =>
+          Effect.map(
+            transcripts(store => store.page({ runId, stepAttemptId })),
+            page => page.items.map(({ event }) => event.kind)
+          )
+
+        yield* Effect.forEach([...steps, ofOther], start, { concurrency: 'unbounded' })
+        yield* start(steps[0] ?? '')
+
+        const said = (yield* Effect.forEach(steps, step => kinds(admitted.id, step))).flat()
+
+        expect(said.filter(kind => kind === event.kind)).toHaveLength(1)
+        expect(said.filter(kind => kind === 'message')).toHaveLength(2)
+        expect(yield* kinds(other.id, ofOther)).toEqual(['lifecycle', event.kind, 'message'])
+      })
+  )
+
+  it.live('tells the Runner’s owner to revoke a login that was removed from a Transcript', () =>
     Effect.gen(function* () {
       const admitted = yield* admit(ownerId)
-      const other = yield* admit(ownerId)
-      const steps = [yield* stepAttempt(admitted.id, 1), yield* stepAttempt(admitted.id, 2)]
-      const ofOther = yield* stepAttempt(other.id)
+      const attemptId = yield* stepAttempt(admitted.id)
+      const runnerId = `${id}-runner`
+      const now = toDate(wallClockMillis())
 
-      const start = (stepAttemptId: string) =>
-        transcripts(store =>
-          store.append({
-            stepAttemptId,
-            entries: [
-              { sequence: 1, event: { kind: 'lifecycle', state: 'started' } },
-              { sequence: 2, event: { kind: 'open_network_ignored', sandbox: 'vm' } },
-              { sequence: 3, event: message('starting') }
-            ]
+      yield* db(db =>
+        Effect.gen(function* () {
+          yield* db.insert(agentHosts).values({ id: `${runnerId}-host`, createdAt: now, updatedAt: now })
+          yield* db.insert(agents).values({
+            id: `${runnerId}-agent`,
+            name: runnerId,
+            hostId: `${runnerId}-host`,
+            mode: 'autonomous',
+            publicKey: '{}',
+            createdAt: now,
+            updatedAt: now
           })
-        )
+          yield* db.insert(runners).values({
+            id: runnerId,
+            workspaceId,
+            agentIdentityId: `${runnerId}-agent`,
+            scopeKind: 'personal',
+            ownerUserId: ownerId,
+            teamAccessMode: 'all',
+            name: runnerId,
+            status: 'active',
+            capabilitiesJson: {
+              harnesses: [],
+              configWriters: [],
+              sandboxBackends: [],
+              deliveryTools: [],
+              bun: { available: true },
+              secretProviderTypes: [],
+              resourceLimits: {},
+              profile: true
+            },
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(workUnits).values({
+            id: attemptId,
+            workspaceId,
+            teamId,
+            runId: admitted.id,
+            kind: 'agent_step',
+            leaseOwnerId: runnerId
+          })
+        })
+      )
 
-      const kinds = (runId: string, stepAttemptId: string) =>
-        Effect.map(
-          transcripts(store => store.page({ runId, stepAttemptId })),
-          page => page.items.map(({ event }) => event.kind)
-        )
+      yield* transcripts(store =>
+        store.append({ stepAttemptId: attemptId, entries: [{ sequence: 1, event: { kind: 'login_removed' } }] })
+      )
 
-      yield* Effect.forEach([...steps, ofOther], start, { concurrency: 'unbounded' })
-      yield* start(steps[0] ?? '')
+      const told = yield* db(db =>
+        db
+          .select({ recipient: notifications.recipientUserId, payload: notifications.payloadJson })
+          .from(notifications)
+          .where(eq(notifications.subjectId, runnerId))
+      )
 
-      const said = (yield* Effect.forEach(steps, step => kinds(admitted.id, step))).flat()
-
-      expect(said.filter(kind => kind === 'open_network_ignored')).toHaveLength(1)
-      expect(said.filter(kind => kind === 'message')).toHaveLength(2)
-      expect(yield* kinds(other.id, ofOther)).toEqual(['lifecycle', 'open_network_ignored', 'message'])
+      expect(told).toEqual([
+        {
+          recipient: ownerId,
+          payload: expect.objectContaining({
+            problem: expect.stringContaining(admitted.id),
+            fix: expect.stringMatching(/revoke/iu)
+          })
+        }
+      ])
     })
   )
 

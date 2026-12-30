@@ -1542,6 +1542,19 @@ Runner once they accept what it risks. No Step uses it yet; the token above is w
 - `kitman runner login list` says when the file and the record disagree. `remove` deletes the file first, so it works
   for a Runner Kitman no longer has too, by its id. The login itself works until its owner revokes it at Anthropic.
 
+While a Runner has a login, it looks for the login's text in what each agent Step sends from the machine, as it is, in
+base64 and URL-encoded. Text changed in another way is not found.
+
+- In the session and the Transcript it becomes `[login removed]`. So it does in Run Files and the Output, by `kitman mcp`
+  of a Step whose Environment has the login mounted.
+- A file that holds it is left out of the checkpoint, or stays as the last commit has it. An Antigravity conversation that holds it is not kept.
+- A commit that holds it is not pushed: the Step fails and names the file.
+- The Run's Transcript says once that a login was removed, and the Runner's owner is told to revoke it.
+- An agent Step fails before its agent starts when the login's file cannot be read. Add the login again, or remove it.
+- An Environment gets the login by a read-only mount, never as a copy, and starts from its image: the Engine saves no
+  snapshot of an Environment with a mount. A parked Environment's memory, on the Runner's own disk until the Step ends,
+  can hold what its programs read.
+
 #### Secret references in srt
 
 In srt an agent never holds a Secret's value, a Harness provider key from the Runner's environment, or a token from

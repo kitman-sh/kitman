@@ -189,6 +189,7 @@ const entryText = (limit: number) => {
     when 'no_web_search' then concat('web search blocked at ', ${event} ->> 'level')
     when 'private_hosts_ignored' then concat('private hosts ignored by ', ${event} ->> 'sandbox')
     when 'open_network_ignored' then concat('open network ignored by ', ${event} ->> 'sandbox')
+    when 'login_removed' then 'the Runner''s subscription login was removed'
     end, ''), ${limit})`
 }
 

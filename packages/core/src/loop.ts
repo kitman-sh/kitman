@@ -1196,7 +1196,9 @@ export type StepOutputSubmission = (typeof StepOutputSubmission)['Type']
 /** What an agent records at a milestone; a retry of its Step on another Runner starts from these. */
 export const StepSessionUpdate = Schema.Struct({
   kind: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
-  content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_000))
+  content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_000)),
+  /** Kitman MCP took the Runner's subscription login out of what the agent sent, so its owner is told to revoke it. */
+  loginFound: Schema.optionalKey(Schema.Literal(true))
 })
 
 export type StepSessionUpdate = (typeof StepSessionUpdate)['Type']
