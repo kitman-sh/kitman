@@ -19,6 +19,18 @@ The CLI keeps the address, so later commands need no `--api-url`. `kitman pair` 
 
 `kitman pair <pairing code> --deploy <repository> <target> [--allow <name>,<name>]` joins a machine that should only deploy; see [Deploy Targets](/docs/missions-and-views#what-each-deploy-target-runs).
 
+### Join a machine for virtual machines
+
+Add `--vm` on a Linux machine with KVM, x86_64 or arm64, to join it as a Runner that works in virtual machines:
+
+```sh
+kitman pair <pairing code> --vm
+```
+
+The install command takes it too, after the code, and then installs only the CLI. The machine needs no Docker, herdr-core or Harness. The command first starts and stops a virtual machine, before it registers anything. Then it registers the Runner, sets its [sandbox](/docs/runner-operations#runner-settings) to `vm`, starts its services, and runs a first check in a virtual machine, whose time it prints. It ends by saying what agents still need, such as an API key for Claude Code, and where to put it.
+
+If the machine cannot start virtual machines, or a later step fails, the command says why and what to run. Then run the same command again: it goes on where it stopped and registers one Runner.
+
 ## Repair a machine or a checkout
 
 Run this in a repository when something looks wrong:

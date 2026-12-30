@@ -8,9 +8,16 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { writeText } from './test-support'
 
-/** Stands in for smolvm: answers `/health` on the socket `--listen` names, lists and deletes the machines `writeMachines` wrote, and holds its loopback port as smolvm does, over a socket file a killed one left. */
-const engineProgram = (version: string) => `
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+/**
+ * Stands in for smolvm: answers `/health` on the socket `--listen` names, makes, starts, lists and deletes machines,
+ * also those `writeMachines` wrote, and holds its loopback port as smolvm does, over a socket file a killed one left. A
+ * machine it starts is a process that outlives it, as a VM does; every command in one succeeds. `start` says what comes
+ * of starting one, whose process runs in any case.
+ */
+export const engineProgram = (version: string, start: 'works' | 'fails' | 'never ends' = 'works') => `
+import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 const option = name => process.argv[process.argv.indexOf(name) + 1]
 createServer(() => {}).listen(Number(option('--guest-rollout-port')), '127.0.0.1')
@@ -23,15 +30,42 @@ const machines = () => {
     return []
   }
 }
-createServer((request, response) => {
+const write = machines => writeFileSync(option('--state-dir') + '/machines.json', JSON.stringify(machines))
+const change = (name, changes) => write(machines().map(machine => (machine.name === name ? { ...machine, ...changes } : machine)))
+const bodyOf = async request => JSON.parse(Buffer.concat(await Array.fromAsync(request)).toString() || '{}')
+createServer(async (request, response) => {
   response.setHeader('content-type', 'application/json')
+  if (request.url.endsWith('/machines') && request.method === 'POST') {
+    const { name, labels } = await bodyOf(request)
+    mkdirSync(option('--state-dir'), { recursive: true })
+    write([...machines(), { name, labels, state: 'created' }])
+    return response.end(JSON.stringify({ name, labels, state: 'created' }))
+  }
+  const [, own, action] = /\\/machines\\/([^/?]+)\\/(start|labels|exec)$/.exec(request.url) ?? []
+  if (action === 'exec') return response.end(JSON.stringify({ exitCode: 0, stdoutB64: '', stderr: '' }))
+  if (action === 'labels') {
+    const { labels } = await bodyOf(request)
+    const kept = Object.entries({ ...machines().find(machine => machine.name === own).labels, ...labels })
+    change(own, { labels: Object.fromEntries(kept.filter(([, value]) => value !== null)) })
+    return response.end('{}')
+  }
+  if (action === 'start') {
+    const vm = spawn('sh', ['-c', 'trap "" TERM; while :; do sleep 1; done', option('--state-dir') + '/' + own], { detached: true, stdio: 'ignore' })
+    vm.unref()
+    change(own, { state: 'running', pid: vm.pid, mediationMachineId: randomBytes(16).toString('hex') })
+    if ('${start}' === 'never ends') return
+    if ('${start}' === 'fails') response.statusCode = 500
+    return response.end(JSON.stringify('${start}' === 'fails' ? { error: 'the VM did not boot' } : machines().find(machine => machine.name === own)))
+  }
   if (request.url.endsWith('/machines')) return response.end(JSON.stringify({ machines: machines() }))
   const name = /\\/machines\\/([^/?]+)/.exec(request.url)?.[1]
   if (name !== undefined) {
     const found = machines().find(machine => machine.name === name)
     if (found === undefined) response.statusCode = 404
-    if (request.method === 'DELETE')
-      writeFileSync(option('--state-dir') + '/machines.json', JSON.stringify(machines().filter(machine => machine.name !== name)))
+    if (request.method === 'DELETE') {
+      if (found?.pid !== undefined) process.kill(found.pid, 'SIGKILL')
+      write(machines().filter(machine => machine.name !== name))
+    }
     return response.end(JSON.stringify(found ?? {}))
   }
   response.end(JSON.stringify({ status: 'ok', version: '${version}', pid: process.pid }))

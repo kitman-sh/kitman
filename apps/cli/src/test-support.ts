@@ -102,9 +102,7 @@ export const unconnectable = (error: HerdrCoreMissing | HerdrCoreIncompatible): 
 })
 
 /** A temp directory removed when the test's scope closes. */
-export const tempDir = Effect.flatMap(FileSystem.FileSystem, fs =>
-  fs.makeTempDirectoryScoped({ prefix: 'kitman-cli-' })
-)
+export const tempDir = Effect.flatMap(FileSystem.FileSystem, fs => fs.makeTempDirectoryScoped({ prefix: 'kcli-' }))
 
 /** Runs with `dir` as the working directory, restoring the previous one when the scope closes. */
 export function chdirScoped(dir: string) {
@@ -314,13 +312,13 @@ export const hostArchitecture = process.arch === 'arm64' ? 'arm64' : 'amd64'
 
 /**
  * The control plane's Runner release `version`: a manifest and one binary per platform that prints its version, or
- * exits 1 unless it `starts`. `answer` serves both and leaves every other path to the caller.
+ * exits 1 unless it `starts`. With `runs`, its Runner runs on once started. `answer` serves both and leaves every other path to the caller.
  */
-export function runnerRelease(apiUrl: string, version = 'v1.2.3', sha256?: string, starts = true) {
+export function runnerRelease(apiUrl: string, version = 'v1.2.3', sha256?: string, starts = true, runs = false) {
   const platforms = ['linux/amd64', 'linux/arm64', 'darwin/amd64', 'darwin/arm64']
 
   const binary = (platform: string) =>
-    `#!/bin/sh\n# kitman ${version} for ${platform}\n${starts ? `echo ${version}` : 'exit 1'}\n`
+    `#!/bin/sh\n# kitman ${version} for ${platform}\n${runs ? '[ "$1" = runner ] && exec sleep 600\n' : ''}${starts ? `echo ${version}` : 'exit 1'}\n`
 
   const manifest = {
     version,
