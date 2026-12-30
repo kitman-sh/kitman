@@ -547,6 +547,31 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -2190,6 +2215,31 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -7742,6 +7792,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -8663,6 +8738,31 @@ false
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -10095,6 +10195,31 @@ false
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -23872,6 +23997,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -24631,6 +24781,31 @@ false
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": false
 },
 "prereleases": {
 "type": "array",
@@ -27907,6 +28082,31 @@ false
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -32470,6 +32670,31 @@ null
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -33326,6 +33551,31 @@ true
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -48534,6 +48784,31 @@ null
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -49986,6 +50261,31 @@ null
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -64236,6 +64536,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -65284,6 +65609,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -65974,6 +66324,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -66663,6 +67038,31 @@ false
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -80927,6 +81327,31 @@ true
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -82397,6 +82822,31 @@ true
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -83159,6 +83609,31 @@ true
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -86100,6 +86575,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -87251,6 +87751,31 @@ false
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -89743,6 +90268,31 @@ false
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -103957,6 +104507,31 @@ true
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -105390,6 +105965,31 @@ true
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -112684,6 +113284,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -119892,6 +120517,31 @@ null
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -120581,6 +121231,31 @@ null
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -121259,6 +121934,31 @@ null
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -121941,6 +122641,31 @@ null
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -122632,6 +123357,31 @@ null
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -139328,6 +140078,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -144632,6 +145407,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -145781,6 +146581,31 @@ true
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
