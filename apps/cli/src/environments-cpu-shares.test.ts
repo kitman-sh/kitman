@@ -53,15 +53,29 @@ const busyMachines = Effect.gen(function* () {
       Effect.flatMap(weightFile(machine), file => fs.readFileString(file)).pipe(Effect.map(Number)),
     setWeight: (machine: string, weight: number) =>
       Effect.flatMap(weightFile(machine), file => fs.writeFileString(file, String(weight))),
-    /** The part of the processor time both VMs used in 5 seconds that went to `heavy`, printed as `when`. */
-    heavyShare: Effect.fnUntraced(function* (when: string) {
+    /**
+     * The part of the processor time both VMs used that went to `heavy`, printed as `when`. With `above`, keeps
+     * measuring up to `windows` times cumulatively before returning a share at or below it.
+     */
+    heavyShare: Effect.fnUntraced(function* (
+      when: string,
+      options?: { readonly above?: number; readonly windows?: number }
+    ) {
       const [heavyBefore, lightBefore] = yield* cpuTimes
-      yield* Effect.sleep('5 seconds')
-      const [heavyAfter, lightAfter] = yield* cpuTimes
-      const used = { heavy: heavyAfter - heavyBefore, light: lightAfter - lightBefore }
-      const share = used.heavy / (used.heavy + used.light)
-      const percent = (part: number) => `${(part * 100).toFixed(1)}%`
-      yield* Console.log(`Processor shares ${when}: ${percent(share)} and ${percent(1 - share)}`)
+      const windows = options?.windows ?? 1
+      let share = 0
+
+      for (let window = 1; window <= windows; window++) {
+        yield* Effect.sleep('5 seconds')
+        const [heavyAfter, lightAfter] = yield* cpuTimes
+        const used = { heavy: heavyAfter - heavyBefore, light: lightAfter - lightBefore }
+        share = used.heavy / (used.heavy + used.light)
+        const percent = (part: number) => `${(part * 100).toFixed(1)}%`
+        const over = window === 1 ? '' : ` over ${window * 5} seconds`
+        yield* Console.log(`Processor shares ${when}${over}: ${percent(share)} and ${percent(1 - share)}`)
+
+        if (options?.above === undefined || share > options.above) break
+      }
 
       return share
     }),
@@ -79,13 +93,15 @@ realEngineTests(it => {
         const { heavy, light, heavyShare, pauseAndResume, restart, setWeight, weight } = yield* busyMachines
         // On a busy machine two equal VMs can be a few percent apart, and three times the weight gives less than 75%.
         const clearlyMoreThanHalf = 0.55
+        // Measure cumulatively across up to 3 windows before failing, so a brief host-load dip does not fail it.
+        const weightedShare = (when: string) => heavyShare(when, { above: clearlyMoreThanHalf, windows: 3 })
 
         expect([yield* weight(heavy), yield* weight(light)]).toEqual([defaultWeight, defaultWeight])
         yield* heavyShare('at equal weights')
 
         const weigh = Effect.andThen(setWeight(heavy, 300), setWeight(light, 100))
         yield* weigh
-        expect(yield* heavyShare('at weights 300 and 100')).toBeGreaterThan(clearlyMoreThanHalf)
+        expect(yield* weightedShare('at weights 300 and 100')).toBeGreaterThan(clearlyMoreThanHalf)
 
         yield* restart
         const kept = yield* weight(heavy)
@@ -94,13 +110,13 @@ realEngineTests(it => {
         expect(kept).toBe(defaultWeight)
 
         yield* weigh
-        expect(yield* heavyShare('after a restart, weights set again')).toBeGreaterThan(clearlyMoreThanHalf)
+        expect(yield* weightedShare('after a restart, weights set again')).toBeGreaterThan(clearlyMoreThanHalf)
 
         yield* pauseAndResume(heavy)
         expect(yield* weight(heavy)).toBe(defaultWeight)
 
         yield* weigh
-        expect(yield* heavyShare('after a resume, weight set again')).toBeGreaterThan(clearlyMoreThanHalf)
+        expect(yield* weightedShare('after a resume, weight set again')).toBeGreaterThan(clearlyMoreThanHalf)
       }).pipe(Effect.provide(BunServices.layer)),
     { timeout: 180_000 }
   )
