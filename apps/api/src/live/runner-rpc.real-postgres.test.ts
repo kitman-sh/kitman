@@ -6240,6 +6240,124 @@ contract('Runner RPC group against Postgres', () => {
     }).pipe(Effect.scoped)
   )
 
+  it.live('does not wake a full or memory-held-back Runner again when a claim sees offered work', () =>
+    Effect.gen(function* () {
+      const full = yield* claimedRun(`${id}-full-no-rewake`)
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const db = yield* Db
+          const store = yield* ProgramRunStore
+          yield* db
+            .update(runnerReplicas)
+            .set({ capacityJson: { ioConcurrency: 1, computeConcurrency: 2 } })
+            .where(eq(runnerReplicas.id, full.runner.replicaId))
+
+          return yield* store.admit({
+            workspaceId: full.runner.workspaceId,
+            teamId: `${full.runner.workspaceId}-team`,
+            loop: 'files',
+            input: {},
+            actor: { actorType: 'human', actorId: full.runner.ownerId },
+            requestedByUserId: full.runner.ownerId
+          })
+        })
+      )
+      yield* Effect.sleep('300 millis')
+
+      const expectNoExtraWake = <A, E>(
+        runner: typeof full.runner,
+        rpc: typeof full.rpc,
+        as: typeof full.as,
+        claim: Effect.Effect<A, E>
+      ) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const extraWake = yield* Deferred.make<void>()
+            const first = yield* Deferred.make<void>()
+            let seen = 0
+
+            yield* as(
+              rpc.Signals({ runnerReplicaId: runner.replicaId }).pipe(
+                Stream.filter(Predicate.isTagged('WorkAvailable')),
+                Stream.runForEach(() =>
+                  Effect.suspend(() => {
+                    seen += 1
+
+                    return seen === 1 ? Deferred.succeed(first, undefined) : Deferred.succeed(extraWake, undefined)
+                  })
+                )
+              )
+            ).pipe(Effect.forkScoped)
+
+            yield* Deferred.await(first)
+            const result = yield* claim
+            const waited = yield* Effect.timeoutOption(Deferred.await(extraWake), '1500 millis')
+
+            return { result, waited }
+          })
+        )
+
+      const fullAttempt = yield* expectNoExtraWake(
+        full.runner,
+        full.rpc,
+        full.as,
+        full.as(
+          full.rpc.Claim({
+            runnerReplicaId: full.runner.replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'io',
+            idempotencyKey: createId()
+          })
+        )
+      )
+
+      expect(fullAttempt.result).toEqual({ replicaFull: true })
+      expect(Option.isNone(fullAttempt.waited)).toBe(true)
+
+      const held = yield* claimedRun(`${id}-held-back-no-rewake`)
+      yield* held.as(held.rpc.Release({ workUnitId: held.work.id, lease: held.lease, unstarted: true }))
+      yield* inRuntime(
+        Effect.flatMap(Db, db =>
+          db
+            .update(runners)
+            .set({
+              appliedSettingsJson: {
+                sandbox: 'docker',
+                dockerImage: null,
+                checkHosts: [],
+                checkDockerImage: null,
+                checkRegistryImage: null,
+                fullAccessAllowed: false,
+                programsInVm: true
+              }
+            })
+            .where(eq(runners.id, held.runner.runnerId))
+        )
+      )
+      yield* Effect.sleep('300 millis')
+
+      const heldAttempt = yield* expectNoExtraWake(
+        held.runner,
+        held.rpc,
+        held.as,
+        held.as(
+          held.rpc.Claim({
+            runnerReplicaId: held.runner.replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'io',
+            idempotencyKey: createId(),
+            freeMemoryMib: 1000
+          })
+        )
+      )
+
+      expect(heldAttempt.result).toEqual({
+        heldBack: { workUnitId: held.work.id, runId: held.run.id, neededMemoryMib: 1024, freeMemoryMib: 1000 }
+      })
+      expect(Option.isNone(heldAttempt.waited)).toBe(true)
+    }).pipe(Effect.scoped)
+  )
+
   it.live('holds back a program for a Runner that says it runs them in VMs, and hands it out with its size', () =>
     Effect.gen(function* () {
       const mine = yield* claimedRun(`${id}-program-memory`)

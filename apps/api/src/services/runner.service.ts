@@ -1042,6 +1042,11 @@ export interface RunnerServiceValue {
   ) => Effect.Effect<Question, Error>
 }
 
+/** Set by a caller that can wake the replica again when offered work could not be claimed. */
+export const ClaimMissed = Context.Reference<(() => void) | undefined>('kitman/api/ClaimMissed', {
+  defaultValue: () => undefined
+})
+
 export class RunnerService extends Context.Service<RunnerService, RunnerServiceValue>()('RunnerService') {}
 
 type RunnerRow = typeof runners.$inferSelect
@@ -5567,6 +5572,9 @@ export const RunnerServiceLive = Layer.effect(
                 (yield* programs.replicaFull(input.runnerReplicaId, input.pool))
               )
                 return { replicaFull: true as const, ...held }
+
+              // A row another transaction held may have been skipped; ask again unless held back for lack of memory.
+              if (heldBack === undefined) (yield* ClaimMissed)?.()
             }
 
             return { ...held }

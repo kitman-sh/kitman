@@ -39,6 +39,7 @@ import * as Context from 'effect/Context'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as Queue from 'effect/Queue'
 import * as Schema from 'effect/Schema'
@@ -56,7 +57,7 @@ import { loggedFailure } from '../logged-failure'
 import { CurrentWork } from '../main-thread-watch'
 import { invalidateAgentSessionCache, resolveActor } from '../plugins/actor'
 import { isRefused, presigned, runFileRecord, uploadRecord } from '../services/run-file-records'
-import { RunnerService, type ProgramCaller } from '../services/runner.service'
+import { ClaimMissed, RunnerService, type ProgramCaller } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
 import { askedBy, branchHeld, hostStepHandlersFor, unnamed, type StepCaller } from './host-step-handlers'
 import { createRpcWebSocketHandlers } from './rpc-websocket'
@@ -81,6 +82,21 @@ type RunnerCaller = {
 
 /** A claim still open after this is logged, since one that hangs may never end. */
 const SlowClaim = Duration.seconds(10)
+
+/** How long to wait before waking a replica once more after offered work could not be claimed. */
+export const ClaimMissedRecheck = Duration.seconds(1)
+
+type ReplicaSignalTarget = {
+  readonly offer: (signal: RunnerSignal) => Effect.Effect<void>
+  readonly scope: Scope.Scope
+}
+
+type ReplicaMissedClaimState = {
+  readonly targets: Set<ReplicaSignalTarget>
+  timer: Fiber.Fiber<void, never> | undefined
+  timerTarget: ReplicaSignalTarget | undefined
+  rechecked: boolean
+}
 
 const claimOutcome = (exit: Exit.Exit<WorkUnitClaimResult, RunnerRpcError>) => {
   if (Exit.isFailure(exit))
@@ -211,6 +227,53 @@ export const runnerRpcLayer = Effect.gen(function* () {
   const bindings = yield* AgentBindings
   const callers = new Map<number, Effect.Effect<RunnerCaller | ProgramProcess, RunnerRpcError>>()
   const heldVerifiedUntil = new Map<string, number>()
+  const missedClaimReplicas = new Map<string, ReplicaMissedClaimState>()
+
+  const replicaKey = (runnerId: string, runnerReplicaId: string) => `${runnerId}:${runnerReplicaId}`
+
+  const resetMissedClaim = (runnerId: string, runnerReplicaId: string) =>
+    Effect.suspend(() => {
+      const state = missedClaimReplicas.get(replicaKey(runnerId, runnerReplicaId))
+
+      if (state === undefined) return Effect.void
+      state.rechecked = false
+      const timer = state.timer
+      state.timer = undefined
+      state.timerTarget = undefined
+
+      return timer === undefined ? Effect.void : Fiber.interrupt(timer)
+    })
+
+  const scheduleMissedClaim = (runnerId: string, runnerReplicaId: string) =>
+    Effect.gen(function* () {
+      const state = missedClaimReplicas.get(replicaKey(runnerId, runnerReplicaId))
+
+      if (state === undefined || state.timer !== undefined || state.rechecked) return
+      const [target] = state.targets
+
+      if (target === undefined) return
+
+      const timer: Fiber.Fiber<void, never> = yield* Effect.sleep(ClaimMissedRecheck).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            if (state.timer !== timer) return Effect.void
+            state.timer = undefined
+            state.timerTarget = undefined
+            state.rechecked = true
+
+            return Effect.forEach([...state.targets], active => active.offer(WorkAvailable.make({})), {
+              discard: true
+            })
+          })
+        ),
+        Effect.forkIn(target.scope)
+      )
+
+      if (state.targets.has(target)) {
+        state.timer = timer
+        state.timerTarget = target
+      }
+    })
 
   const heldCacheKey = (clientId: number, runnerId: string) => `${clientId}:${runnerId}`
 
@@ -349,8 +412,51 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const subscribe = yield* required(runners.subscribeWorkSignals)
         const leaseState = yield* required(runners.workUnitLeaseState)
         const queue = yield* Queue.sliding<RunnerSignal>(256)
+        const scope = yield* Effect.scope
 
         const offer = (signal: RunnerSignal) => Queue.offer(queue, signal).pipe(Effect.asVoid)
+
+        const target: ReplicaSignalTarget = { offer, scope }
+        const key = replicaKey(runner.runnerId, runnerReplicaId)
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const existing = missedClaimReplicas.get(key)
+
+            if (existing !== undefined) {
+              existing.targets.add(target)
+
+              return existing
+            }
+
+            const created: ReplicaMissedClaimState = {
+              targets: new Set([target]),
+              timer: undefined,
+              timerTarget: undefined,
+              rechecked: false
+            }
+
+            missedClaimReplicas.set(key, created)
+
+            return created
+          }),
+          state =>
+            Effect.sync(() => {
+              state.targets.delete(target)
+
+              if (state.timerTarget === target) {
+                state.timer = undefined
+                state.timerTarget = undefined
+              }
+
+              if (state.targets.size === 0 && missedClaimReplicas.get(key) === state) missedClaimReplicas.delete(key)
+            })
+        )
+
+        const offerWorkAvailable = Effect.andThen(
+          resetMissedClaim(runner.runnerId, runnerReplicaId),
+          offer(WorkAvailable.make({}))
+        )
 
         const stopped = (held: HeldWorkUnit, signal: RunnerSignal) =>
           Effect.andThen(
@@ -408,7 +514,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
           }).pipe(Effect.catch(error => Effect.logWarning('runner_signal_check_failed', loggedFailure(error))))
 
         // A (re)connected replica rechecks for work it may have missed while disconnected.
-        yield* offer(WorkAvailable.make({}))
+        yield* offerWorkAvailable
 
         const update = runnerUpdate(yield* call((yield* required(runners.get))(runner.actor, runner.runnerId)))
 
@@ -434,14 +540,11 @@ export const runnerRpcLayer = Effect.gen(function* () {
               : Effect.andThen(
                   notification.runSettled === true && notification.runId !== undefined
                     ? // A settled Run's leases stop counting, so a slot its replica had no room for can claim.
-                      Effect.andThen(
-                        offer(RunSettled.make({ runId: notification.runId })),
-                        offer(WorkAvailable.make({}))
-                      )
+                      Effect.andThen(offer(RunSettled.make({ runId: notification.runId })), offerWorkAvailable)
                     : // A claim, completion, steer or SessionUpdate wakes no idle slot: the slot that completes claims again.
                       notification.claimable === false || notification.sessionUpdated === true
                       ? Effect.void
-                      : offer(WorkAvailable.make({})),
+                      : offerWorkAvailable,
                   Effect.forEach(
                     [...runner.held.values()].filter(held => held.lease.runnerReplicaId === runnerReplicaId),
                     held => check(held, notification),
@@ -498,9 +601,25 @@ export const runnerRpcLayer = Effect.gen(function* () {
         if (runner.claimRefusal !== undefined) return yield* runner.claimRefusal
         const claim = yield* required(runners.claimWorkUnit)
 
-        const result = yield* call(claim(runner.actor, runner.runnerId, input)).pipe(
-          loggedClaim(runner.runnerId, input)
-        )
+        let missed = false
+
+        const result = yield* call(
+          claim(runner.actor, runner.runnerId, input).pipe(
+            Effect.provideService(ClaimMissed, () => {
+              missed = true
+            })
+          )
+        ).pipe(loggedClaim(runner.runnerId, input))
+
+        if (missed && result.workUnit === undefined && result.replicaFull !== true && result.heldBack === undefined)
+          yield* scheduleMissedClaim(runner.runnerId, input.runnerReplicaId)
+        else if (result.workUnit !== undefined)
+          yield* Effect.sync(() => {
+            const state = missedClaimReplicas.get(replicaKey(runner.runnerId, input.runnerReplicaId))
+
+            if (state !== undefined) state.rechecked = false
+          })
+        else yield* resetMissedClaim(runner.runnerId, input.runnerReplicaId)
 
         const work = result.workUnit
 
