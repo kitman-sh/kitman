@@ -16,18 +16,81 @@ repo="$(git config --get kitman.deployRepo)" || fail "this Runner's git config h
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# git's words on one line, naming the repository by its config key and leaving out any URL's credentials. git itself
-# prints the repository's URL without them.
+# git's exit reason on one line: keep fatal:/error: and permission-denied lines (or all non-boilerplate lines when none
+# match), name the configured repository by its config key, and fail closed by redacting any remaining URL-like token
+# (containing ://, @, or ?).
 git_reason() {
-  local said bare
+  local bare bare_no_query said filtered
   bare="$(printf '%s' "$repo" | sed -E 's#(://)[^/ ]+@#\1#')"
-  said="$(tr -s '\r\n' '  ' <"$work/clone.log" | sed -E 's/Please make sure you have the correct access rights and the repository exists\. ?//; s/ +$//')"
-  said="${said//"$repo"/kitman.deployRepo}"
-  printf '%s' "${said//"$bare"/kitman.deployRepo}" | sed -E 's#(://)[^/ ]+@#\1#g'
+  bare_no_query="${bare%%\?*}"
+  said="$(
+    tr '\r' '\n' <"$work/clone.log" \
+      | sed -E '/^[[:space:]]*Please make sure you have the correct access rights/d; /^[[:space:]]*and the repository exists\.[[:space:]]*$/d'
+  )"
+  filtered="$(printf '%s\n' "$said" | grep -E '(^|[[:space:]])(fatal:|error:)|[Pp]ermission denied' || true)"
+  if [ -n "$filtered" ]; then
+    said="$filtered"
+  fi
+  said="$(printf '%s' "$said" | tr -s '\n' ' ' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+  if [ -n "$repo" ]; then said="${said//"$repo"/kitman.deployRepo}"; fi
+  if [ -n "$bare" ]; then said="${said//"$bare"/kitman.deployRepo}"; fi
+  if [ -n "$bare_no_query" ]; then said="${said//"$bare_no_query"/kitman.deployRepo}"; fi
+  printf '%s' "$said" | awk -v sq="'" '
+    function closes(opener, closer) {
+      return (opener == sq && closer == sq) ||
+             (opener == "\"" && closer == "\"") ||
+             (opener == "(" && closer == ")") ||
+             (opener == "<" && closer == ">")
+    }
+    {
+      for (i = 1; i <= NF; i++) {
+        tok = $i
+        if (tok ~ /:\/\/|@|\?/) {
+          lead = ""
+          trail = ""
+          while (length(tok) > 0) {
+            c = substr(tok, 1, 1)
+            if (c == sq || c == "\"" || c == "(" || c == "<") {
+              lead = lead c
+              tok = substr(tok, 2)
+            } else {
+              break
+            }
+          }
+          lead_rem = lead
+          while (length(tok) > 0) {
+            c = substr(tok, length(tok), 1)
+            if (c == ":" || c == "," || c == ";") {
+              trail = c trail
+              tok = substr(tok, 1, length(tok) - 1)
+            } else if (length(lead_rem) > 0 && closes(substr(lead_rem, 1, 1), c)) {
+              trail = c trail
+              lead_rem = substr(lead_rem, 2)
+              tok = substr(tok, 1, length(tok) - 1)
+            } else {
+              break
+            }
+          }
+          if (length(lead_rem) > 0) {
+            lead = substr(lead, 1, length(lead) - length(lead_rem))
+          }
+          $i = lead "[redacted]" trail
+        }
+        printf "%s%s", (i > 1 ? " " : ""), $i
+      }
+    }
+  '
 }
 
-if ! git clone --quiet --depth 1 "$repo" "$work/deploy" 2>"$work/clone.log"; then
-  fail "could not clone kitman.deployRepo: $(git_reason)"
+clone_status=0
+git clone --quiet --depth 1 "$repo" "$work/deploy" 2>"$work/clone.log" || clone_status=$?
+if [ "$clone_status" -ne 0 ]; then
+  reason="$(git_reason)"
+  if [ -n "$reason" ]; then
+    fail "could not clone kitman.deployRepo: git exited $clone_status: $reason"
+  else
+    fail "could not clone kitman.deployRepo: git exited $clone_status"
+  fi
 fi
 
 status=0

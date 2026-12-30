@@ -125,6 +125,7 @@ import {
   noRepositoryNetwork,
   profileAtBaseWhere,
   profileAtHead,
+  profileDeclaresPostgres,
   remoteBranch,
   profileSignsOff,
   readRepositoryProfile,
@@ -1698,6 +1699,7 @@ type StepProfile =
       readonly network?: RepositoryNetwork
       readonly constraints?: ProfileConstraints | undefined
       readonly signOff?: boolean
+      readonly expectsPostgres?: boolean
     }
   | { readonly failed: string }
   | { readonly unreachable: ForgeUnreachable }
@@ -1736,7 +1738,8 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       work: config === undefined ? placed : withProfilePolicies(placed, config.profile),
       network: yield* approvedNetwork(source, checkouts, read),
       constraints,
-      signOff: config !== undefined && profileSignsOff(config.profile)
+      signOff: config !== undefined && profileSignsOff(config.profile),
+      ...(config !== undefined && profileDeclaresPostgres(config.profile) ? { expectsPostgres: true } : undefined)
     }
   }).pipe(
     Effect.catchTags({
@@ -2270,7 +2273,7 @@ const stepSince = (work: AgentStepWorkUnit): BundledSince => ({
 })
 
 export type AgentStepRun = (
-  work: AgentStepWorkUnit & WithPrivateHosts,
+  work: AgentStepWorkUnit & WithPrivateHosts & { readonly expectsPostgres?: boolean },
   worktree: string,
   session: PlacedSession,
   /** Records a steer the agent was given in the Step's Transcript. */
@@ -2825,7 +2828,12 @@ const stepAttempt =
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
       const { network = noRepositoryNetwork } = hosted
-      const agentWork = withHosts(hosted.work, network)
+
+      const agentWork = {
+        ...withHosts(hosted.work, network),
+        ...(hosted.expectsPostgres === true ? { expectsPostgres: true } : undefined)
+      }
+
       const signOff = hosted.signOff === true
       const holding = yield* holdProfileConstraints(input, work, hosted.constraints)
 

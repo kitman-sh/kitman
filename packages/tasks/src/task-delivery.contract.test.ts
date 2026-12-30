@@ -891,5 +891,169 @@ contract('where a Task’s change is, on Postgres', () => {
         expect(run.items.map(item => item.delivery?.status)).toEqual(['unreleased', 'unreleased'])
       })
     )
+
+    it.effect('reports hasReleases and latestFailedRelease per repository, respecting visibility and superseding', () =>
+      Effect.gen(function* () {
+        const { sql, workspaceId, ada, team, repos, create, merged, release, get, secret } =
+          yield* workspace('Failed release')
+
+        const { eve, teamId: secretTeamId } = yield* secret
+        const task = yield* create('Totals')
+        const noReleaseTask = yield* create('No releases')
+        const prereleased = yield* create('Prereleased')
+        const released = yield* create('Released')
+
+        yield* merged(task, 'aaaaaa1', { repo: repos.platform, at: 1 })
+        yield* merged(prereleased, 'bbbbbb1', { repo: repos.platform, at: 1 })
+        yield* merged(released, 'cccccc1', { repo: repos.platform, at: 1 })
+        yield* merged(noReleaseTask, 'dddddd1', { repo: repos.web, at: 1 })
+
+        const insertReleaseRun = (
+          runId: string,
+          opts: {
+            readonly repo?: string
+            readonly teamId?: string
+            readonly loopId?: string
+            readonly role?: string | null
+            readonly status?: string
+            readonly output?: { readonly status: string; readonly tag?: string } | null
+            readonly at: number
+            readonly completedAt?: number | null
+            readonly missionId?: string
+          }
+        ) => {
+          const contextJson = opts.missionId === undefined ? '{}' : JSON.stringify({ mission: { id: opts.missionId } })
+
+          const completed = opts.completedAt === null ? null : `${start}`
+
+          const completedInterval = opts.completedAt === undefined ? opts.at : (opts.completedAt ?? 0)
+
+          return sql`INSERT INTO runs (
+              id, workspace_id, team_id, repo_binding_id, loop_id, role, status, resource_version, claimable,
+              trigger_json, state_json, output_json, context_json, created_at, completed_at
+            ) VALUES (
+              ${runId}, ${workspaceId}, ${opts.teamId ?? String(team.id)}, ${opts.repo ?? repos.platform},
+              ${opts.loopId ?? 'release'}, ${opts.role === undefined ? 'release' : opts.role},
+              ${opts.status ?? 'failed'}, 1, false, '{}'::jsonb, '{}'::jsonb,
+              ${opts.output === undefined || opts.output === null ? null : JSON.stringify(opts.output)}::jsonb,
+              ${contextJson}::jsonb,
+              ${start}::timestamp + make_interval(secs => ${opts.at}::double precision),
+              ${completed === null ? null : sql`${start}::timestamp + make_interval(secs => ${completedInterval}::double precision)`}
+            )`
+        }
+
+        // AC 3: repository without Releases or Release Runs reports hasReleases: false and no latestFailedRelease.
+        expect((yield* get(noReleaseTask)).delivery?.changeRequests[0]).toMatchObject({
+          hasReleases: false
+        })
+        expect((yield* get(noReleaseTask)).delivery?.changeRequests[0]?.latestFailedRelease).toBeUndefined()
+        expect((yield* get(task)).delivery?.changeRequests[0]?.hasReleases).toBe(false)
+
+        // First Release Run fails (deploy_failed with tag) even before any Release row exists.
+        const firstFailed = `${workspaceId}-rel-fail-1`
+
+        yield* insertReleaseRun(firstFailed, {
+          status: 'completed',
+          output: { status: 'deploy_failed', tag: 'v1.0.0' },
+          at: 10,
+          completedAt: 12
+        })
+        yield* release('v1.0.0-rc.1', ['bbbbbb1'], { repo: repos.platform, at: 11 })
+
+        expect((yield* get(task)).delivery?.changeRequests[0]).toMatchObject({
+          status: 'merged',
+          hasReleases: true,
+          latestFailedRelease: {
+            runId: firstFailed,
+            status: 'completed',
+            outcome: 'deploy_failed',
+            tag: 'v1.0.0'
+          }
+        })
+        expect((yield* get(prereleased)).delivery?.changeRequests[0]).toMatchObject({
+          status: 'prerelease',
+          hasReleases: true,
+          latestFailedRelease: { runId: firstFailed, status: 'completed', outcome: 'deploy_failed', tag: 'v1.0.0' }
+        })
+
+        // A private Release Run newer than the public one is hidden from Eve but visible to Ada.
+        const privateFailed = `${workspaceId}-rel-fail-secret`
+
+        yield* insertReleaseRun(privateFailed, {
+          teamId: secretTeamId,
+          loopId: 'release-set',
+          role: null,
+          status: 'failed',
+          at: 20,
+          completedAt: 21
+        })
+        // Publish a tag linked to that private failed run (readable by Ada only).
+        yield* sql`INSERT INTO releases (id, workspace_id, team_id, repo_binding_id, tag, version, prerelease, revision, branch,
+            url, run_id, source, state, read_asked_at, published_at)
+          VALUES (${`${workspaceId}-rel-secret-tag`}, ${workspaceId}, ${secretTeamId}, ${repos.platform},
+            'v1.0.1', '1.0.1', false, 'eeeeee1', 'main', 'https://gitlab.com/acme/-/releases/v1.0.1',
+            ${privateFailed}, 'run', 'read', 'infinity', ${start}::timestamp + make_interval(secs => 20))`
+
+        const seenByAda = (yield* get(task).pipe(Effect.provideService(TeamReader, { person: ada }))).delivery
+          ?.changeRequests[0]
+
+        const seenByEve = (yield* get(task).pipe(Effect.provideService(TeamReader, { person: eve }))).delivery
+          ?.changeRequests[0]
+
+        expect(seenByAda?.latestFailedRelease).toEqual({
+          runId: privateFailed,
+          status: 'failed',
+          tag: 'v1.0.1'
+        })
+        expect(seenByEve?.latestFailedRelease).toEqual({
+          runId: firstFailed,
+          status: 'completed',
+          outcome: 'deploy_failed',
+          tag: 'v1.0.0'
+        })
+
+        // A full Release containing `released` clears its note/link even while the latest Release Run failed (AC 2).
+        yield* release('v1.0.2', ['cccccc1'], { repo: repos.platform, at: 22 })
+        expect((yield* get(released)).delivery?.changeRequests[0]).toMatchObject({
+          status: 'released',
+          hasReleases: true,
+          release: { tag: 'v1.0.2' }
+        })
+        expect((yield* get(released)).delivery?.changeRequests[0]?.latestFailedRelease).toBeUndefined()
+
+        // That newer full Release (not from privateFailed) supersedes earlier failed runs for unreleased changes too.
+        expect((yield* get(task)).delivery?.changeRequests[0]).toMatchObject({
+          status: 'merged',
+          hasReleases: true
+        })
+        expect((yield* get(task)).delivery?.changeRequests[0]?.latestFailedRelease).toBeUndefined()
+
+        // A later failed Release Run followed by a later successful Release Run clears latestFailedRelease.
+        yield* insertReleaseRun(`${workspaceId}-rel-fail-3`, { status: 'failed', at: 30, completedAt: 31 })
+        expect((yield* get(task)).delivery?.changeRequests[0]?.latestFailedRelease?.runId).toBe(
+          `${workspaceId}-rel-fail-3`
+        )
+
+        yield* insertReleaseRun(`${workspaceId}-rel-ok`, {
+          status: 'completed',
+          output: { status: 'nothing_to_release' },
+          at: 40,
+          completedAt: 41
+        })
+        expect((yield* get(task)).delivery?.changeRequests[0]?.hasReleases).toBe(true)
+        expect((yield* get(task)).delivery?.changeRequests[0]?.latestFailedRelease).toBeUndefined()
+
+        // Unrelated repository (`acme/web`) still reports hasReleases: false.
+        expect((yield* get(noReleaseTask)).delivery?.changeRequests[0]?.hasReleases).toBe(false)
+        expect((yield* get(noReleaseTask)).delivery?.changeRequests[0]?.latestFailedRelease).toBeUndefined()
+
+        // Still-running Release Run does not hide the last settled failure.
+        yield* insertReleaseRun(`${workspaceId}-rel-fail-4`, { status: 'failed', at: 50, completedAt: 51 })
+        yield* insertReleaseRun(`${workspaceId}-rel-running`, { status: 'running', at: 60, completedAt: null })
+        expect((yield* get(task)).delivery?.changeRequests[0]?.latestFailedRelease?.runId).toBe(
+          `${workspaceId}-rel-fail-4`
+        )
+      })
+    )
   })
 })

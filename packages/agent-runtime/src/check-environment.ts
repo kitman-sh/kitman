@@ -67,7 +67,7 @@ import { certificateSecret } from './environment/environment-builds'
 import { environmentBundle } from './environment/environment-trust'
 import { followSecrets, policyRetries } from './environment/follow-secrets'
 import { setupCommandName, sizedWork } from './environment/reported-size'
-import { RunningPostgres, type Snapshot, type SnapshotContent } from './environment-snapshots'
+import { RunningPostgres, type Snapshot, type SnapshotContent, snapshotIdentity } from './environment-snapshots'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
 import type { ListedHosts } from './network-host-watch'
 import {
@@ -980,6 +980,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
     /** The names of the Git LFS objects its repository has. */
     let lfsObjectNames: readonly string[] = []
+    /** The image and size the Environment was created with, persisted in a snapshot's `about.json`. */
+    let savedLike: EnvironmentLike | undefined
     /** Marks of scripts whose processes were let run on. */
     const unreaped = new Set<string>()
     let postgresId: string | undefined
@@ -1207,6 +1209,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               })
 
         const like = { image, ...size }
+        savedLike = like
         const { onStarted = () => Effect.void } = spec
 
         const using = <E, R>(made: Effect.Effect<Environment, E, R>) =>
@@ -1636,13 +1639,24 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           yield* own(environment, cleanCheckout, checkoutPath(checkout.number), checkout.revision)
 
           const postgres = services.postgres ? yield* runningPostgres('snapshot') : undefined
+
+          const identity =
+            savedLike === undefined
+              ? undefined
+              : yield* snapshotIdentity({
+                  engine,
+                  image: savedLike.image,
+                  size: { cpus: savedLike.cpus, memory: savedLike.memory }
+                }).pipe(Effect.mapError(error => new CheckEnvironmentLost({ reason: error.message })))
+
           yield* own(environment, 'rm -rf "$1"/run-*', root)
           yield* lost(engine.save(environment, file))
 
           return {
             revision: checkout.revision,
             lfsObjects: lfsObjectNames,
-            ...(postgres === undefined ? undefined : { postgres })
+            ...(postgres === undefined ? undefined : { postgres }),
+            ...identity
           }
         }).pipe(Effect.scoped, preparing),
       // `preparing`: a run has no process on this machine for the Runner to find.

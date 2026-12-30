@@ -1869,6 +1869,19 @@ export const RunHeader = Schema.Struct({
 
 export type RunHeader = (typeof RunHeader)['Type']
 
+/** What a deploy command printed when it failed, redacted of Secrets and credentials. */
+export const RunDeployFailure = Schema.Struct({
+  id: Id,
+  step: Schema.String,
+  status: Schema.Literals(['failed', 'rolled_back', 'rollback_failed', 'export_failed']),
+  exitCode: Schema.optionalKey(Schema.Int),
+  outputTail: Schema.String,
+  logFileId: Schema.optionalKey(Schema.String),
+  recordedAt: Timestamp
+})
+
+export type RunDeployFailure = (typeof RunDeployFailure)['Type']
+
 export const RunShow = Schema.Struct({
   run: Run,
   header: RunHeader,
@@ -1913,6 +1926,8 @@ export const RunShow = Schema.Struct({
   evidence: Schema.Array(RunEvidence),
   /** The checks of the Run's `verify` Steps a Runner ended as stalled, oldest first; missing when none stalled. */
   stalledChecks: Schema.optionalKey(Schema.Array(RunCheckStall)),
+  /** The redacted output tails of deploy commands that failed, oldest first; missing when none failed. */
+  failedDeploys: Schema.optionalKey(Schema.Array(RunDeployFailure)),
   steers: Schema.Array(RunSteer),
   waiting: Schema.Array(RunWaiting),
   /** Every Closure, newest first; the first is the Run's. */

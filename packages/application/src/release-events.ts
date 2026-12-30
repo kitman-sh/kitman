@@ -23,6 +23,7 @@ import {
   tasks
 } from '@kitman/db'
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { announceTaskDelivery } from '@kitman/tasks/infrastructure'
 import * as Effect from 'effect/Effect'
 import { linked } from './change-request-tasks'
 import { storeEventIn } from './event.service'
@@ -254,6 +255,20 @@ const deploysOf = (tx: Transaction, lineage: readonly LineageRow[]) =>
     })
   })
 
+/** The Deploy Targets a Release Run started Deploys to that did not succeed, each once. */
+export const undeployedTargetsOf = (tx: Transaction, releaseRunId: string) =>
+  Effect.gen(function* () {
+    const lineage = yield* lineageOf(tx, releaseRunId)
+
+    const targets = new Map(
+      lineage.map(row => [row.id, stringOf(objectOf(row.input_json).target) ?? defaultDeployTarget])
+    )
+
+    const unsuccessful = (yield* deploysOf(tx, lineage)).filter(deploy => deploy.status !== 'succeeded')
+
+    return [...new Set(unsuccessful.map(deploy => targets.get(deploy.runId) ?? defaultDeployTarget))]
+  })
+
 /**
  * How a Deploy Run ended: publishing a tag it does not deploy, as for a release candidate, succeeded, and holding a
  * deploy back that nobody chose to take changes away with is canceled.
@@ -306,6 +321,8 @@ export const releaseFinishedIn = (tx: Transaction, run: RunRow) =>
     if (run.completedAt === null || !settled.includes(run.status)) return
 
     if (!isReleaseOrReleaseSetRun(run)) return
+
+    if (run.repoBindingId !== null) yield* announceTaskDelivery(tx, run.workspaceId)
 
     if (run.parentRunId !== null) {
       const [parent] = yield* tx.select({ loopId: runs.loopId }).from(runs).where(eq(runs.id, run.parentRunId))

@@ -4,6 +4,8 @@ import type {
   DeployBindingCreate,
   NetworkHostEffect,
   NetworkHostScope,
+  PolicyName,
+  PolicyScope,
   RepositoryReadiness,
   RepoTokenPurpose,
   RepoTokenSummary,
@@ -28,6 +30,9 @@ const deployTargetsKey = (repoBindingId: string) => `repo-binding:${repoBindingI
 const storageKey = (workspaceId: string) => `workspace:${workspaceId}:storage`
 
 const networkHostsKey = (workspaceId: string) => `workspace:${workspaceId}:network-hosts`
+
+const policiesKey = (workspaceId: string, teamId: string) =>
+  teamId ? `team:${teamId}:policies` : `workspace:${workspaceId}:policies`
 
 type RepositoryScope = { readonly workspaceId: string; readonly repoBindingId: string }
 
@@ -203,6 +208,39 @@ export const networkHostChangeAtom = kitmanRuntime.fn(
         ? api.addNetworkHost(change.workspaceId, change.host, at)
         : api.removeNetworkHost(change.workspaceId, change.host, at)
     ).pipe(Reactivity.mutation([networkHostsKey(change.workspaceId)]))
+  }
+)
+
+/** A Run's policies are changed from the CLI or the API. */
+export type SettingsPolicyScope = Exclude<PolicyScope, { readonly runId: string }>
+
+/** The policy blocks that hold for the Workspace (when `teamId` is empty) or for a Team, highest first. */
+export const policiesAtom = Atom.family((workspaceId: string) =>
+  innerFamily((teamId: string) =>
+    kitmanRuntime
+      .atom(withApi(api => api.listPolicies(workspaceId, teamId ? { teamId } : { level: 'workspace' })))
+      .pipe(
+        taggedWith(
+          teamId ? [policiesKey(workspaceId, ''), policiesKey(workspaceId, teamId)] : [policiesKey(workspaceId, '')]
+        )
+      )
+  )
+)
+
+export const policyChangeAtom = kitmanRuntime.fn(
+  (change: {
+    readonly kind: 'block' | 'unblock'
+    readonly workspaceId: string
+    readonly scope: SettingsPolicyScope
+    readonly policy: PolicyName
+  }) => {
+    const teamId = 'teamId' in change.scope ? change.scope.teamId : ''
+
+    return withApi<unknown, KitmanClientError>(api =>
+      change.kind === 'block'
+        ? api.blockPolicy(change.workspaceId, change.policy, change.scope)
+        : api.unblockPolicy(change.workspaceId, change.policy, change.scope)
+    ).pipe(Reactivity.mutation([policiesKey(change.workspaceId, teamId)]))
   }
 )
 

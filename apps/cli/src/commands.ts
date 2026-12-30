@@ -353,7 +353,12 @@ import { claudeKeyVariable } from '@kitman/agent-runtime/env'
 import { harnessKeysIn } from '@kitman/agent-runtime/harness-keys'
 import { runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
-import { environmentLostIn, type StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
+import type { EnvironmentSnapshots } from '@kitman/agent-runtime/environment-snapshots'
+import {
+  environmentLostIn,
+  stepOfferedSnapshots,
+  type StepEnvironments
+} from '@kitman/agent-runtime/environment/step-environment'
 import type { CheckEnvironmentLost } from '@kitman/agent-runtime/environment-shell'
 import { reservedSecretRefusal } from '@kitman/agent-runtime/reserved-secrets'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
@@ -4845,6 +4850,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       })
 
     let verifyQueue: LocalVerificationQueueServer | undefined
+    let environmentSnapshots: EnvironmentSnapshots | undefined
 
     const stepEnvironments: StepEnvironments | undefined =
       deploysOnly || runnerEngine === undefined || checkEnvironments === undefined || environments === undefined
@@ -4860,7 +4866,9 @@ function startCanonicalHerdrRunnerCommand(input: {
               Effect.sync(() => live.settings.previousHarnesses)
             ),
             budget: Effect.sync(stepBudget),
-            ...(environments.image === undefined ? undefined : { image: environments.image })
+            ...(environments.image === undefined ? undefined : { image: environments.image }),
+            snapshots: owner =>
+              environmentSnapshots === undefined ? undefined : stepOfferedSnapshots(environmentSnapshots, owner)
           }
 
     const root = herdrCoreAgentBackendLayer({
@@ -5002,8 +5010,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               : yield* makeEnvironmentSnapshots({
                   directory: environments.files.snapshots,
                   isAlone: aloneHere,
-                  hasRoom: () => environmentDisk?.report().hasRoom !== false
+                  hasRoom: () => environmentDisk?.report().hasRoom !== false,
+                  ...(runnerEngine === undefined ? undefined : { engine: runnerEngine })
                 })
+
+          environmentSnapshots = snapshots
+          yield* Effect.addFinalizer(() => Effect.sync(() => (environmentSnapshots = undefined)))
 
           // Only this process's own Environments are known to be in use here.
           if (checkEnvironments !== undefined)
@@ -5815,7 +5827,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...(work.repoBinding?.pathPrefix === undefined
                           ? undefined
                           : { pathPrefix: work.repoBinding.pathPrefix }),
-                        ...(work.repoBinding === undefined ? undefined : { repoBindingId: work.repoBinding.id })
+                        ...(work.repoBinding === undefined ? undefined : { repoBindingId: work.repoBinding.id }),
+                        ...(work.expectsPostgres === true ? { expectsPostgres: true } : undefined)
                       },
                       launch: {
                         ...agentLaunch(work.brief, work.stepCredential),
@@ -7877,6 +7890,14 @@ const runShowLines = (shown: RunShow) => [
   ]),
   ...evidenceLines(shown.evidence),
   ...(shown.stalledChecks ?? []).map(stall => terminalText(checkStallWords(stall))),
+  ...(shown.failedDeploys ?? []).flatMap(deploy => {
+    const tail = deploy.outputTail.replace(/\n+$/u, '')
+
+    return [
+      `Deploy ${terminalText(deploy.step)}: ${deploy.status}${deploy.exitCode === undefined ? '' : ` (exit code ${deploy.exitCode})`}`,
+      ...(tail === '' ? [] : tail.split('\n').map(line => `  ${terminalText(line)}`))
+    ]
+  }),
   ...shown.steers.map(
     steer => `Steer ${steer.delivery}${steer.step === undefined ? '' : ` in ${steer.step}`}: ${steer.text}`
   ),

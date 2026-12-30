@@ -874,7 +874,9 @@ const openedEnvironment = (
       runnerId: request.runnerId,
       attemptId: attempt.id,
       runId: attempt.runId,
+      workspaceId: attempt.workspaceId,
       repoBindingId: request.workspace.repoBindingId,
+      ...(request.workspace.expectsPostgres === true ? { expectsPostgres: true } : undefined),
       worktree: request.workspace.path,
       configDir: hostConfigDir,
       policy,
@@ -1678,7 +1680,18 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
       if (request.launched !== undefined) yield* request.launched
 
-      const brief = firstMessage(request.launch, workspace, launch.systemBrief === true)
+      const launchForBrief =
+        environment?.environmentNotice === undefined || request.launch.session === undefined
+          ? request.launch
+          : {
+              ...request.launch,
+              session: {
+                ...request.launch.session,
+                notes: [...(request.launch.session.notes ?? []), environment.environmentNotice]
+              }
+            }
+
+      const brief = firstMessage(launchForBrief, workspace, launch.systemBrief === true)
 
       // A pane still starting refuses the brief until its output settles, which takes longer on a loaded host.
       const sendSettled = (readyTurn: number, settleMs: number) =>

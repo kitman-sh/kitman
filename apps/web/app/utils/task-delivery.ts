@@ -6,6 +6,8 @@ export type TaskDelivery = NonNullable<TeamTask['delivery']>
 
 export type ChangeDelivery = TaskDelivery['changeRequests'][number]
 
+export type FailedReleaseRun = NonNullable<ChangeDelivery['latestFailedRelease']>
+
 export type TaskDeliveryStatus = TaskDelivery['status']
 
 export const deliveryStatusLabels: Record<TaskDeliveryStatus, string> = {
@@ -28,6 +30,42 @@ const endings: Record<ChangeDelivery['status'], string> = {
   reverted: 'taken out by a revert'
 }
 
+/** The failed latest Release Run of an unreleased change in a repository with Releases. */
+export const latestFailedReleaseOf = (change: ChangeDelivery): FailedReleaseRun | undefined =>
+  (change.status === 'merged' || change.status === 'prerelease') && change.hasReleases !== false
+    ? change.latestFailedRelease
+    : undefined
+
+/** How a failed Release Run's ending reads beside its link or summary. */
+export const failedReleaseEnding = (release: FailedReleaseRun) => {
+  if (release.outcome !== undefined) return `failed (${release.outcome.replaceAll('_', ' ')})`
+
+  return release.status === 'failed' || release.status === 'completed' ? 'failed' : release.status.replaceAll('_', ' ')
+}
+
+const endingOf = (change: ChangeDelivery): string | undefined => {
+  if (change.status === 'merged' || change.status === 'prerelease') {
+    if (change.hasReleases === false) return undefined
+
+    return change.hasReleases === true ? 'not released yet' : 'not released'
+  }
+
+  return endings[change.status]
+}
+
+/** The heading label for a Task's delivery section, omitting "not released" for repositories without Releases. */
+export const deliveryStatusLabel = (delivery: TaskDelivery) => {
+  if (delivery.status !== 'unreleased') return deliveryStatusLabels[delivery.status]
+
+  if (delivery.changeRequests.every(change => change.hasReleases === false)) return 'Merged'
+
+  return delivery.changeRequests.some(
+    change => change.hasReleases === true && (change.status === 'merged' || change.status === 'prerelease')
+  )
+    ? 'Merged, not released yet'
+    : deliveryStatusLabels.unreleased
+}
+
 /** The prereleases that contain a change still in; a reverted one is in none any more. */
 export const prereleasesOf = (change: ChangeDelivery) => (change.status === 'reverted' ? [] : change.prereleases)
 
@@ -47,16 +85,23 @@ const onTargets = (change: ChangeDelivery) =>
     : [`${runsOn(change)} ${change.deployTargets.map(({ target }) => target).join(', ')}`]
 
 /** Where one merged change is, in words its prereleases, a released one's version and its Deploy Targets are shown beside. */
-export const changeDeliveryLead = (change: ChangeDelivery) => `${mergedTo(change)}, ${endings[change.status]}`
+export const changeDeliveryLead = (change: ChangeDelivery) => {
+  const ending = endingOf(change)
+
+  return ending === undefined ? mergedTo(change) : `${mergedTo(change)}, ${ending}`
+}
 
 /** Where one merged change is, in full. */
 export const changeDeliveryWords = (change: ChangeDelivery) => {
   const version = change.status === 'released' ? change.release?.version : undefined
+  const ending = endingOf(change)
+  const failed = latestFailedReleaseOf(change)
 
   return [
     mergedTo(change),
     ...inPrereleases(change),
-    version === undefined ? endings[change.status] : `${endings[change.status]} ${version}`,
+    ...(ending === undefined ? [] : [version === undefined ? ending : `${ending} ${version}`]),
+    ...(failed === undefined ? [] : [`latest release ${failedReleaseEnding(failed)}`]),
     ...onTargets(change)
   ].join(', ')
 }

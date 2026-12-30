@@ -6260,7 +6260,7 @@ describe('conductor', () => {
       expect(fallbacksOf(run)).toEqual([
         {
           step: fallback,
-          prompt: expect.stringContaining(why),
+          prompt: `The ChangeRequest is ready to merge into main at ${before}, but the Mission's delivery grant no longer covers the merge: ${why}\n\nMerge now?`,
           default: 'Wait',
           humanOnly: true,
           evidence: { head: before }
@@ -6294,9 +6294,52 @@ describe('conductor', () => {
     it('leaves it to a person on Wait, and merges nothing', async () => {
       const run = await refusedThen('Wait')
 
-      expect(output(run.result)).toMatchObject({ status: 'ready', reason: expect.stringContaining('delivery grant') })
+      expect(output(run.result)).toMatchObject({
+        status: 'ready',
+        reason:
+          "Ready to merge, but the Mission's delivery grant no longer covers the merge; left for a person to merge"
+      })
       expect(run.merges).toHaveLength(1)
       expect(run.visits.map(({ name }) => name)).toContain('looked/mergedOnTurn/targetWatched')
+    })
+
+    describe('when the merge brings work outside this Mission', () => {
+      const crossMissionWhy =
+        'This merge needs a person\'s approval or a live delivery grant: it also merges work outside this Mission (Tasks: 1 in the Mission "Other")'
+
+      const crossMissionUngranted = new StepFailed({
+        step: 'merge',
+        reason: crossMissionWhy,
+        code: 'DeliveryGrantRequired'
+      })
+
+      it('explains the cross-Mission work instead of claiming the grant lapsed, and leaves it on Wait', async () => {
+        const run = await refusedThen('Wait', { mergeResults: [crossMissionUngranted] })
+
+        expect(fallbacksOf(run)).toEqual([
+          {
+            step: fallback,
+            prompt: `The ChangeRequest is ready to merge into main at ${before}, but this merge brings work outside this Mission: ${crossMissionWhy}\n\nMerge now?`,
+            default: 'Wait',
+            humanOnly: true,
+            evidence: { head: before }
+          }
+        ])
+        expect(fallbacksOf(run)[0]?.prompt).not.toContain('no longer covers the merge')
+        expect(output(run.result)).toMatchObject({
+          status: 'ready',
+          reason: 'Ready to merge, but this merge brings work outside this Mission; left for a person to merge'
+        })
+        expect(run.merges).toHaveLength(1)
+        expect(run.visits.map(({ name }) => name)).toContain('looked/mergedOnTurn/targetWatched')
+      })
+
+      it('still merges the same head on a new turn when a person chooses Merge', async () => {
+        const run = await refusedThen('Merge', { mergeResults: [crossMissionUngranted, merged] })
+
+        expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
+        expect(run.merges.map(({ head }) => head)).toEqual([before, before])
+      })
     })
 
     it('stops for a person when the merge they agreed to is refused again', async () => {

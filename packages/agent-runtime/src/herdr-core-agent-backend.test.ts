@@ -13,7 +13,7 @@ import { toIso } from '@kitman/core/time'
 import { tmpdir } from 'node:os'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { afterAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, describe, expect, it, vi } from '@effect/vitest'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
@@ -39,9 +39,10 @@ import { kitmanTestImage } from './check-engine.test-support'
 import type { AgentForgeAccess } from './agent-forge'
 import { makeCheckEnvironments } from './check-environments'
 import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
-import { Engine } from './environment/engine'
+import { Engine, GiB } from './environment/engine'
 import { engineFiles } from './environment/engine-files'
 import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
+import * as stepEnvironmentModule from './environment/step-environment'
 import type { StepEnvironments } from './environment/step-environment'
 import { harnessAdapter } from './harness-adapters'
 import { herdrCoreAgentBackendLayer, paneSettleMs, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
@@ -3498,6 +3499,169 @@ describe("a Step's Secrets", () => {
         { reference: 'secret://team/GRAFANA_TOKEN', host: 'an unnamed host at port 5432', reason: 'It was not HTTP.' }
       ])
     }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    'passes attempt.workspaceId and appends Postgres environmentNotice to session.notes on new and resumed Steps',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+
+        const runWithPostgres = (options: {
+          readonly expectsPostgres?: boolean
+          readonly withSnapshotPostgres?: boolean
+          readonly resumed?: boolean
+        }) =>
+          Effect.gen(function* () {
+            const seenOwners: { workspaceId: string; repoBindingId: string }[] = []
+            const memory = makeInMemoryEngine({ run: () => Effect.succeed({ exitCode: 0 }) })
+            const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+            const directory = yield* fs.makeTempDirectoryScoped()
+            yield* fs.writeFileString(`${directory}/herdr-core`, '\u007FELF', { mode: 0o755 })
+            yield* fs.makeDirectory(`${directory}/harnesses`)
+            const configDir = `${directory}/config`
+            yield* fs.makeDirectory(configDir)
+            const core = fakeCore()
+            const fakeHerdr = Context.get(yield* Layer.build(core.layer), HerdrCore)
+
+            const seed = yield* engine.create({
+              runnerId: 'runner-1',
+              work: { kind: 'agent', runId: 'run-seed', workUnitId: 'seed', repoBindingId: undefined },
+              image: kitmanTestImage,
+              cpus: 2,
+              memory: GiB.make(2)
+            })
+
+            yield* engine.start(seed.id)
+            yield* engine.save(seed.id, '/snapshots/s1/snapshot')
+            yield* engine.remove(seed.id)
+
+            const originalOpen = stepEnvironmentModule.openStepEnvironment
+
+            const spy = vi.spyOn(stepEnvironmentModule, 'openStepEnvironment').mockImplementation((envs, step) =>
+              Effect.map(originalOpen(envs, step), opened => ({
+                ...opened,
+                core: fakeHerdr
+              }))
+            )
+
+            yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()))
+
+            const snapshot = {
+              revision: 'rev-1',
+              lfsObjects: [] as const,
+              ...(options.withSnapshotPostgres
+                ? {
+                    postgres: {
+                      id: 'pg-1',
+                      container: 'kitman-pg-1',
+                      hostPort: 54321,
+                      user: 'kitman',
+                      password: 'pw'
+                    }
+                  }
+                : undefined),
+              file: '/snapshots/s1/snapshot',
+              directory: '/snapshots/s1'
+            }
+
+            const environments: StepEnvironments = {
+              engine,
+              files: engineFiles(directory, 'runner-1'),
+              environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+              certificate: Effect.succeed('certificate of runner-1'),
+              harnesses: () =>
+                Effect.succeed({
+                  mounts: [{ source: `${directory}/harnesses`, target: '/opt/kitman' }],
+                  env: {},
+                  harnesses: { claude: { version: '2.0.0', program: '/opt/kitman/claude' } },
+                  kitman: '/opt/kitman/kitman'
+                }),
+              budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * 1024 ** 3 }),
+              image: kitmanTestImage,
+              snapshots: owner => {
+                seenOwners.push(owner)
+
+                return {
+                  find: () => Effect.succeed(snapshot),
+                  withCheckout: true,
+                  refused: () => Effect.void,
+                  unusable: () => Effect.void,
+                  used: () => Effect.void
+                }
+              }
+            }
+
+            const request = withLaunch(
+              {
+                brief: { ...brief, harness: 'claude' },
+                session: {
+                  id: 'session-1',
+                  configDir,
+                  workspaceRestored: options.resumed === true,
+                  notes: ['existing note']
+                }
+              },
+              {
+                workspace: {
+                  path: yield* fs.makeTempDirectoryScoped(),
+                  repoBindingId: 'repo-1',
+                  ...(options.expectsPostgres === true ? { expectsPostgres: true } : undefined)
+                },
+                sandbox: { backend: 'vm', policy: srtPolicy({ hosts: [] }) },
+                executionTimeoutMs: 1_000
+              }
+            )
+
+            yield* executeWith(
+              core,
+              {
+                ...request,
+                attempt: {
+                  ...request.attempt,
+                  attempt: { ...request.attempt.attempt, workspaceId: 'ws-99' }
+                }
+              },
+              { sandboxBackends: ['vm'], environments }
+            ).pipe(
+              Effect.provide(
+                ConfigProvider.layer(
+                  ConfigProvider.fromEnv({ env: { PATH: directory, ANTHROPIC_API_KEY: 'sk-ant-runner-key-planted' } })
+                )
+              )
+            )
+
+            return {
+              seenOwners,
+              sent: encodeUnknownJsonStringSync(sentTexts(core))
+            }
+          }).pipe(Effect.scoped)
+
+        const readyNew = yield* runWithPostgres({ expectsPostgres: true, withSnapshotPostgres: true })
+        expect(readyNew.seenOwners).toEqual([{ workspaceId: 'ws-99', repoBindingId: 'repo-1' }])
+        expect(readyNew.sent).toContain('existing note')
+        expect(readyNew.sent).toContain('POSTGRES_URL')
+        expect(readyNew.sent).toContain('ready')
+
+        const readyResumed = yield* runWithPostgres({
+          expectsPostgres: true,
+          withSnapshotPostgres: true,
+          resumed: true
+        })
+
+        expect(readyResumed.sent).toContain('existing note')
+        expect(readyResumed.sent).toContain('POSTGRES_URL')
+        expect(readyResumed.sent).toContain('ready')
+
+        const degraded = yield* runWithPostgres({ expectsPostgres: true, withSnapshotPostgres: false })
+        expect(degraded.sent).toContain('existing note')
+        expect(degraded.sent).toContain('no healthy Postgres')
+
+        const undeclared = yield* runWithPostgres({ expectsPostgres: false, withSnapshotPostgres: true })
+        expect(undeclared.sent).toContain('existing note')
+        expect(undeclared.sent).not.toContain('POSTGRES_URL')
+        expect(undeclared.sent).not.toContain('no healthy Postgres')
+      }).pipe(Effect.provide(BunServices.layer))
   )
 
   it.live("gives Claude Code in srt the Runner's CLAUDE_CODE_OAUTH_TOKEN unchanged, and no copy of a login", () =>

@@ -5,7 +5,9 @@ import { redactCredentials } from '@kitman/core/redaction'
 import { secretPlaceholder, secretReference } from '@kitman/core/secret'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
 import type * as Path from 'effect/Path'
+import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
 import type { ChildProcessSpawner } from 'effect/process'
@@ -14,11 +16,12 @@ import type { CheckpointTree } from '../agent-step-executor'
 import { certificateVariables } from '../certificate-trust'
 import type { OfferedSnapshots, RunnerCertificate } from '../check-environment'
 import type { CheckEnvironments } from '../check-environments'
+import { checkPostgresReady, checkPostgresUrl } from '../check-postgres-container'
 import { forgetCheckouts } from '../checkout-git'
 import { dockerHome } from '../docker-sandbox'
 import type { EnvironmentSecrets } from '../egress/policy'
 import { CheckEnvironmentLost, endedBy, environmentRoot, environmentShell, lost } from '../environment-shell'
-import type { Snapshot } from '../environment-snapshots'
+import type { EnvironmentSnapshots, RunningPostgres, Snapshot, SnapshotOwner } from '../environment-snapshots'
 import type { HarnessLaunch } from '../harness-adapters'
 import { herdrCoreThrough } from '../herdr-core-connection'
 import type { ContainerResourceBudget } from '../resource-budget'
@@ -52,10 +55,32 @@ export type StepEnvironments = {
   /** Kitman's own by default. */
   readonly image?: EnvironmentImage
   /** The snapshots of a repository that a Step may start from; none are made for it. */
-  readonly snapshots?: (repoBindingId: string) => OfferedSnapshots | undefined
+  readonly snapshots?: (owner: SnapshotOwner) => OfferedSnapshots | undefined
   /** The Runner's subscription login: `file` in `directory`, which is mounted read-only and never copied. */
   readonly login?: { readonly directory: string; readonly file: string }
 }
+
+/** Adapts kept snapshots for agent Steps: owner-scoped reuse across sizes, preserving warm dependencies, zero builds. */
+export const stepOfferedSnapshots = (
+  snapshots: Pick<EnvironmentSnapshots, 'findExistingForStep' | 'refuse' | 'unusable' | 'used'>,
+  owner: SnapshotOwner
+): OfferedSnapshots => ({
+  find: like => snapshots.findExistingForStep(owner, like),
+  withCheckout: true,
+  refused: (snapshot, _like, reason) => snapshots.refuse(snapshot, reason),
+  unusable: (snapshot, _like, reason) => Effect.asVoid(snapshots.unusable(snapshot, reason)),
+  used: snapshots.used
+})
+
+const postgresReadyTime = '10 seconds'
+
+const postgresReadyPoll = '250 millis'
+
+const postgresReadyNotice =
+  'Postgres is running and ready in this Environment. Connect with the POSTGRES_URL environment variable.'
+
+const postgresDegradedNotice =
+  'This repository declares a Postgres service, but no healthy Postgres is available in this Environment, so POSTGRES_URL is not set.'
 
 const nanoCpus = 1e9
 
@@ -169,7 +194,9 @@ export const openStepEnvironment = (
     readonly runnerId: string
     readonly attemptId: string
     readonly runId: string
+    readonly workspaceId?: string
     readonly repoBindingId: string | undefined
+    readonly expectsPostgres?: boolean
     readonly worktree: string
     /** The Step's config directory on this machine, whose home directory the Transcript is read from. */
     readonly configDir: string
@@ -259,7 +286,14 @@ export const openStepEnvironment = (
           yield* lost(engine.writeFile(environment, herdrCore, yield* fs.readFile(yield* herdrCoreProgram)))
           yield* own(environment, 'chmod 755 "$1"', herdrCore)
 
-          return { environment, checkout, harness: inHarnesses(claude.program), kitman, env: given.env }
+          return {
+            environment,
+            checkout,
+            harness: inHarnesses(claude.program),
+            kitman,
+            env: given.env,
+            postgres: from?.postgres
+          }
         })
 
       const fromImage = Effect.gen(function* () {
@@ -306,7 +340,9 @@ export const openStepEnvironment = (
 
       // The Engine adds no mount to what it restores, and the login may not be copied in.
       const offered =
-        step.repoBindingId === undefined || login !== undefined ? undefined : snapshots?.(step.repoBindingId)
+        step.repoBindingId === undefined || step.workspaceId === undefined || login !== undefined
+          ? undefined
+          : snapshots?.({ workspaceId: step.workspaceId, repoBindingId: step.repoBindingId })
 
       const snapshot = yield* offered?.find(like) ?? Effect.undefined
 
@@ -333,7 +369,7 @@ export const openStepEnvironment = (
     const { session } = step.launch
     const parkedIn = session?.parkedIn
 
-    const { environment, checkout, harness, kitman, env } = yield* parkedIn === undefined
+    const { environment, checkout, harness, kitman, env, postgres } = yield* parkedIn === undefined
       ? Effect.tap(made, ({ environment }) => giveSecrets(environment))
       : keptIn(parkedIn)
 
@@ -352,6 +388,33 @@ export const openStepEnvironment = (
 
     const [guestHome = '', guestPath = ''] = (yield* own(environment, prepare, environmentRoot)).split('\n')
 
+    const expectsPostgres = step.expectsPostgres === true
+
+    const isPostgresReady = (candidate: RunningPostgres) =>
+      onceOpened(
+        executed(environment, { command: ['docker', ...checkPostgresReady(candidate.container)] }).pipe(
+          Effect.repeat({ until: ({ exitCode }) => exitCode === 0, schedule: Schedule.spaced(postgresReadyPoll) }),
+          Effect.timeoutOption(postgresReadyTime),
+          Effect.map(Option.isSome)
+        )
+      )
+
+    const healthyPostgres =
+      expectsPostgres && postgres !== undefined && (yield* isPostgresReady(postgres)) ? postgres : undefined
+
+    const postgresUrl =
+      healthyPostgres === undefined
+        ? undefined
+        : checkPostgresUrl(healthyPostgres, '127.0.0.1', healthyPostgres.hostPort)
+
+    const environmentNotice = !expectsPostgres
+      ? undefined
+      : postgresUrl === undefined
+        ? postgresDegradedNotice
+        : postgresReadyNotice
+
+    const parkedPostgres = expectsPostgres ? healthyPostgres : postgres
+
     if (session?.parks !== undefined && parkedIn === undefined)
       yield* noteForParking({ engine, environments }, environment, {
         sessionId: session.id,
@@ -361,7 +424,8 @@ export const openStepEnvironment = (
         home: guestHome,
         harness,
         kitman,
-        env
+        env,
+        ...(parkedPostgres === undefined ? undefined : { postgres: parkedPostgres })
       })
 
     // The core has to outlive each connection to it, so none of them may be what starts it.
@@ -375,7 +439,8 @@ export const openStepEnvironment = (
     const ownVariables = {
       ...env,
       ...certificateVariables(environmentBundle),
-      PATH: `${guestPath}:${guestPrograms}`
+      PATH: `${guestPath}:${guestPrograms}`,
+      ...(postgresUrl === undefined ? undefined : { POSTGRES_URL: postgresUrl })
     }
 
     const throughExec = (argv: readonly string[]) => environmentExec(files, environment, argv)
@@ -455,6 +520,7 @@ export const openStepEnvironment = (
       configDir: guestConfigDir,
       /** Claude Code as its maker ships it. */
       harness,
+      ...(environmentNotice === undefined ? undefined : { environmentNotice }),
       launch,
       core: connection,
       /** Says that the agent started, which has the Environment deleted as the attempt ends unless it is parked again. */
@@ -502,7 +568,11 @@ export const openStepEnvironment = (
       /** The variables of the Harness's terminal, from those of the Step. */
       variables: (variables: Readonly<Record<string, string>>) => ({
         ...Object.fromEntries(
-          Object.entries(variables).filter(([, value]) => !underAny(step.policy.writablePaths, value))
+          Object.entries(variables).filter(
+            ([name, value]) =>
+              !underAny(step.policy.writablePaths, value) &&
+              !(expectsPostgres && postgresUrl === undefined && name === 'POSTGRES_URL')
+          )
         ),
         ...ownVariables
       }),

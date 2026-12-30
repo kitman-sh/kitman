@@ -16,7 +16,7 @@ export type AgentBackendRequest = {
   readonly resourceClass?: ResourceClass
   /** Leased to `runnerId`. */
   readonly attempt: RunnerStepAttempt
-  readonly workspace: AgentWorkspace
+  readonly workspace: AgentWorkspace & { readonly expectsPostgres?: boolean }
   readonly launch: AgentStepLaunch
   readonly sandbox: { readonly backend: RunnerExecutionBackend; readonly policy: AgentSandboxPolicy }
   /** The platform its project needs, as the base branch's Repository Profile states it. */
