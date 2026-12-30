@@ -166,6 +166,44 @@ contract('An agent Step whose agent works on in an Environment without its Runne
     })
   )
 
+  it.live(
+    'keeps the credential the agent holds valid once its Runner takes it again, until that Runner follows it',
+    () =>
+      Effect.gen(function* () {
+        const first = yield* run(working())
+        const { id } = first.attempt
+        const secret = 'step-secret'
+
+        const credentialOf = ({ leaseId, fencingToken }: { leaseId: string; fencingToken: string }) =>
+          mintStepCredential(secret, { stepAttemptId: id, leaseId, fencingToken })
+
+        const refuse = (credential: string) =>
+          RunService.use(
+            service =>
+              service.recordStepRefusal?.({ attemptId: id, credential, secret, operation: 'by the agent at work' }) ??
+              Effect.die('no StepAttempt credentials')
+          )
+
+        const held = credentialOf(stepLease(first))
+        yield* run(withStore(store => store.leaveAgentStep(stepLease(first))))
+        const again = yield* run(claimStep({ carriesOn: [id] }))
+
+        if (again === undefined) return yield* Effect.die('the Step was not taken again')
+        yield* run(goneFor(again, 2))
+        const third = yield* run(claimStep({ carriesOn: [id] }))
+
+        if (third === undefined) return yield* Effect.die('the Step was not taken a third time')
+        yield* run(refuse(held))
+        yield* run(refuse(credentialOf(stepLease(again))))
+
+        yield* run(withStore(store => store.heartbeatAgentStep(stepLease(third), undefined, { ranIn: 'vm' })))
+
+        expect(yield* failure(refuse(held))).toBe('forbidden')
+        expect(yield* failure(refuse(credentialOf(stepLease(again))))).toBe('forbidden')
+        yield* run(refuse(credentialOf(stepLease(third))))
+      })
+  )
+
   it.live('goes back to its own Runner while its Run is paused, and while the agent waits on a Question', () =>
     Effect.gen(function* () {
       const first = yield* run(working())

@@ -670,6 +670,27 @@ const refusedSubscription = (
 
 type AwaitedClaim = Pick<StepClaimant, 'runnerId' | 'carriesOn'>
 
+/** More than a Runner takes a Step again before it follows the agent in it. */
+const earlierLeasesKept = 8
+
+/** The leases whose credential the agent of a Step that its Runner takes again may still use. */
+const leasesBefore = ({ attempt, unit }: LeasedAgentStep) => {
+  const earlier = attempt.launchJson?.earlierLeases ?? []
+
+  return unit.leaseId === null || unit.fencingToken === null
+    ? earlier
+    : [...earlier, { leaseId: unit.leaseId, fencingToken: unit.fencingToken }].slice(-earlierLeasesKept)
+}
+
+const withEarlierLeases = (
+  launch: ProgramStepLaunch,
+  earlierLeases: ProgramStepLaunch['earlierLeases']
+): ProgramStepLaunch => {
+  const { earlierLeases: _earlierLeases, ...kept } = launch
+
+  return earlierLeases === undefined || earlierLeases.length === 0 ? kept : { ...kept, earlierLeases }
+}
+
 /** Whether the Runner takes again the Step whose agent works on in its Environment. */
 export const takesAgain = ({ runnerId, carriesOn = [] }: AwaitedClaim, now: Date) =>
   carriesOn.length === 0
@@ -1175,11 +1196,11 @@ export const agentStepsStore = ({
           const projectPlatform = yield* projectPlatformOf(tx, candidate.attempt)
           const runSandbox = yield* runSandboxOf(tx, candidate.attempt.runId)
 
-          // A Step held already goes on as it was claimed, whatever was blocked since.
+          // A Step held already or taken back while its agent works on goes on as it was claimed, whatever was blocked since.
           const subscriptionsBlockedBy =
-            held === undefined
+            held === undefined && offered?.takenAgain !== true
               ? yield* readSubscriptionsBlockedBy(tx, candidate.attempt)
-              : (held.attempt.launchJson?.subscriptionsBlockedBy ?? null)
+              : (candidate.attempt.launchJson?.subscriptionsBlockedBy ?? null)
 
           const runnable: HarnessSupply =
             launchJson === null
@@ -1221,6 +1242,7 @@ export const agentStepsStore = ({
           }
 
           const budgetMillis = budgetAtClaim(launchJson)
+          const earlierLeases = offered?.takenAgain === true ? leasesBefore(offered) : undefined
 
           const claimed =
             held ??
@@ -1231,12 +1253,15 @@ export const agentStepsStore = ({
                   ...(launchJson === null
                     ? undefined
                     : {
-                        launchJson: signedInAs(
-                          offer === undefined
-                            ? launchJson
-                            : launchedOn(launchJson, offer, placed, runnable.defaultHarness),
-                          runnable.signIns,
-                          subscriptionsBlockedBy
+                        launchJson: withEarlierLeases(
+                          signedInAs(
+                            offer === undefined
+                              ? launchJson
+                              : launchedOn(launchJson, offer, placed, runnable.defaultHarness),
+                            runnable.signIns,
+                            subscriptionsBlockedBy
+                          ),
+                          earlierLeases
                         )
                       }),
                   startedAt: candidate.attempt.startedAt ?? now,
@@ -1371,12 +1396,12 @@ export const agentStepsStore = ({
 
         yield* db
           .update(stepAttempts)
-          .set({ launchJson: sql`${stepAttempts.launchJson} || ${ran}` })
+          .set({ launchJson: sql`(${stepAttempts.launchJson} - 'earlierLeases') || ${ran}` })
           .where(
             and(
               eq(stepAttempts.id, lease.workUnitId),
               isNotNull(stepAttempts.launchJson),
-              sql`not (${stepAttempts.launchJson} @> ${ran})`,
+              sql`(not (${stepAttempts.launchJson} @> ${ran}) OR ${stepAttempts.launchJson} ? 'earlierLeases')`,
               exists(
                 db
                   .select({ id: workUnits.id })
@@ -1922,6 +1947,7 @@ const withChoice = (launch: ProgramStepLaunch, choice: AgentChoice) => {
     ranIn: _ranIn,
     wayIn: _wayIn,
     subscriptionsBlockedBy: _blockedBy,
+    earlierLeases: _earlierLeases,
     ...kept
   } = launch
 

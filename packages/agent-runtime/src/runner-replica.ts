@@ -528,6 +528,9 @@ export function runReplica(
 
       const leave = executor.leave?.(work.id) ?? Effect.void
 
+      // An agent works on without its Runner only while that Runner may take its Step again.
+      const leaveUnlessAgent = work.kind === 'agent_step' ? Effect.void : leave
+
       // A renewal that goes through after one failed to reach the API is a reconnection.
       let renewalFailed = false
       let renewedAfterFailure = Deferred.makeUnsafe<void>()
@@ -592,7 +595,13 @@ export function runReplica(
       const workHeartbeat = firstRenewalDue.pipe(
         Effect.andThen(renew),
         Effect.flatMap(first => (first?.settled === true ? Effect.void : renewals)),
-        Effect.tapError(error => (error instanceof RunnerReplicaCancellation ? Effect.void : leave)),
+        Effect.tapError(error =>
+          error instanceof RunnerReplicaCancellation
+            ? Effect.void
+            : error instanceof RunnerReplicaError && error.kind === 'transient'
+              ? leave
+              : leaveUnlessAgent
+        ),
         Effect.andThen(lettingGo({ reason: 'settled' })),
         Effect.as({ status: 'settled' as const })
       )
@@ -649,8 +658,8 @@ export function runReplica(
                 stop === 'canceled'
                   ? Effect.fail(new RunnerReplicaCancellation())
                   : lettingGo({ reason: stop === 'revoked' ? 'lease_revoked' : 'settled' }).pipe(
-                      // The agent of a settled Step has nothing left to do.
-                      Effect.andThen(stop === 'settled' && work.kind === 'agent_step' ? Effect.void : leave),
+                      // The agent of a settled Step has nothing left to do, and that of a revoked lease may not go on.
+                      Effect.andThen(leaveUnlessAgent),
                       Effect.as({ status: 'settled' as const })
                     )
               ),
