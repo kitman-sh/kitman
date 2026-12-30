@@ -6,8 +6,8 @@ import { inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { KitmanDb } from './db'
 import {
-  blockedMillisDuring,
-  healthLimitMillis,
+  heldUpDuring,
+  heldUpLimit,
   journalSize,
   kitOutlines,
   missionPmJournal,
@@ -100,9 +100,9 @@ contract("reading a long-lived Vision's PM, against Postgres", () => {
     'leaves the API able to answer its health check while its PM Runs are shown seven at a time beside its actions',
     () =>
       Effect.gen(function* () {
-        const { result, blocked } = yield* Effect.promise(() =>
+        const { result, heldUp } = yield* Effect.promise(() =>
           runtime.runPromise(
-            blockedMillisDuring(
+            heldUpDuring(
               Effect.gen(function* () {
                 const operations = yield* RunOperations
 
@@ -122,7 +122,7 @@ contract("reading a long-lived Vision's PM, against Postgres", () => {
           seeded.runIds.map(() => [journalSize, true])
         )
         expect(result.actions).toHaveLength(visionPmJournal.filter(name => name.startsWith('action/')).length)
-        expect(blocked).toBeLessThan(healthLimitMillis)
+        expect(heldUp).toBeLessThan(heldUpLimit)
       }),
     120_000
   )
@@ -131,13 +131,13 @@ contract("reading a long-lived Vision's PM, against Postgres", () => {
     'leaves the API able to answer its health check while nine lists of Runs over 66 versions of a large Kit are read',
     () =>
       Effect.gen(function* () {
-        const { result, blocked } = yield* Effect.promise(() =>
+        const { result, heldUp } = yield* Effect.promise(() =>
           runtime.runPromise(
             Effect.gen(function* () {
               yield* manyKitVersions(seeded)
               const { list } = yield* RunOperations
 
-              return yield* blockedMillisDuring(
+              return yield* heldUpDuring(
                 Effect.forEach(Array.from({ length: 9 }), () => list({ workspaceId: seeded.workspaceId, limit: 100 }), {
                   concurrency: 'unbounded'
                 })
@@ -149,7 +149,8 @@ contract("reading a long-lived Vision's PM, against Postgres", () => {
         expect(result.map(({ items }) => items.filter(({ loop }) => loop.title === 'Shipped build').length)).toEqual(
           Array.from({ length: 9 }, () => 98)
         )
-        expect(blocked).toBeLessThan(healthLimitMillis)
+        // It takes under 2, and from 6.6 when each list decodes the outlines of every version.
+        expect(heldUp).toBeLessThan(heldUpLimit / 2)
       }),
     120_000
   )

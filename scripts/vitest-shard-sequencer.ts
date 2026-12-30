@@ -268,7 +268,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/marketplace.contract.test.ts': 4.6,
   'packages/application/src/mission-delivery.contract.test.ts': 4.6,
   'apps/web/app/pages/settings/members.nuxt.test.ts': 4.5,
-  'packages/application/src/blocked-millis.test.ts': 4.5,
+  'packages/application/src/held-up.test.ts': 4.5,
   'packages/application/src/cited-proposals.contract.test.ts': 4.5,
   'packages/application/src/my-teams.contract.test.ts': 4.5,
   'packages/application/src/pm.contract.test.ts': 4.5,
