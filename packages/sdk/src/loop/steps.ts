@@ -12,7 +12,7 @@ import {
   recommendationProblem,
   splitQuestionOptions
 } from '@kitman/core/question-recommendation'
-import { isLoopSafeText, type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
+import { questionTextProblem, type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
 import {
   answerProblem,
   type AnswerSchema,
@@ -1041,8 +1041,7 @@ const askStructured = <A>(name: string, question: StructuredQuestion<A>) =>
     const declared = (what: string, value: A, stored: boolean) => {
       const answer = encodeUnknownJsonStringSync(value)
 
-      const problem =
-        stored && !isLoopSafeText(answer) ? 'it is too long, or holds a credential' : answerProblem(schema, answer)
+      const problem = (stored ? questionTextProblem(answer, what) : undefined) ?? answerProblem(schema, answer)
 
       return problem === undefined
         ? Effect.succeed(answer)

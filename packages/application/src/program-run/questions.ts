@@ -2,7 +2,8 @@ import {
   answerProblem,
   createId,
   decodeAnswerSchema,
-  isLoopSafeText,
+  questionOptionsProblem,
+  questionTextProblem,
   type AnswerSchema,
   type AnswerSchemaJson,
   type EarlierAnswer,
@@ -625,6 +626,66 @@ export const needsDecision = (decision: string) =>
 
 const declarationRefused = (problem: string) => new ApplicationError('question_declaration_invalid', problem)
 
+/** Why a Question's options or option descriptions cannot be asked under the Output credential rule. */
+const questionPutOptionsProblem = (
+  options: readonly string[] | undefined,
+  optionDescriptions: Readonly<Record<string, string>> | undefined
+): string | undefined => {
+  const optionSet = new Set(options)
+
+  const optionsRefusal =
+    options === undefined
+      ? undefined
+      : questionOptionsProblem(
+          options.map(value => {
+            const description =
+              optionDescriptions !== undefined && Object.hasOwn(optionDescriptions, value)
+                ? optionDescriptions[value]
+                : undefined
+
+            return description === undefined ? value : { value, description }
+          })
+        )
+
+  if (optionsRefusal !== undefined) return optionsRefusal
+
+  if (optionDescriptions === undefined) return undefined
+
+  const extraFindings = Object.entries(optionDescriptions).flatMap(([value, description], index) => {
+    if (optionSet.has(value)) return []
+
+    const keyProblem = questionTextProblem(value, `optionDescriptions[${index}].option`)
+    const descriptionProblem = questionTextProblem(description, `optionDescriptions[${index}].description`)
+
+    return [keyProblem, descriptionProblem].filter(problem => problem !== undefined)
+  })
+
+  return extraFindings.length === 0 ? undefined : extraFindings.slice(0, 5).join('; ')
+}
+
+/** Why a Question's declared default or full-auto answers cannot be stored or taken as answers. */
+const questionDeclaredAnswersProblem = (question: {
+  readonly default?: string
+  readonly auto?: string
+  readonly unattendedAuto?: string
+}): string | undefined => {
+  const declared = [
+    ['default', question.default],
+    ['full-auto answer', question.auto],
+    ['unattended full-auto answer', question.unattendedAuto]
+  ] as const
+
+  for (const [what, answer] of declared) {
+    if (answer === undefined) continue
+
+    const problem = questionTextProblem(answer, what)
+
+    if (problem !== undefined) return `The ${what} is refused: ${problem}`
+  }
+
+  return undefined
+}
+
 /** Why a structured Question's own answers, its recommendation, default and full-auto answers, cannot be taken. */
 const declaredAnswerProblem = (
   schema: AnswerSchema,
@@ -644,9 +705,6 @@ const declaredAnswerProblem = (
 
   for (const [what, answer] of declared) {
     if (answer === undefined) continue
-
-    if (what !== 'recommended answer' && !isLoopSafeText(answer))
-      return `The ${what} is not text a Question's answer can be: too long, or holding a credential`
 
     const problem = answerProblem(schema, answer)
 
@@ -685,6 +743,14 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
           const requestedBy = run.triggerJson.metadata.requestedByUserId
           const now = yield* currentDate
+
+          const optionsRefusal = questionPutOptionsProblem(question.options, question.optionDescriptions)
+
+          if (optionsRefusal !== undefined) return yield* declarationRefused(optionsRefusal)
+
+          const declaredAnswerRefusal = questionDeclaredAnswersProblem(question)
+
+          if (declaredAnswerRefusal !== undefined) return yield* declarationRefused(declaredAnswerRefusal)
 
           if (
             question.default !== undefined &&
@@ -1445,6 +1511,10 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
           takesTargetDate(question) ? `; or a new target date after ${question.pmTargetDate}, as YYYY-MM-DD` : ''
         }`
       )
+
+    const unsafe = questionTextProblem(answer.value, 'answer')
+
+    if (unsafe !== undefined) return yield* new ApplicationError('answer_not_accepted', `Answer refused: ${unsafe}`)
 
     const undecoded =
       question.answerSchemaJson === null ? undefined : answerProblem(question.answerSchemaJson, answer.value)
