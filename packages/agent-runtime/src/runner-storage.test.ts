@@ -63,6 +63,7 @@ describe('runnerDataLayout', () => {
       scratch: '/home/me/.kitman/runner/data/scratch',
       engines: '/home/me/.kitman/runner/data/engines',
       egress: '/home/me/.kitman/runner/data/egress',
+      engineArchive: '/home/me/.kitman/runner/data/engine-archive.tar.gz',
       sizes: '/home/me/.kitman/runner/data/sizes',
       environmentReports: '/home/me/.kitman/runner/data/environment-reports',
       authorities: '/home/me/.kitman/runner/data/authorities'

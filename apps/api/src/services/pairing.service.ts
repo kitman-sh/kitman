@@ -214,7 +214,7 @@ export const PairingServiceLive = Layer.effect(
     const pairRunner = (
       spent: { readonly id: string; readonly userId: string; readonly workspaceId: string },
       target: PairingTarget,
-      { publicKey, role: asked }: Pick<PairingRedeem, 'publicKey' | 'role'>
+      { publicKey, role: asked, sandbox }: Pick<PairingRedeem, 'publicKey' | 'role' | 'sandbox'>
     ) =>
       Effect.gen(function* () {
         if (publicKey === undefined)
@@ -251,6 +251,12 @@ export const PairingServiceLive = Layer.effect(
           runnerService.provisionCredential?.(minter, runnerId, { publicKey }) ??
           Effect.die('RunnerService provisions credentials')
         ).pipe(
+          Effect.tap(() =>
+            sandbox === undefined
+              ? Effect.void
+              : (runnerService.updateSettings?.(minter, runnerId, { sandbox }) ??
+                Effect.die('RunnerService updates settings'))
+          ),
           // A code that expires before its retry leaves no Runner behind that never paired.
           Effect.onError(() =>
             target.kind === 'runner'

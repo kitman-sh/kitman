@@ -95744,6 +95744,12 @@ false
 "enum": [
 "deploy"
 ]
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm"
+]
 }
 },
 "required": [

@@ -3972,8 +3972,11 @@ function startCanonicalHerdrRunnerCommand(input: {
         work
       )
 
+    /** Why this machine can hold no agent's terminal, whatever the sandbox. */
+    let noTerminals: RunnerProblemReport | undefined
+
     const agentsInVm = (configured: RunnerSettings, vmProblem: RunnerProblemReport | undefined) =>
-      !deploysOnly && hostFor('agents', configured, vmProblem).backends.includes('vm')
+      !deploysOnly && noTerminals === undefined && hostFor('agents', configured, vmProblem).backends.includes('vm')
 
     /**
      * What runs the agents that do not run in `vm`: as `configured`, or where that is `vm`, another this machine can
@@ -4018,9 +4021,14 @@ function startCanonicalHerdrRunnerCommand(input: {
             )
           ).pipe(Effect.andThen(Effect.fail(new RunnerStopped({ problem }))))
 
+    /** What agents lack then does not stop it. */
+    const checksStartInVm =
+      !deploysOnly && hostFor('checks', settings, vmProblemAtStart).backends.some(backend => backend === 'vm')
+
     // Only a machine with no sandbox it can run, where a personal Runner can run nothing.
     if (
       personal &&
+      !checksStartInVm &&
       chosen.problem !== undefined &&
       sandbox !== 'host' &&
       !host.backends.some(backend => backend === sandbox)
@@ -4157,7 +4165,11 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
         )
 
-    if (unready !== undefined) return yield* stopOn(unready)
+    if (unready !== undefined) {
+      if (!checksStartInVm) return yield* stopOn(unready)
+      noTerminals = unready
+      yield* startupStep('stop what a crashed Runner left', '30 seconds', reapLeftWork)
+    }
 
     const checkEnvironments =
       runnerEngine === undefined
@@ -4399,8 +4411,32 @@ function startCanonicalHerdrRunnerCommand(input: {
     /** `buildArchitectureNow` as Kitman last heard it: it offers the builds that wait for one only from then on. */
     let heardBuildArchitecture: BuildArchitecture | undefined
 
+    /** What keeps every agent from starting on this machine. */
+    const noAgents = () => {
+      if (noTerminals !== undefined) return noTerminals.message
+
+      return personal &&
+        !agentsInVms() &&
+        (live.sandbox === 'srt' || live.sandbox === 'docker') &&
+        !host.backends.includes(live.sandbox)
+        ? live.sandboxProblem?.message
+        : undefined
+    }
+
+    const harnessesNow = () => {
+      const found = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
+      const missing = noAgents()
+
+      return missing === undefined
+        ? found
+        : {
+            harnesses: [],
+            unavailable: [...found.unavailable, ...found.harnesses.map(harness => ({ harness, missing: [missing] }))]
+          }
+    }
+
     const capabilitiesNow = () => {
-      const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
+      const harnesses = harnessesNow()
 
       const builds = dockerBuildNow()
 
@@ -4454,6 +4490,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
       return [
         ...coreProblems,
+        ...(noTerminals === undefined ? [] : [noTerminals]),
         ...(uncontained === undefined ? [] : [uncontained]),
         ...machineProblems,
         ...joinedProblems(live.sandboxProblem, checksNow().problem),
@@ -5966,7 +6003,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 // Claimed again meanwhile, its processes are this worker's.
                 if (runningWork.has(attemptId)) return
 
-                if (!deploysOnly)
+                if (!deploysOnly && noTerminals === undefined)
                   yield* core.connect.pipe(
                     Effect.flatMap(connection => removeAttemptTerminals(connection, attemptId)),
                     Effect.scoped,
