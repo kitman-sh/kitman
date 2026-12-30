@@ -45,6 +45,10 @@ import {
   releaseCommandArgs,
   releaseCommandEnv,
   releaseCommandName,
+  releasePreviousTagVariable,
+  releaseRevisionVariable,
+  releaseTagVariable,
+  releaseVersionVariable,
   type CommandResult,
   type CommandWork,
   type HeldConstraints,
@@ -435,9 +439,21 @@ type CheckCall = {
   readonly dockerConfig?: Readonly<Record<string, string>>
   /** Keeps the Runner user's git config, whose credential or `insteadOf` a deploy script clones the repository with. */
   readonly runnerGitConfig?: boolean
+  /** Clears ambient `KITMAN_RELEASE_*` variables from the host process environment before adding the call's own. */
+  readonly clearsReleaseEnv?: boolean
   /** Stops every process the command started once it ends. What a setup starts instead may serve the checks after it. */
   readonly reaped?: boolean
 }
+
+const releaseEnvVariables: ReadonlySet<string> = new Set([
+  releaseTagVariable,
+  releaseVersionVariable,
+  releaseRevisionVariable,
+  releasePreviousTagVariable
+])
+
+const withoutReleaseEnv = (env: Readonly<Record<string, string | undefined>>) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !releaseEnvVariables.has(name)))
 
 /**
  * The half-close encoder on `listenPort`, through `$HTTP_PROXY` to the Runner's decoder on `relayPort`. `encoder` is
@@ -891,6 +907,7 @@ const checkRunner =
     usesEnvironmentDocker = false,
     dockerConfig,
     runnerGitConfig,
+    clearsReleaseEnv,
     reaped = false
   }: CheckCall) =>
     Effect.scoped(
@@ -985,12 +1002,15 @@ const checkRunner =
             systemdScope === undefined ? undefined : { ...systemdScope, unit }
           )
 
+          const effectiveHostEnv =
+            clearsReleaseEnv === true && hostEnv !== undefined ? withoutReleaseEnv(hostEnv) : hostEnv
+
           return yield* asCheck(
             runProcess(argv, {
               cwd,
               extendEnv: false,
               env: {
-                ...hostEnv,
+                ...effectiveHostEnv,
                 ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir)),
                 ...placedDocker,
                 ...env,
@@ -3665,24 +3685,30 @@ const runApprovedCommand = <E, R>(
     yield* ready
     const startedAt = yield* Clock.currentTimeMillis
 
+    const isReleaseCommand = command.run === releaseCommandName
+
     const ran = yield* run(repositories?.hosts ?? [])({
       command: script,
       cwd,
       filesDir,
-      env: {
-        ...prepared.env,
-        ...env,
-        ...(command.platform === undefined ? undefined : { [buildPlatformVariable]: command.platform }),
-        ...(command.run === releaseCommandName && command.release !== undefined
-          ? releaseCommandEnv(command.release)
-          : undefined)
-      },
+      env: isReleaseCommand
+        ? {
+            ...withoutReleaseEnv(prepared.env),
+            ...env,
+            ...(command.release === undefined ? undefined : releaseCommandEnv(command.release))
+          }
+        : {
+            ...prepared.env,
+            ...env,
+            ...(command.platform === undefined ? undefined : { [buildPlatformVariable]: command.platform })
+          },
       // Reaped, as an Environment then gives back the files the command left.
       ...(command.platform === undefined
         ? undefined
         : { fileVariables: { [buildDigestsVariable]: buildDigestsFile }, reaped: true }),
       timeout: Duration.millis(timeoutMillis),
       ...registry,
+      ...(isReleaseCommand ? { clearsReleaseEnv: true } : undefined),
       ...(images === undefined ? undefined : { usesEnvironmentDocker: true }),
       ...(images?.push === undefined ? undefined : { dockerConfig: images.push.dockerConfig }),
       onOutput: chunk => sink.writeAll(chunk)
@@ -4269,6 +4295,13 @@ const releaseAtRevision = (
         message: `\`${releaseCommandName}\` requires release metadata with \`tag\` and \`revision\``
       })
 
+    const resolvedRevision = at.revision ?? work.revision
+
+    if (release.revision.toLowerCase() !== resolvedRevision.toLowerCase())
+      return yield* new ReleaseCommandRefused({
+        message: `\`${releaseCommandName}\` metadata revision ${release.revision} does not match checked-out revision ${resolvedRevision}`
+      })
+
     const resolved = runnable(
       {
         ...command,
@@ -4594,6 +4627,11 @@ export const verificationExecutor =
               const misplaced = platformRefusal(work.command)
 
               if (misplaced !== undefined) return notStartedOutcome({ failed: misplaced })
+
+              if (work.command.run === releaseCommandName && released !== undefined)
+                return notStartedOutcome({
+                  failed: `\`${releaseCommandName}\` does not take \`released\` deploy metadata`
+                })
 
               const declared =
                 released !== undefined

@@ -159,6 +159,16 @@ describe('WorkUnit', () => {
       [releaseVersionVariable]: '1.2.3',
       [releaseRevisionVariable]: revision
     })
+    expect(releaseCommandEnv({ tag: 'pkg@1.2.3', revision })).toEqual({
+      [releaseTagVariable]: 'pkg@1.2.3',
+      [releaseVersionVariable]: '1.2.3',
+      [releaseRevisionVariable]: revision
+    })
+    expect(releaseCommandEnv({ tag: 'app-v1.2.3', revision })).toEqual({
+      [releaseTagVariable]: 'app-v1.2.3',
+      [releaseVersionVariable]: '1.2.3',
+      [releaseRevisionVariable]: revision
+    })
     expect(releasePreviousTagVariable in releaseCommandEnv({ tag: '1.2.3', revision })).toBe(false)
 
     expect(
@@ -173,6 +183,13 @@ describe('WorkUnit', () => {
         ...workUnit,
         checks: [],
         command: { run: releaseCommandName, release: { tag: 'v1.2.3' } }
+      })
+    ).toBe(false)
+    expect(
+      guard(WorkUnit)({
+        ...workUnit,
+        checks: [],
+        command: { run: releaseCommandName, release: { tag: 'v1.2.3', revision: 'abc1234' } }
       })
     ).toBe(false)
   })

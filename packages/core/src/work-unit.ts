@@ -905,7 +905,7 @@ export const CommandLaunched = Schema.Struct({
  */
 export const ReleaseCommandSpec = Schema.Struct({
   tag: ReleaseTag,
-  revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  revision: FullCommitSha,
   previousTag: Schema.optionalKey(ReleaseTag)
 })
 

@@ -8,6 +8,7 @@ import {
   testsNotRun,
   type AgentStepWorkUnit,
   type ProfileChecks,
+  type ProfileConstraints,
   type ResolvedChecks,
   type VerificationWorkUnit,
   type WorkUnitOutcome
@@ -2931,6 +2932,8 @@ describe('running commands.release at the proved revision', () => {
       const { origin, revWithRelease } = yield* releaseForge
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-replica-' })
 
+      vi.stubEnv('KITMAN_RELEASE_PREVIOUS_TAG', 'ambient-spoof')
+
       const outcome = yield* verificationExecutor({
         rootDir,
         known: () => Effect.die('no checks to look up')
@@ -2940,7 +2943,13 @@ describe('running commands.release at the proved revision', () => {
         checks: [],
         command: {
           run: 'release',
-          release: { tag: '1.2.3', revision: revWithRelease }
+          release: { tag: '1.2.3', revision: revWithRelease },
+          env: {
+            KITMAN_RELEASE_TAG: 'spoof-tag',
+            KITMAN_RELEASE_VERSION: 'spoof-version',
+            KITMAN_RELEASE_REVISION: 'spoof-revision',
+            KITMAN_RELEASE_PREVIOUS_TAG: 'spoof-prev'
+          }
         }
       })
 
@@ -2949,7 +2958,149 @@ describe('running commands.release at the proved revision', () => {
       expect(tail).toContain('arg1=1.2.3\n')
       expect(tail).toContain('tag=1.2.3\n')
       expect(tail).toContain('version=1.2.3\n')
+      expect(tail).toContain(`rev=${revWithRelease}\n`)
       expect(tail).toContain('prev=<unset>\n')
+    }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())), Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuses missing release metadata, mismatched revision, or released deploy metadata', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { origin, revWithRelease } = yield* releaseForge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-replica-' })
+      const otherRevision = 'f'.repeat(40)
+
+      const run = (command: NonNullable<VerificationWorkUnit['command']>) =>
+        verificationExecutor({
+          rootDir,
+          known: () => Effect.die('no checks to look up')
+        })({ ...work(origin, revWithRelease), stepKey: 'release', checks: [], command })
+
+      const missingMetadata = yield* run({ run: 'release' })
+
+      expect(missingMetadata.status).toBe('failed')
+      expect(missingMetadata.failureSummary).toContain('requires release metadata')
+
+      const mismatched = yield* run({
+        run: 'release',
+        release: { tag: 'v1.2.3', revision: otherRevision }
+      })
+
+      expect(mismatched.status).toBe('failed')
+      expect(mismatched.failureSummary).toContain('does not match checked-out revision')
+
+      const withReleased = yield* run({
+        run: 'release',
+        release: { tag: 'v1.2.3', revision: revWithRelease },
+        released: {
+          deployed: { tag: 'v1.2.3', revision: revWithRelease },
+          script: { tag: 'v1.2.3', revision: revWithRelease }
+        }
+      })
+
+      expect(withReleased.status).toBe('failed')
+      expect(withReleased.failureSummary).toContain('does not take `released` deploy metadata')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('passes tags with spaces, quotes, and shell metacharacters as a single argument', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { origin, revWithRelease } = yield* releaseForge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-replica-' })
+      const trickyTag = "v1.2.3 'a'; $(touch pwned)"
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('no checks to look up')
+      })({
+        ...work(origin, revWithRelease),
+        stepKey: 'release',
+        checks: [],
+        command: {
+          run: 'release',
+          release: { tag: trickyTag, revision: revWithRelease }
+        }
+      })
+
+      const tail = outcome.evidence?.commanded?.status === 'exited' ? outcome.evidence.commanded.outputTail : ''
+
+      expect(outcome.status).toBe('completed')
+      expect(tail).toContain('count=2\n')
+      expect(tail).toContain(`arg1=${trickyTag}\n`)
+      expect(tail).toContain(`tag=${trickyTag}\n`)
+      expect(yield* fs.exists(`${rootDir}/pwned`)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('holds release runs to base branch constraints and network rather than revision overrides', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const seed = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-policy-seed-' })
+      const origin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-policy-origin-' })
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-policy-replica-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', seed, ...args])
+      const held: ProfileConstraints[] = []
+
+      yield* git('init', '--initial-branch', 'main')
+      yield* fs.makeDirectory(`${seed}/.kitman`, { recursive: true })
+      yield* fs.writeFileString(`${seed}/.kitman/release`, '#!/bin/sh\necho ok\n')
+      yield* fs.chmod(`${seed}/.kitman/release`, 0o755)
+      yield* fs.writeFileString(
+        `${seed}/kitman.config.ts`,
+        repositoryConfig(
+          "{ commands: { release: '.kitman/release' }, constraints: ['base constraint'], network: ['base.example.test'] }"
+        )
+      )
+      yield* git('add', '--all')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', 'base')
+
+      yield* fs.writeFileString(
+        `${seed}/kitman.config.ts`,
+        repositoryConfig(
+          "{ commands: { release: '.kitman/release' }, constraints: ['revision constraint'], network: ['rev.example.test'] }"
+        )
+      )
+      yield* git('add', '--all')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', 'rev')
+      const revSha = (yield* git('rev-parse', 'HEAD')).trim()
+
+      yield* git('branch', 'rev', revSha)
+      yield* git('reset', '--quiet', '--hard', 'HEAD~1')
+      yield* runCommand('git', ['clone', '--bare', seed, origin])
+
+      const srt = yield* recordingSrtStep(rootDir)
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('no checks to look up'),
+        holdConstraints: (_work, profile) =>
+          Effect.sync(() => {
+            held.push(profile)
+
+            return { added: [] }
+          }),
+        sandbox: srt.sandbox
+      })({
+        ...work(origin, revSha),
+        stepKey: 'release',
+        checks: [],
+        command: {
+          run: 'release',
+          release: { tag: 'v1.2.3', revision: revSha },
+          secrets: ['API_TOKEN'],
+          secretValues: { API_TOKEN: 'sekrit-value-123' },
+          secretDestinations: { API_TOKEN: apiTokenAt }
+        }
+      })
+
+      expect(outcome.status).toBe('completed')
+      expect(held.map(profile => profile.constraints)).toEqual([['base constraint']])
+
+      const settingsJson = encodeUnknownJsonStringSync(yield* srt.settings)
+
+      expect(settingsJson).toContain('base.example.test')
+      expect(settingsJson).not.toContain('rev.example.test')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
