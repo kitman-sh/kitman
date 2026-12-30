@@ -797,7 +797,10 @@ describe('ProgramRunView with a Child Run’s open Question', () => {
   test('offers no answer in the Timeline to a settled Question', async () => {
     const answer = { value: '8,000', answeredAt: timelineAt, idempotencyKey: 'key' }
 
-    for (const settled of [{ status: 'answered' as const, answer }, { status: 'cancelled' as const }]) {
+    for (const settled of [
+      { status: 'answered' as const, answer },
+      { status: 'no_longer_needed' as const, closedBecause: 'run_ended' as const }
+    ]) {
       const ended: RunShow = {
         ...shown,
         run: { ...shown.run, id: `run-${settled.status}` },

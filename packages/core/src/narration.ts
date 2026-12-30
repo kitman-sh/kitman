@@ -126,7 +126,13 @@ const settledRun = (status: JsonValue | undefined) => {
 }
 
 const settledQuestion = (data: JsonObject, run: string) => {
-  if (data.status === 'canceled') return `a question of ${run} was withdrawn`
+  if (data.status === 'no_longer_needed') {
+    if (data.closedBecause === 'run_replaced') return `a question of ${run} closed because a newer Run replaced it`
+
+    if (data.closedBecause === 'run_ended') return `a question of ${run} closed because its Run ended`
+
+    return `a question of ${run} was withdrawn`
+  }
 
   if (data.status === 'defaulted') return `${run} went on with a question's default answer`
 

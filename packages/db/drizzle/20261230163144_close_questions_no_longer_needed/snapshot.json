@@ -1,0 +1,102 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "78ae16a6-9d10-4ba4-9eb1-5bb9a49a0551",
+  "prevIds": [
+    "2994cf16-2452-44b9-8e05-8fc5f1dfb755"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "closed_because"
+      ],
+      "writes": [
+        "s|col|public.questions.closed_because",
+        "n|col|public.questions.closed_because",
+        "e|col|public.questions.closed_because"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "questions"
+      ],
+      "writes": [
+        "s|ck|public.questions.questions_closed_because_check",
+        "n|ck|public.questions.questions_closed_because_check",
+        "e|ck|public.questions.questions_closed_because_check",
+        "n|con|public.questions.questions_closed_because_check"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public",
+        "n|col|public.questions.status",
+        "n|col|public.questions.closed_because"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "questions"
+      ],
+      "writes": [
+        "s|ck|public.questions.questions_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public",
+        "n|col|public.questions.status",
+        "e|col|public.questions.status"
+      ],
+      "sqlHash": "5e5fd32a6c861ad8"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "closed_because",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "questions_closed_because_check",
+        "value": "(\"status\" = 'no_longer_needed' AND \"closed_because\" IS NOT NULL AND \"closed_because\" IN ('run_ended', 'run_replaced', 'withdrawn')) OR (\"status\" <> 'no_longer_needed' AND \"closed_because\" IS NULL)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"questions\",\"questions_status_check\"]",
+      "set": {
+        "value": "\"status\" IN ('open', 'answered', 'resume_requested', 'resumed', 'resume_failed', 'expired', 'no_longer_needed')"
+      }
+    }
+  ]
+}

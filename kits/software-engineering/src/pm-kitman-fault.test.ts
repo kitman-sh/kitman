@@ -293,7 +293,7 @@ describe("the lead's answer about sending a Kitman bug", () => {
 
   it.each([
     ["on Don't send", { status: 'answered', answer: "Don't send", by: 'person' }],
-    ['when it is canceled', { status: 'canceled' }]
+    ['when it is canceled', { status: 'no_longer_needed', closedBecause: 'withdrawn' }]
   ])('keeps the blocker and the parked Task as they are %s', async (_, outcome) => {
     const ran = await answered(outcome)
 

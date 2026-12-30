@@ -226,6 +226,7 @@ export const kitmanErrorClasses = [
   'ProjectNotFound',
   'PublishFailed',
   'QaSeedFailed',
+  'QuestionClosed',
   'QuestionRefused',
   'RebaseError',
   'Rejected',

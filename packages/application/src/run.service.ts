@@ -81,6 +81,7 @@ import * as Option from 'effect/Option'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { KitmanDb } from './db'
 import { lockEventWaits } from './event-waits'
+import { resolveRun } from './notifications'
 import { readQuestions } from './held-tasks'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { isJudgement } from './oversight'
@@ -193,6 +194,10 @@ export interface RunServiceValue {
   ) => Effect.Effect<VisionRecordPage, Error>
   /** A Question the StepAttempt asked, with its answer once there is one. */
   readonly stepQuestion?: (
+    input: StepCredentialInput & { readonly questionId: string }
+  ) => Effect.Effect<Question, Error>
+  /** Withdraws an open Question this StepAttempt asked; a Question of another Run or StepAttempt is refused. */
+  readonly withdrawStepQuestion?: (
     input: StepCredentialInput & { readonly questionId: string }
   ) => Effect.Effect<Question, Error>
 }
@@ -443,6 +448,7 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
       ? undefined
       : { feedbackConfirm: { draftId: row.confirmsFeedbackDraftId, payload: row.confirmsFeedbackPayload } }),
     status: row.status,
+    ...(row.closedBecause === null ? undefined : { closedBecause: row.closedBecause }),
     ...(row.defaultValue === null ? undefined : { default: row.defaultValue }),
     ...(row.defaultAt === null ? undefined : { defaultAt: row.defaultAt.toISOString() }),
     ...(row.answerJson === null ? undefined : { answer: row.answerJson }),
@@ -721,7 +727,8 @@ export const RunServiceLive = Layer.effect(
           yield* tx
             .update(questions)
             .set({
-              status: 'cancelled',
+              status: 'no_longer_needed',
+              closedBecause: 'withdrawn',
               // A replacement that counts is the one interruption; otherwise the person asked stays counted.
               ...(interruptsForPm ? { askedByRunId: null } : undefined),
               ...endedPmTurnIfOpen(now),
@@ -744,7 +751,14 @@ export const RunServiceLive = Layer.effect(
             humanOnly: classed.humanOnly,
             ...(classed.refusedOperation === undefined ? undefined : { refusedOperation: classed.refusedOperation }),
             ...(split === undefined ? undefined : { splitJson: split }),
-            ...(endsStep ? { status: 'cancelled' as const, createdAt: now, resolvedAt: now } : undefined),
+            ...(endsStep
+              ? {
+                  status: 'no_longer_needed' as const,
+                  closedBecause: 'withdrawn' as const,
+                  createdAt: now,
+                  resolvedAt: now
+                }
+              : undefined),
             ...(interruptsForPm ? { askedByRunId: run.id } : undefined),
             responderPolicyJson: {
               eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],
@@ -841,7 +855,8 @@ export const RunServiceLive = Layer.effect(
               yield* tx
                 .update(questions)
                 .set({
-                  status: 'cancelled',
+                  status: 'no_longer_needed',
+                  closedBecause: 'withdrawn',
                   ...endedPmTurnIfOpen(now),
                   resolvedAt: now,
                   updatedAt: now
@@ -1184,6 +1199,79 @@ export const RunServiceLive = Layer.effect(
 
           return questionFromRow(question)
         }),
+      withdrawStepQuestion: input =>
+        Effect.gen(function* () {
+          const row = yield* runningAttempt(input)
+
+          return yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              const [asked] = yield* tx
+                .select({
+                  id: questions.id,
+                  runId: questions.runId,
+                  stepAttemptId: questions.stepAttemptId,
+                  humanOnly: questions.humanOnly,
+                  refusedPush: questions.refusedPush
+                })
+                .from(questions)
+                .where(
+                  and(
+                    eq(questions.id, input.questionId),
+                    eq(questions.runId, row.runId),
+                    eq(questions.stepAttemptId, row.id)
+                  )
+                )
+                .limit(1)
+
+              if (asked === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+              const stopsClock = asked.humanOnly && asked.refusedPush !== 'working'
+
+              if (stopsClock)
+                yield* tx
+                  .select({ id: stepAttempts.id })
+                  .from(stepAttempts)
+                  .where(eq(stepAttempts.id, row.id))
+                  .for('update')
+
+              yield* tx.select({ id: runs.id }).from(runs).where(eq(runs.id, row.runId)).for('no key update').limit(1)
+
+              const [question] = yield* tx
+                .select()
+                .from(questions)
+                .where(eq(questions.id, asked.id))
+                .for('update')
+                .limit(1)
+
+              if (question === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+              if (question.status !== 'open') return questionFromRow(question)
+
+              const now = yield* currentDate
+
+              const [closed] = yield* tx
+                .update(questions)
+                .set({
+                  status: 'no_longer_needed',
+                  closedBecause: 'withdrawn',
+                  ...endedPmTurnIfOpen(now),
+                  resolvedAt: now,
+                  updatedAt: now
+                })
+                .where(and(eq(questions.id, question.id), eq(questions.status, 'open')))
+                .returning()
+
+              if (closed === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+              yield* recordRunDisplays(tx, [row.runId], now)
+
+              if (stopsClock) yield* startBudgetClock(tx, row.id, now, { answered: false })
+              yield* resolveRun(row.runId, ['question_waiting'], closed.waitId)
+
+              return questionFromRow(closed)
+            })
+          )
+        }).pipe(noticed),
       recordStepSessionUpdate: input =>
         Effect.gen(function* () {
           const row = yield* runningAttempt(input)

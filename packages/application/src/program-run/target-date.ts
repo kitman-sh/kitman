@@ -53,7 +53,7 @@ export const deadlineAskedIn = (tx: Transaction, missionId: string, targetDate: 
         and(
           eq(questions.pmMissionId, missionId),
           eq(questions.pmTargetDate, targetDate),
-          ne(questions.status, 'cancelled')
+          ne(questions.status, 'no_longer_needed')
         )
       )
       .limit(1),

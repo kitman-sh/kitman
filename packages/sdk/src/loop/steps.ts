@@ -12,7 +12,7 @@ import {
   recommendationProblem,
   splitQuestionOptions
 } from '@kitman/core/question-recommendation'
-import { isLoopSafeText, type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
+import { isLoopSafeText, QuestionClosedReason, type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
 import {
   answerProblem,
   type AnswerSchema,
@@ -91,6 +91,11 @@ export class QuestionRefused extends Schema.TaggedError<QuestionRefused>()('Ques
   step: Schema.String,
   answer: Schema.String,
   options: Schema.Array(Schema.String)
+}) {}
+
+export class QuestionClosed extends Schema.TaggedError<QuestionClosed>()('QuestionClosed', {
+  step: Schema.String,
+  closedBecause: QuestionClosedReason
 }) {}
 
 export class WaitTimedOut extends Schema.TaggedError<WaitTimedOut>()('WaitTimedOut', {
@@ -531,8 +536,10 @@ export const agentWorkDeferred = (step: string, round = 1) => agentDeferredNamed
 /** A base sync's agent Step, named apart so the host hands it no steers or Corrections meant for the work. */
 export const syncDeferred = (step: string) => agentDeferredNamed(`sync/${step}`)
 
+const AskDeferredError = Schema.Union([StepFailed, QuestionClosed])
+
 export const answerDeferred = (step: string) =>
-  DurableDeferred.make(`ask/${step}`, { success: Schema.String, error: StepFailed })
+  DurableDeferred.make(`ask/${step}`, { success: Schema.String, error: AskDeferredError })
 
 /** Who gave an answer: a person, the Question's default, full auto, a decision's unanswered rule, or the Mission's PM. */
 export const AnswerTakenBy = Schema.Literals(['person', 'default', 'auto', 'unanswered', 'pm'])
@@ -540,13 +547,13 @@ export const AnswerTakenBy = Schema.Literals(['person', 'default', 'auto', 'unan
 const StructuredGiven = Schema.Struct({ answer: Schema.String, by: AnswerTakenBy })
 
 export const structuredAnswerDeferred = (step: string) =>
-  DurableDeferred.make(`ask/${step}`, { success: StructuredGiven, error: StepFailed })
+  DurableDeferred.make(`ask/${step}`, { success: StructuredGiven, error: AskDeferredError })
 
 /** A decision's answer: an option's id, an answer and who gave it when it has an answer schema, or a drafted option. */
 export const decisionDeferred = (step: string) =>
   DurableDeferred.make(answerDeferred(step).name, {
     success: Schema.Union([Schema.String, StructuredGiven, DraftedDecision]),
-    error: StepFailed
+    error: AskDeferredError
   })
 
 export const childDeferred = (step: string) =>
@@ -989,7 +996,7 @@ export type StructuredAnswer<A> = { readonly answer: A; readonly by: (typeof Ans
 
 type AskEffect<A> = Effect.Effect<
   A,
-  StepFailed | QuestionRefused | DuplicateStep | CapabilityDenied,
+  StepFailed | QuestionRefused | QuestionClosed | DuplicateStep | CapabilityDenied,
   LoopRun | LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance
 >
 
@@ -1025,7 +1032,7 @@ type Put = Fallback<string> & {
 const putQuestion = <Success extends Schema.Constraint>(
   name: string,
   question: Put,
-  deferred: DurableDeferred.DurableDeferred<Success, typeof StepFailed>
+  deferred: DurableDeferred.DurableDeferred<Success, typeof AskDeferredError>
 ) =>
   Effect.gen(function* () {
     const { options, recommended, informationOnly } = question
@@ -1234,7 +1241,7 @@ export function ask(
       name
     ): Effect.Effect<
       unknown,
-      StepFailed | QuestionRefused,
+      StepFailed | QuestionRefused | QuestionClosed,
       LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance
     > => {
       if ('question' in question) return askDecision(name, question)

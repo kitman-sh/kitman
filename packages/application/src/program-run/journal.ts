@@ -41,7 +41,7 @@ import { runSettledEventIn, runFailedIn, runPartialIn } from '../run-events'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
 import { claimsSettledIn } from './claims'
-import { cancelOpenQuestionsIn } from './questions'
+import { closeOpenQuestionsIn } from './close-questions'
 import { nextReset } from './quota-wait'
 import { discardUploads } from '../run-file-uploads'
 import { readyAfterRunIn } from '../change-request-ready-after'
@@ -206,7 +206,7 @@ export const endRunIn = (tx: Transaction, runId: string, { status, ...ended }: E
     if (settled === undefined) return
     yield* recordRunDisplays(tx, [settled.id], now)
     yield* settleChild(tx, settled, now)
-    yield* cancelOpenQuestionsIn(tx, settled, now)
+    yield* closeOpenQuestionsIn(tx, settled, now, 'run_ended')
     yield* discardUploads(tx, { runId: settled.id })
     yield* notifySettled(tx, settled)
     yield* claimsSettledIn(tx, settled, now, 'died' in ended && ended.died)

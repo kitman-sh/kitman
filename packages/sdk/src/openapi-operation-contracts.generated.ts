@@ -5935,7 +5935,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -7610,7 +7618,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -42612,6 +42628,7 @@ true
 "ProjectNotFound",
 "PublishFailed",
 "QaSeedFailed",
+"QuestionClosed",
 "QuestionRefused",
 "RebaseError",
 "Rejected",
@@ -43027,6 +43044,7 @@ true
 "ProjectNotFound",
 "PublishFailed",
 "QaSeedFailed",
+"QuestionClosed",
 "QuestionRefused",
 "RebaseError",
 "Rejected",
@@ -55692,7 +55710,7 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
 ]
 },
 "createdAt": {
@@ -67682,6 +67700,7 @@ true
 "ProjectNotFound",
 "PublishFailed",
 "QaSeedFailed",
+"QuestionClosed",
 "QuestionRefused",
 "RebaseError",
 "Rejected",
@@ -68097,6 +68116,7 @@ true
 "ProjectNotFound",
 "PublishFailed",
 "QaSeedFailed",
+"QuestionClosed",
 "QuestionRefused",
 "RebaseError",
 "Rejected",
@@ -81269,7 +81289,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -95488,7 +95516,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -109675,6 +109711,7 @@ true
 "ProjectNotFound",
 "PublishFailed",
 "QaSeedFailed",
+"QuestionClosed",
 "QuestionRefused",
 "RebaseError",
 "Rejected",
@@ -110161,6 +110198,7 @@ true
 "ProjectNotFound",
 "PublishFailed",
 "QaSeedFailed",
+"QuestionClosed",
 "QuestionRefused",
 "RebaseError",
 "Rejected",
@@ -114711,7 +114749,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -157675,7 +157721,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -160961,7 +161015,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -164247,7 +164309,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -167533,7 +167603,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -170668,7 +170746,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -175088,7 +175174,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -176757,7 +176851,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {
@@ -205578,7 +205680,15 @@ true
 "resumed",
 "resume_failed",
 "expired",
-"cancelled"
+"no_longer_needed"
+]
+},
+"closedBecause": {
+"type": "string",
+"enum": [
+"run_ended",
+"run_replaced",
+"withdrawn"
 ]
 },
 "answer": {

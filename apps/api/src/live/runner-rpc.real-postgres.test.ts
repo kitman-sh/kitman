@@ -2144,7 +2144,11 @@ contract('Runner RPC group against Postgres', () => {
           recommendationReason: 'Only a person knows what the Secret is called.'
         })
 
-        expect(asked).toMatchObject({ status: 'cancelled', prompt: 'What is the name of the deploy token Secret?' })
+        expect(asked).toMatchObject({
+          status: 'no_longer_needed',
+          closedBecause: 'withdrawn',
+          prompt: 'What is the name of the deploy token Secret?'
+        })
 
         const [ended] = yield* inRuntime(
           Effect.flatMap(Db, db =>

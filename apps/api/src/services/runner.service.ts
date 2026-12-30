@@ -1102,6 +1102,12 @@ export interface RunnerServiceValue {
     questionId: string,
     wait?: Duration.Duration
   ) => Effect.Effect<Question, Error>
+  /** Withdraws an open Question this StepAttempt asked. */
+  readonly withdrawStepQuestion?: (
+    stepAttemptId: string,
+    credential: string,
+    questionId: string
+  ) => Effect.Effect<Question, Error>
   /** The asker's reply in the conversation of a Question its Run asked, with an option it drafts. */
   readonly askerReply?: (
     stepAttemptId: string,
@@ -6975,6 +6981,18 @@ export const RunnerServiceLive = Layer.effect(
 
             return yield* read(input)
           }).pipe(Effect.ensuring(Effect.ignore(subscription.dispose())))
+        }),
+      withdrawStepQuestion: (stepAttemptId, credential, questionId) =>
+        Effect.gen(function* () {
+          if (runs.withdrawStepQuestion === undefined)
+            return yield* new InternalError({ message: 'Questions are not available' })
+
+          return yield* runs.withdrawStepQuestion({
+            attemptId: stepAttemptId,
+            credential,
+            secret: yield* stepCredentialSecret,
+            questionId
+          })
         }),
       recordStepSessionUpdate: (stepAttemptId, credential, update) =>
         Effect.gen(function* () {

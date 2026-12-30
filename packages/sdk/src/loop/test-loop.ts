@@ -129,6 +129,7 @@ import {
   InputInvalid,
   LoopHost,
   LoopRun,
+  QuestionClosed,
   StepFailed,
   verifyDeferred,
   WaitTimedOut,
@@ -883,6 +884,7 @@ const scriptedHost = (
   launched: Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>,
   runEvents: TestRunEvents,
   scope: Scope.Scope,
+  journal: Journal,
   /** Holds each launch's settling here by its deferred's name, as for an entry scripted to lose a `first`. */
   held?: Map<string, Effect.Effect<void>>
 ): LoopHost['Service'] => {
@@ -919,14 +921,42 @@ const scriptedHost = (
       })
     )
 
-  /** Settles a decision once its unanswered rule's time passes, unless a `first` withdrew it. */
+  const resolveDirect = <Success extends Schema.Constraint, Error extends Schema.Constraint>(
+    deferred: DurableDeferred.DurableDeferred<Success, Error>,
+    token: DurableDeferred.Token,
+    exit: Exit.Exit<Success['Type'], Error['Type']>
+  ) =>
+    Effect.andThen(
+      withoutServices(
+        Schema.encodeEffect(Schema.toCodecJson(deferredExit(deferred)))(exit).pipe(
+          Effect.tap(encoded =>
+            Effect.sync(() => {
+              journal.deferreds[deferred.name] = encoded
+            })
+          )
+        )
+      ),
+      withoutServices(
+        DurableDeferred.done(deferred, { token, exit }).pipe(
+          Effect.provideService(WorkflowEngine.WorkflowEngine, engine),
+          outsideVisits,
+          outsideRun,
+          Effect.forkIn(scope),
+          Effect.asVoid
+        )
+      )
+    )
+
+  /** Settles a decision once its unanswered rule's time passes, unless a `first` or `withdraw` closed it. */
   const onceDue =
-    (launch: DecisionLaunch, settlement: DecisionSettlement, at: number) =>
+    (launch: DecisionLaunch, settlement: DecisionSettlement, at: number, askEntry: { settled: boolean }) =>
     (done: Effect.Effect<void>): Effect.Effect<void> =>
       Effect.gen(function* () {
         yield* Effect.sleep(at - (yield* Clock.currentTimeMillis))
 
-        if (stopped.some(({ deferredName }) => deferredName === decisionDeferred(launch.step).name)) return
+        if (askEntry.settled || stopped.some(({ deferredName }) => deferredName === decisionDeferred(launch.step).name))
+          return
+        askEntry.settled = true
         yield* answered(launch.step, settlement)
         yield* done
       }).pipe(outsideRun, Effect.forkIn(scope), Effect.asVoid)
@@ -944,16 +974,32 @@ const scriptedHost = (
           ...(launch.to === undefined ? undefined : { to: launch.to })
         })
 
+        const askEntry = {
+          settled: false,
+          close: () =>
+            resolveDirect(
+              decisionDeferred(launch.step),
+              launch.token,
+              Exit.fail(new QuestionClosed({ step: launch.step, closedBecause: 'withdrawn' }))
+            )
+        }
+
+        runEvents.asks.set(launch.step, askEntry)
+
         if (settlement === undefined) return
+
         const { answer, by, at } = settlement
 
-        if (at === undefined) yield* answered(launch.step, settlement)
+        if (at === undefined) {
+          askEntry.settled = true
+          yield* answered(launch.step, settlement)
+        }
 
         yield* resolve(
           decisionDeferred(launch.step),
           launch.token,
           Exit.succeed(launch.decision.answerSchema === undefined ? answer : { answer, by }),
-          at === undefined ? undefined : onceDue(launch, settlement, at)
+          at === undefined ? undefined : onceDue(launch, settlement, at, askEntry)
         )
       }),
     openDecision: asked =>
@@ -1057,7 +1103,8 @@ const scriptedHost = (
         })
 
       return Effect.andThen(
-        Effect.sync(() =>
+        Effect.sync(() => {
+          runEvents.asks.set(launch.step, { settled: true, close: () => Effect.void })
           questions.push({
             step: launch.step,
             prompt: launch.prompt,
@@ -1068,7 +1115,7 @@ const scriptedHost = (
             ...(humanOnly ? { humanOnly: true } : undefined),
             ...(launch.to === undefined ? undefined : { to: launch.to })
           })
-        ),
+        }),
         answer === undefined
           ? resolve(
               answerDeferred(launch.step),
@@ -1720,6 +1767,7 @@ export const testLoopTaking =
       settlements: script.childSettlements ?? {},
       questions: new Map(),
       decisions: new Map(),
+      asks: new Map(),
       answers: script.answers ?? {},
       attended: script.attended === true,
       fullAuto: script.fullAuto === true,
@@ -1776,6 +1824,7 @@ export const testLoopTaking =
             launched,
             runEvents,
             scope,
+            journal,
             holding
           )
 

@@ -197,7 +197,8 @@
             "name": "project"
           },
           "runs": [],
-          "taskChanges": []
+          "taskChanges": [],
+          "newestFirst": true
         }
       },
       "pipeline_status/pipeline/1": {
@@ -298,9 +299,7 @@
       },
       "task_criteria/criteria/1": {
         "_tag": "Success",
-        "value": {
-          "acceptanceCriteria": []
-        }
+        "value": {}
       },
       "run_file_room/room/1": {
         "_tag": "Success",
@@ -623,105 +622,6 @@
           "memoryId": "memory-lesson-1"
         }
       },
-      "release_backlog/backlog-released/1": {
-        "_tag": "Success",
-        "value": {
-          "released": []
-        }
-      },
-      "open_question/asked/1": {
-        "_tag": "Success",
-        "value": {
-          "questionId": "test-question/asked",
-          "runId": "test-run"
-        }
-      },
-      "withdraw_question/question-withdrawn/1": {
-        "_tag": "Success",
-        "value": {
-          "questionId": "test-question/asked",
-          "withdrawn": true
-        }
-      },
-      "record_measure/measured/1": {
-        "_tag": "Success",
-        "value": {
-          "at": "1970-01-01T00:00:00.000Z",
-          "recordedAt": "1970-01-01T00:00:00.000Z"
-        }
-      },
-      "start_child/child/1": {
-        "_tag": "Success",
-        "value": {
-          "runId": "test-child/child",
-          "parentRunId": "test-run"
-        }
-      },
-      "pause_child/held/1": {
-        "_tag": "Success",
-        "value": {
-          "runId": "test-child/child",
-          "loop": "build",
-          "step": "child",
-          "status": "running",
-          "paused": true
-        }
-      },
-      "resume_child/released/1": {
-        "_tag": "Success",
-        "value": {
-          "runId": "test-child/child",
-          "loop": "build",
-          "step": "child",
-          "status": "running",
-          "paused": false
-        }
-      },
-      "child_runs/children/1": {
-        "_tag": "Success",
-        "value": {
-          "children": [
-            {
-              "runId": "test-child/child",
-              "loop": "build",
-              "step": "child",
-              "status": "running",
-              "paused": false
-            }
-          ]
-        }
-      },
-      "stop_child/stopped/1": {
-        "_tag": "Success",
-        "value": {
-          "runId": "test-child/child",
-          "loop": "build",
-          "step": "child",
-          "status": "canceled",
-          "paused": false
-        }
-      },
-      "start_run/start-run/1": {
-        "_tag": "Success",
-        "value": {
-          "runId": "test-started/plan/start-run",
-          "status": "running",
-          "startedByRunId": "test-run"
-        }
-      },
-      "run_result/run-result/1": {
-        "_tag": "Success",
-        "value": {
-          "runId": "test-started/plan/start-run",
-          "loop": "plan",
-          "status": "running",
-          "startedByRunId": "test-run"
-        }
-      },
-      "run_artifact/run-artifact/1": {
-        "_tag": "Success",
-        "value": {}
-      },
       "file_kitman_bug/bug-filed/1": {
         "_tag": "Success",
         "value": {
@@ -759,6 +659,119 @@
           "unparked": [],
           "withoutPickup": []
         }
+      },
+      "release_backlog/backlog-released/1": {
+        "_tag": "Success",
+        "value": {
+          "released": []
+        }
+      },
+      "open_question/asked/1": {
+        "_tag": "Success",
+        "value": {
+          "questionId": "test-question/asked",
+          "runId": "test-run"
+        }
+      },
+      "withdraw_question/question-withdrawn/1": {
+        "_tag": "Success",
+        "value": {
+          "questionId": "test-question/asked",
+          "withdrawn": true
+        }
+      },
+      "open_question/asked-to-withdraw/1": {
+        "_tag": "Success",
+        "value": {
+          "questionId": "test-question/asked-to-withdraw",
+          "runId": "test-run"
+        }
+      },
+      "withdraw/withdraw:asked-to-withdraw/1": {
+        "_tag": "Success",
+        "value": {
+          "name": "asked-to-withdraw",
+          "withdrawn": true
+        }
+      },
+      "record_measure/measured/1": {
+        "_tag": "Success",
+        "value": {
+          "at": "1970-01-01T00:00:00.000Z",
+          "recordedAt": "1970-01-01T00:00:00.000Z"
+        }
+      },
+      "start_child/child/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-child/build/child",
+          "parentRunId": "test-run"
+        }
+      },
+      "pause_child/held/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-child/build/child",
+          "loop": "build",
+          "step": "child",
+          "status": "running",
+          "paused": true
+        }
+      },
+      "resume_child/released/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-child/build/child",
+          "loop": "build",
+          "step": "child",
+          "status": "running",
+          "paused": false
+        }
+      },
+      "child_runs/children/1": {
+        "_tag": "Success",
+        "value": {
+          "children": [
+            {
+              "runId": "test-child/build/child",
+              "loop": "build",
+              "step": "child",
+              "status": "running",
+              "paused": false
+            }
+          ]
+        }
+      },
+      "stop_child/stopped/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-child/build/child",
+          "loop": "build",
+          "step": "child",
+          "status": "canceled",
+          "paused": false
+        }
+      },
+      "start_run/start-run/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-started/plan/start-run",
+          "status": "running",
+          "startedByRunId": "test-run"
+        }
+      },
+      "run_result/run-result/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-started/plan/start-run",
+          "loop": "plan",
+          "status": "running",
+          "startedByRunId": "test-run"
+        }
+      },
+      "run_artifact/run-artifact/1": {
+        "_tag": "Success",
+        "value": {}
       }
     },
     "deferreds": {}
@@ -863,7 +876,8 @@
         "name": "project"
       },
       "runs": [],
-      "taskChanges": []
+      "taskChanges": [],
+      "newestFirst": true
     },
     "pipeline": {
       "head": "head",
@@ -925,9 +939,7 @@
       "revision": "merged-change-request-1",
       "tasks": []
     },
-    "criteria": {
-      "acceptanceCriteria": []
-    },
+    "criteria": {},
     "room": {
       "files": 199
     },
@@ -1141,69 +1153,6 @@
       "status": "proposed",
       "memoryId": "memory-lesson-1"
     },
-    "backlogReleased": {
-      "released": []
-    },
-    "asked": {
-      "questionId": "test-question/asked",
-      "runId": "test-run"
-    },
-    "questionWithdrawn": {
-      "questionId": "test-question/asked",
-      "withdrawn": true
-    },
-    "measured": {
-      "at": "1970-01-01T00:00:00.000Z",
-      "recordedAt": "1970-01-01T00:00:00.000Z"
-    },
-    "child": {
-      "held": {
-        "runId": "test-child/child",
-        "loop": "build",
-        "step": "child",
-        "status": "running",
-        "paused": true
-      },
-      "released": {
-        "runId": "test-child/child",
-        "loop": "build",
-        "step": "child",
-        "status": "running",
-        "paused": false
-      },
-      "listed": {
-        "children": [
-          {
-            "runId": "test-child/child",
-            "loop": "build",
-            "step": "child",
-            "status": "running",
-            "paused": false
-          }
-        ]
-      },
-      "stopped": {
-        "runId": "test-child/child",
-        "loop": "build",
-        "step": "child",
-        "status": "canceled",
-        "paused": false
-      }
-    },
-    "started": {
-      "started": {
-        "runId": "test-started/plan/start-run",
-        "status": "running",
-        "startedByRunId": "test-run"
-      },
-      "result": {
-        "runId": "test-started/plan/start-run",
-        "loop": "plan",
-        "status": "running",
-        "startedByRunId": "test-run"
-      },
-      "artifact": {}
-    },
     "bugFiled": {
       "blockerTaskId": "kitman-bug:mission",
       "blockerTaskKey": "kitman-bug:mission",
@@ -1226,951 +1175,463 @@
     "unparked": {
       "unparked": [],
       "withoutPickup": []
-    }
-  },
-  "steps": [
-    {
-      "name": "screenshot",
-      "kind": "file",
-      "status": "succeeded",
-      "result": {
-        "id": "file-screenshot"
-      }
     },
-    {
-      "name": "findings",
-      "kind": "artifact",
-      "status": "succeeded",
-      "result": {
-        "artifactId": "Findings"
-      }
+    "backlogReleased": {
+      "released": []
     },
-    {
-      "name": "open",
-      "kind": "change_request",
-      "status": "succeeded",
-      "result": {
-        "id": "change-request-1",
-        "number": "1",
-        "url": "test://change-requests/1"
-      }
+    "asked": {
+      "questionId": "test-question/asked",
+      "runId": "test-run"
     },
-    {
-      "name": "started",
-      "kind": "write_back",
-      "status": "succeeded"
+    "questionWithdrawn": {
+      "questionId": "test-question/asked",
+      "withdrawn": true
     },
-    {
-      "name": "summary",
-      "kind": "note",
-      "status": "succeeded"
+    "askedToWithdraw": {
+      "questionId": "test-question/asked-to-withdraw",
+      "runId": "test-run"
     },
-    {
-      "name": "comment",
-      "kind": "comment",
-      "status": "succeeded"
+    "askWithdrawn": {
+      "name": "asked-to-withdraw",
+      "withdrawn": true
     },
-    {
-      "name": "page",
-      "kind": "page_sections",
-      "status": "succeeded",
-      "result": {
-        "page": false
-      }
+    "measured": {
+      "at": "1970-01-01T00:00:00.000Z",
+      "recordedAt": "1970-01-01T00:00:00.000Z"
     },
-    {
-      "name": "tasks",
-      "kind": "create_tasks",
-      "status": "succeeded",
-      "result": {
-        "tasks": [
-          {
-            "key": "api",
-            "taskId": "task-api"
-          }
-        ]
-      }
-    },
-    {
-      "name": "alert",
-      "kind": "create_tasks",
-      "status": "succeeded",
-      "result": {
-        "taskId": "task-alert",
-        "created": true
-      }
-    },
-    {
-      "name": "integration",
-      "kind": "branch",
-      "status": "succeeded",
-      "result": {
-        "repoBindingId": "repo",
-        "branch": "kitman/run/integration",
-        "revision": "integration-head",
-        "created": true
-      }
-    },
-    {
-      "name": "cut",
-      "kind": "branch",
-      "status": "succeeded",
-      "result": {
-        "repoBindingId": "repo",
-        "branch": "release/1.0",
-        "revision": "release/1.0-head",
-        "created": true
-      }
-    },
-    {
-      "name": "deliver",
-      "kind": "change_request",
-      "status": "succeeded",
-      "result": {
-        "status": "open",
-        "id": "change-request-2",
-        "number": "2",
-        "url": "test://change-requests/2",
-        "opened": true
-      }
-    },
-    {
-      "name": "base",
-      "kind": "integration_branch",
-      "status": "succeeded",
-      "result": {
-        "repoBindingId": "repo",
-        "branch": "base",
-        "revision": "integration-head",
-        "created": true
-      }
-    },
-    {
-      "name": "merge",
-      "kind": "merge_change_request",
-      "status": "succeeded",
-      "result": {
-        "status": "merged",
-        "revision": "merged-change-request-1"
-      }
-    },
-    {
-      "name": "approve",
-      "kind": "approve_change_request",
-      "status": "succeeded",
-      "result": {
-        "approved": true,
-        "reviewId": "review-change-request-1"
-      }
-    },
-    {
-      "name": "close",
-      "kind": "close_change_request",
-      "status": "succeeded",
-      "result": {
-        "closed": true
-      }
-    },
-    {
-      "name": "discarded",
-      "kind": "discard_branch",
-      "status": "succeeded",
-      "result": {
-        "deleted": true
-      }
-    },
-    {
-      "name": "branchChecks",
-      "kind": "branch_pipeline",
-      "status": "succeeded",
-      "result": {
-        "head": "branch-head",
-        "status": "none",
-        "jobs": []
-      }
-    },
-    {
-      "name": "queue",
-      "kind": "merge_queue",
-      "status": "succeeded",
-      "result": {
-        "available": false,
-        "queued": false
-      }
-    },
-    {
-      "name": "enqueued",
-      "kind": "enqueue_change_request",
-      "status": "succeeded",
-      "result": {
-        "status": "queued"
-      }
-    },
-    {
-      "name": "dequeued",
-      "kind": "dequeue_change_request",
-      "status": "succeeded",
-      "result": {
-        "status": "dequeued"
-      }
-    },
-    {
-      "name": "rerun",
-      "kind": "rerun_pipeline",
-      "status": "succeeded",
-      "result": {
-        "head": "head",
-        "pipelines": 1
-      }
-    },
-    {
-      "name": "report",
-      "kind": "report_pipeline",
-      "status": "succeeded",
-      "result": {
-        "head": "head",
-        "status": "success"
-      }
-    },
-    {
-      "name": "release",
-      "kind": "release",
-      "status": "succeeded",
-      "result": {
-        "tag": "1.0.0",
-        "revision": "base-head",
-        "url": "test://releases/1.0.0"
-      }
-    },
-    {
-      "name": "adopted",
-      "kind": "record_release",
-      "status": "succeeded",
-      "result": {
-        "tag": "0.9.0",
-        "revision": "hand-tagged"
-      }
-    },
-    {
-      "name": "transcripts",
-      "kind": "transcripts",
-      "status": "succeeded",
-      "result": {
-        "runs": []
-      }
-    },
-    {
-      "name": "propose",
-      "kind": "propose",
-      "status": "succeeded",
-      "result": {
-        "kind": "memory",
-        "id": "memory-propose"
-      }
-    },
-    {
-      "name": "project",
-      "kind": "project_activity",
-      "status": "succeeded",
-      "result": {
-        "mission": {
-          "id": "project",
-          "name": "project"
-        },
-        "runs": [],
-        "taskChanges": []
-      }
-    },
-    {
-      "name": "pipeline",
-      "kind": "pipeline_status",
-      "status": "succeeded",
-      "result": {
-        "head": "head",
-        "status": "success",
-        "source": "forge",
-        "jobs": [],
-        "sourceBranch": "change",
-        "targetBranch": "main"
-      }
-    },
-    {
-      "name": "threads",
-      "kind": "review_threads",
-      "status": "succeeded",
-      "result": {
-        "threads": []
-      }
-    },
-    {
-      "name": "open-change-requests",
-      "kind": "open_change_requests",
-      "status": "succeeded",
-      "result": {
-        "changeRequests": []
-      }
-    },
-    {
-      "name": "own",
-      "kind": "own_change_requests",
-      "status": "succeeded",
-      "result": {
-        "changeRequests": []
-      }
-    },
-    {
-      "name": "draft",
-      "kind": "draft_update",
-      "status": "succeeded",
-      "result": {
-        "id": "draft-draft"
-      }
-    },
-    {
-      "name": "loops",
-      "kind": "callable_loops",
-      "status": "succeeded",
-      "result": {
-        "loops": []
-      }
-    },
-    {
-      "name": "deployed",
-      "kind": "record_deploy",
-      "status": "succeeded",
-      "result": {
-        "id": "deploy-1",
-        "target": "production",
-        "tag": "1.0.0",
-        "status": "deployed",
-        "deployedAt": "2026-01-01T00:01:00.000Z"
-      }
-    },
-    {
-      "name": "production",
-      "kind": "deploy_target",
-      "status": "succeeded",
-      "result": {
-        "target": "production",
-        "running": {
-          "tag": "1.0.0",
-          "since": "2026-01-01T00:01:00.000Z"
-        }
-      }
-    },
-    {
-      "name": "original",
-      "kind": "merged_change_request",
-      "status": "succeeded",
-      "result": {
-        "id": "merged",
-        "reference": "!1",
-        "title": "Change",
-        "url": "test://change-requests/1",
-        "mergeRevision": "merged-merged",
-        "status": "merged",
-        "targetBranch": "main",
-        "tasks": [],
-        "releases": [],
-        "later": []
-      }
-    },
-    {
-      "name": "live",
-      "kind": "live_branches",
-      "status": "succeeded",
-      "result": {
-        "branches": []
-      }
-    },
-    {
-      "name": "line",
-      "kind": "claim_offers",
-      "status": "succeeded",
-      "result": {
-        "waiting": []
-      }
-    },
-    {
-      "name": "reverted",
-      "kind": "record_revert",
-      "status": "succeeded",
-      "result": {
-        "revertedAt": "2026-01-01T00:00:00.000Z",
-        "revision": "merged-change-request-1",
-        "tasks": []
-      }
-    },
-    {
-      "name": "criteria",
-      "kind": "task_criteria",
-      "status": "succeeded",
-      "result": {
-        "acceptanceCriteria": []
-      }
-    },
-    {
-      "name": "room",
-      "kind": "run_file_room",
-      "status": "succeeded",
-      "result": {
-        "files": 199
-      }
-    },
-    {
-      "name": "split",
-      "kind": "task_split",
-      "status": "succeeded",
-      "result": {}
-    },
-    {
-      "name": "pm-standing",
-      "kind": "pm_standing",
-      "status": "succeeded",
-      "result": {
-        "driven": false
-      }
-    },
-    {
-      "name": "blockers",
-      "kind": "blockers_in_base",
-      "status": "succeeded",
-      "result": {
-        "status": "none"
-      }
-    },
-    {
-      "name": "proposal",
-      "kind": "proposal",
-      "status": "succeeded",
-      "result": {
-        "proposalId": "proposal-1",
-        "visionId": "vision",
-        "status": "applied",
-        "revision": 1,
-        "mission": {
-          "name": "Mission",
-          "promise": "Its Promise.",
-          "scope": {
-            "in": [],
-            "out": []
-          },
-          "rationale": "Its rationale.",
-          "measureIds": [],
-          "rank": 1,
-          "teamId": "team"
-        }
-      }
-    },
-    {
-      "name": "events",
-      "kind": "next_events",
-      "status": "succeeded",
-      "result": {
-        "events": [],
-        "cursor": 0
-      }
-    },
-    {
-      "name": "missions",
-      "kind": "list_missions",
-      "status": "succeeded",
-      "result": {
-        "missions": [],
-        "cursor": 0
-      }
-    },
-    {
-      "name": "mission",
-      "kind": "get_mission",
-      "status": "succeeded",
-      "result": {
-        "id": "mission",
-        "name": "mission",
-        "status": "active",
-        "gateReady": false,
-        "may": {
-          "updateTargetDate": false,
-          "moveGateToPickup": false
-        }
-      }
-    },
-    {
-      "name": "mission-standing",
-      "kind": "mission_standing",
-      "status": "succeeded",
-      "result": {
-        "at": "1970-01-01T00:00:00.000Z",
-        "status": "active",
-        "openTasks": 0,
-        "parked": [],
-        "leadTimes": {},
-        "reported": {
-          "updateId": "update",
-          "health": "on_track"
-        }
-      }
-    },
-    {
-      "name": "mission-work",
-      "kind": "mission_work",
-      "status": "succeeded",
-      "result": {
-        "tasks": [],
-        "milestones": []
-      }
-    },
-    {
-      "name": "date-moved",
-      "kind": "move_target_date",
-      "status": "succeeded",
-      "result": {
-        "_tag": "Moved",
-        "targetDate": "1970-01-01"
-      }
-    },
-    {
-      "name": "claimed",
-      "kind": "claim_mission_pm",
-      "status": "succeeded",
-      "result": {
-        "_tag": "Claimed"
-      }
-    },
-    {
-      "name": "unclaimed",
-      "kind": "release_mission_pm",
-      "status": "succeeded",
-      "result": {
-        "released": true
-      }
-    },
-    {
-      "name": "recovered",
-      "kind": "recover_run",
-      "status": "succeeded",
-      "result": {
-        "outcome": "recovered"
-      }
-    },
-    {
-      "name": "retried",
-      "kind": "retry_run",
-      "status": "succeeded",
-      "result": {
-        "runId": "build-run",
-        "attempt": 2
-      }
-    },
-    {
-      "name": "pm-run",
-      "kind": "pm_run_of",
-      "status": "succeeded",
-      "result": {
-        "pm": false
-      }
-    },
-    {
-      "name": "pm-answered",
-      "kind": "pm_answer",
-      "status": "succeeded",
-      "result": {
-        "questionId": "question"
-      }
-    },
-    {
-      "name": "handed-on",
-      "kind": "hand_on",
-      "status": "succeeded",
-      "result": {
-        "questionId": "question"
-      }
-    },
-    {
-      "name": "passed",
-      "kind": "pass_turn",
-      "status": "succeeded",
-      "result": {
-        "questionId": "question"
-      }
-    },
-    {
-      "name": "question-grounds",
-      "kind": "pm_question_grounds",
-      "status": "succeeded",
-      "result": {
-        "question": {
-          "id": "question",
-          "prompt": "question"
-        },
-        "run": {
-          "id": "run",
-          "loop": "build",
-          "steps": []
-        },
-        "mission": {
-          "id": "mission",
-          "name": "mission"
-        }
-      }
-    },
-    {
-      "name": "caught-up",
-      "kind": "mission_catch_up",
-      "status": "succeeded",
-      "result": {
-        "failedRuns": [],
-        "openQuestions": []
-      }
-    },
-    {
-      "name": "standing",
-      "kind": "failure_standing",
-      "status": "succeeded",
-      "result": {
-        "needed": true
-      }
-    },
-    {
-      "name": "shape-vision",
-      "kind": "proposal_grounds",
-      "status": "succeeded",
-      "result": {
-        "vision": {
-          "id": "vision",
-          "name": "vision",
-          "status": "planned"
-        },
-        "measures": [],
-        "missions": [],
-        "proposals": [],
-        "at": "1970-01-01T00:00:00.000Z"
-      }
-    },
-    {
-      "name": "converse-grounds",
-      "kind": "pm_conversation_grounds",
-      "status": "succeeded",
-      "result": {
-        "_tag": "Vision",
-        "vision": {
-          "id": "vision",
-          "name": "vision",
-          "status": "active"
-        },
-        "measures": [],
-        "memories": [],
-        "pm": {
-          "state": "off",
-          "actions": []
-        },
-        "proposals": []
-      }
-    },
-    {
-      "name": "propose-mission",
-      "kind": "propose_mission",
-      "status": "succeeded",
-      "result": {
-        "proposalId": "proposal:Faster builds",
-        "revision": 1,
-        "revised": false
-      }
-    },
-    {
-      "name": "revise-proposal",
-      "kind": "revise_mission_proposal",
-      "status": "succeeded",
-      "result": {
-        "proposalId": "proposal-1",
-        "revision": 2,
-        "revised": true
-      }
-    },
-    {
-      "name": "withdraw-proposal",
-      "kind": "withdraw_mission_proposal",
-      "status": "succeeded",
-      "result": {
-        "proposalId": "proposal-1",
-        "withdrawn": true
-      }
-    },
-    {
-      "name": "record-shape",
-      "kind": "record_proposal_round",
-      "status": "succeeded",
-      "result": {
-        "recorded": true
-      }
-    },
-    {
-      "name": "gate",
-      "kind": "start_gate",
-      "status": "succeeded",
-      "result": {
-        "_tag": "Started",
-        "taskId": "gate:mission",
-        "stateId": "pickup"
-      }
-    },
-    {
-      "name": "activate",
-      "kind": "activate_mission",
-      "status": "succeeded",
-      "result": {
-        "missionId": "mission",
-        "activated": true
-      }
-    },
-    {
-      "name": "parked",
-      "kind": "park_task",
-      "status": "succeeded",
-      "result": {
-        "taskId": "task",
-        "stateId": "backlog"
-      }
-    },
-    {
-      "name": "diagnosis",
-      "kind": "diagnosis_grounds",
-      "status": "succeeded",
-      "result": {
-        "task": {
-          "id": "task",
-          "key": "task",
-          "title": "task",
-          "acceptanceCriteria": [],
-          "labels": [],
-          "requestedByPerson": false,
-          "closed": false,
-          "parked": false
-        },
-        "mission": {
-          "id": "mission",
-          "name": "mission",
-          "outOfScope": []
-        },
-        "runs": []
-      }
-    },
-    {
-      "name": "narrowed",
-      "kind": "narrow_task",
-      "status": "succeeded",
-      "result": {
-        "taskId": "task"
-      }
-    },
-    {
-      "name": "idle-stopped",
-      "kind": "stop_idle_run",
-      "status": "succeeded",
-      "result": {
-        "outcome": "stopped"
-      }
-    },
-    {
-      "name": "landing",
-      "kind": "landing_grounds",
-      "status": "succeeded",
-      "result": {
-        "readAt": "2026-01-01T00:00:00.000Z",
-        "head": "head-of-change-request",
-        "baseHead": "base-of-change-request",
-        "behind": false,
-        "runnerVersions": {
-          "oldest": "0.1.0",
-          "newest": "0.1.0"
-        },
-        "blocker": {
-          "taskId": "blocker",
-          "done": false,
-          "closed": false,
-          "parked": false
-        }
-      }
-    },
-    {
-      "name": "lesson",
-      "kind": "propose_lesson",
-      "status": "succeeded",
-      "result": {
-        "status": "proposed",
-        "memoryId": "memory-lesson-1"
-      }
-    },
-    {
-      "name": "bug-filed",
-      "kind": "file_kitman_bug",
-      "status": "succeeded",
-      "result": {
-        "blockerTaskId": "kitman-bug:mission",
-        "blockerTaskKey": "kitman-bug:mission",
-        "errorClass": "unknown",
-        "created": true,
-        "sending": "agent"
-      }
-    },
-    {
-      "name": "bug-sent",
-      "kind": "send_kitman_bug",
-      "status": "succeeded",
-      "result": {
-        "feedbackId": "feedback:blocker",
-        "fixed": false
-      }
-    },
-    {
-      "name": "bug-confirmed",
-      "kind": "confirm_kitman_bug",
-      "status": "succeeded",
-      "result": {
-        "questionId": "test-question/bug-confirmed",
-        "runId": "test-run"
-      }
-    },
-    {
-      "name": "blocked",
-      "kind": "block_on_feedback",
-      "status": "succeeded",
-      "result": {
-        "feedbackId": "feedback",
-        "fixed": false
-      }
-    },
-    {
-      "name": "unparked",
-      "kind": "unpark_tasks",
-      "status": "succeeded",
-      "result": {
-        "unparked": [],
-        "withoutPickup": []
-      }
-    },
-    {
-      "name": "backlog-released",
-      "kind": "release_backlog",
-      "status": "succeeded",
-      "result": {
-        "released": []
-      }
-    },
-    {
-      "name": "asked",
-      "kind": "open_question",
-      "status": "succeeded",
-      "result": {
-        "questionId": "test-question/asked",
-        "runId": "test-run"
-      }
-    },
-    {
-      "name": "question-withdrawn",
-      "kind": "withdraw_question",
-      "status": "succeeded",
-      "result": {
-        "questionId": "test-question/asked",
-        "withdrawn": true
-      }
-    },
-    {
-      "name": "measured",
-      "kind": "record_measure",
-      "status": "succeeded",
-      "result": {
-        "at": "1970-01-01T00:00:00.000Z",
-        "recordedAt": "1970-01-01T00:00:00.000Z"
-      }
-    },
-    {
-      "name": "child",
-      "kind": "start_child",
-      "status": "succeeded",
-      "result": {
-        "runId": "test-child/child",
-        "parentRunId": "test-run"
-      }
-    },
-    {
-      "name": "held",
-      "kind": "pause_child",
-      "status": "succeeded",
-      "result": {
-        "runId": "test-child/child",
+    "child": {
+      "held": {
+        "runId": "test-child/build/child",
         "loop": "build",
         "step": "child",
         "status": "running",
         "paused": true
-      }
-    },
-    {
-      "name": "released",
-      "kind": "resume_child",
-      "status": "succeeded",
-      "result": {
-        "runId": "test-child/child",
+      },
+      "released": {
+        "runId": "test-child/build/child",
         "loop": "build",
         "step": "child",
         "status": "running",
         "paused": false
-      }
-    },
-    {
-      "name": "children",
-      "kind": "child_runs",
-      "status": "succeeded",
-      "result": {
+      },
+      "listed": {
         "children": [
           {
-            "runId": "test-child/child",
+            "runId": "test-child/build/child",
             "loop": "build",
             "step": "child",
             "status": "running",
             "paused": false
           }
         ]
-      }
-    },
-    {
-      "name": "stopped",
-      "kind": "stop_child",
-      "status": "succeeded",
-      "result": {
-        "runId": "test-child/child",
+      },
+      "stopped": {
+        "runId": "test-child/build/child",
         "loop": "build",
         "step": "child",
         "status": "canceled",
         "paused": false
       }
     },
-    {
-      "name": "start-run",
-      "kind": "start_run",
-      "status": "succeeded",
-      "result": {
+    "started": {
+      "started": {
         "runId": "test-started/plan/start-run",
         "status": "running",
         "startedByRunId": "test-run"
-      }
-    },
-    {
-      "name": "run-result",
-      "kind": "run_result",
-      "status": "succeeded",
+      },
       "result": {
         "runId": "test-started/plan/start-run",
         "loop": "plan",
         "status": "running",
         "startedByRunId": "test-run"
-      }
+      },
+      "artifact": {}
+    }
+  },
+  "steps": [
+    {
+      "name": "screenshot",
+      "kind": "file"
+    },
+    {
+      "name": "findings",
+      "kind": "artifact"
+    },
+    {
+      "name": "open",
+      "kind": "change_request"
+    },
+    {
+      "name": "started",
+      "kind": "write_back"
+    },
+    {
+      "name": "summary",
+      "kind": "note"
+    },
+    {
+      "name": "comment",
+      "kind": "comment"
+    },
+    {
+      "name": "page",
+      "kind": "page_sections"
+    },
+    {
+      "name": "tasks",
+      "kind": "create_tasks"
+    },
+    {
+      "name": "alert",
+      "kind": "create_tasks"
+    },
+    {
+      "name": "integration",
+      "kind": "branch"
+    },
+    {
+      "name": "cut",
+      "kind": "branch"
+    },
+    {
+      "name": "deliver",
+      "kind": "change_request"
+    },
+    {
+      "name": "base",
+      "kind": "integration_branch"
+    },
+    {
+      "name": "merge",
+      "kind": "merge_change_request"
+    },
+    {
+      "name": "approve",
+      "kind": "approve_change_request"
+    },
+    {
+      "name": "close",
+      "kind": "close_change_request"
+    },
+    {
+      "name": "discarded",
+      "kind": "discard_branch"
+    },
+    {
+      "name": "branchChecks",
+      "kind": "branch_pipeline"
+    },
+    {
+      "name": "queue",
+      "kind": "merge_queue"
+    },
+    {
+      "name": "enqueued",
+      "kind": "enqueue_change_request"
+    },
+    {
+      "name": "dequeued",
+      "kind": "dequeue_change_request"
+    },
+    {
+      "name": "rerun",
+      "kind": "rerun_pipeline"
+    },
+    {
+      "name": "report",
+      "kind": "report_pipeline"
+    },
+    {
+      "name": "release",
+      "kind": "release"
+    },
+    {
+      "name": "adopted",
+      "kind": "record_release"
+    },
+    {
+      "name": "transcripts",
+      "kind": "transcripts"
+    },
+    {
+      "name": "propose",
+      "kind": "propose"
+    },
+    {
+      "name": "project",
+      "kind": "project_activity"
+    },
+    {
+      "name": "pipeline",
+      "kind": "pipeline_status"
+    },
+    {
+      "name": "threads",
+      "kind": "review_threads"
+    },
+    {
+      "name": "open-change-requests",
+      "kind": "open_change_requests"
+    },
+    {
+      "name": "own",
+      "kind": "own_change_requests"
+    },
+    {
+      "name": "draft",
+      "kind": "draft_update"
+    },
+    {
+      "name": "loops",
+      "kind": "callable_loops"
+    },
+    {
+      "name": "deployed",
+      "kind": "record_deploy"
+    },
+    {
+      "name": "production",
+      "kind": "deploy_target"
+    },
+    {
+      "name": "original",
+      "kind": "merged_change_request"
+    },
+    {
+      "name": "live",
+      "kind": "live_branches"
+    },
+    {
+      "name": "line",
+      "kind": "claim_offers"
+    },
+    {
+      "name": "reverted",
+      "kind": "record_revert"
+    },
+    {
+      "name": "criteria",
+      "kind": "task_criteria"
+    },
+    {
+      "name": "room",
+      "kind": "run_file_room"
+    },
+    {
+      "name": "split",
+      "kind": "task_split"
+    },
+    {
+      "name": "pm-standing",
+      "kind": "pm_standing"
+    },
+    {
+      "name": "blockers",
+      "kind": "blockers_in_base"
+    },
+    {
+      "name": "proposal",
+      "kind": "proposal"
+    },
+    {
+      "name": "events",
+      "kind": "next_events"
+    },
+    {
+      "name": "missions",
+      "kind": "list_missions"
+    },
+    {
+      "name": "mission",
+      "kind": "get_mission"
+    },
+    {
+      "name": "mission-standing",
+      "kind": "mission_standing"
+    },
+    {
+      "name": "mission-work",
+      "kind": "mission_work"
+    },
+    {
+      "name": "date-moved",
+      "kind": "move_target_date"
+    },
+    {
+      "name": "claimed",
+      "kind": "claim_mission_pm"
+    },
+    {
+      "name": "unclaimed",
+      "kind": "release_mission_pm"
+    },
+    {
+      "name": "recovered",
+      "kind": "recover_run"
+    },
+    {
+      "name": "retried",
+      "kind": "retry_run"
+    },
+    {
+      "name": "pm-run",
+      "kind": "pm_run_of"
+    },
+    {
+      "name": "pm-answered",
+      "kind": "pm_answer"
+    },
+    {
+      "name": "handed-on",
+      "kind": "hand_on"
+    },
+    {
+      "name": "passed",
+      "kind": "pass_turn"
+    },
+    {
+      "name": "question-grounds",
+      "kind": "pm_question_grounds"
+    },
+    {
+      "name": "caught-up",
+      "kind": "mission_catch_up"
+    },
+    {
+      "name": "standing",
+      "kind": "failure_standing"
+    },
+    {
+      "name": "shape-vision",
+      "kind": "proposal_grounds"
+    },
+    {
+      "name": "converse-grounds",
+      "kind": "pm_conversation_grounds"
+    },
+    {
+      "name": "propose-mission",
+      "kind": "propose_mission"
+    },
+    {
+      "name": "revise-proposal",
+      "kind": "revise_mission_proposal"
+    },
+    {
+      "name": "withdraw-proposal",
+      "kind": "withdraw_mission_proposal"
+    },
+    {
+      "name": "record-shape",
+      "kind": "record_proposal_round"
+    },
+    {
+      "name": "gate",
+      "kind": "start_gate"
+    },
+    {
+      "name": "activate",
+      "kind": "activate_mission"
+    },
+    {
+      "name": "parked",
+      "kind": "park_task"
+    },
+    {
+      "name": "diagnosis",
+      "kind": "diagnosis_grounds"
+    },
+    {
+      "name": "narrowed",
+      "kind": "narrow_task"
+    },
+    {
+      "name": "idle-stopped",
+      "kind": "stop_idle_run"
+    },
+    {
+      "name": "landing",
+      "kind": "landing_grounds"
+    },
+    {
+      "name": "lesson",
+      "kind": "propose_lesson"
+    },
+    {
+      "name": "bug-filed",
+      "kind": "file_kitman_bug"
+    },
+    {
+      "name": "bug-sent",
+      "kind": "send_kitman_bug"
+    },
+    {
+      "name": "bug-confirmed",
+      "kind": "confirm_kitman_bug"
+    },
+    {
+      "name": "blocked",
+      "kind": "block_on_feedback"
+    },
+    {
+      "name": "unparked",
+      "kind": "unpark_tasks"
+    },
+    {
+      "name": "backlog-released",
+      "kind": "release_backlog"
+    },
+    {
+      "name": "asked",
+      "kind": "open_question"
+    },
+    {
+      "name": "question-withdrawn",
+      "kind": "withdraw_question"
+    },
+    {
+      "name": "asked-to-withdraw",
+      "kind": "open_question"
+    },
+    {
+      "name": "withdraw:asked-to-withdraw",
+      "kind": "withdraw"
+    },
+    {
+      "name": "measured",
+      "kind": "record_measure"
+    },
+    {
+      "name": "child",
+      "kind": "start_child"
+    },
+    {
+      "name": "held",
+      "kind": "pause_child"
+    },
+    {
+      "name": "released",
+      "kind": "resume_child"
+    },
+    {
+      "name": "children",
+      "kind": "child_runs"
+    },
+    {
+      "name": "stopped",
+      "kind": "stop_child"
+    },
+    {
+      "name": "start-run",
+      "kind": "start_run"
+    },
+    {
+      "name": "run-result",
+      "kind": "run_result"
     },
     {
       "name": "run-artifact",
-      "kind": "run_artifact",
-      "status": "succeeded",
-      "result": {}
+      "kind": "run_artifact"
     }
   ]
 }

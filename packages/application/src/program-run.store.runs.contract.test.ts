@@ -559,8 +559,8 @@ contract('ProgramRunStore journal against Postgres', () => {
         const expected = {
           children: { [built.runId]: 'canceled', [kept.runId]: 'running' },
           asked: [
-            { prompt: 'Ship?', status: 'cancelled' },
-            { prompt: 'Which plan?', status: 'cancelled' }
+            { prompt: 'Ship?', status: 'no_longer_needed' },
+            { prompt: 'Which plan?', status: 'no_longer_needed' }
           ],
           verifications: [{ status: 'canceled', unit: 'canceled' }],
           attempts: [
@@ -583,7 +583,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
         expect(resumed).toMatchObject({
           children: { [built.runId]: 'canceled' },
-          asked: [{ status: 'cancelled' }, { status: 'cancelled' }],
+          asked: [{ status: 'no_longer_needed' }, { status: 'no_longer_needed' }],
           verifications: [{ status: 'canceled' }]
         })
         expect(resumed.attempts.filter(attempt => attempt.deferredName === 'agent_work/drafted')).toEqual([

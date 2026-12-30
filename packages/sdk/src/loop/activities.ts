@@ -47,6 +47,7 @@ import {
   OpenQuestionStep,
   questionSettledEvent,
   settleScriptedQuestions,
+  WithdrawStep,
   WithdrawQuestionStep
 } from './open-question'
 
@@ -78,7 +79,7 @@ import {
 
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
 
-export { openQuestion, withdrawQuestion } from './open-question'
+export { openQuestion, withdraw, withdrawQuestion } from './open-question'
 
 export { runArtifact, runResult, startRun } from './started-runs'
 
@@ -2616,6 +2617,7 @@ export const hostSteps = [
   UnparkTasksStep,
   ReleaseBacklogStep,
   OpenQuestionStep,
+  WithdrawStep,
   WithdrawQuestionStep,
   StartChildStep,
   StopChildStep,

@@ -76,6 +76,7 @@ import { sendSteer } from '../steering'
 import { defaultedInput, loopInputProblem } from '../input-defaults'
 import { releaseSetChildStart } from '../release-set-child'
 import { type ProgramLease, type StoreContext, requireGranted, unsettledStatuses } from './shared'
+import { closeReplacedQuestionsIn } from './close-questions'
 
 export interface AdmissionStore {
   /**
@@ -1447,6 +1448,9 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
       })
 
     yield* insertOrchestration(tx, run, now)
+
+    if (input.parent === undefined && input.taskId !== undefined)
+      yield* closeReplacedQuestionsIn(tx, run, input.taskId, now)
     yield* notifyIfNoRunner(tx, run, now)
 
     if (input.taskId !== undefined) yield* resolveTask(input.taskId, ['start_blocked'])

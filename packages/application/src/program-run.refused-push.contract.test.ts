@@ -424,7 +424,7 @@ contract('A push the forge refused for a workflow file, against Postgres', () =>
       yield* run(
         withStore(store => store.completeAgentStep(stepLease(next), { status: 'failed', failureSummary: 'It broke' }))
       )
-      expect((yield* run(asked(claimed))).map(({ status }) => status)).toEqual(['cancelled'])
+      expect((yield* run(asked(claimed))).map(({ status }) => status)).toEqual(['no_longer_needed'])
     })
   )
 })

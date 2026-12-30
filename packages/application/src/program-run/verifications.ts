@@ -2498,7 +2498,7 @@ const cancelHeldQuestion = (tx: Transaction, verificationId: string, now: Date) 
   Effect.gen(function* () {
     const canceled = yield* tx
       .update(questions)
-      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+      .set({ status: 'no_longer_needed', closedBecause: 'run_ended', resolvedAt: now, updatedAt: now })
       .where(and(eq(questions.heldVerificationId, verificationId), eq(questions.status, 'open')))
       .returning({ runId: questions.runId })
 

@@ -201,7 +201,7 @@ export const askAboutRefusedPushIn = (
             eq(questions.refusedPush, 'working'),
             or(
               sql`${questions.answerJson}->>'value' = ${willPush}`,
-              and(ne(questions.status, 'cancelled'), ofStepOf(tx, attempt))
+              and(ne(questions.status, 'no_longer_needed'), ofStepOf(tx, attempt))
             )
           )
         )

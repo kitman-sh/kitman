@@ -112,7 +112,7 @@ const questionState = (status: Question['status']): RunDisplayState => {
     case 'resume_failed':
     case 'expired':
       return 'failed'
-    case 'cancelled':
+    case 'no_longer_needed':
       return 'stopped'
   }
 }

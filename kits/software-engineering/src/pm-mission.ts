@@ -1664,7 +1664,7 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
 
     asked.stalled.delete(settled.questionId)
 
-    if (settled.status === 'canceled') return
+    if (settled.status === 'no_longer_needed') return
 
     const { questionId, answer } = settled
     const { runId, taskId, changeRequestId, missionId } = stalled

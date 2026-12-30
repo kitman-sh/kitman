@@ -1438,6 +1438,12 @@ describe('Runner RPC group', () => {
             answer: { questionId: 'question-1', runId: 'run-1' },
             result: { questionId: 'question-1', runId: 'run-1' }
           },
+          withdraw: {
+            request: { name: 'confirm' },
+            reaches: ['withdrawQuestionByName', { name: 'confirm' }],
+            answer: { name: 'confirm', withdrawn: true },
+            result: { name: 'confirm', withdrawn: true }
+          },
           withdrawQuestion: {
             request: { questionId: 'question-1' },
             reaches: ['withdrawQuestion', { questionId: 'question-1' }],

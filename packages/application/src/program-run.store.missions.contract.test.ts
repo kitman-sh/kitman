@@ -758,7 +758,8 @@ contract('ProgramRunStore journal against Postgres', () => {
               expect(yield* failure(withdraw(leaseOf(yield* run(claimRun(other.id)))))).toBe('not_found')
               expect(yield* run(withdraw(lease))).toEqual({ questionId, withdrawn: true })
               expect(yield* run(withdraw(lease))).toEqual({ questionId, withdrawn: false })
-              expect((yield* run(questionRow(questionId)))?.status).toBe('cancelled')
+              expect((yield* run(questionRow(questionId)))?.status).toBe('no_longer_needed')
+              expect((yield* run(questionRow(questionId)))?.closedBecause).toBe('withdrawn')
 
               const notices = (yield* noticesOf(own.pm.id)).filter(([, kind]) => kind === 'question_waiting')
 
@@ -769,7 +770,7 @@ contract('ProgramRunStore journal against Postgres', () => {
               )
 
               expect(settled.events.map(event => event.data)).toEqual([
-                expect.objectContaining({ questionId, status: 'canceled' })
+                expect.objectContaining({ questionId, status: 'no_longer_needed', closedBecause: 'withdrawn' })
               ])
             })
         )
@@ -802,14 +803,20 @@ contract('ProgramRunStore journal against Postgres', () => {
               )
 
               expect(settled.events.map(event => event.data)).toEqual([
-                { questionId: opened.questionId, runId: own.pm.id, name: 'scope', status: 'canceled' }
+                {
+                  questionId: opened.questionId,
+                  runId: own.pm.id,
+                  name: 'scope',
+                  status: 'no_longer_needed',
+                  closedBecause: 'run_ended'
+                }
               ])
 
               const ofMission = yield* run(
                 readAfter(workLease, 0, { types: [questionSettledEvent], correlate: { missionId: own.missionId } })
               )
 
-              expect(ofMission.events.map(event => event.data.status)).toEqual(['canceled'])
+              expect(ofMission.events.map(event => event.data.status)).toEqual(['no_longer_needed'])
             })
         )
 
@@ -2038,7 +2045,10 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 yield* run(
                   withDb(db =>
-                    db.update(questions).set({ status: 'cancelled' }).where(eq(questions.id, driven.questionId))
+                    db
+                      .update(questions)
+                      .set({ status: 'no_longer_needed', closedBecause: 'withdrawn' })
+                      .where(eq(questions.id, driven.questionId))
                   )
                 )
                 expect(yield* standingOf(driven)).not.toHaveProperty('deadlineAsked')
@@ -3561,7 +3571,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 const replaced = yield* attended.ask
 
                 yield* attended.ask
-                expect((yield* attended.read(replaced.id)).status).toBe('cancelled')
+                expect((yield* attended.read(replaced.id)).status).toBe('no_longer_needed')
                 expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
 
                 yield* run(unattend(driven.pm.id))
@@ -3585,7 +3595,7 @@ contract('ProgramRunStore journal against Postgres', () => {
               const askedBeforeRefusal = yield* refused.ask
 
               yield* refused.refuseOutputs
-              expect((yield* refused.read(askedBeforeRefusal.id)).status).toBe('cancelled')
+              expect((yield* refused.read(askedBeforeRefusal.id)).status).toBe('no_longer_needed')
               expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 1, rated: 0, mine: 0 })
 
               yield* run(unattend(driven.pm.id))
@@ -3594,7 +3604,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
               expect(waited.status).toBe('open')
               expect((yield* unattended.ask).answer).toMatchObject({ byDefault: true })
-              expect((yield* unattended.read(waited.id)).status).toBe('cancelled')
+              expect((yield* unattended.read(waited.id)).status).toBe('no_longer_needed')
               expect(yield* interruptionsOf(driven.visionId)).toEqual({ asked: 2, rated: 0, mine: 0 })
             })
           )

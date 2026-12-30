@@ -333,8 +333,8 @@ export const answerReleaseQuestion = (
 
     const release = { type: 'release' as const, id: failed.runId }
 
-    if (settled.status === 'canceled')
-      return yield* journal('handed_to_lead', release, 'Its Question was canceled before the lead answered')
+    if (settled.status === 'no_longer_needed')
+      return yield* journal('handed_to_lead', release, 'Its Question was closed before the lead answered')
 
     if (settled.answer !== retry)
       return yield* journal('handed_to_lead', release, `The lead answered "${settled.answer}"`)

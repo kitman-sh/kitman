@@ -1873,3 +1873,21 @@ describe("a PM's shape Step", () => {
     }).pipe(Effect.provide(McpPlatformLive))
   )
 })
+
+describe('withdraw_question', () => {
+  it.effect('POSTs to /questions/:questionId/withdraw and returns the closed Question', () =>
+    Effect.gen(function* () {
+      const closed = { id: 'q-1', status: 'no_longer_needed', closedBecause: 'withdrawn' }
+      const { call, requests } = tools(() => Response.json(closed))
+
+      const result = yield* call('withdraw_question', { questionId: 'q-1' })
+
+      expect(result.isError).not.toBe(true)
+      expect(result.structuredContent).toEqual(closed)
+      expect(result.content).toEqual([{ type: 'text', text: 'Question q-1 withdrawn (withdrawn).' }])
+      expect(requests.map(({ method, url }) => [method, new URL(url).pathname])).toEqual([
+        ['POST', '/v1/step-attempts/attempt-1/questions/q-1/withdraw']
+      ])
+    }).pipe(Effect.provide(McpPlatformLive))
+  )
+})

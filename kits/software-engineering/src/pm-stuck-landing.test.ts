@@ -89,7 +89,9 @@ const settled = (step: string, answer?: string) =>
     questionId: `test-question/${step}`,
     runId: 'pm-run',
     name: step,
-    ...(answer === undefined ? { status: 'canceled' } : { status: 'answered', answer, by: 'person' })
+    ...(answer === undefined
+      ? { status: 'no_longer_needed', closedBecause: 'withdrawn' }
+      : { status: 'answered', answer, by: 'person' })
   })
 
 const waitForRunner = decided(unknownKey, { _tag: 'Wait', on: 'runner_update' })

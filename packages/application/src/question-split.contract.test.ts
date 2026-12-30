@@ -843,7 +843,7 @@ contract('An agent Question with a split, against Postgres', () => {
         // Nothing to take and nobody to ask, so the Step ends rather than wait for ever.
         expect(
           yield* askIn(true, { ...named, recommendation: { informationOnly: true, why: 'Only you know it.' } })
-        ).toMatchObject({ status: 'cancelled' })
+        ).toMatchObject({ status: 'no_longer_needed', closedBecause: 'withdrawn' })
       })
     )
   )

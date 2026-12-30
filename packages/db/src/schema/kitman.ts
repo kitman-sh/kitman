@@ -91,6 +91,7 @@ import type {
   ProposalTargetType,
   ProviderAuthRef,
   Question,
+  QuestionClosedReason,
   RepoBindingCredentialRef,
   RepoBindingProvider,
   NetworkHostProposal,
@@ -3049,6 +3050,7 @@ export const questions = pgTable(
     /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
     pmTargetDate: date('pm_target_date', { mode: 'string' }),
     status: text('status').$type<Question['status']>().default('open').notNull(),
+    closedBecause: text('closed_because').$type<QuestionClosedReason>(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),
     resolvedAt: timestamp('resolved_at'),
@@ -3094,7 +3096,11 @@ export const questions = pgTable(
       .where(sql`${table.deferredName} IS NOT NULL`),
     check(
       'questions_status_check',
-      sql`${table.status} IN ('open', 'answered', 'resume_requested', 'resumed', 'resume_failed', 'expired', 'cancelled')`
+      sql`${table.status} IN ('open', 'answered', 'resume_requested', 'resumed', 'resume_failed', 'expired', 'no_longer_needed')`
+    ),
+    check(
+      'questions_closed_because_check',
+      sql`(${table.status} = 'no_longer_needed' AND ${table.closedBecause} IS NOT NULL AND ${table.closedBecause} IN ('run_ended', 'run_replaced', 'withdrawn')) OR (${table.status} <> 'no_longer_needed' AND ${table.closedBecause} IS NULL)`
     ),
     // A Question is in one contract or the other, never mixed.
     check(
