@@ -3153,6 +3153,54 @@ describe('build', () => {
       })
     ))
 
+  it('takes the target branch into a continued branch before its first check (KIT-1711)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const scripted: NonNullable<TestLoopScript['outputs']> = {
+          ...synced,
+          'reproduced/reproduce': { check: regression, summary: 'The earlier Run added it' },
+          'implemented/implement': { ...implemented, criteria: [] },
+          'implemented/criteria': { criteria: [] }
+        }
+
+        const run = yield* testLoop(build, {
+          context: {
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch: 'kitman/KIT-7/run-1',
+              targetBranch: 'main',
+              lastRunId: 'run-1',
+              lastRunStatus: 'failed'
+            }
+          },
+          input: { taskId: 'task-1', outcome: 'bug', land: false },
+          // Merges the target in whichever Step asks for it.
+          outputs: new Proxy(scripted, {
+            get: (outputs, step) => outputs[String(step)] ?? { status: 'merged', settled: [], base: targetHead }
+          }),
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: host().activities
+        })
+
+        const ran = run.steps.map(({ name }) => name)
+        const firstCheck = ran.indexOf(run.verifyLaunches[0]?.step ?? '')
+
+        const mergedBefore = run.agentLaunches.filter(
+          ({ step, mergeTarget }) => mergeTarget === 'main' && ran.indexOf(step) < firstCheck
+        )
+
+        expect(Exit.isSuccess(run.result)).toBe(true)
+        expect(run.verifyLaunches[0]?.step).toBe('reproduced/verify')
+        expect(mergedBefore).toHaveLength(1)
+      })
+    ))
+
   it('runs the checks the agent suggests on a repository with none approved, and labels them in the ChangeRequest', () =>
     Effect.runPromise(
       Effect.gen(function* () {
