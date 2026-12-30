@@ -1,4 +1,4 @@
-import { isSameFailedTest, maxFailedTests } from '@kitman/core/test-report'
+import { isSameFailedTest, maxFailedTests, skippedAndFailed } from '@kitman/core/test-report'
 import { GateProof, VerificationEnvironment } from '@kitman/core/work-unit'
 import * as Schema from 'effect/Schema'
 import type { LoopOutcome } from './define'
@@ -42,7 +42,7 @@ export const EvidenceCheck = Schema.Struct({
       retryFailedTests: Schema.optionalKey(Schema.Array(Schema.String))
     })
   ),
-  /** What a rerun found for tests that skipped on this tree after running on the baseline. */
+  /** What a rerun found for tests that skipped on this tree, new ones or those the baseline ran. */
   skippedRerun: Schema.optionalKey(
     Schema.Struct({
       skippedTests: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -171,10 +171,43 @@ export const failsOn = (
 const joinClauses = (clauses: readonly string[]) =>
   clauses.length <= 1 ? (clauses[0] ?? '') : `${clauses.slice(0, -1).join(', ')} and ${clauses[clauses.length - 1]}`
 
+/** The tests a check skipped on this tree and a rerun failed, and those new ones that never ran. */
+export const skippedTestsRerun = (check: Pick<EvidenceCheck, 'newNotRun' | 'skippedRerun'>) => {
+  const newNotRun = check.newNotRun ?? []
+  const failedTests = check.skippedRerun?.failedTests ?? []
+  const failed = skippedAndFailed(newNotRun, failedTests)
+  const failedIds = new Set(failed.map(({ id }) => id))
+  const newFailed = new Set(failed.map(({ name }) => name))
+
+  return {
+    newNeverRan: newNotRun.filter(id => !failedIds.has(id)),
+    newFailed: [...newFailed],
+    ranBeforeFailed: failedTests.filter(name => !newFailed.has(name))
+  }
+}
+
+const newTestsReasons = (check: EvidenceCheck, tree: string): readonly string[] => {
+  const { newNeverRan, newFailed } = skippedTestsRerun(check)
+
+  const skipped = (tests: readonly string[]) =>
+    `${check.name} skipped ${tests.length} new test${tests.length === 1 ? '' : 's'} on the tree ${tree}`
+
+  return [
+    ...(newNeverRan.length === 0
+      ? []
+      : [`${skipped(newNeverRan)}, so verify never ran them: ${testList(newNeverRan)}`]),
+    ...(newFailed.length === 0
+      ? []
+      : [
+          `${skipped(newFailed)}, and the rerun failed ${newFailed.length === 1 ? 'it' : 'them'}: ${testList(newFailed)}`
+        ])
+  ]
+}
+
 const skippedSinceBaselineReason = (check: EvidenceCheck, tree: string): readonly string[] => {
   const skipped = check.skippedSinceBaseline ?? []
   const rerunSkipped = check.skippedRerun?.skippedTests ?? []
-  const rerunFailed = check.skippedRerun?.failedTests ?? []
+  const rerunFailed = skippedTestsRerun(check).ranBeforeFailed
   const rerunCouldNotRun = check.skippedRerun?.rerunFailed === true
   const rerunSkippedSet = new Set(rerunSkipped)
   const remaining = skipped.filter(id => !rerunSkippedSet.has(id))
@@ -223,15 +256,11 @@ const skippedSinceBaselineReason = (check: EvidenceCheck, tree: string): readonl
 
 /**
  * Each check's tests that verify never ran on the tree, which a passing check does not vouch for: new tests it skipped,
- * and tests the baseline ran that it skipped (with what a rerun found when verify reran them).
+ * and tests the baseline ran that it skipped, each with what a rerun found when verify reran them.
  */
 export const testsNotRunReasons = (result: VerifyResult) =>
   result.checks.flatMap(check => [
-    ...(check.newNotRun === undefined || check.newNotRun.length === 0
-      ? []
-      : [
-          `${check.name} skipped ${check.newNotRun.length} new test${check.newNotRun.length === 1 ? '' : 's'} on the tree ${result.tree}, so verify never ran them: ${testList(check.newNotRun)}`
-        ]),
+    ...newTestsReasons(check, result.tree),
     ...skippedSinceBaselineReason(check, result.tree)
   ])
 

@@ -35,9 +35,9 @@ export const EnvironmentFailure = Schema.Struct({
 export type EnvironmentFailure = typeof EnvironmentFailure.Type
 
 /**
- * What a rerun on a fresh service found for tests that skipped on the head after running on the baseline: any it still
- * skipped, any it failed, or `rerunFailed` when the rerun could not run them. Left out when every skipped test ran and
- * passed on the rerun.
+ * What a rerun on a fresh service found for tests that skipped on the head after running on the baseline, or that are new
+ * there: any it still skipped, any it failed, or `rerunFailed` when the rerun could not run those of the baseline. Left
+ * out when every skipped test ran and passed on the rerun.
  */
 export const SkippedRerun = Schema.Struct({
   skippedTests: Schema.optionalKey(Schema.Array(TestId).check(Schema.isMaxLength(maxSkippedTests))),
@@ -806,6 +806,17 @@ export const testsNotRunSince = (
   const stillSkipped = (id: string) => skipped.has(id) && !ranAtHead.has(testDigest(reportedTestId(id)))
 
   return { skippedSinceBaseline: skippedSinceBaseline.filter(stillSkipped), newNotRun: newNotRun.filter(stillSkipped) }
+}
+
+/** Which of `skippedTests`, stored ids, `failedTests` names: a rerun's failures, as `failedTestsOf` gives them. */
+export const skippedAndFailed = (skippedTests: readonly string[], failedTests: readonly string[]) => {
+  const failed = new Set(failedTests)
+
+  return skippedTests.flatMap(id => {
+    const [name] = failedTestsOf([reportedTestId(id)], [])
+
+    return name !== undefined && failed.has(name) ? [{ id, name }] : []
+  })
 }
 
 const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1)

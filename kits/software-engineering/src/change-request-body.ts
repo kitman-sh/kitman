@@ -1,6 +1,7 @@
 import {
   isBlocking,
   pipelineStatus,
+  skippedTestsRerun,
   testsNotRunReasons,
   type MergedFinding,
   type ScopeJudgement,
@@ -177,7 +178,7 @@ export const notVerifiedSection = (head: VerifyResult) => {
     const rerunCouldNotRun = entry.skippedRerun?.rerunFailed === true
 
     return [
-      ...(entry.newNotRun ?? []).map(test => `- ${entry.name}: \`${test}\` is new and was skipped`),
+      ...skippedTestsRerun(entry).newNeverRan.map(test => `- ${entry.name}: \`${test}\` is new and was skipped`),
       ...(entry.skippedSinceBaseline ?? []).map(
         test =>
           `- ${entry.name}: \`${test}\` was skipped, and ran on the base branch${rerunSkipped.has(test) ? ' (the rerun still skipped it)' : rerunCouldNotRun ? ' (the rerun could not run it)' : ''}`

@@ -2236,7 +2236,7 @@ const failedOnlyIn = (again: RanCheck, first: Failures): Failures => {
 
 const named = (failures: Failures) => failedTestsOf(failures.reported, failures.printed)
 
-const bothFileIds = (shown: CheckEvidence, other: CheckEvidence) => {
+const bothFileIds = (shown: Pick<CheckEvidence, 'fileIds'>, other: Pick<CheckEvidence, 'fileIds'>) => {
   const fileIds = [...(shown.fileIds ?? []), ...(other.fileIds ?? [])].slice(0, maxCheckFileIds)
 
   return fileIds.length === 0 ? undefined : { fileIds }
@@ -2292,6 +2292,52 @@ type FilesAsk = {
   readonly runs: string
   /** Whether that run told of each of the tests: by its own outcome, or by its file's others when it is new there. */
   readonly toldBy: (ran: RanCheck) => boolean
+}
+
+/** What runs of the files of tests new at the head, which its checks had skipped, told of them. */
+type NewTestsRun = { readonly statuses: TestStatuses; readonly fileIds: readonly string[] }
+
+const noNewTestsRun: NewTestsRun = { statuses: new Map(), fileIds: [] }
+
+/**
+ * `evidence` with what `run` told of the new tests it skipped. Those that passed count as run. The others stay skipped,
+ * and `skippedRerun` says which failed and which were skipped again; the check keeps its status, as it never chose them.
+ */
+const withNewTestsRun = (evidence: RanCheck['evidence'], { statuses, fileIds }: NewTestsRun): RanCheck['evidence'] => {
+  const { tests } = evidence
+
+  const toldAs = (status: 'passed' | 'failed' | 'skipped') =>
+    tests.skippedTests.filter(id => statuses.get(id) === status)
+
+  const passed = new Set(toldAs('passed'))
+  const failed = toldAs('failed')
+  const skipped = toldAs('skipped')
+
+  if (passed.size + failed.length + skipped.length === 0) return evidence
+
+  const skippedTests = boundOrdered(maxSkippedTests, tests.skippedRerun?.skippedTests ?? [], skipped)
+  const failedTests = failedTestsOf([...(tests.skippedRerun?.failedTests ?? []), ...failed], [])
+
+  return {
+    ...evidence,
+    ...bothFileIds(evidence, { fileIds }),
+    tests: {
+      ...tests,
+      passed: tests.passed + passed.size,
+      skipped: tests.skipped - passed.size,
+      skippedTests: tests.skippedTests.filter(id => !passed.has(id)),
+      ranDigests: boundOrdered(maxRanDigests, [...passed].map(testDigest), tests.ranDigests),
+      ...(skippedTests.length + failedTests.length === 0
+        ? undefined
+        : {
+            skippedRerun: {
+              ...tests.skippedRerun,
+              ...(skippedTests.length === 0 ? undefined : { skippedTests }),
+              ...(failedTests.length === 0 ? undefined : { failedTests })
+            }
+          })
+    }
+  }
 }
 
 /** The most a command that names the files takes, well below what a shell accepts as one argument. */
@@ -5465,6 +5511,108 @@ export const verificationExecutor =
             const withComparison = (first: RanCheck, evidence: RanCheck['evidence']) =>
               withFailuresSince(first, withSkipsSince(first, evidence))
 
+            /**
+             * The new tests that `settled`, the head's evidence, shows skipped by a check that chooses its own tests, such
+             * as one that runs a single test by name, and that no other check told of.
+             */
+            const newTestsUntold = (settled: readonly RanCheck['evidence'][]) => {
+              if (!comparable) return []
+              const ran = new Set(settled.flatMap(({ tests }) => tests.ranDigests))
+
+              const choosing = checks.filter(check => check.fullCommand === undefined && check.pipeline !== true)
+              const isChoosing = (evidence: RanCheck['evidence']) => choosing.some(sameCheck(evidence))
+
+              const skippedByOthers = new Set(
+                settled.flatMap(evidence => (isChoosing(evidence) ? [] : evidence.tests.skippedTests))
+              )
+
+              return settled.filter(isChoosing).flatMap(evidence => {
+                const atBaseline = baselineRan.find(other => sameCheck(other.evidence)(evidence))
+
+                const baselineTests =
+                  atBaseline === undefined
+                    ? knownTests(known.find(entry => entry.tree === baselineTree && sameCheck(evidence)(entry)))
+                    : storableTests(atBaseline.evidence.tests)
+
+                const { skippedTests = [], failedTests = [] } = evidence.tests.skippedRerun ?? {}
+                const toldBefore = new Set([...skippedTests, ...failedTests])
+
+                return (testsNotRun(storableTests(evidence.tests), baselineTests, ran)?.newNotRun ?? [])
+                  .map(reportedTestId)
+                  .filter(
+                    id =>
+                      !skippedByOthers.has(id) &&
+                      !toldBefore.has(id) &&
+                      !failedTestsOf([id], []).some(name => toldBefore.has(name))
+                  )
+              })
+            }
+
+            /** The checks that can run some files alone, those most likely to tell of the tests `settled` skipped first. */
+            const checksOfFiles = (settled: readonly RanCheck['evidence'][]) => {
+              const partOf = new Set(checks.flatMap(check => (check.partOf === undefined ? [] : [check.partOf])))
+
+              const rank = (check: SelectedCheck) => {
+                if (partOf.has(check.name)) return 0
+                const ran = settled.find(sameCheck(check))
+
+                if ((ran?.tests.reports ?? 0) > 0) return 1
+
+                return ran?.status === 'failed' ? 2 : 3
+              }
+
+              return checks
+                .filter(check => check.fullCommand !== undefined && check.pipeline !== true)
+                .map(check => ({ check, rank: rank(check) }))
+                .sort((one, other) => one.rank - other.rank)
+                .map(({ check }) => check)
+            }
+
+            /** Runs the files of the new tests no check at the head told of, until each is told of or no check is left. */
+            const runNewTests = (settled: readonly RanCheck['evidence'][]) =>
+              Effect.gen(function* () {
+                const untold = [...new Set(newTestsUntold(settled))]
+
+                if (untold.length === 0) return noNewTestsRun
+                const tracked = yield* trackedAtHead
+                const filesOf = testFilesAmong(tracked)
+
+                return yield* Effect.reduce(
+                  checksOfFiles(settled),
+                  () => noNewTestsRun,
+                  (told, check, index) =>
+                    Effect.gen(function* () {
+                      const left = untold.filter(id => !told.statuses.has(id) && filesOf(id).length > 0)
+
+                      const ask =
+                        left.length === 0 ? undefined : askedOfFiles(check, left, { baseline: tracked, head: tracked })
+
+                      if (ask === undefined) return told
+
+                      const ran = yield* onFreshService(check, `new-${index + 1}`, false, ask).pipe(
+                        Effect.catchIf(
+                          error => !(error instanceof CheckRanOutOfMemory),
+                          error => Effect.as(Effect.logWarning('new_tests_not_run', error.message), undefined)
+                        )
+                      )
+
+                      if (ran === undefined) return told
+
+                      return {
+                        statuses: new Map([
+                          ...told.statuses,
+                          ...left.flatMap(id => {
+                            const status = ran.statuses.get(id)
+
+                            return status === undefined ? [] : [[id, status] as const]
+                          })
+                        ]),
+                        fileIds: [...told.fileIds, ...(ran.evidence.fileIds ?? [])]
+                      }
+                    })
+                )
+              })
+
             const ranHeadChecks = yield* Effect.forEach(firstHead, (ran, index) =>
               settledHead(ran, index + 1).pipe(
                 Effect.map(settled => withComparison(ran, settled)),
@@ -5472,19 +5620,31 @@ export const verificationExecutor =
               )
             )
 
-            const recheckedHeadChecks = yield* Effect.forEach(heldHead, (held, index) =>
+            const settledHeldChecks = yield* Effect.forEach(heldHead, (held, index) =>
               Effect.gen(function* () {
                 const evidence = withComparison(held, yield* settledHead(held, firstHead.length + index + 1))
 
-                if (evidence === held.evidence) return []
-                const rechecked = { ...evidence, rechecked: true }
-                yield* noteAtHead(rechecked)
+                if (evidence !== held.evidence) yield* noteAtHead({ ...evidence, rechecked: true })
 
-                return [rechecked]
+                return { held, evidence }
               })
             )
 
-            const headChecks = [...ranHeadChecks, ...recheckedHeadChecks.flat()]
+            const newTestsRun = yield* runNewTests([
+              ...ranHeadChecks,
+              ...settledHeldChecks.map(({ evidence }) => evidence)
+            ])
+
+            const headChecks = [
+              ...ranHeadChecks.map(evidence => withNewTestsRun(evidence, newTestsRun)),
+              ...settledHeldChecks.flatMap(({ held, evidence: settled }) => {
+                const evidence = withNewTestsRun(settled, newTestsRun)
+
+                return evidence === held.evidence ? [] : [{ ...evidence, rechecked: true }]
+              })
+            ]
+
+            yield* Effect.forEach(headChecks, noteAtHead, { discard: true })
 
             // A failure those files say nothing of is compared with the whole check, so one the baseline shares is not
             // charged to the change.

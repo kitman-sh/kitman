@@ -11,6 +11,7 @@ import {
   notRunBeyond,
   scriptedFailure,
   testLoop,
+  testsNotRunReasons,
   verify,
   type LoopOutcome,
   type VerifyResult
@@ -433,6 +434,29 @@ describe('verify', () => {
       expect(run.steps.map(step => [step.name, step.status])).toEqual([['verify-base', 'failed']])
     })
   )
+})
+
+describe('testsNotRunReasons', () => {
+  it('names a new test its rerun failed apart from those that never ran (KIT-1659)', () => {
+    const long = `totals.test.ts > ${'counts '.repeat(60)}`
+
+    const reasons = testsNotRunReasons(
+      result('head', {
+        ...check('repro', 'passed'),
+        newNotRun: ['totals.test.ts > counts later', 'totals.test.ts > counts tax', long],
+        skippedRerun: { failedTests: ['totals.test.ts > counts tax', long.slice(0, 300)] }
+      })
+    )
+
+    expect(reasons).toEqual([
+      expect.stringMatching(
+        /^repro skipped 1 new test on the tree \S+, so verify never ran them: totals\.test\.ts > counts later$/u
+      ),
+      expect.stringMatching(
+        /^repro skipped 2 new tests on the tree \S+, and the rerun failed them: totals\.test\.ts > counts tax; /u
+      )
+    ])
+  })
 })
 
 describe('notRunBeyond', () => {

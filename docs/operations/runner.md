@@ -2025,9 +2025,12 @@ ran, and no other check ran at the head, runs once more too, even when it passed
 counts as skipped, one that fails there fails the check, and `tests.skippedRerun` lists those it failed or skipped
 again, or says that the run could not run them. A failure of the first run that no test names stands, whatever that run
 shows. Evidence Kitman already holds for the head is held to the same: when it skipped a test the baseline ran and no run
-again settled that skip, the check runs once more, and the result is recorded over what Kitman held. A new test the head
-skips, or a skip the baseline shares, causes no rerun. It
-reports one result per check and tree: status, exit code, duration and the last 4,000 characters of output
+again settled that skip, the check runs once more, and the result is recorded over what Kitman held. A skip the
+baseline shares causes no rerun. A new test skipped by a check without an `affected` command, such as one that runs a
+single test by name, runs once more when no check at the head told of it, whether `test` timed out or left its file out:
+the Runner runs only the files of such tests, in such a checkout, with a check that has an `affected` command. A test
+that passes there counts as run. One that fails or is skipped there stays unverified, listed in the first check's
+`tests.skippedRerun`. It reports one result per check and tree: status, exit code, duration and the last 4,000 characters of output
 with credentials redacted. A verification whose lease runs out is claimed again under a new lease.
 
 A check that goes 10 minutes, or as long as its longest run on that Runner took, with no output and no CPU time is ended as
