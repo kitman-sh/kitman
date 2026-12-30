@@ -1,12 +1,15 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import {
+  claudeLoginKind,
   RunnerLoginInvalid,
   keepClaudeLogin,
+  readClaudeLogin,
   removeRunnerLogin,
   runnerLoginFile,
   runnerLoginTexts,
@@ -34,6 +37,14 @@ describe("the texts of a Runner's logins", () => {
       yield* keepClaudeLogin(kept, { kind: 'normal', claudeAiOauth }, Effect.void)
 
       expect(yield* runnerLoginTexts(kept)).toEqual([claudeAiOauth.accessToken, claudeAiOauth.refreshToken])
+      expect(claudeLoginKind(yield* readClaudeLogin(runnerLoginFile({ ...kept, harness: 'claude' })))).toBe('normal')
+
+      yield* (yield* FileSystem.FileSystem).writeFileString(
+        runnerLoginFile({ ...kept, harness: 'claude' }),
+        encodeJsonStringSync({ claudeAiOauth })
+      )
+
+      expect(claudeLoginKind(yield* readClaudeLogin(runnerLoginFile({ ...kept, harness: 'claude' })))).toBe('normal')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

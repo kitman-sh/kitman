@@ -63,7 +63,7 @@ kubectl -n kitman create secret generic kitman-agent-keys --from-literal=ANTHROP
 ```
 
 > [!WARNING]
-> A Team uses API keys. A Claude subscription is one person's, so its login is only for a cluster of your own. Agents in virtual machines take no subscription login yet.
+> A Team uses API keys. A Claude subscription is one person's, so its login is only for a personal Runner of your own.
 
 Agents also need a Kitman that is served over HTTPS.
 

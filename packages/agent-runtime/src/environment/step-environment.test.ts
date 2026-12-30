@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import * as Context from 'effect/Context'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Deferred from 'effect/Deferred'
@@ -65,6 +66,7 @@ describe('an Environment for a Step', () => {
       secrets,
       harnesses,
       worktree = '/nowhere/worktree',
+      configDir = '/nowhere/config',
       login,
       snapshots,
       workspaceId,
@@ -76,6 +78,7 @@ describe('an Environment for a Step', () => {
       readonly secrets?: SubscriptionRef.SubscriptionRef<EnvironmentSecrets>
       readonly harnesses: StepEnvironments['harnesses']
       readonly worktree?: string
+      readonly configDir?: string
       readonly environments?: StepEnvironments['environments']
       readonly login?: StepEnvironments['login']
       readonly snapshots?: StepEnvironments['snapshots']
@@ -107,7 +110,7 @@ describe('an Environment for a Step', () => {
             repoBindingId,
             ...(expectsPostgres === undefined ? undefined : { expectsPostgres }),
             worktree,
-            configDir: '/nowhere/config',
+            configDir,
             policy: { network: { hosts: [] }, privateHosts: ['db.internal'], blockedHosts: [], writablePaths: [] },
             secrets: held,
             launch: {
@@ -247,28 +250,110 @@ describe('an Environment for a Step', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('mounts the login, starts from no snapshot, which can have no mount, and says where the login is', () =>
+  it.effect(
+    'mounts a setup token read-only, starts from no snapshot, which can have no mount, and says where the login is',
+    () =>
+      Effect.gen(function* () {
+        const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
+        const fs = yield* FileSystem.FileSystem
+        const programs = yield* temporaryDirectory
+        const loginDir = yield* temporaryDirectory
+        yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+        yield* fs.writeFileString(
+          `${loginDir}/claude.json`,
+          encodeJsonStringSync({ kind: 'setup_token', token: 'sk-ant-oat01-planted-token' })
+        )
+
+        const { launch, workspace, subscription } = yield* opening(engine, {
+          harnesses: mountedHarnesses,
+          worktree: yield* temporaryDirectory,
+          login: { directory: loginDir, file: 'claude.json' },
+          launch: { wayIn: 'subscription' },
+          repoBindingId: 'repo-1',
+          snapshots: () => {
+            throw new Error('a snapshot was looked for')
+          }
+        }).pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+        )
+
+        const [environment] = yield* engine.list({})
+        const mounted = environment?.mounts?.find(({ source }) => source === loginDir)
+
+        expect(mounted?.writable).toBeUndefined()
+        expect(subscription).toEqual({ kind: 'setup_token', file: `${mounted?.target}/claude.json` })
+        expect(launch.loginFile).toBe(`${mounted?.target}/claude.json`)
+        expect(launch.loginFile?.startsWith(workspace)).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('mounts a normal login writable and links ~/.claude/.credentials.json to it', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      const loginDir = yield* temporaryDirectory
+      const configDir = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      yield* fs.writeFileString(
+        `${loginDir}/claude.json`,
+        encodeJsonStringSync({
+          kind: 'normal',
+          claudeAiOauth: { accessToken: 'sk-ant-oat01-access', refreshToken: 'sk-ant-ort01-refresh' }
+        })
+      )
+
+      const { bringConfig, subscription, launch } = yield* opening(engine, {
+        harnesses: mountedHarnesses,
+        worktree: configDir,
+        configDir,
+        login: { directory: loginDir, file: 'claude.json' },
+        launch: { wayIn: 'subscription' }
+      }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } })))
+
+      const [environment] = yield* engine.list({})
+      const mounted = environment?.mounts?.find(({ source }) => source === loginDir)
+
+      expect(mounted?.writable).toBe(true)
+      expect(subscription).toEqual({ kind: 'normal', file: `${mounted?.target}/claude.json` })
+      expect(launch.loginFile).toBe(`${mounted?.target}/claude.json`)
+
+      yield* bringConfig.pipe(
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+      )
+
+      expect(memory.ran.some(({ command }) => command.join(' ').includes('.claude/.credentials.json'))).toBe(true)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('mounts no login and looks for a snapshot when the Step does not use a subscription', () =>
     Effect.gen(function* () {
       const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
       const fs = yield* FileSystem.FileSystem
       const programs = yield* temporaryDirectory
       yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      let looked = false
 
-      const { launch, workspace } = yield* opening(engine, {
+      const { launch, subscription } = yield* opening(engine, {
         harnesses: mountedHarnesses,
         worktree: yield* temporaryDirectory,
         login: { directory: '/nowhere/logins/runner-1', file: 'claude.json' },
+        launch: { wayIn: 'api_key' },
         repoBindingId: 'repo-1',
         snapshots: () => {
-          throw new Error('a snapshot was looked for')
+          looked = true
+
+          return undefined
         }
       }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } })))
 
       const [environment] = yield* engine.list({})
-      const mounted = environment?.mounts?.find(({ source }) => source === '/nowhere/logins/runner-1')
 
-      expect(launch.loginFile).toBe(`${mounted?.target}/claude.json`)
-      expect(launch.loginFile?.startsWith(workspace)).toBe(false)
+      expect(looked).toBe(true)
+      expect(environment?.mounts?.find(({ source }) => source === '/nowhere/logins/runner-1')).toBeUndefined()
+      expect(subscription).toBeUndefined()
+      expect(launch.loginFile).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

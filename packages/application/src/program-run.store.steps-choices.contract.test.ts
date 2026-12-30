@@ -6,9 +6,11 @@ import { conversationSessionName } from '@kitman/core/harness-session'
 import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
 import {
+  agents,
   runJournalActivities,
   organizations,
   kitVersions,
+  notifications,
   questions,
   runnerHarnessHolds,
   runnerReplicas,
@@ -2592,6 +2594,125 @@ contract('ProgramRunStore journal against Postgres', () => {
             expect(yield* run(withStore(store => store.resumePoint(stepLease(fallback))))).not.toHaveProperty('session')
             expect((yield* run(fileRow(file.id)))?.status).toBe('removing')
           })
+      )
+
+      it.live('holds a Harness and tells the Runner owner when a non-step login refusal happens', () =>
+        Effect.gen(function* () {
+          const model = ownModel()
+          const personalRunnerId = `${runnerId}-login-${createId().slice(0, 8)}`
+          const personalAgentId = `agent-${personalRunnerId}`
+          const personalReplicaId = `replica-${personalRunnerId}`
+          const now = yield* currentDate
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                const [baseRunner] = yield* db.select().from(runners).where(eq(runners.id, runnerId)).limit(1)
+
+                if (baseRunner === undefined) throw new Error('missing base runner')
+
+                const [baseAgent] = yield* db
+                  .select()
+                  .from(agents)
+                  .where(eq(agents.id, baseRunner.agentIdentityId))
+                  .limit(1)
+
+                if (baseAgent === undefined) throw new Error('missing base agent')
+
+                yield* db.insert(agents).values({
+                  ...baseAgent,
+                  id: personalAgentId,
+                  name: 'personal login runner'
+                })
+                yield* db.insert(runners).values({
+                  ...baseRunner,
+                  id: personalRunnerId,
+                  agentIdentityId: personalAgentId,
+                  scopeKind: 'personal',
+                  ownerUserId: 'user-1',
+                  name: 'Personal login runner'
+                })
+                yield* db.insert(runnerReplicas).values({
+                  id: personalReplicaId,
+                  workspaceId,
+                  runnerId: personalRunnerId,
+                  name: personalReplicaId,
+                  status: 'active' as const,
+                  healthStatus: 'healthy' as const,
+                  drainState: 'accepting' as const,
+                  capacityJson: {},
+                  lastHeartbeatAt: now,
+                  createdAt: now,
+                  updatedAt: now
+                })
+              })
+            )
+          )
+
+          const { runId } = yield* launchAs({ harness: 'claude', model })
+          const claimed = yield* run(
+            claimStepOf(runId, {
+              harnesses: ['claude'],
+              runner: personalRunnerId,
+              replica: personalReplicaId,
+              owner: 'user-1'
+            })
+          )
+
+          yield* run(
+            withStore(store =>
+              store.completeAgentStep(stepLease(claimed), {
+                status: 'failed',
+                failureSummary: 'OAuth token revoked · Please run /login',
+                harnessHold: { reason: 'login_refused' }
+              })
+            )
+          )
+
+          const holds = yield* run(
+            withDb(db =>
+              db
+                .select({
+                  harness: runnerHarnessHolds.harness,
+                  model: runnerHarnessHolds.model,
+                  reason: runnerHarnessHolds.reason
+                })
+                .from(runnerHarnessHolds)
+                .where(eq(runnerHarnessHolds.runnerId, personalRunnerId))
+            )
+          )
+
+          expect(holds).toEqual([{ harness: 'claude', model, reason: 'login_refused' }])
+
+          const told = yield* run(
+            withDb(db =>
+              db
+                .select({
+                  kind: notifications.kind,
+                  recipient: notifications.recipientUserId,
+                  payload: notifications.payloadJson
+                })
+                .from(notifications)
+                .where(
+                  and(
+                    eq(notifications.subjectKind, 'runner'),
+                    eq(notifications.subjectId, personalRunnerId),
+                    eq(notifications.kind, 'runner_problem')
+                  )
+                )
+            )
+          )
+
+          expect(told).toEqual([
+            expect.objectContaining({
+              kind: 'runner_problem',
+              recipient: 'user-1',
+              payload: expect.objectContaining({
+                problem: expect.stringContaining("claude's login was refused")
+              })
+            })
+          ])
+        })
       )
 
       it.live('passes a choice over once its lost login has restarted the Step a few times', () =>

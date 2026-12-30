@@ -3750,7 +3750,7 @@ const sections = [
 "```",
 "",
 "> [!WARNING]",
-"> A Team uses API keys. A Claude subscription is one person's, so its login is only for a cluster of your own. Agents in virtual machines take no subscription login yet.",
+"> A Team uses API keys. A Claude subscription is one person's, so its login is only for a personal Runner of your own.",
 "",
 "Agents also need a Kitman that is served over HTTPS.",
 ]},
@@ -4240,7 +4240,7 @@ const sections = [
 { section: {"title":"Runner Operations Guide › Keep a Claude login on your Runner","path":"runner-operations#keep-a-claude-login-on-your-runner","level":4,"link":"https://kitman.sh/docs/runner-operations#keep-a-claude-login-on-your-runner"}, text: [
 "#### Keep a Claude login on your Runner",
 "",
-"You can also put your Claude subscription login on your personal Runner itself. No Step uses it yet, so Claude Code Steps still need the token above. On the Runner's machine:",
+"You can put your Claude subscription login on your personal Runner itself. Claude Code Steps of your own Runs in `vm` use it: Kitman mounts the login on your own computer and does nothing else with it. On the Runner's machine:",
 "",
 "```sh",
 "kitman runner login add claude <runner>",
@@ -4256,7 +4256,7 @@ const sections = [
 "",
 "Your login is for your own work only: Kitman never gives it to a Run a teammate requested, or to one nobody requested. Those use the Runner's API key, or wait for another Runner if it has none, and the Run says why.",
 "",
-"The login stays in a file that only your user reads. Kitman gets that the Runner has one, its kind and when you accepted, never the login, and does not renew it. `kitman runner login list <runner>` shows the kind and date. `kitman runner login remove claude <runner>` deletes the file and Kitman's record, and says how to revoke the login at Anthropic, which deleting it does not do. If a Step's agent writes the login into its work, the Runner replaces it with `[login removed]` in the Transcript, and does not push a commit that holds it: the Step fails and names the file. Kitman then tells you to revoke the login. In the files a Step keeps on its Run and in its Output, the login is replaced only once Steps use it. It finds the login as it is, in base64 and URL-encoded, not changed in another way. A shared Runner takes no subscription login: use an API key there.",
+"The login stays in a file that only your user reads, on your own computer. For a setup token, Kitman mounts it read-only and Claude Code reads `CLAUDE_CODE_OAUTH_TOKEN` from it inside the virtual machine, with no copy outside the mount. For a normal login, Kitman mounts it writable and bind-mounts it at `~/.claude/.credentials.json` so Claude Code itself renews it through to the Runner's single file; all virtual machines on the Runner share that one file under Claude Code's own locking. Egress lists `api.anthropic.com` and `platform.claude.com` for the Step and decrypts neither. Kitman gets that the Runner has one, its kind and when you accepted, never the login, and does not copy, swap or renew it. Whether Anthropic calls mounting your login on your own computer handling it is a question to ask Anthropic. If Claude refuses the login, Kitman puts the Harness on hold and tells you. `kitman runner login list <runner>` shows the kind and date. `kitman runner login remove claude <runner>` deletes the file and Kitman's record, and says how to revoke the login at Anthropic, which deleting it does not do. If a Step's agent writes the login into its work, the Runner replaces it with `[login removed]` in the Transcript, Run Files and Output, and does not push a commit that holds it: the Step fails and names the file. Kitman then tells you to revoke the login. It finds the login as it is, in base64 and URL-encoded, not changed in another way. A shared Runner takes no subscription login: use an API key there.",
 ]},
 { section: {"title":"Runner Operations Guide › What the sandbox cannot reach","path":"runner-operations#what-the-sandbox-cannot-reach","level":4,"link":"https://kitman.sh/docs/runner-operations#what-the-sandbox-cannot-reach"}, text: [
 "#### What the sandbox cannot reach",

@@ -115,13 +115,15 @@ export const startCommand = (id: string, spec: CommandSpec) => ({
     spec.cwd ?? '.',
     ...spec.command
   ],
-  env: spec.env ?? {}
+  env: spec.env ?? {},
+  ...(spec.user === undefined ? undefined : { user: spec.user })
 })
 
 /** What to execute in an Environment to read command `id`'s output from byte `from`. */
-export const readCommand = (id: string, from: number) => ({
+export const readCommand = (id: string, from: number, user?: string) => ({
   command: ['sh', '-c', read, 'kitman', commandDirectory(id), String(from)],
-  env: {}
+  env: {},
+  ...(user === undefined ? undefined : { user })
 })
 
 /** Prints, for each command with a note, its id, note, progress, and when it began and ended, or else the time now. */

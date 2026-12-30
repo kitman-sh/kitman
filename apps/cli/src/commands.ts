@@ -348,7 +348,7 @@ import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
 import { claudeKeyVariable } from '@kitman/agent-runtime/env'
 import { harnessKeysIn } from '@kitman/agent-runtime/harness-keys'
-import { runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
+import { hasRunnerLogin, runnerLoginFile, runnerLoginTexts, runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
 import type { EnvironmentSnapshots } from '@kitman/agent-runtime/environment-snapshots'
 import {
@@ -361,7 +361,6 @@ import { reservedSecretRefusal } from '@kitman/agent-runtime/reserved-secrets'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
 import type { KitWorkUnit, ProgramSandbox } from '@kitman/agent-runtime/program-process'
 import type { LocalVerificationQueueServer } from '@kitman/agent-runtime/local-verification-queue'
-import { runnerLoginTexts } from '@kitman/agent-runtime/runner-logins'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
 import { scaffoldKit } from './scaffold'
@@ -4028,12 +4027,25 @@ function startCanonicalHerdrRunnerCommand(input: {
     }
 
     const holdsClaudeKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
+    const loginDataDir = yield* herdrRunnerRootDir
+    const claudeLoginFile = runnerLoginFile({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'claude' })
+
+    const holdsClaudeLogin =
+      personal &&
+      (yield* hasRunnerLogin({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'claude' }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.orElseSucceed(() => false)
+      ))
 
     /** What agents need of this Runner to run in VMs, beside what its checks need too. */
     const agentsLackForVm = [
-      ...(holdsClaudeKey
+      ...(holdsClaudeKey || holdsClaudeLogin
         ? []
-        : [`the Runner's environment has no ${claudeKeyVariable}, the only login Claude Code has in vm`]),
+        : [
+            personal
+              ? `the Runner has no ${claudeKeyVariable} and no Claude login (\`kitman runner login add claude ${input.runnerId}\`)`
+              : `the Runner's environment has no ${claudeKeyVariable}, the only login Claude Code has in vm`
+          ]),
       ...(new URL(input.apiUrl).protocol === 'https:' ? [] : ['its Kitman is not served over HTTPS'])
     ]
 
@@ -4804,7 +4816,10 @@ function startCanonicalHerdrRunnerCommand(input: {
             budget: Effect.sync(stepBudget),
             ...(environments.image === undefined ? undefined : { image: environments.image }),
             snapshots: owner =>
-              environmentSnapshots === undefined ? undefined : stepOfferedSnapshots(environmentSnapshots, owner)
+              environmentSnapshots === undefined ? undefined : stepOfferedSnapshots(environmentSnapshots, owner),
+            ...(personal
+              ? { login: { directory: path.dirname(claudeLoginFile), file: path.basename(claudeLoginFile) } }
+              : undefined)
           }
 
     const root = herdrCoreAgentBackendLayer({
@@ -5690,8 +5705,9 @@ function startCanonicalHerdrRunnerCommand(input: {
                   lease: leaseOf(work),
                   harnessStarted: true,
                   ranIn,
-                  // An Environment takes no subscription login yet, whichever way in the claim chose.
-                  ...(ranIn === 'vm' ? { wayIn: 'api_key' as const } : undefined)
+                  ...(ranIn === 'vm'
+                    ? { wayIn: work.wayIn === 'subscription' ? ('subscription' as const) : ('api_key' as const) }
+                    : undefined)
                 })
               ),
             forgeAccess: rpcForgeAccess(rpc),
@@ -5753,7 +5769,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...(work.secretDestinations === undefined
                           ? undefined
                           : { secretDestinations: work.secretDestinations }),
-                        ...(work.policies === undefined ? undefined : { policies: work.policies })
+                        ...(work.policies === undefined ? undefined : { policies: work.policies }),
+                        ...(work.wayIn === undefined ? undefined : { wayIn: work.wayIn })
                       },
                       recordRefusal: refused,
                       launched,

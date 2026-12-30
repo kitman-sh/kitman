@@ -1708,7 +1708,8 @@ in place.
 #### A login kept on the Runner
 
 `kitman runner login add claude [<runner>]`, on the Runner's machine, puts the owner's own Claude login on their personal
-Runner once they accept what it risks. No Step uses it yet; the token above is what Claude Code Steps sign in with.
+Runner once they accept what it risks. Claude Code Steps of the owner's own Runs in `vm` use it; Kitman mounts it on
+the owner's own computer and does nothing else with it.
 
 - The login is in `logins/<runner id>/claude.json` in the Runner's data directory, with mode 0600 in a directory with mode 0700. srt denies the data directory.
 - It is the token of `claude setup-token`, or, with `--login-file`, the login in a `.credentials.json` of Claude Code,
@@ -1722,8 +1723,15 @@ Runner once they accept what it risks. No Step uses it yet; the token above is w
   `runner_logins` has the login. Every other Run, one without a requester included, uses the key. With no key it is not
   offered to this Runner, and the Run says that only a subscription stands in the way. A Step with `ANTHROPIC_API_KEY` or
   `ANTHROPIC_AUTH_TOKEN` among its Secrets uses that instead.
-- A Step records which way in it used, never anything of the login. As no Environment takes the login yet, a Step in `vm`
-  records `api_key`.
+- For a setup token, the login's directory is mounted read-only and Claude Code reads `CLAUDE_CODE_OAUTH_TOKEN` straight
+  from the file inside the VM, with no copy outside the mount. For a normal login, it is mounted writable and bind-mounted
+  at `~/.claude/.credentials.json` so Claude Code itself renews it through to the Runner's single file; all Environments
+  on the Runner share that one file under Claude Code's own locking. Egress lists `api.anthropic.com` and
+  `platform.claude.com` for the Step and decrypts neither.
+- A refused login (`authentication_failed`) puts the Harness on hold and tells the Runner's owner.
+- A Step records which way in it used (`api_key` or `subscription`), never anything of the login.
+- Whether Anthropic treats mounting a login on the owner's own computer as handling it is a question for the owner to
+  ask Anthropic.
 - `kitman runner login list` says when the file and the record disagree. `remove` deletes the file first, so it works
   for a Runner Kitman no longer has too, by its id. The login itself works until its owner revokes it at Anthropic.
 
@@ -1737,9 +1745,9 @@ base64 and URL-encoded. Text changed in another way is not found.
   one, a checkpoint goes on the commit the attempt started from instead, with the work as changes that are not committed.
 - The Run's Transcript says once that a login was removed, and the Runner's owner is told to revoke it.
 - An agent Step fails before its agent starts when the login's file cannot be read. Add the login again, or remove it.
-- An Environment gets the login by a read-only mount, never as a copy, and starts from its image: the Engine saves no
-  snapshot of an Environment with a mount. A parked Environment's memory, on the Runner's own disk until the Step ends,
-  can hold what its programs read.
+- An Environment gets a setup token by a read-only mount and a normal login by a writable mount so Claude Code itself can
+  renew it, never as a copy, and starts from its image: the Engine saves no snapshot of an Environment with a mount. A
+  parked Environment's memory, on the Runner's own disk until the Step ends, can hold what its programs read.
 
 #### Secret references in srt
 

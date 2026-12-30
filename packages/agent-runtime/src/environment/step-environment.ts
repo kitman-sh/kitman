@@ -25,6 +25,7 @@ import type { EnvironmentSnapshots, RunningPostgres, Snapshot, SnapshotOwner } f
 import type { HarnessLaunch } from '../harness-adapters'
 import { herdrCoreThrough } from '../herdr-core-connection'
 import type { ContainerResourceBudget } from '../resource-budget'
+import { claudeLoginKind, readClaudeLogin } from '../runner-logins'
 import { runnerSecretOwner } from '../step-secrets'
 import { type EngineValue, type EnvironmentImage, type EnvironmentNetwork, type EnvironmentWork, GiB } from './engine'
 import type { EngineFiles } from './engine-files'
@@ -56,7 +57,10 @@ export type StepEnvironments = {
   readonly image?: EnvironmentImage
   /** The snapshots of a repository that a Step may start from; none are made for it. */
   readonly snapshots?: (owner: SnapshotOwner) => OfferedSnapshots | undefined
-  /** The Runner's subscription login: `file` in `directory`, which is mounted read-only and never copied. */
+  /**
+   * The Runner's subscription login: `file` in `directory`. A setup token is mounted read-only; a normal login is
+   * mounted writable so Claude Code itself can renew it. Kitman never copies, swaps or renews either.
+   */
   readonly login?: { readonly directory: string; readonly file: string }
 }
 
@@ -213,6 +217,26 @@ export const openStepEnvironment = (
     if (refused !== undefined) return yield* refused
 
     const fs = yield* FileSystem.FileSystem
+
+    const subscription =
+      step.launch.wayIn === 'subscription'
+        ? login === undefined
+          ? yield* new AgentStepFailure({
+              reason: 'harness_launch_failed',
+              summary: 'This Runner has no Claude subscription login to mount for this Step.'
+            })
+          : {
+              directory: login.directory,
+              file: login.file,
+              kind: yield* readClaudeLogin(`${login.directory}/${login.file}`).pipe(
+                Effect.map(claudeLoginKind),
+                Effect.mapError(
+                  error => new AgentStepFailure({ reason: 'harness_launch_failed', summary: error.message })
+                )
+              )
+            }
+        : undefined
+
     const shell = environmentShell(engine)
     const { own, bringDirectory, executed, egressStart, unlessEgressStoppedSince } = shell
     const egressAtStart = yield* egressStart
@@ -299,7 +323,13 @@ export const openStepEnvironment = (
       const fromImage = Effect.gen(function* () {
         const mounts = [
           ...given.mounts,
-          ...(login === undefined ? [] : [{ source: login.directory, target: guestLogin }])
+          ...(subscription === undefined
+            ? []
+            : [
+                subscription.kind === 'normal'
+                  ? { source: subscription.directory, target: guestLogin, writable: true as const }
+                  : { source: subscription.directory, target: guestLogin }
+              ])
         ]
 
         const environment = yield* using(
@@ -340,7 +370,7 @@ export const openStepEnvironment = (
 
       // The Engine adds no mount to what it restores, and the login may not be copied in.
       const offered =
-        step.repoBindingId === undefined || step.workspaceId === undefined || login !== undefined
+        step.repoBindingId === undefined || step.workspaceId === undefined || subscription !== undefined
           ? undefined
           : snapshots?.({ workspaceId: step.workspaceId, repoBindingId: step.repoBindingId })
 
@@ -456,7 +486,7 @@ export const openStepEnvironment = (
       ...step.launch,
       stepCredential: secretPlaceholder(step.launch.stepCredential, credential),
       kitmanMcp: { command: kitman, args: ['mcp', 'run'] },
-      ...(login === undefined ? undefined : { loginFile: `${guestLogin}/${login.file}` }),
+      ...(subscription === undefined ? undefined : { loginFile: `${guestLogin}/${subscription.file}` }),
       preflight: mcp => {
         const variables = Object.entries({ ...ownVariables, ...mcp.env }).map(([name, value]) => `${name}=${value}`)
         const [command, args] = throughExec(['env', ...variables, mcp.command, ...mcp.args])
@@ -521,6 +551,14 @@ export const openStepEnvironment = (
       /** Claude Code as its maker ships it. */
       harness,
       ...(environmentNotice === undefined ? undefined : { environmentNotice }),
+      ...(subscription === undefined
+        ? undefined
+        : {
+            subscription: {
+              kind: subscription.kind,
+              file: `${guestLogin}/${subscription.file}` as const
+            }
+          }),
       launch,
       core: connection,
       /** Says that the agent started, which has the Environment deleted as the attempt ends unless it is parked again. */
@@ -563,6 +601,25 @@ export const openStepEnvironment = (
         }
 
         yield* own(environment, settle, guestConfigDir, attemptTempDirectory(guestConfigDir))
+
+        if (subscription?.kind === 'normal')
+          yield* executed(environment, {
+            command: [
+              'sh',
+              '-c',
+              'set -e; mkdir -p "$1/.claude" && : >"$1/.claude/.credentials.json" && chown "$(stat -c %u:%g "$1")" "$1/.claude" "$1/.claude/.credentials.json" && mount --bind "$2" "$1/.claude/.credentials.json"',
+              'sh',
+              guestHome,
+              `${guestLogin}/${subscription.file}`
+            ],
+            user: '0'
+          }).pipe(
+            Effect.filterOrFail(
+              ({ exitCode }) => exitCode === 0,
+              ({ output }) => new CheckEnvironmentLost({ reason: output.trim().slice(-400) || 'mount failed' })
+            )
+          )
+
         updateSessions = (yield* followSessions({ files, environment, guestHome, home: homeHere })).lastUpdate
       }).pipe(Effect.mapError(attemptFailure), onceOpened),
       /** The variables of the Harness's terminal, from those of the Step. */
