@@ -66,6 +66,7 @@ import {
 } from '../runner-eligibility'
 import { runsBesideSlots } from '../named-deploys'
 import { KitmanDb, type KitmanDbValue } from '../db'
+import { conductorLoop } from '../conductor-loop'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { servedProtocolVersions } from '../kit.store'
 import { heldLeaseWhere, holdsLease, leaseExpiry, nextFencingToken } from '../lease'
@@ -818,9 +819,6 @@ export const claimOverdueRecorded = sql<boolean>`(${workUnits.overdueSince} IS N
 
 export const unsettledStatuses: readonly Run['status'][] = ['pending', 'running', 'blocked']
 
-/** The Loop whose Run lands its ChangeRequest from start to end; a Build calls it to land its own. */
-export const conductorLoop = 'conductor'
-
 /**
  * Whether the Run of `lineage` holds a `drain` Release back though it lands nothing more: a Conductor whose
  * ChangeRequest merged into its repository's default branch while merges wait there.
@@ -837,8 +835,21 @@ const mergedConductorHoldsDrain = sql`(
 )`
 
 /**
- * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, a Run holding a branch's merge turn, or
- * a merged Conductor a `drain` Release waits for. Read at the claim, as each changes while the Work Unit waits.
+ * Whether the Run of `lineage` is a Conductor whose ChangeRequest is in its forge's merge queue, where it let the
+ * merge turn go.
+ */
+const queuedConductorShips = sql`(
+  lineage.loop_id = ${conductorLoop} AND ${inArray(sql`lineage.status`, [...unsettledStatuses])} AND EXISTS (
+    SELECT 1 FROM ${changeRequests} landing
+    WHERE landing.id = lineage.change_request_id AND landing.workspace_id = lineage.workspace_id
+      AND landing.status = 'open' AND landing.merge_queued_at IS NOT NULL
+  )
+)`
+
+/**
+ * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, a Run holding a branch's merge turn,
+ * a merged Conductor a `drain` Release waits for, or a Conductor whose ChangeRequest is in its forge's merge queue.
+ * Read at the claim, as each changes while the Work Unit waits.
  */
 export const claimShips = sql<boolean>`EXISTS (
   WITH RECURSIVE lineage AS (
@@ -854,7 +865,7 @@ export const claimShips = sql<boolean>`EXISTS (
   WHERE lineage.role = 'release' OR EXISTS (
     SELECT 1 FROM ${resourceClaims} turn
     WHERE turn.run_id = lineage.id AND turn.resource LIKE ${`${mergeTurnResource(undefined, '')}%`}
-  ) OR ${mergedConductorHoldsDrain}
+  ) OR ${mergedConductorHoldsDrain} OR ${queuedConductorShips}
 )`.mapWith(Boolean)
 
 /**
