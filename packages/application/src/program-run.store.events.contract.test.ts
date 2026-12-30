@@ -2844,6 +2844,96 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
               ).toBe('NotYourProposal')
 
+              // AC 4: replyToProposal, proposalComments, and recordRunAskerWriting on a Proposal are restricted to the authoring Run.
+              const ownReply = yield* run(
+                withStore(store =>
+                  store.replyToProposal(first.lease, {
+                    proposalId: filed.proposalId,
+                    words: 'It serves Build finish rate.'
+                  })
+                )
+              )
+
+              expect(ownReply).toEqual({ commentId: expect.any(String), proposalId: filed.proposalId })
+              expect(
+                yield* run(withStore(store => store.proposalComments(first.lease, { proposalId: filed.proposalId })))
+              ).toEqual({
+                proposalId: filed.proposalId,
+                comments: [
+                  {
+                    id: ownReply.commentId,
+                    author: 'asker',
+                    words: 'It serves Build finish rate.',
+                    createdAt: expect.any(String)
+                  }
+                ]
+              })
+              expect(
+                yield* failure(
+                  withStore(store =>
+                    store.replyToProposal(next.lease, {
+                      proposalId: filed.proposalId,
+                      words: 'Another PM Run of the same Vision'
+                    })
+                  )
+                )
+              ).toBe('NotYourProposal')
+              expect(
+                yield* failure(
+                  withStore(store =>
+                    store.replyToProposal(elsewhere.lease, {
+                      proposalId: filed.proposalId,
+                      words: 'Another Vision PM Run'
+                    })
+                  )
+                )
+              ).toBe('NotYourProposal')
+              expect(
+                yield* failure(
+                  withStore(store =>
+                    store.replyToProposal(first.lease, {
+                      proposalId: theirs,
+                      words: 'A person authored this Proposal'
+                    })
+                  )
+                )
+              ).toBe('NotYourProposal')
+              expect(
+                yield* failure(withStore(store => store.proposalComments(next.lease, { proposalId: filed.proposalId })))
+              ).toBe('NotYourProposal')
+
+              const proposalWriting = (proposalId: string) =>
+                withDb(db =>
+                  Effect.map(
+                    db
+                      .select({ askerWriting: proposals.askerWriting })
+                      .from(proposals)
+                      .where(eq(proposals.id, proposalId)),
+                    ([row]) => row?.askerWriting
+                  )
+                )
+
+              // recordRunAskerWriting allows the authoring Run on its Proposal ref and refuses another Run.
+              yield* run(
+                withStore(store =>
+                  store.recordRunAskerWriting(first.lease, { ref: 'proposal', id: filed.proposalId }, 'started')
+                )
+              )
+              expect(yield* run(proposalWriting(filed.proposalId))).toBe(true)
+              expect(
+                yield* failure(
+                  withStore(store =>
+                    store.recordRunAskerWriting(next.lease, { ref: 'proposal', id: filed.proposalId }, 'ended')
+                  )
+                )
+              ).toBe('not_found')
+              yield* run(
+                withStore(store =>
+                  store.recordRunAskerWriting(first.lease, { ref: 'proposal', id: filed.proposalId }, 'ended')
+                )
+              )
+              expect(yield* run(proposalWriting(filed.proposalId))).toBe(false)
+
               expect(
                 yield* run(
                   withStore(store =>
@@ -2855,6 +2945,16 @@ contract('ProgramRunStore journal against Postgres', () => {
                   )
                 )
               ).toEqual({ proposalId: filed.proposalId, withdrawn: true })
+              expect(
+                yield* failure(
+                  withStore(store =>
+                    store.replyToProposal(first.lease, {
+                      proposalId: filed.proposalId,
+                      words: 'Already withdrawn'
+                    })
+                  )
+                )
+              ).toBe('proposal_not_open')
               expect((yield* run(proposalRow(filed.proposalId)))?.status).toBe('canceled')
               expect((yield* run(waiting)).every(row => row.resolvedAt !== null)).toBe(true)
 
@@ -2872,6 +2972,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 'proposal_proposed',
                 'proposal_amended',
                 'proposal_amended',
+                'proposal_commented',
                 'proposal_withdrawn'
               ])
               expect(

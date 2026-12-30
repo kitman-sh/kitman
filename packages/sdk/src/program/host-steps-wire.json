@@ -1984,13 +1984,28 @@
               "additionalProperties": true
             }
           },
-          "newestFirst": { "type": "boolean", "enum": [true] },
+          "newestFirst": {
+            "type": "boolean",
+            "enum": [true]
+          },
           "omitted": {
             "type": "object",
             "properties": {
-              "runs": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
-              "taskChanges": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
-              "entries": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
+              "runs": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "taskChanges": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "entries": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
             },
             "required": ["runs", "taskChanges", "entries"],
             "additionalProperties": true
@@ -2463,8 +2478,16 @@
           "writtenFrom": {
             "type": "object",
             "properties": {
-              "runs": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
-              "taskChanges": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+              "runs": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "taskChanges": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
               "since": {
                 "anyOf": [
                   {
@@ -6799,8 +6822,16 @@
           "omitted": {
             "type": "object",
             "properties": {
-              "failedRuns": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
-              "openQuestions": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
+              "failedRuns": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "openQuestions": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
             },
             "required": ["failedRuns", "openQuestions"],
             "additionalProperties": true
@@ -7379,7 +7410,11 @@
               "additionalProperties": true
             }
           },
-          "omittedTasks": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 }
+          "omittedTasks": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
         },
         "required": ["tasks", "milestones"],
         "additionalProperties": true
@@ -8175,6 +8210,97 @@
         "not": {
           "type": "null"
         }
+      },
+      "definitions": {}
+    }
+  },
+  "proposalComments": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "proposalId": {
+            "type": "string"
+          }
+        },
+        "required": ["proposalId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "proposalId": {
+            "type": "string"
+          },
+          "comments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string",
+                  "enum": ["person", "asker"]
+                },
+                "words": {
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "author", "words", "createdAt"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["proposalId", "comments"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "replyToProposal": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "proposalId": {
+            "type": "string"
+          },
+          "words": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          }
+        },
+        "required": ["proposalId", "words"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "commentId": {
+            "type": "string"
+          },
+          "proposalId": {
+            "type": "string"
+          }
+        },
+        "required": ["commentId", "proposalId"],
+        "additionalProperties": true
       },
       "definitions": {}
     }

@@ -1259,6 +1259,18 @@ describe('Runner RPC group', () => {
             answer: { proposalId: 'proposal-1', withdrawn: true },
             result: { proposalId: 'proposal-1', withdrawn: true }
           },
+          proposalComments: {
+            request: { proposalId: 'proposal-1' },
+            reaches: ['proposalComments', { proposalId: 'proposal-1' }],
+            answer: { proposalId: 'proposal-1', comments: [] },
+            result: { proposalId: 'proposal-1', comments: [] }
+          },
+          replyToProposal: {
+            request: { proposalId: 'proposal-1', words: 'Here is why.' },
+            reaches: ['replyToProposal', { proposalId: 'proposal-1', words: 'Here is why.' }],
+            answer: { commentId: 'comment-1', proposalId: 'proposal-1' },
+            result: { commentId: 'comment-1', proposalId: 'proposal-1' }
+          },
           recordProposalRound: {
             request: { visionId: 'vision-1', at: '2026-01-01T00:00:00.000Z' },
             reaches: ['recordProposalRound', { visionId: 'vision-1', at: '2026-01-01T00:00:00.000Z' }],

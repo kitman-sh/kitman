@@ -535,6 +535,20 @@
           "withdrawn": true
         }
       },
+      "proposal_comments/proposal-comments/1": {
+        "_tag": "Success",
+        "value": {
+          "proposalId": "proposal-1",
+          "comments": []
+        }
+      },
+      "reply_to_proposal/reply-proposal/1": {
+        "_tag": "Success",
+        "value": {
+          "commentId": "comment:reply-proposal",
+          "proposalId": "proposal-1"
+        }
+      },
       "record_proposal_round/record-shape/1": {
         "_tag": "Success",
         "value": {
@@ -1093,6 +1107,14 @@
       "proposalId": "proposal-1",
       "withdrawn": true
     },
+    "proposalCommentsRead": {
+      "proposalId": "proposal-1",
+      "comments": []
+    },
+    "proposalReplied": {
+      "commentId": "comment:reply-proposal",
+      "proposalId": "proposal-1"
+    },
     "roundRecorded": {
       "recorded": true
     },
@@ -1520,6 +1542,14 @@
     {
       "name": "withdraw-proposal",
       "kind": "withdraw_mission_proposal"
+    },
+    {
+      "name": "proposal-comments",
+      "kind": "proposal_comments"
+    },
+    {
+      "name": "reply-proposal",
+      "kind": "reply_to_proposal"
     },
     {
       "name": "record-shape",

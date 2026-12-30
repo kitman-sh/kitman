@@ -33,6 +33,8 @@ export {
   ProposalGroundsStep,
   RecordProposalRoundStep,
   WithdrawMissionProposalStep,
+  ProposalCommentsStep,
+  ReplyToProposalStep,
   GateStarted,
   MissionConversation,
   type KitmanHostStep,

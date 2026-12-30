@@ -1261,7 +1261,7 @@ const readTaskForReply = Effect.map(Effect.serviceOption(LoopRunContext), ctx =>
   return desc !== undefined && desc.enumerable ? value.task : undefined
 })
 
-const recordWriting = (replyStep: string, questionId: string, state: AskerWritingState) =>
+const recordDecisionWriting = (replyStep: string, decision: DecisionRef, state: AskerWritingState) =>
   Effect.gen(function* () {
     const exit = yield* Effect.exit(
       namedActivity(
@@ -1272,7 +1272,7 @@ const recordWriting = (replyStep: string, questionId: string, state: AskerWritin
           execute: Effect.flatMap(LoopHost, host =>
             host.recordAskerWriting({
               step: replyStep,
-              decision: { ref: 'question', id: questionId },
+              decision,
               state
             })
           )
@@ -1288,6 +1288,41 @@ const recordWriting = (replyStep: string, questionId: string, state: AskerWritin
       if (isUnfinished(exit))
         return yield* Effect.failCause(Cause.fromReasons<never>(exit.cause.reasons.filter(Cause.isInterruptReason)))
     }
+  })
+
+const recordWriting = (replyStep: string, questionId: string, state: AskerWritingState) =>
+  recordDecisionWriting(replyStep, { ref: 'question', id: questionId }, state)
+
+/**
+ * Records `decision.asker_writing` with ref `proposal` and `proposalId` started before `effect` and ended after it,
+ * whatever way it finishes, without ending it early while the Run suspends on an unsettled deferred.
+ */
+export const withProposalWriting = <A, E, R>(
+  step: string,
+  proposalId: string,
+  effect: Effect.Effect<A, E, R>
+): Effect.Effect<A, E, R | LoopHost | WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance> =>
+  Effect.gen(function* () {
+    const decision: DecisionRef = { ref: 'proposal', id: proposalId }
+    const replySink: ParkSink = { parked: false }
+    const outerSinks = yield* ParkSinks
+
+    yield* recordDecisionWriting(step, decision, 'started')
+
+    const exit = yield* Effect.exit(effect.pipe(Effect.provideService(ParkSinks, [...outerSinks, replySink])))
+
+    if (Exit.isFailure(exit)) {
+      const lost = journalLoss(exit.cause)
+
+      if (lost !== undefined) return yield* Effect.die(lost)
+
+      if (isUnfinished(exit, replySink.parked))
+        return yield* Effect.failCause(Cause.fromReasons<never>(exit.cause.reasons.filter(Cause.isInterruptReason)))
+    }
+
+    yield* recordDecisionWriting(step, decision, 'ended')
+
+    return yield* exit
   })
 
 const storeAskerReply = (

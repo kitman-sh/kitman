@@ -54,7 +54,9 @@ import {
 
 import { ProposalStep } from './mission-proposal'
 import {
+  ProposalCommentsStep,
   ProposeMissionStep,
+  ReplyToProposalStep,
   ReviseMissionProposalStep,
   ProposalGroundsStep,
   RecordProposalRoundStep,
@@ -103,7 +105,14 @@ export {
   recordProposalRound,
   RecordProposalRoundStep,
   withdrawMissionProposal,
-  WithdrawMissionProposalStep
+  WithdrawMissionProposalStep,
+  ProposalCommentEntry,
+  ProposalComments,
+  proposalComments,
+  ProposalCommentsStep,
+  proposalRepliedEvent,
+  replyToProposal,
+  ReplyToProposalStep
 } from './pm-proposals'
 
 export {
@@ -2601,6 +2610,8 @@ export const hostSteps = [
   ProposeMissionStep,
   ReviseMissionProposalStep,
   WithdrawMissionProposalStep,
+  ProposalCommentsStep,
+  ReplyToProposalStep,
   RecordProposalRoundStep,
   PmConversationGroundsStep,
   StartGateStep,

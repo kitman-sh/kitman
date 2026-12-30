@@ -29,7 +29,7 @@ import {
   stepAttempts
 } from '@kitman/db'
 import { beforeCommit } from '@kitman/db/pg'
-import { and, asc, count, desc, eq, gt, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gt, isNotNull, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Equal from 'effect/Equal'
 import type { KitmanDbValue } from '../db'
@@ -65,7 +65,7 @@ export interface QuestionThreadStore {
     lease: ProgramLease,
     input: { readonly step: string; readonly questionId: string; readonly reply: AskerReplyCreate }
   ) => Effect.Effect<QuestionMessage, Error>
-  /** Records `decision.asker_writing` from a leased program Run on one of its own Questions. */
+  /** Records `decision.asker_writing` from a leased program Run on one of its own Questions or Proposals. */
   readonly recordRunAskerWriting: (
     lease: ProgramLease,
     decision: DecisionRef,
@@ -417,19 +417,24 @@ const replyFromRow = (question: QuestionRow, message: MessageRow): StepQuestionR
   ...(acceptsDrafts(question) ? { acceptsDrafts: true } : undefined)
 })
 
+/** Emits `decision.asker_writing` for a decision without touching its `updatedAt`. */
+const announceWritingIn = (
+  tx: Transaction,
+  decision: DecisionRef,
+  owner: { readonly workspaceId: string; readonly teamId: string | null },
+  state: AskerWritingState
+) =>
+  announceIn(tx, decision, owner, {
+    type: LiveEventTypes.DecisionAskerWriting,
+    data: { kind: 'decision_asker_writing', operation: 'changed', ...payloadBase(owner), decision, state }
+  })
+
 /** Emits `decision.asker_writing` for a Question without touching its `updatedAt`. */
 export const announceQuestionWritingIn = (
   tx: Transaction,
   owner: { readonly id: string; readonly workspaceId: string; readonly teamId: string | null },
   state: AskerWritingState
-) => {
-  const decision: DecisionRef = { ref: 'question', id: owner.id }
-
-  return announceIn(tx, decision, owner, {
-    type: LiveEventTypes.DecisionAskerWriting,
-    data: { kind: 'decision_asker_writing', operation: 'changed', ...payloadBase(owner), decision, state }
-  })
-}
+) => announceWritingIn(tx, { ref: 'question', id: owner.id }, owner, state)
 
 /**
  * Starts a reply turn for the oldest unhandled person reply on an open agent-asked Question of `attempt`, locking the
@@ -629,10 +634,7 @@ const recordAskerWritingIn = (tx: Transaction, decision: DecisionRef, state: Ask
     if (owner === undefined)
       return yield* new ApplicationNotFoundError(`${decision.ref === 'question' ? 'Question' : 'Proposal'} not found`)
 
-    yield* announceIn(tx, decision, owner, {
-      type: LiveEventTypes.DecisionAskerWriting,
-      data: { kind: 'decision_asker_writing', operation: 'changed', ...payloadBase(owner), decision, state }
-    })
+    yield* announceWritingIn(tx, decision, owner, state)
   })
 
 const pageCursor = /^[1-9]\d{0,8}$/
@@ -684,9 +686,42 @@ export const questionThreadStore = ({ db, noticed }: StoreContext): QuestionThre
   recordRunAskerWriting: (lease, decision, state) =>
     db.transaction(tx =>
       Effect.gen(function* () {
-        if (decision.ref !== 'question') return yield* new ApplicationNotFoundError('Question not found')
-
         const { run } = yield* requireRunLease(tx, lease)
+
+        if (decision.ref === 'proposal') {
+          const [existing] = yield* tx
+            .select({
+              id: proposals.id,
+              workspaceId: proposals.workspaceId,
+              teamId: proposals.teamId,
+              status: proposals.status
+            })
+            .from(proposals)
+            .where(
+              and(
+                eq(proposals.id, decision.id),
+                eq(proposals.workspaceId, run.workspaceId),
+                eq(proposals.proposedByActorId, `run:${run.id}`),
+                isNotNull(proposals.pmVisionId)
+              )
+            )
+            .for('update')
+            .limit(1)
+
+          if (existing === undefined) return yield* new ApplicationNotFoundError('Proposal not found')
+
+          // A late or retried `started` after the Proposal was decided must never leave it stuck writing.
+          if (state === 'started' && existing.status !== 'proposed' && existing.status !== 'in_review') return
+
+          yield* tx
+            .update(proposals)
+            .set({ askerWriting: state === 'started', updatedAt: sql`${proposals.updatedAt}` })
+            .where(eq(proposals.id, existing.id))
+
+          yield* announceWritingIn(tx, decision, existing, state)
+
+          return
+        }
 
         const [existing] = yield* tx
           .select({
