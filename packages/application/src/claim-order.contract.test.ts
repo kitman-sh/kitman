@@ -60,6 +60,7 @@ import {
 import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
+import { seededStateId, seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq, getTableName, inArray, isNotNull, sql } from 'drizzle-orm'
 import * as Deferred from 'effect/Deferred'
@@ -4575,6 +4576,167 @@ contract('Claiming the oldest Run first', () => {
         })
       }
     })
+  )
+
+  it.live(
+    'releases a large Backlog as Runner slots allow, by priority, while a merged ChangeRequest finishes landing',
+    () =>
+      Effect.gen(function* () {
+        const slotCount = 4
+        const urgentCount = 4
+        const db = yield* run(KitmanDb)
+        const store = yield* run(ProgramRunStore)
+        const space = yield* run(workspace)
+        const now = toDate(wallClockMillis())
+        const missionId = `${space.id}-mission`
+        const changeRequestId = `${space.id}-change`
+        const backlog = Array.from({ length: 24 }, (_, index) => `${space.id}-backlog-${index + 1}`)
+        const urgent = backlog.slice(-urgentCount)
+
+        yield* run(limitReplica(space, slotCount, slotCount))
+        yield* run(
+          db.insert(users).values({ id: 'user-1', name: 'User', email: 'user-1@example.com' }).onConflictDoNothing()
+        )
+        yield* run(
+          db
+            .insert(members)
+            .values({ id: `${space.id}-member`, organizationId: space.id, userId: 'user-1', createdAt: now })
+        )
+        yield* run(seedTeam(db, { workspaceId: space.id, teamId: space.teamId, key: 'KIT' }))
+
+        const pm = yield* run(openRun(space, hoursAgo(1)))
+
+        yield* run(
+          db.insert(missions).values({
+            id: missionId,
+            workspaceId: space.id,
+            name: 'Large Backlog',
+            status: 'active',
+            pmRunId: pm
+          })
+        )
+
+        for (const [index, taskId] of backlog.entries()) {
+          yield* run(
+            seedTask(db, {
+              id: taskId,
+              workspaceId: space.id,
+              teamId: space.teamId,
+              key: 'KIT',
+              number: index + 1,
+              title: `Task ${index + 1}`,
+              state: 'Backlog'
+            })
+          )
+          yield* run(
+            db
+              .update(tasks)
+              .set({ missionId, priority: urgent.includes(taskId) ? 1 : 4 })
+              .where(eq(tasks.id, taskId))
+          )
+        }
+
+        yield* run(orchestrate(space, pm))
+
+        const pmProgram = yield* run(
+          store.claimOrchestration({ ...runner(space).claimant, idempotencyKey: createId(), sandboxBackends: ['host'] })
+        )
+
+        if (pmProgram === undefined) return yield* Effect.die('no orchestration on offer')
+
+        const startBuild = (taskId: string) =>
+          Effect.gen(function* () {
+            const build = yield* openRun(space, hoursAgo(6), { taskId })
+
+            yield* db.update(runs).set({ loopId: 'build' }).where(eq(runs.id, build))
+            yield* orchestrate(space, build, space.teamId, hoursAgo(6))
+          })
+
+        /** Some of the PM's turns, each released Task starting its Build before the next one. */
+        const pmTurns = Effect.gen(function* () {
+          const taskIds: string[] = []
+
+          for (let turn = 0; turn < 3; turn++) {
+            const { released } = yield* store.releaseBacklog(leaseOf(pmProgram), { missionId })
+
+            for (const { taskId } of released) yield* startBuild(taskId)
+            taskIds.push(...released.map(({ taskId }) => taskId))
+          }
+
+          return taskIds
+        })
+
+        const first = yield* run(pmTurns)
+
+        yield* run(
+          db.insert(changeRequests).values({
+            id: changeRequestId,
+            workspaceId: space.id,
+            teamId: space.teamId,
+            repoBindingId: space.repoBindingId,
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            owner: space.id,
+            repositoryName: 'platform',
+            providerRepositoryId: `${space.id}/platform`,
+            url: `https://gitlab.com/${space.id}/platform/-/merge_requests/1`,
+            externalId: '1',
+            title: 'Landed',
+            sourceBranch: 'feature/landed',
+            targetBranch: 'main',
+            status: 'merged',
+            mergeRevision: 'd'.repeat(40),
+            mergedAt: now,
+            lastObservedAt: now,
+            createdByActorType: 'agent',
+            createdByActorId: 'run:build',
+            createdAt: now,
+            updatedAt: now
+          })
+        )
+
+        // It ran until it waited for the merge, and let the merge turn go.
+        const conductor = yield* run(openRun(space, hoursAgo(1), { input: { changeRequestId } }))
+
+        yield* run(db.update(runs).set({ loopId: 'conductor' }).where(eq(runs.id, conductor)))
+        yield* run(orchestrate(space, conductor, space.teamId, hoursAgo(1)))
+        yield* run(db.update(workUnits).set({ status: 'completed' }).where(eq(workUnits.runId, conductor)))
+        yield* run(orchestrate(space, conductor))
+
+        const nextSlot = yield* run(runner(space).claim())
+
+        const finished = and(eq(runs.workspaceId, space.id), eq(runs.loopId, 'build'))
+
+        yield* run(
+          db
+            .update(workUnits)
+            .set({ status: 'completed', settledAt: now })
+            .where(inArray(workUnits.runId, db.select({ id: runs.id }).from(runs).where(finished)))
+        )
+        yield* run(db.update(runs).set({ status: 'completed' }).where(finished))
+        yield* run(
+          db
+            .update(tasks)
+            .set({ stateId: seededStateId(space.teamId, 'Done'), stateCategory: 'completed' })
+            .where(inArray(tasks.id, first))
+        )
+
+        const second = yield* run(pmTurns)
+
+        const withinSlots = (released: readonly string[]) => released.length > 0 && released.length <= slotCount
+
+        expect({
+          firstWithinSlots: withinSlots(first),
+          onlyUrgentFirst: first.every(taskId => urgent.includes(taskId)),
+          nextSlot: nextSlot?.runId === conductor ? 'landing' : 'build',
+          moreWithinSlotsOnceBuildsFinish: withinSlots(second)
+        }).toEqual({
+          firstWithinSlots: true,
+          onlyUrgentFirst: true,
+          nextSlot: 'landing',
+          moreWithinSlotsOnceBuildsFinish: true
+        })
+      })
   )
 
   it.live('shows a queued Run its place in the queue and what is ahead of it, and moves it up as work is claimed', () =>
