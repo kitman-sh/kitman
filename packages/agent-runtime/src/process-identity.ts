@@ -80,6 +80,9 @@ export const processIdentity = (pid: number) =>
     return scope === undefined || start === undefined ? undefined : [scope, pid, start.startedAt].join(separator)
   })
 
+/** The pid in an `identity`, which names its process only while `processState` says that runs. */
+export const identifiedPid = (identity: string) => Number(identity.split(separator)[1])
+
 /** Whether the process `identity` names still runs. A later process given its pid is not it. */
 export const processState = (identity: string) =>
   Effect.gen(function* () {

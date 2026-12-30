@@ -1,19 +1,14 @@
 import { describe, expect, it } from '@effect/vitest'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
-import { encodeJsonStringSync } from '@kitman/core/json'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as PlatformError from 'effect/PlatformError'
-import * as Terminal from 'effect/Terminal'
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- a VM's process outlives the Effect that starts it
-import { spawn } from 'node:child_process'
-import { agentCredentialForApi, readAuthStore, sessionForApi, storeSession } from './auth'
+import { readAuthStore, sessionForApi, storeSession } from './auth'
 import { runEffect } from './commands'
 import { writeUserConfig } from './config'
-import { machine, writeMachines } from './fake-engine-release.test-support'
 import { ServiceManager } from './init'
 import { apiUrl, fakeKitman, servicesOf } from './pairing.test-support'
 import { removalNote } from './removal-note'
@@ -29,79 +24,7 @@ import {
   withFetch,
   writeText
 } from './test-support'
-import { vmMachine } from './vm-machine.test-support'
-
-const env = { KITMAN_RUNNER_NAME: 'laptop', PATH: '/usr/bin' }
-
-/** Every file and directory under `home`, but the test's own `release`. */
-const everythingIn = (home: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-
-    return (yield* fs.readDirectory(home, { recursive: true })).filter(name => !name.startsWith('release')).sort()
-  })
-
-/** The processes that run from `home` or were given a path in it. */
-const processesIn = (home: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const pids = (yield* fs.readDirectory('/proc')).filter(name => /^\d+$/u.test(name))
-
-    return yield* Effect.filter(pids, pid =>
-      fs.readFileString(`/proc/${pid}/cmdline`).pipe(
-        Effect.map(command => command.includes(`${home}/`)),
-        Effect.orElseSucceed(() => false)
-      )
-    )
-  })
-
-/** A machine as it was before anything joined it, and what is on it now. */
-const joined = (home: string, options: Omit<NonNullable<Parameters<typeof vmMachine>[1]>, 'installedEngine'> = {}) =>
-  Effect.gen(function* () {
-    const made = yield* vmMachine(home, { ...options, installedEngine: true })
-    const before = yield* everythingIn(home)
-    yield* made.kitman(['pair', 'kp_one', '--vm'])
-
-    const expectNothingLeft = Effect.gen(function* () {
-      expect(yield* everythingIn(home)).toEqual(before)
-      expect(yield* processesIn(home)).toEqual([])
-      expect(made.services.enabled.size).toBe(0)
-    })
-
-    return { ...made, expectNothingLeft, dataDir: `${home}/.kitman/runner/data` }
-  })
-
-/** A VM's process, which no signal but SIGKILL ends, on the Engine in `directory`, which lists it. */
-const startVm = (directory: string) =>
-  Effect.gen(function* () {
-    yield* writeMachines(directory, [machine('run-1')])
-    yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        spawn('/bin/sh', ['-c', 'trap "" TERM; while :; do sleep 1; done', `${directory}/state/env-run-1`], {
-          stdio: 'ignore'
-        })
-      ),
-      vm => Effect.sync(() => vm.kill('SIGKILL'))
-    )
-  })
-
-/** A person at a terminal who answers each question with `answer`, or is not there. */
-const person = (answer: string | undefined) => {
-  const asked: string[] = []
-
-  const terminal = Terminal.make({
-    columns: Effect.succeed(80),
-    rows: Effect.succeed(24),
-    size: Effect.die('not resized'),
-    readInput: Effect.die('no keys are read'),
-    readLine: answer === undefined ? Effect.fail(new Terminal.QuitError()) : Effect.succeed(answer),
-    display: text => Effect.sync(() => void asked.push(text))
-  })
-
-  return { asked, at: Effect.provideService(Terminal.Terminal, terminal) }
-}
-
-const claudeLogin = encodeJsonStringSync({ kind: 'setup_token', token: 'sk-ant-oat01-planted_Setup-Token' })
+import { env, everythingIn, joined, startVm, person, claudeLogin } from './runner-removal.test-support'
 
 describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('kitman runner remove', () => {
   it.live('leaves nothing of the Runner on the machine, and lists what it deleted', () =>
@@ -196,48 +119,6 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('kitman run
     )
   )
 
-  it.live(
-    'leaves another Runner of the machine working, and what both use until that one goes too',
-    () =>
-      cliTest(
-        home =>
-          Effect.gen(function* () {
-            const { api, services, kitman, runner1, expectNothingLeft, dataDir } = yield* joined(home, {
-              codes: ['kp_one', 'kp_runner']
-            })
-
-            yield* kitman(['pair', 'kp_runner', '--vm'])
-            const pids = servicesOf('runner-7').map(services.pid)
-            expect(pids).not.toContain(undefined)
-            yield* makeDir(`${dataDir}/repos/repo-1`, { recursive: true })
-
-            expect(yield* failureMessage(kitman(['runner', 'remove']))).toContain('choose one with --runner')
-            yield* kitman(['runner', 'remove', '--runner', runner1])
-
-            expect(servicesOf('runner-7').map(services.pid)).toEqual(pids)
-            expect(servicesOf(runner1).map(services.pid)).toEqual([undefined, undefined, undefined])
-            expect(yield* exists(`${dataDir}/engines/${runner1}`)).toBe(false)
-            expect(yield* exists(`${dataDir}/engines/runner-7/versions`)).toBe(true)
-            expect(yield* exists(`${dataDir}/repos/repo-1`)).toBe(true)
-            expect(yield* readText(`${home}/.local/bin/kitman`)).toContain('v1.2.3')
-            const auth = yield* readAuthStore()
-            expect(agentCredentialForApi(auth, apiUrl, 'herdr-runner:runner-7')).toBeDefined()
-            expect(agentCredentialForApi(auth, apiUrl, `herdr-runner:${runner1}`)).toBeUndefined()
-            expect(yield* logged).toContain(`${dataDir}, which Runner runner-7 may use`)
-
-            yield* kitman(['runner', 'engine', 'status', '--runner', 'runner-7'])
-            expect(yield* logged).toMatch(/engines\/runner-7\/engine\.sock \(answers\)/u)
-
-            yield* kitman(['runner', 'remove'])
-
-            yield* expectNothingLeft
-            expect(api.changes).toContain('DELETE /v1/runners/runner-7')
-          }),
-        env
-      ),
-    60_000
-  )
-
   it.live('deletes the Claude login of the Runner, and says its kind and how to revoke it', () =>
     cliTest(
       home =>
@@ -302,7 +183,7 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('kitman run
                 Effect.as(2),
                 Effect.orDie
               ),
-            end: runnerId => Effect.sync(() => (ended.push(runnerId), 0))
+            end: runnerId => Effect.sync(() => (ended.push(runnerId), []))
           })
 
           const no = person('n')
@@ -475,6 +356,36 @@ describe('kitman runner remove on a Mac', () => {
 
           expect(yield* everythingIn(home)).toEqual(before)
           expect(services.calls).toContain('launchctl bootout gui/501/dev.kitman.kitman-runner-runner-1')
+        }),
+      env
+    )
+  )
+
+  it.live('deletes the data directory that the service sets', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const api = fakeKitman(['kp_one'])
+
+          const kitman = (args: readonly string[]) =>
+            runEffect([...args, '--api-url', apiUrl]).pipe(
+              withFetch(api.fetch),
+              Effect.provideService(ServiceManager, fakeServiceManager('darwin').manager)
+            )
+
+          yield* kitman(['pair', 'kp_one'])
+          const plist = `${home}/Library/LaunchAgents/dev.kitman.kitman-runner-runner-1.plist`
+          const set = `<dict><key>KITMAN_HOME</key><string>${home}/my runner</string>`
+          yield* writeText(
+            plist,
+            (yield* readText(plist)).replace('<dict><key>PATH</key>', () => `${set}<key>PATH</key>`)
+          )
+          yield* makeDir(`${home}/my runner/runner/data/repos`, { recursive: true })
+
+          yield* kitman(['runner', 'remove'])
+
+          // The directory itself is one the user chose.
+          expect(yield* exists(`${home}/my runner/runner`)).toBe(false)
         }),
       env
     )

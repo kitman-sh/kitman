@@ -8,12 +8,15 @@ import { herdrCoreSession, OpenHerdrCore } from './runner-startup'
 
 type RunnerWorkServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 
+/** Something a removal could not end or delete, and the reason. */
+export type LeftOver = { readonly what: string; readonly why: string }
+
 /** What Runner `runnerId`'s Steps and checks run on the machine itself, outside its Environments. */
 type RunnerWorkValue = {
   /** How many processes of theirs run. */
   readonly running: (runnerId: string) => Effect.Effect<number, never, RunnerWorkServices>
-  /** Ends them, with the herdr-core sessions and Docker containers they had; how many processes still run. */
-  readonly end: (runnerId: string) => Effect.Effect<number, never, RunnerWorkServices>
+  /** Ends them, with the herdr-core sessions, Docker containers and volumes they had; what it could not end or delete. */
+  readonly end: (runnerId: string) => Effect.Effect<readonly LeftOver[], never, RunnerWorkServices>
 }
 
 const agentRuntime = Effect.promise(() => import('@kitman/agent-runtime'))
@@ -37,10 +40,40 @@ const endHerdrCore = (runnerId: string) =>
     const state = (yield* optionalEnv('XDG_STATE_HOME')) ?? `${home ?? ''}/.local/state`
     const directory = `${state}/herdr-core/${session}`
 
-    if (session === undefined || !(yield* fs.exists(directory))) return
-    yield* (yield* (yield* OpenHerdrCore)({ session })).stopServer.pipe(Effect.timeout('10 seconds'))
-    yield* fs.remove(directory, { recursive: true, force: true })
-  }).pipe(Effect.ignore)
+    if (session === undefined || !(yield* fs.exists(directory))) return []
+
+    return yield* (yield* (yield* OpenHerdrCore)({ session })).stopServer.pipe(
+      Effect.timeout('10 seconds'),
+      Effect.catchTags({
+        // Without the program there is no server to stop.
+        HerdrCoreMissing: () => Effect.void,
+        // The server can go before its answer comes.
+        HerdrCoreConnectionLost: error => (error.method === 'server.stop' ? Effect.void : error)
+      }),
+      Effect.andThen(fs.remove(directory, { recursive: true, force: true })),
+      Effect.as<readonly LeftOver[]>([]),
+      Effect.catch(({ message }) => Effect.succeed([{ what: `its herdr-core session ${directory}`, why: message }]))
+    )
+  }).pipe(Effect.orElseSucceed((): readonly LeftOver[] => []))
+
+/** Deletes the images the Runner's checks pulled; a machine without Docker, or without the volume, has none. */
+const deleteRegistryCache = (volume: string) =>
+  Effect.gen(function* () {
+    const { runCommand } = yield* agentRuntime
+    const docker = (...args: readonly string[]) => runCommand('docker', ['volume', ...args], { timeout: '30 seconds' })
+
+    const isThere = yield* docker('inspect', volume).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false)
+    )
+
+    if (!isThere) return []
+
+    return yield* docker('rm', '--force', volume).pipe(
+      Effect.as<readonly LeftOver[]>([]),
+      Effect.catch(({ message }) => Effect.succeed([{ what: `the Docker volume ${volume}`, why: message }]))
+    )
+  })
 
 const end = (runnerId: string) =>
   Effect.gen(function* () {
@@ -54,16 +87,18 @@ const end = (runnerId: string) =>
     })
 
     const left = yield* processes.reapRunner(runnerId)
-    yield* endHerdrCore(runnerId)
+    const core = yield* endHerdrCore(runnerId)
     yield* runtime.removeCheckDocker(runnerId, nobody)
     yield* runtime.removeCheckPostgres(runnerId, nobody)
-    yield* Effect.ignore(
-      runtime.runCommand('docker', ['volume', 'rm', '--force', runtime.checkRegistryCacheVolume(runnerId)], {
-        timeout: '30 seconds'
-      })
-    )
+    const cache = yield* deleteRegistryCache(runtime.checkRegistryCacheVolume(runnerId))
 
-    return left.length
+    const pids = left.map(({ pid }) => pid).join(', ')
+
+    return [
+      ...(pids === '' ? [] : [{ what: `processes ${pids} of its Steps`, why: 'they did not end when killed' }]),
+      ...core,
+      ...cache
+    ]
   })
 
 export const systemRunnerWork: RunnerWorkValue = { running, end }

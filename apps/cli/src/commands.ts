@@ -313,6 +313,7 @@ import {
 import { keepSignIn } from './joined-machine'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import { watchRemoval } from './removal-note'
+import { recordRunner } from './runner-record'
 import { runnerLoginCommand } from './runner-login-command'
 import { removeMachineRunner } from './runner-removal'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
@@ -2853,6 +2854,7 @@ function runnerCommand(args: readonly string[]) {
       if (credentialFile !== undefined)
         return yield* startCanonicalHerdrRunnerCommand({
           ...(yield* readRunnerCredentialFile(credentialFile)),
+          credentialFile: (yield* Path.Path).resolve(credentialFile),
           ...teamId,
           siblings: noSiblings
         })
@@ -3658,6 +3660,8 @@ function startCanonicalHerdrRunnerCommand(input: {
   readonly runnerId: string
   readonly teamId?: string
   readonly credential?: StoredAgentCredential
+  /** Where `credential` was read from. */
+  readonly credentialFile?: string
   readonly siblings: RunnerSiblings
 }) {
   const { siblings } = input
@@ -3841,6 +3845,11 @@ function startCanonicalHerdrRunnerCommand(input: {
         : firstHeartbeat
 
     yield* rememberReleaseChannel(input.runnerId, runner.releaseChannel)
+    yield* recordRunner(input.runnerId, siblings.servicePid, {
+      apiUrl: input.apiUrl,
+      dataDir: yield* herdrRunnerRootDir,
+      ...(input.credentialFile === undefined ? undefined : { credentialFile: input.credentialFile })
+    }).pipe(Effect.catch(error => Effect.logWarning('runner_not_recorded', error.message)))
 
     const personal = runner.ownership.kind === 'personal'
     const keptToDeploys = yield* isKeptToDeploys(input.runnerId)
@@ -5752,7 +5761,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const claims = claimWatch(signals.generation)
 
-          const isBeingRemoved = yield* watchRemoval(input.runnerId)
+          const isBeingRemoved = yield* watchRemoval(input.runnerId, () => activeWork.size)
 
           const claimHeld = (options?: Parameters<RunnerReplicaControl['claim']>[1]) =>
             holdsClaim(

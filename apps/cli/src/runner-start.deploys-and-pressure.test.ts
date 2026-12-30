@@ -34,7 +34,8 @@ import {
   runEffect
 } from './commands'
 import { RunnerRpcError } from '@kitman/live/rpc/runner'
-import { forgetRemoval, writeRemovalNote } from './removal-note'
+import { forgetRemoval, workHeld, writeRemovalNote } from './removal-note'
+import { runnerRecord } from './runner-record'
 import { OpenRunnerEngine } from './runner-engine'
 import { UpdateHerdrCore } from './runner-startup'
 import { RootDockerSocket } from './accepted-deploys'
@@ -677,6 +678,10 @@ describe('kitman runner start while kitman runner remove asks its question', () 
           })
 
         yield* advance(() => beats().length > 1)
+
+        // By which another Runner's removal knows of it.
+        expect(yield* runnerRecord('runner-1')).toMatchObject({ apiUrl, processes: [expect.any(String)] })
+        expect(yield* workHeld('runner-1')).toBe(0)
 
         const whileAsked = { claims, drainState: beats().at(-1)?.body }
 

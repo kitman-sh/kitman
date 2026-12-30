@@ -58,7 +58,7 @@ export function cliTest<A, E>(
       Effect.provideService(RunnerMachine, Effect.succeed(plainMachine)),
       Effect.provideService(RunnerSupervision, 'none'),
       Effect.provideService(RunnerDockerDaemon, { kind: 'none' }),
-      Effect.provideService(RunnerWork, { running: () => Effect.succeed(0), end: () => Effect.succeed(0) }),
+      Effect.provideService(RunnerWork, { running: () => Effect.succeed(0), end: () => Effect.succeed([]) }),
       Effect.provideService(RunnerStepContainers, () => Effect.succeed(noDockerContainers)),
       Effect.provideService(
         RunnerDiskSpaceMeter,

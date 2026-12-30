@@ -17,11 +17,14 @@ const ownProcesses = Effect.gen(function* () {
   return own
 })
 
+/** Whether a process with arguments that name the directory is one of its own; `program` is '' when Linux hides it. */
+type IsOwn = (program: string) => boolean
+
 /**
- * The processes that run from `directory` or were given a path in it. Linux tells nobody the program of a VM's process,
- * whose arguments name its files.
+ * The processes that run from `directory`, and those that were given a path in it and are its own. Linux tells nobody
+ * the program of a VM's process, whose arguments name its files.
  */
-const processesOf = (directory: string) =>
+const processesOf = (directory: string, isOwn: IsOwn) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const inside = `${directory}/`
@@ -38,7 +41,7 @@ const processesOf = (directory: string) =>
           const program = yield* fs.readLink(`/proc/${pid}/exe`).pipe(Effect.orElseSucceed(() => ''))
           const given = yield* fs.readFileString(`/proc/${pid}/cmdline`).pipe(Effect.orElseSucceed(() => ''))
 
-          return program.startsWith(inside) || given.includes(inside) ? [pid] : []
+          return program.startsWith(inside) || (given.includes(inside) && isOwn(program)) ? [pid] : []
         }),
       { concurrency: 16 }
     )
@@ -46,16 +49,21 @@ const processesOf = (directory: string) =>
     return found.flat()
   })
 
-/** Kills every process of `directory`; those that still run after 10 seconds of it. */
-export const endProcessesOf = (directory: string) =>
+const endProcesses = (directory: string, isOwn: IsOwn) =>
   Effect.gen(function* () {
     for (let tried = 0; tried < 100; tried += 1) {
-      const running = yield* processesOf(directory)
+      const running = yield* processesOf(directory, isOwn)
 
       if (running.length === 0) return []
       yield* Effect.forEach(running, pid => Effect.ignore(Effect.try(() => process.kill(pid, 'SIGKILL'))))
       yield* Effect.sleep('100 millis')
     }
 
-    return yield* processesOf(directory)
+    return yield* processesOf(directory, isOwn)
   })
+
+/** Kills every process that runs from `directory` or was given a path in it; those that still run after 10 seconds. */
+export const endProcessesOf = (directory: string) => endProcesses(directory, () => true)
+
+/** `endProcessesOf` but for the user's own programs, such as an editor of a log in `directory`. */
+export const endProgramsOf = (directory: string) => endProcesses(directory, program => program === '')

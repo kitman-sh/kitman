@@ -603,8 +603,10 @@ const registeredRunner = (client: KitmanEffectClient, input: RunnerRegistration,
 
     const keyed = check !== 'accepted'
 
-    if (keyed)
+    if (keyed) {
+      yield* rememberMachine()
       yield* provisionHerdrRunnerCredential({ apiUrl: input.apiUrl, accessToken: input.session.accessToken, runner })
+    }
 
     yield* step(
       'Runner',
