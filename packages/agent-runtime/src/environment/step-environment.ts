@@ -10,6 +10,7 @@ import * as Schema from 'effect/Schema'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
 import type { ChildProcessSpawner } from 'effect/process'
 import { type AgentStepLaunch, AgentStepFailure, attemptTempDirectory } from '../agent-step-attempt'
+import type { CheckpointTree } from '../agent-step-executor'
 import { certificateVariables } from '../certificate-trust'
 import type { OfferedSnapshots, RunnerCertificate } from '../check-environment'
 import type { CheckEnvironments } from '../check-environments'
@@ -85,15 +86,23 @@ const guestHarnesses = 'harnesses'
 
 const lossPrefix = 'environment_lost: '
 
-/** How the backend reports an attempt that lost its Environment, which says nothing about the Step. */
-export const environmentLostOutcome = ({ reason }: CheckEnvironmentLost) =>
-  ({ status: 'unreported', reason: `${lossPrefix}${reason}` }) as const
+const unopenedPrefix = 'environment_not_opened: '
+
+/** How the backend reports an attempt that got no Environment or lost it, which says nothing about the Step. */
+export const environmentLostOutcome = ({ reason, opened }: CheckEnvironmentLost) =>
+  ({ status: 'unreported', reason: `${opened === true ? lossPrefix : unopenedPrefix}${reason}` }) as const
 
 /** The loss that `environmentLostOutcome` reported, for the Runner to give the Step back. */
-export const environmentLostIn = (outcome: { readonly status: string; readonly reason?: string }) =>
-  outcome.status === 'unreported' && outcome.reason?.startsWith(lossPrefix) === true
-    ? new CheckEnvironmentLost({ reason: outcome.reason.slice(lossPrefix.length) })
+export const environmentLostIn = ({ status, reason }: { readonly status: string; readonly reason?: string }) => {
+  if (status !== 'unreported' || reason === undefined) return undefined
+
+  if (reason.startsWith(lossPrefix))
+    return new CheckEnvironmentLost({ reason: reason.slice(lossPrefix.length), opened: true })
+
+  return reason.startsWith(unopenedPrefix)
+    ? new CheckEnvironmentLost({ reason: reason.slice(unopenedPrefix.length) })
     : undefined
+}
 
 /** What cannot run in an Environment yet, by name. */
 const refusal = ({ brief, apiUrl }: AgentStepLaunch) => {
@@ -315,6 +324,19 @@ export const openStepEnvironment = (
       ? Effect.tap(made, ({ environment }) => giveSecrets(environment))
       : keptIn(parkedIn)
 
+    /** For what is done once it is open. One still kept for the Step, whose agent did not start in it, is not lost. */
+    const onceOpened = <A, E, R>(done: Effect.Effect<A, E, R>) =>
+      Effect.mapError(done, error =>
+        error instanceof CheckEnvironmentLost && !environments.isKept(environment)
+          ? new CheckEnvironmentLost({
+              reason: error.reason,
+              ...(error.engineAway === undefined ? undefined : { engineAway: error.engineAway }),
+              ...(error.engineRefused === undefined ? undefined : { engineRefused: error.engineRefused }),
+              opened: true
+            })
+          : error
+      )
+
     const [guestHome = '', guestPath = ''] = (yield* own(environment, prepare, environmentRoot)).split('\n')
 
     if (session?.parks !== undefined && parkedIn === undefined)
@@ -376,11 +398,12 @@ export const openStepEnvironment = (
 
     const connection = yield* herdrCoreThrough(...throughExec([herdrCore, 'connect']))
     let updateSessions: Effect.Effect<void, never, HostServices> = Effect.void
+    const checkpointsRead = (tree: CheckpointTree | undefined) => session?.checkpointsRead?.(tree) ?? Effect.void
 
     const finished = yield* Effect.cached(
       Effect.andThen(
         Effect.suspend(() => updateSessions),
-        checkout.bringBack
+        Effect.andThen(checkout.bringBack, checkpointsRead(checkout.treeBroughtBack))
       )
     )
 
@@ -390,12 +413,13 @@ export const openStepEnvironment = (
     yield* Effect.addFinalizer(() =>
       Effect.gen(function* () {
         if (!isFinished && session?.parks !== undefined && (yield* session.parks)) {
+          yield* checkpointsRead(undefined)
           yield* updateSessions
 
           return yield* environments.park(environment)
         }
 
-        if (!environments.isKept(environment)) yield* finished
+        yield* environments.isKept(environment) ? checkpointsRead(undefined) : finished
       }).pipe(
         Effect.catch(error =>
           Effect.andThen(
@@ -404,11 +428,13 @@ export const openStepEnvironment = (
               reason: error.message
             }),
             // Without the change nothing may push this workspace as the Step's.
-            forgetCheckouts(step.worktree)
+            Effect.andThen(checkpointsRead(undefined), forgetCheckouts(step.worktree))
           )
         )
       )
     )
+
+    yield* checkpointsRead(checkout.treeNow)
 
     return {
       workspace: stepCheckout,
@@ -422,7 +448,7 @@ export const openStepEnvironment = (
       setHosts: (allowed: readonly string[]) =>
         allowed.every(host => hosts.includes(host))
           ? Effect.void
-          : lost(engine.setNetwork(environment, environmentNetwork(allowed, step.policy))),
+          : onceOpened(lost(engine.setNetwork(environment, environmentNetwork(allowed, step.policy)))),
       /** What Egress refused of the Step because of a Secret, or its Kitman credential. */
       secretRefusals: engine.secretRefusals(environment),
       /** Whether `command` runs in the Environment. */
@@ -432,7 +458,8 @@ export const openStepEnvironment = (
           env: { PATH: ownVariables.PATH }
         }).pipe(
           Effect.map(({ exitCode }) => exitCode === 0),
-          Effect.mapError(attemptFailure)
+          Effect.mapError(attemptFailure),
+          onceOpened
         ),
       /** `launch` with its files where this machine writes them, to be brought in with `bringConfig`. */
       hosted: (launch: HarnessLaunch): HarnessLaunch => ({
@@ -457,7 +484,7 @@ export const openStepEnvironment = (
 
         yield* own(environment, settle, guestConfigDir, attemptTempDirectory(guestConfigDir))
         updateSessions = (yield* followSessions({ files, environment, guestHome, home: homeHere })).lastUpdate
-      }).pipe(Effect.mapError(attemptFailure)),
+      }).pipe(Effect.mapError(attemptFailure), onceOpened),
       /** The variables of the Harness's terminal, from those of the Step. */
       variables: (variables: Readonly<Record<string, string>>) => ({
         ...Object.fromEntries(
@@ -471,7 +498,8 @@ export const openStepEnvironment = (
           loss === undefined
             ? Effect.asVoid(unlessEgressStoppedSince(egressAtStart, { exitCode: undefined }))
             : new CheckEnvironmentLost({ reason: `its VM ended: ${loss}` })
-        )
+        ),
+        onceOpened
       ),
       /** Brings what the agent wrote and changed to this machine, once; nothing of the Step may run in it any more. */
       finish: Effect.uninterruptible(
@@ -479,7 +507,7 @@ export const openStepEnvironment = (
           Effect.sync(() => (isFinished = true)),
           finished
         )
-      )
+      ).pipe(onceOpened)
     }
   }).pipe(Effect.mapError(attemptFailure))
 

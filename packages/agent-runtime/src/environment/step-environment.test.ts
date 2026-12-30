@@ -20,7 +20,7 @@ import { engineFiles } from './engine-files'
 import { HarnessUnavailable } from './harnesses'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
 import { makeInMemoryEngine } from './in-memory-engine.test-support'
-import { parkedStep } from './parked-step'
+import { type ParkedStep, parkedStep } from './parked-step'
 import {
   environmentLostIn,
   environmentLostOutcome,
@@ -43,9 +43,11 @@ describe('the size of an Environment for a Step', () => {
 
 describe('the loss of an Environment', () => {
   it('is read back from the outcome that reports it, and from no other', () => {
-    const lost = new CheckEnvironmentLost({ reason: 'its VM ended: crashed' })
+    const lost = new CheckEnvironmentLost({ reason: 'its VM ended: crashed', opened: true })
+    const unopened = new CheckEnvironmentLost({ reason: 'the Engine is away' })
 
-    expect(environmentLostIn(environmentLostOutcome(lost))?.reason).toBe('its VM ended: crashed')
+    expect(environmentLostIn(environmentLostOutcome(lost))).toEqual(lost)
+    expect(environmentLostIn(environmentLostOutcome(unopened))).toEqual(unopened)
     expect(environmentLostIn({ status: 'unreported', reason: 'herdr_unavailable' })).toBeUndefined()
     expect(environmentLostIn({ status: 'failed', reason: 'environment_lost: x' })).toBeUndefined()
   })
@@ -147,6 +149,7 @@ describe('an Environment for a Step', () => {
       expect(held).toBeInstanceOf(AgentStepFailure)
       expect(held).toMatchObject({ reason: 'harness_launch_failed', summary: missing.message })
       expect(lost).toBeInstanceOf(CheckEnvironmentLost)
+      expect(lost).not.toHaveProperty('opened')
       expect(lost.message).toContain('no space left')
     })
   )
@@ -226,6 +229,49 @@ describe('an Environment for a Step', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect('is not lost to a Step that carries on in it while its agent has not started, as it is kept', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      const worktree = yield* temporaryDirectory
+
+      const open = (parkedIn?: ParkedStep) =>
+        opening(engine, {
+          harnesses: mountedHarnesses,
+          worktree,
+          environments,
+          launch: {
+            session: {
+              id: 'session-1',
+              workspaceRestored: false,
+              parks: Effect.succeed(true),
+              ...(parkedIn === undefined ? undefined : { parkedIn })
+            }
+          }
+        }).pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+        )
+
+      yield* Effect.scoped(Effect.flatMap(open(), ({ started }) => started))
+
+      const parkedIn = yield* parkedStep(
+        { engine, environments, files: engineFiles('/nowhere', 'runner-1') },
+        'attempt-1'
+      )
+
+      const { requireRunning, started } = yield* open(parkedIn)
+      yield* Effect.andThen(memory.stopEgress, memory.startEgress)
+
+      expect(yield* Effect.flip(requireRunning)).not.toHaveProperty('opened')
+      yield* started
+      expect(yield* Effect.flip(requireRunning)).toMatchObject({ opened: true })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect("has Egress swap the Step's Secrets as they are held, beside its Kitman credential, while it is open", () =>
     Effect.gen(function* () {
       const memory = makeInMemoryEngine()
@@ -292,7 +338,7 @@ describe('an Environment for a Step', () => {
       const [environment] = yield* engine.list({ runnerId: 'runner-1' })
       yield* lose === 'vm' ? memory.kill(environment?.id ?? '') : Effect.andThen(memory.stopEgress, memory.startEgress)
 
-      expect(yield* Effect.flip(requireRunning)).toEqual(new CheckEnvironmentLost({ reason }))
+      expect(yield* Effect.flip(requireRunning)).toEqual(new CheckEnvironmentLost({ reason, opened: true }))
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
