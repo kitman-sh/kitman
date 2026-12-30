@@ -34,6 +34,7 @@ import type {
   ReleasedDeploy,
   VersionsSpec,
   CompareSpec,
+  ProfileChangeSpec,
   TrainSpec,
   CommandLaunched,
   CommandRepository,
@@ -884,6 +885,8 @@ export const runVerifications = pgTable(
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */
     compareJson: jsonb('compare_json').$type<CompareSpec>(),
+    /** A `profileChange` Step's revisions, between which it reads the Repository Profile's difference in place of checks. */
+    profileChangeJson: jsonb('profile_change_json').$type<ProfileChangeSpec>(),
     /** A `buildTrain` Step's heads, which it merges and pushes as one branch in place of checks. */
     trainJson: jsonb('train_json').$type<TrainSpec>(),
     /** A `command` Step's request, which runs one Repository Command in place of checks. */

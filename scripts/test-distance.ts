@@ -240,11 +240,12 @@ export const runSeconds = 80
 
 /**
  * Seconds that test files took on a busy Runner, where that is far more than their recorded time gives: most start real
- * processes. Each is the most seen in the test checks of 29 December 2026, for files that took 30 or more.
+ * processes. Each is the most seen in the test checks of 29 and 30 December 2026, for files that took 30 or more.
  */
 export const runnerSeconds = new Map([
   ['packages/agent-runtime/src/verification-executor.checks.test.ts', 129],
   ['packages/agent-runtime/src/agent-step-executor.core.test.ts', 92],
+  ['apps/cli/src/runner-start.environments.test.ts', 91],
   ['packages/agent-runtime/src/verification-executor.postgres.test.ts', 90],
   ['packages/agent-runtime/src/herdr-core-agent-backend.test.ts', 86],
   ['packages/agent-runtime/src/command-repositories.test.ts', 71],
@@ -252,9 +253,14 @@ export const runnerSeconds = new Map([
   ['packages/agent-runtime/src/verification-executor.runs.test.ts', 66],
   ['packages/agent-runtime/src/agent-step-executor.profile.test.ts', 46],
   ['packages/agent-runtime/src/check-environment.lifecycle.test.ts', 46],
+  ['packages/application/src/host-effect.contract.test.ts', 45],
+  ['apps/api/src/live/runner-rpc.real-postgres.test.ts', 44],
+  ['packages/application/src/claim-order.contract.test.ts', 41],
   ['packages/agent-runtime/src/agent-step-executor.opencode.test.ts', 38],
+  ['apps/cli/src/pair.test.ts', 35],
   ['apps/cli/src/runner-update-busy.test.ts', 34],
-  ['packages/agent-runtime/src/verification-executor.shared-runner.test.ts', 34]
+  ['packages/agent-runtime/src/verification-executor.shared-runner.test.ts', 34],
+  ['packages/application/src/verification.store.contract.test.ts', 32]
 ])
 
 /** What Vitest takes on a busy Runner to start a test file, with its transform and imports. */

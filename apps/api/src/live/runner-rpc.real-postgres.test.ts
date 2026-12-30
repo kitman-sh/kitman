@@ -638,7 +638,9 @@ contract('Runner RPC group against Postgres', () => {
         networkHostStore,
         PolicyStoreLive.pipe(Layer.provide(kitmanDb)),
         Layer.succeed(RegistryConnectionStore, registryConnections),
-        TranscriptStoreLive.pipe(Layer.provide(Layer.merge(kitmanDb, secrets))),
+        TranscriptStoreLive.pipe(
+          Layer.provide(Layer.mergeAll(kitmanDb, secrets, Layer.succeed(Notifications, silentNotifications)))
+        ),
         forgeTokens,
         Layer.succeed(Notifications, silentNotifications),
         ConfigProvider.layer(ConfigProvider.fromUnknown({ KITMAN_VERSION: '1.1.0' }))

@@ -144,8 +144,8 @@ const deploySlot = 'deploy-1'
 export const isNamedDeploy = (work: WorkUnit) => work.kind === 'verification' && work.lease.capacitySlot === deploySlot
 
 /**
- * Work claimed apart from a replica's slots: `resolveRevisions` Steps, deploys to targets that name the Runner, or
- * deploys to targets that name none.
+ * Work claimed apart from a replica's slots: `resolveRevisions` and `profileChange` Steps, deploys to targets that name
+ * the Runner, or deploys to targets that name none.
  */
 type BesideSlots = 'resolve' | 'deploy' | 'unnamed-deploy'
 
@@ -1104,7 +1104,7 @@ export function superviseReplica(
     readonly signals?: ReplicaSignals
     /** The permits its compute slots claim with, shared with whatever else runs compute work; none needed without it. */
     readonly permits?: ComputePermits
-    /** Also claims `resolveRevisions` Steps, several at a time, outside its slots. */
+    /** Also claims `resolveRevisions` and `profileChange` Steps, several at a time, outside its slots. */
     readonly resolvesBesideSlots?: boolean
     /** Also claims deploys to targets that name the Runner, one at a time, outside its slots. */
     readonly deploysBesideSlots?: boolean

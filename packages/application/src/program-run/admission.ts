@@ -17,6 +17,7 @@ import {
   releasesOn,
   SettingLayerProjectValue,
   runActorId,
+  runBranch,
   safeFailureSummary,
   windowsRunRefusal
 } from '@kitman/core'
@@ -45,7 +46,7 @@ import { readableRun, readableTeam, TeamReader, type TeamReaderValue } from '@ki
 import { buildLoopId } from '@kitman/tasks/domain'
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import { callableLoops, declaresReleaseScope, retiredInputFields } from '../callable-loops'
+import { allowHostLoop, callableLoops, declaresReleaseScope, retiredInputFields } from '../callable-loops'
 import { linked } from '../change-request-tasks'
 import { actsForOf } from '../cited-proposals'
 import { attachedWork } from '../runner-eligibility'
@@ -531,6 +532,8 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
   readonly startedByPerson?: boolean
   /** A person pressed Release now, which the Event that then starts the Run does not say. */
   readonly releaseNowByHuman?: boolean
+  /** Kitman itself proposes a host a person allowed for a repository, the only start `allow-host` takes. */
+  readonly proposesHost?: true
   /** The Loop as the caller already resolved it in this transaction. */
   readonly resolved?: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
 }
@@ -864,13 +867,11 @@ const branchHeldBy = (busy: { readonly id: string; readonly input: JsonValue | n
 
 const branchFor = (tx: Transaction, runId: string, taskId: string | undefined) =>
   Effect.gen(function* () {
-    if (taskId === undefined) return `kitman/run/${runId}`
+    if (taskId === undefined) return runBranch(runId)
 
     const [task] = yield* tx.select({ taskKey: tasks.taskKey }).from(tasks).where(eq(tasks.id, taskId)).limit(1)
 
-    return task?.taskKey === undefined || task.taskKey === null
-      ? `kitman/run/${runId}`
-      : `kitman/${task.taskKey}/${runId}`
+    return task?.taskKey === undefined || task.taskKey === null ? runBranch(runId) : `kitman/${task.taskKey}/${runId}`
   })
 
 /** A dev Run reads Workspace Secrets only when its author could deploy them in a Workspace Kit. */
@@ -944,6 +945,12 @@ export const holdForBlockers = (
  */
 export const admitIn = (tx: Transaction, requested: AdmitInput) =>
   Effect.gen(function* () {
+    if (requested.loop === allowHostLoop && requested.proposesHost !== true)
+      return yield* new ApplicationError(
+        'loop_not_startable',
+        'Only Kitman starts "allow-host", when a person allows a host an agent asked for with "This repository"'
+      )
+
     if (requested.parent === undefined) yield* refuseNewRunIn(tx)
 
     const now = yield* currentDate

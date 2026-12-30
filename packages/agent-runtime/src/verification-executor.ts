@@ -58,6 +58,7 @@ import {
   type VerificationWorkUnit,
   type VersionsSpec,
   type CompareSpec,
+  type ProfileChangeSpec,
   type Train,
   type TrainSpec,
   type TreeEvidence,
@@ -152,6 +153,7 @@ import {
 import type { CheckEnvironments } from './check-environments'
 import { isKeepableCheckFile } from './check-files'
 import { deployTag } from './deploy-script'
+import { readProfileChange } from './profile-change'
 import { failedSetup, refusedToStart, releasedDeployCommand, type NotStarted } from './released-deploy'
 import {
   approvedCommand,
@@ -2919,6 +2921,41 @@ const compareRevisions = (work: VerificationWorkUnit, spec: CompareSpec, checkou
     return yield* completed({ history: read.history })
   })
 
+/** What `spec.head` changed of the Repository Profile since it left `spec.base`. */
+const profileChanged = (
+  work: VerificationWorkUnit,
+  spec: ProfileChangeSpec,
+  checkouts: ReturnType<typeof runCheckouts>
+) =>
+  Effect.gen(function* () {
+    const checkout = yield* checkouts.checkout(
+      { runId: work.runId, id: work.id, baseRevision: work.revision },
+      work.repoBinding,
+      undefined,
+      { seed: false, removeOnClose: true }
+    )
+
+    const read: WorkUnitOutcome = {
+      status: 'completed',
+      evidence: {
+        head: {
+          revision: (yield* gitAt(checkout)('rev-parse', 'HEAD')).trim(),
+          tree: yield* treeOf(checkout),
+          checks: []
+        },
+        profileChange: yield* readProfileChange(work, spec, checkout, checkouts)
+      }
+    }
+
+    return read
+  }).pipe(
+    Effect.catchTag('ProfileChangeUnread', ({ message }) => {
+      const unread: WorkUnitOutcome = { status: 'failed', failureSummary: message }
+
+      return Effect.succeed(unread)
+    })
+  )
+
 /** A verification given back while a person is asked about its push: Kitman offers it again once they answer. */
 export type HeldBack = { readonly status: 'deferred' } & {
   readonly [Field in Exclude<keyof WorkUnitOutcome, 'status'>]?: never
@@ -4243,6 +4280,8 @@ export const verificationExecutor =
       if (work.versions !== undefined) return yield* readVersions(work, work.versions, checkouts)
 
       if (work.compare !== undefined) return yield* compareRevisions(work, work.compare, checkouts)
+
+      if (work.profileChange !== undefined) return yield* profileChanged(work, work.profileChange, checkouts)
 
       if (work.train !== undefined) return yield* buildTrain(work, work.train, checkouts, input.holdRefusedPush)
 

@@ -192,6 +192,7 @@ const ApplicationBadRequestCodes = new Set([
   'when_clause_not_found',
   'when_clause_required',
   'loop_input_invalid',
+  'loop_not_startable',
   'loop_capability_missing',
   'when_clause_off',
   'question_addressee_refused',

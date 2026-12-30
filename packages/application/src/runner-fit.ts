@@ -463,6 +463,7 @@ export const verificationNeedColumns = {
   resolve: sql<boolean>`${runVerifications.resolveJson} IS NOT NULL`,
   versions: sql<boolean>`${runVerifications.versionsJson} IS NOT NULL`,
   compare: sql<boolean>`${runVerifications.compareJson} IS NOT NULL`,
+  profileChange: sql<boolean>`${runVerifications.profileChangeJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   buildPlatform: sql<BuildPlatform | null>`${runVerifications.commandJson}->>'platform'`,
   emulatesBuild: sql<boolean>`${runVerifications.commandJson}->>'emulate' IS NOT DISTINCT FROM 'true'`,
@@ -485,6 +486,7 @@ type VerificationNeeds = {
   readonly resolve: boolean
   readonly versions: boolean
   readonly compare: boolean
+  readonly profileChange: boolean
   readonly command: boolean
   readonly buildPlatform: BuildPlatform | null
   readonly emulatesBuild: boolean
@@ -502,7 +504,7 @@ type VerificationNeeds = {
 
 /** Each capability `offeredVerification` requires for the verification. */
 const verificationCapabilities = (verification: VerificationNeeds): readonly RunnerCapability[] => {
-  const { deploy, measure, resolve, versions, compare, command, profile } = verification
+  const { deploy, measure, resolve, versions, compare, profileChange, command, profile } = verification
 
   const needed: readonly (readonly [RunnerCapability, boolean])[] = [
     ['deploy', deploy],
@@ -510,6 +512,7 @@ const verificationCapabilities = (verification: VerificationNeeds): readonly Run
     ['resolve', resolve],
     ['versions', versions],
     ['compare', compare],
+    ['profileChange', profileChange],
     ['command', command],
     ['profile', profile || command || deploy || measure],
     ['finishedWork', verification.heldWork],
@@ -849,7 +852,8 @@ export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
     ? runner.capabilities.deployBesideSlots === true
     : need.unnamedDeploy === true
       ? runner.capabilities.unnamedDeployBesideSlots === true
-      : need.capabilities?.includes('resolve') === true && runner.capabilities.resolveBesideSlots === true)
+      : (['resolve', 'profileChange'] as const).some(capability => need.capabilities?.includes(capability)) &&
+        runner.capabilities.resolveBesideSlots === true)
 
 /** Whether a claim of the Runner takes work that needs `need` now: one under CPU pressure may take no compute work. */
 export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>

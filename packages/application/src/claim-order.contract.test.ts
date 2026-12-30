@@ -530,6 +530,7 @@ const runner = (
       readonly pool?: ResourcePool
       readonly resolves?: boolean
       readonly resolveOnly?: boolean
+      readonly readsProfileChanges?: boolean
       readonly isolates?: boolean
       readonly deploys?: boolean
       readonly deployOnly?: boolean
@@ -576,6 +577,7 @@ const runner = (
         heldOnly,
         ...(takes.resolves === undefined ? undefined : { resolves: takes.resolves }),
         ...(takes.resolveOnly === undefined ? undefined : { resolveOnly: takes.resolveOnly }),
+        ...(takes.readsProfileChanges === undefined ? undefined : { readsProfileChanges: takes.readsProfileChanges }),
         ...(takes.isolates === undefined ? undefined : { isolates: takes.isolates }),
         ...deploying
       }
@@ -618,6 +620,9 @@ const runner = (
                 : { projectPlatforms: overrides.projectPlatforms }),
               ...(takes.resolves === undefined ? undefined : { resolves: takes.resolves }),
               ...(takes.resolveOnly === undefined ? undefined : { resolveOnly: takes.resolveOnly }),
+              ...(takes.readsProfileChanges === undefined
+                ? undefined
+                : { readsProfileChanges: takes.readsProfileChanges }),
               ...(takes.isolates === undefined ? undefined : { isolates: takes.isolates }),
               ...deploying
             })
@@ -856,6 +861,7 @@ const verifying = (
   options: {
     readonly measure?: true
     readonly resolve?: true
+    readonly profileChange?: true
     /** The branch it only reads the Repository Profile of. */
     readonly profileOf?: string
     readonly parent?: string
@@ -877,13 +883,15 @@ const verifying = (
         resourceClass: options.resourceClass ?? 'io',
         ...(options.profileOf !== undefined
           ? { profile: { branch: options.profileOf } }
-          : options.resolve === true
-            ? { resolve: { revisions: ['origin/main'] } }
-            : options.measure === undefined
-              ? options.check === undefined
-                ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
-                : { checks: [options.check] }
-              : { measure: { plan, samples: 3, calibrate: true } })
+          : options.profileChange === true
+            ? { profileChange: { base: 'origin/main', head: 'origin/feature' } }
+            : options.resolve === true
+              ? { resolve: { revisions: ['origin/main'] } }
+              : options.measure === undefined
+                ? options.check === undefined
+                  ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
+                  : { checks: [options.check] }
+                : { measure: { plan, samples: 3, calibrate: true } })
       })
     )
 
@@ -1315,6 +1323,20 @@ contract('Claiming the oldest Run first', () => {
         expect(yield* run(claim(createId(), false, slot))).toBeUndefined()
         expect(yield* run(leasesOn(space))).toHaveLength(2)
         expect(yield* run(queuedOf(last))).toHaveLength(1)
+      })
+    )
+
+    it.live('is claimed with what a profileChange Step reads, by a Runner that reads those', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const reading = yield* run(verifying(space, hoursAgo(1), { profileChange: true }))
+        const { claim } = runner(space)
+
+        expect(yield* run(claim(createId(), false, slot))).toBeUndefined()
+        expect(yield* run(claim(createId(), false, besideSlots))).toBeUndefined()
+        expect((yield* run(claim(createId(), false, { ...besideSlots, readsProfileChanges: true })))?.runId).toBe(
+          reading
+        )
       })
     )
 

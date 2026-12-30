@@ -4312,6 +4312,36 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 ],
 "additionalProperties": false
 },
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -4912,6 +4942,36 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -11945,6 +12005,26 @@ true
 ],
 "additionalProperties": false
 },
+"profileChange": {
+"type": "object",
+"properties": {
+"base": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"head": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"base",
+"head"
+],
+"additionalProperties": false
+},
 "train": {
 "type": "object",
 "properties": {
@@ -13392,6 +13472,68 @@ true
 "mergeBase",
 "ahead",
 "behind"
+],
+"additionalProperties": false
+},
+"profileChange": {
+"type": "object",
+"properties": {
+"base": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+},
+"head": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+},
+"changed": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"path": {
+"type": "string",
+"maxLength": 1000
+},
+"change": {
+"type": "string",
+"enum": [
+"added",
+"removed",
+"changed"
+]
+}
+},
+"required": [
+"path",
+"change"
+],
+"additionalProperties": false
+},
+"maxItems": 500
+},
+"files": {
+"type": "array",
+"items": {
+"type": "string",
+"maxLength": 1000
+},
+"maxItems": 500
+},
+"config": {
+"type": "string",
+"maxLength": 1000
+},
+"kitConfig": {
+"type": "string",
+"maxLength": 1000
+}
+},
+"required": [
+"base",
+"head",
+"changed",
+"files"
 ],
 "additionalProperties": false
 },
@@ -17295,6 +17437,68 @@ true
 "mergeBase",
 "ahead",
 "behind"
+],
+"additionalProperties": false
+},
+"profileChange": {
+"type": "object",
+"properties": {
+"base": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+},
+"head": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+},
+"changed": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"path": {
+"type": "string",
+"maxLength": 1000
+},
+"change": {
+"type": "string",
+"enum": [
+"added",
+"removed",
+"changed"
+]
+}
+},
+"required": [
+"path",
+"change"
+],
+"additionalProperties": false
+},
+"maxItems": 500
+},
+"files": {
+"type": "array",
+"items": {
+"type": "string",
+"maxLength": 1000
+},
+"maxItems": 500
+},
+"config": {
+"type": "string",
+"maxLength": 1000
+},
+"kitConfig": {
+"type": "string",
+"maxLength": 1000
+}
+},
+"required": [
+"base",
+"head",
+"changed",
+"files"
 ],
 "additionalProperties": false
 },
@@ -35572,6 +35776,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -35628,6 +35834,7 @@ true
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -35966,6 +36173,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -36022,6 +36231,7 @@ true
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -42326,6 +42536,9 @@ false
 "type": "boolean"
 },
 "compare": {
+"type": "boolean"
+},
+"profileChange": {
 "type": "boolean"
 },
 "command": {
@@ -52845,6 +53058,9 @@ null
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -54278,6 +54494,9 @@ null
 "type": "boolean"
 },
 "compare": {
+"type": "boolean"
+},
+"profileChange": {
 "type": "boolean"
 },
 "command": {
@@ -57874,6 +58093,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -57930,6 +58151,7 @@ true
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -58268,6 +58490,8 @@ true
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -58324,6 +58548,7 @@ true
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -59477,6 +59702,9 @@ true
 "type": "boolean"
 },
 "compare": {
+"type": "boolean"
+},
+"profileChange": {
 "type": "boolean"
 },
 "command": {
@@ -67605,6 +67833,36 @@ false
 ],
 "additionalProperties": false
 },
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -71007,6 +71265,9 @@ true
 "type": "boolean"
 },
 "compare": {
+"type": "boolean"
+},
+"profileChange": {
 "type": "boolean"
 },
 "command": {
@@ -77343,6 +77604,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -89757,6 +90048,8 @@ false
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -89813,6 +90106,7 @@ false
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -90222,6 +90516,8 @@ false
 "LiveCallError",
 "LiveRpcError",
 "LocalVerificationQueueError",
+"LoginInCommit",
+"LoginInFailure",
 "LoopRouteConfigurationError",
 "LoopbackTunnelUnavailable",
 "ManifestInvalid",
@@ -90278,6 +90574,7 @@ false
 "PmSubjectMissing",
 "PrepareFailed",
 "ProcessLockFailed",
+"ProfileChangeUnread",
 "ProgramRefused",
 "ProgramSandboxFailed",
 "ProjectChanged",
@@ -92412,6 +92709,9 @@ false
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -93527,6 +93827,36 @@ null
 ],
 "additionalProperties": false
 },
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -94600,6 +94930,21 @@ null
 "required": [
 "kind",
 "sandbox"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"login_removed"
+]
+}
+},
+"required": [
+"kind"
 ],
 "additionalProperties": false
 },
@@ -98046,6 +98391,9 @@ false
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -99031,6 +99379,9 @@ false
 "type": "boolean"
 },
 "compare": {
+"type": "boolean"
+},
+"profileChange": {
 "type": "boolean"
 },
 "command": {
@@ -106718,6 +107069,9 @@ true
 "type": "boolean"
 },
 "compare": {
+"type": "boolean"
+},
+"profileChange": {
 "type": "boolean"
 },
 "command": {
@@ -117251,6 +117605,9 @@ null
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -125082,6 +125439,36 @@ false
 ],
 "additionalProperties": false
 },
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -126942,6 +127329,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -128808,6 +129225,36 @@ false
 ],
 "additionalProperties": false
 },
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -130671,6 +131118,36 @@ false
 ],
 "additionalProperties": false
 },
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -132295,6 +132772,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -135117,6 +135624,36 @@ false
 ],
 "additionalProperties": false
 },
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -135688,6 +136225,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
@@ -146569,6 +147136,9 @@ true
 "compare": {
 "type": "boolean"
 },
+"profileChange": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -148408,6 +148978,9 @@ null
 "type": "boolean"
 },
 "compare": {
+"type": "boolean"
+},
+"profileChange": {
 "type": "boolean"
 },
 "command": {
@@ -154967,6 +155540,36 @@ false
 },
 "required": [
 "host"
+],
+"additionalProperties": false
+},
+"networkHostProposal": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
+"changeRequest": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"url": {
+"type": "string"
+}
+},
+"required": [
+"id",
+"url"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"runId"
 ],
 "additionalProperties": false
 },
