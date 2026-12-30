@@ -416,7 +416,8 @@ export const announceQuestionWithPmTurnIn = (
         kind: 'question_waiting',
         cause: stored.waitId,
         shown: stored.stepKey,
-        ...(addressee === undefined ? undefined : { addressee })
+        ...(addressee === undefined ? undefined : { addressee }),
+        ...(stored.networkHost === null ? undefined : { requestedHost: stored.networkHost })
       })
 
     return asked
@@ -1480,8 +1481,10 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
 
     const now = yield* currentDate
 
-    if (question.networkHost !== null)
-      yield* allowThroughQuestionIn(tx, { ...question, networkHost: question.networkHost }, answer, now)
+    const networkHostProposal =
+      question.networkHost === null
+        ? undefined
+        : yield* allowThroughQuestionIn(tx, { ...question, networkHost: question.networkHost }, answer, now)
 
     const answeringAgent = answer.answeredByAgent ?? (answer.byAgent === true ? delegatedAgent : undefined)
 
@@ -1510,6 +1513,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
           answeredAt: now.toISOString(),
           idempotencyKey: answer.idempotencyKey
         },
+        ...(networkHostProposal === undefined ? undefined : { networkHostProposalJson: networkHostProposal }),
         ...(question.pmTurn === 'open' ? endedPmTurn(now) : undefined),
         resolvedAt: now,
         updatedAt: now

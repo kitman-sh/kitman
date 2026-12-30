@@ -31,7 +31,8 @@ function tools(
   skillsDir?: string,
   fittingSkills?: readonly string[],
   logDir?: string,
-  sandbox?: StepToolsInput['sandbox']
+  sandbox?: StepToolsInput['sandbox'],
+  loginFile?: string
 ) {
   const requests: Request[] = []
   const handlers = new Map<string, (args: JsonObject) => Promise<CallToolResult>>()
@@ -55,6 +56,7 @@ function tools(
     ...(fittingSkills === undefined ? undefined : { fittingSkills }),
     ...(logDir === undefined ? undefined : { logDir }),
     ...(sandbox === undefined ? undefined : { sandbox }),
+    ...(loginFile === undefined ? undefined : { loginFile }),
     fetch: (input, init) => {
       const request = new Request(input, init)
       requests.push(request)
@@ -1094,6 +1096,93 @@ describe('run_file', () => {
       expect((yield* call('run_file')).isError).toBe(true)
       expect(requests).toEqual([])
     })
+  )
+})
+
+describe('the subscription login of the Harness', () => {
+  const login = 'sk-ant-oat01-a-login-of-the-owner-0123456789'
+  const loginInBase64 = 'c2stYW50LW9hdDAxLWEtbG9naW4tb2YtdGhlLW93bmVyLTAxMjM0NTY3ODk='
+
+  const withLogin = (content: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { workspace, tmp } = yield* directories
+      const loginFile = `${yield* fs.makeTempDirectoryScoped()}/claude.json`
+      yield* fs.writeFileString(loginFile, content)
+
+      const made = tools(
+        request =>
+          request.url.endsWith('/output')
+            ? Response.json({ status: 'accepted' })
+            : request.url.endsWith('/complete')
+              ? Response.json({ ...slot.file, status: 'available' })
+              : request.method === 'PUT'
+                ? new Response(null, { status: 200 })
+                : Response.json({ file: { id: 'file-log', kind: 'text' }, upload: slot.upload }),
+        [workspace, tmp],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        loginFile
+      )
+
+      return { ...made, workspace }
+    })
+
+  const setupToken = encodeUnknownJsonStringSync({ kind: 'setup_token', token: login })
+
+  const told = (requests: readonly Request[]) => requests.filter(({ url }) => url.endsWith('/session-updates'))
+
+  it.effect('is removed from a Run File in its base64 form, and the owner is told once', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { call, requests, workspace } = yield* withLogin(setupToken)
+      yield* fs.writeFileString(`${workspace}/diag.log`, `before ${loginInBase64} after`)
+
+      yield* call('attach_file', { path: 'diag.log' })
+      yield* call('attach_file', { path: 'diag.log' })
+
+      const uploaded = requests.find(({ method }) => method === 'PUT')
+
+      const bytes = new Uint8Array(
+        yield* Effect.promise(() => uploaded?.arrayBuffer() ?? Promise.resolve(new ArrayBuffer(0)))
+      )
+
+      expect(new TextDecoder().decode(yield* makeCompression().zstd.decompress(bytes))).toBe(
+        'before [login removed] after'
+      )
+      expect(told(requests)).toHaveLength(1)
+      expect(yield* Effect.promise(() => told(requests)[0]?.json() ?? Promise.resolve())).toMatchObject({
+        loginFound: true,
+        content: expect.stringMatching(/revoke/iu)
+      })
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('is removed from the Output', () =>
+    Effect.gen(function* () {
+      const { call, requests } = yield* withLogin(setupToken)
+
+      yield* call('submit_output', {
+        output: { summary: `I used ${login}`, url: `?q=${loginInBase64.replace('=', '%3D')}` }
+      })
+
+      expect(requests.map(({ url }) => url.split('/').at(-1))).toEqual(['session-updates', 'output'])
+      expect(yield* Effect.promise(() => requests[1]?.json() ?? Promise.resolve())).toEqual({
+        output: { summary: 'I used [login removed]', url: '?q=[login removed]' }
+      })
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('has nothing sent while it cannot be read', () =>
+    Effect.gen(function* () {
+      const { call, requests } = yield* withLogin('')
+      const result = yield* call('submit_output', { output: { summary: 'Done' } })
+
+      expect(result.isError).toBe(true)
+      expect(requests).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
   )
 })
 

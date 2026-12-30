@@ -1,11 +1,13 @@
 import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import type {
-  BuildArchitecture,
-  HarnessProviders,
-  HeldBackWork,
-  ProjectPlatform,
-  WorkUnitClaimInput
+import {
+  loginNeeds,
+  type BuildArchitecture,
+  type HarnessProviders,
+  type HeldBackWork,
+  type ProjectPlatform,
+  type VmLogins,
+  type WorkUnitClaimInput
 } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
@@ -64,6 +66,7 @@ type Claimant = TeamReach &
     /** Which of them start in `srt`, where the Runner reports it. */
     readonly harnessesInSrt?: readonly string[]
     readonly harnessProviders?: HarnessProviders
+    readonly vmLogins?: VmLogins | undefined
     readonly sandboxBackends: readonly string[]
     /** The Runner benchmarks a measure. */
     readonly measures: boolean
@@ -77,6 +80,8 @@ type Claimant = TeamReach &
     readonly readsVersions?: boolean
     /** The Runner compares revisions' histories. */
     readonly compares?: boolean
+    /** The Runner reads what a change does to the Repository Profile. */
+    readonly readsProfileChanges?: boolean
     /** The Runner runs a repository's commands. */
     readonly runsCommands?: boolean
     /** The Runner reads the Repository Profile at a Run's base branch head. */
@@ -118,6 +123,7 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
   'versions',
   'command',
   'profile',
+  'profileChange',
   'isolate',
   'finishedWork'
 ]
@@ -130,6 +136,7 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
   versions: claimant.readsVersions === true,
   command: claimant.runsCommands === true,
   profile: claimant.readsProfiles === true,
+  profileChange: claimant.readsProfileChanges === true,
   isolate: claimant.isolates === true,
   finishedWork: claimant.pushesFinishedWork === true
 })
@@ -142,6 +149,7 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
   profile: readsBaseProfile,
+  profileChange: isNotNull(runVerifications.profileChangeJson),
   isolate: eq(workUnits.resourceClass, 'exclusive'),
   finishedWork: isNotNull(runVerifications.heldWorkJson)
 }
@@ -377,6 +385,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       deploys: true,
                       readsVersions: true,
                       compares: true,
+                      readsProfileChanges: true,
                       runsCommands: true,
                       readsProfiles: true,
                       isolates: true,
@@ -424,16 +433,19 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const waiting = [
-        ...steps.map(({ choices, sandbox, appliesChange, finishedWork, inRepository, stepPlatform, ...step }) => ({
-          ...step,
-          need: {
-            kind: 'agent_step',
-            choices,
-            sandbox,
-            capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository }),
-            projectPlatform: stepPlatform
-          } satisfies WorkNeed
-        })),
+        ...steps.map(
+          ({ choices, sandbox, appliesChange, finishedWork, inRepository, stepPlatform, secrets, ...step }) => ({
+            ...step,
+            need: {
+              kind: 'agent_step',
+              choices,
+              sandbox,
+              capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository }),
+              projectPlatform: stepPlatform,
+              ...loginNeeds({ requestedByUserId: step.requestedByUserId, secrets, finishedWork, sandbox })
+            } satisfies WorkNeed
+          })
+        ),
         ...verifications.map(row => ({ ...row, need: verificationNeed(row) }))
       ]
 

@@ -32,7 +32,7 @@ import {
 import { nativeExtensionIdentity } from './extension'
 import type { DeliveryMode } from './team-context'
 import type { ControlCommandList } from './run'
-import { RunnerExecutionBackend } from './execution-backend'
+import { HarnessWayIn, HarnessWayInKinds, RunnerExecutionBackend } from './execution-backend'
 import { WorkUnitLeaseProjection } from './work-unit'
 import { PersonalDevelopmentProfileName } from './personal-development-profile'
 
@@ -425,12 +425,22 @@ export const HarnessProviders = Schema.Record(
 
 export type HarnessProviders = (typeof HarnessProviders)['Type']
 
+/** Each Harness's ways in, and never anything of a login. */
+export const HarnessWaysIn = Schema.Record(
+  RuntimeImplementationId,
+  Schema.Array(HarnessWayIn).check(Schema.isMaxLength(HarnessWayInKinds.length))
+).check(Schema.isMaxProperties(10))
+
+export type HarnessWaysIn = (typeof HarnessWaysIn)['Type']
+
 export const dockerBuildReasonLimit = 500
 
 export const RunnerCapabilities = Schema.Struct({
   harnesses: Schema.Array(RuntimeImplementationId),
   /** Without an entry for it, a Harness's choices need no sign-in, except OpenCode's (ADR-0117). */
   harnessProviders: Schema.optionalKey(HarnessProviders),
+  /** What it can sign each Harness in with in `vm`, whether or not its agents run there now. */
+  harnessWaysInVm: Schema.optionalKey(HarnessWaysIn),
   /** The Harness an Agent that names none launches on. */
   defaultHarness: Schema.optionalKey(RuntimeImplementationId),
   harnessUnavailable: Schema.optionalKey(Schema.Array(RunnerHarnessUnavailable).check(Schema.isMaxLength(10))),
@@ -464,6 +474,8 @@ export const RunnerCapabilities = Schema.Struct({
   repoBindings: Schema.optionalKey(Schema.Array(RunnerRepoBindingCapability)),
   runs: Schema.optionalKey(RunnerLoopExecutionCapability),
   resourceLimits: Schema.optionalKey(RunnerResourceLimits),
+  /** The most memory it gives one Environment, in MiB. */
+  environmentMemoryMib: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
   /** It benchmarks a verification's measure; a Runner without it is offered none, as one from before measures was. */
   measure: Schema.optionalKey(Schema.Boolean),
   /** It resolves a verification's revisions to commits; a Runner without it is offered none. */
@@ -497,6 +509,8 @@ export const RunnerCapabilities = Schema.Struct({
   versions: Schema.optionalKey(Schema.Boolean),
   /** It reads two revisions' histories for a verification's compare; a Runner without it is offered none. */
   compare: Schema.optionalKey(Schema.Boolean),
+  /** It reads how a Repository Profile differs between two revisions, beside its slots; a Runner without it is offered none. */
+  profileChange: Schema.optionalKey(Schema.Boolean),
   /** It runs a repository's command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /**

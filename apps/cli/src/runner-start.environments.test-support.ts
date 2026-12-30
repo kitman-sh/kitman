@@ -27,10 +27,10 @@ export const createVmRunners = (start: ReturnType<typeof createRunnerStartWork>[
   const startInVm = (
     engine: EngineValue,
     open: (typeof OpenRunnerRpc)['Service'],
-    checkSandbox: 'vm' | 'srt' = 'vm',
+    kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm' }))),
     kvm: KvmAccess = { kind: 'open' }
   ) =>
-    start(fakeKitman(withSettings(() => ({ checkSandbox }))).fetch, open).pipe(
+    start(kitman.fetch, open).pipe(
       onCore(makeFakeHerdrCore()),
       Effect.provideService(RunnerHostPressureReader, idleHost),
       Effect.provideService(OpenRunnerEngine, () => Effect.succeed(engine)),
@@ -46,7 +46,7 @@ export const createVmRunners = (start: ReturnType<typeof createRunnerStartWork>[
     engine: EngineValue,
     queued: (capacitySlot: string) => WorkUnit | undefined,
     answers: Partial<Client> = {},
-    checkSandbox?: 'vm' | 'srt',
+    kitman?: ReturnType<typeof fakeKitman>,
     kvm?: KvmAccess
   ) =>
     Effect.gen(function* () {
@@ -72,7 +72,7 @@ export const createVmRunners = (start: ReturnType<typeof createRunnerStartWork>[
           ...answers
         }))
 
-      const runner = yield* Effect.forkChild(startInVm(engine, open, checkSandbox, kvm))
+      const runner = yield* Effect.forkChild(startInVm(engine, open, kitman, kvm))
 
       return { runner, completed: Deferred.await(completed), released: Deferred.await(released) }
     })

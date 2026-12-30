@@ -183,6 +183,17 @@ describe('folding Transcript entries into rows', () => {
     ])
   })
 
+  test('a login that was found is said, with what its owner does about it', () => {
+    expect(transcriptRows([entry(1, { kind: 'login_removed' })])).toEqual([
+      {
+        kind: 'login_removed',
+        key: 1,
+        at: entry(1).createdAt,
+        text: expect.stringMatching(/subscription login.*Revoke that login/u)
+      }
+    ])
+  })
+
   test('what the Harness said of the error that stopped it stands as its own row', () => {
     const text = "Its session's last error: INTERNAL: 503"
 

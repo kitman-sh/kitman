@@ -196,9 +196,30 @@ Kitman keeps sizes for 90 days and learns from them what work is expected to nee
 on that Runner, by repository and kind of work or by check: the 90th percentile of
 the last 20 sizes, or, with fewer than 3, a careful default where that is larger.
 `kitman runner sizes <runner>`, or `runners.sizes` in the API, SDK and MCP, lists
-what is expected and the highest seen, for the repositories you may read. Nothing
-starts by it yet
+what is expected and the highest seen, for the repositories you may read
 ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
+
+An Environment for a Verification, a measure or a `command` Step gets its share of the
+Runner's memory, or what its work is expected to need when that is more, in whole GiB.
+It never gets more than the machine's memory less what the Runner keeps free: 2 GiB or a
+tenth, whichever is more.
+
+When a check, setup or measure fails and the Environment's own kernel ended a process
+because the whole VM had no memory left, or when the machine ended the VM for memory, it
+ran out of memory, which is no failed check:
+
+- The Verification keeps no evidence and runs again, up to three times in all, with at
+  least twice the memory. This counts as no lost Runner.
+- The size is kept with the memory it ran out of, and that work is expected to need at
+  least twice as much until 20 further sizes of it are recorded.
+- When it had the most its Runner gives one Environment, only a Runner that gives more is
+  offered it. With none, or after the third time, the Step fails with code
+  `out_of_memory` and names the check, what it had, and the most any Runner has.
+- A `command` Step is not run again, since it may have had effects outside. It ends
+  `interrupted` with the reason `out_of_memory`, and a `build` with the `images` it had
+  pushed. When its setup ran out, the command had not begun, and it is offered again.
+
+A container that hits a limit the project set on it fails its check, as anywhere else.
 
 A Runner also reports how each of its Environments ended, before it settles or gives
 back the Work Unit: `ended`, or `lost` with a reason. What Kitman does not take, the
@@ -879,7 +900,8 @@ once, and at least 4, since a first clone or an unreachable forge can keep one b
 take turns at its clone, and each keeps its place while it waits, so enough of them behind a slow first clone hold back
 another repository's until it ends. Neither its slots, CPU pressure nor `exclusive`
 work holds them back, and a Verification's `environment` does not count them as other work. Memory pressure, a
-low disk and an update hold them like the claims of its slots. Kitman leaves them out of the leases it counts against
+low disk and an update hold them like the claims of its slots. A `profileChange` Step, which reads the Repository Profile
+at two revisions, is taken by the same claim, from a Runner that also reports the `profileChange` capability. Kitman leaves both out of the leases it counts against
 `ioConcurrency` and out of the queue throughput that ages other work. A Runner without that capability takes them in its `io`
 slots.
 
@@ -1004,7 +1026,7 @@ keeps. The weight is on the slice, so it covers the Steps already running. The R
 `appliedSettings.priority`, and where it cannot apply it, the reason in `appliedSettings.priorityNotApplied`, with
 `normal` when it is not Linux or has no systemd user manager, and when `systemctl` failed, the Priority it last
 applied, or none before it applied one; its page shows that. Kitman sets no other property on
-the slice and chooses no CPU, IO or memory number.
+the slice.
 
 A Runner that starts as its Kitman-installed service outside its slice, as one installed before the slice was, sets
 its unit's `Slice=` itself, keeping the rest of it, reloads systemd and restarts into the slice, without enabling the
@@ -1019,6 +1041,14 @@ and its agents:
 ```sh
 systemctl --user set-property "$(systemd-escape kitman-runner-<runner-id>).slice" MemoryHigh=16G IOWeight=50
 ```
+
+Kitman sets one memory limit itself, on the systemd scope of each agent Step: together, its processes may take half of
+the memory the Runner may use, which is 80% of the machine's or of its own cgroup's limit, and at least 2 GiB. That is
+12.8 GB on a machine with 32. Past it, and an eighth of it in swap, the kernel ends the largest command the agent
+started. The agent goes on: a note in its terminal tells it, and the Runner logs `agent_command_out_of_memory`.
+Without a systemd user manager, or where systemd takes no `OOMPolicy` for a scope (before 253), a Step has no limit,
+and the Runner logs `step_memory_unlimited` for the latter as it starts. Agents in `docker` and `vm` have the limits
+of their container or Environment.
 
 A Runner from before resource classes speaks an older client protocol. It finishes the work it holds, but claims no new
 work and reads no settings until it updates. The upgrade kept its settings: its concurrency became `ioConcurrency`, raised
@@ -1314,6 +1344,17 @@ each agent that asked; a parked one gets it as it goes on. Hosts that overlap co
 with `too_many_network_host_questions`. Kitman answers `not_available` for a Step whose Runner did not report that it started in `vm`, and for one that may
 ask nobody.
 
+The answer "This repository" allows the host for the Run and starts an `allow-host` Run as the person who answered, which
+adds the host to `network` in the repository's `kitman.config.ts` and opens a ChangeRequest. Only Kitman starts that Loop.
+When an unsettled `allow-host` Run or an open ChangeRequest of one proposes the same host for the repository, the
+Question links that instead. Its `checked` Step has a Runner read the Repository Profile at the base branch and at the
+change: when the change does more than add the host, or touches a file other than the one config that Profile is read
+from, the Run deletes its branch, ends `refused` and tells the person what else it did. A repository without a
+`kitman.config.ts` gets one that holds the host and the checks and commands its task runner gives already, since a config
+replaces those. Where that file would replace a Kit's `kitman.config.ts`, which cannot list hosts, the Run ends `refused`
+and says so. The answer is offered only for a Run on a repository where Kitman opens ChangeRequests, and where the Loop
+resolves.
+
 OpenCode offers these tools through its own Code Mode, so its session records one `execute` call and nothing of what
 the script in it calls until it ends. While that call runs, the Runner's heartbeat says whether the Step waits on a
 Question, and two park checks in a row that find one open park the Step, however the script made the call. Once the call
@@ -1562,8 +1603,30 @@ Runner once they accept what it risks. No Step uses it yet; the token above is w
 - Kitman's `runner_logins` has the Runner, the kind and when the owner accepted. The login is in no request to Kitman.
 - Only the owner, in person, adds or removes one. A shared Runner is refused. The record ends when the Runner changes
   owner or stops being personal; the file stays on the machine until `remove` deletes it there.
+- The Runner reports its ways in to `vm` for each Harness, as `harnessWaysInVm`: `api_key` with `ANTHROPIC_API_KEY` set,
+  `subscription` with a login in that file, or both.
+- Where agents run in `vm`, a claim gives the subscription only to a Run the Runner's owner requested, and only while
+  `runner_logins` has the login. Every other Run, one without a requester included, uses the key. With no key it is not
+  offered to this Runner, and the Run says that only a subscription stands in the way. A Step with `ANTHROPIC_API_KEY` or
+  `ANTHROPIC_AUTH_TOKEN` among its Secrets uses that instead.
+- A Step records which way in it used, never anything of the login. As no Environment takes the login yet, a Step in `vm`
+  records `api_key`.
 - `kitman runner login list` says when the file and the record disagree. `remove` deletes the file first, so it works
   for a Runner Kitman no longer has too, by its id. The login itself works until its owner revokes it at Anthropic.
+
+While a Runner has a login, it looks for the login's text in what each agent Step sends from the machine, as it is, in
+base64 and URL-encoded. Text changed in another way is not found.
+
+- In the session and the Transcript it becomes `[login removed]`. So it does in Run Files and the Output, by `kitman mcp`
+  of a Step whose Environment has the login mounted.
+- A file that holds it is left out of the checkpoint, or stays as the last commit has it. An Antigravity conversation that holds it is not kept.
+- A commit that holds it is not pushed: the Step fails and names the file. While the checkout has
+  one, a checkpoint goes on the commit the attempt started from instead, with the work as changes that are not committed.
+- The Run's Transcript says once that a login was removed, and the Runner's owner is told to revoke it.
+- An agent Step fails before its agent starts when the login's file cannot be read. Add the login again, or remove it.
+- An Environment gets the login by a read-only mount, never as a copy, and starts from its image: the Engine saves no
+  snapshot of an Environment with a mount. A parked Environment's memory, on the Runner's own disk until the Step ends,
+  can hold what its programs read.
 
 #### Secret references in srt
 

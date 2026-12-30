@@ -156,6 +156,12 @@ export const stepFittingSkillsFromEnv = Config.String('KITMAN_STEP_FITTING_SKILL
   )
 )
 
+/** KITMAN_STEP_LOGIN_FILE, the subscription login the agent's Harness runs on. */
+export const stepLoginFileFromEnv = Config.String('KITMAN_STEP_LOGIN_FILE').pipe(
+  Config.option,
+  Effect.map(Option.getOrUndefined)
+)
+
 /** Whether a Runner launched the agent tool-less: `KITMAN_STEP_TOOLS=output`. */
 export const stepOutputOnlyFromEnv = Config.String('KITMAN_STEP_TOOLS').pipe(
   Config.option,

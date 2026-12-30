@@ -1,10 +1,13 @@
-import type { RunnerLoginHarness } from '@kitman/core'
+import { type HarnessWaysIn, type RunnerLoginHarness, RunnerLoginHarnesses } from '@kitman/core'
+import { loginTextsIn } from '@kitman/core/login-redaction'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
+import * as Predicate from 'effect/Predicate'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
+import { claudeKeyVariable, optionalEnv } from './env'
 import { runnerDataLayout } from './runner-storage'
 
 const ClaudeAiOauth = Schema.StructWithRest(Schema.Struct({ accessToken: Schema.NonEmptyString }), [
@@ -60,6 +63,40 @@ export const runnerLoginFile = ({ dataDir, runnerId, harness }: KeptLogin) =>
 
 export const hasRunnerLogin = (kept: KeptLogin) =>
   Effect.flatMap(FileSystem.FileSystem, fs => fs.exists(runnerLoginFile(kept)))
+
+/** The secret texts of every login the Runner has; none it can read of a login it has fails, as it could not be looked for. */
+export const runnerLoginTexts = (runner: Omit<KeptLogin, 'harness'>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    const texts = yield* Effect.forEach(RunnerLoginHarnesses, harness => {
+      const unreadable = new RunnerLoginInvalid({
+        message: `This Runner cannot read its ${harness} login, so it could not keep it out of what a Step saves. Add the login again, or remove it.`
+      })
+
+      return fs.readFileString(runnerLoginFile({ ...runner, harness })).pipe(
+        Effect.map(loginTextsIn),
+        Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed([])),
+        Effect.mapError(() => unreadable),
+        Effect.filterOrFail(Predicate.isNotUndefined, () => unreadable)
+      )
+    })
+
+    return texts.flat()
+  })
+
+/** What a personal Runner, or a shared one, which takes no subscription, can sign each Harness in with in `vm`. */
+export const runnerWaysInVm = (kept: Omit<KeptLogin, 'harness'> & { readonly personal: boolean }) =>
+  Effect.gen(function* () {
+    const hasKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
+
+    const hasLogin =
+      kept.personal && (yield* hasRunnerLogin({ ...kept, harness: 'claude' }).pipe(Effect.orElseSucceed(() => false)))
+
+    const claude = [...(hasKey ? (['api_key'] as const) : []), ...(hasLogin ? (['subscription'] as const) : [])]
+
+    return (claude.length === 0 ? {} : { claude }) satisfies HarnessWaysIn
+  })
 
 /** Deletes the file; whether there was one. */
 export const removeRunnerLogin = (kept: KeptLogin) =>

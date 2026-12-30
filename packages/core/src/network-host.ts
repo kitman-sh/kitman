@@ -198,6 +198,52 @@ export const NetworkHostRequest = Schema.Struct({
 
 export type NetworkHostRequest = (typeof NetworkHostRequest)['Type']
 
+/** What proposes a host for a repository: the Run that adds it to `kitman.config.ts`, and its ChangeRequest once open. */
+export const NetworkHostProposal = Schema.Struct({
+  runId: Id,
+  changeRequest: Schema.optionalKey(Schema.Struct({ id: Id, url: Schema.String }))
+})
+
+export type NetworkHostProposal = (typeof NetworkHostProposal)['Type']
+
+/** How far a person's answer to an agent's ask for a host reaches, the smallest first. */
+export const networkHostReaches = [
+  { level: 'run', answer: 'This Run', touches: 'Until it settles, for it and its Child Runs.' },
+  {
+    level: 'repository',
+    answer: 'This repository',
+    touches:
+      'For this Run at once. For later Runs, a ChangeRequest adds it to the kitman.config.ts of the repository, and it counts once a person merges that.'
+  },
+  {
+    level: 'team',
+    answer: 'This Team',
+    touches: "For all the Team's agent Steps and checks, until someone removes it.",
+    takes: 'Takes a member of the Team, or a Workspace owner or admin.'
+  },
+  {
+    level: 'workspace',
+    answer: 'This Workspace',
+    touches: "For all the Workspace's agent Steps and checks, until someone removes it.",
+    takes: 'Takes a Workspace owner or admin.'
+  }
+] as const satisfies readonly {
+  readonly level: 'run' | 'repository' | 'team' | 'workspace'
+  readonly answer: string
+  readonly touches: string
+  /** Who may give it, of those who may answer the Run's Questions; all of them when left out. */
+  readonly takes?: string
+}[]
+
+export type NetworkHostReach = (typeof networkHostReaches)[number]
+
+export const refuseNetworkHost = 'Refuse'
+
+/** The host a Question asks a person to allow, with the reason of the agent that asked, in its own words. */
+export const NetworkHostQuestion = Schema.Struct({ host: NetworkHost, reason: Schema.optionalKey(Schema.String) })
+
+export type NetworkHostQuestion = (typeof NetworkHostQuestion)['Type']
+
 /** What an agent's ask for a host comes to, told at once. */
 export const NetworkHostRequested = Schema.Union([
   Schema.Struct({

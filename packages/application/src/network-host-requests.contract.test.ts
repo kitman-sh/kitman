@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { createId, mintStepCredential, type RunnerExecutionBackend } from '@kitman/core'
+import { createId, mintStepCredential, type RunDisplayState, type RunnerExecutionBackend } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -7,9 +7,12 @@ import {
   agentHosts,
   agents,
   auditEvents,
+  changeRequests,
   members,
+  notifications,
   organizations,
   questions,
+  repoBindings,
   runnerReplicas,
   runners,
   runs,
@@ -23,7 +26,7 @@ import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTeam } from '@kitman/db/test-tasks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { asc, eq } from 'drizzle-orm'
+import { and, asc, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -48,6 +51,13 @@ const teamId = `${id}-team`
 const runnerId = `${id}-runner`
 
 const loopId = `${id}-loop`
+
+const repositoryLoopId = `${id}-repository-loop`
+
+const repositoryId = `${id}-repository`
+
+/** One Kitman opens no ChangeRequest on. */
+const plainRepositoryId = `${id}-plain-repository`
 
 const secret = 'host-request-step-secret'
 
@@ -168,19 +178,19 @@ contract("An agent's request for a host, against Postgres", () => {
       digest,
       declarations: {
         loops: [
-          {
-            id: loopId,
-            title: loopId,
-            input: { type: 'object' },
-            output: {},
-            agents: { writer: 'writer' },
-            checkout: 'none',
-            when: [],
-            offers: [],
-            capabilities: ['agent_work', 'ask'],
-            secrets: []
-          }
-        ],
+          { id: loopId, checkout: 'none' as const, capabilities: ['agent_work', 'ask'] },
+          { id: repositoryLoopId, checkout: 'read' as const, capabilities: ['agent_work', 'ask'] },
+          { id: 'allow-host', checkout: 'write' as const, capabilities: ['agent_work', 'verify', 'change_request'] }
+        ].map(loop => ({
+          ...loop,
+          title: loop.id,
+          input: { type: 'object' },
+          output: {},
+          agents: { writer: 'writer' },
+          when: [],
+          offers: [],
+          secrets: []
+        })),
         agents: {}
       },
       protocolVersion: 1,
@@ -207,15 +217,19 @@ contract("An agent's request for a host, against Postgres", () => {
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
 
-      const step = yield* store.claimAgentStep({
-        ...claimer,
-        pool: 'io',
-        capacitySlot: `slot-${createId()}`,
-        idempotencyKey: createId(),
-        harnesses: ['pi'],
-        defaultHarness: 'pi',
-        sandboxBackends: backends
-      })
+      const claim = (pool: 'io' | 'compute') =>
+        store.claimAgentStep({
+          ...claimer,
+          pool,
+          readsProfiles: true,
+          capacitySlot: `slot-${createId()}`,
+          idempotencyKey: createId(),
+          harnesses: ['pi'],
+          defaultHarness: 'pi',
+          sandboxBackends: backends
+        })
+
+      const step = (yield* claim('io')) ?? (yield* claim('compute'))
 
       if (step?.attempt.id !== stepAttemptId || step.unit.leaseId === null || step.unit.fencingToken === null)
         return yield* Effect.die('the agent Step was not claimed')
@@ -278,15 +292,19 @@ contract("An agent's request for a host, against Postgres", () => {
     })
 
   /** The running agent Step `research` of a new Run. */
-  const agentStep = ({ requester = member, ...launch }: Launch & { readonly requester?: typeof member } = {}) =>
+  const agentStep = ({
+    requester = member,
+    repoBindingId,
+    ...launch
+  }: Launch & { readonly requester?: typeof member; readonly repoBindingId?: string } = {}) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
 
       const admitted = yield* store.admit({
         workspaceId,
         teamId,
-        loop: loopId,
-        input: {},
+        loop: repoBindingId === undefined ? loopId : repositoryLoopId,
+        input: repoBindingId === undefined ? {} : { repoBindingId },
         actor: { actorType: 'human', actorId: requester.userId },
         requestedByUserId: requester.userId
       })
@@ -394,6 +412,39 @@ contract("An agent's request for a host, against Postgres", () => {
 
         for (const shown of ['docs.example.com', 'It holds the API reference.', 'research'])
           expect(question.prompt).toContain(shown)
+      })
+    )
+  )
+
+  it.live('shows the Run as working while the host is asked for, on its page and in the list of Runs', () =>
+    run(
+      Effect.gen(function* () {
+        const step = yield* agentStep()
+        yield* step.request('working.example.com', ' It holds\nthe API reference. ')
+        const operations = yield* RunOperations
+
+        const shown = yield* operations.show(step.runId)
+        expect(shown.display.state).toBe('running')
+        expect(shown.waiting.map(({ kind }) => kind)).not.toContain('question')
+        expect(shown.questions).toMatchObject([
+          { status: 'open', networkHost: { host: 'working.example.com', reason: 'It holds the API reference.' } }
+        ])
+
+        const listed = (states: readonly RunDisplayState[]) =>
+          Effect.map(operations.list({ workspaceId, states, limit: 100 }), ({ items }) =>
+            items.map(item => item.run.id)
+          )
+
+        expect(yield* listed(['running'])).toContain(step.runId)
+        expect(yield* listed(['needs_you'])).not.toContain(step.runId)
+
+        const db = yield* KitmanDb
+        expect(
+          yield* db
+            .select({ payload: notifications.payloadJson })
+            .from(notifications)
+            .where(eq(notifications.subjectId, step.runId))
+        ).toMatchObject([{ payload: { requestedHost: 'working.example.com' } }])
       })
     )
   )
@@ -770,4 +821,219 @@ contract("An agent's request for a host, against Postgres", () => {
       })
     )
   )
+
+  describe('for its repository', () => {
+    beforeAll(() =>
+      runtime.runPromise(
+        KitmanDb.use(db =>
+          Effect.gen(function* () {
+            const now = toDate(wallClockMillis())
+            yield* db.insert(repoBindings).values(
+              [
+                { id: repositoryId, provider: 'github' as const, name: 'app' },
+                { id: plainRepositoryId, provider: 'generic_git' as const, name: 'plain' }
+              ].map(repository => ({
+                ...repository,
+                workspaceId,
+                teamId,
+                host: 'code.example.com',
+                owner: id,
+                defaultTargetBranch: 'main',
+                createdAt: now,
+                updatedAt: now
+              }))
+            )
+          })
+        )
+      )
+    )
+
+    const proposalsOf = (host: string) =>
+      KitmanDb.use(db =>
+        Effect.map(
+          db
+            .select()
+            .from(runs)
+            .where(and(eq(runs.workspaceId, workspaceId), eq(runs.loopId, 'allow-host')))
+            .orderBy(asc(runs.createdAt)),
+          found => found.filter(({ inputJson }) => JSON.stringify(inputJson).includes(`"${host}"`))
+        )
+      )
+
+    /** A Run on the repository whose agent asked for `host`, and its Question. */
+    const asking = (host: string, reason?: string) =>
+      Effect.gen(function* () {
+        const step = yield* agentStep({ repoBindingId: repositoryId })
+        expect(yield* step.request(host, reason)).toEqual({ result: 'requested' })
+
+        return { step, question: yield* onlyQuestionOf(step.runId) }
+      })
+
+    /** The ChangeRequest an `allow-host` Run opened, and the Run settled. */
+    const opened = (runId: string) =>
+      KitmanDb.use(db =>
+        Effect.gen(function* () {
+          const now = toDate(wallClockMillis())
+          const changeRequest = { id: createId(), url: `https://code.example.com/${runId}` }
+
+          yield* db.insert(changeRequests).values({
+            ...changeRequest,
+            workspaceId,
+            teamId,
+            repoBindingId: repositoryId,
+            provider: 'github',
+            host: 'code.example.com',
+            owner: id,
+            repositoryName: 'app',
+            providerRepositoryId: '42',
+            externalId: changeRequest.id,
+            title: 'Allow a host',
+            sourceBranch: `kitman/run/${runId}`,
+            targetBranch: 'main',
+            status: 'open',
+            lastObservedAt: now,
+            createdByActorType: 'agent',
+            createdByActorId: `run:${runId}`,
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.update(runs).set({ status: 'completed' }).where(eq(runs.id, runId))
+
+          return changeRequest
+        })
+      )
+
+    it.live('starts an allow-host Run as the person who answers "This repository", and allows this Run the host', () =>
+      run(
+        Effect.gen(function* () {
+          const { step, question } = yield* asking('Repo.example.com', 'It holds  the\nAPI reference.')
+
+          expect(question.options).toEqual(['This Run', 'This repository', 'This Team', 'This Workspace', 'Refuse'])
+          expect(question.optionDescriptionsJson).toMatchObject({
+            'This repository': expect.stringContaining('ChangeRequest')
+          })
+          expect(question.recommended).toBe('This Run')
+
+          const answered = yield* answer(question.id, 'This repository', member)
+          const [proposal, ...others] = yield* proposalsOf('repo.example.com')
+
+          expect(others).toEqual([])
+          expect(proposal).toMatchObject({
+            repoBindingId: repositoryId,
+            taskId: null,
+            parentRunId: null,
+            branch: `kitman/run/${proposal?.id}`,
+            inputJson: {
+              host: 'repo.example.com',
+              reason: 'It holds the API reference.',
+              askedByRunId: step.runId,
+              approvedBy: member.userId
+            },
+            triggerJson: { metadata: { requestedByUserId: member.userId } }
+          })
+          expect(answered).toMatchObject({ status: 'answered', networkHostProposal: { runId: proposal?.id } })
+          expect(yield* allowedFor(step.runId)).toContain('repo.example.com')
+          expect(yield* allowedFor()).not.toContain('repo.example.com')
+          expect(yield* notesTo(step)).toEqual([
+            expect.stringMatching(/allowed repo\.example\.com for this Run, and a ChangeRequest proposes it/u)
+          ])
+        })
+      )
+    )
+
+    it.live('links a second approval of the host to the Run that proposes it, then to its open ChangeRequest', () =>
+      run(
+        Effect.gen(function* () {
+          const first = yield* asking('second.example.com')
+          yield* answer(first.question.id, 'This repository', member)
+          const [proposal] = yield* proposalsOf('second.example.com')
+          const runId = proposal?.id ?? ''
+
+          const whileRunning = yield* asking('second.example.com')
+          expect(yield* answer(whileRunning.question.id, 'This repository', member)).toMatchObject({
+            networkHostProposal: { runId }
+          })
+
+          const changeRequest = yield* opened(runId)
+          const onceOpen = yield* asking('second.example.com')
+          expect(yield* answer(onceOpen.question.id, 'This repository', member)).toMatchObject({
+            networkHostProposal: { runId, changeRequest }
+          })
+
+          expect(yield* proposalsOf('second.example.com')).toHaveLength(1)
+
+          for (const { step } of [whileRunning, onceOpen])
+            expect(yield* allowedFor(step.runId)).toContain('second.example.com')
+
+          yield* KitmanDb.use(db =>
+            db.update(changeRequests).set({ status: 'closed' }).where(eq(changeRequests.id, changeRequest.id))
+          )
+          const onceClosed = yield* asking('second.example.com')
+          yield* answer(onceClosed.question.id, 'This repository', member)
+          expect(yield* proposalsOf('second.example.com')).toHaveLength(2)
+        })
+      )
+    )
+
+    it.live('starts one Run for two approvals of the host at once', () =>
+      run(
+        Effect.gen(function* () {
+          const asked = [yield* asking('at-once.example.com'), yield* asking('at-once.example.com')]
+
+          yield* Effect.forEach(asked, ({ question }) => answer(question.id, 'This repository', member), {
+            concurrency: 'unbounded'
+          })
+
+          expect(yield* proposalsOf('at-once.example.com')).toHaveLength(1)
+        })
+      )
+    )
+
+    it.live('starts nothing when the person allows the host for the Run alone', () =>
+      run(
+        Effect.gen(function* () {
+          const { question } = yield* asking('run-only.example.com')
+          const answered = yield* answer(question.id, 'This Run', member)
+
+          expect(answered).not.toHaveProperty('networkHostProposal')
+          expect(yield* proposalsOf('run-only.example.com')).toEqual([])
+        })
+      )
+    )
+
+    it.live('is not offered where Kitman opens no ChangeRequest', () =>
+      run(
+        Effect.gen(function* () {
+          const step = yield* agentStep({ repoBindingId: plainRepositoryId })
+          yield* step.request('plain.example.com')
+
+          expect((yield* onlyQuestionOf(step.runId)).options).toEqual([
+            'This Run',
+            'This Team',
+            'This Workspace',
+            'Refuse'
+          ])
+        })
+      )
+    )
+
+    it.live('has nobody but Kitman start the Loop', () =>
+      Effect.gen(function* () {
+        expect(
+          yield* refusal(
+            ProgramRunStore.use(store =>
+              store.admit({
+                workspaceId,
+                teamId,
+                loop: 'allow-host',
+                input: { host: 'own.example.com', reason: 'Mine', repoBindingId: repositoryId },
+                actor: { actorType: 'human', actorId: member.userId },
+                requestedByUserId: member.userId
+              })
+            )
+          )
+        ).toMatchObject({ code: 'loop_not_startable' })
+      })
+    )
+  })
 })

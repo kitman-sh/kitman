@@ -32,6 +32,7 @@ import {
   type FailuresSince,
   type VersionsSpec,
   type CompareSpec,
+  type ProfileChangeSpec,
   type TrainSpec,
   type CommandSpec,
   type CommandResult,
@@ -50,6 +51,7 @@ import {
   type TestsNotRun,
   type TreeEvidence,
   type ProgramCrash,
+  type RanOutOfMemory,
   type StalledCheck,
   type WorkSize,
   type WorkUnitFailureClass
@@ -102,7 +104,7 @@ import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } fr
 import { boundaryReachedIn } from '../oversight'
 import { deliveryOwnerOf, deployWaitCause, notify, resolveDeployWait } from '../notifications'
 import { platformAmong, verificationPlatform } from '../project-platform'
-import { claimableRun, existsPerRow, resolvesRevisions, unpausedRun } from '../runner-eligibility'
+import { claimableRun, existsPerRow, resolvesRevisions, takenBesideSlots, unpausedRun } from '../runner-eligibility'
 import { commandedDeployEnd, type DeployActEnd, scriptedDeployEnd } from '../deploy-act-outcomes'
 import { deployTargetOf, judgeDeployFilesIn, readDeployFilesAt } from '../deploy-approvals'
 import {
@@ -136,6 +138,7 @@ import {
   reachesEveryTeam,
   reachedWorkUnit,
   requestedBy,
+  requesterOf,
   heldByClaim,
   isAttached,
   inPool,
@@ -144,6 +147,7 @@ import {
 } from './shared'
 import { baselineBranchIn, forgeRestartWait, maxForgeRestarts, runBaseRevisionIn, unfetchedAgain } from './agent-steps'
 import { recordLoss } from './lost-runners'
+import { outOfMemoryFailure } from './out-of-memory'
 import { lockMissionEventWaitsIn } from './questions'
 import { askAboutHeldVerificationIn, awaitsRefusedPush } from './refused-push'
 import { comparisonOf, mergedAsIn } from './comparison'
@@ -211,7 +215,7 @@ export interface VerificationsStore {
       /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
       readonly reuseProof?: boolean
       /**
-       * `compute` when left out. A profile read, resolve, versions, compare or train only does git work, so it is `io`
+       * `compute` when left out. A profile read, resolve, versions, compare, profile change or train only does git work, so it is `io`
        * whatever this says, and never waits behind checks.
        */
       readonly resourceClass?: ResourceClass
@@ -227,6 +231,8 @@ export interface VerificationsStore {
       readonly versions?: VersionsSpec
       /** Compares two revisions' histories, in place of checks. */
       readonly compare?: CompareSpec
+      /** Reads how the Repository Profile differs between two revisions, in place of checks. */
+      readonly profileChange?: ProfileChangeSpec
       /** Merges these heads onto their target and pushes them as one train branch, in place of checks. */
       readonly train?: TrainSpec
       /**
@@ -278,6 +284,8 @@ export interface VerificationsStore {
       readonly readsVersions?: boolean
       /** The Runner reports it compares revisions' histories; otherwise it is offered no compare. */
       readonly compares?: boolean
+      /** The Runner reports it reads a profile change, and this claim may take one; otherwise it is offered none. */
+      readonly readsProfileChanges?: boolean
       /** The Runner reports it runs Repository Commands; otherwise it is offered no command. */
       readonly runsCommands?: boolean
       /** The Runner reports it reads the Repository Profile; otherwise it is offered no command or Profile-selected verify. */
@@ -290,7 +298,7 @@ export interface VerificationsStore {
       readonly projectPlatforms?: readonly ProjectPlatform[]
       /** The architecture the Runner reports Docker builds on; it is offered no `build` for a platform when left out. */
       readonly buildArchitecture?: BuildArchitecture
-      /** Offered only a `resolveRevisions` Step, however many leases its replica holds. */
+      /** Offered only a `resolveRevisions` or `profileChange` Step, however many leases its replica holds. */
       readonly resolveOnly?: boolean
       /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
       readonly deployOnly?: boolean
@@ -375,6 +383,8 @@ export interface VerificationsStore {
           readonly hostCause?: RunnerHostCause
           /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
           readonly failureClass?: WorkUnitFailureClass
+          /** What ran out of the memory of its Environment, which is no failure of it. */
+          readonly outOfMemory?: RanOutOfMemory
         }
   ) => Effect.Effect<void, Error>
 }
@@ -560,6 +570,7 @@ const needsNoEnvironment = or(
   isNotNull(runVerifications.resolveJson),
   isNotNull(runVerifications.versionsJson),
   isNotNull(runVerifications.compareJson),
+  isNotNull(runVerifications.profileChangeJson),
   isNotNull(runVerifications.trainJson)
 )
 
@@ -572,6 +583,7 @@ const runsInEnvironment = (verification: Verification) =>
   verification.resolveJson === null &&
   verification.versionsJson === null &&
   verification.compareJson === null &&
+  verification.profileChangeJson === null &&
   verification.trainJson === null
 
 /** The Work Unit's verification is one `where` holds for. */
@@ -610,6 +622,13 @@ const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
   verification.commandJson?.run === deployCommandName
 
+/** The work that never ran out of memory, or did with less than the Runner gives an Environment for checks. */
+const fitsAfterOutOfMemory = ({ inEnvironments, environmentMemoryMib }: EnvironmentClaim) => {
+  const mostMib = inEnvironments?.includes('checks') === true ? (environmentMemoryMib ?? 0) : 0
+
+  return not(isVerification(sql`(${runVerifications.outOfMemoryJson}->>'memoryMib')::double precision >= ${mostMib}`))
+}
+
 const deploysTag = (verification: Pick<Verification, 'commandJson' | 'deployJson'>) =>
   verification.deployJson !== null || isDeployCommandJson(verification)
 
@@ -633,6 +652,7 @@ export const offeredVerification = (
       readonly deploys?: boolean | undefined
       readonly readsVersions?: boolean | undefined
       readonly compares?: boolean | undefined
+      readonly readsProfileChanges?: boolean | undefined
       readonly runsCommands?: boolean | undefined
       readonly readsProfiles?: boolean | undefined
       readonly isolates?: boolean | undefined
@@ -666,6 +686,8 @@ export const offeredVerification = (
     input.readsVersions === true ? undefined : not(isVerification(isNotNull(runVerifications.versionsJson))),
     // A Runner from before compare would run it as a verification with no checks, and report no history.
     input.compares === true ? undefined : not(isVerification(isNotNull(runVerifications.compareJson))),
+    // A Runner from before profile changes would run it as a verification with no checks, and report no change.
+    input.readsProfileChanges === true ? undefined : not(isVerification(isNotNull(runVerifications.profileChangeJson))),
     // A Runner from before commands would run it as a verification with no checks, and report no command.
     input.runsCommands === true ? undefined : not(isVerification(isNotNull(runVerifications.commandJson))),
     // Any Runner's claim ends a lost one, which would otherwise wait for another Runner of its architecture.
@@ -707,7 +729,8 @@ export const offeredVerification = (
     not(isNamedDeploy(workUnits.id)),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
     or(isNull(workUnits.leaseExpiresAt), deployLost(now), not(isVerification(isDeployCommand))),
-    input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
+    input.resolveOnly === true ? takenBesideSlots(workUnits.id) : undefined,
+    fitsAfterOutOfMemory(input),
     input.withoutChecks === true || leavesOut(input, 'checks')
       ? or(
           isVerification(needsNoEnvironment),
@@ -743,6 +766,7 @@ const workBesideProfile = [
   'deploy',
   'versions',
   'compare',
+  'profileChange',
   'train',
   'command'
 ] as const satisfies readonly (keyof VerificationLaunch)[]
@@ -924,6 +948,7 @@ export const verificationsStore = ({
             launch.deploy !== undefined ||
             launch.versions !== undefined ||
             launch.compare !== undefined ||
+            launch.profileChange !== undefined ||
             launch.train !== undefined
           ) {
             const verificationId = createId()
@@ -952,6 +977,7 @@ export const verificationsStore = ({
               ...(launch.deploy === undefined ? undefined : { deployJson: launch.deploy }),
               ...(launch.versions === undefined ? undefined : { versionsJson: launch.versions }),
               ...(launch.compare === undefined ? undefined : { compareJson: launch.compare }),
+              ...(launch.profileChange === undefined ? undefined : { profileChangeJson: launch.profileChange }),
               ...(launch.train === undefined ? undefined : { trainJson: launch.train })
             })
             yield* launchedDeploy(tx, verificationId, noticed)
@@ -1115,7 +1141,8 @@ export const verificationsStore = ({
               const expected = runsInEnvironment(candidate.verification)
                 ? yield* sizeInEnvironment(tx, input, 'checks', {
                     work: verificationSized(candidate.verification),
-                    repoBindingId: candidate.verification.repoBindingId
+                    repoBindingId: candidate.verification.repoBindingId,
+                    ranOutAtMib: candidate.verification.outOfMemoryJson?.memoryMib
                   })
                 : undefined
 
@@ -1180,7 +1207,7 @@ export const verificationsStore = ({
                 deploys &&
                 (input.deployOnly === true ||
                   (input.personalOwnerUserId !== undefined &&
-                    (yield* requester(tx, claimed.verification.runId)) === input.personalOwnerUserId))
+                    (yield* requesterOf(tx, claimed.verification.runId)) === input.personalOwnerUserId))
 
               if (runsDeployScript)
                 yield* noticed(resolveDeployWait(claimed.verification.runId, claimed.verification.id))
@@ -1487,6 +1514,9 @@ export const verificationsStore = ({
         const verification = yield* requireVerificationLease(tx, lease)
         const now = yield* currentDate
 
+        if (outcome.status !== 'completed' && outcome.outOfMemory !== undefined)
+          return yield* endOutOfMemory(tx, verification, outcome.outOfMemory, now)
+
         if (
           outcome.status === 'completed' &&
           deploysTag(verification) &&
@@ -1649,6 +1679,26 @@ export const verificationsStore = ({
             verification.runId,
             verification.deferredName,
             journalSuccess(comparison),
+            now
+          )
+        }
+
+        if (verification.profileChangeJson !== null) {
+          const { profileChange } = outcome.evidence
+
+          if (profileChange === undefined)
+            return yield* new ApplicationError('evidence_missing', 'A profile change came back without what differs')
+
+          yield* tx
+            .update(runVerifications)
+            .set({ status: 'completed', resultJson: profileChange, completedAt: now, updatedAt: now })
+            .where(eq(runVerifications.id, verification.id))
+
+          return yield* settleDeferred(
+            tx,
+            verification.runId,
+            verification.deferredName,
+            journalSuccess(profileChange),
             now
           )
         }
@@ -1839,12 +1889,6 @@ const noticeIfNoDeployRunner = (tx: Transaction, verification: Verification, now
     })
   })
 
-const requester = (tx: Transaction, runId: string) =>
-  Effect.map(
-    tx.select({ trigger: runs.triggerJson }).from(runs).where(eq(runs.id, runId)).limit(1),
-    ([run]) => run?.trigger.metadata?.requestedByUserId
-  )
-
 const countAttempt = (tx: Transaction, verification: Verification, now: Date) =>
   tx
     .update(runVerifications)
@@ -1948,6 +1992,38 @@ export const expireVerificationLease = (tx: Transaction, leased: LeasedVerificat
     if (endsWithItsRunner(verification)) return yield* settleCommand(tx, verification, interrupted, now)
 
     if (stopsItsRunners !== undefined) return yield* failUnrun(tx, verification, stopsItsRunners, now)
+
+    yield* tx
+      .update(workUnits)
+      .set({ ...noLease, updatedAt: now })
+      .where(eq(workUnits.id, verification.id))
+    yield* countAttempt(tx, verification, now)
+  })
+
+/**
+ * Offers a verification that ran out of memory again, as its next attempt, while a Runner has more for it. A command that
+ * did ends interrupted instead, but when it was its setup, before the command began.
+ */
+const endOutOfMemory = (tx: Transaction, verification: Verification, ran: RanOutOfMemory, now: Date) =>
+  Effect.gen(function* () {
+    if (verification.commandJson !== null && ran.work.kind !== 'setup')
+      return yield* settleCommand(
+        tx,
+        verification,
+        {
+          status: 'interrupted',
+          reason: 'out_of_memory',
+          ...(ran.images === undefined ? undefined : { images: ran.images })
+        },
+        now
+      )
+
+    const outOfMemoryJson = { ...ran, times: (verification.outOfMemoryJson?.times ?? 0) + 1 }
+
+    yield* tx.update(runVerifications).set({ outOfMemoryJson }).where(eq(runVerifications.id, verification.id))
+    const failure = yield* outOfMemoryFailure(tx, verification.id, outOfMemoryJson, now)
+
+    if (failure !== undefined) return yield* failUnrun(tx, verification, failure, now, 'out_of_memory')
 
     yield* tx
       .update(workUnits)

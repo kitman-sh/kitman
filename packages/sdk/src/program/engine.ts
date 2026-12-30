@@ -39,6 +39,7 @@ import {
 import {
   type CommandLaunch,
   type CompareLaunch,
+  type ProfileChangeLaunch,
   type TrainLaunch,
   type DeployLaunch,
   effectUnconfirmed,
@@ -61,6 +62,7 @@ import {
   deployDeferred,
   versionsDeferred,
   compareDeferred,
+  profileChangeDeferred,
   trainDeferred,
   commandDeferred,
   claimDeferred,
@@ -150,6 +152,7 @@ export type ProgramCapabilities = {
     readonly deploy?: DeployLaunch
     readonly versions?: VersionsLaunch
     readonly compare?: CompareLaunch
+    readonly profileChange?: ProfileChangeLaunch
     readonly train?: TrainLaunch
     readonly command?: Omit<CommandLaunch, 'revision'>
   }) => Effect.Effect<{ readonly verificationId: string }, Error>
@@ -635,19 +638,21 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
           ? commandDeferred
           : launch.train !== undefined
             ? trainDeferred
-            : launch.compare !== undefined
-              ? compareDeferred
-              : launch.versions !== undefined
-                ? versionsDeferred
-                : launch.deploy !== undefined
-                  ? deployDeferred
-                  : launch.resolve !== undefined
-                    ? resolveDeferred
-                    : launch.profile !== undefined
-                      ? profileDeferred
-                      : launch.measure === undefined
-                        ? verifyDeferred
-                        : measureDeferred)(launch.step).name,
+            : launch.profileChange !== undefined
+              ? profileChangeDeferred
+              : launch.compare !== undefined
+                ? compareDeferred
+                : launch.versions !== undefined
+                  ? versionsDeferred
+                  : launch.deploy !== undefined
+                    ? deployDeferred
+                    : launch.resolve !== undefined
+                      ? resolveDeferred
+                      : launch.profile !== undefined
+                        ? profileDeferred
+                        : launch.measure === undefined
+                          ? verifyDeferred
+                          : measureDeferred)(launch.step).name,
         ...(revision === undefined ? undefined : { revision }),
         ...(launch.repoBindingId === undefined ? undefined : { repoBindingId: launch.repoBindingId }),
         ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
@@ -663,6 +668,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.deploy === undefined ? undefined : { deploy: launch.deploy }),
         ...(launch.versions === undefined ? undefined : { versions: launch.versions }),
         ...(launch.compare === undefined ? undefined : { compare: launch.compare }),
+        ...(launch.profileChange === undefined ? undefined : { profileChange: launch.profileChange }),
         ...(launch.train === undefined ? undefined : { train: launch.train }),
         ...(commandLaunch === undefined ? undefined : { command: { run: commandLaunch.run, ...command } })
       })
@@ -1070,6 +1076,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
               }
             }),
         ...(verification.compare === undefined ? undefined : { compare: verification.compare }),
+        ...(verification.profileChange === undefined ? undefined : { profileChange: verification.profileChange }),
         ...(verification.train === undefined
           ? undefined
           : { train: { ...verification.train, heads: [...verification.train.heads] } }),

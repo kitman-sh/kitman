@@ -64,6 +64,7 @@ import {
   type ReportedSize,
   type RunnerSettingChange,
   environmentWorkOf,
+  vmLoginsOf,
   type WorkSize,
   type WorkToExpect,
   type WorkUnit,
@@ -147,6 +148,7 @@ import {
   type StepBrief,
   type StepCheckOutput,
   type StepRunFile,
+  type StepSessionUpdate,
   type VisionRecordPage,
   type VisionRecordQuery,
   type StepFailedCheck,
@@ -1005,7 +1007,7 @@ export interface RunnerServiceValue {
   readonly recordStepSessionUpdate?: (
     stepAttemptId: string,
     credential: string,
-    update: { readonly kind: string; readonly content: string }
+    update: StepSessionUpdate
   ) => Effect.Effect<void, Error>
   readonly submitStepOutput?: (
     stepAttemptId: string,
@@ -2091,8 +2093,10 @@ export const RunnerServiceLive = Layer.effect(
           deploys,
           readsVersions,
           compares,
+          readsProfileChanges,
           runsCommands,
-          readsProfiles
+          readsProfiles,
+          environments
         } = yield* claimantOf(runnerRow, undefined)
 
         if (
@@ -2104,6 +2108,7 @@ export const RunnerServiceLive = Layer.effect(
           deploys &&
           readsVersions &&
           compares &&
+          readsProfileChanges &&
           runsCommands &&
           readsProfiles
         )
@@ -2112,12 +2117,14 @@ export const RunnerServiceLive = Layer.effect(
         const waiting = yield* programs.workWaitingOnRunner({
           ...reach,
           ...capabilities,
+          ...environments,
           runnerId: runnerRow.id,
           measures,
           resolves,
           deploys,
           readsVersions,
           compares,
+          readsProfileChanges,
           runsCommands,
           readsProfiles,
           now
@@ -2804,7 +2811,8 @@ export const RunnerServiceLive = Layer.effect(
             ? undefined
             : { applyChange: claimed.launch.applyChange }),
           ...(claimed.launch.finishedWork === true ? { finishedWork: true as const } : undefined),
-          ...(claimed.launch.ranIn === undefined ? undefined : { ranIn: claimed.launch.ranIn })
+          ...(claimed.launch.ranIn === undefined ? undefined : { ranIn: claimed.launch.ranIn }),
+          ...(claimed.launch.wayIn === undefined ? undefined : { wayIn: claimed.launch.wayIn })
         } satisfies AgentStepWorkUnit
       })
 
@@ -2860,6 +2868,7 @@ export const RunnerServiceLive = Layer.effect(
             }),
         ...(verification.versionsJson === null ? undefined : { versions: verification.versionsJson }),
         ...(verification.compareJson === null ? undefined : { compare: verification.compareJson }),
+        ...(verification.profileChangeJson === null ? undefined : { profileChange: verification.profileChangeJson }),
         ...(verification.trainJson === null ? undefined : { train: verification.trainJson }),
         ...(verification.heldWorkJson === null ? undefined : { heldWork: verification.heldWorkJson }),
         resourceClass: unit.resourceClass
@@ -3158,8 +3167,18 @@ export const RunnerServiceLive = Layer.effect(
         // A claim for one Team stays in the Runner's own Workspace; the claim itself checks each attachment again.
         const attachedWorkspaceIds = teamId === undefined ? yield* attachedWorkspaceIdsOf(runnerRow) : []
 
-        const personalOwner =
-          runner.ownership.kind === 'personal' ? { personalOwnerUserId: runner.ownership.ownerUserId } : undefined
+        const ownerUserId = runner.ownership.kind === 'personal' ? runner.ownership.ownerUserId : undefined
+        const personalOwner = ownerUserId === undefined ? undefined : { personalOwnerUserId: ownerUserId }
+
+        const inEnvironments = environmentWorkOf({
+          settings: runnerSettingsOf(runnerRow),
+          appliedSettings: runnerRow.appliedSettingsJson ?? undefined
+        })
+
+        const recorded = yield* db
+          .select({ harness: runnerLogins.harness })
+          .from(runnerLogins)
+          .where(eq(runnerLogins.runnerId, runnerRow.id))
 
         return {
           runner,
@@ -3182,6 +3201,12 @@ export const RunnerServiceLive = Layer.effect(
             ...(runner.capabilities.harnessProviders === undefined
               ? undefined
               : { harnessProviders: runner.capabilities.harnessProviders }),
+            ...vmLoginsOf({
+              capabilities: runner.capabilities,
+              inEnvironments,
+              ownerUserId,
+              recorded: recorded.map(({ harness }) => harness)
+            }),
             sandboxBackends: runner.capabilities.sandboxBackends,
             appliesChanges: runner.capabilities.applyChange === true,
             pushesFinishedWork: runner.capabilities.finishedWork === true,
@@ -3193,7 +3218,10 @@ export const RunnerServiceLive = Layer.effect(
           },
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
-          /** Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart. */
+          /**
+           * Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart, and
+           * a `profileChange` with it.
+           */
           slotsResolve: runner.capabilities.resolve === true && runner.capabilities.resolveBesideSlots !== true,
           deploys: runner.capabilities.deploy === true,
           deploysBesideSlots: runner.capabilities.unnamedDeployBesideSlots === true,
@@ -3201,12 +3229,15 @@ export const RunnerServiceLive = Layer.effect(
             runner.capabilities.deployFromRelease === true && runner.capabilities.deploySecrets === true,
           readsVersions: runner.capabilities.versions === true,
           compares: runner.capabilities.compare === true,
+          readsProfileChanges: runner.capabilities.profileChange === true,
+          slotsReadProfileChanges:
+            runner.capabilities.profileChange === true && runner.capabilities.resolveBesideSlots !== true,
           runsCommands: runner.capabilities.command === true,
           readsProfiles: runner.capabilities.profile === true,
-          inEnvironments: environmentWorkOf({
-            settings: runnerSettingsOf(runnerRow),
-            appliedSettings: runnerRow.appliedSettingsJson ?? undefined
-          })
+          environments: {
+            inEnvironments,
+            environmentMemoryMib: runner.capabilities.environmentMemoryMib
+          }
         }
       })
 
@@ -5324,9 +5355,11 @@ export const RunnerServiceLive = Layer.effect(
             deploysToNamedTargets,
             readsVersions,
             compares,
+            readsProfileChanges: canReadProfileChanges,
+            slotsReadProfileChanges,
             runsCommands,
             readsProfiles,
-            inEnvironments
+            environments
           } = yield* claimantOf(runnerRow, input.teamId)
 
           const resolveOnly = input.resolveOnly === true
@@ -5340,6 +5373,7 @@ export const RunnerServiceLive = Layer.effect(
           if (unnamedDeployOnly && !deploysBesideSlots) return {}
 
           const resolves = resolveOnly ? canResolve : slotsResolve
+          const readsProfileChanges = resolveOnly ? canReadProfileChanges : slotsReadProfileChanges
 
           if (programs !== undefined) {
             const claimant = {
@@ -5357,7 +5391,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(input.withoutPrograms === true ? { withoutPrograms: true } : undefined),
               ...(input.withoutAgents === true ? { withoutAgents: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
-              inEnvironments,
+              ...environments,
               ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined
@@ -5443,6 +5477,7 @@ export const RunnerServiceLive = Layer.effect(
                 deploysBesideSlots,
                 readsVersions,
                 compares,
+                readsProfileChanges,
                 runsCommands,
                 readsProfiles
               })
@@ -5466,6 +5501,7 @@ export const RunnerServiceLive = Layer.effect(
               deploysBesideSlots,
               readsVersions,
               compares,
+              readsProfileChanges,
               runsCommands,
               readsProfiles
             }
@@ -5554,6 +5590,7 @@ export const RunnerServiceLive = Layer.effect(
                   deploysBesideSlots,
                   readsVersions,
                   compares,
+                  slotsReadProfileChanges,
                   runsCommands,
                   readsProfiles
                 }) => ({
@@ -5565,6 +5602,7 @@ export const RunnerServiceLive = Layer.effect(
                   deploysBesideSlots,
                   readsVersions,
                   compares,
+                  readsProfileChanges: slotsReadProfileChanges,
                   runsCommands,
                   readsProfiles,
                   runnerId: runner.id
@@ -5579,7 +5617,10 @@ export const RunnerServiceLive = Layer.effect(
                   lease,
                   input.leaseDurationSeconds,
                   input.harnessStarted === true
-                    ? { ...(input.ranIn === undefined ? undefined : { ranIn: input.ranIn }) }
+                    ? {
+                        ...(input.ranIn === undefined ? undefined : { ranIn: input.ranIn }),
+                        ...(input.wayIn === undefined ? undefined : { wayIn: input.wayIn })
+                      }
                     : undefined
                 )
               )
@@ -5784,6 +5825,9 @@ export const RunnerServiceLive = Layer.effect(
                   : {
                       status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
                       failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`,
+                      ...(input.outcome.status === 'failed' && input.outcome.outOfMemory !== undefined
+                        ? { outOfMemory: input.outcome.outOfMemory }
+                        : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
                         ? { hostCause: input.outcome.hostCause }
                         : undefined),

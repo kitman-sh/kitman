@@ -4,7 +4,7 @@ import * as Struct from 'effect/Struct'
 import { BuildPlatform } from './build-platform'
 import { CalverFormat } from './calver'
 import { CheckStall } from './check-stall'
-import { RunnerExecutionBackend } from './execution-backend'
+import { HarnessWayIn, RunnerExecutionBackend } from './execution-backend'
 import { Id, Timestamp } from './common'
 import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
@@ -19,7 +19,7 @@ import { SecretHosts, SecretName, SecretScope } from './secret'
 import { PushedImage, pushedImagesMax } from './registry-connection'
 import { RunContext } from './run-context'
 import { RunnerHostCause } from './runner-host-cause'
-import { WorkSize } from './runner-size'
+import { RanOutOfMemory, WorkSize } from './runner-size'
 
 /** The authoritative lease fields shared by every externally executed WorkUnit kind. */
 const WorkUnitLease = Schema.Struct({
@@ -235,6 +235,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   finishedWork: Schema.optionalKey(Schema.Literal(true)),
   /** What this attempt ran in before it was given back, such as to wait for an answer. */
   ranIn: Schema.optionalKey(RunnerExecutionBackend),
+  /** Which of the Runner's ways in its Harness is to use in `vm`: a subscription only for a Run its owner requested. */
+  wayIn: Schema.optionalKey(HarnessWayIn),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
@@ -663,6 +665,37 @@ export const Train = Schema.Struct({
 /** Compares two revisions' histories, running no checks. */
 export const CompareSpec = Schema.Struct({ base: CompareRevision, head: CompareRevision })
 
+/** Reads how the Repository Profile differs between two revisions, running no checks. */
+export const ProfileChangeSpec = Schema.Struct({ base: CompareRevision, head: CompareRevision })
+
+export type ProfileChangeSpec = (typeof ProfileChangeSpec)['Type']
+
+/** The most key paths, and the most files, a profile change lists, and the most characters of each. */
+export const profileChangeMax = { count: 500, length: 1000 } as const
+
+const ProfileChangeText = Schema.String.check(Schema.isMaxLength(profileChangeMax.length))
+
+/**
+ * How `head` changed the Repository Profile since it left the base branch. `base` is the commit it left at, so what
+ * the base branch gained since is no part of it.
+ */
+export const ProfileChange = Schema.Struct({
+  base: FullCommitSha,
+  head: FullCommitSha,
+  /** The key paths that differ, such as `checks.test`; a host is `network["host"]`, wherever it is listed. */
+  changed: Schema.Array(
+    Schema.Struct({ path: ProfileChangeText, change: Schema.Literals(['added', 'removed', 'changed']) })
+  ).check(Schema.isMaxLength(profileChangeMax.count)),
+  /** The files changed, from the repository's root. */
+  files: Schema.Array(ProfileChangeText).check(Schema.isMaxLength(profileChangeMax.count)),
+  /** The one `kitman.config.ts` the Profile at `head` is read from; left out when none applies there. */
+  config: Schema.optionalKey(ProfileChangeText),
+  /** The Kit's config at `base` that is where the repository's own would go, or that `config` replaced. */
+  kitConfig: Schema.optionalKey(ProfileChangeText)
+})
+
+export type ProfileChange = (typeof ProfileChange)['Type']
+
 /** The most commits two compared revisions may differ by, both sides together, so a Runner's report stays small. */
 export const compareCommitMax = 100_000
 
@@ -813,7 +846,8 @@ const CommandText = Schema.String.check(Schema.isMaxLength(commandTextLimit))
 /**
  * What a `command` Step came to. exited: it ran and exited, its output redacted of the Run's Secrets and credentials,
  * its full log the Run File `logFileId`. missing: the repository has no command of that name, or the file it runs
- * is not in the checkout, so nothing ran. interrupted: its Runner stopped while it ran; Kitman does not run it again.
+ * is not in the checkout, so nothing ran. interrupted: its Runner stopped while it ran, or its Environment ran out of
+ * memory, which `reason` says; Kitman does not run it again.
  */
 export const CommandResult = Schema.Union([
   Schema.Struct({
@@ -827,15 +861,21 @@ export const CommandResult = Schema.Union([
     images: Schema.optionalKey(Schema.Array(PushedImage).check(Schema.isMaxLength(pushedImagesMax)))
   }),
   Schema.Struct({ status: Schema.Literal('missing') }),
-  Schema.Struct({ status: Schema.Literal('interrupted') })
+  Schema.Struct({
+    status: Schema.Literal('interrupted'),
+    reason: Schema.optionalKey(Schema.Literal('out_of_memory')),
+    /** The images a `build` that ran out of memory had pushed. */
+    images: Schema.optionalKey(Schema.Array(PushedImage).check(Schema.isMaxLength(pushedImagesMax)))
+  })
 ])
 
 /**
  * Runs the repository's checks at a revision with no agent, and where it left `baseline`, the default branch when left
  * out; or, with `measure`, benchmarks the revision against a base; or, with `resolve`, resolves revisions to commits; or, with
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
- * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `command`, runs one
- * of the repository's commands at the revision.
+ * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `profileChange`, reads how
+ * the Repository Profile differs between two revisions; or, with `command`, runs one of the repository's commands at the
+ * revision.
  */
 export const VerificationWorkUnit = Schema.Struct({
   kind: Schema.Literal('verification'),
@@ -859,6 +899,7 @@ export const VerificationWorkUnit = Schema.Struct({
   deploy: Schema.optionalKey(DeployWork),
   versions: Schema.optionalKey(VersionsSpec),
   compare: Schema.optionalKey(CompareSpec),
+  profileChange: Schema.optionalKey(ProfileChangeSpec),
   train: Schema.optionalKey(TrainSpec),
   command: Schema.optionalKey(CommandWork),
   /** Its command or train is finished and held, as the forge refused the push: the Runner pushes it and runs nothing. */
@@ -954,6 +995,8 @@ export const WorkUnitHeartbeatInput = Schema.Struct({
   harnessStarted: Schema.optionalKey(Schema.Literal(true)),
   /** With `harnessStarted`: what the Harness runs in. */
   ranIn: Schema.optionalKey(RunnerExecutionBackend),
+  /** With `ranIn` `vm`: what signed the Harness in. */
+  wayIn: Schema.optionalKey(HarnessWayIn),
   /** The Secrets an agent Step holds references to, and their versions, for Kitman to say which are revoked. */
   secrets: Schema.optionalKey(
     Schema.Array(
@@ -1002,7 +1045,8 @@ export const programCrashOutputChars = 4000
  * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
  * the Step's pane, a check that stalled with no progress, services a check needs that a Runner could not start — these
  * three are the Runner's infrastructure — a verify with nothing to run as the base branch declares no checks, or a deploy that started nothing, as its released tags do not
- * allow it, or a person refused its deploy files, or a merge, tag or deploy its Mission's delivery grant does not cover.
+ * allow it, or a person refused its deploy files, a merge, tag or deploy its Mission's delivery grant does not cover, or
+ * work that ran out of the most memory it can have.
  */
 export const WorkUnitFailureClass = Schema.Literals([
   'BranchConflict',
@@ -1012,6 +1056,7 @@ export const WorkUnitFailureClass = Schema.Literals([
   'NoChecks',
   'DeployRefused',
   'DeployNotApproved',
+  'out_of_memory',
   'DeliveryGrantRequired'
 ])
 
@@ -1164,6 +1209,7 @@ export const VerificationEvidence = Schema.Struct({
   /** The Run's whole change once a command's change is pushed, as Oversight reads an agent Step's. */
   boundary: Schema.optionalKey(BoundaryChange),
   history: Schema.optionalKey(CommitHistory),
+  profileChange: Schema.optionalKey(ProfileChange),
   train: Schema.optionalKey(Train)
 })
 
@@ -1264,7 +1310,9 @@ export const WorkUnitOutcome = Schema.Struct({
   /** A failure's cause on the Runner's own host, as the Runner found it, such as its disk being full. */
   hostCause: Schema.optionalKey(RunnerHostCause),
   /** The error class a failed Step failed with, when it tells why without reading its summary. */
-  failureClass: Schema.optionalKey(WorkUnitFailureClass)
+  failureClass: Schema.optionalKey(WorkUnitFailureClass),
+  /** What of a verification its Environment had too little memory for, which says nothing of the code it ran. */
+  outOfMemory: Schema.optionalKey(RanOutOfMemory)
 })
 
 export const WorkUnitCompletion = Schema.Struct({
