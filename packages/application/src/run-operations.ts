@@ -1,12 +1,18 @@
 import { parseConstraint } from '@kitman/oversight'
 import {
   agentChoices,
+  CommandResult,
+  commandTextLimit,
   createId,
   decodeJournalExit,
+  deployCommandName,
+  DeployOutcome,
+  deployScriptStatus,
   changeRequestNumbersIn,
   inferLaunch,
   isRunTicketsPart,
   launchInputSchema,
+  redactCredentialText,
   runDisplay,
   runMiniGraph,
   tokensSpent,
@@ -27,6 +33,7 @@ import {
   type Run,
   type RunActionSummary,
   RunActorRef,
+  type RunDeployFailure,
   type RunList,
   type RunContext,
   type RunResourceRef,
@@ -42,6 +49,7 @@ import {
   type RunWaitUntil,
   type TaskRuns
 } from '@kitman/core'
+import { storableText } from '@kitman/core/json'
 import { agentRoundOf, refusedRoundOf } from '@kitman/core/agent-round'
 import { stepFailureMessage } from '@kitman/core/program-failure'
 import { effectUnconfirmed, JournalStepFailed } from '@kitman/core/run-journal'
@@ -590,6 +598,69 @@ const ledgeredActivities: ReadonlyMap<string, string> = new Map([
 ])
 
 const decodeStepFailed = Schema.decodeUnknownOption(JournalStepFailed)
+
+const decodeCommandResult = Schema.decodeUnknownOption(CommandResult)
+
+const decodeDeployOutcome = Schema.decodeUnknownOption(DeployOutcome)
+
+const failedDeployTail = (raw: string) => storableText(redactCredentialText(raw)).slice(-commandTextLimit)
+
+type CompletedDeployRow = Pick<
+  typeof runVerifications.$inferSelect,
+  'id' | 'step' | 'commandJson' | 'deployJson' | 'resultJson' | 'completedAt' | 'createdAt'
+>
+
+/** The redacted output tails of completed `deploy` verifications whose command failed, in completion order. */
+export const failedDeploysOf = (verified: readonly CompletedDeployRow[]): readonly RunDeployFailure[] =>
+  verified.flatMap(verification => {
+    const recordedAt = (verification.completedAt ?? verification.createdAt).toISOString()
+
+    if (verification.commandJson?.run === deployCommandName) {
+      const result = Option.getOrUndefined(decodeCommandResult(verification.resultJson))
+
+      if (result?.status !== 'exited' || result.exitCode === 0) return []
+      const status = deployScriptStatus(result.exitCode, `${result.outputTail}\n${result.lastLine}`)
+      const failureStatus = status === 'deployed' || status === 'published' ? 'failed' : status
+
+      return [
+        {
+          id: verification.id,
+          step: verification.step,
+          status: failureStatus,
+          exitCode: result.exitCode,
+          outputTail: failedDeployTail(result.outputTail || result.lastLine),
+          ...(result.logFileId === undefined ? undefined : { logFileId: result.logFileId }),
+          recordedAt
+        }
+      ]
+    }
+
+    if (verification.deployJson !== null) {
+      const result = Option.getOrUndefined(decodeDeployOutcome(verification.resultJson))
+
+      if (
+        result === undefined ||
+        (result.status !== 'failed' &&
+          result.status !== 'rolled_back' &&
+          result.status !== 'rollback_failed' &&
+          result.status !== 'export_failed')
+      )
+        return []
+
+      return [
+        {
+          id: verification.id,
+          step: verification.step,
+          status: result.status,
+          ...(result.exitCode === undefined ? undefined : { exitCode: result.exitCode }),
+          outputTail: failedDeployTail(result.outputTail ?? result.detail),
+          recordedAt
+        }
+      ]
+    }
+
+    return []
+  })
 
 type JournaledActivity = Pick<typeof runJournalActivities.$inferSelect, 'name' | 'createdAt'>
 
@@ -2658,6 +2729,8 @@ export const RunOperationsLive = Layer.effect(
             .flatMap(verification => verification.stalls.map(stall => ({ step: verification.step, ...stall })))
             .toSorted((left, right) => Date.parse(left.stalledAt) - Date.parse(right.stalledAt))
 
+          const failedDeploys = failedDeploysOf(verified)
+
           const asksBelow = below.get(runId) ?? []
           const slotWait = slotWaitOf(runId)
 
@@ -2687,6 +2760,7 @@ export const RunOperationsLive = Layer.effect(
             })),
             evidence: evidence.flat(),
             ...(stalledChecks.length === 0 ? undefined : { stalledChecks }),
+            ...(failedDeploys.length === 0 ? undefined : { failedDeploys }),
             steers: [...steers],
             ...(runTokens === undefined ? undefined : { tokens: runTokens }),
             ...(tokensWithChildRuns === undefined ? undefined : { tokensWithChildRuns }),

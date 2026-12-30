@@ -286,6 +286,32 @@ describe('KIT-351: Run pages are consistent across Stopped, Partial, Failed, Que
     wrapper.unmount()
   })
 
+  test('a failed Run shows the output tail of a failed deploy command', async () => {
+    const wrapper = await mountRun(
+      runIn('failed', 'failed', {
+        failedDeploys: [
+          {
+            id: 'verification-deploy-1',
+            step: 'run/command',
+            status: 'failed',
+            exitCode: 1,
+            outputTail: 'step 1: building\nerror: migration failed on column foo',
+            recordedAt: at
+          }
+        ]
+      }),
+      [resume]
+    )
+
+    const text = visibleText(wrapper.element)
+
+    expect(text).toContain('A deploy command failed')
+    expect(text).toContain('run/command · failed (exit code 1)')
+    expect(text).toContain('error: migration failed on column foo')
+
+    wrapper.unmount()
+  })
+
   test('a Stopped Run with no Steps says neither "0 Steps so far" nor "The Run stopped here."', async () => {
     const wrapper = await mountRun(runIn('stopped', 'canceled'), [resume])
     const steps = visibleText(wrapper.get('[aria-label="Steps"]').element)

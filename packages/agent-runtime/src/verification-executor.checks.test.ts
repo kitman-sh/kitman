@@ -607,6 +607,28 @@ describe('deploying', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('keeps the redacted output tail of a failed deploy even when it prints a report line', () =>
+    Effect.gen(function* () {
+      const outcome = yield* deploy(
+        yield* deployForge({
+          main: script(
+            'echo "step 1: cloning https://alice:hunter22pass@git.example.test/acme/deploy.git"; echo "token=hunter22secret"; echo "step 2: migration failed on column foo"; echo "kitman-deploy: failed rollout failed"; exit 1'
+          )
+        })
+      )
+
+      expect(outcome.evidence?.deployed).toMatchObject({
+        status: 'failed',
+        exitCode: 1,
+        detail: 'rollout failed'
+      })
+      expect(outcome.evidence?.deployed?.outputTail).toContain('step 2: migration failed on column foo')
+      expect(outcome.evidence?.deployed?.outputTail).toContain('kitman-deploy: failed rollout failed')
+      expect(outcome.evidence?.deployed?.outputTail).not.toContain('hunter22pass')
+      expect(outcome.evidence?.deployed?.outputTail).not.toContain('hunter22secret')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('names a script that does not exit in time failed, with the end of what it printed before then', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

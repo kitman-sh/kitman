@@ -555,6 +555,11 @@ export const DeployWork = Schema.Struct({
   deploySecrets: Schema.optionalKey(DeploySecrets)
 })
 
+/** The most of a command's output its result holds as its last line and its tail. */
+export const commandTextLimit = 8000
+
+const CommandText = Schema.String.check(Schema.isMaxLength(commandTextLimit))
+
 /**
  * What the repository's `deploy` command did, by its exit code: 0 deployed, or published a release candidate without
  * deploying it when its last line says `published`; 1 failed before production changed, 2 failed and rolled back, 3
@@ -574,7 +579,9 @@ export const DeployOutcome = Schema.Struct({
   /** Left out when it did not run, or did not exit in time. */
   exitCode: Schema.optionalKey(Schema.Int),
   /** The detail of its last `kitman-deploy: <status> <detail>` line, else how it ended and its output's redacted end. */
-  detail: Schema.String.check(Schema.isMaxLength(1200))
+  detail: Schema.String.check(Schema.isMaxLength(1200)),
+  /** The redacted end of what the deploy command printed when it failed. */
+  outputTail: Schema.optionalKey(CommandText)
 })
 
 const TagPrefix = Schema.String.check(Schema.isMaxLength(60), Schema.isPattern(/^[A-Za-z0-9._/-]*$/u))
@@ -845,11 +852,6 @@ export const CommandWork = Schema.Struct({
   released: Schema.optionalKey(ReleasedDeploy),
   deploySecrets: Schema.optionalKey(DeploySecrets)
 })
-
-/** The most of a command's output its result holds as its last line and its tail. */
-export const commandTextLimit = 8000
-
-const CommandText = Schema.String.check(Schema.isMaxLength(commandTextLimit))
 
 /**
  * What a `command` Step came to. exited: it ran and exited, its output redacted of the Run's Secrets and credentials,
