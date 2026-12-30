@@ -12420,6 +12420,30 @@ true
 ],
 "additionalProperties": false
 },
+"release": {
+"type": "object",
+"properties": {
+"tag": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+},
+"revision": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+},
+"previousTag": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"tag",
+"revision"
+],
+"additionalProperties": false
+},
 "deploySecrets": {
 "type": "object",
 "additionalProperties": {
