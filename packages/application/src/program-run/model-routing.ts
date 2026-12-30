@@ -430,10 +430,15 @@ export const canClaimAttemptAtFleetBest = (input: {
 }): boolean => {
   const choices = placedStepChoices(input.launch).map(({ choice }) => choice)
   const passed = passedOver(input.launch, input.now)
-  const needs = stepNeeds(input.launch, input.projectPlatform, input.runSandbox)
+  const { requestedByUserId } = input.work
+  const needs = stepNeeds(input.launch, input.projectPlatform, { sandbox: input.runSandbox, requestedByUserId })
   const runnerCapabilities = harnessesThatCanRun(input.runner.capabilities, needs)
 
-  const eligibleFleet = claimantsOf(input.onlineRunners, input.work, launchNeed({ ...input, choices }))
+  const eligibleFleet = claimantsOf(
+    input.onlineRunners,
+    input.work,
+    launchNeed({ ...input, choices, requestedByUserId })
+  )
 
   const fleetSupply: FleetRunnerSupply[] = eligibleFleet.map(fleetRunner =>
     fleetRunner.id === input.runner.id

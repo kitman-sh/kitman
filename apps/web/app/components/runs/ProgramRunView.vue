@@ -15,6 +15,8 @@ import { readValue, readView } from '~/utils/kitman-atoms'
 import {
   graphNodesById,
   graphOffers,
+  hostRequestBanner,
+  type QuestionBanner,
   runBanner,
   runFindings,
   runGraphEnd,
@@ -111,6 +113,10 @@ const facts = computed(() => (shown.value === undefined ? undefined : runHeaderF
 const linkedQuestion = computed(() => (RuntimeType.isString(route.query.question) ? route.query.question : undefined))
 
 const banner = computed(() => (shown.value === undefined ? undefined : runBanner(shown.value, linkedQuestion.value)))
+
+const hostBanner = computed(() =>
+  shown.value === undefined ? undefined : hostRequestBanner(shown.value, linkedQuestion.value)
+)
 
 const noTask = Atom.make(AsyncResult.initial<TeamTask, KitmanClientError>(true))
 
@@ -300,6 +306,7 @@ function refresh() {
 function refreshWith(below: readonly string[]) {
   void refetchInTurn({ queryKey: ['kitman', 'run', props.runId, 'actions'] })
   void refetchInTurn({ queryKey: runFilesKey(props.runId) })
+  void refetchInTurn({ queryKey: runNetworkHostsKey(props.runId) })
 
   if (awaited.value !== undefined)
     void refetchInTurn({ queryKey: ['kitman', 'change-request', awaited.value.changeRequestId] })
@@ -343,8 +350,18 @@ const closeOpen = ref(false)
 
 const bannerView = useTemplateRef<{ focusAnswer: (id?: string) => void }>('bannerView')
 
+const hostBannerView = useTemplateRef<{ focusAnswer: (id?: string) => void }>('hostBannerView')
+
+const leadsWithLinked = (asking: { readonly questions: readonly { readonly id: string }[] } | undefined) =>
+  linkedQuestion.value !== undefined && asking?.questions[0]?.id === linkedQuestion.value
+
 watch(
-  () => (banner.value?.kind === 'question' && banner.value.questions[0]?.id === linkedQuestion.value ? bannerView.value : undefined),
+  () =>
+    leadsWithLinked(hostBanner.value)
+      ? hostBannerView.value
+      : banner.value?.kind === 'question' && leadsWithLinked(banner.value)
+        ? bannerView.value
+        : undefined,
   view => view?.focusAnswer(),
   { flush: 'post' }
 )
@@ -594,15 +611,21 @@ async function retryStep() {
   stepRetryError.value = actionError.value
 }
 
-const bannerQuestions = computed(() => {
+const questionViews = (asking: QuestionBanner) => {
   const showing = shown.value
 
-  if (banner.value?.kind !== 'question' || showing === undefined) return undefined
+  return showing === undefined ? undefined : asking.questions.map(question => runQuestionView(showing, question, task.value))
+}
 
-  return banner.value.questions.map(question => runQuestionView(showing, question, task.value))
-})
+const bannerQuestions = computed(() => (banner.value?.kind === 'question' ? questionViews(banner.value) : undefined))
 
-const inBanner = (id: string) => bannerQuestions.value?.some(view => view.id === id) === true
+const hostQuestions = computed(() => (hostBanner.value === undefined ? undefined : questionViews(hostBanner.value)))
+
+const inHostBanner = (id: string) => hostQuestions.value?.some(view => view.id === id) === true
+
+const inBanner = (id: string) => inHostBanner(id) || bannerQuestions.value?.some(view => view.id === id) === true
+
+const focusBannerAnswer = (id: string) => (inHostBanner(id) ? hostBannerView : bannerView).value?.focusAnswer(id)
 
 /** An open Question the banner does not ask, answered where the timeline shows it. */
 const timelineQuestion = (id: string) => {
@@ -849,6 +872,14 @@ const statusColor = (status: string) => {
               :submit="submitAnswer"
               @findings="tab = 'findings'"
             />
+            <RunsRunBanner
+              v-if="hostBanner"
+              ref="hostBannerView"
+              :banner="hostBanner"
+              :status="{ ...status, glyph: 'question' }"
+              :questions="hostQuestions"
+              :submit="submitAnswer"
+            />
             <RunsChangeRequestApproval
               v-if="awaited"
               :key="awaited.changeRequestId"
@@ -870,6 +901,7 @@ const statusColor = (status: string) => {
               </ul>
             </template>
           </UAlert>
+          <RunsRunNetworkHosts :workspace-id="run.workspaceId" :run-id="run.id" />
           <PmRatings v-if="personId" :questions="shown.questions" :user-id="personId" />
           <UAlert
             v-if="actionError"
@@ -1143,7 +1175,7 @@ const statusColor = (status: string) => {
                               color="neutral"
                               variant="outline"
                               class="mt-2"
-                              @click="bannerView?.focusAnswer(entry.questionId)"
+                              @click="focusBannerAnswer(entry.questionId)"
                             />
                             <p v-if="entry.notApplied" data-question-not-applied class="text-sm text-warning wrap-anywhere">Not applied: {{ entry.notApplied }}</p>
                           </template>

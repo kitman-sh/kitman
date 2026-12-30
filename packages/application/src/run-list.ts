@@ -212,12 +212,12 @@ const displayFacts = (
 ) => {
   const unsettled = inArray(runs.status, ['pending', 'running', 'blocked'])
 
-  const asked = sql`exists (select 1 from ${questions} where ${questions.runId} = ${runs.id} and ${questions.status} = 'open')`
+  const asked = sql`exists (select 1 from ${questions} where ${questions.runId} = ${runs.id} and ${questions.status} = 'open' and ${questions.networkHost} is null)`
 
   const readableBelow = (child: string) => readableRunAs(child, reader) ?? sql`true`
 
-  // An unsettled Run below the reader may read, reached through such Runs, has an open Question, as `questionsBelow` reads.
-  const askedBelow = sql`exists (with recursive below as (select child_runs.id from ${runs} as child_runs where child_runs.parent_run_id = ${runs.id} and child_runs.status in ('pending', 'running', 'blocked') and ${readableBelow('child_runs')} union all select deeper_runs.id from ${runs} as deeper_runs join below on deeper_runs.parent_run_id = below.id where deeper_runs.status in ('pending', 'running', 'blocked') and ${readableBelow('deeper_runs')}) select 1 from below join ${questions} on ${questions.runId} = below.id where ${questions.status} = 'open')`
+  // An unsettled Run below the reader may read, reached through such Runs, has an open Question that holds it, as `questionsBelow` reads and `holdsRun` tells.
+  const askedBelow = sql`exists (with recursive below as (select child_runs.id from ${runs} as child_runs where child_runs.parent_run_id = ${runs.id} and child_runs.status in ('pending', 'running', 'blocked') and ${readableBelow('child_runs')} union all select deeper_runs.id from ${runs} as deeper_runs join below on deeper_runs.parent_run_id = below.id where deeper_runs.status in ('pending', 'running', 'blocked') and ${readableBelow('deeper_runs')}) select 1 from below join ${questions} on ${questions.runId} = below.id where ${questions.status} = 'open' and ${questions.networkHost} is null)`
 
   const waitsOnPerson = or(asked, askedBelow)
 

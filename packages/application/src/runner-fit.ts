@@ -19,6 +19,9 @@ import {
   runnerTakesAgentSteps,
   servesSelectedTeams,
   stopsNamedDeploys,
+  vmLoginsOf,
+  type HarnessSupply,
+  type StepNeeds,
   type ProjectPlatform,
   type RunnerCapabilities,
   type RunnerRole,
@@ -65,6 +68,7 @@ import {
   attachedToWorkspace,
   drainsUnderMemoryPressure,
   ownerReadsTeam,
+  recordedLogins,
   takesCompute,
   takesWork
 } from './runner-eligibility'
@@ -98,7 +102,7 @@ export interface OnlineRunner {
   readonly personalOwnerUserId?: string
   readonly role?: RunnerRole
   /** As its claims read them. */
-  readonly capabilities: RunnerCapabilities
+  readonly capabilities: RunnerCapabilities & Pick<HarnessSupply, 'vmLogins'>
   /** Harnesses opted out on this Runner, already excluded from `capabilities.harnesses`. */
   readonly disabledHarnesses?: readonly string[]
   /** Models opted out on this Runner; skipped when evaluating launch choices. */
@@ -151,7 +155,8 @@ export const onlineRunnersOf = (
         scopeKind: runners.scopeKind,
         scopeTeamId: runners.scopeTeamId,
         ownerUserId: runners.ownerUserId,
-        teamAccessMode: runners.teamAccessMode
+        teamAccessMode: runners.teamAccessMode,
+        recordedLogins
       })
       .from(runners)
       .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
@@ -229,6 +234,11 @@ export const onlineRunnersOf = (
         const disabledHarnesses = runner.settings?.disabledHarnesses
         const disabledModels = runner.settings?.disabledModels
 
+        const inEnvironments = environmentWorkOf({
+          settings: { ...defaultRunnerSettings(personalOwnerUserId !== undefined), ...runner.settings },
+          appliedSettings: runner.appliedSettings ?? undefined
+        })
+
         return {
           id: runner.id,
           workspaceId: runner.workspaceId,
@@ -236,7 +246,15 @@ export const onlineRunnersOf = (
           ...(runner.version === null ? undefined : { version: runner.version }),
           ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId }),
           ...(runner.role === null ? undefined : { role: runner.role }),
-          capabilities: claimCapabilities(runner.capabilities, runner.preferredHarness, disabledHarnesses),
+          capabilities: {
+            ...claimCapabilities(runner.capabilities, runner.preferredHarness, disabledHarnesses),
+            ...vmLoginsOf({
+              capabilities: runner.capabilities,
+              inEnvironments,
+              ownerUserId: personalOwnerUserId,
+              recorded: runner.recordedLogins
+            })
+          },
           ...(disabledHarnesses && disabledHarnesses.length > 0 ? { disabledHarnesses } : undefined),
           ...(disabledModels && disabledModels.length > 0 ? { disabledModels } : undefined),
           reach,
@@ -250,10 +268,7 @@ export const onlineRunnersOf = (
           ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain }),
           ...(runner.problems.some(problem => problem.code === 'disk_low') ? { diskLow: true } : undefined),
           ...hostPressureOf(runner.problems),
-          inEnvironments: environmentWorkOf({
-            settings: { ...defaultRunnerSettings(personalOwnerUserId !== undefined), ...runner.settings },
-            appliedSettings: runner.appliedSettings ?? undefined
-          })
+          inEnvironments
         }
       })
     )
@@ -354,6 +369,8 @@ export type WorkNeed = {
         readonly kind: 'agent_step'
         readonly choices: readonly Pick<AgentChoice, 'harness' | 'model'>[]
         readonly sandbox: string | null
+        /** Left out for a Step that never signs in with its Runner's logins. */
+        readonly login?: StepNeeds['login']
       }
     /**
      * A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. A
@@ -378,6 +395,7 @@ export const agentStepNeedColumns = {
   finishedWork: sql<boolean>`${stepAttempts.launchJson}->'finishedWork' IS NOT NULL`,
   onSubscription: sql<boolean>`coalesce(${stepAttempts.launchJson}->'secrets' ? ${claudeSubscriptionVariable}, false)`,
   inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`,
+  secrets: sql<readonly string[]>`coalesce(${stepAttempts.launchJson}->'secrets', '[]'::jsonb)`,
   stepPlatform,
   runSandbox: runs.sandbox
 }
@@ -570,12 +588,14 @@ const choicesLack = (lacks: readonly ChoiceLack[]): RunnerLack => {
   )
 
   const models = new Set(lacks.flatMap(lack => (lack.kind === 'model' ? [lack.model] : [])))
+  const subscriptions = new Set(lacks.flatMap(lack => (lack.kind === 'subscription' ? [lack.harness] : [])))
 
   return {
     kind: 'harness',
     harnesses: [...new Set(lacks.flatMap(lack => (lack.kind === 'harness' ? [lack.harness] : [])))],
     ...(signIns.size === 0 ? undefined : { signIns: [...signIns.values()] }),
-    ...(models.size === 0 ? undefined : { models: [...models] })
+    ...(models.size === 0 ? undefined : { models: [...models] }),
+    ...(subscriptions.size === 0 ? undefined : { subscriptions: [...subscriptions] })
   }
 }
 
@@ -629,7 +649,7 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
       if (missing !== undefined) return { kind: 'capability', capability: missing }
 
-      const needs = projectNeeds(projectPlatform)
+      const needs = { ...projectNeeds(projectPlatform), login: need.login }
 
       const supply = harnessesThatCanRun(capabilities, {
         ...needs,
@@ -638,8 +658,14 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
       const lacks = need.choices.map(choice => choiceLack(supply, choice))
 
-      if (!lacks.includes(undefined))
+      if (!lacks.includes(undefined)) {
+        const refused = lacks.filter(lack => lack?.kind === 'subscription')
+
+        // It starts these where the Run was started, so the sandbox is not what it lacks.
+        if (need.runSandbox !== undefined && refused.length > 0) return choicesLack(refused)
+
         return agentsRunSandboxLack(runner, need) ?? choicesLack(lacks.filter(lack => lack !== undefined))
+      }
 
       return need.sandbox === null || needs.srt === true || capabilities.sandboxBackends.includes(need.sandbox)
         ? undefined

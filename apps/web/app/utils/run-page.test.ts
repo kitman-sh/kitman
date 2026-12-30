@@ -13,6 +13,7 @@ import { describe, expect, test } from 'vitest'
 import {
   graphOffers,
   graphNodesById,
+  hostRequestBanner,
   runOutlineNodeView,
   runBanner,
   runFindings,
@@ -457,6 +458,30 @@ describe('runBanner', () => {
       questions: [{ id: 'q-own' }, { id: 'q-child' }]
     })
     expect(runBanner(shown, 'q-child')).toMatchObject({ questions: [{ id: 'q-child' }, { id: 'q-own' }] })
+  })
+
+  test('leaves an agent’s ask for a host to a banner of its own, whatever the Run does', () => {
+    const own = question({ id: 'q-own', networkHost: { host: 'docs.example.com', reason: 'Docs.' } })
+    const below = question({ id: 'q-below', runId: 'run-child', networkHost: { host: 'example.com', reason: 'Docs.' } })
+    const other = question({ id: 'q-other' })
+    const asking = { questions: [own], questionsBelow: [{ name: 'review', question: below }] }
+
+    expect(runBanner(shownAs('running', asking))).toBeUndefined()
+    expect(runBanner(shownAs('needs_you', { ...asking, questions: [own, other] }))).toMatchObject({
+      questions: [other]
+    })
+    expect(hostRequestBanner(shownAs('running', asking))).toEqual({
+      kind: 'question',
+      title: 'Agents ask to reach 2 hosts',
+      questions: [own, below]
+    })
+    expect(hostRequestBanner(shownAs('needs_you', { ...asking, questions: [own, other] }), 'q-below')).toMatchObject({
+      questions: [below, own]
+    })
+    expect(hostRequestBanner(shownAs('running', { questions: [own] }))?.title).toBe('fix:1 asks')
+    expect(
+      hostRequestBanner(shownAs('running', { questions: [{ ...own, status: 'answered' }, other] }))
+    ).toBeUndefined()
   })
 
   test('says a paused Run keeps its work, and that steers wait', () => {

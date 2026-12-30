@@ -1,4 +1,4 @@
-import { claimCapabilities, type RunnerCapabilities } from '@kitman/core'
+import { claimCapabilities, type HarnessWayIn, type RunnerCapabilities } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   ableRunners,
@@ -161,6 +161,57 @@ describe('which online Runner claims an OpenCode Step', () => {
         choices: [{ harness: 'opencode', model: 'deepseek-v4.1-flash' }]
       })?.why
     ).toBe('Runner "ada-laptop" cannot launch deepseek-v4.1-flash, which names no provider')
+  })
+})
+
+describe('a Harness its Runner signs in to in vm only with a subscription', () => {
+  const inVm = (
+    owner: string,
+    waysIn: readonly HarnessWayIn[],
+    recorded: readonly string[] = ['claude']
+  ): OnlineRunner => {
+    const runner = personal(owner, { harnesses: ['claude'] })
+
+    return {
+      ...runner,
+      capabilities: { ...runner.capabilities, vmLogins: { waysIn: { claude: waysIn }, ownerUserId: owner, recorded } }
+    }
+  }
+
+  const step = {
+    kind: 'agent_step',
+    choices: [{ harness: 'claude' }],
+    sandbox: null,
+    login: { requestedByUserId: 'ada', secrets: [] }
+  } as const
+
+  const adasRun = { teamId: 'team-1', requestedByUserId: 'ada', heldFor: null }
+
+  test('is named as the reason when only the subscription stands in the way of another person’s Run', () => {
+    expect(unrunnable([inVm('bob', ['subscription'])], adasRun, step)).toMatchObject({
+      why: 'Runner "bob-laptop" signs in to claude in vm only with a subscription, which serves only Runs its owner requested',
+      lacking: [{ lack: { kind: 'harness', harnesses: [], subscriptions: ['claude'] } }]
+    })
+  })
+
+  test('takes its owner’s own Run, and with a key everyone’s', () => {
+    expect(unrunnable([inVm('ada', ['subscription'])], adasRun, step)).toBeUndefined()
+    expect(unrunnable([inVm('bob', ['api_key', 'subscription'])], adasRun, step)).toBeUndefined()
+  })
+
+  test('is refused to a Run without a requester, and to its owner while Kitman has no record of the login', () => {
+    const nobodys = { ...step, login: { requestedByUserId: null, secrets: [] } }
+
+    expect(
+      unrunnable([inVm('ada', ['subscription'])], { ...adasRun, requestedByUserId: null }, nobodys)?.why
+    ).toContain('only with a subscription')
+    expect(unrunnable([inVm('ada', ['subscription'], [])], adasRun, step)?.why).toContain('only with a subscription')
+  })
+
+  test('is no reason for a Step that never signs in with its Runner’s logins', () => {
+    const { login: _, ...elsewhere } = step
+
+    expect(unrunnable([inVm('bob', ['subscription'])], adasRun, elsewhere)).toBeUndefined()
   })
 })
 
@@ -494,6 +545,20 @@ describe('why no online Runner can run the work of a Run started in a chosen san
     expect(unrunnable([codex], inTeam, { ...inVm, choices: [{ harness: 'codex' }] })?.why).toBe(
       'Runner "ada-laptop" starts no agent on codex in vm, where the Run was started'
     )
+  })
+
+  test('names the subscription, not the sandbox, where only that stands in the way', () => {
+    const login = { requestedByUserId: 'bob', secrets: [] }
+    const vmLogins = { waysIn: { claude: ['subscription'] }, ownerUserId: 'ada', recorded: ['claude'] } as const
+
+    for (const logins of [vmLogins, { ...vmLogins, onlyForVmRuns: true } as const]) {
+      const adas = { ...both, capabilities: { ...both.capabilities, vmLogins: logins } }
+
+      expect(unrunnable([adas], inTeam, { ...inVm, login })?.why).toBe(
+        'Runner "ada-laptop" signs in to claude in vm only with a subscription, which serves only Runs its owner requested'
+      )
+      expect(unrunnable([adas], inTeam, { ...outsideVm, login })).toBeUndefined()
+    }
   })
 
   test('says why a Step never runs in vm', () => {

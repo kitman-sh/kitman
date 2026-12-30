@@ -1586,6 +1586,14 @@ Runner once they accept what it risks. No Step uses it yet; the token above is w
 - Kitman's `runner_logins` has the Runner, the kind and when the owner accepted. The login is in no request to Kitman.
 - Only the owner, in person, adds or removes one. A shared Runner is refused. The record ends when the Runner changes
   owner or stops being personal; the file stays on the machine until `remove` deletes it there.
+- The Runner reports its ways in to `vm` for each Harness, as `harnessWaysInVm`: `api_key` with `ANTHROPIC_API_KEY` set,
+  `subscription` with a login in that file, or both.
+- Where agents run in `vm`, a claim gives the subscription only to a Run the Runner's owner requested, and only while
+  `runner_logins` has the login. Every other Run, one without a requester included, uses the key. With no key it is not
+  offered to this Runner, and the Run says that only a subscription stands in the way. A Step with `ANTHROPIC_API_KEY` or
+  `ANTHROPIC_AUTH_TOKEN` among its Secrets uses that instead.
+- A Step records which way in it used, never anything of the login. As no Environment takes the login yet, a Step in `vm`
+  records `api_key`.
 - `kitman runner login list` says when the file and the record disagree. `remove` deletes the file first, so it works
   for a Runner Kitman no longer has too, by its id. The login itself works until its owner revokes it at Anthropic.
 

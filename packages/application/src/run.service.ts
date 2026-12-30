@@ -341,6 +341,14 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
           split: row.splitJson
         }),
     ...(row.deployFilesQuestionJson === null ? undefined : { deployFiles: row.deployFilesQuestionJson }),
+    ...(row.networkHost === null
+      ? undefined
+      : {
+          networkHost: {
+            host: row.networkHost,
+            ...(row.networkHostReason === null ? undefined : { reason: redactCredentials(row.networkHostReason) })
+          }
+        }),
     ...(row.humanOnly ? { humanOnly: true } : undefined),
     ...(row.refusedOperation === null ? undefined : { refusedOperation: row.refusedOperation }),
     responderPolicy: row.responderPolicyJson,

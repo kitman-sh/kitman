@@ -25,6 +25,13 @@ describe('herdr Runner capabilities', () => {
     expect(() => assertHerdrRunnerCapability(capabilities)).not.toThrow()
   })
 
+  test('report each Harness’s ways in to vm, and nothing while it has none', () => {
+    const waysInVm = { claude: ['api_key', 'subscription'] } as const
+
+    expect(herdrRunnerCapabilities({ harnesses: pi, waysInVm }).harnessWaysInVm).toEqual(waysInVm)
+    expect(herdrRunnerCapabilities({ harnesses: pi, waysInVm: {} })).not.toHaveProperty('harnessWaysInVm')
+  })
+
   test('leave out a Harness that cannot run in srt when agents run there, so its Steps go elsewhere', () => {
     const codex = { harnesses: ['codex' as const, 'claude' as const], unavailable: [] }
     const inSrt = herdrRunnerCapabilities({ harnesses: codex, agentSandbox: 'srt' })

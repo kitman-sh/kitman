@@ -50,6 +50,7 @@ import type {
   ProposalTargetType,
   RepoBindingCreate,
   BuildArchitecture,
+  HarnessWaysIn,
   ProjectPlatform,
   RepoBindingCredentialRef,
   RepoTokenPurpose,
@@ -337,6 +338,7 @@ import type { DockerBuildSupport, probeDockerBuild } from '@kitman/agent-runtime
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
 import { claudeKeyVariable } from '@kitman/agent-runtime/env'
+import { runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
 import { environmentLostIn, type StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
 import type { CheckEnvironmentLost } from '@kitman/agent-runtime/environment-shell'
@@ -4456,6 +4458,16 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* readAcceptedDeploys
 
+    let waysInVm: HarnessWaysIn = {}
+
+    // The owner adds and removes a login while the Runner runs.
+    const readWaysInVm = runnerWaysInVm({ dataDir: runnerDataDir, runnerId: input.runnerId, personal }).pipe(
+      Effect.map(ways => void (waysInVm = ways)),
+      Effect.provideService(FileSystem.FileSystem, fs)
+    )
+
+    yield* readWaysInVm
+
     let sshAgent: SshAgentState = 'not_set'
 
     const checkSshAgent = Effect.map(readSshAgent(sshAuthSock), state => void (sshAgent = state))
@@ -4522,6 +4534,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         agentsInVm: agentsInVms(),
         ...(deploysOnly ? undefined : { runSandboxes: runSandboxesNow() }),
         projectPlatforms: projectPlatformsNow(),
+        ...(deploysOnly ? undefined : { waysInVm }),
         harnessesInSrt: harnessesInSrtNow()
       }
 
@@ -5608,7 +5621,16 @@ function startCanonicalHerdrRunnerCommand(input: {
               : { parkedStep: attemptId => parkedStep(stepEnvironments, attemptId) }),
             heartbeat: heartbeatOf,
             harnessStarted: (work, ranIn) =>
-              Effect.asVoid(heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true, ranIn })),
+              Effect.asVoid(
+                heartbeat({
+                  workUnitId: work.id,
+                  lease: leaseOf(work),
+                  harnessStarted: true,
+                  ranIn,
+                  // An Environment takes no subscription login yet, whichever way in the claim chose.
+                  ...(ranIn === 'vm' ? { wayIn: 'api_key' as const } : undefined)
+                })
+              ),
             forgeAccess: rpcForgeAccess(rpc),
             repositoryAccess: rpcRunnerCredentials(rpc),
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
@@ -5955,7 +5977,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         measureOthers,
                         readAcceptedDeploys,
                         room?.problems ?? Effect.succeed([]),
-                        refreshImageBuildHeld
+                        refreshImageBuildHeld,
+                        readWaysInVm
                       ]),
                       ([unreaped, disk, stalled, , , , short]) =>
                         heartbeatReporting(

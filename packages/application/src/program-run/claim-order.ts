@@ -1,11 +1,13 @@
 import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import type {
-  BuildArchitecture,
-  HarnessProviders,
-  HeldBackWork,
-  ProjectPlatform,
-  WorkUnitClaimInput
+import {
+  loginNeeds,
+  type BuildArchitecture,
+  type HarnessProviders,
+  type HeldBackWork,
+  type ProjectPlatform,
+  type VmLogins,
+  type WorkUnitClaimInput
 } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
@@ -65,6 +67,7 @@ type Claimant = TeamReach &
     /** Which of them start in `srt`, where the Runner reports it. */
     readonly harnessesInSrt?: readonly string[]
     readonly harnessProviders?: HarnessProviders
+    readonly vmLogins?: VmLogins | undefined
     readonly sandboxBackends: readonly string[]
     /** The Runner benchmarks a measure. */
     readonly measures: boolean
@@ -425,17 +428,31 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const waiting = [
-        ...steps.map(({ choices, sandbox, stepPlatform, ...step }) => ({
-          ...step,
-          need: {
-            kind: 'agent_step',
+        ...steps.map(
+          ({
             choices,
             sandbox,
-            capabilities: agentStepCapabilities(step),
-            projectPlatform: stepPlatform,
-            ...agentStepRunSandbox({ ...step, sandbox, stepPlatform })
-          } satisfies WorkNeed
-        })),
+            appliesChange,
+            finishedWork,
+            onSubscription,
+            inRepository,
+            stepPlatform,
+            runSandbox,
+            secrets,
+            ...step
+          }) => ({
+            ...step,
+            need: {
+              kind: 'agent_step',
+              choices,
+              sandbox,
+              capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository }),
+              projectPlatform: stepPlatform,
+              ...agentStepRunSandbox({ finishedWork, onSubscription, sandbox, stepPlatform, runSandbox }),
+              ...loginNeeds({ requestedByUserId: step.requestedByUserId, secrets, finishedWork, sandbox })
+            } satisfies WorkNeed
+          })
+        ),
         ...verifications.map(row => ({ ...row, need: verificationNeed(row) }))
       ]
 

@@ -4,7 +4,7 @@ import * as Struct from 'effect/Struct'
 import { BuildPlatform } from './build-platform'
 import { CalverFormat } from './calver'
 import { CheckStall } from './check-stall'
-import { RunnerExecutionBackend, RunSandbox } from './execution-backend'
+import { HarnessWayIn, RunnerExecutionBackend, RunSandbox } from './execution-backend'
 import { Id, Timestamp } from './common'
 import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
@@ -237,6 +237,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   finishedWork: Schema.optionalKey(Schema.Literal(true)),
   /** What this attempt ran in before it was given back, such as to wait for an answer. */
   ranIn: Schema.optionalKey(RunnerExecutionBackend),
+  /** Which of the Runner's ways in its Harness is to use in `vm`: a subscription only for a Run its owner requested. */
+  wayIn: Schema.optionalKey(HarnessWayIn),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */
@@ -966,6 +968,8 @@ export const WorkUnitHeartbeatInput = Schema.Struct({
   harnessStarted: Schema.optionalKey(Schema.Literal(true)),
   /** What an agent Step's Harness runs in, with `harnessStarted`, or what a verification's checks do. */
   ranIn: Schema.optionalKey(RunnerExecutionBackend),
+  /** With `ranIn` `vm`: what signed the Harness in. */
+  wayIn: Schema.optionalKey(HarnessWayIn),
   /** The Secrets an agent Step holds references to, and their versions, for Kitman to say which are revoked. */
   secrets: Schema.optionalKey(
     Schema.Array(
