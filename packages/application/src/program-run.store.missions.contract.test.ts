@@ -2830,6 +2830,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 })
                 expect(yield* run(questionRow(passed.question.id))).toMatchObject({
                   pmTurn: 'ended',
+                  pmTurnEndedAt: expect.any(Date),
                   pmKind: null,
                   pmReason: refusal
                 })
@@ -2884,6 +2885,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                   },
                   responderPolicy: { eligibleMemberIds: [lead, 'user-1'] }
                 })
+                expect((yield* run(questionRow(handed.question.id)))?.pmTurnEndedAt).toBeInstanceOf(Date)
                 expect(yield* waiting(handed.work.id)).toEqual([[lead, 'question_waiting', false]])
 
                 yield* run(withStore(store => store.stop(driven.pm.id, 'Abandoned: the PM was turned off', 'user-1')))
@@ -3088,6 +3090,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 expect(yield* run(questionRow(question.id))).toMatchObject({
                   pmTurn: 'ended',
+                  pmTurnEndedAt: tenHoursLater,
                   pmReason: lapseReason
                 })
                 expect(yield* run(RunService.use(service => service.getQuestion(question.id)))).toMatchObject({

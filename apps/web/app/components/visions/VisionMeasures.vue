@@ -2,7 +2,7 @@
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import type { Measure } from '@kitman-sh/sdk/effect'
 import { readValue } from '~/utils/kitman-atoms'
-import { measureChart, measureDirectionLabel, recordMeasureAtom, visionMeasuresAtom } from '~/utils/visions'
+import { measureChart, measureDirectionLabel, measureLatest, recordMeasureAtom, visionMeasuresAtom } from '~/utils/visions'
 
 const props = defineProps<{ workspaceId: string; visionId: string; activatedAt?: string }>()
 
@@ -13,7 +13,11 @@ const measures = useAtomValue(() => visionMeasuresAtom(props.workspaceId)(props.
 const view = useReadViewForgettingRefused(() => measures.value)
 
 const charted = computed(() =>
-  (readValue(view.value)?.items ?? []).map(measure => ({ measure, chart: measureChart(measure) }))
+  (readValue(view.value)?.items ?? []).map(measure => ({
+    measure,
+    chart: measureChart(measure),
+    latest: measureLatest(measure)
+  }))
 )
 
 const chartLabel = (measure: Measure) =>
@@ -84,16 +88,18 @@ async function save(measure: Measure) {
       />
       <ul v-else class="space-y-3" aria-label="Measures">
         <li
-          v-for="{ measure, chart } in charted"
+          v-for="{ measure, chart, latest } in charted"
           :key="measure.id"
           class="kitman-vision-measure flex flex-wrap items-center gap-4"
         >
           <div class="min-w-48 flex-1 space-y-1">
             <p class="font-medium">{{ measure.name }}</p>
             <p class="text-xs text-muted tabular-nums">
-              <span>Latest: {{ measure.latest === undefined ? 'none yet' : `${measure.latest.value} ${measure.unit}`.trim() }}</span>
+              <span :class="{ 'text-warning': latest.warning }">Latest: {{ latest.label }}</span>
               · <span>Target: {{ measure.target }}</span> · <span>{{ measureDirectionLabel(measure) }}</span>
             </p>
+            <p v-if="latest.warning" class="text-xs text-warning">{{ latest.warning }}</p>
+            <p v-if="measure.counts" class="text-xs text-muted" data-measure-counts>{{ measure.counts }}</p>
           </div>
           <svg
             v-if="chart"

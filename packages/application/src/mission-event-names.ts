@@ -1,3 +1,5 @@
+import { branchBehindEvent } from '@kitman/core'
+
 /** Recorded only by a Mission's completion; Event ingress refuses it from anywhere else. */
 export const missionCompletedEvent = 'mission.completed'
 
@@ -51,7 +53,8 @@ export const kitmanRecordedPmEvents: ReadonlyMap<string, KitmanRecorded> = new M
   recordedBy('release.finished', 'release_records'),
   recordedBy('mission.deploy_finished', 'release_records'),
   recordedBy(missionLandMergedEvent, 'run_records'),
-  recordedBy('feedback.fixed', 'kitman_feedback')
+  recordedBy('feedback.fixed', 'kitman_feedback'),
+  recordedBy(branchBehindEvent, 'run_records')
 ])
 
 /** The deduplication scope and Event ID of one occurrence of a Kitman-recorded PM Event about `of`. */

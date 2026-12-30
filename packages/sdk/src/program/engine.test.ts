@@ -34,8 +34,10 @@ import {
   createTasks,
   CreateTasksResult,
   defineLoop,
+  deliveryBase,
   file,
   first,
+  integrationBranch,
   note,
   runContext,
   step,
@@ -240,6 +242,8 @@ const controlPlane = () => {
         return hostEffect(step, { status: 'merged', revision: 'merged' })
       case 'closeChangeRequest':
         return hostEffect(step, { closed: true })
+      case 'discardBranch':
+        return hostEffect(step, { deleted: true })
       case 'approveChangeRequest':
         return hostEffect(step, { approved: true, reviewId: `review-${step}` })
       case 'rerunPipeline':
@@ -1220,6 +1224,28 @@ const commenter = defineLoop({
   run: () => Effect.as(comment('post', { changeRequestId: 'cr-123', body: 'No findings.' }), { posted: true })
 })
 
+const integrates = defineLoop({
+  id: 'integrates-test',
+  title: 'Integrates test',
+  input: Schema.Struct({}),
+  output: Schema.Struct({}),
+  agents: {},
+  checkout: 'none',
+  capabilities: ['create_branch'],
+  run: () => Effect.as(integrationBranch('base', {}), {})
+})
+
+const startsFromBase = defineLoop({
+  id: 'base-test',
+  title: 'Base test',
+  input: Schema.Struct({}),
+  output: Schema.Struct({}),
+  agents: {},
+  checkout: 'none',
+  capabilities: ['change_request'],
+  run: () => Effect.as(deliveryBase('base'), {})
+})
+
 const noter = defineLoop({
   id: 'noter-test',
   title: 'Noter test',
@@ -1335,6 +1361,46 @@ describe('host effects', () => {
         kind: 'finish',
         detail: { status: 'failed', failureSummary: expect.stringContaining('could not reach the forge') }
       })
+    })
+  )
+
+  it.effect.each([
+    ['its work', startsFromBase],
+    ['its integration branch', integrates]
+  ] as const)('waits a week, not three hours, for the branch %s starts from', ([, loop]) =>
+    Effect.gen(function* () {
+      const plane = controlPlane()
+
+      const port: ProgramPorts = {
+        ...plane.port,
+        capabilities: {
+          ...plane.port.capabilities,
+          runHostStep: () =>
+            Effect.fail(
+              new RunnerRpcError({
+                code: 'effect_unconfirmed',
+                message: 'integration/inbox is behind main, so work waits until Kitman has taken it in',
+                status: 503
+              })
+            )
+        }
+      }
+
+      const replay = () => runProgram(loop, work(structuredClone(plane.journal), {}, [...loop.capabilities]), port)
+
+      const waits = () => plane.writes.flatMap(entry => (entry.kind === 'clock' ? [Number(entry.detail)] : []))
+      let outcome = yield* replay()
+
+      while (outcome === 'suspended') {
+        plane.resolve(`DurableClock/base/unconfirmed/${waits().length}`, null)
+        outcome = yield* replay()
+      }
+
+      const waited = waits().reduce((total, millis) => total + millis, 0)
+
+      expect(outcome).toBe('failed')
+      expect(Math.max(...waits())).toBe(30 * 60_000)
+      expect(Math.floor(waited / (24 * 60 * 60_000))).toBe(7)
     })
   )
 

@@ -11,7 +11,7 @@ import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Predicate from 'effect/Predicate'
 import type { RunCheckouts } from './agent-step-executor'
-import { approvedCommand, CommandRepositoryRefused, type ApprovedCommand } from './command-repositories'
+import { approvedCommand, CommandRepositoryRefused, listedNames, type ApprovedCommand } from './command-repositories'
 import {
   approvedNetwork,
   profileAtHead,
@@ -109,7 +109,7 @@ const approvedAtTag = (
 
     if (unapproved.length > 0) return yield* noLongerAllowed(unapproved)
 
-    return { line, listed, network, branch } satisfies ApprovedCommand
+    return { line, listed, network, uses: listedNames(listed), branch } satisfies ApprovedCommand
   })
 
 /**

@@ -9,6 +9,7 @@ import {
 } from '@kitman/core'
 import { agentRoundName, agentRoundOf } from '@kitman/core/agent-round'
 import type { JsonValue } from '@kitman/core/runtime-type'
+import type { StepTime } from '@kitman/core/step-time'
 import { questions, runJournalDeferreds, runs, stepAttempts, workUnits, type ProgramStepLaunch } from '@kitman/db'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -178,6 +179,8 @@ export type AgentStepResult =
       readonly reason: string
       /** The error class the Runner failed the Step with, which tells why it failed without reading its reason. */
       readonly code?: string
+      /** How a Step that ran past its time budget spent its time, when it waited on a person. */
+      readonly time?: StepTime
     }
 
 /** The Questions of every attempt at the Step's work the attempt belongs to. */
@@ -269,7 +272,8 @@ export const settleAgentStep = (
             JournalStepFailed.make({
               step: attempt.stepKey,
               reason: result.reason,
-              ...(result.code === undefined ? undefined : { code: result.code })
+              ...(result.code === undefined ? undefined : { code: result.code }),
+              ...(result.time === undefined ? undefined : { time: result.time })
             })
           ),
       now

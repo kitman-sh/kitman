@@ -16,6 +16,8 @@ import {
   HeldRepository,
   MeasurePlan,
   QuestionEvidence,
+  RegistryConnectionName,
+  RegistryPushAccess,
   ReportedEnvironmentEnd,
   reportedEnvironmentEndsMax,
   ReportedUnclaimedEnvironment,
@@ -41,6 +43,7 @@ import {
   SurfaceSecretNames,
   SurfaceRefs,
   SurfacesSpec,
+  ProfileChangeSpec,
   TrainSpec,
   CommandSpec,
   ProfileChecks,
@@ -51,6 +54,7 @@ import {
   VerifyRequest,
   TranscriptAppendEntry,
   WorkDomain,
+  RunSandbox,
   HeldVerification,
   RefusedPush,
   WorkUnitClaimInput,
@@ -393,8 +397,19 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   /**
+   * A short-lived token that pushes images to the one repository of the Registry Connection `connection`, which the
+   * Repository Profile names, for the `build` command the Runner holds. Fails for every other command and Step.
+   */
+  Rpc.make('RegistryPushAccess', {
+    payload: { lease: ProgramLease, connection: RegistryConnectionName },
+    success: RegistryPushAccess,
+    error: RunnerRpcError
+  }),
+  /**
    * A short-lived credential for git transfers of the repository of a Work Unit the Runner holds, with no more access
    * than `purpose` needs; none when no connection reaches the repository's host, and the Runner's own git auth is used.
+   * For `agent`, only of an agent Step: a token that reads the repository and comments there, or a failure where the
+   * forge can make none as narrow and no person entered one.
    * With `repository`, for that one of the command's `CommandRepositories`: a token for it alone, or a failure.
    */
   Rpc.make('ForgeAccess', {
@@ -637,6 +652,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       steers: Schema.optionalKey(Schema.Literal('leave')),
       /** The branch whose head the Runner merges into the checkout before the agent starts. */
       mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+      /** The Runner drops a merge an agent would have to settle, and starts none. */
+      leavesConflicts: Schema.optionalKey(Schema.Literal(true)),
       /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
       applyChange: Schema.optionalKey(
         Schema.Struct({ changeRequestId: Schema.String, revert: Schema.optionalKey(Schema.Boolean) })
@@ -704,6 +721,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       compare: Schema.optionalKey(CompareSpec),
       /** Reads the repository's Surfaces, or which of them a change touches, in place of checks. */
       surfaces: Schema.optionalKey(SurfacesSpec),
+      /** Reads how the Repository Profile differs between two revisions, in place of checks. */
+      profileChange: Schema.optionalKey(ProfileChangeSpec),
       /** Heads to merge onto the target and push as one train branch, in place of checks. */
       train: Schema.optionalKey(TrainSpec),
       /** One of the repository's commands to run, in place of checks. */
@@ -765,7 +784,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       input: Schema.Json,
       /** Constraints the Child Run's Intent starts with besides its parent's. */
       constraints: Schema.optional(Schema.Array(Schema.String)),
-      deferredName: Schema.String
+      deferredName: Schema.String,
+      sandbox: Schema.optionalKey(RunSandbox)
     },
     success: Schema.Struct({ runId: Schema.String }),
     error: RunnerRpcError
@@ -777,7 +797,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       loop: Schema.String,
       input: Schema.Json,
       constraints: Schema.optional(Schema.Array(Schema.String)),
-      deferredName: Schema.String
+      deferredName: Schema.String,
+      sandbox: Schema.optionalKey(RunSandbox)
     },
     success: Schema.Struct({ runId: Schema.String }),
     error: RunnerRpcError

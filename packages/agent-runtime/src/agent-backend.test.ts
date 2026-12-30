@@ -859,6 +859,7 @@ describe("a Step's logins held by reference", () => {
         expect(
           decideSecretRequest(
             {
+              method: 'POST',
               headers: [['authorization', `Bearer ${placeholder}`]],
               host: 'api.openai.com',
               port: 443,
@@ -982,6 +983,7 @@ describe("a Step's logins held by reference", () => {
       const request = (host: string) =>
         decideSecretRequest(
           {
+            method: 'POST',
             headers: [['authorization', `Bearer ${auth.xai?.access ?? ''}`]],
             host,
             port: 443,
@@ -1040,6 +1042,7 @@ describe("a Step's logins held by reference", () => {
         const request = (host: string) =>
           decideSecretRequest(
             {
+              method: 'POST',
               headers: [
                 ['authorization', `Bearer ${auth.opencode?.key ?? ''}`],
                 ['x-org-id', 'org_1']
@@ -1135,6 +1138,7 @@ describe("a Step's logins held by reference", () => {
         expect(
           decideSecretRequest(
             {
+              method: 'POST',
               headers: [['authorization', `Bearer ${auth.opencode?.key ?? ''}`]],
               host: 'console.example.com',
               port: 443,
@@ -1378,7 +1382,7 @@ describe('stepSandboxPolicy', () => {
 
     const settings = srtSettings(
       stepSandboxPolicy({
-        policy: agentStepSandboxPolicy(work, 'https://kitman.test', runner),
+        policy: agentStepSandboxPolicy(work, 'https://kitman.test', runner, 'srt'),
         adapter,
         workspace: '/runner/.kitman/runs/run-1/attempt-1',
         configDir: '/tmp/kitman-harness-1',

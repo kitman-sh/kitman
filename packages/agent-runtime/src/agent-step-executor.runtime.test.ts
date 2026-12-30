@@ -1,5 +1,5 @@
 import { encodeJsonStringSync } from '@kitman/core/json'
-import { type AgentStepWorkUnit, ForgeAccessPurpose } from '@kitman/core'
+import { type AgentStepWorkUnit, ForgeTransferPurpose } from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { describe, expect, it } from '@effect/vitest'
 import { Compression } from '@kitman/core/compression'
@@ -49,7 +49,7 @@ import {
 
 const forgeCredential = { username: 'oauth2', password: 'secret-token' }
 
-describe('agentStepExecutor', () => {
+describe.concurrent('agentStepExecutor', () => {
   /** A Kitman whose `checkpointed` waits for the checkpoint to end, saved or not. */
   const quietKitman = Effect.gen(function* () {
     const updates = yield* Queue.unbounded<void>()
@@ -1489,12 +1489,12 @@ describe('agentStepExecutor', () => {
 
   /** Each git transfer `run` starts: the purpose its env names, or else the one last asked for, and git's command. */
   const transfersOf = <A, E, R>(
-    run: (asks: (purpose: ForgeAccessPurpose) => Effect.Effect<undefined>) => Effect.Effect<A, E, R>
+    run: (asks: (purpose: ForgeTransferPurpose) => Effect.Effect<undefined>) => Effect.Effect<A, E, R>
   ) =>
     Effect.gen(function* () {
       const real = yield* ChildProcessSpawner.ChildProcessSpawner
       const transfers: string[] = []
-      let asked: ForgeAccessPurpose | undefined
+      let asked: ForgeTransferPurpose | undefined
 
       yield* run(purpose =>
         Effect.sync(() => {
@@ -1511,7 +1511,7 @@ describe('agentStepExecutor', () => {
               : undefined
 
             if (transfer !== undefined && Predicate.isTagged(command, 'StandardCommand')) {
-              const named = ForgeAccessPurpose.literals.find(
+              const named = ForgeTransferPurpose.literals.find(
                 purpose => purpose === command.options.env?.['TEST_PURPOSE']
               )
 

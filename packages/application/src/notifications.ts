@@ -1,5 +1,6 @@
 import {
   awaitingApproval,
+  changeDiscarded,
   deliveryEvents,
   workLeftOpen,
   forgeReviewOutcome,
@@ -104,6 +105,8 @@ export const notify = (
     readonly waitsFor?: { readonly runnerId: string; readonly recipients: readonly string[] }
     /** Why a Mission's PM passed the Question on, or which Runners the Run waits for. */
     readonly reason?: string
+    /** The network host the Question asks for, beside which the Run works on. */
+    readonly requestedHost?: string
   }
 ) =>
   Effect.gen(function* () {
@@ -146,7 +149,8 @@ export const notify = (
       ...(task === undefined ? undefined : { taskKey: task.taskKey, taskTitle: task.title }),
       cause: input.shown ?? input.cause,
       ...(input.reason === undefined ? undefined : { reason: input.reason }),
-      ...(changeRequest === undefined ? undefined : { changeRequestUrl: changeRequest.url })
+      ...(changeRequest === undefined ? undefined : { changeRequestUrl: changeRequest.url }),
+      ...(input.requestedHost === undefined ? undefined : { requestedHost: input.requestedHost })
     }
 
     const about = {
@@ -516,6 +520,24 @@ export const openChangeRequestOf = (tx: Transaction, run: RunRow) =>
     return open?.id
   })
 
+/** Whether the Run dropped its change, which its Delivery Owner was told in place of it finishing. */
+const discardedChange = (tx: Transaction, runId: string) =>
+  Effect.map(
+    tx
+      .select({ id: notificationRecords.id })
+      .from(notificationRecords)
+      .where(
+        and(
+          eq(notificationRecords.subjectKind, 'run'),
+          eq(notificationRecords.subjectId, runId),
+          eq(notificationRecords.kind, 'run_finished'),
+          eq(notificationRecords.cause, changeDiscarded)
+        )
+      )
+      .limit(1),
+    ([told]) => told !== undefined
+  )
+
 /**
  * Tells a top-level Run's Delivery Owner how it settled, and resolves what the Run no longer waits on; a Child Run
  * reports to its parent instead. The Run's own Task hears how it finished.
@@ -556,6 +578,8 @@ export const notifySettled = (tx: Transaction, run: RunRow, byUserId?: string) =
             shown: workLeftOpen,
             changeRequestId: leftOpen
           })
+
+        if (yield* discardedChange(tx, run.id)) return
 
         const [reviewable] = yield* tx
           .select({ id: changeRequests.id })

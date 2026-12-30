@@ -20,6 +20,7 @@ import { sha256Hasher } from '@kitman/core/crypto'
 import { unconfirmedClockName } from '@kitman/core/unconfirmed-clock'
 import { needsDecisionCode } from '@kitman/core/needs-decision'
 import { programFailureSummary } from '@kitman/core/program-failure'
+import type { RunSandbox } from '@kitman/core/execution-backend'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { VerifyTier } from '@kitman/core/work-unit'
 import { type QuestionAdvice, questionAdvice } from '@kitman/core/question-recommendation'
@@ -29,6 +30,8 @@ import type { CaptureRequest, SurfaceRef } from '@kitman/core/surface'
 import type { ChangeToApply } from '../loop/steps'
 import {
   StepFailed,
+  DeliveryBaseStep,
+  IntegrationBranchStep,
   type EventFilter,
   type FileRequest,
   type HostStepImplementations,
@@ -41,6 +44,7 @@ import {
   type CommandLaunch,
   type CompareLaunch,
   type SurfacesLaunch,
+  type ProfileChangeLaunch,
   type TrainLaunch,
   type DeployLaunch,
   effectUnconfirmed,
@@ -63,6 +67,7 @@ import {
   deployDeferred,
   versionsDeferred,
   compareDeferred,
+  profileChangeDeferred,
   trainDeferred,
   surfacesDeferred,
   captureDeferred,
@@ -156,6 +161,7 @@ export type ProgramCapabilities = {
     readonly deploy?: DeployLaunch
     readonly versions?: VersionsLaunch
     readonly compare?: CompareLaunch
+    readonly profileChange?: ProfileChangeLaunch
     readonly train?: TrainLaunch
     readonly surfaces?: SurfacesLaunch
     readonly command?: Omit<CommandLaunch, 'revision'>
@@ -171,6 +177,7 @@ export type ProgramCapabilities = {
     readonly secrets?: readonly string[]
     readonly timeoutMillis?: number
     readonly mergeTarget?: string
+    readonly leavesConflicts?: true
     readonly applyChange?: ChangeToApply
     readonly surfaces?: readonly SurfaceRef[]
     readonly questions?: 'refuse'
@@ -210,6 +217,7 @@ export type ProgramCapabilities = {
     readonly constraints?: readonly string[]
     readonly deferredName: string
     readonly byId?: true
+    readonly sandbox?: RunSandbox
   }) => Effect.Effect<{ readonly runId: string }, Error>
   /** Stops the waits, claims, Questions, Child Runs, agent Steps and verifications these deferreds belong to, if unsettled. */
   readonly stopLaunches: (stop: {
@@ -506,10 +514,13 @@ export const refusedStep = (cause: Error) => {
 }
 
 /** Minutes a Step waits before each new ask for an effect Kitman could not confirm, about three hours in all. */
-const unconfirmedWaits = [1, 2, 4, 8, 15, 30, 30, 30, 30, 30]
+const unconfirmedWaits: readonly number[] = [1, 2, 4, 8, 15, 30, 30, 30, 30, 30]
 
-const unconfirmedClocks = (step: string) =>
-  unconfirmedWaits.map((minutes, wait) =>
+/** The same for a branch work starts from, which may wait days for a person to settle its conflicts: a week in all. */
+const baseBranchWaits: readonly number[] = [...unconfirmedWaits, ...Array.from({ length: 7 * 24 * 2 }, () => 30)]
+
+const unconfirmedClocks = (step: string, waits: readonly number[]) =>
+  waits.map((minutes, wait) =>
     DurableClock.make({ name: unconfirmedClockName(step, wait + 1), duration: `${minutes} minutes` })
   )
 
@@ -517,7 +528,7 @@ const unconfirmedClocks = (step: string) =>
  * A Step's durable waits, inside its Activity: the program suspends rather than crashes, and the replay asks once, past
  * the waits already over.
  */
-const unconfirmedWaiting = (step: string) =>
+const unconfirmedWaiting = (step: string, waits: readonly number[]) =>
   Effect.gen(function* () {
     const engine = yield* Effect.serviceOption(WorkflowEngine.WorkflowEngine)
     const instance = yield* Effect.serviceOption(WorkflowEngine.WorkflowInstance)
@@ -536,7 +547,7 @@ const unconfirmedWaiting = (step: string) =>
         Effect.provideService(WorkflowEngine.WorkflowInstance, instance.value)
       )
 
-    const clocks = unconfirmedClocks(step)
+    const clocks = unconfirmedClocks(step, waits)
     let over = 0
 
     for (const clock of clocks) {
@@ -568,7 +579,11 @@ type UnconfirmedWaiting = Effect.Success<ReturnType<typeof unconfirmedWaiting>>
  * of Kitman's means this turn ends, and a replay asks again. An effect Kitman could not confirm is asked for again
  * after a wait, once per replay, and fails the Step once the waits run out.
  */
-export const requested = <A, R>(step: string, request: Effect.Effect<A, Error, R>) => {
+export const requested = <A, R>(
+  step: string,
+  request: Effect.Effect<A, Error, R>,
+  waits: readonly number[] = unconfirmedWaits
+) => {
   const ask = (waiting: UnconfirmedWaiting, wait: number): Effect.Effect<A, StepFailed, R> =>
     request.pipe(
       Effect.catch(cause =>
@@ -597,7 +612,7 @@ export const requested = <A, R>(step: string, request: Effect.Effect<A, Error, R
         )
   }
 
-  return Effect.flatMap(unconfirmedWaiting(step), waiting => ask(waiting, waiting.over)).pipe(
+  return Effect.flatMap(unconfirmedWaiting(step, waits), waiting => ask(waiting, waiting.over)).pipe(
     // An RPC client dies on a payload its schema refuses, with the issue as the cause.
     Effect.catchDefect(defect =>
       defect instanceof Error && SchemaIssue.isIssue(defect.cause)
@@ -650,19 +665,21 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
               : surfacesDeferred
             : launch.train !== undefined
               ? trainDeferred
-              : launch.compare !== undefined
-                ? compareDeferred
-                : launch.versions !== undefined
-                  ? versionsDeferred
-                  : launch.deploy !== undefined
-                    ? deployDeferred
-                    : launch.resolve !== undefined
-                      ? resolveDeferred
-                      : launch.profile !== undefined
-                        ? profileDeferred
-                        : launch.measure === undefined
-                          ? verifyDeferred
-                          : measureDeferred)(launch.step).name,
+              : launch.profileChange !== undefined
+                ? profileChangeDeferred
+                : launch.compare !== undefined
+                  ? compareDeferred
+                  : launch.versions !== undefined
+                    ? versionsDeferred
+                    : launch.deploy !== undefined
+                      ? deployDeferred
+                      : launch.resolve !== undefined
+                        ? resolveDeferred
+                        : launch.profile !== undefined
+                          ? profileDeferred
+                          : launch.measure === undefined
+                            ? verifyDeferred
+                            : measureDeferred)(launch.step).name,
         ...(revision === undefined ? undefined : { revision }),
         ...(launch.repoBindingId === undefined ? undefined : { repoBindingId: launch.repoBindingId }),
         ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
@@ -679,6 +696,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.deploy === undefined ? undefined : { deploy: launch.deploy }),
         ...(launch.versions === undefined ? undefined : { versions: launch.versions }),
         ...(launch.compare === undefined ? undefined : { compare: launch.compare }),
+        ...(launch.profileChange === undefined ? undefined : { profileChange: launch.profileChange }),
         ...(launch.train === undefined ? undefined : { train: launch.train }),
         ...(launch.surfaces === undefined ? undefined : { surfaces: launch.surfaces }),
         ...(commandLaunch === undefined ? undefined : { command: { run: commandLaunch.run, ...command } })
@@ -699,6 +717,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.secrets === undefined ? undefined : { secrets: launch.secrets }),
         ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
         ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
+        ...(launch.leavesConflicts === undefined ? undefined : { leavesConflicts: launch.leavesConflicts }),
         ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
         ...(launch.surfaces === undefined ? undefined : { surfaces: launch.surfaces }),
         ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
@@ -728,6 +747,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         input: launch.input,
         ...(launch.constraints === undefined ? undefined : { constraints: launch.constraints }),
         ...(launch.byId === true ? { byId: true } : undefined),
+        ...(launch.sandbox === undefined ? undefined : { sandbox: launch.sandbox }),
         deferredName: childDeferred(launch.step).name
       })
     ).pipe(Effect.asVoid),
@@ -930,13 +950,21 @@ const keepFile = (
     return { id: kept.id }
   })
 
+const startsFromBase: ReadonlySet<string> = new Set([DeliveryBaseStep.id, IntegrationBranchStep.id])
+
 /** Each host Step asks Kitman through the Runner RPC, but a file, which the program reads and uploads itself. */
 const runnerHostSteps = (
   capabilities: ProgramCapabilities,
   services: Context.Context<FileServices>
 ): HostStepImplementations => ({
   ...hostStepImplementations(step =>
-    hostStepCall(step, payload => requested(payload.step, capabilities.runHostStep(payload)))
+    hostStepCall(step, payload =>
+      requested(
+        payload.step,
+        capabilities.runHostStep(payload),
+        startsFromBase.has(step.id) ? baseBranchWaits : unconfirmedWaits
+      )
+    )
   ),
   file: (request, step) => keepFile(capabilities, step, request).pipe(Effect.provideContext(services))
 })
@@ -1108,6 +1136,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
               }
             }),
         ...(verification.compare === undefined ? undefined : { compare: verification.compare }),
+        ...(verification.profileChange === undefined ? undefined : { profileChange: verification.profileChange }),
         ...(verification.train === undefined
           ? undefined
           : { train: { ...verification.train, heads: [...verification.train.heads] } }),

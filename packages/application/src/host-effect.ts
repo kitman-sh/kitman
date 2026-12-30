@@ -21,9 +21,11 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import { Notifications } from '@kitman/tasks/application'
+import { behindBranchOf } from './branch-sync'
 import { KitmanDb } from './db'
 import { ApplicationError, DeliveryGrantRequired } from './errors'
 import { EventService } from './event.service'
+import type { KeptBranch, LayerBranch } from './kept-branches'
 import { branchFailureRead, failureRead, pipelineOf, type Unrequired } from './failed-pipeline'
 import { kitmanApprovalIngress } from './kitman-approval'
 import { inheritedApprovalEvent, type RevisionHistory } from './approved-revision'
@@ -172,6 +174,8 @@ export type RunChangeRequests = {
   }) => Effect.Effect<{ readonly head: string; readonly pipelines: number }, Error>
   /** The head of `branch`, null when it does not exist. */
   readonly branchHead: (input: { readonly branch: string }) => Effect.Effect<string | null, Error>
+  /** Deletes `branch`; false when there is none. */
+  readonly deleteBranch: (input: { readonly branch: string }) => Effect.Effect<boolean, Error>
   /** The parents of the commit `revision`, the first parent first. */
   readonly parents: (input: { readonly revision: string }) => Effect.Effect<readonly string[], Error>
   /** Whether `ancestor` is `revision` or one of its ancestors. */
@@ -203,9 +207,13 @@ export type RunChangeRequests = {
   /** The revision the ChangeRequest merged as, as `merge` gives it; null while it is not merged. */
   readonly findMerge: (input: { readonly number: string }) => Effect.Effect<{ readonly revision: string } | null, Error>
   /** Whether its target lands through the forge's merge queue or merge trains, whether it is in it now, and if it is a draft. */
-  readonly mergeQueue: (input: { readonly number: string }) => Effect.Effect<MergeQueueState, Error>
+  readonly mergeQueue: (input: {
+    readonly number: string
+    readonly logs?: boolean
+  }) => Effect.Effect<MergeQueueState, Error>
   /** Puts it in the forge's merge queue at `head`, once; one already in it stays. */
   readonly enqueue: (input: { readonly number: string; readonly head: string }) => Effect.Effect<EnqueueOutcome, Error>
+  readonly dequeue: (input: { readonly number: string }) => Effect.Effect<DequeueOutcome, Error>
   /**
    * The ChangeRequest's head and the forge's jobs on it, none where the forge ran no pipeline, and whether it conflicts
    * with or must take in its target, where the forge has worked that out, and with `behind`, whether the branch lacks
@@ -254,6 +262,10 @@ export type RunChangeRequests = {
 export type MergeQueueState = {
   readonly available: boolean
   readonly queued: boolean
+  /** It is in the queue, but the forge says it conflicts there. */
+  readonly unmergeable?: boolean
+  /** The numbers ahead of an `unmergeable` one, or of all in the queue for one not in it, where the forge says. */
+  readonly ahead?: readonly string[]
   readonly draft: boolean
   /** The last time the queue let it go, for one not in it, where the forge says. */
   readonly removed?: {
@@ -262,6 +274,10 @@ export type MergeQueueState = {
     readonly at: string
     /** The checks that failed in the queue; left out where none did or they could not be read. */
     readonly failedChecks?: readonly string[]
+    /** Read with `logs`: those checks, each with the end of its log; left out where they could not be read. */
+    readonly failedJobs?: readonly PipelineJob[]
+    /** Read with `logs`: those of `failedChecks` that fail on the commit the queue built on too. */
+    readonly failedAhead?: readonly string[]
   }
 }
 
@@ -269,6 +285,9 @@ export type EnqueueOutcome =
   | { readonly status: 'queued' | 'merged' }
   | { readonly status: 'moved'; readonly head: string }
   | { readonly status: 'refused'; readonly reason: string }
+
+/** `left` for one that was not in the queue. */
+export type DequeueOutcome = { readonly status: 'dequeued' | 'left' }
 
 export type OpenChangeRequest = {
   readonly number: string
@@ -551,13 +570,21 @@ export class HostEffects extends Context.Service<
     /** Reads whether a ChangeRequest in the Run's Team lands through its forge's merge queue, and whether it is in it. */
     readonly mergeQueue: (
       lease: ProgramLease,
-      request: { readonly changeRequestId: string }
+      request: { readonly changeRequestId: string; readonly logs?: boolean }
     ) => Effect.Effect<MergeQueueState & { readonly readAt: string }, Error>
     /** Puts a ChangeRequest in the Run's Team in its forge's merge queue at `head`; repeated, it changes nothing. */
     readonly enqueue: (
       lease: ProgramLease,
       request: { readonly step: string; readonly changeRequestId: string; readonly head: string }
     ) => Effect.Effect<EnqueueOutcome, Error>
+    /**
+     * Takes a ChangeRequest in the Run's Team out of its forge's merge queue once per Run and Step, through the ledger,
+     * so a repeat takes its own removal for no one else's.
+     */
+    readonly dequeue: (
+      lease: ProgramLease,
+      request: { readonly step: string; readonly changeRequestId: string }
+    ) => Effect.Effect<DequeueOutcome, Error>
     /** Tags and publishes a release on the Run's repository once per Run and Step, through the ledger. */
     readonly release: (
       lease: ProgramLease,
@@ -679,6 +706,11 @@ export class HostEffects extends Context.Service<
       lease: ProgramLease,
       request: { readonly step: string; readonly number: string; readonly head: string; readonly note: string }
     ) => Effect.Effect<{ readonly closed: boolean; readonly head?: string }, Error>
+    /** Deletes the Run's own branch, and tells its Delivery Owner `reason`. */
+    readonly discardBranch: (
+      lease: ProgramLease,
+      request: { readonly step: string; readonly reason: string }
+    ) => Effect.Effect<{ readonly deleted: boolean }, Error>
     /** Runs the failed jobs of the ChangeRequest's head pipeline, or of the newest pipeline of `ref`, again. */
     readonly rerunPipeline: (
       lease: ProgramLease,
@@ -915,7 +947,7 @@ const throughLedger = (
     return 'applied'
   })
 
-type LedgerKind = HostEffect['kind'] | 'merge_change_request' | 'publish_release'
+type LedgerKind = HostEffect['kind'] | 'merge_change_request' | 'dequeue_change_request' | 'publish_release'
 
 type LedgerTarget = {
   readonly workspaceId: string
@@ -1143,6 +1175,21 @@ const ensureLayered = (
     for (const made of chain.slice(missingFrom)) head = yield* writer.ensureBranch(made)
 
     return head
+  })
+
+/**
+ * The kept branches of `chain` whose work its last starts from: none beneath a branch Kitman does not keep, such as a
+ * maintenance line, once that is on the forge.
+ */
+const keptToStartFrom = (writer: RunChangeRequests, chain: readonly LayerBranch[]) =>
+  Effect.gen(function* () {
+    const kept: KeptBranch[] = []
+
+    for (const made of chain.toReversed())
+      if (made.kept) kept.unshift(made)
+      else if ((yield* writer.branchHead({ branch: made.branch })) !== null) break
+
+    return kept
   })
 
 /**
@@ -1869,7 +1916,20 @@ export const HostEffectsLive = Layer.effect(
           const made = (branch: string) =>
             ensureLayered(writer, [...(target.madeFirst ?? []), { branch, from: target.targetBranch }])
 
+          /** Holds the Run back until the kept branches the source branch starts from have their bases' recent work. */
+          const upToDate = Effect.gen(function* () {
+            const behind = yield* behindBranchOf(
+              db,
+              writer,
+              { id: target.repository.repoBindingId, workspaceId: target.workspaceId, teamId: target.teamId },
+              yield* keptToStartFrom(writer, target.startsFrom ?? [])
+            ).pipe(Effect.provideService(Notifications, notifications))
+
+            if (behind !== undefined) return yield* new EffectUnconfirmedError(behind, { recordedUnknown: false })
+          })
+
           if (!('held' in target) || target.held === 'recorded') {
+            if (!('held' in target)) yield* upToDate
             const head = yield* made(target.sourceBranch)
 
             return {
@@ -1881,6 +1941,8 @@ export const HostEffectsLive = Layer.effect(
           }
 
           const branch = yield* ownIntegrationBranch(writer, target)
+
+          if ((yield* writer.branchHead({ branch })) === null) yield* upToDate
           const head = yield* made(branch)
 
           const recorded = yield* programs.recordIntegrationBranch(lease, {
@@ -2021,13 +2083,14 @@ export const HostEffectsLive = Layer.effect(
           // Without the forge's word its checks run, as they would have.
           Effect.catch(error => Effect.as(Effect.logWarning('gate_proof_unread', error.message), undefined))
         ),
-      mergeQueue: (lease, { changeRequestId }) =>
+      mergeQueue: (lease, { changeRequestId, logs }) =>
         Effect.gen(function* () {
           const target = yield* programs.hostEffectTarget(lease, { capability: 'read_change_request', changeRequestId })
           const readAt = (yield* currentDate).toISOString()
 
           const queue = yield* (yield* forges.changeRequests(target.repository)).mergeQueue({
-            number: target.changeRequestNumber
+            number: target.changeRequestNumber,
+            ...(logs === true ? { logs } : undefined)
           })
 
           return { ...queue, readAt }
@@ -2066,6 +2129,55 @@ export const HostEffectsLive = Layer.effect(
 
           return entered
         }).pipe(waitingOnForge('place in the merge queue')),
+      dequeue: (lease, { step, changeRequestId }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.hostEffectTarget(lease, {
+            capability: 'merge_change_request',
+            changeRequestId
+          })
+
+          const forge = yield* forges.changeRequests(target.repository)
+          const number = target.changeRequestNumber
+          const now = yield* currentDate
+          const queueRead = forge.mergeQueue({ number })
+          const left = { id: 'left' }
+
+          const prepared = yield* prepareIn(ledger, {
+            workUnitId: lease.workUnitId,
+            step,
+            kind: 'dequeue_change_request',
+            target,
+            writer: forge,
+            resourceKind: 'merge_queue_entry',
+            parentResourceId: number,
+            marker: markerOf(target.runId, step),
+            normalizedRequest: { bodyDigest: canonicalSha256({ dequeue: number }) },
+            now
+          })
+
+          // Nothing was asked of the forge yet, so someone else took it out.
+          if (prepared.state === 'prepared' && !(yield* queueRead).queued) return { status: 'left' } as const
+
+          const performed = yield* throughLedger(ledger, {
+            prepared,
+            ownerId: lease.leaseOwnerId,
+            now: now.toISOString(),
+            execute: Effect.map(forge.dequeue({ number }), ({ status }) => ({ id: status })),
+            // The forge gives a removal by Kitman the reason `manual`, as a person's.
+            lookup: Effect.map(queueRead, ({ queued, removed }) => {
+              if (queued) return null
+
+              return removed === undefined || removed.reason.toLowerCase() === 'manual' ? { id: 'dequeued' } : left
+            })
+          })
+
+          if (performed !== 'applied')
+            return yield* notPerformed('dequeue_change_request', `ChangeRequest "${changeRequestId}"`, performed)
+
+          const { outcome } = yield* ledger.getEffect(prepared.id)
+
+          return { status: outcome?.responseDigest === canonicalSha256(left) ? 'left' : 'dequeued' } as const
+        }).pipe(waitingOnForge('removal from the merge queue')),
       landingGrounds: (lease, request) =>
         Effect.gen(function* () {
           const { branches, ...told } = yield* programs.landingTarget(lease, request)
@@ -2385,6 +2497,15 @@ export const HostEffectsLive = Layer.effect(
 
           return { closed: closing.status === 'closed' }
         }).pipe(waitingOnForge('close')),
+      discardBranch: (lease, { reason }) =>
+        Effect.gen(function* () {
+          const { repository, branch } = yield* programs.discardTarget(lease)
+          const deleted = yield* (yield* forges.changeRequests(repository)).deleteBranch({ branch })
+
+          yield* programs.changeDiscarded(lease, reason)
+
+          return { deleted }
+        }).pipe(waitingOnForge('branch delete')),
       // ponytail: a lost answer reruns the failed jobs again on retry; a ledger entry if that ever matters.
       rerunPipeline: (lease, { changeRequestId, ref, all }) =>
         Effect.gen(function* () {

@@ -461,8 +461,27 @@ export const sameSessionStamp = (left: SessionStamp | undefined, right: SessionS
   left.size === right.size &&
   left.mtimeNs === right.mtimeNs
 
+/** Takes what may not leave this machine out of a file's bytes, which it is given in parts. */
+export type BytesRedaction = {
+  readonly next: (part: Uint8Array) => Uint8Array
+  readonly end: () => Uint8Array
+}
+
+const redactedPart = (part: Uint8Array, redaction: BytesRedaction | undefined, isLast: boolean) =>
+  redaction === undefined
+    ? part
+    : isLast
+      ? Buffer.concat([redaction.next(part), redaction.end()])
+      : redaction.next(part)
+
 /** A session the agent can write, as one zstd frame a slice: memory follows what it packs to, not what it reads. */
-const packConfined = (handle: FileHandle, size: number, file: SessionPlace, root: string) =>
+const packConfined = (
+  handle: FileHandle,
+  size: number,
+  file: SessionPlace,
+  root: string,
+  redaction: BytesRedaction | undefined
+) =>
   Effect.gen(function* () {
     if (size > maxConfinedBytes) return yield* new SessionFileRefused({ path: file.path, root })
 
@@ -473,13 +492,14 @@ const packConfined = (handle: FileHandle, size: number, file: SessionPlace, root
 
     do {
       const slice = yield* readAt(handle, position, Math.min(packSliceBytes, size - position))
-      const frame = yield* compression.zstd.compress(slice)
+      position = slice.length === 0 ? size : position + slice.length
+
+      const frame = yield* compression.zstd.compress(redactedPart(slice, redaction, position >= size))
       packedBytes += frame.length
 
       if (packedBytes > maxPackedBytes) return yield* new SessionFileRefused({ path: file.path, root })
 
       frames.push(frame)
-      position = slice.length === 0 ? size : position + slice.length
     } while (position < size)
 
     const packed = new Uint8Array(packedBytes)
@@ -495,7 +515,8 @@ const packConfined = (handle: FileHandle, size: number, file: SessionPlace, root
 
 /** The session file, zstd-compressed for Kitman's asset storage off the thread that keeps the Runner's leases, with the stamp of the file it read. */
 export const packStampedSession = (
-  file: SessionPlace
+  file: SessionPlace,
+  redaction?: BytesRedaction
 ): Effect.Effect<
   { readonly content: Uint8Array; readonly stamp: SessionStamp },
   Error,
@@ -507,8 +528,10 @@ export const packStampedSession = (
 
     const content =
       file.confinedTo === undefined
-        ? yield* compression.zstd.compress(yield* Effect.tryPromise(() => handle.readFile()))
-        : yield* packConfined(handle, size, file, file.confinedTo)
+        ? yield* compression.zstd.compress(
+            redactedPart(yield* Effect.tryPromise(() => handle.readFile()), redaction, true)
+          )
+        : yield* packConfined(handle, size, file, file.confinedTo, redaction)
 
     return { content, stamp }
   }).pipe(Effect.scoped)
@@ -662,6 +685,7 @@ export const packConversation = (
     readonly confinedTo?: string
     readonly id: string
     readonly maxEntries?: number
+    readonly holdsLogin?: (content: Uint8Array) => boolean
   }
 ): Effect.Effect<Uint8Array, ConversationNotKept, FileSystem.FileSystem | Path.Path | Compression> =>
   Effect.gen(function* () {
@@ -735,6 +759,11 @@ export const packConversation = (
       if (stamp === undefined ? now !== undefined : !sameSessionStamp(stamp, now))
         return yield* new ConversationNotKept({ reason: `${path} changed while it was read` })
     }
+
+    // Its databases cannot be rewritten in place, so one that holds a login is not kept.
+    for (const { path, content } of entries)
+      if (place.holdsLogin?.(content) === true)
+        return yield* new ConversationNotKept({ reason: `${path} holds a subscription login of this Runner` })
 
     const bundle = encodeConversation(entries)
 

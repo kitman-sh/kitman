@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
 import {
+  call,
   childRuns,
   defineLoop,
   nextEvents,
@@ -134,6 +135,32 @@ describe('startChild', () => {
         })
       )
       expect(ran.childRuns.map(child => child.status)).toEqual(['canceled', 'completed'])
+    })
+  )
+
+  it.effect('records the sandbox chosen for each Child Run, started or called', () =>
+    Effect.gen(function* () {
+      const ran = yield* testLoop(
+        supervisor(() =>
+          Effect.gen(function* () {
+            yield* startChild('old', build, { taskId: 'task-a' }, { sandbox: 'current' })
+            yield* startChild('new', build, { taskId: 'task-a' }, { sandbox: 'vm' })
+            yield* startChild('left', build, { taskId: 'task-a' })
+            yield* call('called', build, { taskId: 'task-a' }, { sandbox: 'vm' })
+
+            return (yield* childRuns('listed')).children.map(child => child.sandbox)
+          })
+        ),
+        { input: {}, children: { called: { merged: true } } }
+      )
+
+      expect(ran.result).toEqual(Exit.succeed(['current', 'vm', undefined]))
+      expect(ran.childRuns.map(({ step, sandbox }) => [step, sandbox])).toEqual([
+        ['old', 'current'],
+        ['new', 'vm'],
+        ['left', undefined]
+      ])
+      expect(ran.childLaunches).toEqual([{ step: 'called', loop: 'build', input: { taskId: 'task-a' }, sandbox: 'vm' }])
     })
   )
 

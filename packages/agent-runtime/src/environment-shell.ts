@@ -1,3 +1,5 @@
+import { inGib } from '@kitman/core/run-queue'
+import { type RanOutOfMemory, sizedWorkName } from '@kitman/core/runner-size'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -7,6 +9,7 @@ import { CommandFailed, observeCommand, timedOut } from './command'
 import {
   type Command,
   CommandEvent,
+  type CommandExit,
   type CommandSpec,
   type EngineError,
   EngineRefused,
@@ -21,9 +24,18 @@ export class CheckEnvironmentLost extends Data.TaggedError('CheckEnvironmentLost
   readonly engineAway?: true
   /** The Engine answered, and would not or could not do what the work asked. */
   readonly engineRefused?: true
+  /** The Environment was open for an agent, so what the agent did in it since the last checkpoint is lost too. */
+  readonly opened?: true
 }> {
   override get message() {
     return `The work lost its Environment: ${this.reason}`
+  }
+}
+
+/** The Environment's VM had no memory left while `work` ran, which did not succeed: that says nothing of the work. */
+export class CheckRanOutOfMemory extends Data.TaggedError('CheckRanOutOfMemory')<RanOutOfMemory> {
+  override get message() {
+    return `${sizedWorkName(this.work)} ran out of memory with ${inGib(this.memoryMib)}`
   }
 }
 
@@ -35,6 +47,13 @@ export const endedBy = (error: { readonly message: string }) =>
   })
 
 export const lost = Effect.mapError(endedBy)
+
+/** How a command ended; without an exit code, it did not in the time it had. */
+export type ObservedCommand = {
+  readonly exitCode: number | undefined
+  readonly output: string
+  readonly outOfMemory?: true
+}
 
 /** Where Kitman keeps what it brings into an Environment for checks. */
 export const environmentRoot = '/var/tmp/kitman-checks'
@@ -84,17 +103,25 @@ export const environmentShell = (engine: EngineValue) => {
   /** Follows a command of the Environment from the start of its output to its end. */
   const observed = (
     command: Effect.Effect<Command, EngineError>,
-    options: Parameters<typeof observeCommand>[1] & { readonly name?: string | undefined } = {}
-  ) =>
-    observeCommand(options.name ?? 'sh', options, drain =>
+    options: Parameters<typeof observeCommand>[1] & {
+      readonly name?: string | undefined
+      /** The byte of its output to follow it from. */
+      readonly from?: number
+    } = {}
+  ) => {
+    let ranOut: Pick<CommandExit, 'outOfMemory'> = {}
+
+    return observeCommand(options.name ?? 'sh', options, drain =>
       Effect.gen(function* () {
         let exitCode = 1
 
         yield* drain(
-          engine.follow(yield* command).pipe(
+          engine.follow(yield* command, options.from === undefined ? undefined : { from: options.from }).pipe(
             Stream.map(event => {
               if (CommandEvent.$is('Output')(event)) return [event.bytes]
+              const { outOfMemory } = event.exit
               exitCode = event.exit.exitCode
+              ranOut = outOfMemory === undefined ? {} : { outOfMemory }
 
               return []
             }),
@@ -104,7 +131,8 @@ export const environmentShell = (engine: EngineValue) => {
 
         return exitCode
       }).pipe(lost)
-    )
+    ).pipe(Effect.map(result => ({ ...result, ...ranOut })))
+  }
 
   const executed = (environment: string, command: CommandSpec) => observed(engine.run(environment, command))
 

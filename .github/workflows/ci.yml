@@ -89,12 +89,25 @@ jobs:
           echo "desktop=${desktop}" | tee -a "$GITHUB_OUTPUT"
           echo "images=${images}" | tee -a "$GITHUB_OUTPUT"
           echo "vm-jobs=${vm_jobs}" | tee -a "$GITHUB_OUTPUT"
-      # The choice of a pull request's tests follows imports between workspaces, which needs the packages installed.
-      - if: github.event_name == 'pull_request'
+      # GitHub refuses some of its machines a release for a while. So this one fetches the Engine for every job with real
+      # VMs, and a job that finds none here still fetches it itself.
+      - id: engine
+        if: steps.filter.outputs.vm-jobs != '[]'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/kitman-test-environments/archives
+          key: smolvm-${{ runner.os }}-${{ hashFiles('packages/agent-runtime/src/environment/engine-release.ts') }}
+      # The choice of a pull request's tests follows imports between workspaces, which needs the packages installed. So
+      # does fetching the Engine.
+      - if: github.event_name == 'pull_request' || (steps.filter.outputs.vm-jobs != '[]' && steps.engine.outputs.cache-hit != 'true')
         uses: ./.github/actions/platform
         with:
           postgres: 'false'
           herdr-core: 'false'
+      - if: steps.filter.outputs.vm-jobs != '[]' && steps.engine.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: bun apps/cli/src/keep-engine-archive.ts
       - id: tests
         name: Count the shards for the tests the change may affect
         if: github.event_name == 'pull_request'
@@ -229,8 +242,12 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo loginctl enable-linger "$USER"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
-          sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends ripgrep bubblewrap socat btrfs-progs
+          sudo apt-get -o Acquire::Retries=5 update -q
+          sudo apt-get -o Acquire::Retries=5 install -yq --no-install-recommends ripgrep bubblewrap socat btrfs-progs
+      # GitHub's machines are VMs too, so a memory access of ours goes through two hosts' page tables. With pages of 4 KB
+      # the test `lint` took 200 s on some of them, and 100 with these of 2 MB.
+      - name: Back the VMs' memory with huge pages
+        run: echo always | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
       # A case with a snapshot writes 9 GB, most of it copies of the image's disk, which the runner's own disk takes over a
       # minute for. btrfs clones them. What is left stays in memory, as nothing here outlasts the job.
       - name: Put the tests' files on a file system that clones
@@ -240,6 +257,10 @@ jobs:
           sudo mount -o loop,nobarrier /var/kitman-tmp.img /tmp
           sudo chmod 1777 /tmp
           sudo sysctl -w vm.dirty_ratio=80 vm.dirty_background_ratio=60 vm.dirty_expire_centisecs=60000
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/kitman-test-environments/archives
+          key: smolvm-${{ runner.os }}-${{ hashFiles('packages/agent-runtime/src/environment/engine-release.ts') }}
       - name: Build the Environment image and the disk its VMs start from
         run: bun apps/cli/src/share-images.ts /tmp/kitman-shared-images
       - run: bun run test:environments --job '${{ matrix.files[0] }}'

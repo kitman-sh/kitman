@@ -44,6 +44,21 @@ Or in the repository, reviewed like any change: `network: ['docs.example.com']` 
 
 In a virtual machine, a program that asks for another host over HTTP or HTTPS gets a `403` that names the host, says whether it is not listed or who blocks it, and where a person can allow it. A check's output names each such host too.
 
+An agent in a virtual machine can ask for the host itself, and works on while it waits. You get a Question in your Inbox and on its Run's page, with the host, the Step and the agent's reason in its own words. The Run goes on showing as working. **This Run** is already chosen, so **Allow** opens the host for that Run alone:
+
+| Answer          | Who may give it                                               |
+| --------------- | ------------------------------------------------------------- |
+| This Run        | Whoever may answer the Run's Questions                        |
+| This repository | Whoever may answer the Run's Questions                        |
+| This Team       | Of those, a member of the Team, or a Workspace owner or admin |
+| This Workspace  | Of those, a Workspace owner or admin                          |
+| Refuse          | Whoever may answer the Run's Questions                        |
+
+**This repository** opens the host for this Run at once, and starts a small Loop, [Allow a host](/docs/loops/allow-host), that adds it to `network` in the repository's `kitman.config.ts` and opens a pull request. A repository without that file gets one that also names the checks and commands Kitman found in its task runner, so it keeps them. If a Kit's `kitman.config.ts` is in that place, Kitman opens no pull request and tells you why. Later Runs may reach the host once a person merges it. If a pull request for that host is open already, you get a link to it instead.
+A level you may not give is shown, with who may. Where Kitman cannot open a pull request, **This repository** is shown but cannot be chosen.
+
+Only a person can answer, in a full-auto Team too. The host opens within seconds, and Kitman tells the agent. A host you refuse isn't asked for again in that Run. The Run's page lists the hosts allowed for it, with who allowed each.
+
 ## Block one
 
 Blocks win over everything:

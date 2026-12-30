@@ -2,12 +2,17 @@ import {
   type AgentChoice,
   type ChoiceLack,
   type RunnerUpdateDrainReport,
+  architecturesBuilding,
+  type BuildArchitecture,
+  type BuildPlatform,
   choiceLack,
   claimCapabilities,
+  claudeSubscriptionVariable,
   defaultRunnerSettings,
   deployCommandName,
   environmentWorkOf,
   harnessesThatCanRun,
+  harnessRunsInVm,
   projectNeeds,
   projectPlatformsOf,
   runnerOwnershipFromStorage,
@@ -15,16 +20,21 @@ import {
   runnerTakesCaptures,
   servesSelectedTeams,
   stopsNamedDeploys,
+  vmLoginsOf,
+  type HarnessSupply,
+  type StepNeeds,
   type ProjectPlatform,
   type RunnerCapabilities,
   type RunnerPresence,
   type RunnerRole,
-  type RunnerVmWork
+  type RunnerVmWork,
+  type RunSandbox
 } from '@kitman/core'
 import { resourcePool, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
 import {
   namedRunnersOfflineWords,
   unrunnableWords,
+  type BarredFromVm,
   type DrainWaitRun,
   type HostPressureReport,
   type LackingRunner,
@@ -56,12 +66,14 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import { namedDeploy, runsBesideSlots } from './named-deploys'
 import type { Transaction } from './program-journal'
+import { givesMoreThan } from './program-run/environment-room'
 import { runRequester } from './program-run/shared'
 import { stepPlatform, verificationPlatform } from './project-platform'
 import {
   attachedToWorkspace,
   drainsUnderMemoryPressure,
   ownerReadsTeam,
+  recordedLogins,
   takesCompute,
   takesWork
 } from './runner-eligibility'
@@ -85,7 +97,7 @@ export interface OnlineRunner {
   readonly personalOwnerUserId?: string
   readonly role?: RunnerRole
   /** As its claims read them. */
-  readonly capabilities: RunnerCapabilities
+  readonly capabilities: RunnerCapabilities & Pick<HarnessSupply, 'vmLogins'>
   /** Harnesses opted out on this Runner, already excluded from `capabilities.harnesses`. */
   readonly disabledHarnesses?: readonly string[]
   /** Models opted out on this Runner; skipped when evaluating launch choices. */
@@ -224,7 +236,8 @@ export const onlineRunnersOf = (
         takesCompute: sql<boolean>`bool_or(${takesCompute(input.now)})`,
         drainsUnderMemoryPressure: sql<boolean>`bool_or(${drainsUnderMemoryPressure(input.now)})`,
         updateDrain: runners.updateDrainJson,
-        problems: runners.problemsJson
+        problems: runners.problemsJson,
+        recordedLogins
       })
       .from(runners)
       .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
@@ -239,13 +252,26 @@ export const onlineRunnersOf = (
         const disabledHarnesses = runner.settings?.disabledHarnesses
         const disabledModels = runner.settings?.disabledModels
 
+        const inEnvironments = environmentWorkOf({
+          settings: { ...defaultRunnerSettings(reached.personalOwnerUserId !== undefined), ...runner.settings },
+          appliedSettings: runner.appliedSettings ?? undefined
+        })
+
         return {
           id: runner.id,
           workspaceId: runner.workspaceId,
           name: runner.name,
           ...(runner.version === null ? undefined : { version: runner.version }),
           ...reached,
-          capabilities: claimCapabilities(runner.capabilities, runner.preferredHarness, disabledHarnesses),
+          capabilities: {
+            ...claimCapabilities(runner.capabilities, runner.preferredHarness, disabledHarnesses),
+            ...vmLoginsOf({
+              capabilities: runner.capabilities,
+              inEnvironments,
+              ownerUserId: reached.personalOwnerUserId,
+              recorded: runner.recordedLogins
+            })
+          },
           ...(disabledHarnesses && disabledHarnesses.length > 0 ? { disabledHarnesses } : undefined),
           ...(disabledModels && disabledModels.length > 0 ? { disabledModels } : undefined),
           takesWork: runner.takesWork,
@@ -258,10 +284,7 @@ export const onlineRunnersOf = (
           ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain }),
           ...(runner.problems.some(problem => problem.code === 'disk_low') ? { diskLow: true } : undefined),
           ...hostPressureOf(runner.problems),
-          inEnvironments: environmentWorkOf({
-            settings: { ...defaultRunnerSettings(reached.personalOwnerUserId !== undefined), ...runner.settings },
-            appliedSettings: runner.appliedSettings ?? undefined
-          })
+          inEnvironments
         }
       })
     )
@@ -483,6 +506,12 @@ export type WorkNeed = {
   readonly projectPlatform?: ProjectPlatform | null
   /** The setting by which a Runner may run it in an Environment; left out for work that never needs one. */
   readonly environment?: RunnerVmWork
+  /** Where a person had its Run work, for work that choice covers; left out, the Runner's settings decide. */
+  readonly runSandbox?: RunSandbox
+  /** Why it never runs in `vm`, for work of a Run started there. */
+  readonly barredFromVm?: BarredFromVm
+  /** The memory of the last Environment it ran out of, so only a Runner that gives one more can run it. */
+  readonly ranOutAtMib?: number
 } &
   /** An `open` Loop's orchestration, which a shared Runner runs only in docker, and not while its programs run in `vm`. */
   (
@@ -492,6 +521,8 @@ export type WorkNeed = {
         readonly kind: 'agent_step'
         readonly choices: readonly Pick<AgentChoice, 'harness' | 'model'>[]
         readonly sandbox: string | null
+        /** Left out for a Step that never signs in with its Runner's logins. */
+        readonly login?: StepNeeds['login']
       }
     /** A `capture` Step, which launches no Harness. */
     | { readonly kind: 'capture' }
@@ -505,6 +536,8 @@ export type WorkNeed = {
         readonly personalOf?: string | null
         readonly named?: NamedDeploy
         readonly unnamedDeploy?: true
+        /** The architectures of the Runners that may build the platform a `build` is for. */
+        readonly buildsOn?: readonly BuildArchitecture[]
       }
   )
 
@@ -515,8 +548,11 @@ export const agentStepNeedColumns = {
   appliesChange: sql<boolean>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
   usesSurfaces: sql<boolean>`${stepAttempts.launchJson}->'surfaces' IS NOT NULL`,
   finishedWork: sql<boolean>`${stepAttempts.launchJson}->'finishedWork' IS NOT NULL`,
+  onSubscription: sql<boolean>`coalesce(${stepAttempts.launchJson}->'secrets' ? ${claudeSubscriptionVariable}, false)`,
   inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`,
-  stepPlatform
+  secrets: sql<readonly string[]>`coalesce(${stepAttempts.launchJson}->'secrets', '[]'::jsonb)`,
+  stepPlatform,
+  runSandbox: runs.sandbox
 }
 
 export const captureNeed: WorkNeed & { readonly kind: 'capture' } = { kind: 'capture', capabilities: ['surfaces'] }
@@ -534,11 +570,48 @@ export const agentStepCapabilities = (step: {
   ...(step.inRepository ? (['profile'] as const) : [])
 ]
 
-/** As the claim's offer has it: `applyChange` runs no agent, and an Agent that requires a sandbox runs there. */
+/**
+ * As the claim's offer has it: `applyChange` and finished work run no agent, an Agent that requires a sandbox runs there,
+ * and a subscription login keeps a Step out. Which Runners run it in one depends on the choice they launch, as
+ * `startsEnvironment` reads.
+ */
 export const agentStepEnvironment = (step: {
   readonly appliesChange: boolean
+  readonly finishedWork: boolean
+  readonly onSubscription: boolean
   readonly sandbox: string | null
-}): Pick<WorkNeed, 'environment'> => (step.appliesChange || step.sandbox !== null ? {} : { environment: 'agents' })
+}): Pick<WorkNeed, 'environment'> =>
+  step.appliesChange || step.finishedWork || step.onSubscription || step.sandbox !== null
+    ? {}
+    : { environment: 'agents' }
+
+const barredFromVm = (step: {
+  readonly onSubscription: boolean
+  readonly sandbox: string | null
+  readonly stepPlatform: ProjectPlatform | null
+}): BarredFromVm | undefined => {
+  if (step.stepPlatform === 'macos') return 'macos_project'
+
+  if (step.onSubscription) return 'subscription_login'
+
+  return step.sandbox === null ? undefined : 'docker_agent'
+}
+
+/**
+ * What a Run's own sandbox asks of an agent Step's Runner: nothing of finished work, which runs no agent. `applyChange`
+ * starts one on a conflict.
+ */
+export const agentStepRunSandbox = (
+  step: Parameters<typeof barredFromVm>[0] & {
+    readonly finishedWork: boolean
+    readonly runSandbox: RunSandbox | null
+  }
+): Pick<WorkNeed, 'runSandbox' | 'barredFromVm'> => {
+  if (step.runSandbox === null || step.finishedWork) return {}
+  const barred = step.runSandbox === 'vm' ? barredFromVm(step) : undefined
+
+  return { runSandbox: step.runSandbox, ...(barred === undefined ? undefined : { barredFromVm: barred }) }
+}
 
 /** What `verificationNeed` reads of a verification, joined with its Work Unit and Run. */
 export const verificationNeedColumns = {
@@ -550,14 +623,19 @@ export const verificationNeedColumns = {
   versions: sql<boolean>`${runVerifications.versionsJson} IS NOT NULL`,
   compare: sql<boolean>`${runVerifications.compareJson} IS NOT NULL`,
   surfaces: sql<boolean>`${runVerifications.surfacesJson} IS NOT NULL`,
+  profileChange: sql<boolean>`${runVerifications.profileChangeJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
+  buildPlatform: sql<BuildPlatform | null>`${runVerifications.commandJson}->>'platform'`,
+  emulatesBuild: sql<boolean>`${runVerifications.commandJson}->>'emulate' IS NOT DISTINCT FROM 'true'`,
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
   heldWork: sql<boolean>`${runVerifications.heldWorkJson} IS NOT NULL`,
   profileOnly: onlyReadsProfile,
   resourceClass: workUnits.resourceClass,
   requestedByUserId: runRequester,
   verificationPlatform,
-  namedDeploy
+  runSandbox: runs.sandbox,
+  namedDeploy,
+  outOfMemory: runVerifications.outOfMemoryJson
 }
 
 type VerificationNeeds = {
@@ -569,19 +647,25 @@ type VerificationNeeds = {
   readonly versions: boolean
   readonly compare: boolean
   readonly surfaces: boolean
+  readonly profileChange: boolean
   readonly command: boolean
+  readonly buildPlatform: BuildPlatform | null
+  readonly emulatesBuild: boolean
   readonly profile: boolean
   readonly heldWork: boolean
   readonly profileOnly: boolean
   readonly resourceClass: ResourceClass
   readonly requestedByUserId: string | null
   readonly verificationPlatform: ProjectPlatform | null
+  /** The sandbox its Run was started in, null where the Runner's settings decide. */
+  readonly runSandbox: RunSandbox | null
   readonly namedDeploy: NamedDeploy | null
+  readonly outOfMemory: { readonly memoryMib: number } | null
 }
 
 /** Each capability `offeredVerification` requires for the verification. */
 const verificationCapabilities = (verification: VerificationNeeds): readonly RunnerCapability[] => {
-  const { deploy, measure, resolve, versions, compare, surfaces, command, profile } = verification
+  const { deploy, measure, resolve, versions, compare, surfaces, profileChange, command, profile } = verification
 
   const needed: readonly (readonly [RunnerCapability, boolean])[] = [
     ['deploy', deploy],
@@ -590,6 +674,7 @@ const verificationCapabilities = (verification: VerificationNeeds): readonly Run
     ['versions', versions],
     ['compare', compare],
     ['surfaces', surfaces],
+    ['profileChange', profileChange],
     ['command', command],
     ['profile', profile || command || deploy || measure],
     ['finishedWork', verification.heldWork],
@@ -602,21 +687,43 @@ const verificationCapabilities = (verification: VerificationNeeds): readonly Run
   return needed.flatMap(([capability, needs]) => (needs ? [capability] : []))
 }
 
+/** Whether it runs the repository's own code, which a Runner may run in an Environment. */
+const runsRepositoryCode = (verification: VerificationNeeds) =>
+  !verification.heldWork &&
+  ((verification.profile && !verification.profileOnly) ||
+    verification.measure ||
+    (verification.command && !verification.deployCommand))
+
+/** What a Run's own sandbox asks of a verification's Runner: a Docker build runs where its Runner builds images. */
+const verificationRunSandbox = (
+  verification: VerificationNeeds
+): Pick<WorkNeed, 'runSandbox' | 'barredFromVm'> | undefined => {
+  const { runSandbox, buildPlatform } = verification
+  const macos = verification.verificationPlatform === 'macos'
+
+  if (runSandbox === null || buildPlatform !== null || !runsRepositoryCode(verification)) return undefined
+
+  // A macOS project's checks run outside `vm` on every Runner.
+  if (macos) return runSandbox === 'vm' ? { runSandbox, barredFromVm: 'macos_project' } : undefined
+
+  return { runSandbox }
+}
+
 /** What a verification needs of its Runner beyond running checks, from what it carries. */
 export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { readonly kind: 'verification' } => ({
   kind: 'verification',
   pool: resourcePool(verification.resourceClass),
   capabilities: verificationCapabilities(verification),
   projectPlatform: verification.verificationPlatform,
-  ...(!verification.heldWork &&
-  ((verification.profile && !verification.profileOnly) ||
-    verification.measure ||
-    (verification.command && !verification.deployCommand))
-    ? { environment: 'checks' }
-    : undefined),
+  ...(verification.outOfMemory === null ? undefined : { ranOutAtMib: verification.outOfMemory.memoryMib }),
+  ...(runsRepositoryCode(verification) ? { environment: 'checks' } : undefined),
+  ...verificationRunSandbox(verification),
   ...((verification.deploy || verification.deployCommand) && verification.namedDeploy === null
     ? { unnamedDeploy: true }
     : undefined),
+  ...(verification.buildPlatform === null
+    ? undefined
+    : { buildsOn: architecturesBuilding(verification.buildPlatform, verification.emulatesBuild) }),
   ...(verification.namedDeploy !== null
     ? { named: verification.namedDeploy }
     : verification.deployScriptFound && (verification.deploy || verification.command)
@@ -646,14 +753,43 @@ const choicesLack = (lacks: readonly ChoiceLack[]): RunnerLack => {
   )
 
   const models = new Set(lacks.flatMap(lack => (lack.kind === 'model' ? [lack.model] : [])))
+  const subscriptions = new Set(lacks.flatMap(lack => (lack.kind === 'subscription' ? [lack.harness] : [])))
 
   return {
     kind: 'harness',
     harnesses: [...new Set(lacks.flatMap(lack => (lack.kind === 'harness' ? [lack.harness] : [])))],
     ...(signIns.size === 0 ? undefined : { signIns: [...signIns.values()] }),
-    ...(models.size === 0 ? undefined : { models: [...models] })
+    ...(models.size === 0 ? undefined : { models: [...models] }),
+    ...(subscriptions.size === 0 ? undefined : { subscriptions: [...subscriptions] })
   }
 }
+
+/** Why the Runner launches none of the Step's choices where its Run was started, and otherwise would. */
+const agentsRunSandboxLack = (
+  runner: OnlineRunner,
+  need: Extract<WorkNeed, { readonly kind: 'agent_step' }>
+): RunnerLack | undefined => {
+  const { runSandbox: sandbox, choices } = need
+
+  if (sandbox === undefined) return undefined
+
+  if ((runner.capabilities.runSandboxes?.agents[sandbox] ?? []).length === 0)
+    return { kind: 'run_sandbox', sandbox, work: 'agents' }
+
+  const elsewhere = harnessesThatCanRun(runner.capabilities, projectNeeds(need.projectPlatform ?? null))
+  const kept = choices.filter(choice => choiceLack(elsewhere, choice) === undefined)
+
+  const harnesses = new Set(kept.flatMap(({ harness = elsewhere.defaultHarness }) => harness ?? []))
+
+  return kept.length === 0 ? undefined : { kind: 'run_sandbox', sandbox, work: 'agents', harnesses: [...harnesses] }
+}
+
+/**
+ * The most memory the Runner gives an Environment for the checks of a Run started in `runSandbox`; undefined for one
+ * that runs them elsewhere, or does not say.
+ */
+export const environmentMemoryOf = ({ inEnvironments, capabilities }: OnlineRunner, runSandbox?: RunSandbox) =>
+  runSandbox === 'vm' || inEnvironments?.includes('checks') === true ? capabilities.environmentMemoryMib : undefined
 
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
@@ -663,6 +799,8 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
   if (projectPlatform !== null && !projectPlatformsOf(capabilities).includes(projectPlatform))
     return { kind: 'platform', platform: projectPlatform }
+
+  if (need.barredFromVm !== undefined) return { kind: 'never_in_vm', barredBy: need.barredFromVm }
 
   switch (need.kind) {
     case 'orchestration':
@@ -676,12 +814,23 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
       if (missing !== undefined) return { kind: 'capability', capability: missing }
 
-      const needs = projectNeeds(projectPlatform)
-      const supply = harnessesThatCanRun(capabilities, needs)
+      const needs = { ...projectNeeds(projectPlatform), login: need.login }
+
+      const supply = harnessesThatCanRun(capabilities, {
+        ...needs,
+        ...(need.runSandbox === undefined ? undefined : { sandbox: need.runSandbox })
+      })
 
       const lacks = need.choices.map(choice => choiceLack(supply, choice))
 
-      if (!lacks.includes(undefined)) return choicesLack(lacks.filter(lack => lack !== undefined))
+      if (!lacks.includes(undefined)) {
+        const refused = lacks.filter(lack => lack?.kind === 'subscription')
+
+        // It starts these where the Run was started, so the sandbox is not what it lacks.
+        if (need.runSandbox !== undefined && refused.length > 0) return choicesLack(refused)
+
+        return agentsRunSandboxLack(runner, need) ?? choicesLack(lacks.filter(lack => lack !== undefined))
+      }
 
       return need.sandbox === null || needs.srt === true || capabilities.sandboxBackends.includes(need.sandbox)
         ? undefined
@@ -698,8 +847,22 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
         : { kind: 'sandbox', sandbox: 'host' }
     }
 
-    case 'verification':
-      return missing === undefined ? undefined : { kind: 'capability', capability: missing }
+    case 'verification': {
+      if (missing !== undefined) return { kind: 'capability', capability: missing }
+
+      if (need.runSandbox !== undefined && capabilities.runSandboxes?.checks.includes(need.runSandbox) !== true)
+        return { kind: 'run_sandbox', sandbox: need.runSandbox, work: 'checks' }
+
+      const architecture = capabilities.dockerBuild?.architecture
+
+      if (need.buildsOn !== undefined && (architecture === undefined || !need.buildsOn.includes(architecture)))
+        return { kind: 'docker_build', architectures: need.buildsOn }
+
+      return need.ranOutAtMib === undefined ||
+        givesMoreThan(environmentMemoryOf(runner, need.runSandbox), need.ranOutAtMib)
+        ? undefined
+        : { kind: 'memory', ranOutAtMib: need.ranOutAtMib }
+    }
   }
 }
 
@@ -813,12 +976,28 @@ export const heldBackByHostPressure = (
   if (pressured.length > 0) return pressured
 
   const short = taking.flatMap(runner =>
-    need.environment !== undefined && runner.inEnvironments?.includes(need.environment) === true
-      ? underPressure(runner, ({ code }) => code === 'memory_short')
-      : []
+    startsEnvironment(runner, need) ? underPressure(runner, ({ code }) => code === 'memory_short') : []
   )
 
   return short.length === taking.length ? short : []
+}
+
+/** Whether the Runner would start an Environment for work that needs `need`. */
+const startsEnvironment = ({ inEnvironments, capabilities }: OnlineRunner, need: WorkNeed) => {
+  if (need.environment === undefined) return false
+
+  if (need.runSandbox !== undefined) return need.runSandbox === 'vm'
+
+  if (inEnvironments?.includes(need.environment) !== true) return false
+
+  if (need.kind !== 'agent_step') return true
+  const { harnesses, defaultHarness } = capabilities
+
+  const launched = need.choices
+    .map(({ harness }) => harness ?? defaultHarness)
+    .find(harness => harness !== undefined && (harness === defaultHarness || harnesses.includes(harness)))
+
+  return launched !== undefined && harnessRunsInVm(launched)
 }
 
 const underPressure = (runner: OnlineRunner, holds: (report: HostPressureReport) => boolean) => {
@@ -845,7 +1024,8 @@ export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
     ? runner.capabilities.deployBesideSlots === true
     : need.unnamedDeploy === true
       ? runner.capabilities.unnamedDeployBesideSlots === true
-      : need.capabilities?.includes('resolve') === true && runner.capabilities.resolveBesideSlots === true)
+      : (['resolve', 'profileChange'] as const).some(capability => need.capabilities?.includes(capability)) &&
+        runner.capabilities.resolveBesideSlots === true)
 
 /** Whether a claim of the Runner takes work that needs `need` now: one under CPU pressure may take no compute work. */
 export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>

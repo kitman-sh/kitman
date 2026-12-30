@@ -2,6 +2,7 @@ import { ReleaseScope, ResolvedReleaseTrigger } from './release-trigger'
 import { EpicDelivery, ResolvedDeliveryTarget } from './delivery-target'
 import { BaseBranchLayer } from './target-branch'
 import { RunCheckStall } from './check-stall'
+import { HarnessWayIn, RunnerExecutionBackend, RunSandbox } from './execution-backend'
 import { InputSource } from './input-defaults'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -30,6 +31,7 @@ import { ConversationGrant } from './conversation'
 import { RunProjectedStatus, RunsAhead, UnseenWork } from './projected-status'
 import { RunDisplayStates, type RunDisplayState } from './run-display-state'
 import { DeployFilesQuestion } from './deploy-review'
+import { NetworkHostProposal, NetworkHostQuestion } from './network-host'
 
 const LoopStatuses = ['draft', 'active', 'disabled', 'archived'] as const
 
@@ -870,7 +872,18 @@ export const RunWaiting = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('clock'),
     name: Schema.String.check(Schema.isMinLength(1)),
-    firesAt: Timestamp
+    firesAt: Timestamp,
+    /** The branch the Run starts from, or one beneath it, that lacks its base's recent work, which the Run waits for. */
+    behind: Schema.optionalKey(
+      Schema.Struct({
+        branch: Schema.String,
+        base: Schema.String,
+        /** The Run that syncs it. */
+        runId: Schema.optionalKey(Id),
+        /** Why it is not synced yet. */
+        reason: Schema.optionalKey(Schema.String)
+      })
+    )
   }),
   Schema.Struct({
     kind: Schema.Literal('event'),
@@ -1042,6 +1055,8 @@ export const Run = Schema.Struct({
   startedByRunId: Schema.optionalKey(Id),
   /** Why the Run was launched, such as `pm:retry`. */
   purpose: Schema.optionalKey(RunPurpose),
+  /** Where a person had the Run's agents and checks run; absent when its Runner's settings decide. */
+  sandbox: Schema.optionalKey(RunSandbox),
   /** Which attempt the Run is on: one more each time a failed or stopped Run is resumed. */
   attempt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   /** The Run that retried it into its current attempt with `retryRun`, and why. */
@@ -1201,7 +1216,9 @@ export type StepOutputSubmission = (typeof StepOutputSubmission)['Type']
 /** What an agent records at a milestone; a retry of its Step on another Runner starts from these. */
 export const StepSessionUpdate = Schema.Struct({
   kind: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
-  content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_000))
+  content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_000)),
+  /** Kitman MCP took the Runner's subscription login out of what the agent sent, so its owner is told to revoke it. */
+  loginFound: Schema.optionalKey(Schema.Literal(true))
 })
 
 export type StepSessionUpdate = (typeof StepSessionUpdate)['Type']
@@ -1416,6 +1433,10 @@ export const Question = Schema.Struct({
   split: Schema.optionalKey(QuestionSplit),
   /** The deploy files answering `Approve` approves for their Deploy Target; `Refuse` ends the deploy. */
   deployFiles: Schema.optionalKey(DeployFilesQuestion),
+  /** The host an agent asked to reach. The agent works on meanwhile, so the Run does not wait for the answer. */
+  networkHost: Schema.optionalKey(NetworkHostQuestion),
+  /** What proposes the host it asked for to the repository, once a person allowed it there. */
+  networkHostProposal: Schema.optionalKey(NetworkHostProposal),
   /** Only a person may answer it: no agent, default or full-auto answer settles it. */
   humanOnly: Schema.optionalKey(Schema.Boolean),
   /** The operation Kitman refused its Step attempt, which made it human-only. */
@@ -1513,7 +1534,12 @@ export const RunStart = Schema.Struct({
    */
   fresh: Schema.optionalKey(Schema.Boolean),
   /** Starts this one Run though the Task's blockers are open. A person or their delegated agent may ask. */
-  overrideBlockers: Schema.optionalKey(Schema.Boolean)
+  overrideBlockers: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Where this Run and its Child Runs run their agents and checks, whatever their Runner's settings say: `vm`, or
+   * `current` for the Runner's other backend. Only a person may ask; without it, the Runner's settings decide.
+   */
+  sandbox: Schema.optionalKey(RunSandbox)
 })
 
 export type RunStart = (typeof RunStart)['Type']
@@ -1739,9 +1765,15 @@ export const RunGraphNode = Schema.Struct({
       id: Id,
       harness: Schema.optionalKey(Schema.String),
       model: Schema.optionalKey(Schema.String),
+      /** What its Harness ran in. */
+      sandbox: Schema.optionalKey(RunnerExecutionBackend),
+      /** What signed its Harness in to `vm`. */
+      wayIn: Schema.optionalKey(HarnessWayIn),
       runner: Schema.optionalKey(Schema.Struct({ id: Id, name: Schema.String }))
     })
   ),
+  /** What a verify Step's checks, a measure or a command ran in. */
+  sandbox: Schema.optionalKey(RunnerExecutionBackend),
   /** As on `RunStepSummary`. */
   fallback: Schema.optionalKey(StepFallback),
   child: Schema.optionalKey(
@@ -2130,7 +2162,9 @@ export const RunChild = Schema.Struct({
   loop: Schema.String,
   step: Schema.optionalKey(Schema.String),
   status: RunStatus,
-  paused: Schema.Boolean
+  paused: Schema.Boolean,
+  /** Where a person or a Loop had its agents and checks run; absent when its Runner's settings decide. */
+  sandbox: Schema.optionalKey(RunSandbox)
 })
 
 export const RunChildList = Schema.Struct({ items: Schema.Array(RunChild) })

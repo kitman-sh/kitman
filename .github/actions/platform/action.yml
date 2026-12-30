@@ -73,7 +73,7 @@ runs:
         HERDR_CORE_SHA256: c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d
       run: |
         archive="$RUNNER_TEMP/herdr-core.tar.gz"
-        curl -fsSL -o "$archive" \
+        curl -fsSL --retry 5 --retry-all-errors -o "$archive" \
           "https://releases.herdr.dev/core/${HERDR_CORE_VERSION}/herdr-core-linux-x86_64.tar.gz"
         echo "$HERDR_CORE_SHA256  $archive" | sha256sum -c -
         mkdir -p "$HOME/.local/bin"

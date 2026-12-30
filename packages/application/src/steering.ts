@@ -223,6 +223,22 @@ export const liveStepAttempt = (
     .limit(1)
     .pipe(Effect.map(([live]) => live))
 
+/** Those of the Run's `stepAttemptIds` that go on: their Session is live, or they are parked, leased to no Runner. */
+const continuingStepAttempts = (tx: Transaction, runId: string, stepAttemptIds: readonly string[], now: Date) =>
+  tx
+    .select({ id: stepAttempts.id })
+    .from(stepAttempts)
+    .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
+    .where(
+      and(
+        eq(stepAttempts.runId, runId),
+        inArray(stepAttempts.id, [...stepAttemptIds]),
+        eq(stepAttempts.status, 'waiting'),
+        or(isNull(workUnits.leaseOwnerId), gt(workUnits.leaseExpiresAt, now))
+      )
+    )
+    .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.id))
+
 const stepKeysOf = (db: Db, stepAttemptIds: readonly string[]) =>
   stepAttemptIds.length === 0
     ? Effect.succeed(new Map<string, string>())
@@ -289,6 +305,11 @@ export const sendSteer = (
      * of a Run below it on the same branch. It can wait on a Run that is not running yet, or is blocked.
      */
     readonly branchWriters?: boolean
+    /**
+     * It answers what the agent of `stepAttemptId` asked: while that attempt goes on it is that agent's alone, also in
+     * a Step that leaves steers, one that is parked, and a paused Run.
+     */
+    readonly asked?: boolean
   }
 ) =>
   Effect.gen(function* () {
@@ -341,11 +362,17 @@ export const sendSteer = (
       .from(runs)
       .where(eq(runs.id, run.id))
 
+    const [asker] =
+      input.asked === true && input.stepAttemptId !== undefined
+        ? yield* continuingStepAttempts(tx, run.id, [input.stepAttemptId], input.now)
+        : []
+
     // A paused Run's live agent finishes its Step undisturbed; the steer waits for the next one.
     const live =
-      held?.paused === true || waits
+      asker ??
+      (held?.paused === true || waits
         ? undefined
-        : yield* liveStepAttempt(tx, run.id, input.now, input.stepAttemptId, writes)
+        : yield* liveStepAttempt(tx, run.id, input.now, input.stepAttemptId, writes))
 
     const [last] = yield* tx
       .select({ sequence: runMessages.sequence })
@@ -379,6 +406,33 @@ export const sendSteer = (
     if (row === undefined) return yield* new ApplicationError('durability_unavailable', 'The steer was not stored')
 
     return yield* sentOf(tx, row)
+  })
+
+/**
+ * Steers the answer to what the agents of `stepAttemptIds` asked to each of them that goes on. When none does, it is a
+ * steer to the Run: to its live agent, which may be a retry of one that asked, else to its next agent Step.
+ */
+export const steerAnswer = (
+  tx: Transaction,
+  {
+    stepAttemptIds,
+    ...steer
+  }: Pick<Parameters<typeof sendSteer>[1], 'runId' | 'text' | 'sender' | 'idempotencyKey' | 'now'> & {
+    readonly stepAttemptIds: readonly string[]
+  }
+) =>
+  Effect.gen(function* () {
+    const askers = yield* continuingStepAttempts(tx, steer.runId, stepAttemptIds, steer.now)
+
+    if (askers.length === 0) yield* sendSteer(tx, steer)
+
+    for (const { id } of askers)
+      yield* sendSteer(tx, {
+        ...steer,
+        stepAttemptId: id,
+        asked: true,
+        idempotencyKey: `${steer.idempotencyKey}:${id}`
+      })
   })
 
 const addressedToRun = (runId: string) =>
@@ -475,7 +529,7 @@ export const steersOf = (db: Db, runId: string) =>
     rows => steersFrom(db, rows)
   )
 
-/** The steers a claim of the StepAttempt takes: the Run's, and those for the writers of a branch it writes. */
+/** The steers a claim of the StepAttempt may take: its own, the Run's, and those for the writers of a branch it writes. */
 const steersForClaimOf = (tx: Transaction, runId: string, stepAttemptId: string) =>
   Effect.gen(function* () {
     const [taker] = yield* tx
@@ -488,7 +542,7 @@ const steersForClaimOf = (tx: Transaction, runId: string, stepAttemptId: string)
       .where(eq(stepAttempts.id, stepAttemptId))
       .limit(1)
 
-    const ownRun = addressedToRun(runId)
+    const ownRun = or(addressedToRun(runId), toStepAttempt(stepAttemptId))
 
     return yield* lockedSteers(
       tx,
@@ -510,9 +564,15 @@ const takenUnder = (lease: StepLease, outcome: Outcome | undefined) =>
 /**
  * Hands the Run's waiting steers to a StepAttempt's prompt, with those queued for the writers of a branch on it or a Run
  * above it when the StepAttempt writes that branch; they count as delivered from here. A paused Run keeps them. A claim
- * asked again under the same lease gets those it took before too, as its first reply may never arrive.
+ * asked again under the same lease gets those it took before too, as its first reply may never arrive. A StepAttempt that
+ * `leaves` steers takes only those addressed to it, which answer what it asked.
  */
-export const takeQueuedSteers = (tx: Transaction, runId: string, lease: StepLease) =>
+export const takeQueuedSteers = (
+  tx: Transaction,
+  runId: string,
+  lease: StepLease,
+  { leaves }: { readonly leaves: boolean }
+) =>
   Effect.gen(function* () {
     const [held] = yield* tx
       .select({ paused: pausedLineage(runId) })
@@ -521,7 +581,9 @@ export const takeQueuedSteers = (tx: Transaction, runId: string, lease: StepLeas
 
     if (held === undefined) return []
 
-    const steers = yield* steersForClaimOf(tx, runId, lease.stepAttemptId)
+    const steers = (yield* steersForClaimOf(tx, runId, lease.stepAttemptId)).filter(
+      ({ row }) => !leaves || addressedTo(row) === lease.stepAttemptId
+    )
 
     // A repeated claim of a leased Step while paused must leave the deferred steers for after resume.
     const queued = held.paused ? [] : steers.filter(({ outcome }) => outcome === undefined).map(({ row }) => row)

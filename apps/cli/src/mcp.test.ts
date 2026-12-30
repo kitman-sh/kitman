@@ -108,7 +108,9 @@ describe('CLI MCP runner', () => {
               stepCredential: 'step-credential',
               fileRoots: ['/runs/step', tmpdir()],
               logDir: '/runs/home/tmp',
-              skillsDir: '/runs/home/kitman-skills'
+              skillsDir: '/runs/home/kitman-skills',
+              sandbox: 'vm',
+              loginFile: '/opt/kitman-login/claude.json'
             }
           ])
         }),
@@ -116,7 +118,9 @@ describe('CLI MCP runner', () => {
         KITMAN_STEP_CREDENTIAL: 'step-credential',
         KITMAN_STEP_WORKSPACE: '/runs/step',
         KITMAN_STEP_LOG_DIR: '/runs/home/tmp',
-        KITMAN_STEP_SKILLS_DIR: '/runs/home/kitman-skills'
+        KITMAN_STEP_SKILLS_DIR: '/runs/home/kitman-skills',
+        KITMAN_STEP_SANDBOX: 'vm',
+        KITMAN_STEP_LOGIN_FILE: '/opt/kitman-login/claude.json'
       }
     )
   )

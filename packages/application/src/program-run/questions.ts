@@ -50,14 +50,23 @@ import { type DeliveryGrantRow, liveDeliveryGrantIn } from '../mission-delivery-
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { approveDeployThroughQuestionIn } from '../deploy-approvals'
 import { confirmThroughQuestionIn, sendOption } from '../feedback-confirm-questions'
+import { allowThroughQuestionIn } from '../network-host-questions'
 import type { ConfirmedFeedbackFilerValue } from '../confirmed-feedback-filer'
 import { drivingPmIn, runningRun } from './driving-pm'
 import { humanOnlyClass } from './human-only'
 import { readerOf, visibleMissions } from './missions'
 import { requireMissionPm } from './park-task'
 import { lockVerification, refuseWaitingDeploy } from './verifications'
+import { startBudgetClock } from './step-budget'
 import { planTasksStore } from './plan-tasks'
-import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
+import {
+  endedPmTurn,
+  endedPmTurnIfOpen,
+  endLapsedPmTurnsIn,
+  lapsingPmTurnWhere,
+  noticeAfterPmTurnIn,
+  pmTurnLimitMillis
+} from './pm-turn'
 import { pmReadsQuestionIn } from './pm-turn-reopen'
 import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, rootRunOf } from './shared'
 
@@ -408,7 +417,8 @@ export const announceQuestionWithPmTurnIn = (
         kind: 'question_waiting',
         cause: stored.waitId,
         shown: stored.stepKey,
-        ...(addressee === undefined ? undefined : { addressee })
+        ...(addressee === undefined ? undefined : { addressee }),
+        ...(stored.networkHost === null ? undefined : { requestedHost: stored.networkHost })
       })
 
     return asked
@@ -910,7 +920,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           const [handedOn] = yield* tx
             .update(questions)
             .set({
-              pmTurn: 'ended',
+              ...endedPmTurn(now),
               pmKind: kind,
               pmRecommendation: recommendation,
               pmReason: reason,
@@ -954,7 +964,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
           const [passed] = yield* tx
             .update(questions)
-            .set({ pmTurn: 'ended', pmReason: reason, updatedAt: now })
+            .set({ ...endedPmTurn(now), pmReason: reason, updatedAt: now })
             .where(and(eq(questions.id, questionId), eq(questions.status, 'open'), eq(questions.pmTurn, 'open')))
             .returning()
 
@@ -1248,7 +1258,7 @@ const cancelQuestionsIn = (tx: Transaction, run: typeof runs.$inferSelect, now: 
       .update(questions)
       .set({
         status: 'cancelled',
-        pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+        ...endedPmTurnIfOpen(now),
         resolvedAt: now,
         updatedAt: now
       })
@@ -1341,17 +1351,30 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
         runId: questions.runId,
         workspaceId: questions.workspaceId,
         settlesAsEvent: questions.settlesAsEvent,
-        approvesDeployId: questions.approvesDeployId
+        approvesDeployId: questions.approvesDeployId,
+        humanOnly: questions.humanOnly,
+        stepAttemptId: questions.stepAttemptId,
+        refusedPush: questions.refusedPush
       })
       .from(questions)
       .where(eq(questions.id, questionId))
       .limit(1)
+
+    const stopsClockOf = asked?.humanOnly === true && asked.refusedPush !== 'working' ? asked.stepAttemptId : null
 
     // Settling an openQuestion Question records question.settled, which takes Event waits before the Run.
     if (asked?.settlesAsEvent === true) yield* lockEventWaits(tx, asked.workspaceId)
 
     // A deploy a refusal ends is locked before its Run, the order a claim takes them in.
     if (asked !== undefined && asked.approvesDeployId !== null) yield* lockVerification(tx, asked.approvesDeployId)
+
+    // The attempt before its Run, the order settling it takes them in.
+    if (stopsClockOf !== null)
+      yield* tx
+        .select({ id: stepAttempts.id })
+        .from(stepAttempts)
+        .where(eq(stepAttempts.id, stopsClockOf))
+        .for('update')
 
     // The Run before its Question, the order stopping the Run takes them in.
     const [run] =
@@ -1435,13 +1458,14 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
     const deploys = question.approvesDeployId
 
     // An approval Question resumes nothing itself: its Run waits on the approval Event, or on the deploy. So does one
-    // about held work: its Run waits on the verification that pushes it.
+    // about held work: its Run waits on the verification that pushes it. Nothing waits on one about a host.
     const resumes =
       question.deferredName !== null &&
       !question.settlesAsEvent &&
       approves === null &&
       deploys === null &&
-      question.heldVerificationId === null
+      question.heldVerificationId === null &&
+      question.networkHost === null
 
     if (approves !== null)
       yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)
@@ -1459,6 +1483,12 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
         : yield* confirmThroughQuestionIn(tx, { ...question, confirmsFeedbackDraftId: confirms }, answer, feedbackFiler)
 
     const now = yield* currentDate
+
+    const networkHostProposal =
+      question.networkHost === null
+        ? undefined
+        : yield* allowThroughQuestionIn(tx, { ...question, networkHost: question.networkHost }, answer, now)
+
     const answeringAgent = answer.answeredByAgent ?? (answer.byAgent === true ? delegatedAgent : undefined)
 
     if (question.deferredName !== null && resumes)
@@ -1486,7 +1516,8 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
           answeredAt: now.toISOString(),
           idempotencyKey: answer.idempotencyKey
         },
-        ...(question.pmTurn === 'open' ? { pmTurn: 'ended' as const } : undefined),
+        ...(networkHostProposal === undefined ? undefined : { networkHostProposalJson: networkHostProposal }),
+        ...(question.pmTurn === 'open' ? endedPmTurn(now) : undefined),
         resolvedAt: now,
         updatedAt: now
       })
@@ -1494,6 +1525,8 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
       .returning()
 
     if (answered === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+    if (stopsClockOf !== null) yield* startBudgetClock(tx, stopsClockOf, now, { answered: true })
     yield* recordRunDisplays(tx, [question.runId], now)
     yield* resolveRun(question.runId, ['question_waiting'], question.waitId)
     yield* askForRatingIn(tx, answered)
