@@ -416,7 +416,8 @@ export const announceQuestionWithPmTurnIn = (
         kind: 'question_waiting',
         cause: stored.waitId,
         shown: stored.stepKey,
-        ...(addressee === undefined ? undefined : { addressee })
+        ...(addressee === undefined ? undefined : { addressee }),
+        ...(stored.networkHost === null ? undefined : { requestedHost: stored.networkHost })
       })
 
     return asked

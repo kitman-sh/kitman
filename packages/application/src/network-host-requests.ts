@@ -2,7 +2,9 @@ import {
   createId,
   EnvironmentDefaultHosts,
   isHostCovered,
+  networkHostReaches,
   networkHostsOverlap,
+  refuseNetworkHost,
   type NetworkHostRequest,
   type NetworkHostRequested
 } from '@kitman/core'
@@ -12,7 +14,7 @@ import { and, eq, isNotNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { lockEventWaits } from './event-waits'
-import { networkHostAnswersIn, refuseHost, thisRun } from './network-host-questions'
+import { networkHostAnswersIn } from './network-host-questions'
 import { blockingLevelOf, effectiveNetworkHosts } from './network-host.store'
 import type { Transaction } from './program-journal'
 import { announceQuestionWithPmTurnIn } from './program-run/questions'
@@ -34,7 +36,7 @@ const askIn = (tx: Transaction, run: RunRow, attempt: Asker, { host, reason }: N
     const deferredName = `network-host/${id}`
     const requestedBy = run.triggerJson.metadata.requestedByUserId
     const answers = yield* networkHostAnswersIn(tx, run)
-    const said = reason.trim().replace(/\s+/gu, ' ')
+    const inOneLine = reason.trim().replace(/\s+/gu, ' ')
 
     const [stored] = yield* tx
       .insert(questions)
@@ -47,16 +49,16 @@ const askIn = (tx: Transaction, run: RunRow, attempt: Asker, { host, reason }: N
         waitId: `${run.id}:${deferredName}`,
         deferredName,
         networkHost: host,
+        networkHostReason: inOneLine,
         networkHostStepAttemptIdsJson: [attempt.id],
-        networkHostReason: said,
         prompt: [
           `Step "${attempt.stepKey}" asks to reach ${host}, which its Environment may not. The agent works on meanwhile.`,
-          `Its reason: ${said}`,
+          `Its reason: ${inOneLine}`,
           'If its address is private, no answer here opens it: list it as private in the kitman.config.ts of the repository.'
         ].join('\n\n'),
         options: answers.map(({ answer }) => answer),
         optionDescriptionsJson: Object.fromEntries(answers.map(({ answer, description }) => [answer, description])),
-        recommended: thisRun,
+        recommended: networkHostReaches[0].answer,
         recommendationReason: 'It opens the host for this work alone, and closes it again once the Run settles.',
         humanOnly: true,
         responderPolicyJson: {
@@ -143,7 +145,7 @@ export const requestNetworkHostIn = (
 
     const same = earlier.filter(({ networkHost }) => networkHost !== null && networkHostsOverlap(networkHost, host))
 
-    if (same.some(({ answer }) => answer?.value === refuseHost)) return { result: 'refused' }
+    if (same.some(({ answer }) => answer?.value === refuseNetworkHost)) return { result: 'refused' }
 
     const open = same.filter(({ status }) => status === 'open')
 

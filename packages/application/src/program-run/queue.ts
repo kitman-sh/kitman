@@ -1,6 +1,7 @@
 import {
   firstHoldToEnd,
   harnessesThatCanRun,
+  loginNeeds,
   JudgementNeeds,
   offeredChoice,
   projectNeeds,
@@ -128,12 +129,15 @@ const stepLaunch = (row: {
   ...(row.cannotServe === null ? undefined : { cannotServe: row.cannotServe })
 })
 
-const needsOf = (row: {
-  readonly toolless: boolean | null
-  readonly stepPlatform: ProjectPlatform | null
-}): StepNeeds => ({
+const needsOf = (
+  row: Parameters<typeof loginNeeds>[0] & {
+    readonly toolless: boolean | null
+    readonly stepPlatform: ProjectPlatform | null
+  }
+): StepNeeds => ({
   ...(row.toolless === true ? JudgementNeeds : undefined),
-  ...projectNeeds(row.stepPlatform)
+  ...projectNeeds(row.stepPlatform),
+  ...loginNeeds(row)
 })
 
 const heldUnder = ({
@@ -152,6 +156,7 @@ const workNeed = (
     readonly appliesChange: boolean
     readonly finishedWork: boolean
     readonly onSubscription: boolean
+    readonly secrets: readonly string[]
     readonly inRepository: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean
@@ -187,7 +192,8 @@ const workNeed = (
         sandbox: row.sandbox,
         capabilities: agentStepCapabilities(row),
         projectPlatform: row.stepPlatform,
-        ...agentStepEnvironment(row)
+        ...agentStepEnvironment(row),
+        ...loginNeeds(row)
       }
     case 'verification':
       return verificationNeed(row)

@@ -1,4 +1,10 @@
-import type { NetworkHostProposal, NetworkHostScope } from '@kitman/core'
+import {
+  networkHostReaches,
+  refuseNetworkHost,
+  type NetworkHostProposal,
+  type NetworkHostReach,
+  type NetworkHostScope
+} from '@kitman/core'
 import { members, type questions, runs } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -16,55 +22,36 @@ import { steerAnswer } from './steering'
 
 type RunRow = typeof runs.$inferSelect
 
-type NetworkHostLevel = {
-  readonly answer: string
-  readonly description: string
-  /** Whose hosts the answer adds to; undefined where the Run has no such level. */
-  readonly scopeOf: (run: RunRow) => NetworkHostScope | undefined
-  /** It also proposes the host for the Run's repository, so it is offered only where that can be. */
-  readonly proposes?: true
-}
-
-export const thisRun = 'This Run'
-
-const thisRepository = 'This repository'
-
-export const refuseHost = 'Refuse'
-
-const levels: readonly NetworkHostLevel[] = [
-  {
-    answer: thisRun,
-    description: 'Until it settles, for it and its Child Runs.',
-    scopeOf: run => ({ runId: run.id })
-  },
-  {
-    answer: thisRepository,
-    description:
-      'For this Run at once. For later Runs, a ChangeRequest adds it to `network` in kitman.config.ts, and it counts once a person merges that.',
-    scopeOf: run => ({ runId: run.id }),
-    proposes: true
-  },
-  {
-    answer: 'This Team',
-    description:
-      "For all the Team's agent Steps and checks, until someone removes it. Takes a member of the Team, or a Workspace owner or admin.",
-    scopeOf: run => (run.teamId === null ? undefined : { teamId: run.teamId })
-  },
-  {
-    answer: 'This Workspace',
-    description:
-      "For all the Workspace's agent Steps and checks, until someone removes it. Takes a Workspace owner or admin.",
-    scopeOf: () => ({ level: 'workspace' })
+/** Whose hosts an answer adds to at once; undefined where the Run has no such level. */
+const scopeOf = (level: NetworkHostReach['level'], run: RunRow): NetworkHostScope | undefined => {
+  switch (level) {
+    case 'run':
+    case 'repository':
+      return { runId: run.id }
+    case 'team':
+      return run.teamId === null ? undefined : { teamId: run.teamId }
+    case 'workspace':
+      return { level: 'workspace' }
   }
-]
+}
 
 /** The answers a Question about a host of the Run offers, each with what it does. */
 export const networkHostAnswersIn = (tx: Transaction, run: RunRow) =>
   Effect.map(proposesNetworkHostsIn(tx, run), proposable => [
-    ...levels.flatMap(({ answer, description, scopeOf, proposes }) =>
-      scopeOf(run) === undefined || (proposes === true && !proposable) ? [] : [{ answer, description }]
+    ...networkHostReaches.flatMap(reach =>
+      scopeOf(reach.level, run) === undefined || (reach.level === 'repository' && !proposable)
+        ? []
+        : [
+            {
+              answer: reach.answer,
+              description: 'takes' in reach ? `${reach.touches} ${reach.takes}` : reach.touches
+            }
+          ]
     ),
-    { answer: refuseHost, description: 'The agent goes on without it, and cannot ask for it again in this Run.' }
+    {
+      answer: refuseNetworkHost,
+      description: 'The agent goes on without it, and cannot ask for it again in this Run.'
+    }
   ])
 
 /** The person who answers, with their role in the Workspace. */
@@ -83,12 +70,12 @@ const responderIn = (tx: Transaction, workspaceId: string, person: string) =>
   })
 
 const allowedFor = (answer: string) =>
-  answer === thisRepository
+  networkHostReaches.find(reach => reach.answer === answer)?.level === 'repository'
     ? 'this Run, and a ChangeRequest proposes it for this repository, so do not add it to kitman.config.ts yourself'
     : answer.replace('This', 'this')
 
 const toldAgent = (host: string, answer: string) =>
-  answer === refuseHost
+  answer === refuseNetworkHost
     ? `A person refused ${host} for this Run. Go on without it, and do not ask for it again.`
     : `A person allowed ${host} for ${allowedFor(answer)}. Your next connections to it go through, within a few seconds, unless its address is private: only the kitman.config.ts of the repository opens such a host.`
 
@@ -118,9 +105,9 @@ export const allowThroughQuestionIn = (
 
     let proposal: NetworkHostProposal | undefined
 
-    if (answer.value !== refuseHost) {
-      const chosen = levels.find(level => level.answer === answer.value)
-      const scope = chosen?.scopeOf(run)
+    if (answer.value !== refuseNetworkHost) {
+      const reach = networkHostReaches.find(offered => offered.answer === answer.value)
+      const scope = reach === undefined ? undefined : scopeOf(reach.level, run)
 
       if (scope === undefined)
         return yield* new ApplicationError('answer_not_offered', `${answer.value} is no level of this Run`)
@@ -139,7 +126,7 @@ export const allowThroughQuestionIn = (
 
       yield* addNetworkHostIn(tx, change, now)
 
-      if (chosen?.proposes === true)
+      if (reach?.level === 'repository')
         proposal = yield* proposeNetworkHostIn(tx, {
           run,
           host,

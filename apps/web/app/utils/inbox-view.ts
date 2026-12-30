@@ -402,13 +402,16 @@ const itemRow = (
   const question = questions?.[0]
   const subject = question?.prompt ?? (aboutTask(item) || inboxHeadline(item))
 
+  // Not everyone may allow a host at every level, which only the opened Question shows.
   const answers =
-    question?.options?.map(value => ({
-      label: `Answer “${value}”`,
-      name: `Answer “${value}”${value === question.recommended ? ' (recommended)' : ''}: ${subject}`,
-      answer: { questionId: question.id, stepKey: question.stepKey, value },
-      ...(value === question.recommended ? { recommended: true as const } : undefined)
-    })) ?? []
+    question === undefined || question.networkHost !== undefined
+      ? []
+      : (question.options?.map(value => ({
+          label: `Answer “${value}”`,
+          name: `Answer “${value}”${value === question.recommended ? ' (recommended)' : ''}: ${subject}`,
+          answer: { questionId: question.id, stepKey: question.stepKey, value },
+          ...(value === question.recommended ? { recommended: true as const } : undefined)
+        })) ?? [])
 
   const opens = label !== undefined && (answers.length === 0 || question?.freeText === true)
 

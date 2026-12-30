@@ -32,7 +32,7 @@ import {
 import { nativeExtensionIdentity } from './extension'
 import type { DeliveryMode } from './team-context'
 import type { ControlCommandList } from './run'
-import { RunnerExecutionBackend } from './execution-backend'
+import { HarnessWayIn, HarnessWayInKinds, RunnerExecutionBackend } from './execution-backend'
 import { WorkUnitLeaseProjection } from './work-unit'
 import { PersonalDevelopmentProfileName } from './personal-development-profile'
 
@@ -425,12 +425,22 @@ export const HarnessProviders = Schema.Record(
 
 export type HarnessProviders = (typeof HarnessProviders)['Type']
 
+/** Each Harness's ways in, and never anything of a login. */
+export const HarnessWaysIn = Schema.Record(
+  RuntimeImplementationId,
+  Schema.Array(HarnessWayIn).check(Schema.isMaxLength(HarnessWayInKinds.length))
+).check(Schema.isMaxProperties(10))
+
+export type HarnessWaysIn = (typeof HarnessWaysIn)['Type']
+
 export const dockerBuildReasonLimit = 500
 
 export const RunnerCapabilities = Schema.Struct({
   harnesses: Schema.Array(RuntimeImplementationId),
   /** Without an entry for it, a Harness's choices need no sign-in, except OpenCode's (ADR-0117). */
   harnessProviders: Schema.optionalKey(HarnessProviders),
+  /** What it can sign each Harness in with in `vm`, whether or not its agents run there now. */
+  harnessWaysInVm: Schema.optionalKey(HarnessWaysIn),
   /** The Harness an Agent that names none launches on. */
   defaultHarness: Schema.optionalKey(RuntimeImplementationId),
   harnessUnavailable: Schema.optionalKey(Schema.Array(RunnerHarnessUnavailable).check(Schema.isMaxLength(10))),

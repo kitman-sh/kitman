@@ -57,7 +57,8 @@ const notificationTextKeys = [
   'branch',
   'base',
   'reason',
-  'host'
+  'host',
+  'requestedHost'
 ] as const
 
 /** The most files a delivery conflict's Notification names; `moreFiles` counts the rest. */
@@ -114,6 +115,8 @@ export const NotificationPayload = Schema.Struct({
   endsAt: Schema.optionalKey(Timestamp),
   /** Why a Mission's PM passed a Question on to its person, or which Runners a Run waits for. */
   reason: Schema.optionalKey(NotificationText),
+  /** The network host an agent asks for, while its Run works on. */
+  requestedHost: Schema.optionalKey(NotificationText),
   /** The Run a Notification about another subject came from, for a recipient who may read it. */
   runId: Schema.optionalKey(Id)
 })
@@ -310,6 +313,15 @@ export const renderNotification = (notification: {
 
   switch (notification.kind) {
     case 'question_waiting':
+      if (payload.requestedHost !== undefined)
+        return {
+          title: `${loop} asks to reach a host`,
+          body: about(
+            `The Step "${payload.cause ?? 'a Step'}" asks to reach ${payload.requestedHost}, and works on meanwhile.`
+          ),
+          link: runLink
+        }
+
       return {
         title: `${loop} is waiting on your answer`,
         body: about(

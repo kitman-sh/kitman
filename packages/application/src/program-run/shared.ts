@@ -868,6 +868,12 @@ export const inTeams = (_tx: Pick<Transaction, 'select'>, teamId: AnyPgColumn, i
 /** Who asked for the Run, of a query that reads `runs`. */
 export const runRequester = sql<string | null>`${runs.triggerJson}->'metadata'->>'requestedByUserId'`
 
+export const requesterOf = (tx: Pick<Transaction, 'select'>, runId: string) =>
+  Effect.map(
+    tx.select({ requester: runRequester }).from(runs).where(eq(runs.id, runId)).limit(1),
+    ([run]) => run?.requester ?? null
+  )
+
 export const requestedBy = (tx: Pick<Transaction, 'select'>, runId: AnyPgColumn, userId: string) =>
   exists(
     tx

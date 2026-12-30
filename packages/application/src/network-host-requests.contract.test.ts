@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { createId, mintStepCredential, type RunnerExecutionBackend } from '@kitman/core'
+import { createId, mintStepCredential, type RunDisplayState, type RunnerExecutionBackend } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -9,6 +9,7 @@ import {
   auditEvents,
   changeRequests,
   members,
+  notifications,
   organizations,
   questions,
   repoBindings,
@@ -411,6 +412,39 @@ contract("An agent's request for a host, against Postgres", () => {
 
         for (const shown of ['docs.example.com', 'It holds the API reference.', 'research'])
           expect(question.prompt).toContain(shown)
+      })
+    )
+  )
+
+  it.live('shows the Run as working while the host is asked for, on its page and in the list of Runs', () =>
+    run(
+      Effect.gen(function* () {
+        const step = yield* agentStep()
+        yield* step.request('working.example.com', ' It holds\nthe API reference. ')
+        const operations = yield* RunOperations
+
+        const shown = yield* operations.show(step.runId)
+        expect(shown.display.state).toBe('running')
+        expect(shown.waiting.map(({ kind }) => kind)).not.toContain('question')
+        expect(shown.questions).toMatchObject([
+          { status: 'open', networkHost: { host: 'working.example.com', reason: 'It holds the API reference.' } }
+        ])
+
+        const listed = (states: readonly RunDisplayState[]) =>
+          Effect.map(operations.list({ workspaceId, states, limit: 100 }), ({ items }) =>
+            items.map(item => item.run.id)
+          )
+
+        expect(yield* listed(['running'])).toContain(step.runId)
+        expect(yield* listed(['needs_you'])).not.toContain(step.runId)
+
+        const db = yield* KitmanDb
+        expect(
+          yield* db
+            .select({ payload: notifications.payloadJson })
+            .from(notifications)
+            .where(eq(notifications.subjectId, step.runId))
+        ).toMatchObject([{ payload: { requestedHost: 'working.example.com' } }])
       })
     )
   )

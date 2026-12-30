@@ -229,6 +229,18 @@ describe('Inbox view', () => {
       expect(rowsOf([item({ action: 'answer' })], [question({ options: [] })])[0]?.actions).toEqual([open])
     })
 
+    test('open the Question of an agent that asks for a host, whose levels not everyone may give', () => {
+      const asked = question({
+        prompt: 'Step "research" asks to reach docs.example.com',
+        options: ['This Run', 'This Workspace', 'Refuse'],
+        networkHost: { host: 'docs.example.com', reason: 'It holds the API reference.' }
+      })
+
+      expect(rowsOf([item({ action: 'answer' })], [asked])[0]?.actions).toEqual([
+        { label: 'Answer', name: 'Answer: Step "research" asks to reach docs.example.com' }
+      ])
+    })
+
     test('name every other action with what the item is about', () => {
       const [retry] = rowsOf([item({ action: 'retry' })])
 

@@ -130,6 +130,20 @@ describe('renderNotification', () => {
     })
   })
 
+  test('names the host an agent asks for, and does not say its Run waits', () => {
+    expect(
+      renderNotification({
+        kind: 'question_waiting',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Build', cause: 'fix:1', requestedHost: 'docs.example.com' }
+      })
+    ).toEqual({
+      title: 'Build asks to reach a host',
+      body: 'The Step "fix:1" asks to reach docs.example.com, and works on meanwhile.',
+      link: '/runs/run-1'
+    })
+  })
+
   test('asks whose decision an answered PM interruption was, and links the Run', () => {
     expect(
       renderNotification({

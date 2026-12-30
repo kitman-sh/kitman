@@ -150,6 +150,9 @@ export const stepFacts = (node: RunGraphNode, recorded: { readonly revision?: st
       ? []
       : [{ label: 'Harness', value: [agent.harness, agent.model].filter(RuntimeType.isString).join(' · ') }]),
     ...(agent?.sandbox === undefined ? [] : [{ label: 'Sandbox', value: agent.sandbox }]),
+    ...(agent?.wayIn === undefined
+      ? []
+      : [{ label: 'Signed in with', value: agent.wayIn === 'subscription' ? 'Its owner’s subscription' : 'API key' }]),
     ...(node.kind !== 'agent' ? [] : [{ label: 'Runner', value: agent?.runner?.name ?? 'Not claimed yet' }]),
     { label: 'Started', at: node.startedAt },
     ...(node.endedAt === undefined ? [] : [{ label: 'Ended', at: node.endedAt }]),
