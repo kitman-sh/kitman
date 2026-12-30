@@ -17,8 +17,7 @@ CREATE TABLE "review_findings" (
 	CONSTRAINT "review_findings_severity_check" CHECK ("severity" IN ('blocker', 'major', 'minor')),
 	CONSTRAINT "review_findings_fate_check" CHECK ("fate" IN ('open', 'fixed', 'changed', 'still_there', 'dismissed', 'out_of_scope', 'merged_unfixed', 'abandoned')),
 	CONSTRAINT "review_findings_fate_history_array_check" CHECK (jsonb_typeof("fate_history_json") = 'array')
-);
---> statement-breakpoint
+);--> statement-breakpoint
 CREATE INDEX "review_findings_review_run_idx" ON "review_findings" ("review_run_id","finding_id");--> statement-breakpoint
 CREATE INDEX "review_findings_change_request_idx" ON "review_findings" ("change_request_id","review_lineage","finding_id");--> statement-breakpoint
 CREATE INDEX "review_findings_workspace_lineage_idx" ON "review_findings" ("workspace_id","review_lineage");--> statement-breakpoint
