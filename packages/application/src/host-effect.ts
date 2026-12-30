@@ -2051,6 +2051,8 @@ export const HostEffectsLive = Layer.effect(
             ...(logs === true ? { logs } : undefined)
           })
 
+          yield* programs.recordMergeQueued({ workspaceId: target.workspaceId, changeRequestId, queued: queue.queued })
+
           return { ...queue, readAt }
         }).pipe(waitingOnForge('merge queue')),
       // The forge pins the head and holds one entry a ChangeRequest, so a repeat needs no ledger entry.
@@ -2085,6 +2087,9 @@ export const HostEffectsLive = Layer.effect(
 
           yield* settle(enqueueSettled(entered, merged?.revision))
 
+          if (entered.status === 'queued')
+            yield* programs.recordMergeQueued({ workspaceId: target.workspaceId, changeRequestId, queued: true })
+
           return entered
         }).pipe(waitingOnForge('place in the merge queue')),
       dequeue: (lease, { step, changeRequestId }) =>
@@ -2100,6 +2105,12 @@ export const HostEffectsLive = Layer.effect(
           const queueRead = forge.mergeQueue({ number })
           const left = { id: 'left' }
 
+          const outOfQueue = programs.recordMergeQueued({
+            workspaceId: target.workspaceId,
+            changeRequestId,
+            queued: false
+          })
+
           const prepared = yield* prepareIn(ledger, {
             workUnitId: lease.workUnitId,
             step,
@@ -2114,7 +2125,11 @@ export const HostEffectsLive = Layer.effect(
           })
 
           // Nothing was asked of the forge yet, so someone else took it out.
-          if (prepared.state === 'prepared' && !(yield* queueRead).queued) return { status: 'left' } as const
+          if (prepared.state === 'prepared' && !(yield* queueRead).queued) {
+            yield* outOfQueue
+
+            return { status: 'left' } as const
+          }
 
           const performed = yield* throughLedger(ledger, {
             prepared,
@@ -2131,6 +2146,8 @@ export const HostEffectsLive = Layer.effect(
 
           if (performed !== 'applied')
             return yield* notPerformed('dequeue_change_request', `ChangeRequest "${changeRequestId}"`, performed)
+
+          yield* outOfQueue
 
           const { outcome } = yield* ledger.getEffect(prepared.id)
 

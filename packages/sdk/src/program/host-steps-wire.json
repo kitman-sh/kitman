@@ -5501,6 +5501,9 @@
               "required": ["taskId", "stateId"],
               "additionalProperties": true
             }
+          },
+          "againAt": {
+            "type": "string"
           }
         },
         "required": ["released"],

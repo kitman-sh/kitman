@@ -237,6 +237,7 @@ function changeRequestRow(
     mergeRevisionFailures: 0,
     mergeRevisionAskedAt: null,
     mergedAt: null,
+    mergeQueuedAt: null,
     mergedAfter: null,
     revertedAt: null,
     revertedByRevision: null,
