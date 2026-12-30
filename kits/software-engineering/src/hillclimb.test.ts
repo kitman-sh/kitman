@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'bun:test'
 import { defineLoop, testLoop, type ChangeRequestResult, type VerifyResult } from '@kitman-sh/sdk/loop'
 import * as Cause from 'effect/Cause'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
+import { TestClock } from 'effect/testing'
 import hillclimb from './hillclimb'
 import { Fixed, fixed as fixedStep, Halted, rallied, Settled } from './rallied'
 
@@ -81,6 +84,30 @@ const value = <A>(result: Exit.Exit<A, unknown>) => {
   return result.value
 }
 
+/** Advances `TestClock` hour by hour until `effect` finishes so `unanswered` rules apply. */
+const timed = <A, E>(effect: Effect.Effect<A, E>, hours = 5) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(effect)
+
+    for (let hour = 0; hour < hours && running.pollUnsafe() === undefined; hour++) {
+      yield* Effect.provideService(Effect.sleep(1), Clock.Clock, Clock.Clock.defaultValue())
+      yield* TestClock.adjust('1 hour')
+    }
+
+    const done = running.pollUnsafe()
+
+    if (done !== undefined) return yield* done
+
+    return yield* Fiber.interrupt(running).pipe(
+      Effect.andThen(Effect.die(new Error(`Hillclimb test did not settle within ${hours} hours`)))
+    )
+  }).pipe(Effect.provide(TestClock.layer()))
+
+const runHillclimb = <In, Out, E>(
+  loop: Parameters<typeof testLoop<In, Out, E>>[0],
+  script: Parameters<typeof testLoop<In, Out, E>>[1]
+) => timed(testLoop(loop, script))
+
 describe('hillclimb', () => {
   it('starts nothing for its Task until the base has what another plan delivered of its blocker', () =>
     Effect.runPromise(
@@ -95,7 +122,7 @@ describe('hillclimb', () => {
           readAt: '2026-12-28T10:00:00.000Z'
         })
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           context: { continuing: undefined },
           input: { cycles: 1, taskId: 'task-1' },
           outputs: { ...climb, 'climbed/change': changed('Index the search column') },
@@ -119,7 +146,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const { opened, activities } = host()
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: { cycles: 1 },
           outputs: {
             ...climb,
@@ -177,7 +204,7 @@ describe('hillclimb', () => {
         const apart = { ...finding, id: 'src/saml.ts:3', detail: 'Ignores the audience', item: 'SAML' }
 
         const climbed = (fixMeasured: typeof faster) =>
-          testLoop(hillclimb, {
+          runHillclimb(hillclimb, {
             input: { cycles: 1 },
             outputs: {
               ...climb,
@@ -248,7 +275,7 @@ describe('hillclimb', () => {
   it('reverts an unkept cycle to its start alone, and ends the climb after two in a row', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: {},
           outputs: {
             ...climb,
@@ -299,7 +326,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const { opened, activities } = host()
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: {},
           outputs: { ...climb, 'climbed/change': { status, summary: 'The query is already indexed' } },
           verifications: { 'harnessed/verify': verified('r0') },
@@ -320,7 +347,7 @@ describe('hillclimb', () => {
         const { opened, activities } = host()
         const stored: { readonly kind: string; readonly text?: string }[] = []
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: {},
           outputs: {
             ...climb,
@@ -355,7 +382,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const { opened, activities } = host()
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: { cycles: 1 },
           outputs: {
             ...climb,
@@ -382,7 +409,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const { activities } = host()
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: { cycles: 1 },
           outputs: {
             ...climb,
@@ -428,7 +455,7 @@ describe('hillclimb', () => {
           ]
         }
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: { cycles: 1 },
           outputs: {
             ...climb,
@@ -462,7 +489,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const { opened, activities } = host()
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: { cycles: 1 },
           outputs: {
             ...climb,
@@ -489,7 +516,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const { opened, activities } = host()
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: { cycles: 1 },
           outputs: {
             ...climb,
@@ -536,7 +563,7 @@ describe('hillclimb', () => {
           baseAgain: samples(100)
         }
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: { cycles: 1 },
           outputs: {
             ...climb,
@@ -559,7 +586,7 @@ describe('hillclimb', () => {
   it('stops with the finding when the primary metric is too noisy and there is no steadier one', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: {},
           outputs: {
             ...climb,
@@ -606,10 +633,15 @@ describe('hillclimb', () => {
           }
         })
 
-        yield* testLoop(hillclimb, script())
+        yield* runHillclimb(hillclimb, script())
         expect(filed).toEqual([])
 
-        yield* testLoop(hillclimb, script('File as Tasks'))
+        const declined = yield* runHillclimb(hillclimb, script('leave_them'))
+        expect(declined.questions[0]?.decision?.blocks).toHaveLength(1)
+        expect(filed).toEqual([])
+
+        const taken = yield* runHillclimb(hillclimb, script('file_as_tasks'))
+        expect(taken.questions[0]?.decision?.options?.map(option => option.id)).toEqual(['file_as_tasks', 'leave_them'])
         expect(filed).toEqual(['Cache the CDN'])
       })
     ))
@@ -617,7 +649,7 @@ describe('hillclimb', () => {
   it('shows each cycle as a visit of climbed, with whether its change was kept', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: {},
           outputs: {
             ...climb,
@@ -714,7 +746,7 @@ describe('hillclimb', () => {
           activities
         }
 
-        const run = yield* testLoop(hillclimb, script)
+        const run = yield* runHillclimb(hillclimb, script)
 
         expect(value(run.result)).toMatchObject({ status: 'improved', unsettled: ['src/search.ts:3: Broken'] })
         expect(run.steps.map(entry => entry.name).filter(name => name.startsWith('rallied/'))).toEqual([
@@ -732,7 +764,7 @@ describe('hillclimb', () => {
         expect(run.steps.map(entry => entry.name)).not.toContain('measured#2/verify')
         expect(opened[0]?.body).toContain('- src/search.ts:3: Broken')
 
-        const replayed = yield* testLoop(hillclimb, { ...script, journal: run.journal })
+        const replayed = yield* runHillclimb(hillclimb, { ...script, journal: run.journal })
 
         expect(value(replayed.result)).toEqual(value(run.result))
         expect(replayed.activities).toEqual([])
@@ -747,7 +779,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const { opened, activities } = host()
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: { cycles: 1 },
           outputs: {
             ...climb,
@@ -796,7 +828,7 @@ describe('hillclimb', () => {
         const minor = { ...blocking(9).findings[0], severity: 'minor', detail: 'A typo' }
         const withMinor = { ...blocking(1), findings: [...blocking(1).findings, minor] }
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           ...onceKept,
           verifications: {
             ...onceKept.verifications,
@@ -869,7 +901,7 @@ describe('hillclimb', () => {
         const { opened, activities } = host()
         const { revision } = reviewedHead
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           ...onceKept,
           verifications: { ...onceKept.verifications, 'measured#2/verify': skippingAt(revision) },
           measurements: { ...onceKept.measurements, 'measured#2/measure': faster },
@@ -892,7 +924,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const { opened, activities } = host()
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           ...onceKept,
           steps: { rallied: settledAt(skippingAt('r1')) },
           activities
@@ -912,7 +944,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const { opened, activities } = host()
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           ...onceKept,
           verifications: { ...onceKept.verifications, 'measured#2/verify': verified('r2') },
           measurements: { ...onceKept.measurements, 'measured#2/measure': same },
@@ -930,7 +962,7 @@ describe('hillclimb', () => {
     reason =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(hillclimb, {
+          const run = yield* runHillclimb(hillclimb, {
             ...onceKept,
             steps: { rallied: rallied.failed(new Halted({ reason, message: 'The fix did it' })) },
             activities: host().activities
@@ -946,7 +978,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const halt = new Halted({ reason: 'other', message: 'Something else' })
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           ...onceKept,
           steps: { rallied: rallied.failed(halt) },
           activities: host().activities
@@ -961,7 +993,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const { opened, activities } = host()
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           ...onceKept,
           outputs: {
             ...onceKept.outputs,
@@ -985,7 +1017,7 @@ describe('hillclimb', () => {
       Effect.gen(function* () {
         const { activities } = host()
 
-        const run = yield* testLoop(hillclimb, {
+        const run = yield* runHillclimb(hillclimb, {
           input: {},
           outputs: {
             ...climb,
@@ -1021,7 +1053,7 @@ describe('hillclimb', () => {
           provide: fixedStep.layer(() => Effect.succeed(new Fixed({ claims: [], rebuttals: [] })))
         })
 
-        const run = yield* testLoop(fork, {
+        const run = yield* runHillclimb(fork, {
           ...onceKept,
           verifications: {
             ...onceKept.verifications,

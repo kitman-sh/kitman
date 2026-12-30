@@ -1,5 +1,6 @@
 import {
   agent,
+  Answer,
   artifact,
   ask,
   call,
@@ -19,6 +20,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
 import { changeRequestBody, unsettledItems } from './change-request-body'
+import { clipDecisionText, decisionTable } from './decision-table'
 import { opened } from './opened'
 import { outOfScopeLines } from './out-of-scope'
 import plan from './plan'
@@ -141,6 +143,25 @@ export class Surveyed extends Schema.TaggedClass<Surveyed>()('Surveyed', {
   candidates: Schema.Array(Candidate)
 }) {}
 
+const QuestionAnswer = Answer.describe(
+  Answer.struct({ answer: Answer.string({ minLength: 1, maxLength: 4000 }) }),
+  'Your answer to the surveyor’s question.'
+)
+
+const SurveyQuestionOptions = [
+  {
+    id: 'use_assumed',
+    label: 'Use assumed answer',
+    action: 'Use assumed',
+    consequence: 'Answers with the surveyor’s assumed answer.'
+  },
+  {
+    id: 'go_by_code',
+    label: 'Go by the code',
+    consequence: 'Answers nothing and lets the surveyor rely on the code alone.'
+  }
+] as const
+
 /**
  * Surveys the repository for the improvements worth making, and again with the answers when the code could not tell it
  * something. The Loop that uses it names a `surveyor` agent.
@@ -162,14 +183,34 @@ export const surveyed = step('surveyed', {
       const answers = yield* Effect.forEach(survey.questions, (question, index) =>
         Effect.map(
           ask(`question:${index + 1}`, {
-            prompt: question.question,
-            freeText: true,
-            recommended: question.recommended,
-            recommendationReason: question.why,
-            default: 'No answer; go by the code.',
-            timeout: '1 day'
+            question: question.question,
+            options: [
+              {
+                ...SurveyQuestionOptions[0],
+                consequence: clipDecisionText(
+                  question.recommended.trim() || 'Uses the surveyor’s assumed answer.',
+                  4000
+                )
+              },
+              SurveyQuestionOptions[1]
+            ],
+            answer: QuestionAnswer,
+            recommendation: {
+              option: 'use_assumed',
+              why: clipDecisionText(question.why.trim() || 'The surveyor assumed this answer.', 4000)
+            },
+            unanswered: { applies: 'go_by_code', on: '1 day' }
           }),
-          answer => `- ${question.question} ${answer.text}`
+          answer => {
+            switch (answer) {
+              case 'use_assumed':
+                return `- ${question.question} ${question.recommended}`
+              case 'go_by_code':
+                return `- ${question.question} No answer; go by the code.`
+              default:
+                return `- ${question.question} ${answer.answer}`
+            }
+          }
         )
       )
 
@@ -217,20 +258,44 @@ export const tidied = step('tidied', {
     })
 })
 
-const next = ['Plan it', 'Tidy the top one now', 'Done'] as const
-
 const chosen = (survey: Surveyed, top: typeof Candidate.Type) =>
   ask('chosen', {
-    prompt: `Tidy found ${survey.candidates.length} worth doing, top: ${top.title}. ${top.worth}\n\nWhat next?`,
+    question: `Tidy found ${survey.candidates.length} worth doing, top: ${top.title}. ${top.worth}\n\nWhat next?`,
+    body: [
+      decisionTable(
+        ['#', 'Candidate', 'Hint', 'Worth'],
+        survey.candidates.map((candidate, index) => [
+          String(index + 1),
+          candidate.title,
+          candidate.hint,
+          candidate.worth
+        ])
+      )
+    ],
     options: [
-      { value: 'Plan it', description: 'Plan plans the candidates for you to review, then files them as Tasks.' },
-      { value: 'Tidy the top one now', description: 'An agent makes the top one and opens a ChangeRequest.' },
-      { value: 'Done', description: 'Keep the report and stop.' }
-    ] satisfies { readonly value: (typeof next)[number]; readonly description: string }[],
-    recommended: 'Tidy the top one now',
-    recommendationReason: `The top one is worth a reviewer's time on its own: ${top.worth}`,
-    default: 'Done',
-    timeout: '1 day'
+      {
+        id: 'plan_it',
+        label: 'Plan it',
+        action: 'Plan it',
+        consequence: 'Plan plans the candidates for you to review, then files them as Tasks.'
+      },
+      {
+        id: 'tidy_top_now',
+        label: 'Tidy the top one now',
+        action: 'Tidy top one',
+        consequence: 'An agent makes the top one and opens a ChangeRequest.'
+      },
+      {
+        id: 'done',
+        label: 'Done',
+        consequence: 'Keep the report and stop.'
+      }
+    ],
+    recommendation: {
+      option: 'tidy_top_now',
+      why: `The top one is worth a reviewer's time on its own: ${top.worth}`
+    },
+    unanswered: { applies: 'done', on: '1 day' }
   })
 
 const planWords = (survey: Surveyed) =>
@@ -322,16 +387,21 @@ export default defineLoop({
 
         const choice = yield* chosen(survey, top)
 
-        if (choice === 'Done') return { ...report, status: 'reported', summary: `Top: ${top.title}` } satisfies Output
+        switch (choice) {
+          case 'done':
+            return { ...report, status: 'reported', summary: `Top: ${top.title}` } satisfies Output
+          case 'plan_it': {
+            yield* call('plan', plan, {
+              words: planWords(survey),
+              ...(input.repoBindingId === undefined ? undefined : { repoBindingId: input.repoBindingId }),
+              ...(input.branch === undefined ? undefined : { branch: input.branch })
+            })
 
-        if (choice === 'Plan it') {
-          yield* call('plan', plan, {
-            words: planWords(survey),
-            ...(input.repoBindingId === undefined ? undefined : { repoBindingId: input.repoBindingId }),
-            ...(input.branch === undefined ? undefined : { branch: input.branch })
-          })
+            return { ...report, status: 'planned', summary: `Top: ${top.title}` } satisfies Output
+          }
 
-          return { ...report, status: 'planned', summary: `Top: ${top.title}` } satisfies Output
+          case 'tidy_top_now':
+            break
         }
 
         // The answer can come a day after the survey: tidy on the base as it is now.

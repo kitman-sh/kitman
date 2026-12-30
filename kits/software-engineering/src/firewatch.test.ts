@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'bun:test'
 import { defineLoop, scriptedFailure, testLoop, type AlertTaskRequest, type AlertTaskResult } from '@kitman-sh/sdk/loop'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
+import { TestClock } from 'effect/testing'
 import firewatch, { investigated } from './firewatch'
 
 const alert = { fingerprint: 'fp-checkout-5xx', title: 'Checkout error rate above 5%', service: 'checkout' }
@@ -71,6 +74,25 @@ const value = <A>(result: Exit.Exit<A, unknown>) => {
 
   return result.value
 }
+
+/** Advances `TestClock` hour by hour until `effect` finishes so `unanswered` rules apply. */
+const timed = <A, E>(effect: Effect.Effect<A, E>, hours = 5) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(effect)
+
+    for (let hour = 0; hour < hours && running.pollUnsafe() === undefined; hour++) {
+      yield* Effect.provideService(Effect.sleep(1), Clock.Clock, Clock.Clock.defaultValue())
+      yield* TestClock.adjust('1 hour')
+    }
+
+    const done = running.pollUnsafe()
+
+    if (done !== undefined) return yield* done
+
+    return yield* Fiber.interrupt(running).pipe(
+      Effect.andThen(Effect.die(new Error(`Firewatch test did not settle within ${hours} hours`)))
+    )
+  }).pipe(Effect.provide(TestClock.layer()))
 
 describe('firewatch', () => {
   it('starts on a monitoring alert and binds the alert as its Input', () => {
@@ -143,11 +165,13 @@ describe('firewatch', () => {
           { taskId: 'task-9', created: false, resolved: true }
         ])
 
-        const run = yield* testLoop(firewatch, {
-          input: { alert, autoFix: true },
-          outputs: { 'investigated/investigate': concluded('Use integer cents') },
-          activities
-        })
+        const run = yield* timed(
+          testLoop(firewatch, {
+            input: { alert, autoFix: true },
+            outputs: { 'investigated/investigate': concluded('Use integer cents') },
+            activities
+          })
+        )
 
         // Resolved on its own, even a confident fix is not started unasked.
         expect(value(run.result)).toMatchObject({ resolvedDuring: true, fix: 'declined' })
@@ -171,11 +195,13 @@ describe('firewatch', () => {
   it('asks to start a fix with a default of Not now, leaving the fix as an offer on the Run', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(firewatch, {
-          input: { alert },
-          outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
-          activities: host().activities
-        })
+        const run = yield* timed(
+          testLoop(firewatch, {
+            input: { alert },
+            outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
+            activities: host().activities
+          })
+        )
 
         expect(value(run.result)).toMatchObject({
           fix: 'declined',
@@ -191,12 +217,14 @@ describe('firewatch', () => {
   it('starts a bug Build unasked only when the Team opted in and the conclusion is confident', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const started = yield* testLoop(firewatch, {
-          input: { alert, autoFix: true },
-          outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
-          children: { 'fixOffered/fix': builtFix },
-          activities: host().activities
-        })
+        const started = yield* timed(
+          testLoop(firewatch, {
+            input: { alert, autoFix: true },
+            outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
+            children: { 'fixOffered/fix': builtFix },
+            activities: host().activities
+          })
+        )
 
         expect(value(started.result)).toMatchObject({
           fix: 'started',
@@ -206,11 +234,13 @@ describe('firewatch', () => {
           { step: 'fixOffered/fix', loop: 'build', input: { outcome: 'bug', taskId: 'task-9' } }
         ])
 
-        const unsure = yield* testLoop(firewatch, {
-          input: { alert, autoFix: true },
-          outputs: { 'investigated/investigate': concluded('Use integer cents for refunds', 'medium') },
-          activities: host().activities
-        })
+        const unsure = yield* timed(
+          testLoop(firewatch, {
+            input: { alert, autoFix: true },
+            outputs: { 'investigated/investigate': concluded('Use integer cents for refunds', 'medium') },
+            activities: host().activities
+          })
+        )
 
         expect(value(unsure.result)).toMatchObject({ fix: 'declined' })
       })
@@ -222,13 +252,30 @@ describe('firewatch', () => {
         const run = yield* testLoop(firewatch, {
           input: { alert, repoBindingId: 'repo-1' },
           outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
-          answers: { 'fixOffered/start-fix': 'Start a fix' },
+          answers: { 'fixOffered/start-fix': 'start_fix' },
           children: { 'fixOffered/fix': builtFix },
           activities: host().activities
         })
 
         expect(value(run.result)).toMatchObject({ fix: 'started' })
+        expect(run.questions[0]?.decision?.options?.map(option => option.id)).toEqual(['start_fix', 'not_now'])
+        expect(run.questions[0]?.decision?.blocks).toHaveLength(1)
         expect(run.childLaunches[0]?.input).toMatchObject({ repoBindingId: 'repo-1', outcome: 'bug' })
+      })
+    ))
+
+  it('declines a fix when someone answers not_now', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(firewatch, {
+          input: { alert },
+          outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
+          answers: { 'fixOffered/start-fix': 'not_now' },
+          activities: host().activities
+        })
+
+        expect(value(run.result)).toMatchObject({ fix: 'declined' })
+        expect(run.childLaunches).toEqual([])
       })
     ))
 
@@ -238,7 +285,7 @@ describe('firewatch', () => {
         const run = yield* testLoop(firewatch, {
           input: { alert },
           outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
-          answers: { 'fixOffered/start-fix': 'Start a fix' },
+          answers: { 'fixOffered/start-fix': 'start_fix' },
           children: {
             'fixOffered/fix': {
               status: 'nothing_to_do',
@@ -263,7 +310,7 @@ describe('firewatch', () => {
         const run = yield* testLoop(firewatch, {
           input: { alert },
           outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
-          answers: { 'fixOffered/start-fix': 'Start a fix' },
+          answers: { 'fixOffered/start-fix': 'start_fix' },
           children: {
             'fixOffered/fix': {
               status: 'nothing_to_do',
@@ -324,7 +371,7 @@ describe('firewatch', () => {
         const run = yield* testLoop(firewatch, {
           input: { alert },
           outputs: { 'investigated/investigate': concluded('Use integer cents for refunds') },
-          answers: { 'fixOffered/start-fix': 'Start a fix' },
+          answers: { 'fixOffered/start-fix': 'start_fix' },
           children: { 'fixOffered/fix': scriptedFailure('The Build failed') },
           activities: host().activities
         })

@@ -9,10 +9,13 @@ import {
   type Finding,
   type MergedFinding
 } from '@kitman-sh/sdk/loop'
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
+import { TestClock } from 'effect/testing'
 import { validateAgentOutput } from '@kitman/core'
 import { toJsonObject } from '@kitman/core/runtime-type'
 import * as kit from '../kitman.config'
@@ -79,6 +82,30 @@ const value = <A>(result: Exit.Exit<A, unknown>) => {
   return result.value
 }
 
+/** Advances `TestClock` hour by hour until `effect` finishes so `unanswered` rules apply. */
+const timed = <A, E>(effect: Effect.Effect<A, E>, hours = 5) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(effect)
+
+    for (let hour = 0; hour < hours && running.pollUnsafe() === undefined; hour++) {
+      yield* Effect.provideService(Effect.sleep(1), Clock.Clock, Clock.Clock.defaultValue())
+      yield* TestClock.adjust('1 hour')
+    }
+
+    const done = running.pollUnsafe()
+
+    if (done !== undefined) return yield* done
+
+    return yield* Fiber.interrupt(running).pipe(
+      Effect.andThen(Effect.die(new Error(`Review test did not settle within ${hours} hours`)))
+    )
+  }).pipe(Effect.provide(TestClock.layer()))
+
+const runReview = <In, Out, E>(
+  loop: Parameters<typeof testLoop<In, Out, E>>[0],
+  script: Parameters<typeof testLoop<In, Out, E>>[1]
+) => timed(testLoop(loop, script))
+
 /** An `artifact` that keeps each text it is asked to store. */
 const storing = (texts: string[]) => ({
   run: (request: { readonly title: string; readonly text: string }) =>
@@ -103,7 +130,7 @@ describe('review', () => {
   it('a clean change has no findings and nothing blocking, from two reviewers each following its skill', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, { input: range, outputs: panel() })
+        const run = yield* runReview(review, { input: range, outputs: panel() })
 
         expect(value(run.result)).toEqual({
           summary: 'No findings: nothing stands in the way of merging.',
@@ -131,7 +158,7 @@ describe('review', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         // As in KIT-231: one seat raises only a minor and says it can merge, the other a major on the same line.
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: range,
           outputs: panel({
             code: { summary: 'Can merge with a small nit.', findings: [finding('minor', 'src/x.ts', 1, 'Nit')] },
@@ -147,11 +174,11 @@ describe('review', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const minor = { summary: 'Can merge.', findings: [finding('minor', 'src/x.ts', 1, 'Nit')] }
-        const run = yield* testLoop(review, { input: range, outputs: panel({ code: minor }) })
+        const run = yield* runReview(review, { input: range, outputs: panel({ code: minor }) })
 
         expect(value(run.result).summary).toBe('Can merge: nothing blocks it. Can merge. Nothing to fix.')
 
-        const unmet = yield* testLoop(review, {
+        const unmet = yield* runReview(review, {
           input: { ...range, taskCriteria: ['Add the flag'] },
           outputs: panel({ code: { ...minor, scope: { met: false, unmet: ['Add the flag'] } } })
         })
@@ -165,7 +192,7 @@ describe('review', () => {
       Effect.gen(function* () {
         const outputs = panel({ code: { ...quiet, verdicts: [{ findingId: earlier.id, accepted: true }] } })
 
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: {
             ...range,
             earlier: [earlier],
@@ -177,7 +204,7 @@ describe('review', () => {
         expect(value(run.result)).toMatchObject({ blocking: false, findings: [], followUps: [] })
 
         // A verdict on a finding nobody rebutted withdraws nothing.
-        const stray = yield* testLoop(review, { input: { ...range, earlier: [earlier] }, outputs })
+        const stray = yield* runReview(review, { input: { ...range, earlier: [earlier] }, outputs })
 
         expect(value(stray.result)).toMatchObject({ blocking: true })
       })
@@ -186,7 +213,7 @@ describe('review', () => {
   it('carries a rebutted blocker no verdict answered', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: {
             ...range,
             earlier: [earlier],
@@ -202,7 +229,7 @@ describe('review', () => {
   it('says Not ready when checks fail on the head, even with only minor findings', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: { ...range, failing: ['platform:quality'] },
           outputs: panel({ code: { summary: 'Can merge.', findings: [finding('minor', 'src/x.ts', 1, 'Nit')] } })
         })
@@ -216,7 +243,7 @@ describe('review', () => {
       Effect.gen(function* () {
         const stored: unknown[] = []
 
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: range,
           outputs: {
             ...panel({
@@ -277,7 +304,7 @@ describe('review', () => {
       Effect.gen(function* () {
         const moved = { ...earlier, id: 'src/session.ts:9', file: 'src/session.ts', line: 9, detail: 'No expiry' }
 
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: { ...range, earlier: [earlier, moved] },
           outputs: {
             ...panel({
@@ -313,7 +340,7 @@ describe('review', () => {
   it('asks each reviewer for one exhaustive pass: every caller and input of each changed rule, every finding now', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, { input: range, outputs: panel() })
+        const run = yield* runReview(review, { input: range, outputs: panel() })
 
         for (const launch of run.agentLaunches) {
           expect(launch.prompt).toContain('trace it through every caller and every input it can get')
@@ -331,7 +358,7 @@ describe('review', () => {
   it("has each reviewer name a changed task-runner or toolchain file as a change to the repository's own gate", () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, { input: range, outputs: panel() })
+        const run = yield* runReview(review, { input: range, outputs: panel() })
 
         for (const launch of run.agentLaunches) {
           expect(launch.prompt).toContain('Gate change:')
@@ -347,7 +374,7 @@ describe('review', () => {
       Effect.gen(function* () {
         const visibility = 'Only a member reads a private Project'
 
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: range,
           outputs: panel({
             code: {
@@ -385,7 +412,7 @@ describe('review', () => {
       Effect.gen(function* () {
         const visibility = 'Only a member reads a private Project'
 
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: range,
           outputs: panel({
             code: {
@@ -426,7 +453,7 @@ describe('review', () => {
     it('runs both seats on the whole change in round 1, and only the code-review seat after it', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const first = yield* testLoop(review, { input: range, commits, outputs: panel() })
+          const first = yield* runReview(review, { input: range, commits, outputs: panel() })
 
           expect(first.agentLaunches.map(launch => launch.step).toSorted()).toEqual([
             'seated[code-review]/review',
@@ -444,13 +471,13 @@ describe('review', () => {
             { ...later, files: ['src/a.ts'] },
             { ...later, approved: 'approved-head' }
           ]) {
-            const run = yield* testLoop(review, { input, commits, outputs: panel() })
+            const run = yield* runReview(review, { input, commits, outputs: panel() })
 
             expect(run.agentLaunches.map(launch => launch.agent)).toEqual(['code-reviewer'])
             expect(run.agentLaunches[0]?.prompt).toContain('You are the only reviewer of this round')
           }
 
-          const empty = yield* testLoop(review, { input: { ...range, earlier: [] }, commits, outputs: panel() })
+          const empty = yield* runReview(review, { input: { ...range, earlier: [] }, commits, outputs: panel() })
 
           expect(empty.agentLaunches).toHaveLength(2)
         })
@@ -468,7 +495,7 @@ describe('review', () => {
             seats: ['quality']
           }
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { ...later, earlier: [{ ...earlier, seats: ['code-review'] }, quality] },
             commits,
             outputs: panel()
@@ -493,7 +520,7 @@ describe('review', () => {
     it('keeps the files a merge settled and code approved before apart, naming no whole-change diff', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const merged = yield* testLoop(review, {
+          const merged = yield* runReview(review, {
             input: { ...later, files: ['src/a.ts', 'src/b.ts'], since: 'synced-head' },
             commits,
             outputs: panel({ code: { ...quiet, scope: unmetScope } })
@@ -507,7 +534,7 @@ describe('review', () => {
           expect(prompt).not.toContain('judge its scope')
           expect(value(merged.result)).not.toHaveProperty('scope')
 
-          const delta = yield* testLoop(review, {
+          const delta = yield* runReview(review, {
             input: { ...later, approved: 'approved-head' },
             commits,
             outputs: panel({
@@ -529,7 +556,7 @@ describe('review', () => {
     it('reviews the files’ fix since the given revision when no reviewed head is known', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { ...range, earlier: [earlier], files: ['src/a.ts'], since: 'synced-head' },
             commits,
             outputs: panel()
@@ -542,7 +569,7 @@ describe('review', () => {
     it('names what to fetch for a ChangeRequest’s fix, without its whole change', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-1', earlier: [earlier], reviewed: 'reviewed-head' },
             commits: { 'origin/main': mainCommit },
             outputs: panel(),
@@ -573,7 +600,7 @@ describe('review', () => {
     it('keeps a blocker the quality seat found in round 1 until a later round finds it fixed', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const first = yield* testLoop(review, {
+          const first = yield* runReview(review, {
             input: range,
             outputs: panel({
               quality: { summary: 'Unsafe.', findings: [finding('blocker', 'src/api.ts', 12, 'Unsafe parse')] }
@@ -583,7 +610,7 @@ describe('review', () => {
           const found = value(first.result).findings
 
           const follow = (status: 'still_there' | 'fixed') =>
-            testLoop(review, {
+            runReview(review, {
               input: { ...range, earlier: found, reviewed: 'reviewed-head' },
               outputs: panel({ code: { ...quiet, followUps: [{ id: 'src/api.ts:12', status }] } })
             })
@@ -605,7 +632,7 @@ describe('review', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const judge = (scope: Schema.Json) =>
-            testLoop(review, {
+            runReview(review, {
               input: {
                 ...range,
                 earlier: [],
@@ -652,11 +679,11 @@ describe('review', () => {
             taskCriteria: ['Users can pick a locale', 'Works offline']
           }
 
-          const silent = yield* testLoop(review, { input, outputs: panel() })
+          const silent = yield* runReview(review, { input, outputs: panel() })
 
           expect(value(silent.result)).toMatchObject({ scope: earlierScope })
 
-          const unexplainedBefore = yield* testLoop(review, {
+          const unexplainedBefore = yield* runReview(review, {
             input: { ...input, scope: { met: false, unmet: [] } },
             outputs: panel()
           })
@@ -666,7 +693,7 @@ describe('review', () => {
             summary: 'Not ready: the change does not yet do what was asked.'
           })
 
-          const unmetNow = yield* testLoop(review, {
+          const unmetNow = yield* runReview(review, {
             input,
             outputs: panel({ code: { ...quiet, scope: { met: false, unmet: ['Works offline'] } } })
           })
@@ -677,7 +704,7 @@ describe('review', () => {
             ...judgedOn(input.taskCriteria)
           })
 
-          const waived = yield* testLoop(review, {
+          const waived = yield* runReview(review, {
             input,
             outputs: panel({ code: { ...quiet, scope: { met: false, unmet: [], reported: unmetScope.unmet } } })
           })
@@ -687,7 +714,7 @@ describe('review', () => {
           })
 
           // Only an answer in this round turns an unexplained unmet judgement into a met one.
-          const unexplained = yield* testLoop(review, {
+          const unexplained = yield* runReview(review, {
             input,
             outputs: panel({ code: { ...quiet, scope: { met: false, unmet: [] } } })
           })
@@ -700,7 +727,7 @@ describe('review', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           for (const scope of [undefined, { met: false, unmet: [] }]) {
-            const run = yield* testLoop(review, {
+            const run = yield* runReview(review, {
               input: { ...range, reviewed: 'reviewed-head', ...(scope === undefined ? undefined : { scope }) },
               outputs: panel()
             })
@@ -713,7 +740,7 @@ describe('review', () => {
     it('judges only what the fix undoes of a scope the earlier round found met', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { ...range, reviewed: 'reviewed-head', scope: { met: true, unmet: [] } },
             outputs: panel()
           })
@@ -730,7 +757,7 @@ describe('review', () => {
     it('ignores a scope given to a round 1 review, which judges it whole', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, { input: { ...range, scope: unmetScope }, outputs: panel() })
+          const run = yield* runReview(review, { input: { ...range, scope: unmetScope }, outputs: panel() })
           const code = run.agentLaunches.find(launch => launch.step === 'seated[code-review]/review')
 
           expect(code?.prompt).toContain('each of its Acceptance Criteria')
@@ -750,7 +777,7 @@ describe('review', () => {
             verdicts: readonly { readonly findingId: string; readonly accepted: boolean }[] = []
           ) =>
             Effect.map(
-              testLoop(review, {
+              runReview(review, {
                 input: {
                   ...range,
                   reviewed: 'reviewed-head',
@@ -803,7 +830,7 @@ describe('review', () => {
           const fixedEarlier = { ...quiet, followUps: [{ id: earlier.id, status: 'fixed' }] }
           const outside = { ...finding('major', 'src/team.ts', 5, 'The sole member leaves'), outsideFix: true }
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: later,
             outputs: panel({ code: { ...fixedEarlier, findings: [outside] } })
           })
@@ -813,7 +840,7 @@ describe('review', () => {
             findings: [{ id: 'src/team.ts:5', severity: 'minor' }]
           })
 
-          const blocker = yield* testLoop(review, {
+          const blocker = yield* runReview(review, {
             input: later,
             outputs: panel({
               code: {
@@ -838,7 +865,7 @@ describe('review', () => {
         Effect.gen(function* () {
           const outside = { ...finding('major', 'src/team.ts', 5, 'The sole member leaves'), outsideFix: true }
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { ...range, earlier: [], reviewed: 'reviewed-head' },
             commits,
             outputs: panel({ code: { ...quiet, findings: [outside] } })
@@ -859,7 +886,7 @@ describe('review', () => {
     it('names no fix diff when it does not know the head the earlier review read', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, { input: { ...range, earlier: [earlier] }, outputs: panel() })
+          const run = yield* runReview(review, { input: { ...range, earlier: [earlier] }, outputs: panel() })
 
           for (const launch of run.agentLaunches) {
             expect(launch.prompt).toContain(
@@ -874,7 +901,7 @@ describe('review', () => {
   it('keeps a first review’s major as a major, even when a seat says it is outside a fix', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: range,
           outputs: panel({
             code: { ...quiet, findings: [{ ...finding('major', 'src/x.ts', 1, 'Bad'), outsideFix: true }] }
@@ -888,7 +915,7 @@ describe('review', () => {
   it('tells each reviewer which checks fail, and keeps them out of its findings', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, { input: { ...range, failing: ['test', 'lint'] }, outputs: panel() })
+        const run = yield* runReview(review, { input: { ...range, failing: ['test', 'lint'] }, outputs: panel() })
 
         expect(run.agentLaunches).toHaveLength(2)
 
@@ -904,14 +931,14 @@ describe('review', () => {
   it('tells each reviewer when the checks still run beside the review', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, { input: { ...range, verifying: true }, outputs: panel() })
+        const run = yield* runReview(review, { input: { ...range, verifying: true }, outputs: panel() })
         const told = "Kitman runs the repository's checks on this head while you review"
 
         expect(run.agentLaunches).toHaveLength(2)
 
         for (const launch of run.agentLaunches) expect(launch.prompt).toContain(told)
 
-        const after = yield* testLoop(review, { input: range, outputs: panel() })
+        const after = yield* runReview(review, { input: range, outputs: panel() })
 
         for (const launch of after.agentLaunches) expect(launch.prompt).not.toContain(told)
       })
@@ -921,7 +948,7 @@ describe('review', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const notRun = ['test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits']
-        const run = yield* testLoop(review, { input: { ...range, notRun }, outputs: panel() })
+        const run = yield* runReview(review, { input: { ...range, notRun }, outputs: panel() })
 
         for (const launch of run.agentLaunches) {
           expect(launch.prompt).toContain('Verify never ran these tests')
@@ -934,7 +961,7 @@ describe('review', () => {
   it('keeps an earlier finding no reviewer answered for as still there', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: { ...range, earlier: [earlier] },
           outputs: { ...panel() }
         })
@@ -951,7 +978,7 @@ describe('review', () => {
       Effect.gen(function* () {
         const posted: string[] = []
 
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: range,
           outputs: {
             ...panel({ code: { ...quiet, findings: [finding('blocker', 'src/cache.ts', 40, 'No locale')] } })
@@ -978,7 +1005,7 @@ describe('review', () => {
     it("diffs the head against its target branch's commit, pinned when the review starts", () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             commits: { 'origin/main': mainCommit },
             outputs: blocked
@@ -994,7 +1021,7 @@ describe('review', () => {
     it("gives each seat the ChangeRequest's branches, head and rebuttals, so it calls no Kitman MCP tool for them", () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: {
               changeRequestId: 'cr-123',
               rebuttals: [{ findingId: 'src/api.ts:12', reason: 'The handler is generated' }]
@@ -1031,7 +1058,7 @@ describe('review', () => {
     it('tells each seat to fetch the head when Kitman names no source branch, and still to look nothing up', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             commits: { 'origin/main': mainCommit },
             outputs: blocked,
@@ -1064,7 +1091,7 @@ describe('review', () => {
         Effect.gen(function* () {
           const commit = 'c'.repeat(40)
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             commits: { 'origin/main': commit },
             outputs: panel(),
@@ -1093,7 +1120,7 @@ describe('review', () => {
     it('fails when Kitman does not say which branch it merges into, rather than review a moving base', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: panel(),
             activities: {
@@ -1114,16 +1141,59 @@ describe('review', () => {
         Effect.gen(function* () {
           const posted: string[] = []
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: blocked,
             activities: { comment: { run: request => Effect.sync(() => void posted.push(request.body)) } }
           })
 
           expect(value(run.result).next).toEqual({ choice: 'Done', detail: 'The review is kept as an artifact' })
+          expect(run.questions[0]?.decision?.options?.map(option => option.id)).toEqual([
+            'post',
+            'fix_here',
+            'build_from_it',
+            'done'
+          ])
+          expect(run.questions[0]?.decision?.blocks).toHaveLength(2)
           expect(posted).toEqual([])
         })
       ))
+
+    it.each([
+      ['fix_here', 'Fix here', 'followedUp/fix'],
+      ['build_from_it', 'Build from it', 'followedUp/build'],
+      ['done', 'Done', undefined]
+    ] as const)('answers next by option id %s', (optionId, choice, childStep) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* runReview(review, {
+            input: { changeRequestId: 'cr-123' },
+            outputs: blocked,
+            answers: { 'followedUp/next': optionId },
+            ...(childStep === undefined
+              ? undefined
+              : {
+                  children: {
+                    [childStep]: {
+                      changeRequest: { id: 'cr-9', number: '9', url: 'https://code.example/pull/9' },
+                      revision: 'r2',
+                      tree: 't2',
+                      settled: true,
+                      unsettled: [],
+                      rounds: 1,
+                      stopped: 'settled',
+                      criteria: [],
+                      next: { changeRequestId: 'cr-9' }
+                    }
+                  }
+                })
+          })
+
+          expect(value(run.result).next).toMatchObject({ choice })
+          expect(run.childLaunches.map(launch => launch.step)).toEqual(childStep === undefined ? [] : [childStep])
+        })
+      )
+    )
 
     it('posts one summary comment when chosen, and each new finding on its line, even when its Run is resumed', () =>
       Effect.runPromise(
@@ -1140,12 +1210,12 @@ describe('review', () => {
           const script = {
             input: { changeRequestId: 'cr-123' },
             outputs: blocked,
-            answers: { 'followedUp/next': 'Post to the ChangeRequest' },
+            answers: { 'followedUp/next': 'post' },
             activities: { comment }
           }
 
-          const first = yield* testLoop(review, script)
-          const resumed = yield* testLoop(review, { ...script, journal: first.journal })
+          const first = yield* runReview(review, script)
+          const resumed = yield* runReview(review, { ...script, journal: first.journal })
 
           expect(resumed.result).toEqual(first.result)
           expect(posted).toEqual([
@@ -1171,7 +1241,7 @@ describe('review', () => {
         Effect.gen(function* () {
           const posted: { readonly body: string; readonly anchors?: readonly { readonly file: string }[] }[] = []
 
-          yield* testLoop(review, {
+          yield* runReview(review, {
             input: { changeRequestId: 'cr-123', earlier: [earlier], next: 'Post to the ChangeRequest' },
             outputs: panel({ code: { ...quiet, findings: [finding('minor', 'src/new.ts', 3, 'Rename this')] } }),
             activities: {
@@ -1194,10 +1264,10 @@ describe('review', () => {
                 : Effect.fail(new StepFailed({ step, reason: 'line 40 is not part of the diff' }))
           }
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: blocked,
-            answers: { 'followedUp/next': 'Post to the ChangeRequest' },
+            answers: { 'followedUp/next': 'post' },
             activities: { comment }
           })
 
@@ -1213,7 +1283,7 @@ describe('review', () => {
         Effect.gen(function* () {
           const scope = { met: false, unmet: ['Users can pick a locale'] }
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123', next: 'Fix here', taskCriteria: ['Users can pick a locale'] },
             outputs: panel({
               code: {
@@ -1296,7 +1366,7 @@ describe('review', () => {
         Effect.gen(function* () {
           const approving = approvals({ approved: true, reviewId: 'review-1' })
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: panel(),
             activities: approving.activities
@@ -1314,7 +1384,7 @@ describe('review', () => {
           const approving = approvals({ approved: true, reviewId: 'review-1' })
           const stored: { readonly kind: string; readonly text: string }[] = []
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: panel({
               code: { ...quiet, scope: { met: false, unmet: [], reported: ['The Rune UI, left out by an answer'] } }
@@ -1344,7 +1414,7 @@ describe('review', () => {
         Effect.gen(function* () {
           const blocking = approvals({ approved: true, reviewId: 'review-1' })
 
-          const found = yield* testLoop(review, {
+          const found = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: blocked,
             activities: blocking.activities
@@ -1352,7 +1422,7 @@ describe('review', () => {
 
           const unmet = approvals({ approved: true, reviewId: 'review-1' })
 
-          const scoped = yield* testLoop(review, {
+          const scoped = yield* runReview(review, {
             input: { changeRequestId: 'cr-123', taskCriteria: ['Criterion B is not done'] },
             outputs: panel({ code: { ...quiet, scope: { met: false, unmet: ['Criterion B is not done'] } } }),
             activities: unmet.activities
@@ -1360,7 +1430,7 @@ describe('review', () => {
 
           const failing = approvals({ approved: true, reviewId: 'review-1' })
 
-          yield* testLoop(review, {
+          yield* runReview(review, {
             input: { changeRequestId: 'cr-123', failing: ['unit-tests'] },
             outputs: panel(),
             activities: failing.activities
@@ -1368,7 +1438,7 @@ describe('review', () => {
 
           const unran = approvals({ approved: true, reviewId: 'review-1' })
 
-          yield* testLoop(review, {
+          yield* runReview(review, {
             input: { changeRequestId: 'cr-123', notRun: ['test skipped 1 new test'] },
             outputs: panel(),
             activities: unran.activities
@@ -1385,7 +1455,7 @@ describe('review', () => {
         Effect.gen(function* () {
           const launchesWhen = (forge: { readonly forgeChecksRequired?: boolean }) =>
             Effect.map(
-              testLoop(review, {
+              runReview(review, {
                 input: { changeRequestId: 'cr-123' },
                 outputs: panel(),
                 activities: {
@@ -1419,7 +1489,7 @@ describe('review', () => {
     it('verifies nothing as the Review a landing calls, which verified the head itself', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { base: 'origin/main', head, deliveredBy: 'cr-123' },
             outputs: panel()
           })
@@ -1436,10 +1506,10 @@ describe('review', () => {
           const posted: string[] = []
           const stored: string[] = []
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: panel(),
-            answers: { 'followedUp/next': 'Post to the ChangeRequest' },
+            answers: { 'followedUp/next': 'post' },
             verifications: {
               'checked/verify': {
                 revision: head,
@@ -1492,7 +1562,7 @@ describe('review', () => {
         Effect.gen(function* () {
           const broken = approvals({ approved: true, reviewId: 'review-1' })
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: panel(),
             verifications: {
@@ -1545,7 +1615,7 @@ describe('review', () => {
         Effect.gen(function* () {
           const unverified = approvals({ approved: true, reviewId: 'review-1' })
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: panel(),
             verifications: { 'checked/verify': scriptedFailure('The runner is offline') },
@@ -1573,7 +1643,7 @@ describe('review', () => {
           ]) {
             const unverifiable = approvals({ approved: true, reviewId: 'review-1' })
 
-            const run = yield* testLoop(review, {
+            const run = yield* runReview(review, {
               input: { changeRequestId: 'cr-123' },
               outputs: panel(),
               verifications: { 'checked/verify': scriptedFailure(reason) },
@@ -1592,7 +1662,7 @@ describe('review', () => {
           const reason = 'A Run cannot approve its own work: Run b-1 opened this ChangeRequest or pushed to its branch'
           const refusing = approvals({ approved: false, reason })
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123' },
             outputs: panel(),
             activities: refusing.activities
@@ -1605,7 +1675,7 @@ describe('review', () => {
     it('says why when the fix could not start', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123', next: 'Fix here' },
             outputs: blocked
           })
@@ -1618,7 +1688,7 @@ describe('review', () => {
   it('carries the reviewers’ verdicts on the implementer’s rebuttals', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: { ...range, rebuttals: [{ findingId: 'src/api.ts:12', reason: 'The handler is generated' }] },
           outputs: panel({
             code: { ...quiet, findings: [], verdicts: [{ findingId: 'src/api.ts:12', accepted: true }] },
@@ -1636,7 +1706,7 @@ describe('review', () => {
   it('reviews only the named files of a range, and what changed since a revision, judging no scope', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: { ...range, files: ['src/a.ts', 'migrations/0042.sql'], since: 'fixed-from' },
           commits,
           outputs: panel({ code: { ...quiet, scope: { met: false, unmet: ['The rest of the Task'] } } })
@@ -1662,7 +1732,7 @@ describe('review', () => {
     it('asks each reviewer for that change alone, judging no scope, and says which findings are about it', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: delta,
             commits,
             outputs: panel({
@@ -1699,7 +1769,7 @@ describe('review', () => {
         Effect.gen(function* () {
           const stored: string[] = []
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: delta,
             outputs: panel({
               quality: {
@@ -1727,7 +1797,7 @@ describe('review', () => {
   it('fails when the Input names neither a ChangeRequest nor a revision range', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, { input: { base: 'main' } })
+        const run = yield* runReview(review, { input: { base: 'main' } })
 
         expect(Exit.isFailure(run.result)).toBe(true)
         expect(run.agentLaunches).toEqual([])
@@ -1749,7 +1819,7 @@ describe('review', () => {
     it("names the epic's branch to fetch for a review of a fix", () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { epic, reviewed: 'reviewed-head' },
             commits: epicCommits,
             outputs: panel()
@@ -1764,7 +1834,7 @@ describe('review', () => {
     it("reviews the epic's whole change against the default branch, pinned when the review starts", () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, { input: { epic }, commits: epicCommits, outputs: panel() })
+          const run = yield* runReview(review, { input: { epic }, commits: epicCommits, outputs: panel() })
 
           value(run.result)
           expect(run.steps.filter(step => step.name === 'ranged/pin')).toHaveLength(1)
@@ -1778,7 +1848,7 @@ describe('review', () => {
     it('still reviews base and head when they are given with it', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { ...range, epic },
             commits: { ...commits, ...epicCommits, main: 'b'.repeat(40), feature: 'e'.repeat(40) },
             outputs: panel()
@@ -1792,7 +1862,7 @@ describe('review', () => {
     it('still reviews the ChangeRequest when one is given with it', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123', epic },
             commits: { 'origin/main': mainCommit, 'origin/feature/KIT-1': featureCommit },
             outputs: panel()
@@ -1808,7 +1878,7 @@ describe('review', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const commit = 'c'.repeat(40)
-        const run = yield* testLoop(review, { input: { base: commit, head: commit }, outputs: panel() })
+        const run = yield* runReview(review, { input: { base: commit, head: commit }, outputs: panel() })
 
         expect(Exit.isFailure(run.result) && String(run.result.cause)).toContain(
           `Base and head are both commit ${commit}, so the diff is empty`
@@ -1827,7 +1897,7 @@ describe('review', () => {
           { base: 'origin/HEAD', head: commit },
           { base: commit, head: 'c'.repeat(12) }
         ]) {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input,
             commits: { 'origin/HEAD': commit, ['c'.repeat(12)]: commit },
             outputs: panel()
@@ -1844,7 +1914,7 @@ describe('review', () => {
   it('pins the base once, so every seat diffs the same commits even if the branch moves', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: { base: 'origin/main', head: featureCommit },
           commits: { 'origin/main': mainCommit },
           outputs: panel()
@@ -1863,7 +1933,7 @@ describe('review', () => {
   it('fails the Step when the base names no commit, reviewing nothing', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: { base: 'origin/gone', head: featureCommit },
           commits: { 'origin/gone': null },
           outputs: panel()
@@ -1879,7 +1949,7 @@ describe('review', () => {
       Effect.gen(function* () {
         const scope = { met: false, unmet: ['Users can pick a locale'] }
 
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: {
             ...range,
             outcome: 'feature',
@@ -1903,7 +1973,7 @@ describe('review', () => {
   it('has both seats take what an answer put out of scope as reported, and keeps it out of unmet', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, { input: range, outputs: panel() })
+        const run = yield* runReview(review, { input: range, outputs: panel() })
 
         const prompt = (step: string) => run.agentLaunches.find(launch => launch.step === step)?.prompt ?? ''
 
@@ -1939,14 +2009,14 @@ describe('review', () => {
     const reviewing = (
       seats: Parameters<typeof panel>[0] = {},
       input: { readonly [field: string]: Schema.Json } = { taskOutOfScope }
-    ) => testLoop(review, { input: { ...range, ...input }, outputs: panel(seats) })
+    ) => runReview(review, { input: { ...range, ...input }, outputs: panel(seats) })
 
     it('reports a major or minor in an out-of-scope case apart, without blocking', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const stored: { readonly kind: string; readonly text: string; readonly data?: unknown }[] = []
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { ...range, taskOutOfScope },
             outputs: panel({
               code: { summary: 'Fine.', findings: [outOfScope('major', 'src/saml.ts', 3, 'Ignores the audience')] },
@@ -2060,7 +2130,7 @@ describe('review', () => {
         Effect.gen(function* () {
           const head = 'c0ffee'.padEnd(40, '0')
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123', taskOutOfScope },
             outputs: panel({
               code: {
@@ -2093,7 +2163,7 @@ describe('review', () => {
     it('gives a Fix here Build the findings it keeps apart, to keep listing', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123', next: 'Fix here', taskOutOfScope },
             outputs: panel({
               code: {
@@ -2199,7 +2269,7 @@ describe('review', () => {
           const stored: string[] = []
 
           const approvedReview = (input: { readonly [field: string]: Schema.Json }) =>
-            testLoop(review, {
+            runReview(review, {
               input: { ...range, taskOutOfScope, approved: 'approved-head', ...input },
               outputs: panel({
                 code: {
@@ -3218,7 +3288,7 @@ describe('review', () => {
       it('still reviews the whole change when it fixes nothing, and keeps one a seat puts in scope open', () =>
         Effect.runPromise(
           Effect.gen(function* () {
-            const run = yield* testLoop(review, {
+            const run = yield* runReview(review, {
               input: { ...range, taskOutOfScope: ['Password reset'], outOfScopeFindings: [apart] },
               outputs: panel({
                 code: { ...quiet, followUps: [{ id: apart.id, status: 'still_there', outOfScope: 1 }] },
@@ -3233,7 +3303,7 @@ describe('review', () => {
             expect(prompts(run).quality).toContain(apart.detail)
             expect(value(run.result)).toMatchObject({ blocking: false, outOfScopeFindings: [{ id: apart.id }] })
 
-            const disputed = yield* testLoop(review, {
+            const disputed = yield* runReview(review, {
               input: { ...range, taskOutOfScope: ['Password reset'], outOfScopeFindings: [apart] },
               outputs: panel({
                 code: { ...quiet, followUps: [{ id: apart.id, status: 'still_there', outOfScope: 1 }] },
@@ -3530,7 +3600,7 @@ describe('review', () => {
           const taskCriteria = [part, 'Users can log out']
 
           const judging = (scope: Schema.Json) =>
-            testLoop(review, {
+            runReview(review, {
               input: { ...range, taskOutOfScope, taskCriteria },
               outputs: panel({ code: { ...quiet, scope } }),
               activities: {
@@ -3719,7 +3789,7 @@ describe('review', () => {
   it('returns no scope when the code-review seat had no Task to judge, so it never reads as met', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, { input: range, outputs: panel() })
+        const run = yield* runReview(review, { input: range, outputs: panel() })
 
         expect(value(run.result)).not.toHaveProperty('scope')
       })
@@ -3733,7 +3803,7 @@ describe('built of Steps', () => {
         const ended = (run: { readonly visits: readonly { readonly name: string; readonly outcome: string }[] }) =>
           run.visits.map(visit => [visit.name, visit.outcome])
 
-        const onRange = yield* testLoop(review, { input: range, outputs: panel() })
+        const onRange = yield* runReview(review, { input: range, outputs: panel() })
 
         const reviewed = [
           ['ranged', 'Ranged'],
@@ -3745,11 +3815,11 @@ describe('built of Steps', () => {
 
         expect(ended(onRange)).toEqual(reviewed)
 
-        const onChangeRequest = yield* testLoop(review, { input: { changeRequestId: 'cr-123' }, outputs: panel() })
+        const onChangeRequest = yield* runReview(review, { input: { changeRequestId: 'cr-123' }, outputs: panel() })
 
         expect(ended(onChangeRequest)).toEqual([...reviewed, ['followedUp', 'Done']])
 
-        const missing = yield* testLoop(review, { input: {} })
+        const missing = yield* runReview(review, { input: {} })
 
         expect(ended(missing)).toEqual([['ranged', 'ReviewTargetMissing']])
       })
@@ -3771,7 +3841,7 @@ describe('built of Steps', () => {
           ['Fix here', 'followedUp/fix'],
           ['Build from it', 'followedUp/build']
         ] as const) {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123', next },
             outputs: panel(),
             children: { [child]: unchanged }
@@ -3789,7 +3859,7 @@ describe('built of Steps', () => {
   it('names the ChangeRequest the Build left open when it found nothing to change', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: { changeRequestId: 'cr-123', next: 'Build from it' },
           outputs: panel(),
           children: {
@@ -3815,7 +3885,7 @@ describe('built of Steps', () => {
   it('says Done, not Fixed, when the Build it chose failed', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: { changeRequestId: 'cr-123', next: 'Fix here' },
           outputs: panel(),
           children: { 'followedUp/fix': scriptedFailure('The branch is busy') }
@@ -3882,7 +3952,7 @@ describe('built of Steps', () => {
     it(`gives ${caller} its Output and nothing its Steps keep`, () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { ...range, ...toJsonObject(input) },
             outputs: panel({
               code: {
@@ -3905,7 +3975,7 @@ describe('built of Steps', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const deliversTo = { target: 'default_branch', layer: 'team' } as const
-        const run = yield* testLoop(review, { input: { ...range, deliversTo }, outputs: panel() })
+        const run = yield* runReview(review, { input: { ...range, deliversTo }, outputs: panel() })
 
         expect(value(run.result).deliversTo).toEqual(deliversTo)
       })
@@ -3923,7 +3993,7 @@ describe('built of Steps', () => {
           }))
         })
 
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: { changeRequestId: 'cr-123', earlier: [earlier], next: 'Done' },
           outputs: panel({ code: detailed('code') })
         })
@@ -4088,7 +4158,7 @@ describe("the length limits on a review's agent-written text", () => {
   const seatSchema = () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(review, { input: range, outputs: panel() })
+        const run = yield* runReview(review, { input: range, outputs: panel() })
 
         const seat = run.agentLaunches.find(launch => launch.step === 'seated[code-review]/review')
 
@@ -4167,7 +4237,7 @@ describe('a criterion the implementer answered after merge', () => {
     Effect.gen(function* () {
       const asked: string[] = []
 
-      const run = yield* testLoop(review, {
+      const run = yield* runReview(review, {
         input: { changeRequestId: 'cr-123', afterMergeCriteria: ['Scales'], ...input },
         outputs: panel({ code: scope === undefined ? quiet : { ...quiet, scope } }),
         activities: {
@@ -4547,7 +4617,7 @@ describe('a finding blocks only for what it names it breaks', () => {
   }
 
   const reviewed = (seats: Parameters<typeof panel>[0], input: { readonly [field: string]: Schema.Json } = {}) =>
-    testLoop(review, { input: { ...range, taskCriteria, ...input }, outputs: panel(seats) })
+    runReview(review, { input: { ...range, taskCriteria, ...input }, outputs: panel(seats) })
 
   const seat = (findings: readonly Schema.Json[], extra: { readonly [field: string]: Schema.Json } = {}) => ({
     summary: 'Seen.',
@@ -4755,7 +4825,7 @@ describe('a finding blocks only for what it names it breaks', () => {
         Effect.gen(function* () {
           const approval = approving()
 
-          const run = yield* testLoop(review, {
+          const run = yield* runReview(review, {
             input: { changeRequestId: 'cr-123', taskCriteria },
             outputs: panel({ code: seat([], { scope: { met: false, unmet: ['The report reads well'] } }) }),
             activities: approval.activities
@@ -4796,7 +4866,7 @@ describe('a finding blocks only for what it names it breaks', () => {
           for (const quotes of [promise, description]) {
             const approval = approving()
 
-            const run = yield* testLoop(review, {
+            const run = yield* runReview(review, {
               input: { changeRequestId: 'cr-123', taskCriteria },
               outputs: panel({ code: seat([], { scope: { met: false, unmet: [{ part: quotes, quotes }] } }) }),
               activities: approval.activities
@@ -4812,7 +4882,7 @@ describe('a finding blocks only for what it names it breaks', () => {
     it("takes a quote as a gap without the Task's criteria, and every line as one with an empty list", () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const unlisted = yield* testLoop(review, {
+          const unlisted = yield* runReview(review, {
             input: range,
             outputs: panel({ code: seat([], { scope: { met: false, unmet: [{ part: first, quotes: first }] } }) })
           })
@@ -4830,7 +4900,7 @@ describe('a finding blocks only for what it names it breaks', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const judging = (input: { readonly [field: string]: Schema.Json }) =>
-            testLoop(review, {
+            runReview(review, {
               input: { ...range, taskOutOfScope: ['SAML'], unmetCriteria: [description], ...input },
               outputs: panel({ code: seat([], { scope: { met: false, unmet: [], criteria: [{ criterion: 1 }] } }) })
             })
@@ -4922,7 +4992,7 @@ describe('a finding blocks only for what it names it breaks', () => {
 
           expect(value(unjudged.result).scope).toEqual({ met: false, unmet: [second] })
 
-          const unlisted = yield* testLoop(review, {
+          const unlisted = yield* runReview(review, {
             input: { ...range, reviewed: 'reviewed-head', scope: given },
             outputs: panel({ code: seat([], { scope: { met: true, unmet: [] } }) })
           })
@@ -4951,7 +5021,7 @@ describe('a Review of a Task that was split', () => {
     input: { readonly [field: string]: Schema.Json } = {},
     findings: readonly Schema.Json[] = []
   ) =>
-    testLoop(review, { input: { ...range, taskCriteria, ...input }, outputs: panel({ code: seat(scope, findings) }) })
+    runReview(review, { input: { ...range, taskCriteria, ...input }, outputs: panel({ code: seat(scope, findings) }) })
 
   it('reports the moved criteria, tells the scope seat where they went, and drops one the seat gives as unmet', () =>
     Effect.runPromise(
@@ -4979,7 +5049,7 @@ describe('a Review of a Task that was split', () => {
         const restated = 'The totals reach the team by email'
         const asked: string[] = []
 
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: { changeRequestId: 'cr-123', taskCriteria, taskSplit },
           outputs: panel({ code: seat({ met: false, unmet: [restated] }) }),
           activities: {
@@ -5281,7 +5351,7 @@ describe('a finding on a Surface', () => {
         const open = mergeFindings({ look: [clipped('major', 'Save'), observed('major', 'not_found', 'desktop')] })
         const [save = '', missing = ''] = open.map(({ id }) => id)
 
-        const run = yield* testLoop(review, {
+        const run = yield* runReview(review, {
           input: {
             ...range,
             earlier: open,
