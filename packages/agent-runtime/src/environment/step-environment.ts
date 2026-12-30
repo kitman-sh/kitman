@@ -62,6 +62,8 @@ export type StepEnvironments = {
   readonly image?: EnvironmentImage
   /** The snapshots of a repository that a Step may start from; none are made for it. */
   readonly snapshots?: (repoBindingId: string) => OfferedSnapshots | undefined
+  /** The Runner's subscription login: `file` in `directory`, which is mounted read-only and never copied. */
+  readonly login?: { readonly directory: string; readonly file: string }
 }
 
 const nanoCpus = 1e9
@@ -92,6 +94,9 @@ const guestConfigDir = `${environmentRoot}/step`
 const guestPrograms = `${environmentRoot}/bin`
 
 const guestHarnesses = 'harnesses'
+
+/** Outside the checkout, the config directory and the home, which are what is copied out of an Environment. */
+const guestLogin = '/opt/kitman-login' as const
 
 const lossPrefix = 'environment_lost: '
 
@@ -168,7 +173,7 @@ const underAny = (directories: readonly string[], value: string) =>
  * Engine cannot start it, or it ends, that is a `CheckEnvironmentLost`.
  */
 export const openStepEnvironment = (
-  { engine, files, environments, certificate, harnesses, budget, image, snapshots }: StepEnvironments,
+  { engine, files, environments, certificate, harnesses, budget, image, snapshots, login }: StepEnvironments,
   step: {
     readonly runnerId: string
     readonly attemptId: string
@@ -267,8 +272,13 @@ export const openStepEnvironment = (
         })
 
       const fromImage = Effect.gen(function* () {
+        const mounts = [
+          ...given.mounts,
+          ...(login === undefined ? [] : [{ source: login.directory, target: guestLogin }])
+        ]
+
         const environment = yield* using(
-          lost(engine.create({ runnerId, work, ...like, mounts: given.mounts, env: given.env, network }))
+          lost(engine.create({ runnerId, work, ...like, mounts, env: given.env, network }))
         )
 
         yield* lost(engine.start(environment))
@@ -303,7 +313,10 @@ export const openStepEnvironment = (
         )
       }
 
-      const offered = step.repoBindingId === undefined ? undefined : snapshots?.(step.repoBindingId)
+      // The Engine adds no mount to what it restores, and the login may not be copied in.
+      const offered =
+        step.repoBindingId === undefined || login !== undefined ? undefined : snapshots?.(step.repoBindingId)
+
       const snapshot = yield* offered?.find(like) ?? Effect.undefined
 
       return (
@@ -407,6 +420,7 @@ export const openStepEnvironment = (
       ...step.launch,
       stepCredential: secretPlaceholder(step.launch.stepCredential, credential),
       kitmanMcp: { command: kitman, args: ['mcp', 'run'] },
+      ...(login === undefined ? undefined : { loginFile: `${guestLogin}/${login.file}` }),
       preflight: mcp => {
         const variables = Object.entries({ ...ownVariables, ...mcp.env }).map(([name, value]) => `${name}=${value}`)
         const [command, args] = throughExec(['env', ...variables, mcp.command, ...mcp.args])

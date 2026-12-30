@@ -36,7 +36,8 @@ import {
   storableNeedsDecision,
   shownAnswerSchema,
   type VisionRecordPage,
-  type VisionRecordQuery
+  type VisionRecordQuery,
+  type StepSessionUpdate
 } from '@kitman/core'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -70,6 +71,7 @@ import { isJudgement } from './oversight'
 import { requestNetworkHostIn } from './network-host-requests'
 import type { RunFileScope } from './run-file.store'
 import { settleAgentStep, type Transaction } from './program-journal'
+import { tellOfFoundLogin } from './runner-people'
 import { humanOnlyClass } from './program-run/human-only'
 import { startBudgetClock, stopBudgetClock } from './program-run/step-budget'
 import { endedPmTurnIfOpen, pmTurnLapseReason } from './program-run/pm-turn'
@@ -130,9 +132,7 @@ export interface RunServiceValue {
     input: StepCredentialInput & { readonly output: JsonObject }
   ) => Effect.Effect<StepOutputSubmissionResult, Error>
   /** A program agent Step's SessionUpdate, which a retry of the Step gets as handoff. */
-  readonly recordStepSessionUpdate?: (
-    input: StepCredentialInput & { readonly kind: string; readonly content: string }
-  ) => Effect.Effect<void, Error>
+  readonly recordStepSessionUpdate?: (input: StepCredentialInput & StepSessionUpdate) => Effect.Effect<void, Error>
   /** An agent's Question from its StepAttempt, put on the Run for a human to answer. */
   readonly askFromStep?: (input: StepCredentialInput & StepQuestion) => Effect.Effect<Question, Error>
   /** Asks a person to let the agent's Environment reach a host, answering at once; the Step works on. */
@@ -187,6 +187,7 @@ export function runFromRow(row: typeof runs.$inferSelect): Run {
     ...(row.parentRunId === null ? undefined : { parentRunId: row.parentRunId }),
     ...(row.startedByRunId === null ? undefined : { startedByRunId: row.startedByRunId }),
     ...(row.purpose === null ? undefined : { purpose: row.purpose }),
+    ...(row.sandbox === null ? undefined : { sandbox: row.sandbox }),
     attempt: row.attempt,
     ...(row.retriedByRunId === null
       ? undefined
@@ -348,6 +349,7 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
             ...(row.networkHostReason === null ? undefined : { reason: redactCredentials(row.networkHostReason) })
           }
         }),
+    ...(row.networkHostProposalJson === null ? undefined : { networkHostProposal: row.networkHostProposalJson }),
     ...(row.humanOnly ? { humanOnly: true } : undefined),
     ...(row.refusedOperation === null ? undefined : { refusedOperation: row.refusedOperation }),
     responderPolicy: row.responderPolicyJson,
@@ -1063,6 +1065,9 @@ export const RunServiceLive = Layer.effect(
                 content: input.content,
                 createdAt
               })
+
+              if (input.loginFound === true) yield* noticed(tellOfFoundLogin(tx, row))
+
               yield* announceSessionUpdate(row, createdAt)
             })
           )

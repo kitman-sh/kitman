@@ -49,6 +49,7 @@ import {
   type RefusedPush,
   type ReleasedDeploy,
   type RepositoryCheck,
+  type RunnerExecutionBackend,
   type SelectedCheck,
   testFilesCheck,
   wholeCheck,
@@ -57,6 +58,7 @@ import {
   type VerificationWorkUnit,
   type VersionsSpec,
   type CompareSpec,
+  type ProfileChangeSpec,
   type Train,
   type TrainSpec,
   type TreeEvidence,
@@ -151,6 +153,7 @@ import {
 import type { CheckEnvironments } from './check-environments'
 import { isKeepableCheckFile } from './check-files'
 import { deployTag } from './deploy-script'
+import { readProfileChange } from './profile-change'
 import { failedSetup, refusedToStart, releasedDeployCommand, type NotStarted } from './released-deploy'
 import {
   approvedCommand,
@@ -2918,6 +2921,41 @@ const compareRevisions = (work: VerificationWorkUnit, spec: CompareSpec, checkou
     return yield* completed({ history: read.history })
   })
 
+/** What `spec.head` changed of the Repository Profile since it left `spec.base`. */
+const profileChanged = (
+  work: VerificationWorkUnit,
+  spec: ProfileChangeSpec,
+  checkouts: ReturnType<typeof runCheckouts>
+) =>
+  Effect.gen(function* () {
+    const checkout = yield* checkouts.checkout(
+      { runId: work.runId, id: work.id, baseRevision: work.revision },
+      work.repoBinding,
+      undefined,
+      { seed: false, removeOnClose: true }
+    )
+
+    const read: WorkUnitOutcome = {
+      status: 'completed',
+      evidence: {
+        head: {
+          revision: (yield* gitAt(checkout)('rev-parse', 'HEAD')).trim(),
+          tree: yield* treeOf(checkout),
+          checks: []
+        },
+        profileChange: yield* readProfileChange(work, spec, checkout, checkouts)
+      }
+    }
+
+    return read
+  }).pipe(
+    Effect.catchTag('ProfileChangeUnread', ({ message }) => {
+      const unread: WorkUnitOutcome = { status: 'failed', failureSummary: message }
+
+      return Effect.succeed(unread)
+    })
+  )
+
 /** A verification given back while a person is asked about its push: Kitman offers it again once they answer. */
 export type HeldBack = { readonly status: 'deferred' } & {
   readonly [Field in Exclude<keyof WorkUnitOutcome, 'status'>]?: never
@@ -4135,6 +4173,8 @@ export const verificationExecutor =
     readonly systemdScope?: VerificationSystemdOptions | undefined
     /** Where a check or deploy script on the host, other than a pipeline check, sends its Docker clients; the host's Docker by default. */
     readonly hostDocker?: HostDocker
+    /** Told once what the checks, command or measure of `work` run in, as the first of them starts. */
+    readonly startsIn?: (work: VerificationWorkUnit, backend: RunnerExecutionBackend) => Effect.Effect<void>
     /** Where the Runner keeps each Workspace's package cache, which its Verifications and agent Steps share. */
     readonly packageCacheDir?: string
     /** Watches a Verification that runs checks, and each check process it runs while that runs. */
@@ -4175,13 +4215,23 @@ export const verificationExecutor =
 
       const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work))
 
+      let toldStart = false
+
+      const tellStartIn = (backend: RunnerExecutionBackend) =>
+        Effect.suspend(() => {
+          if (toldStart) return Effect.void
+          toldStart = true
+
+          return input.startsIn?.(work, backend) ?? Effect.void
+        })
+
       // A check or command may also reach the hosts the base branch's Repository Profile names.
       const hostedRunner = (
         network: RepositoryNetwork,
         sandbox: RunnableSandbox | OpenedEnvironment | undefined,
         sharesPackages = true
-      ) =>
-        checkRunner(
+      ) => {
+        const runIn = checkRunner(
           withHosts(work, network),
           processes,
           sandbox,
@@ -4194,6 +4244,13 @@ export const verificationExecutor =
           sharesPackages ? packageCache : undefined,
           input.checksUnderWay
         )
+
+        return (checkout: string) => {
+          const run = runIn(checkout)
+
+          return (call: CheckCall) => Effect.andThen(tellStartIn(sandbox?.backend ?? 'host'), run(call))
+        }
+      }
 
       const snapshotsFor = (
         sandbox: EnvironmentSandbox,
@@ -4223,6 +4280,8 @@ export const verificationExecutor =
       if (work.versions !== undefined) return yield* readVersions(work, work.versions, checkouts)
 
       if (work.compare !== undefined) return yield* compareRevisions(work, work.compare, checkouts)
+
+      if (work.profileChange !== undefined) return yield* profileChanged(work, work.profileChange, checkouts)
 
       if (work.train !== undefined) return yield* buildTrain(work, work.train, checkouts, input.holdRefusedPush)
 

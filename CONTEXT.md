@@ -834,7 +834,7 @@ What a Work Unit mostly uses, which decides the Runner slots it takes. `io` work
 
 ## Verification
 
-A Work Unit that runs a repository's checks against a head, and its baseline when needed, and records the evidence. A Verification takes a `compute` slot of its Runner unless it declares another [Resource Class](#resource-class). A `resolveRevisions` Step is leased as one but runs no check: a Runner claims it beside its slots, so it never waits behind checks. So is a [Deploy](#deploy), whether or not its [Deploy Target](#deploy-target) names Runners ([ADR-0137](docs/adr/0137-run-every-deploy-beside-a-runners-slots.md)).
+A Work Unit that runs a repository's checks against a head, and its baseline when needed, and records the evidence. A Verification takes a `compute` slot of its Runner unless it declares another [Resource Class](#resource-class). A `resolveRevisions` or `profileChange` Step is leased as one but runs no check: a Runner claims it beside its slots, so it never waits behind checks. So is a [Deploy](#deploy), whether or not its [Deploy Target](#deploy-target) names Runners ([ADR-0137](docs/adr/0137-run-every-deploy-beside-a-runners-slots.md)).
 
 _Avoid_: check run, verify step
 
@@ -863,7 +863,7 @@ What a StepAttempt's Harness runs inside, enforcing its AgentSandboxPolicy. Ther
 - `host`: no sandbox. The Harness runs as the Runner's user, with that user's access, its Kitman login included. Only a personal Runner whose owner sets it runs agents on `host`.
 - `srt`: an operating-system sandbox around the Harness process (bubblewrap on Linux, Seatbelt on macOS). It starts as fast as a process, runs the machine's own toolchain, writes only to the StepAttempt's workspace, and reaches only the network the policy allows.
 - `docker`: one container per StepAttempt from an image, with the workspace mounted, for project toolchains and services the machine does not have.
-- `vm`: an [Environment](#environment), a microVM that sees nothing of the machine and reaches only what is listed. A Runner setting turns it on, for checks alone or for agents too, and on a shared Runner then for its Loop programs ([ADR-0125](docs/adr/0125-run-every-run-in-a-microvm-of-its-own.md)).
+- `vm`: an [Environment](#environment), a microVM that sees nothing of the machine and reaches only what is listed. A Runner setting turns it on, for checks alone or for agents too, and on a shared Runner then for its Loop programs ([ADR-0125](docs/adr/0125-run-every-run-in-a-microvm-of-its-own.md)). A person can also start one Run in it, or in `current`, a Runner's backend other than `vm`, whatever the Runner is set to.
 
 A shared Runner runs agents only in `srt`, `docker` or `vm`. SandboxBackend is not a Harness and not a local/remote split: the same Runner protocol, RepoBinding materialization, AgentEnvironment resolution, and audit apply to all four.
 _Avoid_: just-bash, secure-exec (Code Mode's script isolation is not a SandboxBackend), k8s-agent-sandbox, trusted runner profile
@@ -894,7 +894,7 @@ _Avoid_: capacity, slots, for a Runner that starts work by its size
 
 ## Network Host
 
-An address an Environment, or a sandboxed Step or check, may reach beyond Kitman's defaults, or one a Workspace or Team blocks. It is allowed for one Run, a repository, a Team or a Workspace. Allowed adds up over these levels, and blocked wins over all of them. Only a repository can mark one private, which lets its Environments reach that one host at a private address. An agent may ask for one; only a person approves it, and chooses its level. A change applies to a running Environment from its next connection. A connection already open goes on when its host is removed, and is closed when it is blocked; `srt` and `docker` read the list at the start of a Step.
+An address an Environment, or a sandboxed Step or check, may reach beyond Kitman's defaults, or one a Workspace or Team blocks. It is allowed for one Run, a repository, a Team or a Workspace. Allowed adds up over these levels, and blocked wins over all of them. Only a repository can mark one private, which lets its Environments reach that one host at a private address. An agent may ask for one; only a person approves it, and chooses its level. For the repository, that approval opens a ChangeRequest that adds the host to its `kitman.config.ts`, and the host counts for later Runs once a person merges it. A change applies to a running Environment from its next connection. A connection already open goes on when its host is removed, and is closed when it is blocked; `srt` and `docker` read the list at the start of a Step.
 
 ## Policy
 
@@ -1047,7 +1047,7 @@ Something wrong with a Runner that only a person can fix, such as a refused cred
 
 ## Runner Login
 
-The subscription login a personal [Runner](#runner)'s owner put on it with `kitman runner login add`, after accepting what that risks. The login is in a file on the Runner's machine that only its user reads, and never reaches Kitman, which records that the Runner has one, its kind (`setup_token`, made for scripts, or `normal`) and when the owner accepted. Only the owner, in person, adds or removes it; the record ends when the Runner changes owner or stops being personal. A shared Runner takes API keys instead. It serves only Runs its owner requested: a Run of anyone else, or of nobody, uses the Runner's API key, and without one goes to another Runner. A Runner reports which ways in it has for each Harness in `vm`, `api_key`, `subscription` or both, and each Step records which one it used. Kitman does not renew the login, and no Step signs in with it yet.
+The subscription login a personal [Runner](#runner)'s owner put on it with `kitman runner login add`, after accepting what that risks. The login is in a file on the Runner's machine that only its user reads, and never reaches Kitman, which records that the Runner has one, its kind (`setup_token`, made for scripts, or `normal`) and when the owner accepted. Only the owner, in person, adds or removes it; the record ends when the Runner changes owner or stops being personal. A shared Runner takes API keys instead. It serves only Runs its owner requested: a Run of anyone else, or of nobody, uses the Runner's API key, and without one goes to another Runner. A Runner reports which ways in it has for each Harness in `vm`, `api_key`, `subscription` or both, and each Step records which one it used. Kitman does not renew the login, and no Step signs in with it yet. The Runner replaces its text with `[login removed]` in what it sends, keeps a file that holds it out of a checkpoint and pushes no commit that holds it, and Kitman tells the owner to revoke a login found in a Run.
 
 _Avoid_: credential, which is a Runner's own towards Kitman; Secret, which Kitman keeps
 

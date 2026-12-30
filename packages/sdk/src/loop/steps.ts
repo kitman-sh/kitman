@@ -24,6 +24,7 @@ import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { decisionNeeded, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import type { WorkDomain } from '@kitman/core'
 import type { BuildPlatform } from '@kitman/core/build-platform'
+import type { RunSandbox } from '@kitman/core/execution-backend'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
@@ -287,7 +288,7 @@ export type VerificationLaunch = Launch & {
   readonly rerunFailed?: boolean
   /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
   readonly reuseProof?: boolean
-  /** `compute` when left out; a profile read, resolve, versions, compare or train only does git work, and is always `io`. */
+  /** `compute` when left out; a profile read, resolve, versions, compare, profile change or train only does git work, and is always `io`. */
   readonly resourceClass?: ResourceClass
   /** Benchmarks the revision against `base` (the Run's base branch head when left out) in place of checks. */
   readonly measure?: MeasureLaunch
@@ -301,6 +302,8 @@ export type VerificationLaunch = Launch & {
   readonly versions?: VersionsLaunch
   /** Compares two revisions' histories, in place of checks. */
   readonly compare?: CompareLaunch
+  /** Reads how the Repository Profile differs between two revisions, in place of checks. */
+  readonly profileChange?: ProfileChangeLaunch
   /** Merges heads onto their target and pushes them as one train branch, in place of checks. */
   readonly train?: TrainLaunch
   /** Runs one of the repository's commands, in place of checks. */
@@ -325,6 +328,8 @@ export type ProfileLaunch = { readonly branch: string }
 export type ResolveLaunch = { readonly revisions: readonly string[] }
 
 export type CompareLaunch = { readonly base: string; readonly head: string }
+
+export type ProfileChangeLaunch = { readonly base: string; readonly head: string }
 
 /** `branch` starts with `kitman/train/`; what it held is replaced. */
 export type TrainLaunch = {
@@ -371,6 +376,7 @@ export type ChildLaunch = Launch & {
   readonly byId?: true
   /** Constraints the Child Run's Intent starts with besides its parent's, spelled as a person spells one. */
   readonly constraints?: readonly string[]
+  readonly sandbox?: RunSandbox
 }
 
 /** An Event that settles a wait besides its own, with its own filter and `since`. */
@@ -1124,6 +1130,12 @@ export type CallOptions = {
    * awaits with `childRetried` or lets go with `childRetryDropped`.
    */
   readonly followsRetries?: boolean
+  /**
+   * Where the agents and checks of the Child Run and the Runs below it work, whatever their Runner's settings say:
+   * `vm`, or `current` for the Runner's other backend. Kitman refuses it, and starts no Child Run, unless a person
+   * started the family's top Run, and when this Run has another choice of its own, which its Child Runs keep.
+   */
+  readonly sandbox?: RunSandbox
 }
 
 /** A Loop as a caller names it in code, with the schemas its Input and Output encode and decode by. */
@@ -1153,6 +1165,7 @@ const launchedChild = (name: string, loop: string, input: Schema.Json, byId: boo
       input,
       ...(constraints.length === 0 ? undefined : { constraints }),
       ...(byId ? { byId: true } : undefined),
+      ...(options?.sandbox === undefined ? undefined : { sandbox: options.sandbox }),
       token
     })
   )

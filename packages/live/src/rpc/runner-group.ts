@@ -35,6 +35,7 @@ import {
   VersionsSpec,
   VerifyTier,
   CompareSpec,
+  ProfileChangeSpec,
   TrainSpec,
   CommandSpec,
   ProfileChecks,
@@ -43,6 +44,7 @@ import {
   ResolvedChecks,
   TranscriptAppendEntry,
   WorkDomain,
+  RunSandbox,
   HeldVerification,
   RefusedPush,
   WorkUnitClaimInput,
@@ -652,6 +654,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       versions: Schema.optionalKey(VersionsSpec),
       /** Compares two revisions' histories, in place of checks. */
       compare: Schema.optionalKey(CompareSpec),
+      /** Reads how the Repository Profile differs between two revisions, in place of checks. */
+      profileChange: Schema.optionalKey(ProfileChangeSpec),
       /** Heads to merge onto the target and push as one train branch, in place of checks. */
       train: Schema.optionalKey(TrainSpec),
       /** One of the repository's commands to run, in place of checks. */
@@ -713,7 +717,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       input: Schema.Json,
       /** Constraints the Child Run's Intent starts with besides its parent's. */
       constraints: Schema.optional(Schema.Array(Schema.String)),
-      deferredName: Schema.String
+      deferredName: Schema.String,
+      sandbox: Schema.optionalKey(RunSandbox)
     },
     success: Schema.Struct({ runId: Schema.String }),
     error: RunnerRpcError
@@ -725,7 +730,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       loop: Schema.String,
       input: Schema.Json,
       constraints: Schema.optional(Schema.Array(Schema.String)),
-      deferredName: Schema.String
+      deferredName: Schema.String,
+      sandbox: Schema.optionalKey(RunSandbox)
     },
     success: Schema.Struct({ runId: Schema.String }),
     error: RunnerRpcError

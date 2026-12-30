@@ -87,6 +87,7 @@ export const unusableDeploySshAgents = (
       resolve: false,
       versions: false,
       compare: false,
+      profileChange: false,
       command: true,
       profile: false,
       heldWork: false,
@@ -96,6 +97,7 @@ export const unusableDeploySshAgents = (
       verificationPlatform: binding.projectPlatform,
       buildPlatform: null,
       emulatesBuild: false,
+      runSandbox: null,
       namedDeploy: yield* runnersNamed(tx, binding, target),
       outOfMemory: null
     })

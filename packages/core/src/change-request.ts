@@ -247,6 +247,9 @@ type ChangeRequestReviewReadinessEvidence = {
 /** The actor id Kitman records a Run's own writes under, such as the ChangeRequest it opens or a review it approves. */
 export const runActorId = (runId: string) => `run:${runId}`
 
+/** The branch Kitman makes for a Run with no Task, which no other Run works on. */
+export const runBranch = (runId: string) => `kitman/run/${runId}`
+
 /**
  * Whether a review approves `head` independently of whoever opened the ChangeRequest: a person's, or a Run's recorded
  * under `runActorId` once Kitman has checked it did not write the change. Any other agent, including a delegated tool

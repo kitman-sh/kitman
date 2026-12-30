@@ -25,6 +25,7 @@ import {
   organizations,
   missionDeliveryGrants,
   missions as projects,
+  notifications,
   citedProposals,
   proposalRevisions,
   proposals,
@@ -135,6 +136,8 @@ const human = { actorType: 'human' as const, actorId: 'user-1' }
 
 interface ForgeBehaviour {
   loseResponse: boolean
+  /** Someone else takes an entry out of the merge queue just before Kitman does. */
+  outsideDequeue: boolean
   refuse: boolean
   unavailable: boolean
   lookupStatus: number | undefined
@@ -182,6 +185,7 @@ const forge = () => {
 
   const behaviour: ForgeBehaviour = {
     loseResponse: false,
+    outsideDequeue: false,
     refuse: false,
     /** GitLab cannot be reached, for writes and lookups alike. */
     unavailable: false,
@@ -316,6 +320,8 @@ const forge = () => {
 
   /** The heads in the forge's merge queue, by number. */
   const enqueued = new Map<string, string>()
+  /** Why the merge queue last let each go. */
+  const removals = new Map<string, string>()
 
   /** Each ChangeRequest's head and the forge's jobs on it, and its open review threads, by number. */
   const pipelines = new Map<
@@ -385,12 +391,30 @@ const forge = () => {
 
         return Effect.succeed(found === undefined ? null : asOpened(found))
       }),
-    mergeQueue: ({ number }) => Effect.sync(() => ({ available: true, queued: enqueued.has(number), draft: false })),
+    mergeQueue: ({ number }) =>
+      Effect.sync(() => {
+        const reason = removals.get(number)
+
+        return {
+          available: true,
+          queued: enqueued.has(number),
+          draft: false,
+          ...(reason === undefined ? undefined : { removed: { reason, at: '2026-12-24T10:00:00Z' } })
+        }
+      }),
     enqueue: ({ number, head }) =>
       Effect.sync(() => {
         enqueued.set(number, head)
 
         return { status: 'queued' }
+      }),
+    dequeue: ({ number }) =>
+      Effect.suspend(() => {
+        const wasQueued = enqueued.delete(number) && !behaviour.outsideDequeue
+
+        return behaviour.loseResponse
+          ? Effect.fail(new ForgeProviderError('EXTERNAL_EFFECT_UNKNOWN', 'The answer was lost'))
+          : Effect.succeed({ status: wasQueued ? 'dequeued' : 'left' })
       }),
     rerunFailed: input =>
       Effect.suspend(() => {
@@ -437,6 +461,7 @@ const forge = () => {
         return Effect.succeed(asOpened(found))
       }),
     branchHead: input => Effect.sync(() => branches.get(input.branch) ?? null),
+    deleteBranch: input => Effect.sync(() => branches.delete(input.branch)),
     parents: input => Effect.sync(() => parents.get(input.revision) ?? []),
     contains: input => Effect.sync(() => descends(input.revision, input.ancestor)),
     ensureBranch: input =>
@@ -640,6 +665,7 @@ const forge = () => {
     heads,
     reran,
     enqueued,
+    removals,
     pipelines,
     requiresChecks,
     requiredChecks,
@@ -4682,6 +4708,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         integrationBranch: effects => effects.integrationBranch(merges),
         branch: effects => effects.branch(branches, { branch: 'release/down' }),
         enqueue: effects => effects.enqueue(merges, { step: 'enqueue', changeRequestId, head: 'abc' }),
+        dequeue: effects => effects.dequeue(merges, { step: 'dequeue', changeRequestId }),
         closeChangeRequest: effects =>
           effects.closeChangeRequest(merges, { step: 'close', number: '123', head: 'abc', note: 'Landed' }),
         rerunPipeline: effects => effects.rerunPipeline(merges, { step: 'rerun', changeRequestId }),
@@ -5447,6 +5474,75 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  it.effect(
+    'deletes the branch of a Run that drops its change, and tells its Delivery Owner why in place of its end',
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* run(orchestrate(tidier))
+        const branch = `kitman/run/${runId}`
+        host.branches.set(branch, 'dropped')
+
+        const discard = Effect.flatMap(HostEffects, effects =>
+          effects.discardBranch(lease, { step: 'discarded', reason: 'It also changes checks.unit' })
+        )
+
+        const told = Effect.flatMap(KitmanDb, db =>
+          db
+            .select({
+              kind: notifications.kind,
+              cause: notifications.cause,
+              reason: sql<string>`${notifications.payloadJson}->>'reason'`
+            })
+            .from(notifications)
+            .where(eq(notifications.subjectId, runId))
+        )
+
+        expect(yield* run(discard)).toEqual({ deleted: true })
+        expect(host.branches.has(branch)).toBe(false)
+        expect(yield* run(discard)).toEqual({ deleted: false })
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.finish(lease, { status: 'completed', output: { status: 'refused' } })
+          )
+        )
+        expect(yield* run(told)).toEqual([
+          { kind: 'run_finished', cause: 'discarded', reason: 'It also changes checks.unit' }
+        ])
+      })
+  )
+
+  it.effect("keeps a Task's branch, one a ChangeRequest is open from, and any for a Run not granted it", () =>
+    Effect.gen(function* () {
+      const refusedOf = (lease: ProgramLease) =>
+        run(
+          Effect.flip(
+            Effect.flatMap(HostEffects, effects => effects.discardBranch(lease, { step: 'discarded', reason: 'No' }))
+          )
+        )
+
+      const opens = yield* run(orchestrate(tidier))
+      const branch = `kitman/run/${opens.runId}`
+      host.branches.set(branch, 'kept')
+      yield* run(
+        Effect.flatMap(HostEffects, effects =>
+          effects.perform(opens.lease, {
+            step: 'change-request',
+            effect: { kind: 'change_request', title: 'Tidy', body: 'One cleanup' }
+          })
+        )
+      )
+      expect((yield* refusedOf(opens.lease)).message).toContain(`is open from ${branch}`)
+      expect(host.branches.get(branch)).toBe('kept')
+
+      const onTask = yield* run(orchestrate(tidier, { taskId }))
+      expect((yield* refusedOf(onTask.lease)).message).toContain('no branch of its own')
+
+      const reads = yield* run(orchestrate(conductor))
+      expect(yield* refusedOf(reads.lease)).toMatchObject({ code: 'capability_denied' })
+    })
+  )
+
   it.effect('reruns the failed jobs of a ChangeRequest or a tag for a Run granted merge_change_request, only', () =>
     Effect.gen(function* () {
       const rerun = (lease: ProgramLease) =>
@@ -5725,6 +5821,53 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
     })
+  )
+
+  it.effect(
+    "takes a ChangeRequest out of its forge's merge queue once a Step, and tells its own removal from others'",
+    () =>
+      Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(planner))
+
+        const dequeue = (step: string, by: ProgramLease = lease) =>
+          Effect.flatMap(HostEffects, effects => effects.dequeue(by, { step, changeRequestId }))
+
+        host.enqueued.set('123', 'abc')
+        host.behaviour.loseResponse = true
+        expect(yield* run(Effect.flip(dequeue('dequeue')))).toMatchObject({ code: 'effect_unconfirmed' })
+        host.behaviour.loseResponse = false
+        expect(host.enqueued.has('123')).toBe(false)
+        expect(yield* run(dequeue('dequeue'))).toEqual({ status: 'dequeued' })
+
+        // Queued again since, the same Step takes nothing out.
+        host.enqueued.set('123', 'def')
+        expect(yield* run(dequeue('dequeue'))).toEqual({ status: 'dequeued' })
+        expect(host.enqueued.get('123')).toBe('def')
+
+        host.enqueued.delete('123')
+        expect(yield* run(dequeue('dequeue#2'))).toEqual({ status: 'left' })
+        expect(yield* run(dequeue('dequeue#2'))).toEqual({ status: 'left' })
+
+        // Someone else takes it out between the read of the queue and the removal.
+        host.enqueued.set('123', 'def')
+        host.behaviour.outsideDequeue = true
+        expect(yield* run(dequeue('dequeue#3'))).toEqual({ status: 'left' })
+        host.behaviour.outsideDequeue = false
+        expect(yield* run(dequeue('dequeue#3'))).toEqual({ status: 'left' })
+
+        // The queue let it go for its own reason while the answer was lost.
+        host.enqueued.set('123', 'def')
+        host.behaviour.loseResponse = true
+        expect(yield* run(Effect.flip(dequeue('dequeue#4')))).toMatchObject({ code: 'effect_unconfirmed' })
+        host.behaviour.loseResponse = false
+        host.removals.set('123', 'failed_checks')
+        expect(yield* run(dequeue('dequeue#4'))).toEqual({ status: 'left' })
+        host.removals.delete('123')
+
+        const refused = yield* run(Effect.flip(dequeue('dequeue', (yield* run(orchestrate(reviewer))).lease)))
+
+        expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+      })
   )
 
   const approve = (lease: ProgramLease, step: string, changeRequest: string, head: string) =>

@@ -148,6 +148,7 @@ import {
   type StepBrief,
   type StepCheckOutput,
   type StepRunFile,
+  type StepSessionUpdate,
   type VisionRecordPage,
   type VisionRecordQuery,
   type StepFailedCheck,
@@ -1006,7 +1007,7 @@ export interface RunnerServiceValue {
   readonly recordStepSessionUpdate?: (
     stepAttemptId: string,
     credential: string,
-    update: { readonly kind: string; readonly content: string }
+    update: StepSessionUpdate
   ) => Effect.Effect<void, Error>
   readonly submitStepOutput?: (
     stepAttemptId: string,
@@ -2092,6 +2093,7 @@ export const RunnerServiceLive = Layer.effect(
           deploys,
           readsVersions,
           compares,
+          readsProfileChanges,
           runsCommands,
           readsProfiles,
           environments
@@ -2106,6 +2108,7 @@ export const RunnerServiceLive = Layer.effect(
           deploys &&
           readsVersions &&
           compares &&
+          readsProfileChanges &&
           runsCommands &&
           readsProfiles
         )
@@ -2121,6 +2124,7 @@ export const RunnerServiceLive = Layer.effect(
           deploys,
           readsVersions,
           compares,
+          readsProfileChanges,
           runsCommands,
           readsProfiles,
           now
@@ -2799,6 +2803,7 @@ export const RunnerServiceLive = Layer.effect(
           ...hosts,
           ...(Object.keys(policies).length === 0 ? undefined : { policies }),
           ...(claimed.launch.sandbox === undefined ? undefined : { sandbox: claimed.launch.sandbox }),
+          ...(claimed.run.sandbox === null ? undefined : { runSandbox: claimed.run.sandbox }),
           ...delivered,
           ...(claimed.runBaseRevision === undefined ? undefined : { runBaseRevision: claimed.runBaseRevision }),
           ...(claimed.launch.mergeTarget === undefined || attempt.checkout !== 'write'
@@ -2848,6 +2853,7 @@ export const RunnerServiceLive = Layer.effect(
         },
         repoBinding: workUnitRepoBinding(claimed.repoBinding),
         ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
+        ...(claimed.runSandbox === undefined ? undefined : { runSandbox: claimed.runSandbox }),
         ...(claimed.repoBinding.deployNeedsSshAgent ? { deployNeedsSshAgent: true } : undefined),
         revision: verification.revision,
         ...(claimed.baselineBranch === null ? undefined : { baseline: `origin/${claimed.baselineBranch}` }),
@@ -2865,6 +2871,7 @@ export const RunnerServiceLive = Layer.effect(
             }),
         ...(verification.versionsJson === null ? undefined : { versions: verification.versionsJson }),
         ...(verification.compareJson === null ? undefined : { compare: verification.compareJson }),
+        ...(verification.profileChangeJson === null ? undefined : { profileChange: verification.profileChangeJson }),
         ...(verification.trainJson === null ? undefined : { train: verification.trainJson }),
         ...(verification.heldWorkJson === null ? undefined : { heldWork: verification.heldWorkJson }),
         resourceClass: unit.resourceClass
@@ -3204,6 +3211,9 @@ export const RunnerServiceLive = Layer.effect(
               recorded: recorded.map(({ harness }) => harness)
             }),
             sandboxBackends: runner.capabilities.sandboxBackends,
+            ...(runner.capabilities.runSandboxes === undefined
+              ? undefined
+              : { runSandboxes: runner.capabilities.runSandboxes }),
             appliesChanges: runner.capabilities.applyChange === true,
             pushesFinishedWork: runner.capabilities.finishedWork === true,
             isolates: runner.capabilities.isolate === true,
@@ -3214,7 +3224,10 @@ export const RunnerServiceLive = Layer.effect(
           },
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
-          /** Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart. */
+          /**
+           * Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart, and
+           * a `profileChange` with it.
+           */
           slotsResolve: runner.capabilities.resolve === true && runner.capabilities.resolveBesideSlots !== true,
           deploys: runner.capabilities.deploy === true,
           deploysBesideSlots: runner.capabilities.unnamedDeployBesideSlots === true,
@@ -3222,6 +3235,9 @@ export const RunnerServiceLive = Layer.effect(
             runner.capabilities.deployFromRelease === true && runner.capabilities.deploySecrets === true,
           readsVersions: runner.capabilities.versions === true,
           compares: runner.capabilities.compare === true,
+          readsProfileChanges: runner.capabilities.profileChange === true,
+          slotsReadProfileChanges:
+            runner.capabilities.profileChange === true && runner.capabilities.resolveBesideSlots !== true,
           runsCommands: runner.capabilities.command === true,
           readsProfiles: runner.capabilities.profile === true,
           environments: {
@@ -5345,6 +5361,8 @@ export const RunnerServiceLive = Layer.effect(
             deploysToNamedTargets,
             readsVersions,
             compares,
+            readsProfileChanges: canReadProfileChanges,
+            slotsReadProfileChanges,
             runsCommands,
             readsProfiles,
             environments
@@ -5361,6 +5379,7 @@ export const RunnerServiceLive = Layer.effect(
           if (unnamedDeployOnly && !deploysBesideSlots) return {}
 
           const resolves = resolveOnly ? canResolve : slotsResolve
+          const readsProfileChanges = resolveOnly ? canReadProfileChanges : slotsReadProfileChanges
 
           if (programs !== undefined) {
             const claimant = {
@@ -5377,6 +5396,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
               ...(input.withoutPrograms === true ? { withoutPrograms: true } : undefined),
               ...(input.withoutAgents === true ? { withoutAgents: true } : undefined),
+              ...(input.withoutVmRuns === true ? { withoutVmRuns: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
               ...environments,
               ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),
@@ -5452,6 +5472,7 @@ export const RunnerServiceLive = Layer.effect(
               const verification = yield* programs.claimVerification({
                 ...claimant,
                 ...pass,
+                ...(capabilities.runSandboxes === undefined ? undefined : { runSandboxes: capabilities.runSandboxes }),
                 isolates: capabilities.isolates,
                 pushesFinishedWork: capabilities.pushesFinishedWork,
                 projectPlatforms: capabilities.projectPlatforms,
@@ -5464,6 +5485,7 @@ export const RunnerServiceLive = Layer.effect(
                 deploysBesideSlots,
                 readsVersions,
                 compares,
+                readsProfileChanges,
                 runsCommands,
                 readsProfiles
               })
@@ -5487,6 +5509,7 @@ export const RunnerServiceLive = Layer.effect(
               deploysBesideSlots,
               readsVersions,
               compares,
+              readsProfileChanges,
               runsCommands,
               readsProfiles
             }
@@ -5575,6 +5598,7 @@ export const RunnerServiceLive = Layer.effect(
                   deploysBesideSlots,
                   readsVersions,
                   compares,
+                  slotsReadProfileChanges,
                   runsCommands,
                   readsProfiles
                 }) => ({
@@ -5586,6 +5610,7 @@ export const RunnerServiceLive = Layer.effect(
                   deploysBesideSlots,
                   readsVersions,
                   compares,
+                  readsProfileChanges: slotsReadProfileChanges,
                   runsCommands,
                   readsProfiles,
                   runnerId: runner.id
@@ -5623,7 +5648,7 @@ export const RunnerServiceLive = Layer.effect(
 
             case 'verification': {
               const state = yield* withNetworkRevision(
-                yield* programs.heartbeatVerification(lease, input.leaseDurationSeconds)
+                yield* programs.heartbeatVerification(lease, input.leaseDurationSeconds, input.ranIn)
               )
 
               // A command holds Secret references, which stop working once revoked, as an agent Step's do.

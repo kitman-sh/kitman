@@ -1,4 +1,10 @@
-import { networkHostReaches, refuseNetworkHost, type NetworkHostReach, type NetworkHostScope } from '@kitman/core'
+import {
+  networkHostReaches,
+  refuseNetworkHost,
+  type NetworkHostProposal,
+  type NetworkHostReach,
+  type NetworkHostScope
+} from '@kitman/core'
 import { members, type questions, runs } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -9,16 +15,18 @@ import {
   effectiveNetworkHosts,
   requireNetworkHostsChangeable
 } from './network-host.store'
+import { proposeNetworkHostIn, proposesNetworkHostsIn } from './network-host-proposals'
 import type { Transaction } from './program-journal'
 import { requireRunResponder } from './run-responder'
 import { steerAnswer } from './steering'
 
 type RunRow = typeof runs.$inferSelect
 
-/** Whose hosts an answer adds to; undefined where the Run has no such level. */
+/** Whose hosts an answer adds to at once; undefined where the Run has no such level. */
 const scopeOf = (level: NetworkHostReach['level'], run: RunRow): NetworkHostScope | undefined => {
   switch (level) {
     case 'run':
+    case 'repository':
       return { runId: run.id }
     case 'team':
       return run.teamId === null ? undefined : { teamId: run.teamId }
@@ -28,19 +36,23 @@ const scopeOf = (level: NetworkHostReach['level'], run: RunRow): NetworkHostScop
 }
 
 /** The answers a Question about a host of the Run offers, each with what it does. */
-export const networkHostAnswers = (run: RunRow) => [
-  ...networkHostReaches.flatMap(reach =>
-    scopeOf(reach.level, run) === undefined
-      ? []
-      : [
-          {
-            answer: reach.answer,
-            description: 'takes' in reach ? `${reach.touches} ${reach.takes}` : reach.touches
-          }
-        ]
-  ),
-  { answer: refuseNetworkHost, description: 'The agent goes on without it, and cannot ask for it again in this Run.' }
-]
+export const networkHostAnswersIn = (tx: Transaction, run: RunRow) =>
+  Effect.map(proposesNetworkHostsIn(tx, run), proposable => [
+    ...networkHostReaches.flatMap(reach =>
+      scopeOf(reach.level, run) === undefined || (reach.level === 'repository' && !proposable)
+        ? []
+        : [
+            {
+              answer: reach.answer,
+              description: 'takes' in reach ? `${reach.touches} ${reach.takes}` : reach.touches
+            }
+          ]
+    ),
+    {
+      answer: refuseNetworkHost,
+      description: 'The agent goes on without it, and cannot ask for it again in this Run.'
+    }
+  ])
 
 /** The person who answers, with their role in the Workspace. */
 const responderIn = (tx: Transaction, workspaceId: string, person: string) =>
@@ -57,14 +69,20 @@ const responderIn = (tx: Transaction, workspaceId: string, person: string) =>
     return { actorType: 'human' as const, actorId: person, userId: person, workspaceRole: membership.role }
   })
 
+const allowedFor = (answer: string) =>
+  networkHostReaches.find(reach => reach.answer === answer)?.level === 'repository'
+    ? 'this Run, and a ChangeRequest proposes it for this repository, so do not add it to kitman.config.ts yourself'
+    : answer.replace('This', 'this')
+
 const toldAgent = (host: string, answer: string) =>
   answer === refuseNetworkHost
     ? `A person refused ${host} for this Run. Go on without it, and do not ask for it again.`
-    : `A person allowed ${host} for ${answer.replace('This', 'this')}. Your next connections to it go through, within a few seconds, unless its address is private: only the kitman.config.ts of the repository opens such a host.`
+    : `A person allowed ${host} for ${allowedFor(answer)}. Your next connections to it go through, within a few seconds, unless its address is private: only the kitman.config.ts of the repository opens such a host.`
 
 /**
  * Does what a person's answer to a Question about a host says, on its locked Run: adds the host at the level it names,
- * if that person may, and tells each agent that asked.
+ * if that person may, proposes it for the repository where the answer says so, and tells each agent that asked. Gives
+ * what proposes it.
  */
 export const allowThroughQuestionIn = (
   tx: Transaction,
@@ -84,6 +102,8 @@ export const allowThroughQuestionIn = (
 
     const actor = yield* responderIn(tx, workspaceId, answer.answeredByUserId)
     yield* requireRunResponder(tx, { workspaceId, runId, actor }, 'network hosts')
+
+    let proposal: NetworkHostProposal | undefined
 
     if (answer.value !== refuseNetworkHost) {
       const reach = networkHostReaches.find(offered => offered.answer === answer.value)
@@ -105,9 +125,17 @@ export const allowThroughQuestionIn = (
         )
 
       yield* addNetworkHostIn(tx, change, now)
+
+      if (reach?.level === 'repository')
+        proposal = yield* proposeNetworkHostIn(tx, {
+          run,
+          host,
+          reason: question.networkHostReason ?? '',
+          approver: actor.userId
+        })
     }
 
-    if (run.status !== 'running') return
+    if (run.status !== 'running') return proposal
 
     yield* steerAnswer(tx, {
       runId,
@@ -117,4 +145,6 @@ export const allowThroughQuestionIn = (
       idempotencyKey: `network-host:${question.id}`,
       now
     })
+
+    return proposal
   })

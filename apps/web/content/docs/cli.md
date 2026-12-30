@@ -70,6 +70,14 @@ kitman run list
 
 On a terminal, `kitman run wait` asks each open Question in turn: the options are numbered, the recommended one is marked with why, and Enter takes it. Type a number, the option itself, or your own words where the Question takes them. `kitman run answer <run>` with no answer asks the same way.
 
+To run one Run in another sandbox than your Runners are set to, add `--sandbox`: `vm` runs its agents and checks in virtual machines, and `current` in the sandbox your Runner has besides `vm`. Its Child Runs keep it. Only you can choose it, not an agent. The Run waits, saying why, while no Runner can run it there:
+
+```sh
+kitman run start build ENG-142 --sandbox vm
+```
+
+The Run's page and `kitman run show` say which sandbox each Step used.
+
 Read and act on your Inbox:
 
 ```sh
@@ -84,7 +92,7 @@ kitman validate
 kitman validate packages/api --json
 ```
 
-Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A check whose test reports name only skipped tests, such as contract tests skipped for want of a database, shows as `skipped` and does not fail the run; each check lists the tests it skipped. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--changed` runs only what your changes concern: each check's `changedCommand`, else its `affected`, and none whose `paths` match no changed file. It leaves out `gate` checks, which run once before a change lands, unless you name one, and says what it left out. `--json` prints each check's result, with `status` `passed`, `failed` or `skipped`:
+Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A check whose test reports name only skipped tests, such as contract tests skipped for want of a database, shows as `skipped` and does not fail the run; each check lists the tests it skipped. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--changed` runs only what your changes concern: each check's `changedCommand`, else its `affected`, and none whose `paths` match no changed file. It leaves out `gate` checks, which run once before a change lands, unless you name one, and says what it left out. `--json` prints each check's result, with `status` `passed`, `failed` or `skipped`. In a repository without a config, `kitman verify list --json` also gives the task runner's `conventionalCommands`, such as `setup`:
 
 ```sh
 kitman verify list

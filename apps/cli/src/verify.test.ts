@@ -426,7 +426,28 @@ describe('kitman verify list', () => {
         yield* kitmanIn(repo, ['verify', 'list', '--json'])
 
         expect(decodeJsonStringSync(yield* logged)).toEqual({
-          checks: [{ name: 'lint', command: 'npm run lint', source: 'package.json' }]
+          checks: [{ name: 'lint', command: 'npm run lint', source: 'package.json' }],
+          conventionalCommands: []
+        })
+      })
+    )
+  )
+
+  it.live("lists as JSON a package's own conventional commands, though its checks are the root's", () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          Makefile: 'test:\n\ttrue\n',
+          'sub/package.json': '{"scripts":{"start":"serve"}}'
+        })
+
+        yield* kitmanIn(`${repo}/sub`, ['verify', 'list', '--json'])
+
+        expect(decodeJsonStringSync(yield* logged)).toEqual({
+          checks: [{ name: 'test', command: 'make test', source: 'Makefile' }],
+          conventionalCommands: [
+            { name: 'start', command: 'npm run start', workingDirectory: 'sub', source: 'sub/package.json' }
+          ]
         })
       })
     )

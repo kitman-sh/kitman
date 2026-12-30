@@ -35,11 +35,13 @@ const mayAnswer = computed(() => {
 
 const mayAllow: Record<NetworkHostReach['level'], () => boolean> = {
   run: () => true,
+  repository: () => true,
   team: () => admin.value || inTeam.value,
   workspace: () => admin.value
 }
 
-const repository = {
+/** Where the Question does not offer it, as Kitman can open no ChangeRequest there. */
+const unofferedRepository = {
   value: 'This repository',
   touches: "For every Run's agent Steps and checks in it.",
   takes: 'Takes a ChangeRequest that adds the host to its kitman.config.ts, so it cannot be chosen here.',
@@ -60,7 +62,12 @@ const levels = computed(() => {
       }
     })
 
-  return (run === undefined ? [] : [run, repository, ...wider]).map(level => ({ ...level, label: level.value }))
+  const offered = wider.some(({ value }) => value === unofferedRepository.value)
+
+  return (run === undefined ? [] : [run, ...(offered ? [] : [unofferedRepository]), ...wider]).map(level => ({
+    ...level,
+    label: level.value
+  }))
 })
 
 const chosen = ref<string>(networkHostReaches[0].answer)
