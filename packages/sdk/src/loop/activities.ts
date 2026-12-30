@@ -460,7 +460,7 @@ export const PipelineJob = Schema.Struct({
   name: Schema.String,
   status: Schema.Literals(['running', 'success', 'failed', 'skipped']),
   url: Schema.optional(Schema.String),
-  /** The redacted end of a failed job's log, at most 4000 characters, where the forge serves job logs. */
+  /** The redacted end of a failed job's log up to where it failed, at most 4000 characters unless its read says more, where the forge serves job logs. */
   logTail: Schema.optional(Schema.String)
 })
 
@@ -492,7 +492,7 @@ export const MergeQueue = Schema.Struct({
       /** The checks that failed in the queue; left out where none did or they could not be read. */
       failedChecks: Schema.optionalKey(Schema.Array(Schema.String)),
       /**
-       * For a read with `logs`: those checks, each with the end of its log. Left out where they could not be read, and
+       * For a read with `logs`: those checks, each with the end of its log, up to 12000 characters where few failed. Left out where they could not be read, and
        * by a Kitman from before it read them.
        */
       failedJobs: Schema.optionalKey(Schema.Array(PipelineJob)),

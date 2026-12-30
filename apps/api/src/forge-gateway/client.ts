@@ -1,5 +1,4 @@
 import { ForgeProviderError } from '@kitman/application'
-import { redactedOutputTail } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
 import * as Option from 'effect/Option'
@@ -42,6 +41,7 @@ import {
   type QueueRemoval,
   type QueueTarget
 } from './raw'
+import { jobLogTail } from './job-log'
 import { isSignedOff } from './sign-off'
 
 /** A ChangeRequest as the forge reports it, in Kitman's terms. */
@@ -717,22 +717,24 @@ export class ForgeClient {
     )
   }
 
-  /** The checks on commit `sha` that `wanted` takes, each failed CI job with the end of its log, as `pipeline` gives it. */
+  /**
+   * The checks on commit `sha` that `wanted` takes, each failed CI job with the end of its log, longer than `pipeline`
+   * gives it where few failed.
+   */
   checksWithLogs(sha: string, wanted: (check: CheckRecord) => boolean) {
     return Effect.andThen(requireVerb(this.provider, 'checks.list', 'reading checks'), () =>
       this.wholeChecks(() => this.provider.checks.list(this.repo, sha)).pipe(
-        Effect.flatMap(page =>
-          Effect.forEach(
-            page.items.filter(check => wanted(toCheck(check))),
-            check => this.withLogTail(check),
-            { concurrency: 4 }
-          )
-        )
+        Effect.flatMap(page => {
+          const checks = page.items.filter(check => wanted(toCheck(check)))
+          const maxChars = Math.min(12_000, Math.max(4_000, Math.floor(40_000 / checks.length)))
+
+          return Effect.forEach(checks, check => this.withLogTail(check, maxChars), { concurrency: 4 })
+        })
       )
     )
   }
 
-  private withLogTail(check: Check) {
+  private withLogTail(check: Check, maxChars?: number) {
     const logTail =
       check.state !== 'failure' || check.ref.type !== 'job' || !fullySupported(this.provider, 'ci.log')
         ? Effect.undefined
@@ -747,7 +749,7 @@ export class ForgeClient {
               })
               .then(log => new Response(log).text())
           ).pipe(
-            Effect.map(log => redactedOutputTail(log)),
+            Effect.map(log => jobLogTail(log, maxChars)),
             // A job whose log cannot be read is still reported, without a tail.
             Effect.orElseSucceed(() => undefined)
           )
