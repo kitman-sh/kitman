@@ -1046,6 +1046,44 @@ describe('verificationExecutor', () => {
             ['one', 'passed', 'one\n'],
             ['two', 'passed', 'two\n']
           ])
+          expect(yield* fs.readDirectory(checkout)).toEqual([])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      120_000
+    )
+
+    it.live(
+      'in real srt, two checks of one checkout started and ending together never lose shared placeholders across many runs',
+      ctx =>
+        Effect.gen(function* () {
+          const probed = yield* probeSandboxHost(yield* commandHostProbe)
+
+          if (process.platform !== 'linux' || !probed.backends.includes('srt')) return ctx.skip()
+          const fs = yield* FileSystem.FileSystem
+          const { runner } = yield* runnerState
+          const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-checkout-' })
+
+          const verify = (name: string) =>
+            runLocalChecks({
+              checkout,
+              checks: [{ name, command: `echo ${name}` }],
+              setup: undefined,
+              network: { hosts: [], privateHosts: [] },
+              secrets: {},
+              repositoryHost: undefined,
+              sandbox: { backend: 'srt', apiUrl: 'https://kitman.test', runner }
+            })
+
+          for (let attempt = 0; attempt < 10; attempt += 1) {
+            const ran = yield* Effect.all([verify(`one-${attempt}`), verify(`two-${attempt}`)], {
+              concurrency: 'unbounded'
+            })
+
+            expect(ran.flat().map(check => [check.name, check.status, check.outputTail])).toEqual([
+              [`one-${attempt}`, 'passed', `one-${attempt}\n`],
+              [`two-${attempt}`, 'passed', `two-${attempt}\n`]
+            ])
+            expect(yield* fs.readDirectory(checkout)).toEqual([])
+          }
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
       120_000
     )
