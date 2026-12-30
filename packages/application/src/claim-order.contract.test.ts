@@ -7,7 +7,7 @@ import type {
   RunnerCapabilities,
   RunnerVmWork
 } from '@kitman/core'
-import { createId, journalSuccess, queueWords, type RunDisplayState } from '@kitman/core'
+import { createId, journalSuccess, queueWords, type RunDisplayState, type DraftedAnswer } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
 import { agedUrgency, claimRankOf, compareClaimOrder, passedBoundAt, type ClaimTurn } from '@kitman/core/run-queue'
@@ -2819,7 +2819,7 @@ contract('Claiming the oldest Run first', () => {
     space: Effect.Success<typeof workspace>,
     runId: string,
     prompt: string,
-    answer?: { readonly value: string; readonly byDefault?: true },
+    answer?: { readonly value: string; readonly byDefault?: true; readonly drafted?: DraftedAnswer },
     options: { readonly program?: true; readonly freeText?: true; readonly pmTargetDate?: string } = {}
   ) =>
     Effect.gen(function* () {
@@ -2846,6 +2846,7 @@ contract('Claiming the oldest Run first', () => {
               status: 'answered',
               answerJson: {
                 value: answer.value,
+                ...(answer.drafted === undefined ? undefined : { drafted: answer.drafted }),
                 ...(answer.byDefault === true ? { byDefault: true } : { answeredByUserId: 'user-1' }),
                 answeredAt: hoursAgo(0).toISOString(),
                 idempotencyKey: id
@@ -2888,7 +2889,7 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
-  it.live('tells an answer in words apart from an option picked or a later target date', () =>
+  it.live('tells an answer in words apart from an option picked or drafted, or a later target date', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
       const build = yield* run(openRun(space, hoursAgo(1)))
@@ -2897,12 +2898,25 @@ contract('Claiming the oldest Run first', () => {
       yield* run(asked(space, build, 'Words?', { value: 'Both, github.com first' }, { freeText: true }))
       yield* run(asked(space, build, 'Picked?', { value: 'Leave Rune out' }, { freeText: true }))
       yield* run(
+        asked(
+          space,
+          build,
+          'Drafted?',
+          {
+            value: 'draft-1',
+            drafted: { optionId: 'draft-1', label: 'Mirror Rune', consequence: 'Kitman hosts a copy.' }
+          },
+          { freeText: true }
+        )
+      )
+      yield* run(
         asked(space, build, 'Deadline?', { value: '2027-02-01' }, { freeText: true, pmTargetDate: '2027-01-01' })
       )
 
       expect(yield* run(withStep(store => store.lineageAnswers(build)))).toEqual([
         { prompt: 'Words?', options: offered, answer: 'Both, github.com first', inWords: true },
         { prompt: 'Picked?', options: offered, answer: 'Leave Rune out' },
+        { prompt: 'Drafted?', options: offered, answer: 'Mirror Rune: Kitman hosts a copy.' },
         { prompt: 'Deadline?', options: offered, answer: '2027-02-01' }
       ])
     })

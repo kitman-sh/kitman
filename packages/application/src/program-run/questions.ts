@@ -1379,7 +1379,10 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                 answer: redactCredentials(
                   answer.drafted === undefined ? answerLabel(question, answer.value) : answerWords(answer)
                 ),
-                ...(row.options !== null && takesWords(row) && !row.options.includes(answer.value)
+                ...(answer.drafted === undefined &&
+                row.options !== null &&
+                takesWords(row) &&
+                !row.options.includes(answer.value)
                   ? { inWords: true as const }
                   : undefined),
                 ...(takenUnanswered(answer) ? { byDefault: true as const } : undefined)
