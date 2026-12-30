@@ -3311,7 +3311,7 @@ const stepAttempt =
                 : undefined)
             })
 
-      if (relay !== undefined) logins.tellThrough(relay.record([{ kind: 'login_removed' }]))
+      if (relay !== undefined) logins.tellThrough(relay.recordOnce({ kind: 'login_removed' }))
 
       let source: TranscriptSource | undefined
       let tokens: AttemptTokens | undefined
@@ -3652,7 +3652,7 @@ const stepAttempt =
               // One found from here on, as in the last checkpoint or the push, is told once that send is done.
               logins.tellThrough(
                 Effect.gen(function* () {
-                  yield* relay.record([{ kind: 'login_removed' }])
+                  yield* relay.recordOnce({ kind: 'login_removed' })
                   yield* Fiber.await(sending)
                   yield* relay.lastFlush
                 }).pipe(Effect.timeout('5 seconds'), Effect.ignore)

@@ -108,7 +108,7 @@ import {
 } from './step-secrets'
 import { secretReference } from '@kitman/core/secret'
 import { withStepHerdrCore } from './step-herdr-core'
-import { StepProcesses, stepProcessEnvironment, type StepProcessesValue } from './step-processes'
+import { StepProcesses, stepProcessEnvironment, type StepMemoryWatch, type StepProcessesValue } from './step-processes'
 import { reservedSecretRefusal } from './reserved-secrets'
 import { threadBudgetEnvironment } from './thread-budget'
 
@@ -1774,6 +1774,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       return Result.succeed(promptTurn)
     })
 
+    // Stays undefined for an agent taken again: it runs in an Environment, outside this machine's scopes.
+    let memory: StepMemoryWatch | undefined
+
     /** Launches the agent and gives it its brief, in the turn it returns; how the attempt ended where that failed. */
     const briefed = Effect.gen(function* () {
       const first = yield* firstStatus
@@ -1834,7 +1837,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
       const watchMemory = options.stepProcesses.watchMemory(request.runnerId, attempt.id)
       // Before the brief, so that what runs by then is the Harness.
-      let memory = yield* watchMemory
+      memory = yield* watchMemory
 
       const firstSettleMs = yield* options.paneSettleMs
       const sentFirst = yield* deliver(briefTries, first.success.turn, firstSettleMs)

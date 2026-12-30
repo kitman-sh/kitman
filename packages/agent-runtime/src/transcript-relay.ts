@@ -1214,9 +1214,9 @@ export const transcriptRelay = (input: {
     }).pipe(Effect.uninterruptible, inTurn)
 
   const isRecorded = (event: AgentEvent) => {
-    const recorded = encodeUnknownJsonStringSync(event)
+    const recorded = [...own, ...ownUnsent].map(entry => encodeUnknownJsonStringSync(entry.event))
 
-    return [...own, ...ownUnsent].some(entry => encodeUnknownJsonStringSync(entry.event) === recorded)
+    return sendable([event]).every(sent => recorded.includes(encodeUnknownJsonStringSync(sent)))
   }
 
   /** Records each host the session's Environment was refused, the first time it is given. */
