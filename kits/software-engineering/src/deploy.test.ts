@@ -969,7 +969,7 @@ describe('deploy', () => {
             comparisons: { 'guard/compare': comparison() },
             releaseBuilds: {
               'built/release-digests': {
-                platforms: [...bothPlatforms],
+                platforms: [...bothPlatforms, 'linux/amd64'],
                 tagCommit: commit,
                 release: { commit },
                 digests: {}
@@ -1181,7 +1181,8 @@ describe('deploy', () => {
             tag: 'v1.4.0',
             target: 'production',
             previous: 'v1.3.2',
-            reason: expect.stringMatching(/linux\/arm64.*error: missing libfoo/su)
+            reason:
+              'Image build failed for linux/arm64, so v1.4.0 was not deployed: exited with exit code 1: compiling...\nerror: missing libfoo'
           })
           expect(run.commandLaunches.map(launch => launch.step)).toEqual([
             'built/build:linux/amd64',

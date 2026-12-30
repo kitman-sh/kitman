@@ -228,7 +228,7 @@ const buildPlatform = (tag: string, revision: string, platform: BuildPlatform) =
         return {
           platform,
           ok: false as const,
-          reason: `${platform} exited with exit code ${result.exitCode}${tail === '' ? '' : `: ${tail}`}`
+          reason: `exited with exit code ${result.exitCode}${tail === '' ? '' : `: ${tail}`}`
         }
       }
 
@@ -255,7 +255,9 @@ export const built = step('built', {
 
       if (read.configError !== undefined) return new BuiltImages({ digests: read.digests, unchecked: read.configError })
 
-      if (read.platforms.length === 0) return new BuiltImages({ digests: read.digests })
+      const platforms = [...new Set(read.platforms)]
+
+      if (platforms.length === 0) return new BuiltImages({ digests: read.digests })
 
       if (read.release === undefined)
         return new NotBuilt({
@@ -274,7 +276,7 @@ export const built = step('built', {
           reason: `${tag} now names ${read.tagCommit}, not its Release's commit ${commit}, so nothing was built or deployed; cut a new tag.`
         })
 
-      const missing = read.platforms.filter(platform => read.digests[platform] === undefined)
+      const missing = platforms.filter(platform => read.digests[platform] === undefined)
 
       if (missing.length === 0) return new BuiltImages({ digests: read.digests })
 
@@ -288,13 +290,19 @@ export const built = step('built', {
           !result.ok
       )
 
-      if (failures.length > 0)
+      if (failures.length > 0) {
+        const [only] = failures
+
         return new NotBuilt({
-          reason: `Image build failed for ${failures.map(({ platform }) => platform).join(', ')}, so ${tag} was not deployed: ${failures.map(({ reason }) => reason).join('; ')}`
+          reason:
+            failures.length === 1 && only !== undefined
+              ? `Image build failed for ${only.platform}, so ${tag} was not deployed: ${only.reason}`
+              : `Image build failed for ${failures.map(({ platform }) => platform).join(', ')}, so ${tag} was not deployed: ${failures.map(({ platform, reason }) => `${platform}: ${reason}`).join('; ')}`
         })
+      }
 
       const after = yield* releaseBuild('release-digests:built', { tag })
-      const stillMissing = read.platforms.filter(platform => after.digests[platform] === undefined)
+      const stillMissing = platforms.filter(platform => after.digests[platform] === undefined)
 
       if (stillMissing.length > 0)
         return new NotBuilt({

@@ -1760,7 +1760,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                 ...runFileVariables(`${scratchPath(place.number)}/files`, call.fileVariables),
                 ...Object.fromEntries(
                   Object.entries(call.fileVariables ?? {})
-                    .filter(([, name]) => call.inputFiles !== undefined && name in call.inputFiles)
+                    .filter(([, name]) => call.inputFiles !== undefined && Object.hasOwn(call.inputFiles, name))
                     .map(([variable, name]) => [variable, `${inputFilesPath}/${name}`])
                 ),
                 TMPDIR: `${scratchPath(place.number)}/tmp`
