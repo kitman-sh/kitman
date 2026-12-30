@@ -32,7 +32,7 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import type { Notifications } from '@kitman/tasks/application'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -1613,6 +1613,78 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
           'the Mission is completed'
         )
       })
+    )
+
+    it.effect('refuses a forged/suffixed startKey and a pm-mission starter belonging to a different Mission', () =>
+      Effect.gen(function* () {
+        const forged = yield* setupCompletingMerge()
+
+        yield* inDb(db =>
+          db
+            .update(runs)
+            .set({
+              startKey: `owner:other-user:spoofed:pm-release:${forged.missionId}:${forged.repoBindingId}:${head}`
+            })
+            .where(eq(runs.id, forged.runId))
+        )
+        expectRefused(
+          yield* tagWith(forged.lease, { revision: head }),
+          host.published.length,
+          'the Mission is completed'
+        )
+
+        const wrongMission = yield* setupCompletingMerge()
+        const otherMissionId = yield* missionOf({ status: 'active' })
+
+        yield* inDb(db =>
+          db
+            .update(runs)
+            .set({
+              contextJson: sql`jsonb_set(${runs.contextJson}, '{mission}', ${JSON.stringify({ id: otherMissionId, name: 'Other' })}::jsonb)`
+            })
+            .where(eq(runs.id, wrongMission.pmId))
+        )
+        expectRefused(
+          yield* tagWith(wrongMission.lease, { revision: head }),
+          host.published.length,
+          'the Mission is completed'
+        )
+      })
+    )
+
+    it.effect(
+      'closes the grant when store.stop cancels the completing-merge pm:release or when pm-mission exits with none',
+      () =>
+        Effect.gen(function* () {
+          const stopped = yield* setupCompletingMerge()
+
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(stopped.runId, 'Canceled by operator')))
+
+          const [closedStopped] = yield* inDb(db =>
+            db.select().from(missionDeliveryGrants).where(eq(missionDeliveryGrants.id, stopped.grantId))
+          )
+
+          expect(closedStopped).toMatchObject({ revokedByUserId: null, revokedReason: 'The Mission ended' })
+          expect(closedStopped?.revokedAt).not.toBeNull()
+
+          // pm-mission ending with no unsettled pm:release closes the grant immediately.
+          const noRelease = yield* setupCompletingMerge()
+
+          yield* inDb(db =>
+            db
+              .update(runs)
+              .set({ status: 'canceled', completedAt: toDate(wallClockMillis()) })
+              .where(eq(runs.id, noRelease.runId))
+          )
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(noRelease.pmId, 'PM drained and exited')))
+
+          const [closedByPm] = yield* inDb(db =>
+            db.select().from(missionDeliveryGrants).where(eq(missionDeliveryGrants.id, noRelease.grantId))
+          )
+
+          expect(closedByPm).toMatchObject({ revokedByUserId: null, revokedReason: 'The Mission ended' })
+          expect(closedByPm?.revokedAt).not.toBeNull()
+        })
     )
 
     it.effect('refuses immediately when the completed Mission is canceled, or the grant is revoked or expired', () =>

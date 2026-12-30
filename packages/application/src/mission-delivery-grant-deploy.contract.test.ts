@@ -1636,7 +1636,12 @@ contract('deploys under a Mission delivery grant', () => {
         const deploying = yield* deployOf(at)
 
         yield* below(deploying.runId, at.publisherId)
-        yield* inDb(db => db.update(missions).set({ status: 'completed' }).where(eq(missions.id, at.missionId)))
+        yield* inDb(db =>
+          db
+            .update(missions)
+            .set({ status: 'completed', releaseTrigger: 'manual' })
+            .where(eq(missions.id, at.missionId))
+        )
 
         return { ...at, grantId, deploying, revision }
       })
@@ -1708,6 +1713,43 @@ contract('deploys under a Mission delivery grant', () => {
         const expired = yield* setupCompletingDeploy({ expiresAt: ago(1) })
 
         yield* expectRefused(expired.deploying, { target: 'staging' }, "the Mission's delivery grant has expired")
+      })
+    )
+
+    it.effect('refuses a deploy with a wrong tag, missing tag, or wrong repository, and closes on store.stop', () =>
+      Effect.gen(function* () {
+        const at = yield* setupCompletingDeploy()
+
+        // Wrong tag (v0.9.0 was not published by publisherId).
+        yield* expectRefused(
+          at.deploying,
+          { tag: 'v0.9.0', target: 'staging', step: 'run/wrong-tag' },
+          'the Mission is completed'
+        )
+
+        // Empty tag.
+        yield* expectRefused(
+          at.deploying,
+          { tag: '', target: 'staging', step: 'run/empty-tag' },
+          'the Mission is completed'
+        )
+
+        // Wrong repository.
+        const otherRepo = yield* repositoryOf(['staging'])
+        const wrongRepoDeploy = yield* deployOf({ repoBindingId: otherRepo, missionId: at.missionId })
+
+        yield* below(wrongRepoDeploy.runId, at.publisherId)
+        yield* expectRefused(wrongRepoDeploy, { target: 'staging' }, 'the Mission is completed')
+
+        // Stopping the parent pm:release closes the grant immediately.
+        yield* inStore(store => store.stop(at.publisherId, 'Canceled by operator'))
+
+        const [closed] = yield* inDb(db =>
+          db.select().from(missionDeliveryGrants).where(eq(missionDeliveryGrants.id, at.grantId))
+        )
+
+        expect(closed).toMatchObject({ revokedByUserId: null, revokedReason: 'The Mission ended' })
+        expect(closed?.revokedAt).not.toBeNull()
       })
     )
   })

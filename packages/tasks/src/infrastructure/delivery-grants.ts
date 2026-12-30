@@ -18,6 +18,7 @@ import { and, desc, eq, inArray, isNull, notExists, notInArray, sql, type SQL } 
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { currentDate } from '../application/clock'
 import type { MissionRepository } from '../application'
 import { MissionDeliveryGrant, MissionDeliveryGrantAct, MissionId, UserId } from '../domain'
 import { TasksDb } from './db'
@@ -89,6 +90,8 @@ export const makeDeliveryGrants = Effect.gen(function* () {
         ),
     hasPendingCompletingRelease: projectId =>
       Effect.gen(function* () {
+        const now = yield* currentDate
+
         const [grant] = yield* db
           .select({ id: missionDeliveryGrants.id, workspaceId: missionDeliveryGrants.workspaceId })
           .from(missionDeliveryGrants)
@@ -96,6 +99,7 @@ export const makeDeliveryGrants = Effect.gen(function* () {
             and(
               eq(missionDeliveryGrants.missionId, projectId),
               isNull(missionDeliveryGrants.revokedAt),
+              sql`(${missionDeliveryGrants.expiresAt} IS NULL OR ${missionDeliveryGrants.expiresAt} > ${now.toISOString()}::timestamptz)`,
               inArray(missionDeliveryGrants.ceiling, ['tag', 'deploy'])
             )
           )
@@ -124,6 +128,28 @@ export const makeDeliveryGrants = Effect.gen(function* () {
           .limit(1)
 
         if (pendingRun !== undefined) return true
+
+        // Only keep the grant open for an unreleased merge when an active pm-mission exists to drain it.
+        const [activePm] = yield* db
+          .select({ id: runs.id })
+          .from(runs)
+          .where(
+            and(
+              eq(runs.workspaceId, grant.workspaceId),
+              eq(runs.loopId, 'pm-mission'),
+              notInArray(runs.status, ['completed', 'failed', 'canceled', 'expired']),
+              sql`(
+                ${runs.contextJson}->'mission'->>'id' = ${projectId}
+                OR EXISTS (
+                  SELECT 1 FROM ${missions}
+                  WHERE ${missions.id} = ${projectId} AND ${missions.pmChildRunId} = ${runs.id}
+                )
+              )`
+            )
+          )
+          .limit(1)
+
+        if (activePm === undefined) return false
 
         const [unreleasedMerge] = yield* db
           .select({ id: changeRequests.id })

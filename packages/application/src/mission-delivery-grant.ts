@@ -19,7 +19,9 @@ import {
   runVerifications,
   stepAttempts,
   tasks,
-  visions
+  teamDeliverySettings,
+  visions,
+  workspaceReleaseSettings
 } from '@kitman/db'
 import { and, asc, desc, eq, gte, inArray, isNull, lte, notExists, notInArray, type SQL, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -32,6 +34,7 @@ import { runningOn } from './deploy-records'
 import { type DeliverySettings, deliverySettingsIn, scopedTaskIdsIn } from './delivery-settings'
 import { DeliveryGrantRequired } from './errors'
 import { deployTargetRead, isDeployVerification } from './named-deploys'
+import { deliveryOwnerOf } from './notifications'
 import type { Transaction } from './program-journal'
 import { decodeCatchUp } from './program-run/forge-effects'
 import { deliveriesOnto, mergeRevisionsOf, releasedRevisionsIn, resolveReleaseTriggerIn } from './release-trigger'
@@ -179,7 +182,7 @@ export type CompletedMissionGrantScope =
   | {
       readonly kind: 'release_run'
       readonly run: RunRow
-      readonly act?: 'tag' | 'deploy' | undefined
+      readonly act?: 'tag' | 'deploy' | 'deploy_plan' | undefined
       readonly repoBindingId?: string | undefined
       readonly revision?: string | undefined
       readonly tag?: string | undefined
@@ -207,6 +210,15 @@ const completingMergeOfIn = (
       .innerJoin(changeRequestTasks, eq(changeRequestTasks.changeRequestId, changeRequests.id))
       .innerJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
       .innerJoin(repoBindings, eq(repoBindings.id, changeRequests.repoBindingId))
+      .innerJoin(missions, eq(missions.id, tasks.missionId))
+      .leftJoin(
+        teamDeliverySettings,
+        and(
+          eq(teamDeliverySettings.workspaceId, missions.workspaceId),
+          eq(teamDeliverySettings.teamId, sql`COALESCE(${changeRequests.teamId}, ${tasks.teamId})`)
+        )
+      )
+      .leftJoin(workspaceReleaseSettings, eq(workspaceReleaseSettings.workspaceId, missions.workspaceId))
       .where(
         and(
           linked,
@@ -216,7 +228,8 @@ const completingMergeOfIn = (
           eq(changeRequests.status, 'merged'),
           isNull(changeRequests.revertedAt),
           eq(changeRequests.targetBranch, repoBindings.defaultTargetBranch),
-          sql`lower(${changeRequests.mergeRevision}) = ${revision.toLowerCase()}`
+          sql`lower(${changeRequests.mergeRevision}) = ${revision.toLowerCase()}`,
+          sql`COALESCE(${missions.releaseTrigger}, ${teamDeliverySettings.releaseTrigger}, ${workspaceReleaseSettings.releaseTrigger}) = 'manual'`
         )
       )
       .limit(1)
@@ -232,6 +245,7 @@ const completingMergeOfIn = (
           eq(events.eventType, 'mission.land_merged'),
           eq(events.sourceKind, 'domain'),
           sql`${events.correlationJson}->>'missionId' = ${missionId}`,
+          sql`${events.payloadJson}->>'releaseTrigger' = 'manual'`,
           sql`${events.payloadJson}->>'repoBindingId' = ${repoBindingId}`,
           sql`lower(${events.payloadJson}->>'revision') = ${revision.toLowerCase()}`,
           sql`COALESCE(${events.payloadJson}->>'alreadyReleased', 'false') = 'false'`
@@ -253,6 +267,15 @@ const hasUnreleasedCompletingMergeIn = (
       .innerJoin(changeRequestTasks, eq(changeRequestTasks.changeRequestId, changeRequests.id))
       .innerJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
       .innerJoin(repoBindings, eq(repoBindings.id, changeRequests.repoBindingId))
+      .innerJoin(missions, eq(missions.id, tasks.missionId))
+      .leftJoin(
+        teamDeliverySettings,
+        and(
+          eq(teamDeliverySettings.workspaceId, missions.workspaceId),
+          eq(teamDeliverySettings.teamId, sql`COALESCE(${changeRequests.teamId}, ${tasks.teamId})`)
+        )
+      )
+      .leftJoin(workspaceReleaseSettings, eq(workspaceReleaseSettings.workspaceId, missions.workspaceId))
       .where(
         and(
           linked,
@@ -262,6 +285,7 @@ const hasUnreleasedCompletingMergeIn = (
           isNull(changeRequests.revertedAt),
           sql`${changeRequests.mergeRevision} IS NOT NULL AND ${changeRequests.mergeRevision} <> ''`,
           eq(changeRequests.targetBranch, repoBindings.defaultTargetBranch),
+          sql`COALESCE(${missions.releaseTrigger}, ${teamDeliverySettings.releaseTrigger}, ${workspaceReleaseSettings.releaseTrigger}) = 'manual'`,
           notExists(
             tx
               .select({ id: releases.id })
@@ -322,7 +346,7 @@ const isCompletingMergeReleaseIn = (
     readonly workspaceId: string
     readonly missionId: string
     readonly releaseRun: RunRow
-    readonly act?: 'tag' | 'deploy' | undefined
+    readonly act?: 'tag' | 'deploy' | 'deploy_plan' | undefined
     readonly repoBindingId?: string | undefined
     readonly revision?: string | undefined
     readonly tag?: string | undefined
@@ -334,7 +358,8 @@ const isCompletingMergeReleaseIn = (
       releaseRun.loopId !== 'release' ||
       releaseRun.purpose !== pmReleasePurpose ||
       terminalRunStatusSet.has(releaseRun.status) ||
-      releaseRun.startedByRunId === null
+      releaseRun.startedByRunId === null ||
+      releaseRun.startKey === null
     )
       return false
 
@@ -344,12 +369,8 @@ const isCompletingMergeReleaseIn = (
 
     if (repoBindingId === undefined || repoBindingId === '' || revision === undefined || revision === '') return false
 
-    const expectedKeySuffix = `:pm-release:${missionId}:${repoBindingId}:${revision}`
-
-    if (releaseRun.startKey === null || !releaseRun.startKey.endsWith(expectedKeySuffix)) return false
-
     const [starter] = yield* tx
-      .select({ id: runs.id })
+      .select()
       .from(runs)
       .where(
         and(eq(runs.id, releaseRun.startedByRunId), eq(runs.workspaceId, workspaceId), eq(runs.loopId, 'pm-mission'))
@@ -358,10 +379,28 @@ const isCompletingMergeReleaseIn = (
 
     if (starter === undefined) return false
 
+    if ((yield* runSubjectsIn(tx, starter)).missionId !== missionId) return false
+
+    const owner = deliveryOwnerOf(starter)
+
+    if (owner === undefined) return false
+
+    if (releaseRun.startKey !== `owner:${owner}:pm-release:${missionId}:${repoBindingId}:${revision}`) return false
+
     if (act === 'tag') {
       if (requestedRepo !== repoBindingId || !sameRevision(requestedRevision, revision)) return false
     } else if (act === 'deploy') {
-      if (requestedRepo !== undefined && requestedRepo !== repoBindingId) return false
+      if (requestedRepo !== repoBindingId || requestedTag === undefined || requestedTag === '') return false
+
+      const [published] = yield* tx
+        .select({ runId: releases.runId })
+        .from(releases)
+        .where(and(eq(releases.repoBindingId, repoBindingId), eq(releases.tag, requestedTag)))
+        .limit(1)
+
+      if (published?.runId !== releaseRun.id) return false
+    } else if (act === 'deploy_plan') {
+      if (requestedRepo !== repoBindingId) return false
 
       if (requestedTag !== undefined && requestedTag !== '') {
         const [published] = yield* tx
@@ -372,6 +411,8 @@ const isCompletingMergeReleaseIn = (
 
         if (published?.runId !== releaseRun.id) return false
       }
+    } else {
+      return false
     }
 
     return yield* completingMergeOfIn(tx, { workspaceId, missionId, repoBindingId, revision })
@@ -405,10 +446,29 @@ const completedScopeAllowedIn = (
   })
 }
 
+const repoBindingOfRun = (run: RunRow) => {
+  const input = inputOf(run)
+
+  return run.repoBindingId ?? (RuntimeType.isString(input.repoBindingId) ? input.repoBindingId : undefined)
+}
+
+const tagOfRun = (run: RunRow) => {
+  const { tag } = inputOf(run)
+
+  return RuntimeType.isString(tag) && tag.trim() !== '' ? tag.trim() : undefined
+}
+
 /** The `CompletedMissionGrantScope` for a Run reading grant context (e.g. a Release or its child Deploy). */
 export const completedScopeForRunIn = (tx: Transaction, run: RunRow) =>
   Effect.gen(function* () {
-    if (run.loopId === 'release') return { kind: 'release_run', run } as const
+    if (run.loopId === 'release')
+      return {
+        kind: 'release_run',
+        run,
+        act: 'deploy_plan',
+        repoBindingId: repoBindingOfRun(run),
+        tag: tagOfRun(run)
+      } as const
 
     if (run.loopId !== 'deploy' || run.parentRunId === null) return undefined
 
@@ -418,7 +478,15 @@ export const completedScopeForRunIn = (tx: Transaction, run: RunRow) =>
       .where(and(eq(runs.id, run.parentRunId), eq(runs.workspaceId, run.workspaceId), eq(runs.loopId, 'release')))
       .limit(1)
 
-    return parent === undefined ? undefined : ({ kind: 'release_run', run: parent, act: 'deploy' } as const)
+    return parent === undefined
+      ? undefined
+      : ({
+          kind: 'release_run',
+          run: parent,
+          act: 'deploy',
+          repoBindingId: repoBindingOfRun(run),
+          tag: tagOfRun(run)
+        } as const)
   })
 
 const completedScopeForRequestIn = (
@@ -498,21 +566,25 @@ export const liveDeliveryGrantIn = (
   })
 
 /**
- * Closes a `completed` Mission's still-unrevoked delivery grant when a `pm:release` Run ends and no other `pm:release`
- * Run for the Mission remains unsettled. Explicit revocations are preserved because only `revokedAt IS NULL` is updated.
+ * Closes a `completed` Mission's still-unrevoked delivery grant when a `pm:release` Run or `pm-mission` Run ends and no
+ * other `pm:release` Run for the Mission remains unsettled. Explicit revocations are preserved because only
+ * `revokedAt IS NULL` is updated.
  */
-export const closeCompletedMissionGrantIfDoneIn = (tx: Transaction, releaseRun: RunRow, at: Date) =>
+export const closeCompletedMissionGrantIfDoneIn = (tx: Transaction, settledRun: RunRow, at: Date) =>
   Effect.gen(function* () {
-    if (releaseRun.loopId !== 'release' || releaseRun.purpose !== pmReleasePurpose) return
+    const isPmRelease = settledRun.loopId === 'release' && settledRun.purpose === pmReleasePurpose
+    const isPmMission = settledRun.loopId === 'pm-mission'
 
-    const { missionId } = yield* runSubjectsIn(tx, releaseRun)
+    if (!isPmRelease && !isPmMission) return
+
+    const { missionId } = yield* runSubjectsIn(tx, settledRun)
 
     if (missionId === undefined) return
 
     const [mission] = yield* tx
       .select({ status: missions.status })
       .from(missions)
-      .where(and(eq(missions.id, missionId), eq(missions.workspaceId, releaseRun.workspaceId)))
+      .where(and(eq(missions.id, missionId), eq(missions.workspaceId, settledRun.workspaceId)))
       .limit(1)
 
     if (mission?.status !== 'completed') return
@@ -522,11 +594,11 @@ export const closeCompletedMissionGrantIfDoneIn = (tx: Transaction, releaseRun: 
       .from(runs)
       .where(
         and(
-          eq(runs.workspaceId, releaseRun.workspaceId),
+          eq(runs.workspaceId, settledRun.workspaceId),
           eq(runs.loopId, 'release'),
           eq(runs.purpose, pmReleasePurpose),
           notInArray(runs.status, [...terminalRunStatuses]),
-          sql`${runs.id} <> ${releaseRun.id}`,
+          sql`${runs.id} <> ${settledRun.id}`,
           sql`(
             ${runs.contextJson}->'mission'->>'id' = ${missionId}
             OR EXISTS (
@@ -545,7 +617,7 @@ export const closeCompletedMissionGrantIfDoneIn = (tx: Transaction, releaseRun: 
       .set({ revokedAt: at, revokedByUserId: null, revokedReason: missionEndedReason })
       .where(
         and(
-          eq(missionDeliveryGrants.workspaceId, releaseRun.workspaceId),
+          eq(missionDeliveryGrants.workspaceId, settledRun.workspaceId),
           eq(missionDeliveryGrants.missionId, missionId),
           isNull(missionDeliveryGrants.revokedAt)
         )
@@ -1562,7 +1634,16 @@ export const deployGrantNeededIn = (
 
     if (allowed.kind !== 'needs_grant') return undefined
 
-    const completedScope = yield* completedScopeForRequestIn(tx, request)
+    const completedScope =
+      run.loopId === 'release'
+        ? ({
+            kind: 'release_run',
+            run,
+            act: 'deploy_plan',
+            repoBindingId,
+            tag: tagOfRun(run)
+          } as const)
+        : yield* completedScopeForRequestIn(tx, request)
 
     return yield* liveDeliveryGrantIn(tx, {
       workspaceId: run.workspaceId,

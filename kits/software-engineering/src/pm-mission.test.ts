@@ -2557,7 +2557,8 @@ describe('pm-mission and a merge into the default branch under a manual release 
       recordedEvents: [],
       hostSteps: {
         'events:1': { events: [done, merged], cursor: merged.sequence },
-        [`landed:${done.sequence}`]: { events: [merged], cursor: merged.sequence },
+        // `after` is already `merged.sequence`, so Postgres returns no rows on the drain read.
+        [`landed:${done.sequence}`]: { events: [], cursor: merged.sequence },
         [`mission:${merged.sequence}`]: {
           ...mission({ status: 'completed' }),
           deliveryGrant: deployGrant('staging'),
