@@ -12,6 +12,7 @@ import {
   nextEvents,
   pauseChild,
   proposal,
+  proposalRepliedEvent,
   questionSettledEvent,
   type PmMission,
   type RecordedEvent,
@@ -37,7 +38,7 @@ import { pmAnswerOf, pmAsk } from './pm-ask'
 import { hostFailureOf, hostOutages } from './pm-host-outage'
 import pmMission, { type Decided, startReadyGate, steeredTurn } from './pm-mission'
 import { planProgress } from './pm-plan-progress'
-import { proposeMissions } from './pm-proposals'
+import { answerProposalReply, proposeMissions } from './pm-proposals'
 import { clipped } from './pm-reason'
 import {
   failedDriverOf,
@@ -85,6 +86,7 @@ export const pmEventTypes = [
   'run.failed',
   'run.partial',
   questionSettledEvent,
+  proposalRepliedEvent,
   runSettledEvent
 ] as const
 
@@ -710,6 +712,8 @@ export default defineLoop({
         })
 
       const planning = new Map<string, Accepted>()
+      /** How many replies this PM Run has answered on each Proposal, which names the next reply Step. */
+      const proposalReplies = new Map<string, number>()
 
       /** How many times this PM Run planned each Mission, which names the Steps of the next. */
       const plans = new Map<string, number>()
@@ -1192,6 +1196,20 @@ export default defineLoop({
                 yield* startPlan(accepted, `plan:${accepted.missionId}:${questionId}`, about, event.occurredAt)
 
               return
+            }
+
+            case proposalRepliedEvent: {
+              if (visionId === undefined || text(data.visionId) !== visionId) return
+
+              const proposalId = text(data.proposalId)
+
+              if (proposalId === undefined) return
+
+              const next = (proposalReplies.get(proposalId) ?? 0) + 1
+
+              proposalReplies.set(proposalId, next)
+
+              return yield* answerProposalReply(visionId, proposalId, next, event.occurredAt)
             }
 
             case runSettledEvent: {

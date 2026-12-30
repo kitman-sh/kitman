@@ -1,3 +1,4 @@
+import { proposalRepliedEvent } from '@kitman/core/event-reads'
 import { MissionProposalDiff } from '@kitman/core/proposal'
 import {
   VisionRecordMeasure,
@@ -8,6 +9,8 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { defineStep } from './host-step'
+
+export { proposalRepliedEvent }
 
 export { VisionRecordKinds, type VisionRecordKind } from '@kitman/core/vision-record'
 
@@ -113,6 +116,43 @@ export const WithdrawMissionProposalStep = defineStep({
   double: ({ proposalId }) => Effect.succeed({ proposalId, withdrawn: true })
 })
 
+export const ProposalCommentEntry = Schema.Struct({
+  id: Schema.String,
+  author: Schema.Literals(['person', 'asker']),
+  words: Schema.String,
+  createdAt: Schema.String
+})
+
+export type ProposalCommentEntry = typeof ProposalCommentEntry.Type
+
+export const ProposalComments = Schema.Struct({
+  proposalId: Schema.String,
+  comments: Schema.Array(ProposalCommentEntry)
+})
+
+export type ProposalComments = typeof ProposalComments.Type
+
+export const ProposalCommentsStep = defineStep({
+  id: 'proposalComments',
+  kind: 'proposal_comments',
+  capability: undefined,
+  request: Schema.Struct({ proposalId: Schema.String }),
+  result: ProposalComments,
+  double: ({ proposalId }) => Effect.succeed({ proposalId, comments: [] })
+})
+
+export const ReplyToProposalStep = defineStep({
+  id: 'replyToProposal',
+  kind: 'reply_to_proposal',
+  capability: undefined,
+  request: Schema.Struct({
+    proposalId: Schema.String,
+    words: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))
+  }),
+  result: Schema.Struct({ commentId: Schema.String, proposalId: Schema.String }),
+  double: ({ proposalId }, step) => Effect.succeed({ commentId: `comment:${step}`, proposalId })
+})
+
 /**
  * Reads what the Vision's PM shapes from: `since` is when the last shape its PM recorded read it. Only the Vision's
  * current PM Run may, while its Delivery Owner is in the Workspace and can see the Vision; any other fails with
@@ -148,3 +188,10 @@ export const reviseMissionProposal = (
 /** Withdraws an open mission Proposal its Vision's PM filed, with `reason`; the same authority as revising it. */
 export const withdrawMissionProposal = (name: string, visionId: string, proposalId: string, reason: string) =>
   WithdrawMissionProposalStep.step(name, { visionId, proposalId, reason })
+
+/** Reads the comments on an open mission Proposal this Run authored, oldest first; another Run's fails with `NotYourProposal`. */
+export const proposalComments = (name: string, proposalId: string) => ProposalCommentsStep.step(name, { proposalId })
+
+/** Posts a comment authored by this Run's PM on an open mission Proposal it authored; another Run's fails with `NotYourProposal` and a decided one with `proposal_not_open`. */
+export const replyToProposal = (name: string, proposalId: string, words: string) =>
+  ReplyToProposalStep.step(name, { proposalId, words })

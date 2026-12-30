@@ -34,7 +34,8 @@ export {
   verify,
   type VisitRecord,
   waitFor,
-  WaitTimedOut
+  WaitTimedOut,
+  withProposalWriting
 } from './steps'
 
 export {
@@ -411,6 +412,13 @@ export {
   RecordProposalRoundStep,
   withdrawMissionProposal,
   WithdrawMissionProposalStep,
+  ProposalCommentEntry,
+  ProposalComments,
+  proposalComments,
+  ProposalCommentsStep,
+  proposalRepliedEvent,
+  replyToProposal,
+  ReplyToProposalStep,
   ConversationMemory,
   ConversationPm,
   MissionConversation,

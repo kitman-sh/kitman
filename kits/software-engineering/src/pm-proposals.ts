@@ -1,13 +1,17 @@
 import {
   action,
   type ActionSubjectType,
+  proposalComments,
+  type ProposalCommentEntry,
   proposeMission,
+  replyToProposal,
   reviseMissionProposal,
   proposalGrounds,
   type ProposalGrounds,
   recordProposalRound,
   type VisionRecordKind,
-  withdrawMissionProposal
+  withdrawMissionProposal,
+  withProposalWriting
 } from '@kitman-sh/sdk/loop'
 import type { PmCause, PmFact } from '@kitman/core'
 import * as Effect from 'effect/Effect'
@@ -46,6 +50,19 @@ export const RankedMissions = Schema.Struct({
 })
 
 export type RankedMissions = typeof RankedMissions.Type
+
+export const ProposalReplyOutput = Schema.Struct({
+  words: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)).annotate({
+    description: 'Your reply to the person in the Proposal conversation.'
+  }),
+  revise: Schema.optionalKey(Schema.Struct(ProposedFields)).annotate({
+    description: 'Revised Mission fields when your reply changes the Proposal.'
+  })
+})
+
+export type ProposalReplyOutput = typeof ProposalReplyOutput.Type
+
+export const proposalCouldNotAnswerWords = 'The PM could not answer this reply.'
 
 /**
  * The most characters each part that grows with the Vision takes. With the fixed text they stay under 60,000: a tenth of
@@ -234,7 +251,7 @@ export const proposalPrompt = (grounds: ProposalGrounds, reason: string) => {
   ].join('\n\n')
 }
 
-const missionOf = (entry: typeof NewMission.Type | typeof ReviseMission.Type) => ({
+const missionOf = (entry: Omit<typeof NewMission.Type, '_tag'>) => ({
   name: entry.name,
   promise: entry.promise,
   scope: entry.scope,
@@ -243,6 +260,181 @@ const missionOf = (entry: typeof NewMission.Type | typeof ReviseMission.Type) =>
   rank: entry.rank,
   teamId: entry.teamId
 })
+
+/**
+ * The proposal reply Step's prompt: the Proposal's current revision, its comments, the Vision's measures and
+ * `proposalGrounds`.
+ */
+export const proposalReplyPrompt = (
+  grounds: ProposalGrounds,
+  current: ProposalGrounds['proposals'][number],
+  comments: readonly ProposalCommentEntry[]
+) => {
+  const { vision } = grounds
+  const since = grounds.since === undefined ? 'so far' : `since ${grounds.since}`
+
+  return [
+    `Answer a person's reply on mission Proposal ${current.proposalId} (revision ${current.revision}) for Vision ${vision.name} (${vision.id}).`,
+    '## Current revision',
+    '```json',
+    JSON.stringify(current, null, 2),
+    '```',
+    '## Comments',
+    comments.length === 0
+      ? 'None.'
+      : comments.map(comment => `- ${comment.author === 'person' ? 'Person' : 'PM'}: ${comment.words}`).join('\n'),
+    '## Description',
+    descriptionOf(vision),
+    '## Measures',
+    grounds.measures.length === 0 ? 'It has no measures.' : listOf('measures', grounds.measures.map(measureLine)),
+    '## Missions',
+    grounds.missions.length === 0
+      ? 'It has no Missions.'
+      : listOf(
+          'missions',
+          grounds.missions.map(({ id, name, status, promise }) => ({
+            id,
+            text: `${name} (${id}), ${status}${promise === undefined ? '' : `: ${promise}`}`
+          }))
+        ),
+    '## Open mission Proposals',
+    grounds.proposals.length === 0 ? 'None.' : jsonOf(grounds.proposals),
+    '## Teams',
+    grounds.teams.length === 0
+      ? 'No Team you can name.'
+      : `Name one of these as teamId:\n${listOf(
+          'teams',
+          grounds.teams.map(({ id, name }) => ({ id, text: `${name} (${id})` }))
+        )}`,
+    ...(grounds.record === undefined ? [] : ['## Record', totalsOf(grounds.record, since)]),
+    '## Answer',
+    [
+      'Reply directly to the latest comment in `words`.',
+      'If your reply changes the Proposal, set `revise` to the complete revised Mission fields (`name`, `promise`, `scope`, `rationale`, `measureIds`, `rank`, `teamId`).'
+    ].join('\n')
+  ].join('\n\n')
+}
+
+const notOwnOrClosed: ReadonlySet<string> = new Set(['NotYourProposal', 'proposal_not_open'])
+
+/**
+ * Answers one `proposal.replied` Event for a mission Proposal this PM Run authored: reads its comments and grounds,
+ * runs `proposal_reply:<proposalId>:<replyNumber>` while recording `decision.asker_writing` for the Proposal's ref,
+ * applies any `revise` via `reviseMissionProposal`, and posts `words` (or a fallback message when the Step fails) with
+ * `replyToProposal`. A failure never fails the PM Run.
+ */
+export const answerProposalReply = (visionId: string, proposalId: string, replyNumber: number, at?: string) =>
+  Effect.gen(function* () {
+    const proposal = { type: 'proposal', id: proposalId } as const
+    const key = `${proposalId}:${replyNumber}`
+    const replyStep = `proposal_reply:${key}`
+
+    const journal = (
+      name: string,
+      fact: PmFact,
+      { why, kind = fact.kind }: { readonly why?: string; readonly kind?: string } = {}
+    ) =>
+      action(name, {
+        v: 1,
+        kind,
+        subject: proposal,
+        fact,
+        ...(why === undefined ? undefined : { reason: why }),
+        ...(at === undefined ? undefined : { at })
+      })
+
+    const postFallback = () =>
+      replyToProposal(`reply_to_proposal:${key}`, proposalId, proposalCouldNotAnswerWords).pipe(
+        Effect.catchTag('StepFailed', () => Effect.void)
+      )
+
+    const commentsRead = yield* proposalComments(`proposal_comments:${key}`, proposalId).pipe(
+      Effect.catchTag('StepFailed', failed => Effect.succeed(failed))
+    )
+
+    if (!('comments' in commentsRead)) {
+      if (commentsRead.code !== undefined && notOwnOrClosed.has(commentsRead.code)) return
+
+      yield* postFallback()
+
+      return
+    }
+
+    const grounds = yield* proposalGrounds(`proposal_reply_context:${key}`, visionId).pipe(
+      Effect.asSome,
+      Effect.catchTag('StepFailed', () => Effect.succeedNone)
+    )
+
+    if (Option.isNone(grounds)) {
+      yield* postFallback()
+
+      return
+    }
+
+    const read = grounds.value
+
+    if (read.vision.status !== 'active') return
+
+    const current = read.proposals.find(open => open.proposalId === proposalId)
+
+    if (current === undefined) return
+
+    const answered = yield* withProposalWriting(
+      replyStep,
+      proposalId,
+      pm(replyStep, {
+        prompt: proposalReplyPrompt(read, current, commentsRead.comments),
+        output: ProposalReplyOutput
+      })
+    ).pipe(
+      Effect.asSome,
+      Effect.catchTags({
+        StepFailed: () => Effect.succeedNone,
+        OutputInvalid: () => Effect.succeedNone
+      })
+    )
+
+    if (Option.isNone(answered)) {
+      yield* postFallback()
+
+      return
+    }
+
+    const { words, revise } = answered.value
+
+    if (revise !== undefined) {
+      const reviseStep = `revise:${proposalId}:reply:${replyNumber}`
+
+      yield* reviseMissionProposal(reviseStep, visionId, proposalId, missionOf(revise)).pipe(
+        Effect.andThen(
+          journal(
+            `revised:${proposalId}:reply:${replyNumber}`,
+            { kind: 'revised', proposalId, name: revise.name, rank: revise.rank },
+            { why: revise.rationale }
+          )
+        ),
+        Effect.catchTag('StepFailed', failed =>
+          journal(`refused:${reviseStep}`, {
+            kind: 'refused',
+            visionId,
+            proposalId,
+            cause: { kind: 'refused', detail: failed.reason }
+          })
+        )
+      )
+    }
+
+    yield* replyToProposal(`reply_to_proposal:${key}`, proposalId, words).pipe(
+      Effect.catchTag('StepFailed', failed =>
+        journal(`refused:reply_to_proposal:${key}`, {
+          kind: 'refused',
+          visionId,
+          proposalId,
+          cause: { kind: 'refused', detail: failed.reason }
+        })
+      )
+    )
+  })
 
 /**
  * One shape of the Vision, journaled under `key`: it reads what to shape from and, while the Vision is active and has

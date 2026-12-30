@@ -31,6 +31,8 @@ import {
   ProposeMissionStep,
   ReviseMissionProposalStep,
   WithdrawMissionProposalStep,
+  ProposalCommentsStep,
+  ReplyToProposalStep,
   RecordProposalRoundStep,
   NarrowTaskStep,
   ProposeLessonStep,
@@ -515,6 +517,14 @@ export const hostStepHandlersFor = ({
     withdrawMissionProposal: (request, { lease, options }) =>
       Effect.flatMap(checked(WithdrawMissionProposalStep.request, request), withdrawn =>
         journal(options.clientId, lease, store => store.withdrawMissionProposal(lease, withdrawn))
+      ),
+    proposalComments: (request, { lease, options }) =>
+      Effect.flatMap(checked(ProposalCommentsStep.request, request), read =>
+        journal(options.clientId, lease, store => store.proposalComments(lease, read))
+      ),
+    replyToProposal: (request, { lease, options }) =>
+      Effect.flatMap(checked(ReplyToProposalStep.request, request), reply =>
+        journal(options.clientId, lease, store => store.replyToProposal(lease, reply))
       ),
     recordProposalRound: (request, { lease, options }) =>
       Effect.flatMap(checked(RecordProposalRoundStep.request, request), round =>
