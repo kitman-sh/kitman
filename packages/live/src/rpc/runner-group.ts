@@ -398,6 +398,8 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   /**
    * A short-lived credential for git transfers of the repository of a Work Unit the Runner holds, with no more access
    * than `purpose` needs; none when no connection reaches the repository's host, and the Runner's own git auth is used.
+   * For `agent`, only of an agent Step: a token that reads the repository and comments there, or a failure where the
+   * forge can make none as narrow and no person entered one.
    * With `repository`, for that one of the command's `CommandRepositories`: a token for it alone, or a failure.
    */
   Rpc.make('ForgeAccess', {
@@ -599,6 +601,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       steers: Schema.optionalKey(Schema.Literal('leave')),
       /** The branch whose head the Runner merges into the checkout before the agent starts. */
       mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+      /** The Runner drops a merge an agent would have to settle, and starts none. */
+      leavesConflicts: Schema.optionalKey(Schema.Literal(true)),
       /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
       applyChange: Schema.optionalKey(
         Schema.Struct({ changeRequestId: Schema.String, revert: Schema.optionalKey(Schema.Boolean) })

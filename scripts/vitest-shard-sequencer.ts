@@ -8,9 +8,12 @@ export const DEFAULT_FILE_WEIGHT = 2.6
  * imports: from 4 CI runs of 2026-12-29 with six workers on 4 processors, the hosts' speeds evened out. Taken while the
  * processors are full, they count a file that computes for more than one that waits. Only files whose tests took 1.5
  * seconds or more are here. Those off by over 4 seconds in 775 shards of 2026-12-30 have the time they took there.
+ * Files added since have the time of the merge queue round they landed in.
  * Keys are repo-relative POSIX paths matching `toRelativePosixPath(config.root, spec.moduleId)`.
  */
 export const FILE_DURATION_SECONDS = {
+  'apps/cli/src/runner-removal.kept.test.ts': 74,
+  'apps/cli/src/runner-removal.test.ts': 71.6,
   'packages/agent-runtime/src/verification-executor.checks.test.ts': 65.6,
   'apps/cli/src/runner-start.environments.ended.test.ts': 59.3,
   'packages/agent-runtime/src/verification-executor.postgres.test.ts': 56.9,
@@ -38,6 +41,7 @@ export const FILE_DURATION_SECONDS = {
   'apps/cli/src/runner-start.host-problems.test.ts': 36.8,
   'packages/agent-runtime/src/environment-work.test.ts': 36.5,
   'packages/agent-runtime/src/environment-snapshots.test.ts': 36.1,
+  'apps/cli/src/pair.test.ts': 35,
   'packages/agent-runtime/src/transcript-relay.test.ts': 34.6,
   'packages/agent-runtime/src/agent-step-executor.refused-push.test.ts': 33.9,
   'packages/agent-runtime/src/check-environment.secrets.test.ts': 33.5,
@@ -77,6 +81,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/sdk/src/build/build.test.ts': 16.1,
   'packages/agent-runtime/src/program-process.test.ts': 15.7,
   'apps/api/src/index.test.ts': 15.5,
+  'packages/agent-runtime/src/verification-executor.profile-change.test.ts': 15.5,
   'apps/web/app/components/MarkdownText.nuxt.test.ts': 15.4,
   'packages/tasks/src/catalog-measures.contract.test.ts': 14.8,
   'apps/api/src/persons-own-agent.real-postgres.test.ts': 14.5,
@@ -97,6 +102,8 @@ export const FILE_DURATION_SECONDS = {
   'apps/web/app/components/runs/RunFileViewer.nuxt.test.ts': 11.3,
   'apps/cli/src/commands.test.ts': 11.1,
   'apps/cli/src/tui/app.test.ts': 11,
+  'packages/db/src/catalog-measures-migration.test.ts': 10.9,
+  'packages/application/src/network-host-requests.contract.test.ts': 10.7,
   'apps/api/src/main-thread-watch.test.ts': 10.5,
   'apps/web/app/components/tasks/TaskPage.nuxt.test.ts': 10.5,
   'packages/application/src/npm-registry.test.ts': 10.5,
@@ -110,6 +117,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/application/src/program-run/follow-up.contract.test.ts': 10.2,
   'packages/agent-runtime/src/compiled-helper-scripts.test.ts': 10.1,
   'packages/agent-runtime/src/verification-executor.part-of.test.ts': 10,
+  'packages/db/src/event-wait-kind-migration.test.ts': 9.8,
   'packages/agent-runtime/src/materialization-plan.test.ts': 9.6,
   'packages/agent-runtime/src/verification-executor.refused-push.test.ts': 9.6,
   'apps/api/src/routes/team-tasks.test.ts': 9.5,
@@ -132,6 +140,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/agent-runtime/src/command.test.ts': 8.4,
   'apps/api/src/runner-workspace-attachment.real-postgres.test.ts': 8.2,
   'packages/application/src/program-run/split-off.contract.test.ts': 8.2,
+  'packages/application/src/deliveries.migration.contract.test.ts': 8.2,
   'apps/web/app/components/RunnerSavedStatus.nuxt.test.ts': 8.1,
   'apps/web/app/components/settings/AuditLog.nuxt.test.ts': 8.1,
   'packages/agent-runtime/src/conflict-resolution.test.ts': 8.1,

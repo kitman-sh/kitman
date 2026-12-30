@@ -5,6 +5,7 @@ import * as Schema from 'effect/Schema'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- srt's filter callback runs outside Effect, in srt-step's plain process
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { egressAllowed } from './egress-proxy'
+import { gitlabAgentRefusal, isGitlabComment } from './gitlab-agent-requests'
 
 /** What the proxy swaps a reference for, and where it may. */
 export type SecretRegistryEntry = {
@@ -12,7 +13,13 @@ export type SecretRegistryEntry = {
   readonly hosts: readonly string[]
   /** The image repository of a registry that it is for: it is swapped in pushes to it and pulls from it alone. */
   readonly repository?: string
+  /** What it is held to there, where its value may do more: `gitlab_agent` reads, fetches and writes plain comments. */
+  readonly use?: SecretUse
 }
+
+export const SecretUse = Schema.Literal('gitlab_agent')
+
+export type SecretUse = typeof SecretUse.Type
 
 /** The references a Step holds, by reference. One removed is revoked: the proxy refuses it from then on. */
 export type SecretRegistry = Readonly<Record<string, SecretRegistryEntry>>
@@ -28,6 +35,8 @@ export type SecretRequest = {
   /** The path and query as the client sent them. */
   readonly target: string
   readonly scheme: 'http' | 'https'
+  /** Only for a request that `isDecidedByBody`, and left out where it was not read whole, which refuses it. */
+  readonly body?: Uint8Array
 }
 
 export type SecretDecision =
@@ -162,13 +171,24 @@ const swapped = (value: string, registry: SecretRegistry) => {
     : `Basic ${Buffer.from(replaceSecretReferences(basic, swap)).toString('base64')}`
 }
 
+/** Whether `decideSecretRequest` needs the body of `request`. */
+export const isDecidedByBody = (request: SecretRequest, readRegistry: () => SecretRegistry | undefined) => {
+  if (!isGitlabComment(request)) return false
+  const references = request.headers.flatMap(([, value]) => referencesInHeader(value))
+
+  if (references.length === 0) return false
+  const registry = readRegistry()
+
+  return references.some(reference => registry?.[reference]?.use === 'gitlab_agent')
+}
+
 /**
  * Swaps each reference in a request's headers for its value where the request goes to one of that Secret's hosts over
  * HTTPS, and refuses the whole request otherwise: a reference that is unknown or revoked, sent to another host, sent in
  * the clear, written into the URL, sent to an endpoint that would answer it with a new token, or, for one of an image
  * repository, sent for anything but a push to it or a pull from it, or anywhere but as the Bearer token of
- * `Authorization`. A request with no reference passes untouched. A body is never read or changed, so a reference
- * written there stays a reference.
+ * `Authorization`, or, for one with a `use`, sent for anything else. A request with no reference passes untouched. A
+ * body is never changed, so a reference written there stays a reference.
  */
 export const decideSecretRequest = (
   request: SecretRequest,
@@ -209,11 +229,13 @@ export const decideSecretRequest = (
             ? 'A reference is swapped only over HTTPS.'
             : !egressAllowed(entry.hosts, request.host, request.port)
               ? `The Secret may be sent only to ${entry.hosts.join(', ')}.`
-              : entry.repository === undefined
-                ? undefined
-                : isBearerAlone(reference, carrying)
-                  ? outsideRepository(request, entry.repository)
-                  : `The reference of ${entry.repository} is swapped only as the Bearer token of an Authorization header.`
+              : entry.use === 'gitlab_agent'
+                ? gitlabAgentRefusal(request)
+                : entry.repository === undefined
+                  ? undefined
+                  : isBearerAlone(reference, carrying)
+                    ? outsideRepository(request, entry.repository)
+                    : `The reference of ${entry.repository} is swapped only as the Bearer token of an Authorization header.`
 
       return reason === undefined ? [] : [{ reference, host: request.host, reason }]
     })
@@ -246,7 +268,8 @@ const Registry = Schema.Record(
   Schema.Struct({
     value: Schema.String,
     hosts: Schema.Array(Schema.String),
-    repository: Schema.optionalKey(Schema.String)
+    repository: Schema.optionalKey(Schema.String),
+    use: Schema.optionalKey(SecretUse)
   })
 )
 

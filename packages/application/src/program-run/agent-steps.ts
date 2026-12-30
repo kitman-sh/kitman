@@ -23,6 +23,7 @@ import {
   type StepNeeds,
   type BoundaryChange,
   type CatchUp,
+  type UnsettledSync,
   type AttemptTokens,
   type HarnessHold,
   type HarnessHoldReason,
@@ -221,6 +222,8 @@ export interface AgentStepsStore {
       readonly timeoutMillis?: number
       /** The branch whose head the Runner merges into the checkout before the agent starts. */
       readonly mergeTarget?: string
+      /** The Runner drops a merge an agent would have to settle, and starts none. */
+      readonly leavesConflicts?: true
       /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
       readonly applyChange?: { readonly changeRequestId: string; readonly revert?: boolean }
       /** The agent may ask nobody: its every Question is refused with NeedsDecision, failing the Step. */
@@ -365,6 +368,8 @@ export interface AgentStepsStore {
           readonly syncedTarget?: string
           /** How a base sync's merge went when it had nothing to settle. */
           readonly cleanSync?: 'up_to_date' | 'merged'
+          /** What the Runner dropped a base sync's merge for, when the Step leaves conflicts. */
+          readonly unsettledSync?: UnsettledSync
           /** What an `applyChange` Step's Runner did to the branch. */
           readonly appliedChange?: RunnerAppliedChange
           readonly tokens?: AttemptTokens
@@ -908,6 +913,7 @@ export const agentStepsStore = ({
               ? undefined
               : { timeoutMillis: launch.timeoutMillis, ...carriedBudget(earlier?.launchJson ?? null) }),
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
+            ...(launch.leavesConflicts === undefined ? undefined : { leavesConflicts: launch.leavesConflicts }),
             ...(applyChange === undefined ? undefined : { applyChange })
           },
           createdAt: now,
@@ -1570,7 +1576,7 @@ export const agentStepsStore = ({
           // The Runner runs no agent for a base sync whose merge needed none, nor for a change it applied cleanly or
           // found already there, so no Output is submitted.
           const ranNoAgent =
-            (baseSync && outcome.cleanSync !== undefined) ||
+            (baseSync && (outcome.cleanSync !== undefined || outcome.unsettledSync !== undefined)) ||
             (changeApply && outcome.appliedChange !== undefined && appliedWithoutAgent(outcome.appliedChange))
 
           const submitted = attempt.submittedOutputJson ?? (ranNoAgent ? {} : null)
@@ -1603,7 +1609,10 @@ export const agentStepsStore = ({
                 : changeApply
                   ? withApplyReport(submitted, outcome.appliedChange)
                   : submitted,
-              ...(outcome.revision === undefined ? undefined : { revision: outcome.revision }),
+              // A dropped merge pushed nothing, so the next Step starts from the branch as the forge has it by then.
+              ...(outcome.revision === undefined || outcome.unsettledSync !== undefined
+                ? undefined
+                : { revision: outcome.revision }),
               ...(outcome.boundary === undefined ? undefined : { boundary: outcome.boundary })
             },
             now
@@ -1623,21 +1632,24 @@ const withSyncReport = (
     readonly catchUp?: CatchUp
     readonly syncedTarget?: string
     readonly cleanSync?: 'up_to_date' | 'merged'
+    readonly unsettledSync?: UnsettledSync
     readonly revision?: string
   }
 ): JsonValue => {
   if (!RuntimeType.isJsonObject(output)) return output
   const { catchUp: _claimed, base: _claimedBase, head: _claimedHead, ...answered } = output
 
-  const clean =
-    runner.cleanSync === undefined
-      ? answered
-      : runner.cleanSync === 'up_to_date'
-        ? { status: 'up_to_date' }
-        : { status: 'merged', settled: [] }
+  const withoutAgent =
+    runner.unsettledSync !== undefined
+      ? { status: 'unsettled', files: [...runner.unsettledSync.files], reason: runner.unsettledSync.reason }
+      : runner.cleanSync === undefined
+        ? undefined
+        : runner.cleanSync === 'up_to_date'
+          ? { status: 'up_to_date' }
+          : { status: 'merged', settled: [] }
 
   return {
-    ...clean,
+    ...(withoutAgent ?? answered),
     ...(runner.catchUp === undefined ? undefined : { catchUp: runner.catchUp }),
     ...(runner.syncedTarget === undefined ? undefined : { base: runner.syncedTarget }),
     ...(runner.revision === undefined ? undefined : { head: runner.revision })

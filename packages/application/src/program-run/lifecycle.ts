@@ -15,6 +15,7 @@ import { storableText } from '@kitman/core/json'
 import { awaitsRetry, JournalChildFailed, journalFailure } from '@kitman/core/run-journal'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
+import { unconfirmedStepOf } from '@kitman/core/unconfirmed-clock'
 import {
   kitVersions,
   questions,
@@ -43,6 +44,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import { buildEndedIn } from '../catalog-measures'
+import { branchesWaitedFor } from '../branch-sync-records'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
 import { readyAfterRunIn } from '../change-request-ready-after'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -485,8 +487,22 @@ export const lifecycleStore = ({
       for (const question of open)
         add(question.runId, { kind: 'question', name: question.stepKey, questionId: question.id })
 
-      for (const clock of clocks)
-        add(clock.runId, { kind: 'clock', name: clock.name, firesAt: clock.firesAt.toISOString() })
+      const behind = yield* branchesWaitedFor(
+        db,
+        reader,
+        clocks.flatMap(clock => (unconfirmedStepOf(clock.name) === undefined ? [] : [clock.runId]))
+      )
+
+      for (const clock of clocks) {
+        const branch = unconfirmedStepOf(clock.name) === undefined ? undefined : behind.get(clock.runId)
+
+        add(clock.runId, {
+          kind: 'clock',
+          name: clock.name,
+          firesAt: clock.firesAt.toISOString(),
+          ...(branch === undefined ? undefined : { behind: branch })
+        })
+      }
 
       for (const wait of waits)
         add(wait.runId, {

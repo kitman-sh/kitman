@@ -26,6 +26,7 @@ import {
   type AgentBackendOutcome,
   type AgentBackendRequest
 } from './agent-backend'
+import type { AgentForgeAccess } from './agent-forge'
 import {
   AgentStepFailure,
   failed,
@@ -816,23 +817,34 @@ const runnerLogin = (adapter: HarnessAdapter, secrets: Readonly<Record<string, s
     }
   })
 
-/** What Egress swaps for a Step in an Environment: its own Secrets, and the Runner's key unless one of them is a key. */
+/**
+ * What Egress swaps for a Step in an Environment: its own Secrets, the token of its forge, and the Runner's key unless
+ * one of the Secrets is a key.
+ */
 const environmentSecrets = (
   secrets: Readonly<Record<string, string>>,
-  { references, registry }: ReturnType<typeof secretReferences>
+  { references, registry }: ReturnType<typeof secretReferences>,
+  forge: AgentForgeAccess | undefined
 ) =>
   Effect.gen(function* () {
     const key = claudeKeyVariable in secrets ? undefined : yield* optionalEnv(claudeKeyVariable)
     const reference = secretReference(runnerSecretOwner, claudeKeyVariable)
 
     const held = yield* environmentSecretRegistry(
-      key === undefined
-        ? registry
-        : { ...registry, [reference]: { value: key, hosts: providerKeyHosts.get(claudeKeyVariable) ?? [] } },
+      {
+        ...registry,
+        ...(forge === undefined ? undefined : { [forge.reference]: forge.entry }),
+        ...(key === undefined
+          ? undefined
+          : { [reference]: { value: key, hosts: providerKeyHosts.get(claudeKeyVariable) ?? [] } })
+      },
       references
     )
 
-    return { ...held, login: key === undefined ? {} : { [claudeKeyVariable]: reference } }
+    return {
+      ...held,
+      variables: { ...forge?.env, ...(key === undefined ? undefined : { [claudeKeyVariable]: reference }) }
+    }
   })
 
 const openedEnvironment = (
@@ -851,7 +863,8 @@ const openedEnvironment = (
       request.launch.session?.configDir ??
       (yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-harness-' }).pipe(Effect.orDie))
 
-    const secrets = yield* environmentSecrets(request.launch.secrets ?? {}, referenced)
+    const forge = request.launch.session?.forge
+    const secrets = yield* environmentSecrets(request.launch.secrets ?? {}, referenced, forge)
     const openedAt = yield* Clock.currentTimeMillis
 
     const environment = yield* openStepEnvironment(environments, {
@@ -866,11 +879,13 @@ const openedEnvironment = (
       launch: { ...request.launch, secrets: referenced.references }
     })
 
+    if (forge !== undefined) yield* Effect.forkScoped(forge.renewing(secrets.hold))
+
     return {
       ...environment,
       hostConfigDir,
-      /** The Runner's key for Claude Code, as the reference it is swapped for. */
-      login: secrets.login,
+      /** The Runner's key for Claude Code, and how its forge is reached, each with the reference it is swapped for. */
+      references: secrets.variables,
       registry: secrets,
       /**
        * One that was parked had its earlier refusals recorded by the attempt that they were of; an agent at work may have
@@ -1002,7 +1017,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       adapter,
       workspace,
       configDir,
-      environment: { ...environment?.login, ...agent.secrets, ...launch.env, ...mcp.env },
+      environment: { ...environment?.references, ...agent.secrets, ...launch.env, ...mcp.env },
       hosts: [
         ...kitMcpHosts(kitSetup),
         ...(yield* carriedProviderHosts(launch)),

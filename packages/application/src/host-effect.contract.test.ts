@@ -54,6 +54,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
+import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
 import * as ChangeRequestTasks from './change-request-tasks'
 import { KitmanDb, KitmanDbLive, type KitmanDbValue } from './db'
@@ -3818,6 +3819,168 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         })
       })
   )
+
+  it.effect("never hands a Run its Mission's integration branch without the default branch's recent work", () =>
+    Effect.gen(function* () {
+      const missionId = `${id}-behind-mission`
+      const missionTaskId = `${id}-behind-task`
+      const branch = 'integration/behind'
+      const defaultHead = host.branches.get('main') ?? 'main-1'
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db
+            .insert(projects)
+            .values({ id: missionId, workspaceId, name: 'Behind', status: 'active', targetBranch: branch })
+          yield* seedTask(db, {
+            id: missionTaskId,
+            workspaceId,
+            teamId: `${id}-team`,
+            key: 'ENG',
+            number: 1709,
+            title: 'Work on a branch left behind'
+          })
+          yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, missionTaskId))
+        })
+      )
+
+      host.parents.set('behind-work', [defaultHead])
+      host.parents.set('main-recent', [defaultHead])
+      host.branches.set(branch, 'behind-work')
+      host.branches.set('main', 'main-recent')
+
+      yield* Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(planner, { taskId: missionTaskId }))
+
+        // The Step may also hold the Run back until the branch is synced, so only a revision it hands over is judged.
+        const handed = yield* run(
+          Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease, undefined, true)).pipe(Effect.option)
+        )
+
+        const lacking = Option.toArray(handed).filter(({ revision }) => !host.descends(revision, 'main-recent'))
+
+        expect(lacking).toEqual([])
+      }).pipe(Effect.ensuring(Effect.sync(() => host.branches.set('main', defaultHead))))
+    })
+  )
+
+  describe("work that starts from a Mission's branch its base has moved past", () => {
+    let number = 1710
+
+    /** An active Mission whose branch lacks the default branch's work, with a Task in it. */
+    const leftBehind = (branch: string, taskTarget?: string) =>
+      Effect.gen(function* () {
+        const missionId = createId()
+        const missionTaskId = createId()
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db
+              .insert(projects)
+              .values({ id: missionId, workspaceId, name: branch, status: 'active', targetBranch: branch })
+            yield* seedTask(db, {
+              id: missionTaskId,
+              workspaceId,
+              teamId,
+              key: 'ENG',
+              number: ++number,
+              title: 'Work on a branch left behind'
+            })
+            yield* db
+              .update(tasks)
+              .set({ missionId, ...(taskTarget === undefined ? undefined : { targetBranch: taskTarget }) })
+              .where(eq(tasks.id, missionTaskId))
+          })
+        )
+
+        host.branches.set(branch, `${branch}-old`)
+
+        return missionTaskId
+      })
+
+    const start = (lease: ProgramLease, repository?: string, base?: boolean) =>
+      run(
+        Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease, repository, base)).pipe(Effect.result)
+      )
+
+    const held = (branch: string, base: string) => ({
+      failure: { message: expect.stringContaining(`${branch} is behind ${base}`) }
+    })
+
+    it.effect('holds a Run given the branch as `branch` until it is up to date', () =>
+      Effect.gen(function* () {
+        const branch = 'integration/given'
+        yield* leftBehind(branch)
+        const { lease } = yield* run(orchestrate(builder, { input: { branch } }))
+
+        expect(yield* start(lease, undefined, true)).toMatchObject(held(branch, 'main'))
+
+        host.parents.set('given-synced', [`${branch}-old`, host.branches.get('main') ?? ''])
+        host.branches.set(branch, 'given-synced')
+
+        expect(yield* start(lease, undefined, true)).toMatchObject({ success: { branch, revision: 'given-synced' } })
+      })
+    )
+
+    it.effect("makes no plan's integration branch from it, in its own repository or another", () =>
+      Effect.gen(function* () {
+        const branch = 'integration/planned'
+        const other = `${id}-target-behind-repo`
+        const missionTaskId = yield* leftBehind(branch)
+        host.branches.set('trunk', 'trunk-1')
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(repoBindings).values({
+              id: other,
+              workspaceId,
+              teamId,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: `acme-${id}`,
+              name: 'behind-web',
+              defaultTargetBranch: 'trunk',
+              createdAt: toDate(wallClockMillis()),
+              updatedAt: toDate(wallClockMillis())
+            })
+          )
+        )
+
+        const { lease } = yield* run(orchestrate(planner, { taskId: missionTaskId }))
+        const given = yield* run(orchestrate(planner, { input: { branch } }))
+
+        expect(yield* start(lease)).toMatchObject(held(branch, 'main'))
+        expect(yield* start(lease, other)).toMatchObject(held(branch, 'trunk'))
+        expect(yield* start(given.lease)).toMatchObject(held(branch, 'main'))
+        expect([...host.branches.keys()].filter(name => name.includes(given.runId))).toEqual([])
+
+        host.parents.set('planned-synced', [
+          `${branch}-old`,
+          host.branches.get('main') ?? '',
+          host.branches.get('trunk') ?? ''
+        ])
+        host.branches.set(branch, 'planned-synced')
+
+        expect(yield* start(lease, other)).toMatchObject({ success: { revision: 'planned-synced' } })
+      })
+    )
+
+    it.effect("holds no Run that starts from its Task's own branch, such as a maintenance line", () =>
+      Effect.gen(function* () {
+        const missionTaskId = yield* leftBehind('integration/unrelated', 'release/1.x')
+        host.branches.set('release/1.x', 'maintained-1')
+        const { lease } = yield* run(orchestrate(planner, { taskId: missionTaskId }))
+
+        expect(yield* start(lease, undefined, true)).toMatchObject({
+          success: { branch: 'release/1.x', revision: 'maintained-1' }
+        })
+      })
+    )
+  })
 
   it.effect("integrates a taskless plan's other repositories on its Mission's target branch, made there first", () =>
     Effect.gen(function* () {

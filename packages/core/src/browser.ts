@@ -121,6 +121,7 @@ export { baseBranchLayerWords, isBranchName } from './target-branch'
 export { changeRequestReference, releaseDeployState, releaseTasks } from './release'
 
 export {
+  branchSyncWords,
   deliveryStateWords,
   missionBranchWords,
   releasePlanDeployWords,
@@ -129,6 +130,7 @@ export {
 } from './mission-delivery'
 
 export type {
+  BranchSyncState,
   DeliveryState,
   MissionDelivery,
   MissionReleasePlan,

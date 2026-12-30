@@ -796,6 +796,29 @@ describe('runBanner', () => {
     })
   })
 
+  test('says a running Run waits until its base branch has the default branch’s recent work', () => {
+    const behind = { branch: 'integration/inbox', base: 'master', runId: 'run-7' }
+
+    expect(
+      runBanner(
+        shownAs('running', {
+          waiting: [
+            {
+              kind: 'clock',
+              name: 'kitman:target-branch/unconfirmed/2',
+              firesAt: '2026-12-29T09:16:23.000Z',
+              behind
+            }
+          ]
+        })
+      )
+    ).toEqual({
+      kind: 'queued',
+      title: 'Waiting for its branch',
+      items: ['Waiting until Kitman takes master into integration/inbox, in Run run-7']
+    })
+  })
+
   test('shows nothing beyond the header for a queued Run with no place yet, running, succeeded and stopped', () => {
     const quiet: readonly RunDisplayState[] = ['queued', 'running', 'succeeded', 'stopped']
 

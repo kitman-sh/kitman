@@ -11,6 +11,7 @@ import {
   type AttemptTokens,
   type AgentStepWorkUnit,
   type ForgeAccessPurpose,
+  type ForgeTransferPurpose,
   type HeldConstraints,
   type ProfileConstraints,
   type ProjectPlatform,
@@ -56,6 +57,7 @@ import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
 import * as Semaphore from 'effect/Semaphore'
 import { homedir } from 'node:os'
+import { type AgentForgeAccess, agentForge } from './agent-forge'
 import { catchUpReport } from './catch-up'
 import {
   checkoutTree,
@@ -319,7 +321,7 @@ export type GitCredential = { readonly username: string; readonly password: stri
 /** Kitman's credential for a RepoBinding's transfer; without one the Runner's own git auth reaches the remote. */
 export type GitCredentials = (
   repoBinding: RepoBinding,
-  purpose: ForgeAccessPurpose
+  purpose: ForgeTransferPurpose
 ) => Effect.Effect<GitCredential | undefined, Error>
 
 /** Kitman's credential for the repository of a Work Unit this Runner holds, for `purpose` alone. */
@@ -462,7 +464,7 @@ export const runCheckouts = (
   const seededByWorktree = new Map<string, SeedWorktreeResult>()
 
   /** Kitman's credential for one transfer; undefined when it issues none or can't be reached. */
-  const issuedCredential = (repoBinding: RepoBinding, purpose: ForgeAccessPurpose) =>
+  const issuedCredential = (repoBinding: RepoBinding, purpose: ForgeTransferPurpose) =>
     credentials === undefined
       ? Effect.undefined
       : credentials(repoBinding, purpose).pipe(
@@ -476,7 +478,7 @@ export const runCheckouts = (
         )
 
   /** The binding's remote, with a credential asked for each transfer: a long Step outlives an hour-long token. */
-  const remote = (repoBinding: RepoBinding, purpose: ForgeAccessPurpose) =>
+  const remote = (repoBinding: RepoBinding, purpose: ForgeTransferPurpose) =>
     Effect.gen(function* () {
       const credential = yield* issuedCredential(repoBinding, purpose)
       const { url, env } = gitRemote(repoBinding, credential)
@@ -564,7 +566,7 @@ export const runCheckouts = (
     }).pipe(inCloneOf(repoBinding))
 
   /** What a transfer of the binding's for `purpose` reaches its remote with, asked for just before it. */
-  const transferAccess = (repoBinding: RepoBinding | undefined, purpose: ForgeAccessPurpose) =>
+  const transferAccess = (repoBinding: RepoBinding | undefined, purpose: ForgeTransferPurpose) =>
     repoBinding === undefined
       ? Effect.succeed<TransferAccess>({ env: Effect.succeed({}) })
       : Effect.map(remote(repoBinding, purpose), ({ access }) => access)
@@ -1173,7 +1175,7 @@ export const pushWork = (
   step: string,
   shared: boolean,
   signOff: boolean,
-  transferAccess: (purpose: ForgeAccessPurpose) => Effect.Effect<TransferAccess, Error>,
+  transferAccess: (purpose: ForgeTransferPurpose) => Effect.Effect<TransferAccess, Error>,
   logins: Pick<LoginGuard, 'requireCleanCommits'> = loginGuard()
 ) =>
   Effect.gen(function* () {
@@ -1403,6 +1405,8 @@ export type StepSession = {
   readonly parkedIn?: ParkedStep
   /** What people sent an agent at work there while no Runner was. */
   readonly steers?: readonly string[]
+  /** How the agent reaches its repository's forge; only one in an Environment does. */
+  readonly forge?: AgentForgeAccess
 }
 
 /** A session with what its attempt runs in, whatever its Runner runs new Steps in meanwhile. */
@@ -2906,6 +2910,23 @@ const stepAttempt =
       if (merge?.clean !== undefined && afterMergeFailed === undefined && work.branch !== undefined && !isWorking)
         return yield* deliver(work.branch)
 
+      if (merge !== undefined && work.leavesConflicts === true) {
+        const git = gitAt(worktree)
+
+        yield* backToHead(git)
+        yield* git('reset', '--hard', '--quiet', merge.from)
+
+        return {
+          status: 'completed',
+          revision: merge.from,
+          syncedTarget: merge.target,
+          unsettledSync: {
+            files: [...merge.conflicted],
+            reason: redactCredentials(afterMergeFailed ?? merge.note).slice(0, 4_000)
+          }
+        } satisfies WorkUnitOutcome
+      }
+
       const mergeNote =
         merge === undefined ? [] : [afterMergeFailed === undefined ? merge.note : `${merge.note}\n${afterMergeFailed}`]
 
@@ -2939,10 +2960,22 @@ const stepAttempt =
 
       const backend = parkedIn === undefined ? sandboxOf(agentWork) : 'vm'
 
+      const { forgeAccess } = input
+
+      const forge =
+        backend !== 'vm' || forgeAccess === undefined || repoBinding === undefined || work.brief.toolless === true
+          ? undefined
+          : yield* agentForge(
+              repoBinding,
+              Effect.suspend(() => forgeAccess(work, 'agent')),
+              agentWork
+            )
+
       // An agent that carries on where it was has had the notes of its workspace.
       const notes = [
         ...(work.resumeNotes ?? []),
         ...constraintsNote,
+        ...(forge === undefined ? [] : [forge.note]),
         ...(parkedIn === undefined ? [...mergeNote, ...(applied?.kind === 'conflict' ? [applied.note] : [])] : [])
       ]
 
@@ -2999,7 +3032,8 @@ const stepAttempt =
             }
           : undefined),
         ...(parkedIn === undefined ? undefined : { parkedIn: parkedIn.step }),
-        ...(isWorking && work.steers !== undefined ? { steers: work.steers } : undefined)
+        ...(isWorking && work.steers !== undefined ? { steers: work.steers } : undefined),
+        ...(forge?.access === undefined ? undefined : { forge: forge.access })
       }
 
       // A Harness that names its own sessions is found by its worktree until it resumes one Kitman restored.
