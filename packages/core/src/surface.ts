@@ -93,7 +93,7 @@ export const surfacesPerStep = 10
 
 export const SurfaceRefs = Schema.Array(SurfaceRef).check(Schema.isMaxLength(surfacesPerStep))
 
-/** Reads a repository's Surfaces, or which of `surfaces` a change touches. */
+/** Reads a repository's Surfaces, which of `surfaces` a change touches, or which of `files` it deletes. */
 export const SurfacesSpec = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('describe') }),
   Schema.Struct({
@@ -101,7 +101,8 @@ export const SurfacesSpec = Schema.Union([
     from: Commit,
     to: Commit,
     surfaces: Schema.Array(Schema.Struct({ name: SurfaceName, paths: Names })).check(Schema.isMaxLength(100))
-  })
+  }),
+  Schema.Struct({ kind: Schema.Literal('deleted'), from: Commit, to: Commit, files: Names })
 ])
 
 export type SurfacesSpec = (typeof SurfacesSpec)['Type']
@@ -116,7 +117,8 @@ export const SurfacesReading = Schema.Union([
     ),
     problems: Schema.Array(DescribedSurfaceProblem).check(Schema.isMaxLength(100))
   }),
-  Schema.Struct({ kind: Schema.Literal('changed'), surfaces: Schema.Array(SurfaceName) })
+  Schema.Struct({ kind: Schema.Literal('changed'), surfaces: Schema.Array(SurfaceName) }),
+  Schema.Struct({ kind: Schema.Literal('deleted'), files: Names })
 ])
 
 export type SurfacesReading = (typeof SurfacesReading)['Type']

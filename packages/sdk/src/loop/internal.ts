@@ -71,7 +71,7 @@ export { commandDeferred } from './command'
 
 export { compareDeferred } from './compare'
 
-export { changedSurfacesDeferred, surfacesDeferred } from './surfaces'
+export { changedSurfacesDeferred, deletedFilesDeferred, surfacesDeferred } from './surfaces'
 
 export { captureDeferred, captureVariants, undeclaredBaseline } from './capture'
 

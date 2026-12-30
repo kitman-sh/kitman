@@ -342,7 +342,7 @@ export type ResolveLaunch = { readonly revisions: readonly string[] }
 
 export type CompareLaunch = { readonly base: string; readonly head: string }
 
-/** What `surfaces` and `changedSurfaces` ask a Runner to read. */
+/** What `surfaces`, `changedSurfaces` and `deletedFiles` ask a Runner to read. */
 export type SurfacesLaunch =
   | { readonly kind: 'describe' }
   | {
@@ -351,6 +351,7 @@ export type SurfacesLaunch =
       readonly to: string
       readonly surfaces: readonly { readonly name: string; readonly paths: readonly string[] }[]
     }
+  | { readonly kind: 'deleted'; readonly from: string; readonly to: string; readonly files: readonly string[] }
 
 export type ProfileChangeLaunch = { readonly base: string; readonly head: string }
 

@@ -552,6 +552,7 @@ export { compare, ComparedChange, ComparedSide, Comparison, isLevel } from './co
 
 export {
   changedSurfaces,
+  deletedFiles,
   DescribedSurface,
   DescribedSurfaces,
   surface,
@@ -561,7 +562,9 @@ export {
   UnpinnedSurface
 } from './surfaces'
 
-export { capture, captureBaseline, CaptureResult } from './capture'
+export { capture, captureBaseline, captureLimits, CaptureResult } from './capture'
+
+export { linkToRunFile } from '@kitman/core/run-file-link'
 
 export { ProfileChange, profileChange } from './profile-change'
 
