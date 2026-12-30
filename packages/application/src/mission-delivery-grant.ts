@@ -26,7 +26,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { landingOf } from './change-request-ready'
-import { linked } from './change-request-tasks'
+import { linked, tasksOf } from './change-request-tasks'
 import { runningOn } from './deploy-records'
 import { type DeliverySettings, deliverySettingsIn, scopedTaskIdsIn } from './delivery-settings'
 import { DeliveryGrantRequired } from './errors'
@@ -579,14 +579,21 @@ const deployApprovedIn = (
     )
   })
 
-/** The Tasks of `taskIds` that a grant of the Mission does not reach, and the Mission each is in, named unless private. */
-const tasksBeyondIn = (
+/**
+ * The work of `taskIds` that a grant of the Mission does not reach, counted by the Mission each is in, named unless
+ * private. A Task in no Mission is within reach where its Team's own work is delivered by `act` without asking.
+ */
+const workBeyondIn = (
   tx: Transaction,
-  { workspaceId, missionId }: { readonly workspaceId: string; readonly missionId: string },
+  {
+    workspaceId,
+    missionId,
+    act
+  }: { readonly workspaceId: string; readonly missionId: string; readonly act: 'merge' | 'tag' },
   taskIds: ReadonlySet<string>
 ) =>
   Effect.gen(function* () {
-    if (taskIds.size === 0) return []
+    if (taskIds.size === 0) return undefined
 
     const found = yield* tx
       .select({
@@ -610,7 +617,7 @@ const tasksBeyondIn = (
           const delivery = yield* teamDelivery(tx, { teamId, workspaceId })
           const releaseTrigger = yield* resolveReleaseTriggerIn(tx, { workspaceId, teamId })
 
-          return deliversAlone([{ delivery, releaseTrigger }], 'tag')
+          return deliversAlone([{ delivery, releaseTrigger }], act)
         })
       )
     )
@@ -625,13 +632,45 @@ const tasksBeyondIn = (
         : `the Mission "${mission}"`
     }
 
-    return [
+    const beyond = [
       ...found.flatMap(task =>
         task.missionId === missionId || (task.missionId === null && alone.has(task.teamId)) ? [] : [placeOf(task)]
       ),
       ...[...taskIds].flatMap(taskId => (known.has(taskId) ? [] : ['a Mission Kitman cannot tell']))
     ]
+
+    if (beyond.length === 0) return undefined
+
+    const counted = [...new Set(beyond)].map(place => `${beyond.filter(of => of === place).length} in ${place}`)
+
+    return `work outside this Mission (Tasks: ${counted.join(', ')})`
   })
+
+/** The Tasks of every ChangeRequest merged in the repository and not reverted, with where and when it merged. */
+const mergedWorkIn = (
+  tx: Transaction,
+  { workspaceId, repoBindingId }: { readonly workspaceId: string; readonly repoBindingId: string }
+) =>
+  tx
+    .select({
+      taskId: changeRequestTasks.taskId,
+      changeRequest: {
+        targetBranch: changeRequests.targetBranch,
+        mergeRevision: changeRequests.mergeRevision,
+        mergedAt: changeRequests.mergedAt
+      }
+    })
+    .from(changeRequestTasks)
+    .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
+    .where(
+      and(
+        linked,
+        eq(changeRequests.workspaceId, workspaceId),
+        eq(changeRequests.repoBindingId, repoBindingId),
+        eq(changeRequests.status, 'merged'),
+        isNull(changeRequests.revertedAt)
+      )
+    )
 
 /**
  * Why one Mission's grant does not cover shipping these commits: Kitman could not read them all, or they, or the Release
@@ -664,26 +703,7 @@ export const releaseCarriesOtherMissionsIn = (
     if (!complete)
       return "Kitman could not read the full range of commits it ships, so it cannot tell that they are this Mission's alone"
 
-    const merged = yield* tx
-      .select({
-        taskId: changeRequestTasks.taskId,
-        changeRequest: {
-          targetBranch: changeRequests.targetBranch,
-          mergeRevision: changeRequests.mergeRevision,
-          mergedAt: changeRequests.mergedAt
-        }
-      })
-      .from(changeRequestTasks)
-      .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
-      .where(
-        and(
-          linked,
-          eq(changeRequests.workspaceId, workspaceId),
-          eq(changeRequests.repoBindingId, repoBindingId),
-          eq(changeRequests.status, 'merged'),
-          isNull(changeRequests.revertedAt)
-        )
-      )
+    const merged = yield* mergedWorkIn(tx, { workspaceId, repoBindingId })
 
     const targets = merged.map(({ changeRequest }) => changeRequest.targetBranch)
 
@@ -709,17 +729,69 @@ export const releaseCarriesOtherMissionsIn = (
 
     const shipped = arriving.filter(({ revisions }) => !revisions.some(revision => alreadyShipped.has(revision)))
 
-    const beyond = yield* tasksBeyondIn(
+    const beyond = yield* workBeyondIn(
       tx,
-      { workspaceId, missionId },
+      { workspaceId, missionId, act: 'tag' },
       new Set([...shipped.map(({ taskId }) => taskId), ...releaseScope])
     )
 
-    if (beyond.length === 0) return undefined
+    return beyond === undefined ? undefined : `it also ships ${beyond}`
+  })
 
-    const counted = [...new Set(beyond)].map(place => `${beyond.filter(of => of === place).length} in ${place}`)
+/** The Tasks whose work merged into `sourceBranch`, or a branch delivered into it, and has not reached `targetBranch`. */
+const tasksLandingIn = (
+  tx: Transaction,
+  repository: { readonly workspaceId: string; readonly repoBindingId: string },
+  { sourceBranch, targetBranch }: { readonly sourceBranch: string; readonly targetBranch: string }
+) =>
+  Effect.gen(function* () {
+    const merged = yield* mergedWorkIn(tx, repository)
+    const targets = merged.map(({ changeRequest }) => changeRequest.targetBranch)
+    const ontoSource = yield* deliveriesOnto(tx, { ...repository, branch: sourceBranch }, targets)
+    const ontoTarget = yield* deliveriesOnto(tx, { ...repository, branch: targetBranch }, targets)
 
-    return `it also ships work outside this Mission (Tasks: ${counted.join(', ')})`
+    return merged.flatMap(({ taskId, changeRequest: { targetBranch: into, mergedAt } }) =>
+      ontoSource(into, mergedAt) !== undefined && ontoTarget(into, mergedAt) === undefined ? [taskId] : []
+    )
+  })
+
+/** Why a grant does not cover merging the ChangeRequest: it, or the branch it lands, brings work outside the Mission. */
+const beyondMergeGrantIn = (
+  tx: Transaction,
+  { run: { workspaceId }, changeRequestId }: DeliveryActRequest,
+  missionId: string
+) =>
+  Effect.gen(function* () {
+    const [changeRequest] =
+      changeRequestId === undefined
+        ? []
+        : yield* tx
+            .select({
+              repoBindingId: changeRequests.repoBindingId,
+              sourceBranch: changeRequests.sourceBranch,
+              targetBranch: changeRequests.targetBranch,
+              metadata: changeRequests.providerMetadataJson
+            })
+            .from(changeRequests)
+            .where(and(eq(changeRequests.id, changeRequestId), eq(changeRequests.workspaceId, workspaceId)))
+            .limit(1)
+
+    if (changeRequestId === undefined || changeRequest === undefined)
+      return 'Kitman could not tell which ChangeRequest it merges'
+
+    const { repoBindingId, metadata } = changeRequest
+
+    // A fork's branch only shares its name with one of the repository's.
+    const landing =
+      metadata.forked === true ? [] : yield* tasksLandingIn(tx, { workspaceId, repoBindingId }, changeRequest)
+
+    const beyond = yield* workBeyondIn(
+      tx,
+      { workspaceId, missionId, act: 'merge' },
+      new Set([...(yield* tasksOf(tx, changeRequestId)), ...landing])
+    )
+
+    return beyond === undefined ? undefined : `it also merges ${beyond}`
   })
 
 const releaseHistoryIn = (tx: Transaction, repoBindingId: string) =>
@@ -868,7 +940,7 @@ const beyondGrantIn = (tx: Transaction, request: DeliveryActRequest, missionId: 
 
     if (act === 'deploy') return yield* beyondDeployGrantIn(tx, request, missionId)
 
-    if (act !== 'tag') return undefined
+    if (act === 'merge') return yield* beyondMergeGrantIn(tx, request, missionId)
 
     if (repoBindingId === undefined || ships === undefined) return 'Kitman could not tell which commits it ships'
 
