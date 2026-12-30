@@ -2,7 +2,9 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Context from 'effect/Context'
 import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
@@ -15,18 +17,20 @@ import { CheckEnvironmentLost } from '../environment-shell'
 import { settleCheckout } from '../checkout-git'
 import { runCommand } from '../command'
 import type { EnvironmentSecrets } from '../egress/policy'
-import { Engine, type EngineValue } from './engine'
+import { Engine, type EngineValue, GiB } from './engine'
 import { engineFiles } from './engine-files'
 import { HarnessUnavailable } from './harnesses'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
 import { makeInMemoryEngine } from './in-memory-engine.test-support'
 import { type ParkedStep, parkedStep } from './parked-step'
+import { type RunningPostgres, type Snapshot, type SnapshotOwner } from '../environment-snapshots'
 import {
   environmentLostIn,
   environmentLostOutcome,
   openStepEnvironment,
   type StepEnvironments,
-  stepEnvironmentSize
+  stepEnvironmentSize,
+  stepOfferedSnapshots
 } from './step-environment'
 
 const gibibyte = 1024 ** 3
@@ -63,7 +67,9 @@ describe('an Environment for a Step', () => {
       worktree = '/nowhere/worktree',
       login,
       snapshots,
+      workspaceId,
       repoBindingId,
+      expectsPostgres,
       environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
     }: {
       readonly launch?: Partial<AgentStepLaunch>
@@ -73,7 +79,9 @@ describe('an Environment for a Step', () => {
       readonly environments?: StepEnvironments['environments']
       readonly login?: StepEnvironments['login']
       readonly snapshots?: StepEnvironments['snapshots']
+      readonly workspaceId?: string
       readonly repoBindingId?: string
+      readonly expectsPostgres?: boolean
     }
   ) =>
     Effect.flatMap(
@@ -95,7 +103,9 @@ describe('an Environment for a Step', () => {
             runnerId: 'runner-1',
             attemptId: 'attempt-1',
             runId: 'run-1',
+            ...(workspaceId === undefined ? undefined : { workspaceId }),
             repoBindingId,
+            ...(expectsPostgres === undefined ? undefined : { expectsPostgres }),
             worktree,
             configDir: '/nowhere/config',
             policy: { network: { hosts: [] }, privateHosts: ['db.internal'], blockedHosts: [], writablePaths: [] },
@@ -372,6 +382,459 @@ describe('an Environment for a Step', () => {
       yield* lose === 'vm' ? memory.kill(environment?.id ?? '') : Effect.andThen(memory.stopEgress, memory.startEgress)
 
       expect(yield* Effect.flip(requireRunning)).toEqual(new CheckEnvironmentLost({ reason, opened: true }))
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('stepOfferedSnapshots delegates find/refused/unusable/used with withCheckout true and zero builds', () =>
+    Effect.gen(function* () {
+      const owner: SnapshotOwner = { workspaceId: 'ws-1', repoBindingId: 'repo-1' }
+      const like = { image: kitmanTestImage, cpus: 2, memory: GiB.make(4) }
+
+      const snapshot: Snapshot = {
+        revision: 'rev-1',
+        lfsObjects: [],
+        file: '/snapshots/s1/snapshot',
+        directory: '/snapshots/s1'
+      }
+
+      const calls: string[] = []
+
+      const fakeSnapshots = {
+        findExistingForStep: (
+          gotOwner: SnapshotOwner,
+          gotLike: { readonly image: typeof kitmanTestImage; readonly cpus: number; readonly memory: number }
+        ) =>
+          Effect.sync(() => {
+            calls.push(`find:${gotOwner.workspaceId}/${gotOwner.repoBindingId}:${gotLike.cpus}x${gotLike.memory}`)
+
+            return snapshot
+          }),
+        refuse: (got: Snapshot, reason: string) =>
+          Effect.sync(() => void calls.push(`refuse:${got.directory}:${reason}`)),
+        unusable: (got: Snapshot, reason: string) =>
+          Effect.sync(() => {
+            calls.push(`unusable:${got.directory}:${reason}`)
+
+            return true
+          }),
+        used: (got: Snapshot) => Effect.sync(() => void calls.push(`used:${got.directory}`))
+      }
+
+      const offered = stepOfferedSnapshots(fakeSnapshots, owner)
+      expect(offered.withCheckout).toBe(true)
+      expect(yield* offered.find(like)).toBe(snapshot)
+      yield* offered.refused(snapshot, like, 'engine refused')
+      expect(yield* offered.unusable(snapshot, like, 'checkout broke')).toBeUndefined()
+      yield* offered.used(snapshot)
+
+      expect(calls).toEqual([
+        'find:ws-1/repo-1:2x4',
+        'refuse:/snapshots/s1:engine refused',
+        'unusable:/snapshots/s1:checkout broke',
+        'used:/snapshots/s1'
+      ])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.effect(
+    'passes workspaceId and repoBindingId to snapshots, exports POSTGRES_URL with ready notice when healthy, and persists postgres on ParkedStep',
+    () =>
+      Effect.gen(function* () {
+        const postgres: RunningPostgres = {
+          id: 'pg-1',
+          container: 'kitman-pg-1',
+          hostPort: 54321,
+          user: 'kitman',
+          password: 'pw'
+        }
+
+        const probes: (readonly string[])[] = []
+        const seenOwners: SnapshotOwner[] = []
+
+        const memory = makeInMemoryEngine({
+          run: given => {
+            if (given.command[0] === 'docker') probes.push(given.command)
+
+            return Effect.succeed({ exitCode: 0 })
+          }
+        })
+
+        const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+        const environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+        const fs = yield* FileSystem.FileSystem
+
+        const programs = yield* temporaryDirectory
+        yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+        const harnessesDir = `${programs}/harnesses`
+        yield* fs.makeDirectory(harnessesDir)
+        const worktree = yield* temporaryDirectory
+
+        const snapshotHarnesses: StepEnvironments['harnesses'] = () =>
+          Effect.succeed({
+            mounts: [{ source: harnessesDir, target: '/opt/kitman' }],
+            env: {},
+            harnesses: { claude: { version: '2.0.0', program: '/opt/kitman/claude' } },
+            kitman: '/opt/kitman/kitman'
+          })
+
+        const seedSnapshot = (engine: EngineValue, file: string) =>
+          Effect.gen(function* () {
+            const seed = yield* engine.create({
+              runnerId: 'runner-1',
+              work: { kind: 'agent', runId: 'run-seed', workUnitId: 'seed', repoBindingId: undefined },
+              image: kitmanTestImage,
+              cpus: 2,
+              memory: GiB.make(2)
+            })
+
+            yield* engine.start(seed.id)
+            yield* engine.save(seed.id, file)
+            yield* engine.remove(seed.id)
+          })
+
+        const snapshot: Snapshot = {
+          revision: 'rev-1',
+          lfsObjects: [],
+          postgres,
+          file: '/snapshots/s1/snapshot',
+          directory: '/snapshots/s1'
+        }
+
+        yield* seedSnapshot(engine, snapshot.file)
+
+        const env = yield* opening(engine, {
+          harnesses: snapshotHarnesses,
+          worktree,
+          environments,
+          workspaceId: 'ws-1',
+          repoBindingId: 'repo-1',
+          expectsPostgres: true,
+          snapshots: owner => {
+            seenOwners.push(owner)
+
+            return {
+              find: () => Effect.succeed(snapshot),
+              withCheckout: true,
+              refused: () => Effect.void,
+              unusable: () => Effect.void,
+              used: () => Effect.void
+            }
+          },
+          launch: {
+            session: { id: 'session-1', workspaceRestored: false, parks: Effect.succeed(true) }
+          }
+        }).pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+        )
+
+        expect(seenOwners).toEqual([{ workspaceId: 'ws-1', repoBindingId: 'repo-1' }])
+        expect(probes.length).toBeGreaterThanOrEqual(1)
+        expect(env.variables({ POSTGRES_URL: 'postgres://caller/ignored' }).POSTGRES_URL).toBe(
+          'postgres://kitman:pw@127.0.0.1:54321/kitman'
+        )
+        expect(env.environmentNotice).toContain('POSTGRES_URL')
+        expect(env.environmentNotice).toContain('ready')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('persists healthy postgres on ParkedStep and verifies readiness again on resume', () =>
+    Effect.gen(function* () {
+      const postgres: RunningPostgres = {
+        id: 'pg-1',
+        container: 'kitman-pg-1',
+        hostPort: 54321,
+        user: 'kitman',
+        password: 'pw'
+      }
+
+      let ready = true
+      const unreadyProbeStarted = yield* Deferred.make<void>()
+
+      const memory = makeInMemoryEngine({
+        run: given =>
+          Effect.gen(function* () {
+            if (given.command[0] === 'docker' && !ready) {
+              yield* Deferred.succeed(unreadyProbeStarted, undefined)
+
+              return { exitCode: 1 }
+            }
+
+            return { exitCode: 0 }
+          })
+      })
+
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      const fs = yield* FileSystem.FileSystem
+
+      const programs = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      const harnessesDir = `${programs}/harnesses`
+      yield* fs.makeDirectory(harnessesDir)
+      const worktree = yield* temporaryDirectory
+
+      const snapshotHarnesses: StepEnvironments['harnesses'] = () =>
+        Effect.succeed({
+          mounts: [{ source: harnessesDir, target: '/opt/kitman' }],
+          env: {},
+          harnesses: { claude: { version: '2.0.0', program: '/opt/kitman/claude' } },
+          kitman: '/opt/kitman/kitman'
+        })
+
+      const seed = yield* engine.create({
+        runnerId: 'runner-1',
+        work: { kind: 'agent', runId: 'run-seed', workUnitId: 'seed', repoBindingId: undefined },
+        image: kitmanTestImage,
+        cpus: 2,
+        memory: GiB.make(2)
+      })
+
+      yield* engine.start(seed.id)
+      yield* engine.save(seed.id, '/snapshots/s1/snapshot')
+      yield* engine.remove(seed.id)
+
+      const snapshot: Snapshot = {
+        revision: 'rev-1',
+        lfsObjects: [],
+        postgres,
+        file: '/snapshots/s1/snapshot',
+        directory: '/snapshots/s1'
+      }
+
+      const envLayer = ConfigProvider.fromEnv({ env: { PATH: programs } })
+
+      // First attempt: healthy postgres, parks when scope exits.
+      yield* Effect.scoped(
+        opening(engine, {
+          harnesses: snapshotHarnesses,
+          worktree,
+          environments,
+          workspaceId: 'ws-1',
+          repoBindingId: 'repo-1',
+          expectsPostgres: true,
+          snapshots: () => ({
+            find: () => Effect.succeed(snapshot),
+            withCheckout: true,
+            refused: () => Effect.void,
+            unusable: () => Effect.void,
+            used: () => Effect.void
+          }),
+          launch: { session: { id: 'session-1', workspaceRestored: false, parks: Effect.succeed(true) } }
+        }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, envLayer))
+      )
+
+      // Resumed attempt while postgres is healthy.
+      const resumedHealthy = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const parkedIn = yield* parkedStep(
+            { engine, environments, files: engineFiles('/nowhere', 'runner-1') },
+            'attempt-1'
+          )
+
+          expect(parkedIn?.postgres).toEqual(postgres)
+
+          return yield* opening(engine, {
+            harnesses: mountedHarnesses,
+            worktree,
+            environments,
+            expectsPostgres: true,
+            launch: {
+              session: {
+                id: 'session-1',
+                workspaceRestored: false,
+                parks: Effect.succeed(true),
+                ...(parkedIn === undefined ? undefined : { parkedIn })
+              }
+            }
+          }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, envLayer))
+        })
+      )
+
+      expect(resumedHealthy.variables({}).POSTGRES_URL).toBe('postgres://kitman:pw@127.0.0.1:54321/kitman')
+      expect(resumedHealthy.environmentNotice).toContain('POSTGRES_URL')
+      expect(resumedHealthy.environmentNotice).toContain('ready')
+
+      // Resumed attempt while postgres is unready: degraded notice, omits/strips POSTGRES_URL.
+      ready = false
+
+      const resumedUnready = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const parkedIn = yield* parkedStep(
+            { engine, environments, files: engineFiles('/nowhere', 'runner-1') },
+            'attempt-1'
+          )
+
+          const fiber = yield* Effect.forkChild(
+            opening(engine, {
+              harnesses: mountedHarnesses,
+              worktree,
+              environments,
+              expectsPostgres: true,
+              launch: {
+                session: {
+                  id: 'session-1',
+                  workspaceRestored: false,
+                  parks: Effect.succeed(false),
+                  ...(parkedIn === undefined ? undefined : { parkedIn })
+                }
+              }
+            }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, envLayer))
+          )
+
+          yield* Deferred.await(unreadyProbeStarted)
+          yield* TestClock.adjust('10 seconds')
+
+          return yield* Fiber.join(fiber)
+        })
+      )
+
+      expect(resumedUnready.variables({ POSTGRES_URL: 'postgres://caller/strip' }).POSTGRES_URL).toBeUndefined()
+      expect(resumedUnready.environmentNotice).toContain('no healthy Postgres')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect(
+    'returns degraded notice without POSTGRES_URL when Postgres is declared but missing, and no notice when undeclared',
+    () =>
+      Effect.gen(function* () {
+        const probes: (readonly string[])[] = []
+
+        const memory = makeInMemoryEngine({
+          run: given => {
+            if (given.command[0] === 'docker') probes.push(given.command)
+
+            return Effect.succeed({ exitCode: 0 })
+          }
+        })
+
+        const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+        const fs = yield* FileSystem.FileSystem
+        const programs = yield* temporaryDirectory
+        yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+        const worktree = yield* temporaryDirectory
+        const envLayer = ConfigProvider.fromEnv({ env: { PATH: programs } })
+
+        const degraded = yield* opening(engine, {
+          harnesses: mountedHarnesses,
+          worktree,
+          expectsPostgres: true
+        }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, envLayer))
+
+        expect(degraded.variables({ POSTGRES_URL: 'postgres://caller/strip' }).POSTGRES_URL).toBeUndefined()
+        expect(degraded.environmentNotice).toContain('no healthy Postgres')
+        expect(probes).toEqual([])
+
+        const undeclared = yield* opening(engine, {
+          harnesses: mountedHarnesses,
+          worktree
+        }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, envLayer))
+
+        expect(undeclared.variables({}).POSTGRES_URL).toBeUndefined()
+        expect(undeclared.environmentNotice).toBeUndefined()
+        expect(probes).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('does not persist unready postgres on ParkedStep', () =>
+    Effect.gen(function* () {
+      const postgres: RunningPostgres = {
+        id: 'pg-1',
+        container: 'kitman-pg-1',
+        hostPort: 54321,
+        user: 'kitman',
+        password: 'pw'
+      }
+
+      const probeStarted = yield* Deferred.make<void>()
+
+      const memory = makeInMemoryEngine({
+        run: given =>
+          Effect.gen(function* () {
+            if (given.command[0] === 'docker') {
+              yield* Deferred.succeed(probeStarted, undefined)
+
+              return { exitCode: 1 }
+            }
+
+            return { exitCode: 0 }
+          })
+      })
+
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      const fs = yield* FileSystem.FileSystem
+
+      const programs = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      const harnessesDir = `${programs}/harnesses`
+      yield* fs.makeDirectory(harnessesDir)
+      const worktree = yield* temporaryDirectory
+      const envLayer = ConfigProvider.fromEnv({ env: { PATH: programs } })
+
+      const snapshotHarnesses: StepEnvironments['harnesses'] = () =>
+        Effect.succeed({
+          mounts: [{ source: harnessesDir, target: '/opt/kitman' }],
+          env: {},
+          harnesses: { claude: { version: '2.0.0', program: '/opt/kitman/claude' } },
+          kitman: '/opt/kitman/kitman'
+        })
+
+      const seed = yield* engine.create({
+        runnerId: 'runner-1',
+        work: { kind: 'agent', runId: 'run-seed', workUnitId: 'seed', repoBindingId: undefined },
+        image: kitmanTestImage,
+        cpus: 2,
+        memory: GiB.make(2)
+      })
+
+      yield* engine.start(seed.id)
+      yield* engine.save(seed.id, '/snapshots/s1/snapshot')
+      yield* engine.remove(seed.id)
+
+      const snapshot: Snapshot = {
+        revision: 'rev-1',
+        lfsObjects: [],
+        postgres,
+        file: '/snapshots/s1/snapshot',
+        directory: '/snapshots/s1'
+      }
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            opening(engine, {
+              harnesses: snapshotHarnesses,
+              worktree,
+              environments,
+              workspaceId: 'ws-1',
+              repoBindingId: 'repo-1',
+              expectsPostgres: true,
+              snapshots: () => ({
+                find: () => Effect.succeed(snapshot),
+                withCheckout: true,
+                refused: () => Effect.void,
+                unusable: () => Effect.void,
+                used: () => Effect.void
+              }),
+              launch: { session: { id: 'session-1', workspaceRestored: false, parks: Effect.succeed(true) } }
+            }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, envLayer))
+          )
+
+          yield* Deferred.await(probeStarted)
+          yield* TestClock.adjust('10 seconds')
+          const env = yield* Fiber.join(fiber)
+
+          expect(env.variables({ POSTGRES_URL: 'postgres://caller/strip' }).POSTGRES_URL).toBeUndefined()
+          expect(env.environmentNotice).toContain('no healthy Postgres')
+        })
+      )
+
+      const parkedIn = yield* parkedStep(
+        { engine, environments, files: engineFiles('/nowhere', 'runner-1') },
+        'attempt-1'
+      )
+
+      expect(parkedIn?.postgres).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

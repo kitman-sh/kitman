@@ -135,10 +135,10 @@ realEngineTests(it => {
         const { outcome, toolOutputs } = yield* run(agentWork(origin), {
           calls: [runsInShell('git rev-parse HEAD; cat installed feature.txt; echo done >worked.txt'), submitsOutput],
           using: {
-            snapshots: repoBindingId => ({
+            snapshots: owner => ({
               find: ({ cpus, memory }) =>
                 Effect.succeed(
-                  repoBindingId === 'repo-1' && cpus === 2 && memory === 2
+                  owner.repoBindingId === 'repo-1' && cpus === 2 && memory === 2
                     ? { file, directory: files.snapshots, revision: origin.main, lfsObjects: [] }
                     : undefined
                 ),

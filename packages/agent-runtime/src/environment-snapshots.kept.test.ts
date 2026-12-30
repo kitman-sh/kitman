@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
-import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -15,7 +15,15 @@ import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
 import { type EngineValue, EnvironmentImage } from './environment/engine'
 import { CheckPostgresUnavailable } from './check-postgres-container'
-import { makeEnvironmentSnapshots, snapshotKey, SnapshotNotMade, snapshotRetryTime } from './environment-snapshots'
+import {
+  makeEnvironmentSnapshots,
+  snapshotAboutFile,
+  type SnapshotContent,
+  snapshotIdentity,
+  snapshotKey,
+  SnapshotNotMade,
+  snapshotRetryTime
+} from './environment-snapshots'
 import {
   declaring,
   setup,
@@ -547,6 +555,120 @@ describe.skipIf(process.platform !== 'linux')('The snapshots Environments start 
       expect(here.restored).toHaveLength(triedOut + 1)
       expect(outcome.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
       expect(encodeUnknownJsonStringSync(outcome.evidence?.commanded)).not.toContain('node_modules')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('reuses owner-scoped kept snapshots across sizes matching runtime identity without building', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-step-snapshots-' })
+      const owner = { workspaceId: 'workspace-1', repoBindingId: 'repo-1' }
+      const otherWorkspace = { workspaceId: 'workspace-2', repoBindingId: 'repo-1' }
+      const otherRepo = { workspaceId: 'workspace-1', repoBindingId: 'repo-2' }
+      const image = EnvironmentImage.make(`/nowhere/${'a'.repeat(64)}.tar`)
+      const otherImage = EnvironmentImage.make(`/nowhere/${'b'.repeat(64)}.tar`)
+      const engine = { version: Effect.succeed('1.2.3') }
+      const baseIdentity = yield* snapshotIdentity({ engine, image, size: { cpus: 2, memory: 4 } })
+
+      const writeSnapshot = (
+        targetOwner: typeof owner,
+        entryName: string,
+        content: Partial<SnapshotContent>,
+        mtimeSeconds: number
+      ) =>
+        Effect.gen(function* () {
+          const entry = `${directory}/${targetOwner.workspaceId}/${targetOwner.repoBindingId}/${entryName}`
+          yield* fs.makeDirectory(entry, { recursive: true })
+          yield* fs.writeFileString(`${entry}/snapshot`, 'saved')
+          yield* fs.writeFileString(
+            `${entry}/${snapshotAboutFile}`,
+            encodeUnknownJsonStringSync({
+              key: { madeOf: entryName, size: `${content.cpus ?? 1} CPUs, ${content.memoryGiB ?? 2} GiB` },
+              content: { revision: 'rev-1', lfsObjects: [], ...content }
+            })
+          )
+          yield* fs.utimes(entry, mtimeSeconds, mtimeSeconds)
+
+          return entry
+        })
+
+      // Without an engine, findExistingForStep returns undefined and builds nothing.
+      const withoutEngine = yield* makeEnvironmentSnapshots({ directory })
+      yield* writeSnapshot(owner, 'exact-no-engine', { ...baseIdentity, cpus: 2, memoryGiB: 4 }, 5000)
+      expect(yield* withoutEngine.findExistingForStep(owner, { image, cpus: 2, memory: 4 })).toBeUndefined()
+
+      // Clear and test full matching rules with an engine.
+      yield* fs.remove(directory, { recursive: true, force: true })
+      const snapshots = yield* makeEnvironmentSnapshots({ directory, engine })
+
+      // Legacy about.json without identity/size fields decodes cleanly and is skipped.
+      yield* writeSnapshot(owner, 'legacy', {}, 9000)
+      // Mismatching each of the four identity fields is skipped.
+      yield* writeSnapshot(
+        owner,
+        'bad-image',
+        {
+          ...baseIdentity,
+          imageDigest: (yield* snapshotIdentity({ engine, image: otherImage, size: { cpus: 2, memory: 4 } }))
+            .imageDigest
+        },
+        9000
+      )
+      yield* writeSnapshot(owner, 'bad-engine', { ...baseIdentity, engineVersion: '9.9.9' }, 9000)
+      yield* writeSnapshot(owner, 'bad-cpu', { ...baseIdentity, cpuModel: 'other-cpu-model' }, 9000)
+      yield* writeSnapshot(owner, 'bad-layout', { ...baseIdentity, layout: baseIdentity.layout + 1 }, 9000)
+      // Oversized and undersized entries are skipped.
+      yield* writeSnapshot(owner, 'too-many-cpus', { ...baseIdentity, cpus: 5, memoryGiB: 4 }, 9000)
+      yield* writeSnapshot(owner, 'too-much-memory', { ...baseIdentity, cpus: 2, memoryGiB: 9 }, 9000)
+      yield* writeSnapshot(owner, 'zero-cpus', { ...baseIdentity, cpus: 0, memoryGiB: 2 }, 9000)
+      yield* writeSnapshot(owner, 'tiny-memory', { ...baseIdentity, cpus: 1, memoryGiB: 1 }, 9000)
+      // Other Workspace and other RepoBinding are never scanned.
+      yield* writeSnapshot(otherWorkspace, 'other-ws', { ...baseIdentity, cpus: 4, memoryGiB: 8 }, 9999)
+      yield* writeSnapshot(otherRepo, 'other-repo', { ...baseIdentity, cpus: 4, memoryGiB: 8 }, 9999)
+
+      expect(yield* snapshots.findExistingForStep(owner, { image, cpus: 4, memory: 8 })).toBeUndefined()
+
+      // Among bounded cross-size matches, the most recently modified is selected.
+      yield* writeSnapshot(owner, 'older-small', { ...baseIdentity, cpus: 1, memoryGiB: 2 }, 1000)
+      const newerMedium = yield* writeSnapshot(owner, 'newer-medium', { ...baseIdentity, cpus: 2, memoryGiB: 4 }, 2000)
+      const beforeHit = yield* Clock.currentTimeMillis
+      const crossHit = yield* snapshots.findExistingForStep(owner, { image, cpus: 4, memory: 8 })
+      expect(crossHit?.directory).toBe(newerMedium)
+      const hitMtime = Option.getOrUndefined((yield* fs.stat(newerMedium)).mtime)?.getTime() ?? 0
+      expect(hitMtime).toBeGreaterThanOrEqual(beforeHit - 1)
+
+      // An exact { cpus, memory } match wins over a newer smaller match.
+      const exact = yield* writeSnapshot(owner, 'exact', { ...baseIdentity, cpus: 4, memoryGiB: 8 }, 1500)
+      yield* fs.utimes(newerMedium, 3000, 3000)
+      const exactHit = yield* snapshots.findExistingForStep(owner, { image, cpus: 4, memory: 8 })
+      expect(exactHit?.directory).toBe(exact)
+
+      // No snapshot fits a request smaller than every matching snapshot.
+      expect(yield* snapshots.findExistingForStep(owner, { image, cpus: 1, memory: 1 })).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('records runtime identity and size fields in about.json when saving a snapshot', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, verify, built } = yield* runner
+      yield* verify(checkedWork(repository, [installed]))
+      yield* built(1)
+      const [saved = ''] = here.saved
+      const aboutPath = saved.replace(/\/snapshot$/u, `/${snapshotAboutFile}`)
+      const about = Option.getOrUndefined(decodeJsonStringOption(yield* fs.readFileString(aboutPath)))
+
+      expect(about).toMatchObject({
+        content: {
+          imageDigest: expect.any(String),
+          engineVersion: expect.any(String),
+          cpuModel: expect.any(String),
+          layout: 1,
+          cpus: expect.any(Number),
+          memoryGiB: expect.any(Number)
+        }
+      })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
