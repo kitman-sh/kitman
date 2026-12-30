@@ -424,9 +424,18 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
           }
         }),
     ...(row.pmTurn === null ? undefined : { pmTurn: row.pmTurn }),
-    ...(row.answeredByRunId === null || row.pmReason === null
-      ? undefined
-      : { pmAnswer: { answeredByRunId: row.answeredByRunId, reason: redactCredentials(row.pmReason) } }),
+    ...(row.pmAnswerJson !== null
+      ? {
+          pmAnswer: {
+            answeredByRunId: row.pmAnswerJson.answeredByRunId,
+            reason: redactCredentials(row.pmAnswerJson.reason),
+            kind: row.pmAnswerJson.kind,
+            precedent: row.pmAnswerJson.precedent
+          }
+        }
+      : row.answeredByRunId === null || row.pmReason === null
+        ? undefined
+        : { pmAnswer: { answeredByRunId: row.answeredByRunId, reason: redactCredentials(row.pmReason) } }),
     ...(row.pmTurn === 'ended' &&
     row.answeredByRunId === null &&
     row.handedOnByRunId === null &&

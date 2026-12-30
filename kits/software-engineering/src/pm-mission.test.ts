@@ -1410,7 +1410,18 @@ const grounds = (questionId: string, fields: Partial<PmQuestionGrounds> = {}): P
   ...fields
 })
 
-const answered = (value: string, reason: string) => ({ decision: { _tag: 'Answer', value, reason } })
+const answered = (
+  value: string,
+  reason: string,
+  kind: 'routine' | 'taste' = 'routine',
+  precedent:
+    | { readonly decision: string }
+    | { readonly tasteMemory: string }
+    | { readonly guide: { readonly repoBindingId: string; readonly path: string; readonly section: string } }
+    | { readonly mission: { readonly missionId: string; readonly part: 'problem' | 'promise' | 'scope' } } = {
+    mission: { missionId, part: 'promise' }
+  }
+) => ({ decision: { _tag: 'Answer', value, reason, kind, precedent } })
 
 const kinds = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }, kind: string) =>
   ran.steps.filter(step => step.kind === kind).map(step => step.name)
@@ -1518,6 +1529,100 @@ describe("pm-mission and a work Run's Question", () => {
     ])
   })
 
+  it('hands on through handOn a Question of kind direction with its recommendation and reason', async () => {
+    const ran = await run({
+      recordedEvents: [questionAsked(), completed()],
+      hostSteps: { 'grounds:question-1': grounds('question-1') },
+      outputs: {
+        'answer:question-1': {
+          decision: {
+            _tag: 'HandOn',
+            kind: 'direction',
+            recommendation: 'Keep',
+            reason: 'Changing whether shoppers keep carts changes the Mission direction.'
+          }
+        }
+      }
+    })
+
+    expect(kinds(ran, 'hand_on')).toEqual(['decide:question-1'])
+    expect(kinds(ran, 'pm_answer')).toEqual([])
+    expect(passes(ran)).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'handed_on',
+        subject: { type: 'question', id: 'question-1' },
+        fact: {
+          kind: 'handed_on',
+          to: 'person',
+          questionId: 'question-1',
+          runId: 'build-1',
+          decision: 'direction',
+          recommendation: 'Keep'
+        },
+        reason: 'Changing whether shoppers keep carts changes the Mission direction.'
+      }
+    ])
+  })
+
+  it('passes the turn with the rule named when Kitman refuses a PM answer', async () => {
+    const ran = await run({
+      recordedEvents: [questionAsked(), completed()],
+      hostSteps: {
+        'grounds:question-1': grounds('question-1'),
+        'decide:question-1': scriptedFailure(
+          'A Question of kind direction is never answered by a PM: hand it on',
+          'pm_answer_hand_on_kind'
+        )
+      },
+      outputs: { 'answer:question-1': answered('Keep', 'Follows the Promise') }
+    })
+
+    expect(kinds(ran, 'pm_answer')).toEqual(['decide:question-1'])
+    expect(passes(ran)).toEqual(['pass:question-1'])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'passed',
+        subject: { type: 'question', id: 'question-1' },
+        fact: {
+          kind: 'passed',
+          questionId: 'question-1',
+          cause: {
+            kind: 'refused',
+            rule: 'pm_answer_hand_on_kind',
+            detail: 'A Question of kind direction is never answered by a PM: hand it on'
+          }
+        }
+      }
+    ])
+  })
+
+  it('includes Decisions, Taste Memories, conversation, and precedent rules in answerPrompt', () => {
+    const prompt = answerPrompt(
+      grounds('question-1', {
+        decisions: [{ id: 'dec-1', title: 'Retry policy', decision: 'Use exponential backoff', kind: 'routine' }],
+        tasteMemories: [
+          { id: 'mem-1', content: 'Keep button labels concise', scopeType: 'mission', scopeId: missionId }
+        ],
+        question: {
+          id: 'question-1',
+          prompt: 'Which label?',
+          conversation: [{ by: 'person', words: 'Prefer short copy.' }]
+        }
+      }),
+      'ask/label'
+    )
+
+    expect(prompt).toContain('## Decisions')
+    expect(prompt).toContain('dec-1 (routine): Retry policy — Use exponential backoff')
+    expect(prompt).toContain('## Taste Memories')
+    expect(prompt).toContain('mem-1: Keep button labels concise')
+    expect(prompt).toContain('## Conversation on the Question')
+    expect(prompt).toContain('Prefer short copy.')
+    expect(prompt).toContain('`direction` is always handed on')
+    expect(prompt).toContain('`taste` only with precedent')
+  })
+
   it("passes the turn once, with the refusal as its reason, when Kitman refuses the answer by the Question's schema", async () => {
     const ran = await run({
       recordedEvents: [questionAsked(), completed()],
@@ -1536,7 +1641,7 @@ describe("pm-mission and a work Run's Question", () => {
         fact: {
           kind: 'passed',
           questionId: 'question-1',
-          cause: { kind: 'refused', detail: 'answer_not_accepted: Expected a number' }
+          cause: { kind: 'refused', rule: 'answer_not_accepted', detail: 'answer_not_accepted: Expected a number' }
         }
       }
     ])

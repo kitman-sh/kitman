@@ -30,6 +30,7 @@ import { EnvironmentFailure, SkippedRerun } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
 import { DecisionBody, DraftedAnswer, DraftedOption, PmQuestionKinds } from './decision-question'
+import { PmAnswerKind, Precedent } from './decision'
 import { RunProjectedStatus, RunsAhead, UnseenWork } from './projected-status'
 import { RunDisplayStates, type RunDisplayState } from './run-display-state'
 import { DeployFilesQuestion } from './deploy-review'
@@ -1378,6 +1379,15 @@ export const QuestionSplit = Schema.Struct({
 
 export { PmQuestionKinds, type PmQuestionKind } from './decision-question'
 
+export {
+  MissionPrecedentPart,
+  MissionPrecedentParts,
+  PmAnswerKind,
+  PmAnswerKinds,
+  Precedent,
+  type MissionPrecedentPart as MissionPrecedentPartType
+} from './decision'
+
 /** What a PM's Question declares beside the Question itself. */
 export const PmQuestion = Schema.Struct({
   kind: Schema.Literals(PmQuestionKinds),
@@ -1398,8 +1408,13 @@ export const AskedByPm = Schema.Struct({
   mine: Schema.optionalKey(Schema.Boolean)
 })
 
-/** The PM Run that answered a work Run's Question, and why. */
-export const PmAnswer = Schema.Struct({ answeredByRunId: Id, reason: QuestionText })
+/** The PM Run that answered a work Run's Question, why, its kind, and the precedent it cited. */
+export const PmAnswer = Schema.Struct({
+  answeredByRunId: Id,
+  reason: QuestionText,
+  kind: Schema.optionalKey(PmAnswerKind),
+  precedent: Schema.optionalKey(Precedent)
+})
 
 /** Why the Mission's PM's turn ended unanswered, handing the Question to a person. */
 export const PmTurnPassed = Schema.Struct({

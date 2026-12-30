@@ -6306,9 +6306,89 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 500
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["routine", "taste"]
+          },
+          "precedent": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "decision": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["decision"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "tasteMemory": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["tasteMemory"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "guide": {
+                    "type": "object",
+                    "properties": {
+                      "repoBindingId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1000
+                      },
+                      "section": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 240
+                      }
+                    },
+                    "required": ["repoBindingId", "path", "section"],
+                    "additionalProperties": true
+                  }
+                },
+                "required": ["guide"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "mission": {
+                    "type": "object",
+                    "properties": {
+                      "missionId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "part": {
+                        "type": "string",
+                        "enum": ["problem", "promise", "scope"]
+                      }
+                    },
+                    "required": ["missionId", "part"],
+                    "additionalProperties": true
+                  }
+                },
+                "required": ["mission"],
+                "additionalProperties": true
+              }
+            ]
           }
         },
-        "required": ["questionId", "answer", "reason"],
+        "required": ["questionId", "answer", "reason", "kind", "precedent"],
         "additionalProperties": true
       },
       "definitions": {}
@@ -6339,7 +6419,7 @@
           },
           "kind": {
             "type": "string",
-            "enum": ["mission_scope", "irreversible", "person_approval", "deadline"]
+            "enum": ["mission_scope", "irreversible", "person_approval", "deadline", "taste", "direction"]
           },
           "recommendation": {
             "type": "string",
@@ -6489,8 +6569,8 @@
                         "optionId": {
                           "type": "string",
                           "minLength": 1,
-                          "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$",
-                          "maxLength": 64
+                          "maxLength": 64,
+                          "pattern": "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
                         },
                         "label": {
                           "type": "string",
@@ -6607,8 +6687,30 @@
               "name": {
                 "type": "string"
               },
+              "problem": {
+                "type": "string"
+              },
               "promise": {
                 "type": "string"
+              },
+              "scope": {
+                "type": "object",
+                "properties": {
+                  "in": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "out": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": ["in", "out"],
+                "additionalProperties": true
               },
               "releaseTrigger": {
                 "type": "string",
@@ -6620,6 +6722,69 @@
             },
             "required": ["id", "name"],
             "additionalProperties": true
+          },
+          "decisions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "decision": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "title", "decision"],
+              "additionalProperties": true
+            }
+          },
+          "tasteMemories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string"
+                },
+                "scopeType": {
+                  "type": "string"
+                },
+                "scopeId": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "content", "scopeType", "scopeId"],
+              "additionalProperties": true
+            }
+          },
+          "guides": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repoBindingId": {
+                  "type": "string"
+                },
+                "surface": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": ["repoBindingId", "surface", "path"],
+              "additionalProperties": true
+            }
           },
           "deliverySettings": {
             "type": "array",

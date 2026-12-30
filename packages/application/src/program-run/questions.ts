@@ -10,6 +10,8 @@ import {
   type AnswerSchemaJson,
   type DecisionDeclaration,
   type EarlierAnswer,
+  type PmAnswerKind,
+  type Precedent,
   journalSuccess,
   kindsAPersonSettles,
   questionChoices,
@@ -81,6 +83,14 @@ import { pmReadsQuestionIn } from './pm-turn-reopen'
 import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, rootRunOf } from './shared'
 import { closeOpenQuestionsIn, closeQuestionsIn } from './close-questions'
 import { recordDecisionForQuestionIn } from './question-decisions'
+import {
+  acceptedTasteMemoriesIn,
+  activeMissionDecisionsIn,
+  baseBranchGuidesIn,
+  checkPmAnswerIn,
+  missionPrecedentPartsIn,
+  missionRepoBindingIdsIn
+} from './pm-answer-check'
 
 export interface QuestionsStore {
   /** Idempotent per Run and deferred, since a replay may put the same Question again. */
@@ -161,7 +171,13 @@ export interface QuestionsStore {
    */
   readonly pmAnswer: (
     lease: ProgramLease,
-    answer: { readonly questionId: string; readonly value: string; readonly reason: string }
+    answer: {
+      readonly questionId: string
+      readonly value: string
+      readonly reason: string
+      readonly kind: PmAnswerKind
+      readonly precedent: Precedent
+    }
   ) => Effect.Effect<Question, Error>
   /**
    * The Mission's PM hands a work Run's Question on to the first person who can see its Run, else that Run's Delivery
@@ -239,10 +255,25 @@ export type PmQuestionGrounds = {
   readonly mission: {
     readonly id: string
     readonly name: string
+    readonly problem?: string
     readonly promise?: string
+    readonly scope?: { readonly in: readonly string[]; readonly out: readonly string[] }
     readonly releaseTrigger?: ReleaseTrigger
     readonly targetBranch?: string
   }
+  readonly decisions?: readonly {
+    readonly id: string
+    readonly title: string
+    readonly decision: string
+    readonly kind?: string
+  }[]
+  readonly tasteMemories?: readonly {
+    readonly id: string
+    readonly content: string
+    readonly scopeType: string
+    readonly scopeId: string
+  }[]
+  readonly guides?: readonly { readonly repoBindingId: string; readonly surface: string; readonly path: string }[]
   readonly deliverySettings?: readonly DeliverySettings[]
   /** The Mission's delivery grant that holds as the PM reads it. */
   readonly deliveryGrant?: {
@@ -1043,18 +1074,24 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
 
       return answered
     }),
-  pmAnswer: (lease, { questionId, value, reason }) =>
+  pmAnswer: (lease, { questionId, value, reason, kind, precedent }) =>
     db
       .transaction(tx =>
         Effect.gen(function* () {
           yield* refuseBlankReason(reason)
           // Settling an openQuestion's Question records question.settled, which takes the Event waits lock.
           yield* lockLeasedEventWaits(tx, lease.workUnitId)
-          const { caller } = yield* requirePmTurnIn(tx, lease, questionId)
+          const { caller, asking, question, missionId } = yield* requirePmTurnIn(tx, lease, questionId)
+
+          yield* checkPmAnswerIn(tx, { caller, asking, question, missionId, kind, precedent })
 
           yield* tx
             .update(questions)
-            .set({ answeredByRunId: caller.id, pmReason: reason })
+            .set({
+              answeredByRunId: caller.id,
+              pmReason: reason,
+              pmAnswerJson: { answeredByRunId: caller.id, reason, kind, precedent }
+            })
             .where(eq(questions.id, questionId))
 
           return yield* answerIn(tx, questionId, {
@@ -1183,7 +1220,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
   pmQuestionGrounds: (lease, { questionId }) =>
     db.transaction(tx =>
       Effect.gen(function* () {
-        const { asking, question, missionId } = yield* requirePmTurnIn(tx, lease, questionId, false)
+        const { caller, asking, question, missionId } = yield* requirePmTurnIn(tx, lease, questionId, false)
 
         const [mission] =
           missionId === undefined
@@ -1259,6 +1296,27 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           lock: false
         })
 
+        const readerInfo = yield* readerOf(tx, caller)
+        const person = { person: readerInfo.person }
+        const parts = yield* missionPrecedentPartsIn(tx, mission.workspaceId, mission.id)
+
+        const missionDecisions = readerInfo.member
+          ? yield* activeMissionDecisionsIn(tx, mission.workspaceId, mission.id, person)
+          : []
+
+        const tasteMemories = readerInfo.member
+          ? yield* acceptedTasteMemoriesIn(tx, mission.workspaceId, mission.id, parts?.visionId ?? null, person)
+          : []
+
+        const repoIds = yield* missionRepoBindingIdsIn(tx, {
+          workspaceId: mission.workspaceId,
+          missionId: mission.id,
+          branch: mission.targetBranch,
+          extraRepoBindingId: asking.repoBindingId
+        })
+
+        const guides = yield* baseBranchGuidesIn(tx, repoIds)
+
         return {
           question: {
             id: question.id,
@@ -1303,10 +1361,15 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           mission: {
             id: mission.id,
             name: mission.name,
+            ...(parts?.problem === undefined ? undefined : { problem: parts.problem }),
             ...(mission.promise === null ? undefined : { promise: mission.promise }),
+            ...(parts?.scope === undefined ? undefined : { scope: parts.scope }),
             releaseTrigger,
             ...(mission.targetBranch === null ? undefined : { targetBranch: mission.targetBranch })
           },
+          ...(missionDecisions.length === 0 ? undefined : { decisions: missionDecisions }),
+          ...(tasteMemories.length === 0 ? undefined : { tasteMemories }),
+          ...(guides.length === 0 ? undefined : { guides }),
           deliverySettings: yield* deliverySettingsIn(tx, asking, mission.id),
           ...(grant === undefined ? undefined : { deliveryGrant: groundsGrant(grant) })
         }

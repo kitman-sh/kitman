@@ -12,6 +12,7 @@ import type {
   UnansweredRule
 } from '@kitman/core/decision-question'
 import type { DecisionRef } from '@kitman/core/decision-ref'
+import type { PmAnswerKind } from '@kitman/core/decision'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { sql } from 'drizzle-orm'
@@ -3015,6 +3016,13 @@ export const questions = pgTable(
     pmTurnEndedAt: timestamp('pm_turn_ended_at'),
     /** The PM Run that answered it. */
     answeredByRunId: text('answered_by_run_id'),
+    /** A PM's typed answer on this Question: who answered, why, its kind, and the precedent it cited. */
+    pmAnswerJson: jsonb('pm_answer_json').$type<{
+      readonly answeredByRunId: string
+      readonly reason: string
+      readonly kind: PmAnswerKind
+      readonly precedent: Precedent
+    }>(),
     /** The PM Run that handed it on to a person. */
     handedOnByRunId: text('handed_on_by_run_id'),
     /** The rating of a PM's Question by the person it was put to: whether it was theirs to decide. */

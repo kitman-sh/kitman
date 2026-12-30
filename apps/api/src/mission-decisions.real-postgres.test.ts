@@ -356,17 +356,27 @@ contract('Mission Decision recording on Postgres', () => {
     })
   )
 
-  it.live("records a Mission PM's answer with answeredByRunId and reason, and no level or precedent", () =>
+  it.live("records a Mission PM's answer with answeredByRunId, reason, kind, and precedent, and no level", () =>
     Effect.gen(function* () {
       const { missionId, pmRunId, pmLease } = yield* drivenMission
+      yield* inDb(db =>
+        db.update(missions).set({ promise: 'Only verified changes merge.' }).where(eq(missions.id, missionId))
+      )
       const { lease } = yield* asking({ missionId })
       const asked = yield* ask(lease, 'Merge this change?', mergeDecision())
+      const precedent = { mission: { missionId, part: 'promise' as const } }
 
       expect(asked.pmTurn).toBe('open')
 
       yield* inApp(
         ProgramRunStore.use(store =>
-          store.pmAnswer(pmLease, { questionId: asked.id, value: 'hold', reason: 'Wait for staging verification.' })
+          store.pmAnswer(pmLease, {
+            questionId: asked.id,
+            value: 'hold',
+            reason: 'Wait for staging verification.',
+            kind: 'routine',
+            precedent
+          })
         )
       )
 
@@ -382,8 +392,8 @@ contract('Mission Decision recording on Postgres', () => {
         questionId: asked.id,
         choiceJson: { optionId: 'hold', label: 'Hold it' },
         chosenByJson: { pm: { runId: pmRunId } },
-        kind: null,
-        precedentJson: null,
+        kind: 'routine',
+        precedentJson: precedent,
         writeBacksJson: []
       })
       expect(rows[0]?.chosenByJson).toEqual({ pm: { runId: pmRunId } })

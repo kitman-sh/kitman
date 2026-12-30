@@ -1169,8 +1169,23 @@ describe('Runner RPC group', () => {
             })
           },
           pmAnswer: {
-            request: { questionId: 'question-1', answer: 'Yes', reason: 'Checks passed' },
-            reaches: ['pmAnswer', { questionId: 'question-1', value: 'Yes', reason: 'Checks passed' }],
+            request: {
+              questionId: 'question-1',
+              answer: 'Yes',
+              reason: 'Checks passed',
+              kind: 'routine',
+              precedent: { mission: { missionId: 'mission-1', part: 'promise' } }
+            },
+            reaches: [
+              'pmAnswer',
+              {
+                questionId: 'question-1',
+                value: 'Yes',
+                reason: 'Checks passed',
+                kind: 'routine',
+                precedent: { mission: { missionId: 'mission-1', part: 'promise' } }
+              }
+            ],
             answer: { id: 'question-1' },
             result: { questionId: 'question-1' }
           },
@@ -1765,7 +1780,10 @@ describe('Runner RPC group', () => {
                 feedbackId: 'feedback-1',
                 questionId: 'question-1',
                 answer: 'Yes',
-                kind: 'irreversible',
+                kind: hostStep === 'pmAnswer' ? 'routine' : 'irreversible',
+                ...(hostStep === 'pmAnswer'
+                  ? { precedent: { mission: { missionId: 'mission-1', part: 'promise' } } }
+                  : undefined),
                 recommendation: hostStep === 'confirmKitmanBug' ? 'Send' : 'No',
                 reason: 'It deletes data'
               }

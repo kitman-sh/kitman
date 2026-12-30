@@ -1,5 +1,12 @@
 import { DeliveryMode, WorkDomain } from '@kitman/core'
-import { DraftedAnswer } from '@kitman/core/decision-question'
+import {
+  MissionPrecedentPart,
+  MissionPrecedentParts,
+  PmAnswerKind,
+  PmAnswerKinds,
+  Precedent
+} from '@kitman/core/decision'
+import { DraftedAnswer, PmQuestionKind, PmQuestionKinds } from '@kitman/core/decision-question'
 import {
   DeployRef,
   DeployStatus,
@@ -2129,18 +2136,30 @@ export const PmRunOfStep = defineStep({
   double: () => Effect.succeed({ pm: false })
 })
 
+export {
+  MissionPrecedentPart,
+  MissionPrecedentParts,
+  PmAnswerKind,
+  PmAnswerKinds,
+  PmQuestionKind,
+  PmQuestionKinds,
+  Precedent
+}
+
 /** Why the PM decided as it did on a work Run's Question, as the Run page shows it. */
 const PmDecisionReason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
 
 export const PmAnswerRequest = Schema.Struct({
   questionId: Schema.String,
   answer: Schema.String.check(Schema.isMinLength(1)),
-  reason: PmDecisionReason
+  reason: PmDecisionReason,
+  kind: PmAnswerKind,
+  precedent: Precedent
 })
 
 export const HandOnRequest = Schema.Struct({
   questionId: Schema.String,
-  kind: Schema.Literals(['mission_scope', 'irreversible', 'person_approval', 'deadline']),
+  kind: PmQuestionKind,
   recommendation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   reason: PmDecisionReason
 })
@@ -2267,11 +2286,50 @@ export const PmQuestionGrounds = Schema.Struct({
   mission: Schema.Struct({
     id: Schema.String,
     name: Schema.String,
+    problem: Schema.optionalKey(Schema.String),
     promise: Schema.optionalKey(Schema.String),
+    scope: Schema.optionalKey(
+      Schema.Struct({
+        in: Schema.Array(Schema.String),
+        out: Schema.Array(Schema.String)
+      })
+    ),
     releaseTrigger: Schema.optionalKey(ReleaseTrigger),
     /** The integration branch its Tasks merge into; left out when they merge into the default branch. */
     targetBranch: Schema.optionalKey(Schema.String)
   }),
+  /** Active Decisions on the Mission visible to the PM Run's Delivery Owner. */
+  decisions: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        title: Schema.String,
+        decision: Schema.String,
+        kind: Schema.optionalKey(Schema.String)
+      })
+    )
+  ),
+  /** Accepted Taste Memories visible to the PM Run's Delivery Owner. */
+  tasteMemories: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        content: Schema.String,
+        scopeType: Schema.String,
+        scopeId: Schema.String
+      })
+    )
+  ),
+  /** Declared Surface guides from the base-branch Repository Profile of repositories the Mission works in. */
+  guides: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        repoBindingId: Schema.String,
+        surface: Schema.String,
+        path: Schema.String
+      })
+    )
+  ),
   /** One entry for each Team whose work the Run delivers, as set now; a Control Plane before this field leaves it out. */
   deliverySettings: Schema.optionalKey(Schema.Array(DeliverySettings)),
   /** The Mission's delivery grant that holds now; left out when it has none, and by a Control Plane before this field. */
@@ -3028,12 +3086,19 @@ export const retryRun = (name: string, runId: string, reason: string, options?: 
 export const pmRunOf = (name: string, runId: string, missionId: string) => PmRunOfStep.step(name, { runId, missionId })
 
 /**
- * The Mission's PM answers a work Run's Question on its turn, with its reason; only the Mission's current PM Run or
- * pm-mission Child Run may. Fails with `not_the_pm` from any other Run, `HumanOnly` for a human-only Question,
- * `pm_turn_not_open` once its turn ended, and `question_not_open` once the Question settled.
+ * The Mission's PM answers a work Run's Question on its turn, with its reason, kind (`routine` or `taste`), and
+ * checked precedent; only the Mission's current PM Run or pm-mission Child Run may. Fails with `not_the_pm` from any
+ * other Run, `HumanOnly` for a human-only Question, `pm_turn_not_open` once its turn ended, `question_not_open` once
+ * the Question settled, or a `pm_answer_*` rule code when its kind or precedent is refused.
  */
-export const pmAnswer = (name: string, questionId: string, answer: string, reason: string) =>
-  PmAnswerStep.step(name, { questionId, answer, reason })
+export const pmAnswer = (
+  name: string,
+  questionId: string,
+  answer: string,
+  reason: string,
+  kind: PmAnswerKind,
+  precedent: Precedent
+) => PmAnswerStep.step(name, { questionId, answer, reason, kind, precedent })
 
 /**
  * The Mission's PM hands a work Run's Question on to a person, the first who can see its Run of the Mission's lead and

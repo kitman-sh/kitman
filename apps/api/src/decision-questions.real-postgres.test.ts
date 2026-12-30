@@ -1150,7 +1150,13 @@ contract('Questions in the decision schema, against Postgres', () => {
           yield* inApp(
             Effect.flip(
               ProgramRunStore.use(store =>
-                store.pmAnswer(pmLease, { questionId: asked.id, value: 'merge', reason: 'It is ready.' })
+                store.pmAnswer(pmLease, {
+                  questionId: asked.id,
+                  value: 'merge',
+                  reason: 'It is ready.',
+                  kind: 'routine',
+                  precedent: { mission: { missionId, part: 'promise' } }
+                })
               )
             )
           )
