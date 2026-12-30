@@ -49,7 +49,7 @@ import {
   workUnits,
   type ProgramStepLaunch
 } from '@kitman/db'
-import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
@@ -59,7 +59,6 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
-import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import { KitmanDb, KitmanDbLive } from './db'
 import { recordSizes } from './expected-size'
@@ -86,7 +85,7 @@ import { runFromRow } from './run.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
-const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+const client = scratchDatabase('claim-order')
 
 const database = KitmanDbLive.pipe(Layer.provide(client))
 
@@ -1908,7 +1907,10 @@ contract('Claiming the oldest Run first', () => {
 
       const [unit] = yield* run(
         Effect.flatMap(KitmanDb, db =>
-          db.select({ id: workUnits.id }).from(workUnits).where(eq(workUnits.runId, left)).limit(1)
+          db
+            .select({ id: workUnits.id })
+            .from(workUnits)
+            .where(and(eq(workUnits.runId, left), eq(workUnits.kind, 'verification')))
         )
       )
 
