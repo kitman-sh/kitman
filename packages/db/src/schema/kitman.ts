@@ -3081,6 +3081,8 @@ export const changeRequests = pgTable(
     mergeRevisionAskedAt: timestamp('merge_revision_asked_at'),
     /** When it merged: as its forge says, else when Kitman first saw it merged. A trigger keeps the earliest. */
     mergedAt: timestamp('merged_at'),
+    /** When a Run first found it in, or put it in, its forge's merge queue; null once one found or took it out. */
+    mergeQueuedAt: timestamp('merge_queued_at'),
     /** The last time a report said it had not merged; null where none did. */
     mergedAfter: timestamp('merged_after'),
     /** When a revert took the merged change out of its target branch; null while it is in. */

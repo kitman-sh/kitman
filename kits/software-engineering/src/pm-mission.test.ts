@@ -2861,6 +2861,34 @@ describe("pm-mission releasing its Mission's Backlog", () => {
     ])
   })
 
+  it('waits for its next Event only until Kitman says to release again, while Tasks wait for room', async () => {
+    const done = completed()
+    const againAt = '2026-12-16T00:15:00.000Z'
+    const waits: (string | undefined)[] = []
+
+    const ran = await run({
+      hostSteps: {
+        'release:1': { released: [{ taskId: 'task-a', stateId: 'ready-for-agents' }], againAt },
+        'release:2': { released: [{ taskId: 'task-b', stateId: 'ready-for-agents' }] }
+      },
+      activities: {
+        nextEvents: {
+          run: ({ after, until }: { readonly after: number; readonly until?: string | undefined }) =>
+            Effect.sync(() => {
+              waits.push(until)
+
+              return waits.length === 1 ? { events: [], cursor: after } : { events: [done], cursor: done.sequence }
+            })
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releases(ran)).toEqual(['release:1', 'release:2'])
+    expect(waits[0]).toBe(againAt)
+    expect(waits[1]).not.toBe(againAt)
+  })
+
   it('journals not_released once while Kitman refuses for the same reason, and again when the reason changes', async () => {
     const notFound = scriptedFailure('Mission mission-1 not found', 'not_found')
     const done = completed()

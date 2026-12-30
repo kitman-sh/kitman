@@ -15,7 +15,7 @@ export type ClaimRank = (typeof ClaimRanks)[number]
 
 /**
  * The ranks a Work Unit stores, by their index in `claim_rank`. Shipping is read at the claim instead, as a Release, a
- * Conductor holding its branch's merge turn, or a Child Run of either.
+ * Conductor holding its branch's merge turn or whose ChangeRequest merged or is in the merge queue, or a Child Run of either.
  */
 export const StoredClaimRanks = ['in_progress', 'finishing', 'new'] as const satisfies readonly ClaimRank[]
 

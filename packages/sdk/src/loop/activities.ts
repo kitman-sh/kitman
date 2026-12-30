@@ -2286,7 +2286,11 @@ export const ParkTaskStep = defineStep({
 export const ReleaseBacklogRequest = Schema.Struct({ missionId: Schema.String })
 
 /** The Tasks released, each with the pickup state it is in now. */
-export const BacklogReleased = Schema.Struct({ released: Schema.Array(TaskParked) })
+export const BacklogReleased = Schema.Struct({
+  released: Schema.Array(TaskParked),
+  /** When to release again with no Event, while Tasks nothing blocks wait for room on the Runners. */
+  againAt: Schema.optionalKey(Schema.String)
+})
 
 export type BacklogReleased = typeof BacklogReleased.Type
 
@@ -2994,8 +2998,9 @@ export const parkTask = (name: string, taskId: string, missionId: string, note?:
   ParkTaskStep.step(name, { taskId, missionId, ...(note === undefined ? undefined : { note }) })
 
 /**
- * Moves each Backlog Task of the Mission whose blockers are all completed to its Team's pickup state as an agent of
- * the Run, leaving the gate Task, a Task with an active Decision a person approved scoped to it, and a Task moved
+ * Moves the Backlog Tasks of the Mission whose blockers are all completed to their Team's pickup state as an agent of
+ * the Run, the most urgent first and as many as the Runners that serve them have slots for, with `againAt`, when to call
+ * it again with no Event, while it leaves some for want of room; leaving the gate Task, a Task with an active Decision a person approved scoped to it, and a Task moved
  * back to Backlog from a later state; only the Mission's PM Run or
  * pm-mission Child Run may. Fails with `not_the_pm` from any other Run, and `not_found` for a Mission its Delivery
  * Owner cannot see. A Task whose Team has no pickup state stays where it is.

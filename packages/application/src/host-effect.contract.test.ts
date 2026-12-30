@@ -5968,6 +5968,45 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  /** When Kitman last knew the ChangeRequest to enter its forge's merge queue, null while it is not in it. */
+  const queuedAt = Effect.suspend(() =>
+    run(
+      Effect.flatMap(KitmanDb, db =>
+        Effect.map(
+          db
+            .select({ at: changeRequests.mergeQueuedAt })
+            .from(changeRequests)
+            .where(eq(changeRequests.id, changeRequestId)),
+          ([row]) => row?.at
+        )
+      )
+    )
+  )
+
+  it.effect("records whether a ChangeRequest is in its forge's merge queue as each Step finds or leaves it", () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(conductor))
+      const effects = yield* run(HostEffects)
+      const read = run(effects.mergeQueue(lease, { changeRequestId }))
+
+      host.enqueued.set('123', 'abc')
+      yield* read
+      expect(yield* queuedAt).toEqual(expect.any(Date))
+
+      // The forge took it out.
+      host.enqueued.delete('123')
+      yield* read
+      expect(yield* queuedAt).toBeNull()
+
+      host.enqueued.set('123', 'abc')
+      yield* read
+
+      const merging = yield* run(orchestrate(planner))
+      yield* run(effects.dequeue(merging.lease, { step: 'dequeue-recorded', changeRequestId }))
+      expect(yield* queuedAt).toBeNull()
+    })
+  )
+
   it.effect("puts a ChangeRequest in its forge's merge queue for a Run granted merge_change_request, only", () =>
     Effect.gen(function* () {
       const enqueue = (lease: ProgramLease) =>
@@ -5979,6 +6018,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       expect(yield* run(enqueue(lease))).toEqual({ status: 'queued' })
       expect(host.enqueued.get('123')).toBe('abc')
+      expect(yield* queuedAt).toEqual(expect.any(Date))
 
       const refused = yield* run(Effect.flip(enqueue((yield* run(orchestrate(reviewer))).lease)))
 

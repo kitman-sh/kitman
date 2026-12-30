@@ -4546,6 +4546,195 @@ contract('Claiming the oldest Run first', () => {
       })
   )
 
+  it.live("claims a Conductor ahead of Builds in progress while its ChangeRequest is in its forge's merge queue", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const db = yield* run(KitmanDb)
+      const now = toDate(wallClockMillis())
+      const changeRequestId = `${space.id}-change`
+
+      yield* run(
+        db.insert(changeRequests).values({
+          id: changeRequestId,
+          workspaceId: space.id,
+          teamId: space.teamId,
+          repoBindingId: space.repoBindingId,
+          provider: 'gitlab',
+          host: 'gitlab.com',
+          owner: space.id,
+          repositoryName: 'platform',
+          providerRepositoryId: `${space.id}/platform`,
+          url: `https://gitlab.com/${space.id}/platform/-/merge_requests/1`,
+          externalId: '1',
+          title: 'Queued',
+          sourceBranch: 'feature/queued',
+          targetBranch: 'main',
+          status: 'open',
+          lastObservedAt: now,
+          createdByActorType: 'agent',
+          createdByActorId: 'run:build',
+          createdAt: now,
+          updatedAt: now
+        })
+      )
+
+      const build = yield* run(openRun(space, hoursAgo(5)))
+      yield* run(agentStep(space, build))
+
+      const conductor = yield* run(openRun(space, hoursAgo(1), { input: { changeRequestId } }))
+      yield* run(db.update(runs).set({ loopId: 'conductor' }).where(eq(runs.id, conductor)))
+      yield* run(orchestrate(space, conductor))
+
+      const rank = run(
+        withStep(store =>
+          Effect.map(store.waiting(conductor), waiting =>
+            waiting.flatMap(entry => (entry.kind === 'queue' ? [entry.rank] : []))
+          )
+        )
+      )
+
+      const inQueue = (queued: boolean) =>
+        run(withStep(store => store.recordMergeQueued({ workspaceId: space.id, changeRequestId, queued })))
+
+      expect(yield* rank).toEqual(['finishing'])
+      yield* inQueue(true)
+      expect(yield* rank).toEqual(['shipping'])
+      yield* inQueue(false)
+      expect(yield* rank).toEqual(['finishing'])
+      yield* inQueue(true)
+
+      expect((yield* run(runner(space).claim()))?.runId).toBe(conductor)
+      expect((yield* run(runner(space).claim()))?.runId).toBe(build)
+    })
+  )
+
+  describe("releasing a Mission's Backlog", () => {
+    /** Missions of a Workspace with `slots` io slots, each with its own PM Run, whose program is leased. */
+    const pmBoard = (slotCount: number) =>
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+        const store = yield* ProgramRunStore
+        const space = yield* workspace
+        let number = 0
+
+        yield* limitReplica(space, slotCount, 1)
+        yield* db
+          .insert(users)
+          .values({ id: 'user-1', name: 'User', email: 'user-1@example.com' })
+          .onConflictDoNothing()
+        yield* db.insert(members).values({
+          id: `${space.id}-member`,
+          organizationId: space.id,
+          userId: 'user-1',
+          createdAt: toDate(wallClockMillis())
+        })
+        yield* seedTeam(db, { workspaceId: space.id, teamId: space.teamId, key: 'KIT' })
+
+        const mission = Effect.gen(function* () {
+          const pm = yield* openRun(space, hoursAgo(1))
+          const missionId = `${pm}-mission`
+
+          yield* db
+            .insert(missions)
+            .values({ id: missionId, workspaceId: space.id, name: missionId, status: 'active', pmRunId: pm })
+          yield* orchestrate(space, pm)
+
+          const program = yield* store.claimOrchestration({
+            ...runner(space).claimant,
+            capacitySlot: pm,
+            idempotencyKey: createId(),
+            sandboxBackends: ['host']
+          })
+
+          if (program === undefined) return yield* Effect.die('no orchestration on offer')
+
+          const backlogTask = (priority: number) =>
+            Effect.gen(function* () {
+              number += 1
+              const id = `${space.id}-backlog-${number}`
+
+              yield* seedTask(db, {
+                id,
+                workspaceId: space.id,
+                teamId: space.teamId,
+                key: 'KIT',
+                number,
+                title: id,
+                state: 'Backlog'
+              })
+              yield* db.update(tasks).set({ missionId, priority }).where(eq(tasks.id, id))
+
+              return id
+            })
+
+          const release = Effect.map(
+            store.releaseBacklog(leaseOf(program), { missionId }),
+            ({ released, againAt }) => ({ taskIds: released.map(({ taskId }) => taskId), waits: againAt !== undefined })
+          )
+
+          return { backlogTask, release }
+        })
+
+        return { space, db, mission }
+      })
+
+    it.live('counts what another PM released before its Builds start, and lets a more urgent Task past it', () =>
+      Effect.gen(function* () {
+        const { mission } = yield* run(pmBoard(2))
+        const first = yield* run(mission)
+        const second = yield* run(mission)
+        const low = [yield* run(first.backlogTask(4)), yield* run(first.backlogTask(4))]
+        yield* run(first.backlogTask(0))
+
+        expect(yield* run(first.release)).toEqual({ taskIds: low, waits: true })
+
+        yield* run(second.backlogTask(4))
+        const urgent = yield* run(second.backlogTask(1))
+
+        expect(yield* run(second.release)).toEqual({ taskIds: [urgent], waits: true })
+        expect(yield* run(second.release)).toEqual({ taskIds: [], waits: true })
+      })
+    )
+
+    it.live('releases another Task once the Run of one waits for no slot', () =>
+      Effect.gen(function* () {
+        const { space, db, mission } = yield* run(pmBoard(1))
+        const { backlogTask, release } = yield* run(mission)
+        const [one, two] = [yield* run(backlogTask(3)), yield* run(backlogTask(3))]
+
+        expect(yield* run(release)).toEqual({ taskIds: [one], waits: true })
+
+        const build = yield* run(openRun(space, hoursAgo(1), { taskId: one }))
+        yield* run(orchestrate(space, build))
+        expect(yield* run(release)).toEqual({ taskIds: [], waits: true })
+
+        // Its program suspended, as on a Question or its forge's pipeline.
+        yield* run(db.update(workUnits).set({ status: 'completed' }).where(eq(workUnits.runId, build)))
+        expect(yield* run(release)).toEqual({ taskIds: [two], waits: false })
+      })
+    )
+
+    it.live('releases one Task while no Runner is online, so its Run can say why it waits', () =>
+      Effect.gen(function* () {
+        const { space, db, mission } = yield* run(pmBoard(4))
+        const { backlogTask, release } = yield* run(mission)
+        const one = yield* run(backlogTask(3))
+        yield* run(backlogTask(3))
+
+        // Its replica holds the PM's lease still, but takes no more work.
+        yield* run(
+          db
+            .update(runnerReplicas)
+            .set({ drainState: 'draining' })
+            .where(eq(runnerReplicas.id, `${space.id}-replica`))
+        )
+
+        expect(yield* run(release)).toEqual({ taskIds: [one], waits: true })
+        expect(yield* run(release)).toEqual({ taskIds: [], waits: true })
+      })
+    )
+  })
+
   it.live('shows a queued Run its place in the queue and what is ahead of it, and moves it up as work is claimed', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)

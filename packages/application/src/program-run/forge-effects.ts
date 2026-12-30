@@ -26,7 +26,7 @@ import {
   teams
 } from '@kitman/db'
 import { inRunsBelow } from '@kitman/db/runs-below'
-import { and, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, lte, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
@@ -412,6 +412,12 @@ export interface ForgeEffectsStore {
     readonly outcome: 'merged' | 'enqueued' | 'failed' | 'refused'
     readonly revision?: string | undefined
     readonly detail?: string | undefined
+  }) => Effect.Effect<void, Error>
+  /** Records whether a ChangeRequest is in its forge's merge queue, by which the Conductor landing it is claimed. */
+  readonly recordMergeQueued: (entry: {
+    readonly workspaceId: string
+    readonly changeRequestId: string
+    readonly queued: boolean
   }) => Effect.Effect<void, Error>
   /**
    * Checks the lease and `publish_release`, and records the Release the Run tagged on its repository, cut from its base
@@ -1345,6 +1351,19 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
       )
       .pipe(Effect.flatMap(Effect.fromResult)),
   settleMerge: settled => db.transaction(tx => settleGrantActIn(tx, { act: 'merge', ...settled })),
+  recordMergeQueued: ({ workspaceId, changeRequestId, queued }) =>
+    Effect.gen(function* () {
+      yield* db
+        .update(changeRequests)
+        .set({ mergeQueuedAt: queued ? yield* currentDate : null })
+        .where(
+          and(
+            eq(changeRequests.id, changeRequestId),
+            eq(changeRequests.workspaceId, workspaceId),
+            queued ? isNull(changeRequests.mergeQueuedAt) : isNotNull(changeRequests.mergeQueuedAt)
+          )
+        )
+    }),
   tagNeedsCommits: (lease, tag) =>
     db.transaction(tx => Effect.flatMap(tagActIn(tx, lease, tag), ({ request }) => needsShippedCommitsIn(tx, request))),
   authorizeTag: (lease, { ships, ...tag }) =>

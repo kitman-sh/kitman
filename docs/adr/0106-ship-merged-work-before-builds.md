@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-01
 - Amends: [ADR-0089](0089-finish-what-is-started-then-the-most-urgent.md) (the claim order's ranks)
+- Amended by: [ADR-0144](0144-release-a-missions-backlog-as-runner-slots-allow.md) (a Conductor whose ChangeRequest merged or is in the merge queue ships too)
 
 ## Context
 

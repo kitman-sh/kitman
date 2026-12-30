@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "66f32ee8-f03f-45e3-9e12-4e0ed8643d14",
+  "prevIds": [
+    "a666524a-1a4d-47d3-aab0-7237d6aa7a10"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "change_requests",
+        "merge_queued_at"
+      ],
+      "writes": [
+        "s|col|public.change_requests.merge_queued_at",
+        "n|col|public.change_requests.merge_queued_at",
+        "e|col|public.change_requests.merge_queued_at"
+      ],
+      "reads": [
+        "n|tbl|public.change_requests",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change_requests",
+        "name": "merge_queued_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -14,6 +14,7 @@ import {
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { currentDate } from '@kitman/core/time'
 import {
+  changeRequests,
   kits,
   kitVersions,
   questions,
@@ -63,6 +64,7 @@ import {
 } from '../runner-eligibility'
 import { runsBesideSlots } from '../named-deploys'
 import { KitmanDb, type KitmanDbValue } from '../db'
+import { conductorLoop } from '../conductor-loop'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { servedProtocolVersions } from '../kit.store'
 import { heldLeaseWhere, holdsLease, leaseExpiry, nextFencingToken } from '../lease'
@@ -814,20 +816,27 @@ export const claimOverdueSince = (now: Date, scope: ClaimScope) =>
 export const claimOverdueRecorded = sql<boolean>`(${workUnits.overdueSince} IS NOT NULL)`.mapWith(Boolean)
 
 /**
- * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, or a Run holding a branch's merge turn.
- * Read at the claim, as a Run takes and lets go of the turn while it waits.
+ * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, a Run holding a branch's merge turn, or
+ * a Conductor whose ChangeRequest merged or is in its forge's merge queue, which let the turn go. Read at the claim, as
+ * each changes while the Run waits.
  */
 export const claimShips = sql<boolean>`EXISTS (
   WITH RECURSIVE lineage AS (
-    SELECT run.id, run.parent_run_id, run.role FROM ${runs} run WHERE run.id = ${workUnits.runId}
+    SELECT run.id, run.parent_run_id, run.role, run.workspace_id, run.loop_id, run.input_json
+    FROM ${runs} run WHERE run.id = ${workUnits.runId}
     UNION ALL
-    SELECT parent.id, parent.parent_run_id, parent.role FROM ${runs} parent JOIN lineage ON parent.id = lineage.parent_run_id
+    SELECT parent.id, parent.parent_run_id, parent.role, parent.workspace_id, parent.loop_id, parent.input_json
+    FROM ${runs} parent JOIN lineage ON parent.id = lineage.parent_run_id
   )
   SELECT 1 FROM lineage
   WHERE lineage.role = 'release' OR EXISTS (
     SELECT 1 FROM ${resourceClaims} turn
     WHERE turn.run_id = lineage.id AND turn.resource LIKE ${`${mergeTurnResource(undefined, '')}%`}
-  )
+  ) OR (lineage.loop_id = ${conductorLoop} AND EXISTS (
+    SELECT 1 FROM ${changeRequests} landing
+    WHERE landing.id = lineage.input_json->>'changeRequestId' AND landing.workspace_id = lineage.workspace_id
+      AND (landing.status = 'merged' OR (landing.status = 'open' AND landing.merge_queued_at IS NOT NULL))
+  ))
 )`.mapWith(Boolean)
 
 /**
