@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { expect } from '@effect/vitest'
 import { cgroupCpuTime } from '@kitman/agent-runtime/check-stall'
 import * as Console from 'effect/Console'
+import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { engineService, systemctl } from './engine-service.test-support'
@@ -65,6 +66,16 @@ const busyMachines = Effect.gen(function* () {
 
       return share
     }),
+    /** Lets the VM run nothing for a while, as other work on a busy machine can. */
+    holdUp: Effect.fnUntraced(function* (machine: string, duration: Duration.Input) {
+      const freeze = (yield* weightFile(machine)).replace(/cpu\.weight$/u, 'cgroup.freeze')
+
+      yield* Effect.acquireUseRelease(
+        fs.writeFileString(freeze, '1'),
+        () => Effect.sleep(duration),
+        () => Effect.orDie(fs.writeFileString(freeze, '0'))
+      )
+    }),
     restart: systemctl('restart', unit),
     pauseAndResume: (machine: string) =>
       Effect.andThen(machines.pause(machine), machines.resume(machine, unusedBinding))
@@ -101,6 +112,21 @@ realEngineTests(it => {
 
         yield* weigh
         expect(yield* heavyShare('after a resume, weight set again')).toBeGreaterThan(clearlyMoreThanHalf)
+      }).pipe(Effect.provide(BunServices.layer)),
+    { timeout: 180_000 }
+  )
+
+  it.effect(
+    'sees the weights 300 and 100 at work when a busy machine holds up the heavier VM for a moment',
+    () =>
+      Effect.gen(function* () {
+        const { heavy, light, heavyShare, holdUp, setWeight } = yield* busyMachines
+
+        yield* setWeight(heavy, 300)
+        yield* setWeight(light, 100)
+
+        yield* Effect.forkScoped(Effect.delay(holdUp(heavy, '1500 millis'), '1 second'))
+        expect(yield* heavyShare('while the heavier VM is held up')).toBeGreaterThan(0.55)
       }).pipe(Effect.provide(BunServices.layer)),
     { timeout: 180_000 }
   )
