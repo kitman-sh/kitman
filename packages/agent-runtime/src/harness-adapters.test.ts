@@ -432,6 +432,53 @@ describe('harness adapters', () => {
     expect(launch.args).toEqual(['--dangerously-skip-permissions', '--model', 'gemini-pro-orchestrator-neon'])
   })
 
+  test.each(['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh'])(
+    'start antigravity with effort-suffixed model %s without --effort, which agy 1.6.6 rejects',
+    model => {
+      const adapter = harnessAdapter('antigravity')
+
+      if (adapter === undefined) throw new Error('missing antigravity')
+
+      const launch = resolveHarnessLaunch({
+        adapter,
+        model,
+        effort: 'medium',
+        mcp,
+        configDir: '/run/kitman',
+        home: '/home/r',
+        workspace: '/work/tree'
+      })
+
+      expect(launch.args).toEqual(['--dangerously-skip-permissions', '--model', model])
+    }
+  )
+
+  test('keep antigravity --model and --effort behavior for unsuffixed and omitted models', () => {
+    const adapter = harnessAdapter('antigravity')
+
+    if (adapter === undefined) throw new Error('missing antigravity')
+
+    const launch = (options: { readonly model?: string; readonly effort?: 'medium' }) =>
+      resolveHarnessLaunch({
+        adapter,
+        ...options,
+        mcp,
+        configDir: '/run/kitman',
+        home: '/home/r',
+        workspace: '/work/tree'
+      }).args
+
+    expect(launch({ model: 'gemini-4-neon', effort: 'medium' })).toEqual([
+      '--dangerously-skip-permissions',
+      '--model',
+      'gemini-4-neon',
+      '--effort',
+      'medium'
+    ])
+    expect(launch({ model: 'gemini-4-neon' })).toEqual(['--dangerously-skip-permissions', '--model', 'gemini-4-neon'])
+    expect(launch({})).toEqual(['--dangerously-skip-permissions'])
+  })
+
   type ReadFileArgs = {
     readonly Path: string
     readonly StartLine?: number

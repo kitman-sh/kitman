@@ -90,6 +90,8 @@ export type HarnessAdapter = {
   readonly effortArgs?: readonly string[]
   /** Models for which `effortArgs` must be omitted because the harness rejects `--effort` for them. */
   readonly effortUnsupportedModels?: readonly string[]
+  /** Pattern matching models for which `effortArgs` must be omitted because the harness rejects `--effort` for them. */
+  readonly effortUnsupportedModelPattern?: RegExp
   readonly autoPermissionArgs: readonly string[]
   /** Variables every launch sets. */
   readonly env?: Readonly<Record<string, string>>
@@ -590,6 +592,9 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     effortArgs: ['--effort', '{effort}'],
     // Orchestrator takes its planner's and executor's effort from its settings.
     effortUnsupportedModels: ['gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator'],
+    // agy 1.6.6 rejects --model <model>-<effort> combined with --effort <effort>
+    // (e.g., --model gemini-4-neon-low conflicts with --effort=medium).
+    effortUnsupportedModelPattern: /-(?:low|medium|high|xhigh)$/,
     autoPermissionArgs: ['--dangerously-skip-permissions'],
     // Every request sends the whole context again, so compacting at 160K keeps a Step of a hundred requests from sending
     // 300K with each.
@@ -828,11 +833,12 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
       ? launch
       : { ...launch, env: { ...launch.env, [input.adapter.tempDirectoryVariable]: `${input.configDir}/tmp` } }
 
-  const effort =
-    input.effort !== undefined &&
-    (input.model === undefined || input.adapter.effortUnsupportedModels?.includes(input.model) !== true)
-      ? input.effort
-      : undefined
+  const effortUnsupported =
+    input.model !== undefined &&
+    (input.adapter.effortUnsupportedModels?.includes(input.model) === true ||
+      input.adapter.effortUnsupportedModelPattern?.test(input.model) === true)
+
+  const effort = input.effort !== undefined && !effortUnsupported ? input.effort : undefined
 
   const effortful =
     effort === undefined || input.adapter.effortArgs === undefined
