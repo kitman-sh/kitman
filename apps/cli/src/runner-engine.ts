@@ -1,4 +1,5 @@
 import {
+  engineCommand,
   type EngineFiles,
   engineFiles,
   engineFilesIn,
@@ -53,10 +54,13 @@ import {
 
 export type EngineAction = 'install' | 'status' | 'remove'
 
-const engineServiceName = (runnerId: string) => `kitman-engine-${runnerId}`
+export const engineServiceName = (runnerId: string) => `kitman-engine-${runnerId}`
 
-/** Linux keeps a Unix socket's path, with its closing NUL, in 108 bytes. */
-const socketPathMaxBytes = 107
+/**
+ * Linux keeps a Unix socket's path, with its closing NUL, in 108 bytes. smolvm first makes its socket as
+ * `.smolvm-socket-XXXXXX/s` beside where it will be, and that path must fit too.
+ */
+const engineDirectoryMaxBytes = 107 - '/.smolvm-socket-XXXXXX/s'.length
 
 /**
  * Takes back what smolvm hands on of its unit's cgroup to those of its VMs. While it is handed on, the kernel lets no
@@ -86,22 +90,7 @@ export const engineUnit = (spec: {
     '',
     '[Service]',
     `Slice=${runnerSliceName(spec.runnerId)}`,
-    `ExecStart=${[
-      engineProgram(spec.files, spec.version),
-      'serve',
-      '--state-dir',
-      spec.files.state,
-      'start',
-      '--listen',
-      `unix://${spec.files.socket}`,
-      // Its own default, 10081, would let one Engine run per machine.
-      '--guest-rollout-port',
-      String(spec.port),
-      '--local-image-dir',
-      spec.files.images
-    ]
-      .map(commandWord)
-      .join(' ')}`,
+    `ExecStart=${engineCommand(spec.files, spec.version, spec.port).map(commandWord).join(' ')}`,
     `WorkingDirectory=${literal(spec.files.directory)}`,
     'UMask=0077',
     'LimitNOFILE=524288',
@@ -447,9 +436,9 @@ const install = (engine: Engine) =>
         )
     }
 
-    if (new TextEncoder().encode(files.socket).length > socketPathMaxBytes)
+    if (new TextEncoder().encode(files.directory).length > engineDirectoryMaxBytes)
       return yield* new CliError({
-        message: `The Engine's socket ${files.socket} would have a path longer than the ${socketPathMaxBytes} bytes Linux allows. Set KITMAN_HOME to a shorter directory.`
+        message: `The path of the Engine's directory ${files.directory} is longer than ${engineDirectoryMaxBytes} bytes, which leaves no room for its socket. Set KITMAN_HOME to a shorter directory for this command, and for your services with a line KITMAN_HOME=<that directory> in ~/.config/environment.d/kitman.conf.`
       })
 
     const loaded = yield* loadedUnit(unit)
@@ -473,7 +462,7 @@ const install = (engine: Engine) =>
 
     if (!running) {
       if (!(yield* fs.exists(files.directory))) yield* ensureRunnerDataDir(engine.dataDir)
-      yield* installEngineVersion(files)
+      yield* installEngineVersion(files, runnerDataLayout(engine.dataDir).engineArchive)
       yield* fs.chmod(files.directory, 0o700)
       // smolvm does not start without it.
       yield* fs.makeDirectory(files.images, { recursive: true })

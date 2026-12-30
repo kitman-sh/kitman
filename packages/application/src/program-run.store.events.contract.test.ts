@@ -1031,6 +1031,49 @@ contract('ProgramRunStore journal against Postgres', () => {
           })
         )
 
+        it.live('names no stopped Runner when the Step failed of its own after it lost an Environment', () =>
+          Effect.gen(function* () {
+            const starter = yield* run(admit())
+            const starterLease = leaseOf(yield* run(claimRun(starter.id)))
+            const { runId } = yield* run(startRun(starterLease, 'loses-its-environment'))
+            const lease = leaseOf(yield* run(claimRun(runId)))
+
+            yield* run(launchStep(lease, 'build'))
+            yield* run(withStore(store => store.suspend(lease)))
+
+            const first = yield* run(claimStepOf(runId))
+
+            yield* run(
+              withStore(store =>
+                store.releaseAgentStep(stepLease(first), undefined, undefined, { reason: 'its VM ended' })
+              )
+            )
+
+            const second = yield* run(claimStepOf(runId))
+
+            yield* run(
+              withStore(store =>
+                store.completeAgentStep(stepLease(second), { status: 'failed', failureSummary: 'It gave up' })
+              )
+            )
+
+            const resumed = leaseOf(yield* run(claimRun(runId)))
+
+            yield* run(
+              withStore(store =>
+                store.finish(resumed, {
+                  status: 'failed',
+                  failureSummary: 'StepFailed: Step "build" failed: It gave up'
+                })
+              )
+            )
+
+            const { failure } = yield* run(withStore(store => store.runResult(starterLease, { runId })))
+
+            expect(failure?.code).not.toBe('RunnerStopped')
+          })
+        )
+
         it.live("leaves its summary and its plan's concerns out for a lead who cannot see the Plan's Team", () =>
           Effect.gen(function* () {
             const privateTeam = `${id}-unsettled-private-${createId()}`

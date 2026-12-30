@@ -35452,6 +35452,7 @@ true
 "ExternalEffectInvariantError",
 "FeedbackIntakeRefused",
 "FeedbackRefused",
+"FirstCheckFailed",
 "ForgeAccessRefused",
 "ForgeCredentialRefused",
 "ForgeProviderError",
@@ -35493,6 +35494,7 @@ true
 "InvalidPlannedVersion",
 "InvalidPushKeys",
 "InvalidTaskQuery",
+"JoiningStopped",
 "JournalWriteFailed",
 "JudgeUnlaunchable",
 "KitSyncError",
@@ -35844,6 +35846,7 @@ true
 "ExternalEffectInvariantError",
 "FeedbackIntakeRefused",
 "FeedbackRefused",
+"FirstCheckFailed",
 "ForgeAccessRefused",
 "ForgeCredentialRefused",
 "ForgeProviderError",
@@ -35885,6 +35888,7 @@ true
 "InvalidPlannedVersion",
 "InvalidPushKeys",
 "InvalidTaskQuery",
+"JoiningStopped",
 "JournalWriteFailed",
 "JudgeUnlaunchable",
 "KitSyncError",
@@ -57529,6 +57533,7 @@ true
 "ExternalEffectInvariantError",
 "FeedbackIntakeRefused",
 "FeedbackRefused",
+"FirstCheckFailed",
 "ForgeAccessRefused",
 "ForgeCredentialRefused",
 "ForgeProviderError",
@@ -57570,6 +57575,7 @@ true
 "InvalidPlannedVersion",
 "InvalidPushKeys",
 "InvalidTaskQuery",
+"JoiningStopped",
 "JournalWriteFailed",
 "JudgeUnlaunchable",
 "KitSyncError",
@@ -57921,6 +57927,7 @@ true
 "ExternalEffectInvariantError",
 "FeedbackIntakeRefused",
 "FeedbackRefused",
+"FirstCheckFailed",
 "ForgeAccessRefused",
 "ForgeCredentialRefused",
 "ForgeProviderError",
@@ -57962,6 +57969,7 @@ true
 "InvalidPlannedVersion",
 "InvalidPushKeys",
 "InvalidTaskQuery",
+"JoiningStopped",
 "JournalWriteFailed",
 "JudgeUnlaunchable",
 "KitSyncError",
@@ -89263,6 +89271,7 @@ false
 "ExternalEffectInvariantError",
 "FeedbackIntakeRefused",
 "FeedbackRefused",
+"FirstCheckFailed",
 "ForgeAccessRefused",
 "ForgeCredentialRefused",
 "ForgeProviderError",
@@ -89304,6 +89313,7 @@ false
 "InvalidPlannedVersion",
 "InvalidPushKeys",
 "InvalidTaskQuery",
+"JoiningStopped",
 "JournalWriteFailed",
 "JudgeUnlaunchable",
 "KitSyncError",
@@ -89726,6 +89736,7 @@ false
 "ExternalEffectInvariantError",
 "FeedbackIntakeRefused",
 "FeedbackRefused",
+"FirstCheckFailed",
 "ForgeAccessRefused",
 "ForgeCredentialRefused",
 "ForgeProviderError",
@@ -89767,6 +89778,7 @@ false
 "InvalidPlannedVersion",
 "InvalidPushKeys",
 "InvalidTaskQuery",
+"JoiningStopped",
 "JournalWriteFailed",
 "JudgeUnlaunchable",
 "KitSyncError",
@@ -96104,6 +96116,12 @@ false
 "enum": [
 "deploy"
 ]
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm"
+]
 }
 },
 "required": [
@@ -100578,6 +100596,12 @@ true
 "finished"
 ],
 "additionalProperties": false
+},
+"environmentLost": {
+"type": "boolean",
+"enum": [
+true
+]
 }
 },
 "required": [
