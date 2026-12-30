@@ -248,6 +248,13 @@
         "effect": "4.1.2",
       },
     },
+    "packages/capture-agent-desktop": {
+      "name": "@kitman-sh/capture-agent-desktop",
+      "dependencies": {
+        "@kitman-sh/sdk": "workspace:*",
+        "effect": "4.1.2",
+      },
+    },
     "packages/context": {
       "name": "@kitman/context",
       "dependencies": {
@@ -602,6 +609,8 @@
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
     "@kitman-sh/capture-agent-browser": ["@kitman-sh/capture-agent-browser@workspace:packages/capture-agent-browser"],
+
+    "@kitman-sh/capture-agent-desktop": ["@kitman-sh/capture-agent-desktop@workspace:packages/capture-agent-desktop"],
 
     "@kitman-sh/cli": ["@kitman-sh/cli@workspace:apps/cli"],
 
