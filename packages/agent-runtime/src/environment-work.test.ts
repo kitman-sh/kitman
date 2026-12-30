@@ -258,18 +258,18 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
         expect(outcome.failureSummary).toBeUndefined()
 
         expect(
-          (yield* repository.git('diff-tree', '-r', '--abbrev=4', '--ignore-submodules=none', revision, branch))
+          (yield* repository.git('diff-tree', '-r', '--ignore-submodules=none', revision, branch))
             .split('\n')
             .map(line => line.replace(/^:(\d+) (\d+) \S+ (\S+) \S/u, '$1 $2 $3'))
             .filter(line => !line.endsWith('.gitmodules'))
         ).toEqual([
-          '000000 160000 2222\tadded',
-          '160000 000000 0000\tdeleted',
-          '160000 000000 0000\tdirectory',
+          `000000 160000 ${'2'.repeat(40)}\tadded`,
+          `160000 000000 ${'0'.repeat(40)}\tdeleted`,
+          `160000 000000 ${'0'.repeat(40)}\tdirectory`,
           expect.stringMatching(/^000000 100644 \w+\tdirectory\/in$/u),
           expect.stringMatching(/^160000 100644 \w+\tfile$/u),
-          '160000 000000 0000\tremoved',
-          '160000 160000 2222\tstaged'
+          `160000 000000 ${'0'.repeat(40)}\tremoved`,
+          `160000 160000 ${'2'.repeat(40)}\tstaged`
         ])
       }
 
