@@ -401,7 +401,7 @@ export const hostStepHandlersFor = ({
     deployTarget: (request, { lease, options }) =>
       Effect.flatMap(checked(DeployTargetStep.request, request), ({ target, revision }) =>
         journal(options.clientId, lease, store =>
-          store.deployTarget(lease, target, revision === undefined ? undefined : { revision })
+          revision === undefined ? store.deployTarget(lease, target) : store.deployTarget(lease, target, { revision })
         )
       ),
     mergedChangeRequest: (request, { lease, options }) =>

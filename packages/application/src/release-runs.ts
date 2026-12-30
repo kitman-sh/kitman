@@ -196,7 +196,9 @@ export const revisionDeployedBy = (
                 .where(and(eq(releaseCommits.releaseId, releases.id), inArray(releaseCommits.revision, revisions)))
             )
           ),
-          after === undefined ? undefined : gte(deploys.deployedAt, after),
+          after === undefined
+            ? undefined
+            : and(gte(deploys.deployedAt, after), or(eq(deploys.status, 'deployed'), gte(releases.publishedAt, after))),
           excludeRunId === undefined
             ? undefined
             : and(

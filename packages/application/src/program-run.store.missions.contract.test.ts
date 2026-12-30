@@ -356,7 +356,8 @@ contract('ProgramRunStore journal against Postgres', () => {
             expect(yield* run(standing(lease, failed))).toEqual({
               needed: false,
               why: 'superseded',
-              byRunId: later.id
+              byRunId: later.id,
+              deployedBy: { runId: later.id, tag: `${id}-6.3.0`, target }
             })
 
             const rollback = yield* run(releaseRun({ inputJson: milestone(createId()) }))
@@ -791,7 +792,9 @@ contract('ProgramRunStore journal against Postgres', () => {
               )
 
               expect(yield* run(standing(lease, failed))).toEqual({
-                needed: true,
+                needed: false,
+                why: 'superseded',
+                byRunId: publicLater.id,
                 deployedBy: { runId: publicLater.id, tag: publicTag, target: 'production' }
               })
               expect((yield* run(withStore(store => store.runResult(lease, { runId: failed.id })))).deployedBy).toEqual(
@@ -838,6 +841,34 @@ contract('ProgramRunStore journal against Postgres', () => {
                 runId: joinedLater.id,
                 tag: joinedTag,
                 target: 'production'
+              })
+
+              // When another target is still undeployed, standing stays needed while still reporting deployedBy.
+              const partial = yield* run(
+                releaseRun({
+                  status: 'failed',
+                  inputJson: { ...milestone(`${id}-dep-partial`), revision: mergeRevision },
+                  outputJson: { status: 'deploy_failed', revision: mergeRevision }
+                })
+              )
+
+              yield* run(deployOf(partial, { tag: `${id}-partial-1`, target: 'production', status: 'failed' }))
+              yield* run(deployOf(partial, { tag: `${id}-partial-1`, target: 'canary', status: 'failed' }))
+
+              const afterPartialTag = `${id}-after-partial-1`
+
+              const afterPartial = yield* run(
+                seedDeployed({
+                  tag: afterPartialTag,
+                  target: 'production',
+                  releaseRevision: mergeRevision,
+                  commits: []
+                })
+              )
+
+              expect(yield* run(standing(lease, partial))).toEqual({
+                needed: true,
+                deployedBy: { runId: afterPartial.id, tag: afterPartialTag, target: 'production' }
               })
             })
         )
