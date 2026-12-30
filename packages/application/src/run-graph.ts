@@ -237,7 +237,8 @@ const readRunGraphs = (
             status: runVerifications.status,
             leaseId: workUnits.leaseId,
             failureSummary: runVerifications.failureSummary,
-            resultJson: runVerifications.resultJson
+            resultJson: runVerifications.resultJson,
+            ranIn: runVerifications.ranIn
           })
           .from(runVerifications)
           .leftJoin(workUnits, eq(workUnits.id, runVerifications.id))
@@ -379,6 +380,7 @@ const readRunGraphs = (
                       attempt: verified.attempt,
                       status: verified.status,
                       leased: verified.leaseId !== null,
+                      ...(verified.ranIn === null ? undefined : { ranIn: verified.ranIn }),
                       ...(verified.failureSummary === null
                         ? undefined
                         : { failureSummary: safeFailureSummary(verified.failureSummary) })

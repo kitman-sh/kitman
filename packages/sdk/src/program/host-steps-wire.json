@@ -2447,16 +2447,8 @@
           "writtenFrom": {
             "type": "object",
             "properties": {
-              "runs": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "taskChanges": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
+              "runs": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
+              "taskChanges": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
               "since": {
                 "anyOf": [
                   {
@@ -3372,6 +3364,10 @@
             "type": "string",
             "maxLength": 4000,
             "pattern": "^(?![\\s\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\/\\/(?:[^\\s/?#]*@|[^\\s?#]*\\?)))[\\s\\S]*$"
+          },
+          "sandbox": {
+            "type": "string",
+            "enum": ["vm", "current"]
           }
         },
         "required": ["loop", "input"],
@@ -3435,6 +3431,10 @@
           },
           "paused": {
             "type": "boolean"
+          },
+          "sandbox": {
+            "type": "string",
+            "enum": ["vm", "current"]
           }
         },
         "required": ["runId", "loop", "status", "paused"],
@@ -3481,6 +3481,10 @@
           },
           "paused": {
             "type": "boolean"
+          },
+          "sandbox": {
+            "type": "string",
+            "enum": ["vm", "current"]
           }
         },
         "required": ["runId", "loop", "status", "paused"],
@@ -3527,6 +3531,10 @@
           },
           "paused": {
             "type": "boolean"
+          },
+          "sandbox": {
+            "type": "string",
+            "enum": ["vm", "current"]
           }
         },
         "required": ["runId", "loop", "status", "paused"],
@@ -3570,6 +3578,10 @@
                 },
                 "paused": {
                   "type": "boolean"
+                },
+                "sandbox": {
+                  "type": "string",
+                  "enum": ["vm", "current"]
                 }
               },
               "required": ["runId", "loop", "status", "paused"],

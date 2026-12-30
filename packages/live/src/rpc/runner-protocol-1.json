@@ -1452,6 +1452,10 @@
           },
           "deferredName": {
             "type": "string"
+          },
+          "sandbox": {
+            "type": "string",
+            "enum": ["vm", "current"]
           }
         },
         "required": ["lease", "step", "loop", "input", "deferredName"],

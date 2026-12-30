@@ -6,7 +6,9 @@ import type {
   ResourceClass,
   ResourcePool,
   RunnerCapabilities,
+  RunnerRunSandboxes,
   RunnerVmWork,
+  RunSandbox,
   VmLogins
 } from '@kitman/core'
 import { createId, journalSuccess, queueWords, type RunDisplayState } from '@kitman/core'
@@ -226,6 +228,7 @@ const openRun = (
     readonly projectPlatform?: ProjectPlatform
     /** `user-1` when left out, and nobody when null. */
     readonly requestedByUserId?: string | null
+    readonly runSandbox?: RunSandbox
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -250,6 +253,7 @@ const openRun = (
       ...(options.input === undefined ? undefined : { inputJson: options.input }),
       ...(options.role === undefined ? undefined : { role: options.role }),
       ...(options.projectPlatform === undefined ? undefined : { projectPlatform: options.projectPlatform }),
+      ...(options.runSandbox === undefined ? undefined : { sandbox: options.runSandbox }),
       triggerJson: {
         event: 'manual.requested',
         eventId: runId,
@@ -480,6 +484,7 @@ const runner = (
     readonly second?: true
     readonly personalOwnerUserId?: string
     readonly vmLogins?: VmLogins
+    readonly runSandboxes?: RunnerRunSandboxes
   } = {}
 ) => {
   const which = overrides.second === true ? '-2' : ''
@@ -504,6 +509,7 @@ const runner = (
     ...(overrides.harnessesInSrt === undefined ? undefined : { harnessesInSrt: overrides.harnessesInSrt }),
     ...(overrides.harnessProviders === undefined ? undefined : { harnessProviders: overrides.harnessProviders }),
     ...(overrides.vmLogins === undefined ? undefined : { vmLogins: overrides.vmLogins }),
+    ...(overrides.runSandboxes === undefined ? undefined : { runSandboxes: overrides.runSandboxes }),
     ...(overrides.appliesChanges === undefined ? undefined : { appliesChanges: overrides.appliesChanges }),
     ...(overrides.pushesFinishedWork === undefined ? undefined : { pushesFinishedWork: overrides.pushesFinishedWork })
   }
@@ -4993,20 +4999,21 @@ contract('Claiming the oldest Run first', () => {
     const ownRunner = (
       space: Workspace,
       ways: readonly HarnessWayIn[],
-      { recorded = true }: { readonly recorded?: boolean } = {}
+      { recorded = true, sandbox = 'vm' }: { readonly recorded?: boolean; readonly sandbox?: 'vm' | 'srt' } = {}
     ) =>
       Effect.gen(function* () {
         const db = yield* KitmanDb
         const runnerId = `${space.id}-runner`
+        const runSandboxes = { agents: { vm: ['claude'], current: ['claude'] }, checks: [] }
 
         yield* belongsTo(space, owner)
-        yield* reports(space, { harnesses: ['claude'], harnessWaysInVm: { claude: ways } })
+        yield* reports(space, { harnesses: ['claude'], harnessWaysInVm: { claude: ways }, runSandboxes })
         yield* db
           .update(runners)
           .set({
-            settingsJson: { sandbox: 'vm' },
+            settingsJson: { sandbox },
             appliedSettingsJson: {
-              sandbox: 'vm',
+              sandbox,
               dockerImage: null,
               checkHosts: [],
               checkDockerImage: null,
@@ -5024,17 +5031,28 @@ contract('Claiming the oldest Run first', () => {
         return runner(space, {
           harnesses: ['claude'],
           personalOwnerUserId: owner,
-          vmLogins: { waysIn: { claude: ways }, ownerUserId: owner, recorded: recorded ? ['claude'] : [] }
+          runSandboxes,
+          vmLogins: {
+            waysIn: { claude: ways },
+            ownerUserId: owner,
+            recorded: recorded ? ['claude'] : [],
+            ...(sandbox === 'vm' ? undefined : { onlyForVmRuns: true })
+          }
         })
       })
 
     const claudeStep = (
       space: Workspace,
       requestedByUserId: string | null,
-      options: Parameters<typeof agentStep>[2] = {}
+      options: Parameters<typeof agentStep>[2] = {},
+      runSandbox?: RunSandbox
     ) =>
       Effect.gen(function* () {
-        const runId = yield* openRun(space, hoursAgo(1), { requestedByUserId })
+        const runId = yield* openRun(space, hoursAgo(1), {
+          requestedByUserId,
+          ...(runSandbox === undefined ? undefined : { runSandbox })
+        })
+
         const id = yield* agentStep(space, runId, { harness: 'claude', ...options })
 
         return { runId, id }
@@ -5075,6 +5093,38 @@ contract('Claiming the oldest Run first', () => {
         expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
         expect(yield* run(claim())).toMatchObject({ id })
         expect(yield* run(wayInOf(id))).toBe('subscription')
+      })
+    )
+
+    it.live('offers it a teammate’s Run started outside vm, where the subscription signs nothing in', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const { claim } = yield* run(ownRunner(space, ['subscription']))
+        const { runId, id } = yield* run(claudeStep(space, 'user-2', {}, 'current'))
+
+        expect((yield* run(queuedOf(runId)))[0]).not.toHaveProperty('unrunnable')
+        expect(yield* run(claim())).toMatchObject({ id })
+        expect(yield* run(wayInOf(id))).toBeUndefined()
+      })
+    )
+
+    it.live('holds only Runs started in vm to the subscription where its settings run agents elsewhere', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const { claim } = yield* run(ownRunner(space, ['subscription'], { sandbox: 'srt' }))
+        const started = yield* run(claudeStep(space, 'user-2', {}, 'vm'))
+
+        expect(yield* run(claim())).toBeUndefined()
+        expect(yield* run(queuedOf(started.runId))).toMatchObject([{ unrunnable: onlySubscription }])
+
+        const elsewhere = yield* run(claudeStep(space, 'user-2'))
+        expect(yield* run(claim())).toMatchObject({ id: elsewhere.id })
+        expect(yield* run(wayInOf(elsewhere.id))).toBeUndefined()
+        yield* run(complete(elsewhere.id))
+
+        const own = yield* run(claudeStep(space, owner, {}, 'vm'))
+        expect(yield* run(claim())).toMatchObject({ id: own.id })
+        expect(yield* run(wayInOf(own.id))).toBe('subscription')
       })
     )
 

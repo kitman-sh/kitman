@@ -83,6 +83,31 @@ describe('herdr Runner capabilities', () => {
     })
   })
 
+  test('name the Harnesses it runs in each sandbox a person may start a Run in, whatever its agents run in now', () => {
+    const profile = {
+      harnesses: {
+        harnesses: ['codex' as const, 'pi' as const],
+        unavailable: [{ harness: 'claude', missing: ['`claude` is not installed'] }]
+      },
+      agentSandbox: 'srt' as const
+    }
+
+    for (const agentsInVm of [true, false])
+      expect(
+        herdrRunnerCapabilities({
+          ...profile,
+          agentsInVm,
+          runSandboxes: { agents: ['vm', 'current'], checks: ['current'] }
+        }).runSandboxes
+      ).toEqual({ agents: { vm: ['claude'], current: ['pi'] }, checks: ['current'] })
+
+    expect(herdrRunnerCapabilities({ ...profile, runSandboxes: { agents: [], checks: ['vm'] } }).runSandboxes).toEqual({
+      agents: {},
+      checks: ['vm']
+    })
+    expect(herdrRunnerCapabilities(profile)).not.toHaveProperty('runSandboxes')
+  })
+
   test('report the platforms whose projects the Runner runs', () => {
     expect(herdrRunnerCapabilities({ harnesses: pi, projectPlatforms: ['macos', 'linux'] }).projectPlatforms).toEqual([
       'macos',

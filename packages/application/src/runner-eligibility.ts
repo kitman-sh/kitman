@@ -401,6 +401,9 @@ const offersHarness = (harness: string) =>
  * provider, any such Harness doing for a choice that names none.
  */
 const offersAChoice = (choices: readonly AgentChoice[], needs: StepNeeds = {}) => {
+  // Which Harnesses start where its Run was started, `agentWorkClaimable` reads of each Runner.
+  if (needs.sandbox !== undefined) return undefined
+
   const anyHarness =
     needs.toolless === true
       ? or(...ToollessHarnessIds.map(offersHarness))
@@ -504,13 +507,22 @@ export const agentWorkClaimable = (
         workspaceId: runs.workspaceId,
         teamId: runs.teamId,
         status: runs.status,
-        trigger: runs.triggerJson
+        trigger: runs.triggerJson,
+        sandbox: runs.sandbox
       })
       .from(runs)
       .where(eq(runs.id, input.runId))
       .limit(1)
 
     if (run === undefined) return false
+    const requester = run.trigger.metadata?.requestedByUserId
+    const requestedByUserId = RuntimeType.isString(requester) ? requester : null
+
+    const needs: StepNeeds = {
+      ...input.needs,
+      ...(run.sandbox === null ? undefined : { sandbox: run.sandbox }),
+      login: { requestedByUserId, secrets: [] }
+    }
 
     const live = yield* tx
       .selectDistinct({
@@ -523,11 +535,7 @@ export const agentWorkClaimable = (
       })
       .from(runners)
       .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
-      .where(and(liveIn(tx, run.workspaceId, input.now), offersAChoice(input.choices, input.needs)))
-
-    const requester = run.trigger.metadata?.requestedByUserId
-    const requestedByUserId = RuntimeType.isString(requester) ? requester : null
-    const needs = { ...input.needs, login: { requestedByUserId, secrets: [] } }
+      .where(and(liveIn(tx, run.workspaceId, input.now), offersAChoice(input.choices, needs)))
 
     for (const runner of live) {
       const ownership = runnerOwnershipFromStorage(runner)
@@ -549,7 +557,7 @@ export const agentWorkClaimable = (
           },
           needs
         ),
-        choicesThatCanRun(input.choices, input.needs ?? {}),
+        choicesThatCanRun(input.choices, needs),
         [],
         runner.settings?.disabledModels
       )

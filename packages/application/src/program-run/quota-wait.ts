@@ -1,5 +1,6 @@
 import {
   choicesThatCanRun,
+  claudeSubscriptionVariable,
   harnessesThatCanRun,
   firstHoldToEnd,
   JudgementNeeds,
@@ -12,6 +13,7 @@ import {
   type SkippedChoice,
   projectNeeds,
   type ProjectPlatform,
+  type RunSandbox,
   type StepNeeds
 } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
@@ -20,7 +22,7 @@ import { and, eq, gt, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
 import { runPlatform, worksInProject } from '../project-platform'
-import { agentStepCapabilities, claimantsOf, onlineRunnersOf } from '../runner-fit'
+import { agentStepCapabilities, agentStepRunSandbox, claimantsOf, onlineRunnersOf, type WorkNeed } from '../runner-fit'
 import { runRequester } from './shared'
 
 export type StepChoices = AgentChoice & Pick<ProgramStepLaunch, 'choices' | 'failedToStart' | 'cannotServe'>
@@ -65,17 +67,55 @@ export const placedStepChoices = (
 export const stepNeeds = (
   launch: Pick<ProgramStepLaunch, 'untrustedEvidence' | 'sandbox' | 'finishedWork' | 'secrets'>,
   projectPlatform: ProjectPlatform | null,
-  requestedByUserId: string | null
+  run: { readonly sandbox: RunSandbox | null; readonly requestedByUserId: string | null }
 ): StepNeeds => ({
   ...(launch.untrustedEvidence === undefined ? undefined : JudgementNeeds),
   ...projectNeeds(projectPlatform),
-  ...loginNeeds({
+  ...(launch.finishedWork !== true && run.sandbox !== null ? { sandbox: run.sandbox } : undefined),
+  ...launchLoginNeeds(launch, run.requestedByUserId)
+})
+
+const launchLoginNeeds = (
+  launch: Pick<ProgramStepLaunch, 'sandbox' | 'finishedWork' | 'secrets'>,
+  requestedByUserId: string | null
+) =>
+  loginNeeds({
     requestedByUserId,
     secrets: launch.secrets ?? [],
     finishedWork: launch.finishedWork === true,
     sandbox: launch.sandbox ?? null
   })
-})
+
+/** What a Step that may launch on `choices` needs of its Runner. */
+export const launchNeed = (step: {
+  readonly launch: Pick<ProgramStepLaunch, 'sandbox' | 'applyChange' | 'finishedWork' | 'secrets'>
+  readonly choices: readonly AgentChoice[]
+  readonly repoBindingId: string | null
+  readonly projectPlatform: ProjectPlatform | null
+  readonly runSandbox: RunSandbox | null
+  readonly requestedByUserId: string | null
+}): Extract<WorkNeed, { readonly kind: 'agent_step' }> => {
+  const { launch, choices, projectPlatform, runSandbox } = step
+  const sandbox = launch.sandbox ?? null
+  const appliesChange = launch.applyChange !== undefined
+  const finishedWork = launch.finishedWork === true
+
+  return {
+    kind: 'agent_step',
+    choices,
+    sandbox,
+    projectPlatform,
+    capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository: step.repoBindingId !== null }),
+    ...agentStepRunSandbox({
+      finishedWork,
+      onSubscription: launch.secrets?.includes(claudeSubscriptionVariable) === true,
+      sandbox,
+      stepPlatform: projectPlatform,
+      runSandbox
+    }),
+    ...launchLoginNeeds(launch, step.requestedByUserId)
+  }
+}
 
 export const stepChoices = (launch: StepChoices): readonly AgentChoice[] =>
   placedStepChoices(launch).map(({ choice }) => choice)
@@ -184,6 +224,7 @@ export const launchableAt = (
     const [run] = yield* tx
       .select({
         projectPlatform: runPlatform,
+        sandbox: runs.sandbox,
         workspaceId: runs.workspaceId,
         teamId: runs.teamId,
         requestedByUserId: runRequester,
@@ -198,7 +239,7 @@ export const launchableAt = (
     if (run === undefined) return undefined
 
     const projectPlatform = worksInProject(step) ? run.projectPlatform : null
-    const needs = stepNeeds(step.launch, projectPlatform, run.requestedByUserId)
+    const needs = stepNeeds(step.launch, projectPlatform, run)
     const choices = choicesThatCanRun(openChoices(step.launch), needs)
 
     if (choices.length === 0) return undefined
@@ -219,18 +260,18 @@ export const launchableAt = (
     const counted = online.map(runner => (runner.id === reportedBy ? { ...runner, takesWork: true } : runner))
 
     const launches = choices.map(choice => {
-      const offering = claimantsOf(counted, run, {
-        kind: 'agent_step',
-        choices: [choice],
-        sandbox: step.launch.sandbox ?? null,
-        projectPlatform,
-        login: needs.login,
-        capabilities: agentStepCapabilities({
-          appliesChange: step.launch.applyChange !== undefined,
-          finishedWork: step.launch.finishedWork === true,
-          inRepository: step.repoBindingId !== null
+      const offering = claimantsOf(
+        counted,
+        run,
+        launchNeed({
+          launch: step.launch,
+          choices: [choice],
+          repoBindingId: step.repoBindingId,
+          projectPlatform,
+          runSandbox: run.sandbox,
+          requestedByUserId: run.requestedByUserId
         })
-      })
+      )
 
       const ends = offering.flatMap(({ id, capabilities, disabledModels }) => {
         const held = [...holds.filter(hold => hold.runnerId === id), ...passed]

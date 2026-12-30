@@ -15,6 +15,7 @@ import type {
   RunShow,
   TokenUsage
 } from '@kitman/core'
+import { runSandboxLabels } from '@kitman/core/execution-backend'
 import { isReleaseRun, releaseShortfall } from '@kitman/core/release-outcome'
 import { forgeWaitWords, holdsRun, turnWords, unsettledItems } from '@kitman/core/run-display'
 import { queueWords } from '@kitman/core/run-queue'
@@ -158,6 +159,9 @@ export const runHeaderFacts = (
     ...(header.inputSources === undefined
       ? undefined
       : { inputSources: header.inputSources.map(source => `${source.field} from ${inputSourceWords(source)}`) }),
+    ...(shown.run.sandbox === undefined
+      ? undefined
+      : { startedIn: `Started in: ${runSandboxLabels[shown.run.sandbox]}` }),
     ...(header.isolationNotice === undefined ? undefined : { isolationNotice: header.isolationNotice }),
     ...tokenFacts(shown)
   }
