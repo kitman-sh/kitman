@@ -1,5 +1,11 @@
 import { type RunnerLogin, sharedRunnerLoginRefusal } from '@kitman/core'
-import { claudeLoginIn, hasRunnerLogin, keepClaudeLogin, removeRunnerLogin } from '@kitman/agent-runtime/runner-logins'
+import {
+  claudeLoginIn,
+  claudeLoginKind,
+  hasRunnerLogin,
+  keepClaudeLogin,
+  removeRunnerLogin
+} from '@kitman/agent-runtime/runner-logins'
 import { resolveRunnerDataDir } from '@kitman/agent-runtime/runner-storage'
 import type { KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import * as Console from 'effect/Console'
@@ -96,14 +102,12 @@ const add = (command: LoginCommand, ref: string | undefined) =>
     const login = yield* readLogin(command.flags.loginFile)
     const { dataDir } = yield* resolveRunnerDataDir
 
-    yield* keepClaudeLogin(
-      { dataDir, runnerId: runner.id },
-      login,
-      client.setRunnerLogin(runner.id, harness, { kind: login.kind })
-    )
+    const kind = claudeLoginKind(login)
+
+    yield* keepClaudeLogin({ dataDir, runnerId: runner.id }, login, client.setRunnerLogin(runner.id, harness, { kind }))
 
     return yield* Console.log(
-      `Runner ${runner.name} now has your Claude login, ${loginKindNames[login.kind]}. No Step uses it yet.\nRemove it with \`kitman runner login remove claude ${runner.id}\`.`
+      `Runner ${runner.name} now has your Claude login, ${loginKindNames[kind]}. Claude Code Steps of yours in \`vm\` use it.\nRemove it with \`kitman runner login remove claude ${runner.id}\`.`
     )
   }).pipe(Effect.catchTag('QuitError', () => Console.log('Nothing stored')))
 

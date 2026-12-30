@@ -67,7 +67,11 @@ const label = {
   cgroup: 'kitman.cgroup'
 } as const
 
-const Mount = Schema.Struct({ source: Schema.String, target: Schema.TemplateLiteral(['/', Schema.String]) })
+const Mount = Schema.Struct({
+  source: Schema.String,
+  target: Schema.TemplateLiteral(['/', Schema.String]),
+  readonly: Schema.optionalKey(Schema.Boolean)
+})
 
 const Machine = Schema.Struct({
   name: Schema.String,
@@ -212,12 +216,16 @@ const environmentOf = ({ name, state, labels, memoryMb, mounts = [] }: Machine):
 
   if (runnerId === undefined || !isKind(kind)) return undefined
 
+  const mappedMounts = mounts.map(({ source, target, readonly }) =>
+    readonly === false ? { source, target, writable: true as const } : { source, target }
+  )
+
   const own = {
     id: name,
     runnerId,
     state: environmentState(state),
     ...(memoryMb === undefined || memoryMb === null ? undefined : { memoryMib: memoryMb }),
-    ...(mounts.length === 0 ? undefined : { mounts })
+    ...(mappedMounts.length === 0 ? undefined : { mounts: mappedMounts })
   }
 
   if (kind === 'spare') return { ...own, work: { kind } }
@@ -580,7 +588,13 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
       Effect.gen(function* () {
         yield* Effect.sleep(wait)
         const operation = 'follow a command'
-        const { stdoutB64, stderr } = yield* execute(command.environment, operation, readCommand(command.id, offset))
+
+        const { stdoutB64, stderr } = yield* execute(
+          command.environment,
+          operation,
+          readCommand(command.id, offset, command.user)
+        )
+
         const progress = commandProgress(stderr)
 
         if (progress === undefined)
@@ -672,7 +686,11 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
       ...mediatedNetwork,
       // Docker cannot use overlayfs on the VM's root, which is one.
       diskVolumes: ['/var/lib/docker'],
-      mounts: (spec.mounts ?? []).map(({ source, target }) => ({ source, target, readonly: true })),
+      mounts: (spec.mounts ?? []).map(({ source, target, writable }) => ({
+        source,
+        target,
+        readonly: writable !== true
+      })),
       env: spec.env ?? {}
     }).pipe(
       Effect.map((environment): Environment =>
@@ -770,7 +788,12 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         const id = SecureRandom.uuidV4Unsafe()
         yield* execute(environment, 'run a command', startCommand(id, spec))
 
-        return { environment, id, ...(spec.name === undefined ? undefined : { name: spec.name }) }
+        return {
+          environment,
+          id,
+          ...(spec.name === undefined ? undefined : { name: spec.name }),
+          ...(spec.user === undefined ? undefined : { user: spec.user })
+        }
       }),
     follow: (command, { from = 0 } = {}) => follow(command, from),
     noted: environment =>

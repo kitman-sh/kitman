@@ -1,6 +1,6 @@
 import { endProgramsOf } from '@kitman/agent-runtime/environment/directory-processes'
 import { environmentRuns } from '@kitman/agent-runtime/environment/engine-pause'
-import { ClaudeLogin, runnerLoginFile } from '@kitman/agent-runtime/runner-logins'
+import { ClaudeLogin, claudeLoginKind, runnerLoginFile } from '@kitman/agent-runtime/runner-logins'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
 import { runCommand } from '@kitman/agent-runtime/command'
@@ -441,7 +441,7 @@ const loginsOf = (dataDir: string, runnerId: string) =>
       yield* readJsonFile(file).pipe(Effect.orElseSucceed(() => undefined))
     )
 
-    return [Option.isSome(login) ? login.value.kind : ('unknown' as const)]
+    return [Option.isSome(login) ? claudeLoginKind(login.value) : ('unknown' as const)]
   })
 
 const loginNote = (kind: RemovalNote['logins'][number]) =>

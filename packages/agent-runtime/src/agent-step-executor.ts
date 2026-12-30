@@ -3636,7 +3636,11 @@ const stepAttempt =
             ...spent
           } satisfies WorkUnitOutcome
 
-        if (backend === 'docker' && 'restart' in ran && ran.restart?.reason === 'login_revoked')
+        if (
+          (backend === 'docker' || (backend === 'vm' && work.wayIn === 'subscription')) &&
+          'restart' in ran &&
+          ran.restart?.reason === 'login_revoked'
+        )
           return {
             status: 'failed',
             failureSummary: explained(ran.summary, undefined),

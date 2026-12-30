@@ -107,6 +107,7 @@ import { budgetAtClaim, carriedBudget, spentTime, stopBudgetClockOnPark } from '
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
 import { readSubscriptionsBlockedBy } from '../subscription-policy'
+import { tellOfRefusedLogin } from '../runner-people'
 import { claimableRun, existsPerRow, launchesModel, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import { agentStepNeedColumns } from '../runner-fit'
@@ -1576,6 +1577,15 @@ export const agentStepsStore = ({
                     now
                   )
 
+            if (held !== undefined && reason === 'login_refused')
+              yield* tellOfRefusedLogin(tx, {
+                runnerId: lease.leaseOwnerId,
+                harness: held.harness,
+                createdAt: held.createdAt,
+                summary: failureSummary,
+                ...(attempt.launchJson?.wayIn === undefined ? undefined : { wayIn: attempt.launchJson.wayIn })
+              })
+
             // Another Runner may start what failed to start on this one.
             if (held !== undefined && reason === 'failed_to_start')
               return yield* startNextAttempt(tx, { attempt, unit }, heldSummary(held, failureSummary), now)
@@ -2359,6 +2369,7 @@ const holdHarness = (
           reason: sql`CASE WHEN ${end} > ${runnerHarnessHolds.until} THEN excluded.reason ELSE ${runnerHarnessHolds.reason} END`,
           until: sql`greatest(${end}, ${runnerHarnessHolds.until})`,
           quotaResetsAt: sql`greatest(excluded.quota_resets_at, ${runnerHarnessHolds.quotaResetsAt})`,
+          createdAt: sql`CASE WHEN ${lte(runnerHarnessHolds.until, now)} THEN excluded.created_at ELSE ${runnerHarnessHolds.createdAt} END`,
           updatedAt: now
         }
       })

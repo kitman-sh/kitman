@@ -242,7 +242,7 @@ const requireServices = (runnerId: string) =>
   )
 
 /** What agents need on this machine beside what its checks do, each with what gives it. */
-const missingForAgents = (apiUrl: string, runnerId: string) =>
+const missingForAgents = (apiUrl: string, runnerId: string, personal: boolean) =>
   Effect.gen(function* () {
     const { platform } = yield* ServiceManager
     const service = runnerServiceName(runnerId)
@@ -258,11 +258,17 @@ const missingForAgents = (apiUrl: string, runnerId: string) =>
       ...(holdsKey
         ? []
         : [
-            [
-              `an API key for Claude Code. Run \`systemctl --user edit ${service}.service\`, add these lines and save:`,
-              '    [Service]',
-              `    Environment=${claudeKeyVariable}=<your key>`
-            ].join('\n')
+            personal
+              ? [
+                  `an API key for Claude Code, or your own Claude login with \`kitman runner login add claude ${runnerId}\`. For a key, run \`systemctl --user edit ${service}.service\`, add these lines and save:`,
+                  '    [Service]',
+                  `    Environment=${claudeKeyVariable}=<your key>`
+                ].join('\n')
+              : [
+                  `an API key for Claude Code. Run \`systemctl --user edit ${service}.service\`, add these lines and save:`,
+                  '    [Service]',
+                  `    Environment=${claudeKeyVariable}=<your key>`
+                ].join('\n')
           ]),
       ...(hasHerdrCore ? [] : [`herdr-core, which holds their terminals: ${HERDR_CORE_INSTALL_COMMAND}`]),
       ...(new URL(apiUrl).protocol === 'https:' ? [] : [`a Kitman served over HTTPS, which ${apiUrl} is not`])
@@ -321,7 +327,7 @@ export const joinForVms = <E extends Error, R, E2 extends Error, R2>({
       yield* fs.remove(yield* joiningPath, { force: true })
       yield* report({ step: 'ready' })
 
-      const missing = yield* missingForAgents(apiUrl, runnerId)
+      const missing = yield* missingForAgents(apiUrl, runnerId, runner.owner !== undefined)
 
       yield* Console.log(
         missing.length === 0
