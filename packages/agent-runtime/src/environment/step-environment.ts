@@ -10,6 +10,7 @@ import * as Schema from 'effect/Schema'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
 import type { ChildProcessSpawner } from 'effect/process'
 import { type AgentStepLaunch, AgentStepFailure, attemptTempDirectory } from '../agent-step-attempt'
+import type { CheckpointTree } from '../agent-step-executor'
 import { certificateVariables } from '../certificate-trust'
 import type { OfferedSnapshots, RunnerCertificate } from '../check-environment'
 import type { CheckEnvironments } from '../check-environments'
@@ -376,11 +377,12 @@ export const openStepEnvironment = (
 
     const connection = yield* herdrCoreThrough(...throughExec([herdrCore, 'connect']))
     let updateSessions: Effect.Effect<void, never, HostServices> = Effect.void
+    const checkpointsRead = (tree: CheckpointTree | undefined) => session?.checkpointsRead?.(tree) ?? Effect.void
 
     const finished = yield* Effect.cached(
       Effect.andThen(
         Effect.suspend(() => updateSessions),
-        checkout.bringBack
+        Effect.andThen(checkout.bringBack, checkpointsRead(checkout.treeBroughtBack))
       )
     )
 
@@ -390,12 +392,13 @@ export const openStepEnvironment = (
     yield* Effect.addFinalizer(() =>
       Effect.gen(function* () {
         if (!isFinished && session?.parks !== undefined && (yield* session.parks)) {
+          yield* checkpointsRead(undefined)
           yield* updateSessions
 
           return yield* environments.park(environment)
         }
 
-        if (!environments.isKept(environment)) yield* finished
+        yield* environments.isKept(environment) ? checkpointsRead(undefined) : finished
       }).pipe(
         Effect.catch(error =>
           Effect.andThen(
@@ -404,11 +407,13 @@ export const openStepEnvironment = (
               reason: error.message
             }),
             // Without the change nothing may push this workspace as the Step's.
-            forgetCheckouts(step.worktree)
+            Effect.andThen(checkpointsRead(undefined), forgetCheckouts(step.worktree))
           )
         )
       )
     )
+
+    yield* checkpointsRead(checkout.treeNow)
 
     return {
       workspace: stepCheckout,

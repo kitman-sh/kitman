@@ -87,8 +87,8 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
     readonly before?: (call: number) => Effect.Effect<void>
     /** The address of this machine it listens on. */
     readonly address?: string
-    /** What a conversation that is carried on is told, from where on `calls` are made. */
-    readonly since?: string
+    /** What a conversation that is carried on may be told, from where on `calls` are made. */
+    readonly since?: readonly string[]
     /** The calls of each helper agent, by the prompt it is started with. */
     readonly helpers?: Readonly<Record<string, readonly ClaudeCall[]>>
     /** The API key it asks for, as its maker does; it takes any request when left out. */
@@ -119,7 +119,7 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
         ? 0
         : Math.max(
             0,
-            messages.findIndex(message => says(message, since))
+            messages.findIndex(message => since.some(text => says(message, text)))
           )
 
     const results = messages

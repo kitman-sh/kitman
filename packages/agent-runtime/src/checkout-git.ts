@@ -253,16 +253,18 @@ const nulSeparated = (output: string) => output.split('\0').filter(entry => entr
 
 const gitlink = '160000'
 
-/** What `git diff-files -z --raw` says changed: each path's mode in the index and in the checkout, and an id for none. */
+const symbolicLink = '120000'
+
+/** What a `-z --raw` diff says changed: each path's mode and id before and after, and an id for none. */
 const rawChanges = (output: string) => {
   const fields = output.split('\0')
 
   return fields.flatMap((field, at) => {
-    const [from, to, blob, , status] = field.startsWith(':') ? field.slice(1).split(' ') : []
+    const [from, to, blob, id = '', status] = field.startsWith(':') ? field.slice(1).split(' ') : []
     const path = fields[at + 1]
 
     return at % 2 === 0 && blob !== undefined && status !== undefined && path !== undefined
-      ? [{ from, to, status, path, none: blob.replaceAll(/./gu, '0') }]
+      ? [{ from, to, blob, id, status, path, none: blob.replaceAll(/./gu, '0') }]
       : []
   })
 }
@@ -352,8 +354,83 @@ export const checkoutTree = (worktree: string) =>
     )
   )
 
+/** Whether a link at `path` of a checkout, which is at `root` for whoever made the link, may lead out of it. */
+const leadsOut = (root: string, path: string, target: string) => {
+  const isAbsolute = target.startsWith('/')
+  const names = isAbsolute ? [] : `${root}/${path}`.split('/').filter(Boolean).slice(0, -1)
+  let isBelow = false
+
+  for (const name of target.split('/').filter(part => part !== '' && part !== '.')) {
+    // What it names before a `..` may be a link itself, whose parent is anywhere.
+    if (name === '..' && isBelow) return true
+
+    if (name === '..') names.pop()
+    else {
+      isBelow = true
+      names.push(name)
+    }
+  }
+
+  return !`/${names.join('/')}/`.startsWith(`${root}/`)
+}
+
+/** What `git cat-file --batch` printed for `count` blobs, in order. */
+const batchedBlobs = (output: string, count: number) => {
+  const contents: string[] = []
+  let at = 0
+
+  while (contents.length < count) {
+    const start = output.indexOf('\n', at) + 1
+    const size = Number(output.slice(at, start).trim().split(' ')[2])
+    contents.push(output.slice(start, start + size))
+    at = start + size + 1
+  }
+
+  return contents
+}
+
+/**
+ * `tree` with each link that leads out of the checkout, and that `base` does not have, as `base` has its path. The
+ * checkout is at `root` for whoever made the links.
+ */
+export const withoutLinksOut = (worktree: string, root: string, base: string, tree: string) =>
+  withScratchIndex(worktree, 'empty', (scratch, index) =>
+    Effect.gen(function* () {
+      const at = yield* settledAt(worktree)
+
+      const git = (command: GitCommand, args: readonly string[], input?: string) =>
+        gitBytes(at, worktree, index, command, args, input)
+
+      const links = rawChanges(
+        yield* git('diff', ['-z', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', base, tree])
+      ).filter(({ to }) => to === symbolicLink)
+
+      if (links.length === 0) return tree
+
+      const targets = batchedBlobs(
+        yield* git('cat-file', ['--batch'], links.map(({ id }) => `${id}\n`).join('')),
+        links.length
+      )
+
+      const out = links.filter(({ path }, link) => leadsOut(root, path, targets[link] ?? ''))
+
+      if (out.length === 0) return tree
+
+      yield* scratch('read-tree', tree)
+      yield* git(
+        'update-index',
+        ['-z', '--index-info'],
+        nulEnded(
+          out.map(({ from, blob, none, path }) => (blob === none ? `0 ${none}\t${path}` : `${from} ${blob}\t${path}`))
+        )
+      )
+
+      return (yield* scratch('write-tree')).trim()
+    })
+  )
+
 /** The tree that `base` with `patch` is; it fails for a patch that does not fit, and writes to no checkout. */
-const patchedTree = (worktree: string, base: string, patch: Uint8Array) =>
+export const patchedTree = (worktree: string, base: string, patch: Uint8Array) =>
   Effect.scoped(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -370,6 +447,14 @@ const patchedTree = (worktree: string, base: string, patch: Uint8Array) =>
       )
     })
   )
+
+/** Gives a checkout that is as its HEAD has it the files of `tree`, as changes nobody staged. */
+export const takeTree = (worktree: string, tree: string) =>
+  Effect.gen(function* () {
+    const git = gitAt(worktree)
+    yield* git('read-tree', '-u', '--reset', tree)
+    yield* git('reset', '--quiet')
+  })
 
 /**
  * Gives a checkout the change in `patch`, made to its files as they are now, and leaves its index and an open merge

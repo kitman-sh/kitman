@@ -14,6 +14,7 @@ import {
   mergeInto,
   settleCheckout,
   stageAll,
+  withoutLinksOut,
   withScratchIndex,
   type GitCommand
 } from './checkout-git'
@@ -341,6 +342,64 @@ describe('staging a checkout', () => {
         yield* stageAll(worktree)
 
         expect((yield* gitAt(worktree)('ls-files')).trim().split('\n')).toEqual(['.gitignore', 'dir/b.txt'])
+      })
+    )
+  )
+})
+
+describe('the tree of a checkout without the links that lead out of it', () => {
+  it.live('keeps what a path had before in the place of such a link, and every other link', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, root, worktree, inClone } = yield* checkout
+        const guest = '/var/tmp/guest/checkout'
+        const base = yield* checkoutTree(worktree)
+        yield* fs.writeFileString(`${root}/secret.txt`, 'the machine\n')
+
+        const inside = {
+          'to-file': 'a.txt',
+          'dir/to-parent': '../a.txt',
+          'to-directory': 'dir',
+          'to-nothing': './not-there',
+          'to-guest': `${guest}/a.txt`
+        }
+
+        const outside = {
+          'out-relative': '../../secret.txt',
+          'dir/out-deeper': '../../x',
+          'out-absolute': `${root}/secret.txt`,
+          'out-beside': `${guest}-other/a.txt`,
+          'out-through-link': 'to-directory/../../x',
+          'út ünicode\n': '/etc/passwd'
+        }
+
+        for (const [path, target] of Object.entries({ ...inside, ...outside }))
+          yield* fs.symlink(target, `${worktree}/${path}`)
+
+        yield* fs.remove(`${worktree}/a.txt`)
+        yield* fs.symlink('/etc/passwd', `${worktree}/a.txt`)
+        yield* fs.writeFileString(`${worktree}/dir/b.txt`, 'edited\n')
+
+        const tree = yield* withoutLinksOut(worktree, guest, base, yield* checkoutTree(worktree))
+        const names = (yield* inClone('ls-tree', '-r', '-z', '--name-only', tree)).split('\0').filter(Boolean)
+
+        expect(names).toEqual(['.gitignore', 'a.txt', 'dir/b.txt', ...Object.keys(inside)].toSorted())
+        expect(yield* inClone('show', `${tree}:a.txt`)).toBe('one\ntwo\nthree\n')
+        expect(yield* inClone('show', `${tree}:dir/b.txt`)).toBe('edited\n')
+      })
+    )
+  )
+
+  it.live('is the tree itself when no link leads out', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, worktree } = yield* checkout
+        const base = yield* checkoutTree(worktree)
+        yield* fs.symlink('a.txt', `${worktree}/link`)
+        const tree = yield* checkoutTree(worktree)
+
+        expect(yield* withoutLinksOut(worktree, '/guest', base, tree)).toBe(tree)
+        expect(yield* withoutLinksOut(worktree, '/guest', base, base)).toBe(base)
       })
     )
   )
