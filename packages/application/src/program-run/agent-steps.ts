@@ -24,6 +24,7 @@ import {
   type HarnessHoldReason,
   type HarnessProviders,
   type PassOverReason,
+  type ProgramCrash,
   type RefusedPush,
   type SkippedChoice,
   type StepRestart,
@@ -88,7 +89,7 @@ import {
   type CheckpointSession,
   type StepCheckpoint
 } from '../step-checkpoints'
-import { failedRunner, recordLoss } from './lost-runners'
+import { failedRunner, lostEnvironment, recordLoss } from './lost-runners'
 import { budgetAtClaim, carriedBudget, spentTime, stopBudgetClockOnPark } from './step-budget'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
@@ -278,11 +279,16 @@ export interface AgentStepsStore {
     },
     Error
   >
-  /** Gives a parked Step back, adding what its Harness spent so far to the attempt. */
+  /**
+   * Gives a Step back that was parked or could not go on, adding what its Harness spent so far to the attempt. When
+   * `crashed` says that its Environment was lost, the same attempt goes on from its last checkpoint, unless its losses
+   * say that the Step should end.
+   */
   readonly releaseAgentStep: (
     lease: ProgramLease,
     tokens?: AttemptTokens,
-    ranModel?: string
+    ranModel?: string,
+    crashed?: ProgramCrash
   ) => Effect.Effect<void, Error>
   /** Steers waiting to be pushed into a StepAttempt's live Session. */
   readonly pendingSteers: (
@@ -1005,13 +1011,14 @@ export const agentStepsStore = ({
             handoff,
             // Steers are for the agents doing the Run's work; a judge, a base sync or a side job reads only its brief.
             steering:
-              judge ||
-              isBaseSync(attempt) ||
-              isChangeApply(attempt) ||
-              launch.steers === 'leave' ||
-              launch.finishedWork === true
+              judge || launch.finishedWork === true
                 ? []
-                : yield* takeQueuedSteers(tx, attempt.runId, { stepAttemptId: attempt.id, leaseId: unit.leaseId }),
+                : yield* takeQueuedSteers(
+                    tx,
+                    attempt.runId,
+                    { stepAttemptId: attempt.id, leaseId: unit.leaseId },
+                    { leaves: isBaseSync(attempt) || isChangeApply(attempt) || launch.steers === 'leave' }
+                  ),
             ...(asked === undefined
               ? undefined
               : {
@@ -1091,24 +1098,45 @@ export const agentStepsStore = ({
           : undefined)
       }
     }),
-  releaseAgentStep: (lease, tokens, ranModel) =>
+  releaseAgentStep: (lease, tokens, ranModel, crashed) =>
     Effect.andThen(
       tokens === undefined && ranModel === undefined
         ? Effect.void
         : db.transaction(tx => recordTokens(tx, lease, tokens, ranModel, redactorFor)),
-      db.transaction(tx =>
-        Effect.gen(function* () {
-          const [attempt] = yield* tx
-            .select()
-            .from(stepAttempts)
-            .where(eq(stepAttempts.id, lease.workUnitId))
-            .for('update')
-            .limit(1)
+      db
+        .transaction(tx =>
+          Effect.gen(function* () {
+            const [attempt] = yield* tx
+              .select()
+              .from(stepAttempts)
+              .where(eq(stepAttempts.id, lease.workUnitId))
+              .for('update')
+              .limit(1)
 
-          if (attempt?.status === 'waiting') yield* stopBudgetClockOnPark(tx, attempt, yield* currentDate)
-          yield* releaseLeaseIn(tx, lease, 'agent_step')
-        })
-      )
+            const now = yield* currentDate
+
+            if (attempt?.status === 'waiting') {
+              if (crashed?.environmentLost === true) {
+                const unit = yield* requireLease(tx, lease, 'agent_step')
+                const failure = yield* environmentLost(tx, { attempt, unit }, now)
+
+                if (failure !== undefined) {
+                  const reason = yield* storedFailureSummary(
+                    attempt.runId,
+                    `${failure}. The last time: ${crashed.reason}`
+                  )
+
+                  return yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
+                }
+              }
+
+              yield* stopBudgetClockOnPark(tx, attempt, now)
+            }
+
+            yield* releaseLeaseIn(tx, lease, 'agent_step')
+          })
+        )
+        .pipe(noticed)
     ),
   recordCheckpoint: (lease, checkpoint) =>
     db.transaction(tx =>
@@ -1824,6 +1852,32 @@ export const lockExpiredAgentSteps = (tx: Transaction, now: Date) =>
     .limit(100)
 
 /**
+ * Records that the attempt's Environment was lost, for which the attempt goes on elsewhere, and gives why the Step should
+ * end instead, when its losses say so.
+ */
+const environmentLost = (tx: Transaction, { attempt, unit }: LeasedAgentStep, now: Date) =>
+  Effect.gen(function* () {
+    if (unit.leaseOwnerId === null) return undefined
+
+    // An Output came from the workspace that was lost, not from the checkpoint. Finished work is at its ref.
+    if (attempt.submittedOutputJson !== null && attempt.launchJson?.finishedWork !== true)
+      yield* tx
+        .update(stepAttempts)
+        .set({ submittedOutputJson: null, updatedAt: now })
+        .where(eq(stepAttempts.id, attempt.id))
+
+    return yield* recordLoss(tx, lossOf({ attempt, unit }, unit.leaseOwnerId), now, lostEnvironment)
+  })
+
+const lossOf = ({ attempt, unit }: LeasedAgentStep, runnerId: string) => ({
+  runnerId,
+  workspaceId: unit.workspaceId,
+  runId: attempt.runId,
+  deferredName: attempt.deferredName ?? attempt.stepKey,
+  workUnitId: unit.id
+})
+
+/**
  * An attempt whose lease ran out lost its Runner: it fails, and a new attempt of the Step starts from the same base
  * revision. A lost Runner uses none of the Step's attempts, but a Step that keeps losing its Runners fails.
  */
@@ -1832,19 +1886,7 @@ export const retryIfAbandoned = (tx: Transaction, { attempt, unit }: LeasedAgent
     if (unit.leaseId === null) return { attempt, unit }
 
     const stopsItsRunners =
-      unit.leaseOwnerId === null
-        ? undefined
-        : yield* recordLoss(
-            tx,
-            {
-              runnerId: unit.leaseOwnerId,
-              workspaceId: unit.workspaceId,
-              runId: attempt.runId,
-              deferredName: attempt.deferredName ?? attempt.stepKey,
-              workUnitId: unit.id
-            },
-            now
-          )
+      unit.leaseOwnerId === null ? undefined : yield* recordLoss(tx, lossOf({ attempt, unit }, unit.leaseOwnerId), now)
 
     if (stopsItsRunners !== undefined) {
       yield* settleAgentStep(tx, attempt, { status: 'failed', reason: stopsItsRunners }, now)

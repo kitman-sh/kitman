@@ -333,6 +333,7 @@ import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environm
 import { claudeKeyVariable } from '@kitman/agent-runtime/env'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
 import { environmentLostIn, type StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
+import type { CheckEnvironmentLost } from '@kitman/agent-runtime/environment-shell'
 import { reservedSecretRefusal } from '@kitman/agent-runtime/reserved-secrets'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
 import type { KitWorkUnit, ProgramSandbox } from '@kitman/agent-runtime/program-process'
@@ -3985,8 +3986,11 @@ function startCanonicalHerdrRunnerCommand(input: {
         work
       )
 
+    /** Why this machine can hold no agent's terminal, whatever the sandbox. */
+    let noTerminals: RunnerProblemReport | undefined
+
     const agentsInVm = (configured: RunnerSettings, vmProblem: RunnerProblemReport | undefined) =>
-      !deploysOnly && hostFor('agents', configured, vmProblem).backends.includes('vm')
+      !deploysOnly && noTerminals === undefined && hostFor('agents', configured, vmProblem).backends.includes('vm')
 
     /**
      * What runs the agents that do not run in `vm`: as `configured`, or where that is `vm`, another this machine can
@@ -4031,9 +4035,14 @@ function startCanonicalHerdrRunnerCommand(input: {
             )
           ).pipe(Effect.andThen(Effect.fail(new RunnerStopped({ problem }))))
 
+    /** What agents lack then does not stop it. */
+    const checksStartInVm =
+      !deploysOnly && hostFor('checks', settings, vmProblemAtStart).backends.some(backend => backend === 'vm')
+
     // Only a machine with no sandbox it can run, where a personal Runner can run nothing.
     if (
       personal &&
+      !checksStartInVm &&
       chosen.problem !== undefined &&
       sandbox !== 'host' &&
       !host.backends.some(backend => backend === sandbox)
@@ -4170,7 +4179,11 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
         )
 
-    if (unready !== undefined) return yield* stopOn(unready)
+    if (unready !== undefined) {
+      if (!checksStartInVm) return yield* stopOn(unready)
+      noTerminals = unready
+      yield* startupStep('stop what a crashed Runner left', '30 seconds', reapLeftWork)
+    }
 
     const checkEnvironments =
       runnerEngine === undefined
@@ -4412,8 +4425,32 @@ function startCanonicalHerdrRunnerCommand(input: {
     /** `buildArchitectureNow` as Kitman last heard it: it offers the builds that wait for one only from then on. */
     let heardBuildArchitecture: BuildArchitecture | undefined
 
+    /** What keeps every agent from starting on this machine. */
+    const noAgents = () => {
+      if (noTerminals !== undefined) return noTerminals.message
+
+      return personal &&
+        !agentsInVms() &&
+        (live.sandbox === 'srt' || live.sandbox === 'docker') &&
+        !host.backends.includes(live.sandbox)
+        ? live.sandboxProblem?.message
+        : undefined
+    }
+
+    const harnessesNow = () => {
+      const found = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
+      const missing = noAgents()
+
+      return missing === undefined
+        ? found
+        : {
+            harnesses: [],
+            unavailable: [...found.unavailable, ...found.harnesses.map(harness => ({ harness, missing: [missing] }))]
+          }
+    }
+
     const capabilitiesNow = () => {
-      const harnesses = live.sandbox === 'srt' && live.inSrt !== undefined ? live.inSrt.detection : detected
+      const harnesses = harnessesNow()
 
       const builds = dockerBuildNow()
 
@@ -4470,6 +4507,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
       return [
         ...coreProblems,
+        ...(noTerminals === undefined ? [] : [noTerminals]),
         ...(uncontained === undefined ? [] : [uncontained]),
         ...machineProblems,
         ...joinedProblems(live.sandboxProblem, checksNow().problem),
@@ -5923,11 +5961,11 @@ function startCanonicalHerdrRunnerCommand(input: {
               }
             })
 
-          const givenBackWithoutEnvironment = ({ message }: Error) =>
-            Effect.logError('runner_check_environment_lost', message).pipe(
+          const givenBackWithoutEnvironment = (lost: CheckEnvironmentLost) =>
+            Effect.logError('runner_check_environment_lost', lost.message).pipe(
               // When Egress is why, no claim takes such work again before it is back.
               Effect.andThen(refreshVmProblem),
-              Effect.as({ status: 'deferred' as const, crashed: { reason: message.slice(0, 500) } })
+              Effect.as(deferredWithoutEnvironment(lost))
             )
 
           const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
@@ -5996,7 +6034,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 // Claimed again meanwhile, its processes are this worker's.
                 if (runningWork.has(attemptId)) return
 
-                if (!deploysOnly)
+                if (!deploysOnly && noTerminals === undefined)
                   yield* core.connect.pipe(
                     Effect.flatMap(connection => removeAttemptTerminals(connection, attemptId)),
                     Effect.scoped,
@@ -10874,6 +10912,12 @@ export const agentStepRan = (...[outcome, step]: Parameters<typeof agentStepRunO
 
 const failedToStart = (reason: string | undefined) =>
   reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'
+
+/** Gives work back whose Environment did not open or was lost; only one an agent worked in counts as lost to its Step. */
+export const deferredWithoutEnvironment = ({ message, opened }: CheckEnvironmentLost) => ({
+  status: 'deferred' as const,
+  crashed: { reason: message.slice(0, 500), ...(opened === true ? { environmentLost: true as const } : undefined) }
+})
 
 /** Gives back a verification whose repository could not be fetched as never started, so Kitman offers it again. */
 export const deferredUnfetchedVerification = (unreachable: { readonly message: string }) => ({

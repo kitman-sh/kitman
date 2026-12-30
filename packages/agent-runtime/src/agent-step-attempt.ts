@@ -2,6 +2,7 @@ import {
   withoutBlockedHosts,
   type AgentSandboxPolicy,
   type BlockedPolicies,
+  type RunnerExecutionBackend,
   type RunnerStepAttempt,
   type StepBrief
 } from '@kitman/core'
@@ -243,6 +244,7 @@ export const prepareHarness = (input: {
   readonly home: string
   /** The Harness's binary in place of its adapter's, such as the install that starts in srt. */
   readonly binary?: string
+  readonly sandbox: RunnerExecutionBackend
 }) =>
   Effect.gen(function* () {
     const adapter = harnessAdapter(input.agent.brief.harness)
@@ -287,7 +289,9 @@ export const prepareHarness = (input: {
         KITMAN_STEP_CREDENTIAL: input.agent.stepCredential,
         KITMAN_API_URL: input.agent.apiUrl,
         KITMAN_STEP_WORKSPACE: input.workspace,
-        ...(toolless ? { KITMAN_STEP_TOOLS: 'output' } : { KITMAN_STEP_LOG_DIR: attemptTempDirectory(configDir) }),
+        ...(toolless
+          ? { KITMAN_STEP_TOOLS: 'output' }
+          : { KITMAN_STEP_SANDBOX: input.sandbox, KITMAN_STEP_LOG_DIR: attemptTempDirectory(configDir) }),
         ...(kitSetup === undefined || kitSetup.loadableSkills.length === 0
           ? undefined
           : { KITMAN_STEP_SKILLS_DIR: `${configDir}/${kitSetup.loadableRoot}` }),

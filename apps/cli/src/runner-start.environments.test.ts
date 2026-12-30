@@ -11,6 +11,7 @@ import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/envir
 import { KitmanProgram } from '@kitman/agent-runtime/environment/harnesses'
 import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
 import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
+import { HerdrCoreMissing } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { programEngine } from '@kitman/agent-runtime/program-environments.test-support'
 import type { KitWorkUnit } from '@kitman/agent-runtime/program-process'
@@ -53,7 +54,16 @@ import {
   fakeRunnerRpc,
   idleHost
 } from './runner-start.test-support'
-import { cliTest, fakeFetch, fakeServiceManager, logged, makeDir, withFetch, writeText } from './test-support'
+import {
+  cliTest,
+  fakeFetch,
+  fakeServiceManager,
+  logged,
+  makeDir,
+  unconnectable,
+  withFetch,
+  writeText
+} from './test-support'
 import { createVmRunners, environmentImage } from './runner-start.environments.test-support'
 
 const { work, start, settle } = createRunnerStartWork()
@@ -948,6 +958,81 @@ export default defineRepository({
         })
       ),
     30_000
+  )
+})
+
+describe('a Runner set to vm on a machine with nothing else', () => {
+  const Beat = Schema.Struct({
+    capabilities: RunnerCapabilities,
+    problems: Schema.Array(Schema.Struct({ code: Schema.String }))
+  })
+
+  /** What it says of itself, and the pools whose claims take checks, two minutes after its start. */
+  const settled = (checkSandbox: 'vm' | null, sandbox: 'vm' | 'srt') =>
+    Effect.gen(function* () {
+      const engine = yield* Effect.provide(Effect.service(Engine), makeInMemoryEngine().layer)
+      const kitman = fakeKitman(withSettings(() => ({ sandbox, checkSandbox })))
+      yield* storeRunnerCredential
+      const rpc = yield* fakeRunnerRpc(undefined)
+      const claimed = new Set<string>()
+
+      const runner = yield* Effect.forkChild(
+        start(
+          kitman.fetch,
+          () =>
+            Effect.map(rpc.open(), client => ({
+              ...client,
+              claim: ({ pool, withoutChecks }) =>
+                Effect.andThen(
+                  Effect.sync(() => withoutChecks === true || claimed.add(pool)),
+                  Effect.never
+                )
+            })),
+          () => Effect.succeed(false)
+        ).pipe(
+          onCore(unconnectable(new HerdrCoreMissing())),
+          Effect.provideService(RunnerHostPressureReader, idleHost),
+          Effect.provideService(OpenRunnerEngine, () => Effect.succeed(engine)),
+          Effect.provideService(RunnerEgressProblem, () => Effect.undefined),
+          Effect.provideService(EnvironmentImageRelease, environmentImage),
+          Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) }))
+        )
+      )
+
+      for (let seconds = 0; seconds < 120; seconds += 1) {
+        yield* settle
+        yield* TestClock.adjust('1 second')
+      }
+
+      const stopped = runner.pollUnsafe() !== undefined
+      yield* Fiber.interrupt(runner)
+
+      const beats = kitman.calls.flatMap(({ route, body }) =>
+        route === 'POST /v1/runners/runner-1/heartbeat' && Schema.is(Beat)(body) ? [body] : []
+      )
+
+      return { stopped, claimed, beat: beats.at(-1) }
+    })
+
+  it.effect.each([
+    { set: 'its sandbox', sandbox: 'vm', checkSandbox: null },
+    { set: 'its checks alone', sandbox: 'srt', checkSandbox: 'vm' }
+  ] as const)(
+    'with $set in vm, takes checks without herdr-core, bubblewrap or an API key, and no agent Steps',
+    ({ sandbox, checkSandbox }) =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const { stopped, claimed, beat } = yield* settled(checkSandbox, sandbox)
+
+          expect(stopped).toBe(false)
+          expect(claimed).toContain('compute')
+          expect(beat?.capabilities.runs?.stepKinds).toEqual([])
+          expect(beat?.capabilities.harnesses).toEqual([])
+          expect(beat?.problems.map(({ code }) => code)).toEqual(
+            expect.arrayContaining(['herdr_core_missing', 'sandbox_missing'])
+          )
+        })
+      )
   )
 })
 

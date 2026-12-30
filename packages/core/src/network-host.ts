@@ -72,9 +72,10 @@ export type NetworkHostRefusal = (typeof NetworkHostRefusal)['Type']
 
 export type RefusedNetworkHost = { readonly host: string; readonly reason: NetworkHostRefusal }
 
+const notListed = 'it is not on the list of hosts and ports this work may reach.'
+
 const refusalSaid = {
-  not_allowed:
-    "it is not on the list of hosts and ports this work may reach. A person can allow it in the Workspace's or the Team's settings.",
+  not_allowed: `${notListed} A person can allow it in the Workspace's or the Team's settings.`,
   blocked_by_workspace: "the Workspace blocks it. A person can lift the block in the Workspace's settings.",
   blocked_by_team: "the Team blocks it. A person can lift the block in the Team's settings.",
   private_address:
@@ -84,6 +85,12 @@ const refusalSaid = {
 /** What Kitman says of a refused host, to people and agents alike. */
 export const refusedNetworkHostText = ({ host, reason }: RefusedNetworkHost) =>
   `Kitman refused the connection to ${host}: ${refusalSaid[reason]}`
+
+/** `refusedNetworkHostText` for a program of an agent Step in an Environment, whose agent can ask for the host itself. */
+export const refusedNetworkHostTextForAgent = (refused: RefusedNetworkHost) =>
+  refused.reason === 'not_allowed'
+    ? `Kitman refused the connection to ${refused.host}: ${notListed} If you need it and have the request_network_host tool of the Kitman MCP, ask with it, then go on with other work: it does not wait, and a note tells you the answer.`
+    : refusedNetworkHostText(refused)
 
 const splitPort = (entry: string) => {
   const lowered = entry.toLowerCase()
@@ -113,8 +120,10 @@ export const networkHostsOverlap = (one: string, other: string) => {
   )
 }
 
-/** Whether one of `blocked` covers the whole of `entry`. */
-export const isHostBlocked = (blocked: readonly string[], entry: string) => blocked.some(block => covers(block, entry))
+/** Whether one of `hosts` covers the whole of `entry`. */
+export const isHostCovered = (hosts: readonly string[], entry: string) => hosts.some(host => covers(host, entry))
+
+export const isHostBlocked = isHostCovered
 
 /** `hosts` without those `blocked` covers. One it covers only in part stays, for a proxy to refuse that part. */
 export const withoutBlockedHosts = (hosts: readonly string[], blocked: readonly string[]) =>
@@ -180,6 +189,32 @@ export const NetworkHostScope = Schema.Union([
 ])
 
 export type NetworkHostScope = (typeof NetworkHostScope)['Type']
+
+/** An agent's ask to reach a host its Environment was refused. */
+export const NetworkHostRequest = Schema.Struct({
+  host: NetworkHost,
+  reason: Schema.String.check(Schema.isPattern(/\S/u), Schema.isMaxLength(1_000))
+})
+
+export type NetworkHostRequest = (typeof NetworkHostRequest)['Type']
+
+/** What an agent's ask for a host comes to, told at once. */
+export const NetworkHostRequested = Schema.Union([
+  Schema.Struct({
+    result: Schema.Literals([
+      /** A person is asked; their answer reaches the agent as a steer. */
+      'requested',
+      'already_allowed',
+      /** A person refused it earlier in the Run. */
+      'refused',
+      /** The Step is in no Environment, or may ask nobody. */
+      'not_available'
+    ])
+  }),
+  Schema.Struct({ result: Schema.Literal('blocked'), level: BlockedNetworkHost.fields.level })
+])
+
+export type NetworkHostRequested = (typeof NetworkHostRequested)['Type']
 
 /** Without `teamId` or `runId` it is the Workspace's. */
 export const NetworkHostSummary = Schema.Struct({

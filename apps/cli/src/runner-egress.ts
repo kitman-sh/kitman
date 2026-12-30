@@ -17,7 +17,7 @@ import { RunningKitmanVersion } from './running-kitman-version'
 import { cutOffSwitch, forgetCutOffSwitch, type ServiceUpdate, switchService } from './service-switch'
 import { commandWord, freePort, literal, loadedUnit, portIsFree, systemctl, writeUnit } from './user-unit'
 
-const egressServiceName = (runnerId: string) => `kitman-egress-${runnerId}`
+export const egressServiceName = (runnerId: string) => `kitman-egress-${runnerId}`
 
 /** The systemd unit of a Runner's Egress, which `program` starts: a `kitman`, or what runs one from a checkout. */
 export const egressUnit = (spec: {

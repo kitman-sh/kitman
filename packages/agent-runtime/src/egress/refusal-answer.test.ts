@@ -141,6 +141,31 @@ describe.skipIf(!unixSocketsAllowed)("Egress's answer to a refused program", () 
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('tells an agent alone that it can ask for the host and go on with other work', () =>
+    Effect.gen(function* () {
+      const { authorities, control, get } = yield* egressBehindEngine
+      const { certificate } = yield* runnerAuthority(authorities)
+      const given = { blocked: [{ host: 'blocked.example', level: 'team' as const }] }
+      yield* control.setPolicy(
+        vm,
+        policy({ ...given, work: { kind: 'agent', runId: 'run-1', workUnitId: 'attempt-1' } })
+      )
+
+      const { text } = yield* get('unlisted.example', certificate)
+
+      for (const said of [
+        'refused the connection to unlisted.example',
+        'request_network_host',
+        'go on with other work'
+      ])
+        expect(text).toContain(said)
+      expect((yield* get('blocked.example', certificate)).text).not.toContain('request_network_host')
+
+      yield* control.setPolicy(vm, policy({ ...given, work: { kind: 'check', runId: 'run-1', workUnitId: 'check-1' } }))
+      expect((yield* get('unlisted.example', certificate)).text).toBe(notListed('unlisted.example'))
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('names the level that blocks a host, and says when its address is private', () =>
     Effect.gen(function* () {
       const { authorities, connected, control, get } = yield* egressBehindEngine

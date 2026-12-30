@@ -220,6 +220,25 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('deletes a file it put a FIFO in the place of, as it would outside an Environment', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+
+      const { repository, work } = yield* commanding(
+        'rm feature.txt; mkfifo feature.txt new; ln -s new link; echo 2 >app/VERSION'
+      )
+
+      for (const [branch, engine] of [
+        ['inside', here.engine],
+        ['outside', undefined]
+      ] as const) {
+        const outcome = yield* verifying(engine, { ...work, command: { ...work.command, branch } })
+        expect(outcome.failureSummary).toBeUndefined()
+        expect(yield* repository.changed(branch)).toEqual(['M\tapp/VERSION', 'D\tfeature.txt', 'A\tlink'])
+      }
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('changes submodules as it would outside an Environment', () =>
     Effect.gen(function* () {
       const here = yield* engineRunningHere()

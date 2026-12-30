@@ -82,6 +82,7 @@ const ApplicationConflictCodes = new Set([
   'deferred_already_resolved',
   'activity_already_recorded',
   'question_not_open',
+  'too_many_network_host_questions',
   'question_name_required',
   'run_not_resumable',
   'run_not_recoverable',
