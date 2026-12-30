@@ -162,11 +162,15 @@ export const idleRunnerRpc: RunnerRpcClient = {
   listen: () => Effect.never
 }
 
-/** `herdr`, which logs each call to `herdr.log`, and a `kitman` whose MCP server hands out the brief. */
+/**
+ * `herdr`, which logs each call to `herdr.log`, a `kitman` whose MCP server hands out the brief, and a `docker` with no
+ * daemon: `settle` waits for each command, so a slow daemon would hold a test until its time limit.
+ */
 export const stubCommands = (home: string) =>
   Effect.gen(function* () {
     yield* (yield* FileSystem.FileSystem).makeDirectory(`${home}/bin`)
     yield* writeText(`${home}/bin/herdr`, `#!/bin/sh\necho "herdr $*" >> "${home}/herdr.log"\n`, { mode: 0o755 })
+    yield* writeText(`${home}/bin/docker`, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
     yield* writeText(
       `${home}/bin/kitman`,
       `#!/bin/sh\nprintf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"brief"}]}}'\n`,
