@@ -86,6 +86,38 @@ export const readTree = (root: string, what: string, fetched = false) =>
     return files
   })
 
+export type TreeFile = { readonly bytes: Uint8Array; readonly executable: boolean }
+
+/**
+ * Every file under `root` but git's own, by path relative to it with `/` separators, with its bytes and normalized
+ * executable bit (true when any execute bit is set). A fetched source is confined to `root`, so its symlinks cannot
+ * read the build host.
+ */
+export const readTreeWithModes = (root: string, what: string, fetched = false) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const unreadable = () => new DeclarationsInvalid({ reason: `${what} does not read` })
+    const entries = yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.mapError(unreadable))
+    const files: Record<string, TreeFile> = {}
+
+    for (const entry of entries.toSorted()) {
+      const relative = entry.split(path.sep).join('/')
+
+      if (relative === '.git' || relative.startsWith('.git/')) continue
+      const file = fetched ? yield* confined(root, entry, what) : path.join(root, entry)
+      const info = yield* fs.stat(file).pipe(Effect.mapError(unreadable))
+
+      if (info.type !== 'File') continue
+      files[relative] = {
+        bytes: yield* fs.readFile(file).pipe(Effect.mapError(unreadable)),
+        executable: (info.mode & 0o111) !== 0
+      }
+    }
+
+    return files
+  })
+
 export type GitLocation = { readonly url: string; readonly ref: string | undefined }
 
 /** Where a build fetches a git source; a test replaces it to stay off the network. */

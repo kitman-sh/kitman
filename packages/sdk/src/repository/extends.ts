@@ -10,9 +10,10 @@ import {
   fetchGit,
   fetchNpm,
   GitSourceLocation,
-  readTree,
+  readTreeWithModes,
   run,
-  SourceFetchFailed
+  SourceFetchFailed,
+  type TreeFile
 } from '../build/fetch'
 import { isRelativeSpecifier, locateInCheckout } from './checkout'
 import { repositoryConfigFile } from './discover'
@@ -98,12 +99,16 @@ export const parseExtendsEntry = (entry: string): Effect.Effect<ExtendsEntry, st
   return Effect.succeed({ kind: 'npm', name, version })
 }
 
-/** The digest of a source's files, by their paths and contents. */
-const treeDigest = (files: Readonly<Record<string, Uint8Array>>) =>
+/** The digest of a source's files, by their paths, normalized executable bits, and contents. */
+const treeDigest = (files: Readonly<Record<string, TreeFile>>) =>
   digestSha256(
     Object.keys(files)
       .toSorted()
-      .map(file => `${file}\0${digestSha256(files[file] ?? new Uint8Array(), 'hex')}\n`),
+      .map(file => {
+        const entry = files[file]
+
+        return `${file}\0${entry?.executable ? '1' : '0'}\0${digestSha256(entry?.bytes ?? new Uint8Array(), 'hex')}\n`
+      }),
     'hex'
   )
 
@@ -184,7 +189,7 @@ export const fetchExtended = (cache: string, entry: string, source: Exclude<Exte
     const cachedDigest = yield* fs.readFileString(pinFile).pipe(Effect.option)
 
     const holds = (directory: string, digest: string) =>
-      readTree(directory, entry, true).pipe(
+      readTreeWithModes(directory, entry, true).pipe(
         Effect.map(files => treeDigest(files) === digest),
         Effect.orElseSucceed(() => false)
       )
@@ -196,7 +201,7 @@ export const fetchExtended = (cache: string, entry: string, source: Exclude<Exte
     }
 
     const fetched = yield* fetchEntry(entry, source)
-    const files = yield* readTree(fetched, entry, true).pipe(Effect.mapError(reasonOf))
+    const files = yield* readTreeWithModes(fetched, entry, true).pipe(Effect.mapError(reasonOf))
     const digest = treeDigest(files)
     const directory = path.join(cache, 'trees', digest)
 
@@ -206,9 +211,13 @@ export const fetchExtended = (cache: string, entry: string, source: Exclude<Exte
 
       const staging = yield* fs.makeTempDirectory({ directory: path.join(cache, 'trees'), prefix: '.staging-' })
 
-      for (const [file, bytes] of Object.entries(files)) {
-        yield* fs.makeDirectory(path.dirname(path.join(staging, file)), { recursive: true })
-        yield* fs.writeFile(path.join(staging, file), bytes)
+      for (const [file, { bytes, executable }] of Object.entries(files)) {
+        const target = path.join(staging, file)
+        const mode = executable ? 0o755 : 0o644
+
+        yield* fs.makeDirectory(path.dirname(target), { recursive: true })
+        yield* fs.writeFile(target, bytes, { mode })
+        yield* fs.chmod(target, mode)
       }
 
       // Another evaluation may be reading a tree already in place, so one that holds the digest is kept.
