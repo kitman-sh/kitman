@@ -24,4 +24,5 @@ CREATE INDEX "review_findings_change_request_idx" ON "review_findings" ("change_
 CREATE INDEX "review_findings_workspace_lineage_idx" ON "review_findings" ("workspace_id","review_lineage");--> statement-breakpoint
 ALTER TABLE "review_findings" ADD CONSTRAINT "review_findings_review_run_id_runs_id_fkey" FOREIGN KEY ("review_run_id") REFERENCES "runs"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "review_findings" ADD CONSTRAINT "review_findings_task_id_tasks_id_fkey" FOREIGN KEY ("task_id") REFERENCES "tasks"("id") ON DELETE SET NULL;--> statement-breakpoint
-ALTER TABLE "review_findings" ADD CONSTRAINT "review_findings_change_request_id_change_requests_id_fkey" FOREIGN KEY ("change_request_id") REFERENCES "change_requests"("id") ON DELETE SET NULL;
+ALTER TABLE "review_findings" ADD CONSTRAINT "review_findings_change_request_id_change_requests_id_fkey" FOREIGN KEY ("change_request_id") REFERENCES "change_requests"("id") ON DELETE SET NULL;--> statement-breakpoint
+CREATE TRIGGER "review_findings_workspace_fence" BEFORE INSERT ON "review_findings" FOR EACH ROW EXECUTE FUNCTION kitman_fence_erased_workspace();
