@@ -151,6 +151,17 @@ describe('DeliveryForge on Forgejo', () => {
       expect(yield* forge.readTagged({ tag: 'v2.0.0' })).toEqual({ revision: commit })
     })
   )
+
+  it.effect('fails closed when a Forgejo tag listing omits both commit.sha and id', () =>
+    Effect.gen(function* () {
+      const { forge } = forgejo(
+        documented('GET', `${api}/tags?page=1`, 200, [{ name: 'v1.0.0' }]),
+        documented('GET', `${api}/tags?page=2`, 200, [])
+      )
+
+      expect(yield* Effect.flip(forge.listTags())).toMatchObject({ code: 'MALFORMED_PROVIDER_RESPONSE' })
+    })
+  )
 })
 
 describe('a forge with neither a verb nor a raw call for an operation', () => {

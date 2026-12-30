@@ -311,7 +311,7 @@ const GitLabBranch = Schema.Struct({ commit: Schema.Struct({ id: Schema.String }
 const GitHubTagRef = Schema.Struct({ object: Schema.Struct({ sha: Schema.String, type: Schema.String }) })
 
 const GitHubAnnotatedTag = Schema.Struct({
-  object: Schema.Struct({ sha: Schema.String, type: Schema.optionalKey(Schema.String) })
+  object: Schema.Struct({ sha: Schema.String, type: Schema.String })
 })
 
 const GitHubListedTag = Schema.Struct({ name: Schema.String, commit: Schema.Struct({ sha: Schema.String }) })
@@ -325,7 +325,7 @@ const GiteaTag = Schema.Struct({
 })
 
 const GiteaAnnotatedTag = Schema.Struct({
-  object: Schema.Struct({ sha: Schema.String, type: Schema.optionalKey(Schema.String) })
+  object: Schema.Struct({ sha: Schema.String, type: Schema.String })
 })
 
 const GitHubWorkflowRuns = Schema.Struct({
@@ -501,11 +501,18 @@ function githubTable(provider: ForgeProvider): Partial<RawTable> {
         depth > 5
           ? Effect.fail(new ForgeProviderError('TAG_UNREADABLE', 'GitHub tag indirection exceeded maximum depth'))
           : read('tagHead', GitHubAnnotatedTag, 'GET', `${path(repo)}/git/tags/${encodeURIComponent(sha)}`).pipe(
-              Effect.flatMap(annotated =>
-                annotated.object.type === 'tag'
-                  ? peel(annotated.object.sha, depth + 1)
-                  : Effect.succeed(annotated.object.sha)
-              )
+              Effect.flatMap(annotated => {
+                if (annotated.object.type === 'tag') return peel(annotated.object.sha, depth + 1)
+
+                if (annotated.object.type === 'commit') return Effect.succeed(annotated.object.sha)
+
+                return Effect.fail(
+                  new ForgeProviderError(
+                    'TAG_UNREADABLE',
+                    `GitHub tag object points at unsupported type "${annotated.object.type}"`
+                  )
+                )
+              })
             )
 
       return readOrAbsent('tagHead', GitHubTagRef, `${path(repo)}/git/ref/tags/${encodeURIComponent(tag)}`).pipe(
@@ -869,11 +876,18 @@ function giteaTable(provider: ForgeProvider): Partial<RawTable> {
     depth > 5
       ? Effect.fail(new ForgeProviderError('TAG_UNREADABLE', `${label} tag indirection exceeded maximum depth`))
       : read(operation, GiteaAnnotatedTag, 'GET', `${path(repo)}/git/tags/${encodeURIComponent(sha)}`).pipe(
-          Effect.flatMap(annotated =>
-            annotated.object.type === 'tag'
-              ? peelTag(operation, repo, annotated.object.sha, depth + 1)
-              : Effect.succeed(annotated.object.sha)
-          )
+          Effect.flatMap(annotated => {
+            if (annotated.object.type === 'tag') return peelTag(operation, repo, annotated.object.sha, depth + 1)
+
+            if (annotated.object.type === 'commit') return Effect.succeed(annotated.object.sha)
+
+            return Effect.fail(
+              new ForgeProviderError(
+                'TAG_UNREADABLE',
+                `${label} tag object points at unsupported type "${annotated.object.type}"`
+              )
+            )
+          })
         )
 
   const resolveTag = (operation: 'tagHead' | 'listTags', repo: RepoRef, tag: typeof GiteaTag.Type): Raw<string> => {

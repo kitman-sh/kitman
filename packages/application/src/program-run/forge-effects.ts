@@ -2515,6 +2515,17 @@ export const verifyCommandRelease = (
     if (!read.ok) return read.result
 
     const { tagged, actualBranchHead, postRunTags } = read.value
+    const hasListedTag = Object.hasOwn(postRunTags, input.tag)
+    const listedRevision = hasListedTag ? postRunTags[input.tag] : undefined
+
+    if (tagged === null ? hasListedTag : listedRevision === undefined || !sameRevision(tagged.revision, listedRevision))
+      return {
+        status: 'unverifiable',
+        tag: input.tag,
+        reason: `Unable to verify release tag "${input.tag}" on the forge`,
+        detail: `Tag reads disagreed for "${input.tag}": tagged=${tagged?.revision ?? 'absent'}, listTags=${listedRevision ?? 'absent'}`
+      }
+
     const expectedLower = input.expectedRevision.toLowerCase()
     const knownPreExisting = new Set(Object.values(input.preRunTags).map(sha => sha.toLowerCase()))
 
@@ -2525,7 +2536,7 @@ export const verifyCommandRelease = (
 
     const newTags = Object.entries(postRunTags)
       .filter(([name]) => name !== input.tag && !Object.hasOwn(input.preRunTags, name))
-      .toSorted(([left], [right]) => left.localeCompare(right))
+      .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
 
     for (const [name, revision] of newTags) {
       const revisionLower = revision.toLowerCase()

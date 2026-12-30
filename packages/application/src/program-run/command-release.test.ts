@@ -250,7 +250,7 @@ describe('verifyCommandRelease', () => {
         listTags: () =>
           Effect.succeed({
             'v1.0.0': A,
-            'v2.0.0': B,
+            'v2.0.0': D,
             'unrelated-existing-tag-commit': A,
             'unrelated-branch-head-commit': E,
             'unrelated-reachable-commit': C
@@ -301,6 +301,59 @@ describe('verifyCommandRelease', () => {
         violations: [{ kind: 'extra-tag', tags: [{ name: 'toString', revision: B }] }]
       })
       expect(recorded).toEqual([])
+    })
+  )
+
+  it.effect('returns unverifiable without recording when tagged and listTags disagree on the target tag', () =>
+    Effect.gen(function* () {
+      const cases = [
+        {
+          name: 'tagged at expected revision while listTags shows another revision',
+          tagged: () => Effect.succeed({ revision: B }),
+          listTags: () => Effect.succeed({ 'v1.0.0': A, 'v2.0.0': C })
+        },
+        {
+          name: 'tagged at expected revision while listTags omits target tag',
+          tagged: () => Effect.succeed({ revision: B }),
+          listTags: () => Effect.succeed({ 'v1.0.0': A })
+        },
+        {
+          name: 'tagged null while listTags includes target tag',
+          tagged: () => Effect.succeed(null),
+          listTags: () => Effect.succeed({ 'v1.0.0': A, 'v2.0.0': B })
+        }
+      ]
+
+      for (const testCase of cases) {
+        const { deps, recorded } = makeDeps({ tagged: testCase.tagged, listTags: testCase.listTags })
+        const result = yield* verifyCommandRelease(baseInput(), deps)
+
+        expect(result.status).toBe('unverifiable')
+        expect(recorded).toEqual([])
+      }
+    })
+  )
+
+  it.effect('sorts extra-tag names using locale-independent code-unit order', () =>
+    Effect.gen(function* () {
+      const { deps } = makeDeps({
+        listTags: () => Effect.succeed({ 'v1.0.0': A, 'v2.0.0': B, 'a-tag': B, 'B-tag': B })
+      })
+
+      const result = yield* verifyCommandRelease(baseInput(), deps)
+
+      expect(result).toMatchObject({
+        status: 'violation',
+        violations: [
+          {
+            kind: 'extra-tag',
+            tags: [
+              { name: 'B-tag', revision: B },
+              { name: 'a-tag', revision: B }
+            ]
+          }
+        ]
+      })
     })
   )
 })

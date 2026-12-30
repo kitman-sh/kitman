@@ -1924,4 +1924,55 @@ describe('DeliveryForge on GitHub', () => {
       expect(yield* Effect.flip(forge.listTags())).toMatchObject({ code: 'MALFORMED_PROVIDER_RESPONSE' })
     })
   )
+
+  it.effect('fails closed with TAG_LIST_INCOMPLETE when tag pagination exceeds 1000 full pages', () =>
+    Effect.gen(function* () {
+      const { forge } = github(request => {
+        if (request.method === 'GET' && ends(request, '/tags')) {
+          const page = Number(request.url.searchParams.get('page') ?? '1')
+
+          return Array.from({ length: 100 }, (_, index) => ({
+            name: `v${page}.${index}.0`,
+            commit: { sha: B }
+          }))
+        }
+
+        return undefined
+      })
+
+      expect(yield* Effect.flip(forge.listTags())).toMatchObject({ code: 'TAG_LIST_INCOMPLETE' })
+    })
+  )
+
+  it.effect('fails closed with TAG_UNREADABLE when nested tag indirection exceeds 5 hops', () =>
+    Effect.gen(function* () {
+      const { forge } = github(request => {
+        if (request.method === 'GET' && ends(request, '/git/ref/tags/loop'))
+          return { ref: 'refs/tags/loop', object: { type: 'tag', sha: C } }
+
+        if (request.method === 'GET' && request.url.pathname.includes('/git/tags/'))
+          return { sha: C, object: { type: 'tag', sha: C } }
+
+        return response({ message: 'Not Found' }, 404)
+      })
+
+      expect(yield* Effect.flip(forge.readTagged({ tag: 'loop' }))).toMatchObject({ code: 'TAG_UNREADABLE' })
+    })
+  )
+
+  it.effect('fails closed with TAG_UNREADABLE when an annotated tag points at an unsupported object type', () =>
+    Effect.gen(function* () {
+      const { forge } = github(request => {
+        if (request.method === 'GET' && ends(request, '/git/ref/tags/blob-tag'))
+          return { ref: 'refs/tags/blob-tag', object: { type: 'tag', sha: C } }
+
+        if (request.method === 'GET' && ends(request, `/git/tags/${C}`))
+          return { sha: C, object: { type: 'blob', sha: D } }
+
+        return response({ message: 'Not Found' }, 404)
+      })
+
+      expect(yield* Effect.flip(forge.readTagged({ tag: 'blob-tag' }))).toMatchObject({ code: 'TAG_UNREADABLE' })
+    })
+  )
 })
