@@ -37,7 +37,7 @@ Measured on December 30, 2026 on a shared development host. Do not treat single-
 - Default `POST /api/v1/machines/{name}/exec` runs as `uid=1000(kitman)` with group `999(docker)`. Pass `"user": "0"` only when root is required, such as `vm.overcommit_memory` or `drop_caches`.
 - Tools present: `sh`, `bash`, `curl`, `mise`, `git`, `docker`, `setsid`, `timeout`.
 - Tools missing: `free`, `ps`, `nc`, `python3`, `node`, `bun`. Read memory from `/proc/meminfo` and PID/PGID state from `/proc/<pid>/stat`.
-- Host directory permissions affect live `virtiofs` mounts. Mounting a path under `/home/mk` (mode `0700`) succeeded at the API level (`200`), but reads returned `Permission denied` inside the guest even as root. Staging binaries in a world-readable directory (`/tmp/kit-1762/preload`, mode `0755`) worked as expected.
+- Host directory permissions affect live `virtiofs` mounts. Mounting a path under `/home/<user>` (mode `0700`) succeeded at the API level (`200`), but reads returned `Permission denied` inside the guest even as root. Staging binaries in a world-readable directory (`/tmp/kit-1762/preload`, mode `0755`) worked as expected.
 
 ### VM boot and image preload timings
 
