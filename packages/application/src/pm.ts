@@ -294,6 +294,7 @@ export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
                 ? { actorType: 'human', actorId: personId }
                 : { actorType: 'delegated_agent', actorId: through.agentId },
             requestedByUserId: personId,
+            ...(through === undefined ? { startedByPerson: true } : undefined),
             ...scope,
             purpose: 'pm'
           })

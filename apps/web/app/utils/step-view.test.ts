@@ -191,6 +191,13 @@ describe('stepFacts', () => {
     ])
   })
 
+  test('names what a check ran in', () => {
+    expect(stepFacts(node({ kind: 'check', sandbox: 'srt' }), {}, now)).toContainEqual({
+      label: 'Sandbox',
+      value: 'srt'
+    })
+  })
+
   test('says a running Step’s duration so far and an unclaimed agent Step’s missing Runner', () => {
     const { endedAt: _ended, ...queued } = node({ status: 'queued' })
 

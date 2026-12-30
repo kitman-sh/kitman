@@ -289,17 +289,25 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
       )
     )
 
-  it.live('runs a Step on another Harness in its other sandbox, and tells Kitman so', () =>
+  it.live.each([
+    { step: 'a Step on another Harness', brief: {}, chosen: {} },
+    {
+      step: 'a Claude Code Step of a Run started in `current`',
+      brief: { harness: 'claude' as const },
+      chosen: { runSandbox: 'current' as const }
+    }
+  ])('runs $step in its other sandbox, and tells Kitman so', ({ brief, chosen }) =>
     cliTest(
       home =>
         Effect.gen(function* () {
           const core = makeFakeHerdrCore()
           yield* stubCommands(home)
+          yield* writeText(`${home}/bin/claude`, '#!/bin/sh\n', { mode: 0o755 })
           yield* storeRunnerCredential
           const here = yield* engineRunningHere()
 
           const rpc = yield* fakeRunnerRpc(
-            agentStep,
+            { ...agentStep, brief: { ...agentStep.brief, ...brief }, ...chosen },
             Effect.sync(() => core.calls.some(call => call.method === 'terminal.send'))
           )
 
@@ -477,13 +485,16 @@ describe('a personal Runner of a machine that starts VMs and has neither srt nor
     )
   )
 
-  it.live('gives back a Step it has no sandbox for as if it had not claimed it', () =>
+  it.live.each([
+    { sandbox: 'vm' as const, chosen: {} },
+    { sandbox: 'host' as const, chosen: { runSandbox: 'vm' as const } }
+  ])('gives back a Step it has no sandbox for as if it had not claimed it, set to $sandbox', ({ sandbox, chosen }) =>
     cliTest(home =>
       Effect.gen(function* () {
-        const rpc = yield* fakeRunnerRpc(agentStep)
+        const rpc = yield* fakeRunnerRpc({ ...agentStep, ...chosen })
         const released = yield* Deferred.make<unknown>()
 
-        const { runner } = yield* starting(home, fakeKitman(withSettings(() => ({ sandbox: 'vm' }))), () =>
+        const { runner } = yield* starting(home, fakeKitman(withSettings(() => ({ sandbox }))), () =>
           Effect.map(rpc.open(), client => ({
             ...client,
             release: input => Effect.asVoid(Deferred.succeed(released, input))
@@ -886,6 +897,105 @@ export default defineRepository({
     60_000
   )
 
+  it.live.each(['srt', 'vm'] as const)(
+    'runs the checks of two Runs where each was started, and tells Kitman so, on a Runner set to %s',
+    set =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const origin = yield* checkedOrigin({ main: {}, feature: {} })
+          const here = yield* engineRunningHere()
+          const checks = [{ name: 'where', command: 'true' }]
+          const unit = checkedWork(origin, checks)
+          const lease = { ...unit.lease, capacitySlot: 'compute-1' }
+
+          const queued = [
+            { ...unit, id: 'verify-current', runId: 'run-current', runSandbox: 'current' as const, lease },
+            {
+              ...unit,
+              id: 'verify-vm',
+              runId: 'run-vm',
+              runSandbox: 'vm' as const,
+              lease: { ...lease, leaseId: 'lease-vm' }
+            }
+          ]
+
+          const ranIn: unknown[] = []
+          const outcomes: unknown[] = []
+          const bothRan = yield* Deferred.make<void>()
+          const kitman = fakeKitman(withSettings(() => ({ checkSandbox: set })))
+
+          const { runner } = yield* runnerInVm(
+            here.engine,
+            () => undefined,
+            {
+              claim: ({ capacitySlot, withoutVmRuns }) =>
+                Effect.suspend(() => {
+                  if (capacitySlot !== 'compute-1') return Effect.never
+
+                  // As Kitman offers no Run started in `vm` to a claim without them.
+                  if (withoutVmRuns === true) return Effect.succeed({})
+                  const workUnit = queued.shift()
+
+                  return workUnit === undefined ? Effect.never : Effect.succeed({ workUnit })
+                }),
+              resolveChecks: () => Effect.succeed({ checks }),
+              heartbeat: beat =>
+                Effect.sync(() => {
+                  if (beat.ranIn !== undefined) ranIn.push([beat.workUnitId, beat.ranIn])
+
+                  return { settled: false }
+                }),
+              complete: ({ workUnitId, outcome }) =>
+                Effect.suspend(() => {
+                  outcomes.push([workUnitId, outcome.status])
+
+                  return outcomes.length === 2 ? Effect.asVoid(Deferred.succeed(bothRan, undefined)) : Effect.void
+                })
+            },
+            kitman
+          )
+
+          yield* Deferred.await(bothRan)
+          yield* Fiber.interrupt(runner)
+
+          expect(ranIn).toEqual([
+            ['verify-current', 'srt'],
+            ['verify-vm', 'vm']
+          ])
+          expect(outcomes).toEqual([
+            ['verify-current', 'completed'],
+            ['verify-vm', 'completed']
+          ])
+          expect(here.memory.ran.filter(({ name }) => name === 'where')).not.toHaveLength(0)
+        })
+      ),
+    30_000
+  )
+
+  it.effect('says how much memory it gives a Run started in `vm`, on a Runner set to srt', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'srt' })))
+        const here = yield* engineRunningHere()
+        const { runner } = yield* runnerInVm(here.engine, () => undefined, {}, kitman)
+
+        for (let seconds = 0; seconds < 60; seconds += 1) {
+          yield* settle
+          yield* TestClock.adjust('1 second')
+        }
+
+        yield* Fiber.interrupt(runner)
+
+        const inVmRuns = expect.objectContaining({
+          runSandboxes: expect.objectContaining({ checks: expect.arrayContaining(['vm']) }),
+          environmentMemoryMib: expect.any(Number)
+        })
+
+        expect(kitman.calls.map(({ body }) => body)).toContainEqual(expect.objectContaining({ capabilities: inVmRuns }))
+      })
+    )
+  )
+
   it.live.each(['a signal', 'a heartbeat'])(
     'lets a check at work in an Environment reach a host allowed meanwhile, as %s names it',
     by =>
@@ -1037,6 +1147,21 @@ describe('a Runner set to vm on a machine with nothing else', () => {
             expect.arrayContaining(['herdr_core_missing', 'sandbox_missing'])
           )
         })
+      )
+  )
+
+  it.effect.each(['vm', 'srt'] as const)(
+    'with its checks in vm, its sandbox %s and an API key, offers Runs started in `vm` its checks and no agent Steps',
+    sandbox =>
+      cliTest(
+        () =>
+          Effect.gen(function* () {
+            const { beat } = yield* settled('vm', sandbox)
+
+            expect(beat?.capabilities.runSandboxes?.checks).toContain('vm')
+            expect(beat?.capabilities.runSandboxes?.agents).toEqual({})
+          }),
+        { ANTHROPIC_API_KEY: 'fake-key' }
       )
   )
 })

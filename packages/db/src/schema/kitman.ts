@@ -92,6 +92,7 @@ import type {
   RunAlignment,
   RunClosure,
   RunState,
+  RunSandbox,
   RunStatus,
   StoredRunnerAppliedSettings,
   RunnerServicesUpdateReport,
@@ -2566,6 +2567,8 @@ export const runs = pgTable(
     grantedCapabilities: text('granted_capabilities').array(),
     /** Why the Run was launched, such as `pm:retry`; a resume keeps it. */
     purpose: text('purpose'),
+    /** Where a person had its agents and checks run, which its Child Runs keep; null when a Runner's settings decide. */
+    sandbox: text('sandbox').$type<RunSandbox>(),
     /** Which attempt the Run is on: 1 when admitted, one more each time a failed or stopped Run is resumed. */
     attempt: integer('attempt').default(1).notNull(),
     /** The Run whose `retryRun` started this attempt, and the reason it gave; null for any other attempt. */

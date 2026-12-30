@@ -28,6 +28,7 @@ import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationNotFoundError } from './errors'
 import { deployedLoop } from './deployed-loop.test-support'
+import { isPersonStartedRun } from './mission-delivery-grant'
 import { MissionEventsLive } from './mission-events'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
 import { runSettledEventIn } from './run-events'
@@ -359,6 +360,32 @@ contract('a PM turned on for a Vision or a standalone Mission, against Postgres'
         expect(yield* failure(stop(subject))).toEqual(new PmNotOn())
         expect((yield* run(start(subject))).runId).not.toBe(pm.runId)
       })
+  )
+
+  it.live('counts as started by a person when they turn it on themselves, and not when their agent does', () =>
+    Effect.gen(function* () {
+      const byPerson = yield* run(start({ kind: 'vision', id: yield* run(visionOf('Turned on')) }))
+
+      const byAgent = yield* run(
+        Effect.flatMap(visionOf('Turned on through an agent'), visionId =>
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startPm({
+              workspaceId,
+              subject: { kind: 'vision', id: visionId },
+              personId: owner,
+              idempotencyKey: createId(),
+              through: { personId: owner, agentId: 'agent-1', agentName: 'Claude', words: 'Turn it on' }
+            })
+          )
+        )
+      )
+
+      const startedByPerson = (runId: string) =>
+        Effect.map(run(runRow(runId)), row => row !== undefined && isPersonStartedRun(row))
+
+      expect(yield* startedByPerson(byPerson.runId)).toBe(true)
+      expect(yield* startedByPerson(byAgent.runId)).toBe(false)
+    })
   )
 
   it.live('starts a PM for each of two subjects turned on at once with one key', () =>

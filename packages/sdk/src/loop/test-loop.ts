@@ -1,4 +1,5 @@
 import type { WorkDomain } from '@kitman/core'
+import type { RunSandbox } from '@kitman/core/execution-backend'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
@@ -548,6 +549,7 @@ type ChildLaunchRecord = {
   readonly input: Schema.Json
   readonly constraints?: readonly string[]
   readonly byId?: true
+  readonly sandbox?: RunSandbox
 }
 
 type Journal = { activities: { [key: string]: Schema.Json }; deferreds: { [key: string]: Schema.Json } }
@@ -815,7 +817,8 @@ const scriptedHost = (
                 loop: launch.loop,
                 input: launch.input,
                 ...(launch.constraints === undefined ? undefined : { constraints: launch.constraints }),
-                ...(launch.byId === true ? { byId: true } : undefined)
+                ...(launch.byId === true ? { byId: true } : undefined),
+                ...(launch.sandbox === undefined ? undefined : { sandbox: launch.sandbox })
               })
             ),
             resolve(

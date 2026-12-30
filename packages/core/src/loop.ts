@@ -2,7 +2,7 @@ import { ReleaseScope, ResolvedReleaseTrigger } from './release-trigger'
 import { EpicDelivery, ResolvedDeliveryTarget } from './delivery-target'
 import { BaseBranchLayer } from './target-branch'
 import { RunCheckStall } from './check-stall'
-import { HarnessWayIn, RunnerExecutionBackend } from './execution-backend'
+import { HarnessWayIn, RunnerExecutionBackend, RunSandbox } from './execution-backend'
 import { InputSource } from './input-defaults'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -1049,6 +1049,8 @@ export const Run = Schema.Struct({
   startedByRunId: Schema.optionalKey(Id),
   /** Why the Run was launched, such as `pm:retry`. */
   purpose: Schema.optionalKey(RunPurpose),
+  /** Where a person had the Run's agents and checks run; absent when its Runner's settings decide. */
+  sandbox: Schema.optionalKey(RunSandbox),
   /** Which attempt the Run is on: one more each time a failed or stopped Run is resumed. */
   attempt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   /** The Run that retried it into its current attempt with `retryRun`, and why. */
@@ -1526,7 +1528,12 @@ export const RunStart = Schema.Struct({
    */
   fresh: Schema.optionalKey(Schema.Boolean),
   /** Starts this one Run though the Task's blockers are open. A person or their delegated agent may ask. */
-  overrideBlockers: Schema.optionalKey(Schema.Boolean)
+  overrideBlockers: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Where this Run and its Child Runs run their agents and checks, whatever their Runner's settings say: `vm`, or
+   * `current` for the Runner's other backend. Only a person may ask; without it, the Runner's settings decide.
+   */
+  sandbox: Schema.optionalKey(RunSandbox)
 })
 
 export type RunStart = (typeof RunStart)['Type']
@@ -1771,6 +1778,8 @@ export const RunGraphNode = Schema.Struct({
       runner: Schema.optionalKey(Schema.Struct({ id: Id, name: Schema.String }))
     })
   ),
+  /** What a verify Step's checks, a measure or a command ran in. */
+  sandbox: Schema.optionalKey(RunnerExecutionBackend),
   /** As on `RunStepSummary`. */
   fallback: Schema.optionalKey(StepFallback),
   child: Schema.optionalKey(
@@ -2136,7 +2145,9 @@ export const RunChild = Schema.Struct({
   loop: Schema.String,
   step: Schema.optionalKey(Schema.String),
   status: RunStatus,
-  paused: Schema.Boolean
+  paused: Schema.Boolean,
+  /** Where a person or a Loop had its agents and checks run; absent when its Runner's settings decide. */
+  sandbox: Schema.optionalKey(RunSandbox)
 })
 
 export const RunChildList = Schema.Struct({ items: Schema.Array(RunChild) })

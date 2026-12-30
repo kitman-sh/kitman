@@ -19,6 +19,7 @@ import { settleAgentStep, type Transaction } from '../program-journal'
 import {
   agentStepCapabilities,
   agentStepNeedColumns,
+  agentStepRunSandbox,
   onlineRunnersIn,
   unrunnable,
   verificationNeed,
@@ -434,7 +435,18 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const waiting = [
         ...steps.map(
-          ({ choices, sandbox, appliesChange, finishedWork, inRepository, stepPlatform, secrets, ...step }) => ({
+          ({
+            choices,
+            sandbox,
+            appliesChange,
+            finishedWork,
+            onSubscription,
+            inRepository,
+            stepPlatform,
+            runSandbox,
+            secrets,
+            ...step
+          }) => ({
             ...step,
             need: {
               kind: 'agent_step',
@@ -442,6 +454,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               sandbox,
               capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository }),
               projectPlatform: stepPlatform,
+              ...agentStepRunSandbox({ finishedWork, onSubscription, sandbox, stepPlatform, runSandbox }),
               ...loginNeeds({ requestedByUserId: step.requestedByUserId, secrets, finishedWork, sandbox })
             } satisfies WorkNeed
           })

@@ -869,7 +869,7 @@ What a StepAttempt's Harness runs inside, enforcing its AgentSandboxPolicy. Ther
 - `host`: no sandbox. The Harness runs as the Runner's user, with that user's access, its Kitman login included. Only a personal Runner whose owner sets it runs agents on `host`.
 - `srt`: an operating-system sandbox around the Harness process (bubblewrap on Linux, Seatbelt on macOS). It starts as fast as a process, runs the machine's own toolchain, writes only to the StepAttempt's workspace, and reaches only the network the policy allows.
 - `docker`: one container per StepAttempt from an image, with the workspace mounted, for project toolchains and services the machine does not have.
-- `vm`: an [Environment](#environment), a microVM that sees nothing of the machine and reaches only what is listed. A Runner setting turns it on, for checks alone or for agents too, and on a shared Runner then for its Loop programs ([ADR-0125](docs/adr/0125-run-every-run-in-a-microvm-of-its-own.md)).
+- `vm`: an [Environment](#environment), a microVM that sees nothing of the machine and reaches only what is listed. A Runner setting turns it on, for checks alone or for agents too, and on a shared Runner then for its Loop programs ([ADR-0125](docs/adr/0125-run-every-run-in-a-microvm-of-its-own.md)). A person can also start one Run in it, or in `current`, a Runner's backend other than `vm`, whatever the Runner is set to.
 
 A shared Runner runs agents only in `srt`, `docker` or `vm`. SandboxBackend is not a Harness and not a local/remote split: the same Runner protocol, RepoBinding materialization, AgentEnvironment resolution, and audit apply to all four.
 _Avoid_: just-bash, secure-exec (Code Mode's script isolation is not a SandboxBackend), k8s-agent-sandbox, trusted runner profile
