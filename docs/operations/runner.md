@@ -937,7 +937,7 @@ keeps. The weight is on the slice, so it covers the Steps already running. The R
 `appliedSettings.priority`, and where it cannot apply it, the reason in `appliedSettings.priorityNotApplied`, with
 `normal` when it is not Linux or has no systemd user manager, and when `systemctl` failed, the Priority it last
 applied, or none before it applied one; its page shows that. Kitman sets no other property on
-the slice and chooses no CPU, IO or memory number.
+the slice.
 
 A Runner that starts as its Kitman-installed service outside its slice, as one installed before the slice was, sets
 its unit's `Slice=` itself, keeping the rest of it, reloads systemd and restarts into the slice, without enabling the
@@ -952,6 +952,14 @@ and its agents:
 ```sh
 systemctl --user set-property "$(systemd-escape kitman-runner-<runner-id>).slice" MemoryHigh=16G IOWeight=50
 ```
+
+Kitman sets one memory limit itself, on the systemd scope of each agent Step: together, its processes may take half of
+the memory the Runner may use, which is 80% of the machine's or of its own cgroup's limit, and at least 2 GiB. That is
+12.8 GB on a machine with 32. Past it, and an eighth of it in swap, the kernel ends the largest command the agent
+started. The agent goes on: a note in its terminal tells it, and the Runner logs `agent_command_out_of_memory`.
+Without a systemd user manager, or where systemd takes no `OOMPolicy` for a scope (before 253), a Step has no limit,
+and the Runner logs `step_memory_unlimited` for the latter as it starts. Agents in `docker` and `vm` have the limits
+of their container or Environment.
 
 A Runner from before resource classes speaks an older client protocol. It finishes the work it holds, but claims no new
 work and reads no settings until it updates. The upgrade kept its settings: its concurrency became `ioConcurrency`, raised

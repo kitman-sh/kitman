@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { describe, expect, it, vi } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
@@ -12,6 +12,7 @@ import * as TestClock from 'effect/testing/TestClock'
 import { readFileSync } from 'node:fs'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import { optionalEnv } from './env'
 import { cpuWeight, verificationBudget } from './resource-budget'
 import { runnerSliceName } from './runner-slice'
 import type { StepContainers } from './step-containers'
@@ -23,6 +24,7 @@ import {
   stepProcessEnvironment,
   stepProcessesUncontained,
   systemdScopes,
+  systemdScopesWithin,
   systemProcessTable,
   workUnitProcessEnvironment,
   type ProcessTable,
@@ -75,6 +77,8 @@ const fakeTable = (
       running.set(entry.pid, entry)
   }
 }
+
+const mib = 1024 * 1024
 
 const systemdScopesRun =
   process.platform === 'linux' &&
@@ -847,6 +851,32 @@ describe('Step processes', () => {
     )
   })
 
+  describe.skipIf(process.platform !== 'linux')('with a systemd that takes no OOMPolicy for a scope', () => {
+    it.live('gives a Step no memory limit, which could end its agent', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-old-systemd-' })
+        yield* fs.writeFileString(
+          `${bin}/systemd-run`,
+          '#!/bin/sh\ncase "$*" in *OOMPolicy*) echo "Unknown assignment: OOMPolicy=continue" >&2; exit 1 ;; esac\n',
+          { mode: 0o755 }
+        )
+
+        yield* Effect.acquireRelease(
+          Effect.map(optionalEnv('PATH'), path => vi.stubEnv('PATH', `${bin}:${path}`)),
+          () => Effect.sync(() => vi.unstubAllEnvs())
+        )
+
+        const processes = makeStepProcesses(yield* systemProcessTable, { scopes: yield* systemdScopes })
+        const argv = yield* processes.contain('runner-1', 'attempt-1', ['agent'], 'io')
+
+        expect(argv).toContain('systemd-run')
+        expect(argv.join(' ')).not.toMatch(/Memory|OOMPolicy/u)
+        expect(yield* processes.watchMemory('runner-1', 'attempt-1')).toBeUndefined()
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
+
   describe.skipIf(!systemdScopesRun)('with a systemd user manager', () => {
     it.live('kills a grandchild that detached and cleared its environment in an attempt’s scope', () =>
       Effect.gen(function* () {
@@ -933,6 +963,79 @@ describe('Step processes', () => {
           expect(pid).toBeGreaterThan(0)
           expect(processAlive(pid)).toBe(false)
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('ends commands that take more memory than a Step may, and never the larger agent that started them', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const runnerId = `runner-memory-${process.pid}`
+        const attemptId = 'attempt-memory'
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-step-memory-' })
+        const limit = { memoryMaxBytes: 200 * mib, swapMaxBytes: 5 * mib }
+        const scopes = yield* systemdScopesWithin(limit)
+        const processes = makeStepProcesses(yield* systemProcessTable, { scopes })
+
+        yield* Effect.addFinalizer(() =>
+          Effect.ignore(runCommand('systemctl', ['--user', 'stop', runnerSliceName(runnerId)]))
+        )
+
+        const appears = (file: string) =>
+          fs
+            .exists(`${dir}/${file}`)
+            .pipe(
+              Effect.repeat({ until: exists => exists, schedule: Schedule.spaced('20 millis') }),
+              Effect.timeout('20 seconds')
+            )
+
+        // Four commands that together take more than the limit, each less than the agent, once `take` is there.
+        yield* fs.writeFileString(
+          `${dir}/agent.cjs`,
+          `const { existsSync, writeFileSync } = require('node:fs')
+const { spawn } = require('node:child_process')
+globalThis.held = Buffer.alloc(${50 * mib}, 1)
+writeFileSync('ready', '')
+setInterval(() => {}, 60_000)
+const waiting = setInterval(() => {
+  if (!existsSync('start')) return
+  clearInterval(waiting)
+  const command = 'until [ -e take ]; do sleep 0.02; done; (head -c ${45 * mib} /dev/zero; sleep 3) | tail > /dev/null; echo $? >> ended'
+  let left = 4
+  for (let nth = 0; nth < 4; nth += 1) spawn('sh', ['-c', command]).on('exit', () => {
+    if ((left -= 1) === 0) writeFileSync('done', '')
+  })
+  writeFileSync('started', '')
+}, 20)
+`
+        )
+
+        const [command = '', ...args] = yield* processes.contain(
+          runnerId,
+          attemptId,
+          [process.execPath, `${dir}/agent.cjs`],
+          'io'
+        )
+
+        const agent = yield* ChildProcess.make(command, args, { cwd: dir })
+        yield* appears('ready')
+        const watch = yield* processes.watchMemory(runnerId, attemptId)
+
+        expect(watch?.limitBytes).toBe(limit.memoryMaxBytes)
+
+        if (watch === undefined) return
+
+        expect(yield* watch.ended).toBe(0)
+        yield* fs.writeFileString(`${dir}/start`, '')
+        yield* appears('started')
+        expect(yield* watch.ended).toBe(0)
+        yield* fs.writeFileString(`${dir}/take`, '')
+        yield* appears('done')
+
+        expect(yield* watch.ended).toBeGreaterThan(0)
+        expect(yield* watch.ended).toBe(0)
+        expect((yield* fs.readFileString(`${dir}/ended`)).trim().split('\n')).toContain('137')
+        expect(yield* agent.isRunning).toBe(true)
+        yield* processes.reapAttempt(runnerId, attemptId)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
     // herdr-core runs its core and terminal holder as systemd services, outside the scope of the agent that started it.
