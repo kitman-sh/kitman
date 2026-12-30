@@ -18,7 +18,7 @@ const row: typeof questions.$inferSelect = {
   approvesDeployId: null,
   refusedPush: null,
   networkHost: null,
-  networkHostStepAttemptId: null,
+  networkHostStepAttemptIdsJson: null,
   heldVerificationId: null,
   approvesDeployFilesJson: null,
   deployFilesQuestionJson: null,

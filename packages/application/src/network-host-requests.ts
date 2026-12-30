@@ -2,6 +2,7 @@ import {
   createId,
   EnvironmentDefaultHosts,
   isHostCovered,
+  networkHostsOverlap,
   type NetworkHostRequest,
   type NetworkHostRequested
 } from '@kitman/core'
@@ -24,8 +25,8 @@ type Asker = Pick<typeof stepAttempts.$inferSelect, 'id' | 'runId' | 'stepKey' |
 
 const defaultHosts = EnvironmentDefaultHosts.flatMap(({ hosts }) => hosts.map(({ host }) => host))
 
-/** Whether asking for `earlier` asked for `host` too: the same name, at the same port or at every one. */
-const askedFor = (earlier: string, host: string) => host === earlier || host.startsWith(`${earlier}:`)
+/** The agent never waits, so without a limit it could ask people for one host after another. */
+const maxOpenQuestions = 10
 
 const askIn = (tx: Transaction, run: RunRow, attempt: Asker, { host, reason }: NetworkHostRequest, now: Date) =>
   Effect.gen(function* () {
@@ -45,10 +46,11 @@ const askIn = (tx: Transaction, run: RunRow, attempt: Asker, { host, reason }: N
         waitId: `${run.id}:${deferredName}`,
         deferredName,
         networkHost: host,
-        networkHostStepAttemptId: attempt.id,
+        networkHostStepAttemptIdsJson: [attempt.id],
         prompt: [
           `Step "${attempt.stepKey}" asks to reach ${host}, which its Environment may not. The agent works on meanwhile.`,
-          `Its reason: ${reason.trim().replace(/\s+/gu, ' ')}`
+          `Its reason: ${reason.trim().replace(/\s+/gu, ' ')}`,
+          'If its address is private, no answer here opens it: list it as private in the kitman.config.ts of the repository.'
         ].join('\n\n'),
         options: answers.map(({ answer }) => answer),
         optionDescriptionsJson: Object.fromEntries(answers.map(({ answer, description }) => [answer, description])),
@@ -66,12 +68,26 @@ const askIn = (tx: Transaction, run: RunRow, attempt: Asker, { host, reason }: N
     yield* announceQuestionWithPmTurnIn(tx, run, stored, now)
   })
 
+/** Has the answer to an open Question told to the attempt too. */
+const joinIn = (
+  tx: Transaction,
+  { id, askers }: { readonly id: string; readonly askers: readonly string[] | null },
+  attempt: Asker
+) =>
+  askers?.includes(attempt.id) === true
+    ? Effect.void
+    : tx
+        .update(questions)
+        .set({ networkHostStepAttemptIdsJson: [...(askers ?? []), attempt.id] })
+        .where(eq(questions.id, id))
+
 /** Whether the Step may ask at all: only Egress, which `vm` alone has, takes a host up while a Step runs. */
 const mayAsk = ({ launchJson }: Asker) => launchJson?.ranIn === 'vm' && launchJson.questions !== 'refuse'
 
 /**
- * Asks a person, once for a host while that Question is open, whether the running agent Step may reach it. The Step
- * works on: its Question names no Step attempt it would wait in, and the answer is steered to it.
+ * Asks a person whether the running agent Step may reach a host, and answers at once. Hosts that overlap count as one, so
+ * a wider ask cannot open what a person refused: while one's Question is open the Step joins it. The Step works on: the
+ * Question names no Step attempt it would wait in, and its answer is steered to each that asked.
  */
 export const requestNetworkHostIn = (
   tx: Transaction,
@@ -113,15 +129,33 @@ export const requestNetworkHostIn = (
     if (isHostCovered([...allowed, ...agentHosts, ...defaultHosts], host)) return { result: 'already_allowed' }
 
     const earlier = yield* tx
-      .select({ networkHost: questions.networkHost, status: questions.status, answer: questions.answerJson })
+      .select({
+        id: questions.id,
+        networkHost: questions.networkHost,
+        askers: questions.networkHostStepAttemptIdsJson,
+        status: questions.status,
+        answer: questions.answerJson
+      })
       .from(questions)
       .where(and(eq(questions.runId, run.id), isNotNull(questions.networkHost)))
 
-    const same = earlier.filter(({ networkHost }) => networkHost !== null && askedFor(networkHost, host))
+    const same = earlier.filter(({ networkHost }) => networkHost !== null && networkHostsOverlap(networkHost, host))
 
     if (same.some(({ answer }) => answer?.value === refuseHost)) return { result: 'refused' }
 
-    if (!same.some(({ status }) => status === 'open')) yield* askIn(tx, run, attempt, { ...request, host }, now)
+    const open = same.filter(({ status }) => status === 'open')
+
+    for (const question of open) yield* joinIn(tx, question, attempt)
+
+    if (open.length === 0) {
+      if (earlier.filter(({ status }) => status === 'open').length >= maxOpenQuestions)
+        return yield* new ApplicationError(
+          'too_many_network_host_questions',
+          `People have yet to answer for ${maxOpenQuestions} hosts of this Run, so nobody was asked for ${host}. Go on with other work, and ask again once a note answers one`
+        )
+
+      yield* askIn(tx, run, attempt, { ...request, host }, now)
+    }
 
     return { result: 'requested' }
   })

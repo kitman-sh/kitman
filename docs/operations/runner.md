@@ -321,7 +321,7 @@ What it decides:
   listed, is blocked or has an address it may not reach, Egress answers its request with a 403 and
   sends nothing on. The text names the host, says whether it is not listed or which level
   blocks it, and where a person can allow it. To an agent Step it says instead to ask with
-  `request_network_host` and go on with other work; the header `Kitman-Blocked-Host` has the
+  `request_network_host`, where the Step has it, and go on with other work; the header `Kitman-Blocked-Host` has the
   host. Over TLS, Egress presents a certificate for that host from the Runner's
   authority, the one the Environment was given to trust. A program with a trust store of
   its own sees a certificate error instead. Every other refusal closes the connection.
@@ -1242,8 +1242,10 @@ Mode of Kitman's.
 
 The Runner names the sandbox in `KITMAN_STEP_SANDBOX`, and in `vm` `kitman mcp run` also serves
 `request_network_host({ host, reason })`. It answers at once with `requested`, `already_allowed`, `refused`, or `blocked`
-and the level, and never parks the Step. Kitman asks a person on the Run, once for each host, and steers the answer to the
-agent. Kitman answers `not_available` for a Step whose Runner did not report that it started in `vm`, and for one that may
+and the level, and never parks the Step. Kitman asks a person on the Run, once for each host, and steers the answer to
+each agent that asked; a parked one gets it as it goes on. Hosts that overlap count as one, such as `*.example.com` and
+`docs.example.com`, or a host with and without a port. A Run has at most 10 such Questions open; Kitman refuses another
+with `too_many_network_host_questions`. Kitman answers `not_available` for a Step whose Runner did not report that it started in `vm`, and for one that may
 ask nobody.
 
 OpenCode offers these tools through its own Code Mode, so its session records one `execute` call and nothing of what

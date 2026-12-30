@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "d2c2eba6-c811-4a3d-9597-42c72dfbeef4",
+  "id": "854a161f-1116-457b-bbcd-4b6d432d63e6",
   "prevIds": [
     "d546fb55-4fde-4bd8-8e21-47349784e089"
   ],
@@ -31,12 +31,12 @@
         "column",
         "public",
         "questions",
-        "network_host_step_attempt_id"
+        "network_host_step_attempt_ids_json"
       ],
       "writes": [
-        "s|col|public.questions.network_host_step_attempt_id",
-        "n|col|public.questions.network_host_step_attempt_id",
-        "e|col|public.questions.network_host_step_attempt_id"
+        "s|col|public.questions.network_host_step_attempt_ids_json",
+        "n|col|public.questions.network_host_step_attempt_ids_json",
+        "e|col|public.questions.network_host_step_attempt_ids_json"
       ],
       "reads": [
         "n|tbl|public.questions",
@@ -87,8 +87,8 @@
       "row": {
         "schema": "public",
         "table": "questions",
-        "name": "network_host_step_attempt_id",
-        "type": "text",
+        "name": "network_host_step_attempt_ids_json",
+        "type": "jsonb",
         "typeSchema": null,
         "notNull": false,
         "dimensions": 0,

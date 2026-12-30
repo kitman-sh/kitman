@@ -31,7 +31,7 @@ import { KitmanDb, KitmanDbLive } from './db'
 import { ApplicationError } from './errors'
 import { KitStore, KitStoreLive } from './kit.store'
 import { NeverBlockedHosts, NetworkHostStore, NetworkHostStoreLive } from './network-host.store'
-import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration } from './program-run.store'
+import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration, type ProgramLease } from './program-run.store'
 import { occupiedIn } from './run-idle'
 import { RunOperations, RunOperationsLive } from './run-operations'
 import { RunService, RunServiceLive } from './run.service'
@@ -190,58 +190,22 @@ contract("An agent's request for a host, against Postgres", () => {
     })
   })
 
-  /** A running agent Step of a new Run, whose Harness its Runner started in `ranIn`. */
-  const agentStep = ({
-    ranIn = 'vm',
-    requester = member,
-    ...launch
-  }: {
+  type Launch = {
     readonly ranIn?: RunnerExecutionBackend | null
-    readonly requester?: typeof member
     readonly questions?: 'refuse'
     readonly steers?: 'leave'
-  } = {}) =>
+  }
+
+  const claimer = {
+    workspaceId,
+    teamIds: [teamId],
+    runnerId,
+    runnerReplicaId: `${runnerId}-replica`
+  }
+
+  const claimStep = (stepAttemptId: string) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
-
-      const admitted = yield* store.admit({
-        workspaceId,
-        teamId,
-        loop: loopId,
-        input: {},
-        actor: { actorType: 'human', actorId: requester.userId },
-        requestedByUserId: requester.userId
-      })
-
-      const claimer = {
-        workspaceId,
-        teamIds: [teamId],
-        runnerId,
-        runnerReplicaId: `${runnerId}-replica`
-      }
-
-      let claimed: ClaimedOrchestration | undefined
-
-      for (let slot = 0; slot < 30 && claimed?.runId !== admitted.id; slot += 1)
-        claimed = yield* store.claimOrchestration({
-          ...claimer,
-          capacitySlot: `slot-${createId()}`,
-          idempotencyKey: createId()
-        })
-
-      if (claimed?.runId !== admitted.id) return yield* Effect.die('the Run was not claimed')
-
-      const lease = { workUnitId: claimed.id, ...claimed.lease }
-
-      const { stepAttemptId } = yield* store.startAgentStep(lease, {
-        step: 'research',
-        deferredName: 'agent_work/research',
-        role: 'writer',
-        agentId: 'writer',
-        prompt: 'Research',
-        outputSchema: { type: 'object' },
-        ...launch
-      })
 
       const step = yield* store.claimAgentStep({
         ...claimer,
@@ -256,15 +220,40 @@ contract("An agent's request for a host, against Postgres", () => {
       if (step?.attempt.id !== stepAttemptId || step.unit.leaseId === null || step.unit.fencingToken === null)
         return yield* Effect.die('the agent Step was not claimed')
 
-      const stepLease = {
-        workUnitId: step.unit.id,
-        leaseOwnerId: step.unit.leaseOwnerId ?? '',
-        runnerReplicaId: step.unit.leaseRunnerReplicaId ?? '',
-        leaseId: step.unit.leaseId,
-        attempt: 1,
-        fencingToken: step.unit.fencingToken,
-        capacitySlot: step.unit.capacitySlot ?? ''
+      return {
+        steering: step.steering,
+        stepLease: {
+          workUnitId: step.unit.id,
+          leaseOwnerId: step.unit.leaseOwnerId ?? '',
+          runnerReplicaId: step.unit.leaseRunnerReplicaId ?? '',
+          leaseId: step.unit.leaseId,
+          attempt: 1,
+          fencingToken: step.unit.fencingToken,
+          capacitySlot: step.unit.capacitySlot ?? ''
+        }
       }
+    })
+
+  /** A running agent Step `name` of the Run, whose Harness its Runner started in `ranIn`. */
+  const agentStepOf = (
+    { runId, lease }: { readonly runId: string; readonly lease: ProgramLease },
+    name: string,
+    { ranIn = 'vm', ...launch }: Launch = {}
+  ) =>
+    Effect.gen(function* () {
+      const store = yield* ProgramRunStore
+
+      const { stepAttemptId } = yield* store.startAgentStep(lease, {
+        step: name,
+        deferredName: `agent_work/${name}`,
+        role: 'writer',
+        agentId: 'writer',
+        prompt: 'Research',
+        outputSchema: { type: 'object' },
+        ...launch
+      })
+
+      const { stepLease } = yield* claimStep(stepAttemptId)
 
       if (ranIn !== null) yield* store.heartbeatAgentStep(stepLease, undefined, { ranIn })
 
@@ -275,7 +264,7 @@ contract("An agent's request for a host, against Postgres", () => {
       })
 
       return {
-        runId: admitted.id,
+        runId,
         lease,
         stepLease,
         stepAttemptId,
@@ -286,6 +275,38 @@ contract("An agent's request for a host, against Postgres", () => {
               : service.requestNetworkHost({ attemptId: stepAttemptId, credential, secret, host, reason })
           )
       }
+    })
+
+  /** The running agent Step `research` of a new Run. */
+  const agentStep = ({ requester = member, ...launch }: Launch & { readonly requester?: typeof member } = {}) =>
+    Effect.gen(function* () {
+      const store = yield* ProgramRunStore
+
+      const admitted = yield* store.admit({
+        workspaceId,
+        teamId,
+        loop: loopId,
+        input: {},
+        actor: { actorType: 'human', actorId: requester.userId },
+        requestedByUserId: requester.userId
+      })
+
+      let claimed: ClaimedOrchestration | undefined
+
+      for (let slot = 0; slot < 30 && claimed?.runId !== admitted.id; slot += 1)
+        claimed = yield* store.claimOrchestration({
+          ...claimer,
+          capacitySlot: `slot-${createId()}`,
+          idempotencyKey: createId()
+        })
+
+      if (claimed?.runId !== admitted.id) return yield* Effect.die('the Run was not claimed')
+
+      return yield* agentStepOf(
+        { runId: admitted.id, lease: { workUnitId: claimed.id, ...claimed.lease } },
+        'research',
+        launch
+      )
     })
 
   type Step = Effect.Success<ReturnType<typeof agentStep>>
@@ -324,6 +345,14 @@ contract("An agent's request for a host, against Postgres", () => {
     Effect.map(
       ProgramRunStore.use(store => store.pendingSteers(stepAttemptId)),
       notes => notes.map(({ text }) => text)
+    )
+
+  const settle = ({ stepAttemptId }: Step) =>
+    KitmanDb.use(db =>
+      Effect.gen(function* () {
+        yield* db.update(stepAttempts).set({ status: 'completed' }).where(eq(stepAttempts.id, stepAttemptId))
+        yield* db.update(workUnits).set({ status: 'completed' }).where(eq(workUnits.id, stepAttemptId))
+      })
     )
 
   beforeAll(() => runtime.runPromise(Effect.andThen(seed, deployed)))
@@ -497,11 +526,122 @@ contract("An agent's request for a host, against Postgres", () => {
         expect(answers).toEqual(answers.map(() => ({ result: 'requested' })))
         expect(yield* step.request('twice.example.com')).toEqual({ result: 'requested' })
 
-        const open = yield* questionsOf(step.runId)
-        expect(open.filter(question => question.networkHost === 'twice.example.com')).toHaveLength(1)
+        expect(yield* questionsOf(step.runId)).toHaveLength(1)
 
         yield* step.request('other.example.com')
-        expect(yield* questionsOf(step.runId)).toHaveLength(open.length + 1)
+        expect(yield* questionsOf(step.runId)).toHaveLength(2)
+      })
+    )
+  )
+
+  it.live.each(['This Run', 'Refuse'])('tells every agent that asked for the host of "%s"', value =>
+    run(
+      Effect.gen(function* () {
+        const first = yield* agentStep()
+        const second = yield* agentStepOf(first, 'write', { steers: 'leave' })
+        const bystander = yield* agentStepOf(first, 'other')
+
+        for (const step of [first, second, second])
+          expect(yield* step.request('both.example.com')).toEqual({ result: 'requested' })
+
+        yield* answer((yield* onlyQuestionOf(first.runId)).id, value, member)
+
+        for (const step of [first, second])
+          expect(yield* notesTo(step)).toEqual([expect.stringContaining('both.example.com')])
+        expect(yield* notesTo(bystander)).toEqual([])
+        expect(yield* steersOf(yield* KitmanDb, first.runId)).toHaveLength(2)
+      })
+    )
+  )
+
+  it.live('tells a later agent that asked while it runs, though the first to ask has ended', () =>
+    run(
+      Effect.gen(function* () {
+        const first = yield* agentStep()
+        yield* first.request('later.example.com')
+        yield* settle(first)
+        const later = yield* agentStepOf(first, 'write', { steers: 'leave' })
+        expect(yield* later.request('later.example.com')).toEqual({ result: 'requested' })
+
+        yield* answer((yield* onlyQuestionOf(first.runId)).id, 'This Run', member)
+
+        expect(yield* notesTo(later)).toEqual([expect.stringContaining('later.example.com')])
+        expect(yield* steersOf(yield* KitmanDb, first.runId)).toHaveLength(1)
+      })
+    )
+  )
+
+  it.live('tells the agent that runs when each that asked has ended', () =>
+    run(
+      Effect.gen(function* () {
+        const first = yield* agentStep()
+        yield* first.request('ended.example.com')
+        yield* settle(first)
+        const running = yield* agentStepOf(first, 'write')
+
+        yield* answer((yield* onlyQuestionOf(first.runId)).id, 'This Run', member)
+
+        expect(yield* notesTo(running)).toEqual([expect.stringContaining('ended.example.com')])
+      })
+    )
+  )
+
+  it.live.each([undefined, 'leave'] as const)(
+    'gives an agent that is parked meanwhile the answer as it goes on, with steers %s',
+    steers =>
+      run(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+          const live = yield* agentStep()
+          const parked = yield* agentStepOf(live, 'write', steers === undefined ? {} : { steers })
+          yield* live.request('parked.example.com')
+          yield* parked.request('parked.example.com')
+          yield* store.releaseAgentStep(parked.stepLease)
+
+          yield* answer((yield* onlyQuestionOf(live.runId)).id, 'This Run', member)
+
+          expect(yield* notesTo(live)).toHaveLength(1)
+          expect((yield* claimStep(parked.stepAttemptId)).steering).toEqual([
+            expect.stringContaining('parked.example.com')
+          ])
+          expect(yield* notesTo(parked)).toEqual([])
+        })
+      )
+  )
+
+  it.live('asks people for a limited number of hosts at a time', () =>
+    Effect.gen(function* () {
+      const step = yield* run(agentStep())
+      const hosts = Array.from({ length: 10 }, (_, index) => `many-${index}.example.com`)
+
+      for (const host of hosts) expect(yield* run(step.request(host))).toEqual({ result: 'requested' })
+
+      expect(yield* refusal(step.request('one-more.example.com'))).toEqual({
+        code: 'too_many_network_host_questions',
+        message: expect.stringContaining('Go on with other work')
+      })
+      expect(yield* run(step.request('many-0.example.com'))).toEqual({ result: 'requested' })
+
+      const [oldest] = yield* run(questionsOf(step.runId))
+      yield* run(answer(oldest?.id ?? '', 'Refuse', member))
+      expect(yield* run(step.request('one-more.example.com'))).toEqual({ result: 'requested' })
+    })
+  )
+
+  it.live.each([
+    ['refused.example.com:443', 'refused.example.com'],
+    ['*.refused.example', 'a.refused.example'],
+    ['a.refused.example', '*.refused.example']
+  ] as const)('does not ask for a host that overlaps a refused one: %s, then %s', ([refused, host]) =>
+    run(
+      Effect.gen(function* () {
+        const step = yield* agentStep()
+        yield* step.request(refused)
+        yield* answer((yield* onlyQuestionOf(step.runId)).id, 'Refuse', member)
+
+        expect(yield* step.request(host)).toEqual({ result: 'refused' })
+        expect(yield* questionsOf(step.runId)).toHaveLength(1)
+        expect(yield* step.request('unrelated.example.com')).toEqual({ result: 'requested' })
       })
     )
   )

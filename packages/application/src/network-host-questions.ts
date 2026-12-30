@@ -11,7 +11,7 @@ import {
 } from './network-host.store'
 import type { Transaction } from './program-journal'
 import { requireRunResponder } from './run-responder'
-import { sendSteer } from './steering'
+import { steerAnswer } from './steering'
 
 type RunRow = typeof runs.$inferSelect
 
@@ -72,11 +72,11 @@ const responderIn = (tx: Transaction, workspaceId: string, person: string) =>
 const toldAgent = (host: string, answer: string) =>
   answer === refuseHost
     ? `A person refused ${host} for this Run. Go on without it, and do not ask for it again.`
-    : `A person allowed ${host} for ${answer.replace('This', 'this')}. Your next connections to it go through, within a few seconds.`
+    : `A person allowed ${host} for ${answer.replace('This', 'this')}. Your next connections to it go through, within a few seconds, unless its address is private: only the kitman.config.ts of the repository opens such a host.`
 
 /**
  * Does what a person's answer to a Question about a host says, on its locked Run: adds the host at the level it names,
- * if that person may, and tells the agent that asked.
+ * if that person may, and tells each agent that asked.
  */
 export const allowThroughQuestionIn = (
   tx: Transaction,
@@ -120,12 +120,9 @@ export const allowThroughQuestionIn = (
 
     if (run.status !== 'running') return
 
-    yield* sendSteer(tx, {
+    yield* steerAnswer(tx, {
       runId,
-      ...(question.networkHostStepAttemptId === null
-        ? undefined
-        : { stepAttemptId: question.networkHostStepAttemptId }),
-      asked: true,
+      stepAttemptIds: question.networkHostStepAttemptIdsJson ?? [],
       text: toldAgent(host, answer.value),
       sender: { actorType: 'human', actorId: actor.userId },
       idempotencyKey: `network-host:${question.id}`,

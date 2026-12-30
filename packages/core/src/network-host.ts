@@ -89,7 +89,7 @@ export const refusedNetworkHostText = ({ host, reason }: RefusedNetworkHost) =>
 /** `refusedNetworkHostText` for a program of an agent Step in an Environment, whose agent can ask for the host itself. */
 export const refusedNetworkHostTextForAgent = (refused: RefusedNetworkHost) =>
   refused.reason === 'not_allowed'
-    ? `Kitman refused the connection to ${refused.host}: ${notListed} If you need it, ask with the request_network_host tool of the Kitman MCP, then go on with other work: it does not wait, and a note tells you the answer.`
+    ? `Kitman refused the connection to ${refused.host}: ${notListed} If you need it and have the request_network_host tool of the Kitman MCP, ask with it, then go on with other work: it does not wait, and a note tells you the answer.`
     : refusedNetworkHostText(refused)
 
 const splitPort = (entry: string) => {
