@@ -529,8 +529,18 @@ describe("Look in Build's rally", () => {
 
       expect(run.surfacesLaunches.filter(({ kind }) => kind === 'changed')).toMatchObject([
         { step: 'rallied/reviewed/changed-surfaces', from: base, to: head, surfaces: [{ name: 'web' }] },
-        { step: 'rallied/reviewed#2/changed-surfaces', from: head, to: secondHead, surfaces: [{ name: 'web' }] },
-        { step: 'rallied/reviewed#3/changed-surfaces', from: head, to: thirdHead, surfaces: [{ name: 'web' }] }
+        {
+          step: `rallied/reviewed#2/surfacesChanged[${head}]/changed-surfaces`,
+          from: head,
+          to: secondHead,
+          surfaces: [{ name: 'web' }]
+        },
+        {
+          step: `rallied/reviewed#3/surfacesChanged[${head}]/changed-surfaces`,
+          from: head,
+          to: thirdHead,
+          surfaces: [{ name: 'web' }]
+        }
       ])
       expect(run.captureLaunches.map(({ step, surface }) => [step, surface.commit])).toEqual([
         [`${first}/head`, head],
@@ -632,7 +642,12 @@ describe("Look in Build's rally", () => {
 
       expect(run.surfacesLaunches.filter(({ kind }) => kind === 'changed')).toMatchObject([
         { step: 'rallied/reviewed/changed-surfaces', from: base, to: head, surfaces: [{ name: 'web' }] },
-        { step: 'rallied/reviewed#2/changed-surfaces', from: head, to: secondHead, surfaces: [{ name: 'web' }] }
+        {
+          step: `rallied/reviewed#2/surfacesChanged[${head}]/changed-surfaces`,
+          from: head,
+          to: secondHead,
+          surfaces: [{ name: 'web' }]
+        }
       ])
       expect(run.captureLaunches.map(({ step, surface }) => [step, surface.commit])).toEqual([
         [`${first}/head`, head],

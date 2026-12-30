@@ -39,7 +39,7 @@ import {
 import { Conclusion, conclusionClaims, revisedConclusionGuidance } from './conclusion'
 import { blockingCount } from './convergence'
 import { isCriterionOf, sameCriteria } from './current-criteria'
-import { Look, shownIn, SurfaceLook, surfaceLooked, surfaceRebuttalsJudged } from './look'
+import { Look, shownIn, SurfaceLook, surfaceLooked, surfaceRebuttalsJudged, surfacesChanged } from './look'
 import { OutOfScopeFinding } from './out-of-scope'
 import review, { basisNote } from './review'
 import { ReviewedScope } from './reviewed-scope'
@@ -579,12 +579,8 @@ export const reviewed = step('reviewed', {
                   { from: reviewBase, to }
                 )
 
-          const reusedChangedGroups = yield* Effect.forEach([...byCommit.entries()], ([from, surfaces], index) =>
-            changedSurfaces(
-              unseen.length === 0 && index === 0 ? 'changed-surfaces' : `changed-surfaces:${index + 1}`,
-              { ...look.described, surfaces },
-              { from, to }
-            )
+          const reusedChangedGroups = yield* Effect.forEach([...byCommit.entries()], ([from, surfaces]) =>
+            surfacesChanged({ described: { ...look.described, surfaces }, from, to })
           )
 
           const changedSet = new Set([...unseenChanged, ...reusedChangedGroups.flat()])

@@ -3,6 +3,7 @@ import {
   capture,
   captureBaseline,
   captureLimits,
+  changedSurfaces,
   type CaptureResult,
   deletedFiles,
   DescribedSurfaces,
@@ -477,6 +478,18 @@ const rebuttalPrompt = (
     ].join('\n'),
     guideOf(declared)
   ].join('\n\n')
+
+/** Checks which Surfaces changed between `from` and `to`, keyed by `from` so several groups do not collide. */
+export const surfacesChanged = step('surfacesChanged', {
+  payload: {
+    described: DescribedSurfaces,
+    from: Schema.String,
+    to: Schema.String
+  },
+  success: Schema.Array(Schema.String),
+  key: ({ from }) => from,
+  run: ({ described, from, to }) => changedSurfaces('changed-surfaces', described, { from, to })
+})
 
 /**
  * Has the looker judge rebuttals of open findings on a Surface whose paths did not change since its last Look, over

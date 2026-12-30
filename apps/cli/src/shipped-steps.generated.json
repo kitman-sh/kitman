@@ -57,6 +57,10 @@
       "exported": "steps.reviewed"
     },
     {
+      "name": "surfacesChanged",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
       "name": "surfaceLooked",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.surfaceLooked"
@@ -210,6 +214,10 @@
     },
     {
       "name": "setUp",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
+      "name": "surfacesChanged",
       "from": "@kitman-sh/software-engineering"
     },
     {

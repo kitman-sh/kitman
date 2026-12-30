@@ -111,6 +111,20 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 | --- | --- | --- |
 | `Opened` | result | `changeRequest`, `approval?` |
 
+### `surfacesChanged`
+
+Not exported: another Step of [`kits/software-engineering/src/look.ts`](../../kits/software-engineering/src/look.ts) calls it. Called by Build, Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `described` | `{ binding, surfaces, problems }` | yes |  |
+| `from` | `string` | yes |  |
+| `to` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `string[]` |
+
 ### `surfaceRebuttalsJudged`
 
 Not exported: another Step of [`kits/software-engineering/src/look.ts`](../../kits/software-engineering/src/look.ts) calls it. Called by Build, Hillclimb.
