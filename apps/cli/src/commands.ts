@@ -70,6 +70,7 @@ import type {
   InboxFilter,
   InboxItem,
   Question,
+  RunProjectedStatus,
   RunShow,
   TokenUsage,
   RunGraphColumn,
@@ -131,7 +132,6 @@ import {
   baseBranchLayerWords,
   isBranchName,
   isRunFileRefusalReason,
-  listedSummary,
   maxRunFileTextBytes,
   inputSourceWords,
   loopInputFields,
@@ -3049,8 +3049,7 @@ function runnerCommand(args: readonly string[]) {
         )
       )
 
-      const row = {
-        ...runnerRow(shown),
+      const extra = {
         ...room,
         ...(environments === undefined ? undefined : environmentsRow(environments)),
         ...(shown.unclaimedEnvironments === undefined
@@ -3059,8 +3058,8 @@ function runnerCommand(args: readonly string[]) {
       }
 
       yield* command.flags.json === true
-        ? printJson({ items: [{ ...row, projectedStatus: shown.projectedStatus }] })
-        : printRows([row])
+        ? printJson({ items: [{ ...runnerRow(shown), ...extra, projectedStatus: shown.projectedStatus }] })
+        : printRows([{ ...projectedRunnerRow(shown), ...extra }])
 
       return yield* room === undefined ? Effect.void : Console.error(roomStartsNothing)
     }
@@ -7795,12 +7794,21 @@ const displayGlyphs: Record<RunDisplayState, string> = {
   partial: '◑'
 }
 
+/** A Run's word and reason, then the retries its reason does not already name. */
+const runStatusWords = ({ word, reason, facts: { retries } }: RunProjectedStatus) => {
+  const retried = retries === 0 ? undefined : `${retries} ${retries === 1 ? 'retry' : 'retries'}`
+
+  return [word, reason, reason === retried ? undefined : retried]
+    .flatMap(part => (part === undefined ? [] : [terminalText(part)]))
+    .join(' · ')
+}
+
 const runListLine = (item: RunListItem | GraphlessRunListItem) =>
   [
-    `${runDisplayLabels[item.display.state]}${item.display.retried ? ' · Retried' : ''}`,
+    runStatusWords(item.projectedStatus),
     'miniGraph' in item ? item.miniGraph.map(state => displayGlyphs[state]).join('') : '',
     item.task === undefined ? item.loop.title : `${item.task.key} ${item.task.title}`,
-    item.display.summary === undefined ? '' : listedSummary(item.display.summary),
+    'stepTitle' in item && item.stepTitle !== undefined ? terminalText(item.stepTitle) : '',
     item.run.id
   ]
     .filter(part => part !== '')
@@ -7836,8 +7844,10 @@ const ranInLines = (graph: RunShow['graph']) => {
 }
 
 const runShowLines = (shown: RunShow) => [
-  `Run ${shown.run.id}: ${runDisplayLabels[shown.display.state]}${shown.display.retried ? ' · Retried' : ''}`,
-  ...(shown.display.summary === undefined ? [] : [`Now: ${shown.display.summary}`]),
+  `Run ${shown.run.id}: ${runStatusWords(shown.projectedStatus)}`,
+  ...(shown.display.summary === undefined || shown.display.summary === shown.projectedStatus.reason
+    ? []
+    : [`Now: ${shown.display.summary}`]),
   ...(shown.graph.outline === undefined
     ? runGraphLayout(shown.graph).map((column, index) => `${index + 1}. ${graphColumnText(column)}`)
     : [
@@ -7913,7 +7923,7 @@ const myTeamsCardLine = (card: MyTeams['needsYou'][number]) => {
     ...card.questions.map(question => `asks: ${question.prompt}`),
     ...card.changeRequests.map(changeRequest => `review ${changeRequest.url}`),
     ...card.proposals.map(proposal => `decide: ${proposal.title}`),
-    ...(latest === undefined ? [] : [runDisplayLabels[latest.display.state]])
+    ...(latest === undefined ? [] : [latest.projectedStatus.word])
   ].join(' · ')
 }
 
@@ -10322,9 +10332,21 @@ function repoBindingCredentialRefLabel(ref: RepoBindingCredentialRef) {
 const printRunners = (runners: readonly ProjectedRunner[], json?: boolean) =>
   json
     ? printJson({ items: runners.map(runner => ({ ...runnerRow(runner), projectedStatus: runner.projectedStatus })) })
-    : printRows(runners.map(runnerRow))
+    : printRows(runners.map(projectedRunnerRow))
 
-function runnerRow(runner: Runner) {
+const projectedRunnerRow = (runner: ProjectedRunner) => {
+  const { word, reason, facts } = runner.projectedStatus
+
+  // A table takes its columns from its first row, so every row has a reason.
+  return runnerRow(runner, { state: word, reason: reason ?? '', openProblems: facts.openProblems })
+}
+
+function runnerRow(
+  runner: Runner,
+  state: { readonly state: string; readonly reason?: string; readonly openProblems?: number } = {
+    state: runner.state.kind
+  }
+) {
   const ownership = runner.ownership
   let effectiveTeamAccess: string
 
@@ -10337,7 +10359,7 @@ function runnerRow(runner: Runner) {
     name: runner.name,
     role: runner.role,
     status: runner.status,
-    state: runner.state.kind,
+    ...state,
     credentialStatus: runner.credentialStatus,
     agentIdentityId: runner.agentIdentityId,
     harnesses: runner.capabilities.harnesses.join(','),
