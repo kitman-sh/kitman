@@ -30,7 +30,8 @@ import {
   runEffect,
   RunnerDockerBuildProbe,
   RunnerHostPressureReader,
-  RunnerKvmDevice
+  RunnerKvmDevice,
+  RunnerMachineSizeReader
 } from './commands'
 import { NetworkHostsChanged } from '@kitman/live/rpc/runner'
 import { writeAuthStore } from './auth'
@@ -746,6 +747,73 @@ describe('a Runner whose checks run in vm', () => {
   )
 
   it.live(
+    'says the most memory it gives an Environment, and gives each the larger of its budget and what its work needs',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const origin = yield* originIn(home)
+          const here = yield* engineRunningHere()
+          const memory: number[] = []
+
+          const recording: EngineValue = {
+            ...here.engine,
+            create: spec => {
+              if (spec.work.kind === 'check') memory.push(spec.memory)
+
+              return here.engine.create(spec)
+            }
+          }
+
+          const queued = [
+            { workUnit: checkedAt(origin, 'large', 'true'), memoryMib: 11_500 },
+            { workUnit: checkedAt(origin, 'beyond', 'true'), memoryMib: 64 * 1024 },
+            { workUnit: checkedAt(origin, 'small', 'true'), memoryMib: 100 }
+          ]
+
+          const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm', computeConcurrency: 4 })))
+
+          const { runner } = yield* runnerInVm(
+            recording,
+            () => undefined,
+            {
+              claim: ({ capacitySlot }) =>
+                Effect.suspend(() => {
+                  const next = capacitySlot === 'compute-1' ? queued.shift() : undefined
+
+                  return next === undefined
+                    ? Effect.never
+                    : Effect.succeed({
+                        workUnit: next.workUnit,
+                        expected: { memoryMib: next.memoryMib, cores: 1, durationMillis: 1000 }
+                      })
+                }),
+              resolveChecks: ({ lease }) => Effect.succeed({ checks: [{ name: lease.workUnitId, command: 'true' }] }),
+              complete: () => Effect.void
+            },
+            kitman
+          )
+
+          yield* Effect.sleep('20 millis').pipe(Effect.repeat({ until: () => memory.length === 3 }))
+          yield* Fiber.interrupt(runner)
+
+          // Of 16 GiB, 2 stay free, and one of 4 Verifications has 3.2.
+          expect(memory).toEqual([12, 14, 4])
+          expect(kitman.calls.map(({ body }) => body)).toContainEqual(
+            expect.objectContaining({ capabilities: expect.objectContaining({ environmentMemoryMib: 14 * 1024 }) })
+          )
+        }).pipe(
+          Effect.provideService(RunnerMachineSizeReader, () => ({
+            cores: 8,
+            memoryBytes: 16 * 1024 ** 3,
+            machineCores: 8,
+            machineMemoryBytes: 16 * 1024 ** 3
+          }))
+        )
+      ),
+    60_000
+  )
+
+  it.live(
     'runs a `build` with `platforms` in an Environment, and any other command where its checks run, when that is no `vm`',
     () =>
       cliTest(() =>
@@ -788,7 +856,7 @@ export default defineRepository({
                       }
                     })
                 },
-                'srt',
+                fakeKitman(withSettings(() => ({ checkSandbox: 'srt' }))),
                 kvm
               )
 

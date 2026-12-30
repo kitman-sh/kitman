@@ -215,6 +215,36 @@ contract('Expected sizes against Postgres', () => {
     })
   )
 
+  it.live('expects at least twice the memory a check ran out of, until 20 further sizes of it', () =>
+    Effect.gen(function* () {
+      const runnerId = yield* run(makeRunner)
+
+      const smaller = (minutesAgo: readonly number[]) =>
+        report(
+          runnerId,
+          minutesAgo.map(at => size({ peakMemoryMib: 1500, endedAt: ago(at * minute) }))
+        )
+
+      yield* smaller([70, 69, 68])
+      // Its VM ended for memory, so some of what it used is missing.
+      yield* report(runnerId, [
+        size({ peakMemoryMib: 1900, outOfMemoryMib: 8192, partial: true, endedAt: ago(60 * minute) })
+      ])
+      expect((yield* expected(runnerId, check('test'))).memoryMib).toBe(16_384)
+
+      yield* smaller([50, 49, 48, 47, 46])
+      expect((yield* expected(runnerId, check('test'))).memoryMib).toBe(16_384)
+      expect((yield* expected(runnerId, { kind: 'verification' })).memoryMib).toBe(16_384)
+      expect((yield* expected(runnerId, check('lint'))).memoryMib).toBe(checkDefault.memoryMib)
+
+      yield* smaller(Array.from({ length: 14 }, (_, index) => 40 - index))
+      expect((yield* expected(runnerId, check('test'))).memoryMib).toBe(16_384)
+
+      yield* smaller([1])
+      expect((yield* expected(runnerId, check('test'))).memoryMib).toBe(1500)
+    })
+  )
+
   it.live('learns nothing from another Runner', () =>
     Effect.gen(function* () {
       const [busy, fresh] = [yield* run(makeRunner), yield* run(makeRunner)]
@@ -309,6 +339,26 @@ contract('Expected sizes against Postgres', () => {
           cores: 4,
           durationMillis: 8 * minute
         })
+      })
+  )
+
+  it.live.each(['measure', 'command'] as const)(
+    'expects a %s to need twice the memory its setup ran out of, and nothing else of its setup',
+    kind =>
+      Effect.gen(function* () {
+        const runnerId = yield* run(makeRunner)
+        const setup = { work: { kind: 'setup' }, peakMemoryMib: 5000 } as const
+        yield* report(runnerId, [
+          ...Array.from({ length: 3 }, () => size({ work: { kind } })),
+          ...Array.from({ length: 3 }, () => size(setup))
+        ])
+
+        expect(yield* expected(runnerId, { kind })).toMatchObject({ memoryMib: 1000, durationMillis: minute })
+
+        yield* report(runnerId, [size({ ...setup, partial: true, outOfMemoryMib: 6000 })])
+
+        expect(yield* expected(runnerId, { kind })).toMatchObject({ memoryMib: 12_000, durationMillis: minute })
+        expect((yield* listed(runnerId)).items.find(({ work }) => work.kind === kind)?.expected.memoryMib).toBe(12_000)
       })
   )
 

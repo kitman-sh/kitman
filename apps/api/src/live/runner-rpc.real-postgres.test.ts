@@ -6093,6 +6093,61 @@ contract('Runner RPC group against Postgres', () => {
       })
   )
 
+  it.live('hands a check that a Runner says ran out of memory out again with twice as much', () =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-out-of-memory`, true)
+
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+          yield* store.startVerification(mine.lease, {
+            step: 'verify',
+            deferredName: 'verify/verify',
+            revision: 'head-1'
+          })
+          yield* store.suspend(mine.lease)
+          yield* (yield* Db)
+            .update(runners)
+            .set({
+              settingsJson: { checkSandbox: 'vm' },
+              capabilitiesJson: { ...capabilities, environmentMemoryMib: 32_768 }
+            })
+            .where(eq(runners.id, mine.runner.runnerId))
+        })
+      )
+
+      const claim = Effect.suspend(() =>
+        mine.as(
+          mine.rpc.Claim({
+            runnerReplicaId: mine.runner.replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'compute',
+            idempotencyKey: createId()
+          })
+        )
+      )
+
+      const { workUnit } = yield* claim
+
+      if (workUnit === undefined) return yield* Effect.die('expected the verification')
+
+      yield* mine.as(
+        mine.rpc.Complete({
+          workUnitId: workUnit.id,
+          lease: { ...workUnit.lease, runnerReplicaId: mine.runner.replicaId },
+          idempotencyKey: `${workUnit.id}-out-of-memory`,
+          outcome: {
+            status: 'failed',
+            failureSummary: 'Check "test" ran out of memory with 8 GiB',
+            outOfMemory: { work: { kind: 'check', check: 'test' }, memoryMib: 8192 }
+          }
+        })
+      )
+
+      expect(yield* claim).toMatchObject({ workUnit: { id: workUnit.id }, expected: { memoryMib: 16_384 } })
+    })
+  )
+
   it.live('hands a full Runner a resolveRevisions Step beside its slots, and its slots only checks', () =>
     Effect.gen(function* () {
       const mine = yield* claimedRun(`${id}-resolve-beside`, true)

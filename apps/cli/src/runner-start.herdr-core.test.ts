@@ -270,6 +270,33 @@ describe('kitman runner start on herdr-core', () => {
     )
   )
 
+  it.live('asks the Docker of the machine running the tests nothing until it takes work', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const machineBin = `${home}/machine-bin`
+        yield* makeDir(machineBin)
+        yield* writeText(`${machineBin}/docker`, `#!/bin/sh\necho "docker $*" >> "${home}/docker.log"\nexit 1\n`, {
+          mode: 0o755
+        })
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() => prependToPath(machineBin)),
+          previous => Effect.sync(() => setPath(previous))
+        )
+
+        yield* stubCommands(home)
+        yield* storeRunnerCredential
+
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const runner = yield* Effect.forkChild(start(fakeKitman().fetch, rpc.open).pipe(onCore(makeFakeHerdrCore())))
+        yield* rpc.claimed
+        yield* Fiber.interrupt(runner)
+
+        expect(yield* readText(`${home}/docker.log`).pipe(Effect.orElseSucceed(() => ''))).toBe('')
+      })
+    )
+  )
+
   const sshAgentReports = (calls: readonly Call[]) =>
     calls.flatMap(({ route, body }) =>
       route === 'POST /v1/runners/runner-1/heartbeat' && Schema.is(SshAgentReport)(body)

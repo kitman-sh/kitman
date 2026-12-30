@@ -3694,6 +3694,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       stepContainerBudget,
       cpuShares,
       verificationBudget,
+      environmentBudget,
+      mostEnvironmentMemoryMib,
       readBytes,
       runnerSlicePlacement,
       makeRunnerContainers,
@@ -4488,6 +4490,9 @@ function startCanonicalHerdrRunnerCommand(input: {
 
       return {
         ...advertised,
+        ...(!deploysOnly && checksNow().sandbox === 'vm'
+          ? { environmentMemoryMib: mostEnvironmentMemoryMib(hostResources().totalMemoryBytes) }
+          : undefined),
         resourceLimits: { ...advertised.resourceLimits, ...reportedCapacity(poolsOf(live.settings)) }
       }
     }
@@ -4703,6 +4708,8 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     /** By lease: a late answer may lease again a Work Unit that already runs under a newer one. */
     const activeWork = new Map<string, WorkUnit>()
+    /** The memory each lease's work is expected to need, where its claim said so. */
+    const expectedMemoryMib = new Map<string, number>()
     let claimsInFlight = 0
     let handOff: ((release: PreparedRelease) => Effect.Effect<void, HandoffFailed>) | undefined
     let releaseChannel = runner.releaseChannel
@@ -5719,6 +5726,10 @@ function startCanonicalHerdrRunnerCommand(input: {
               runsDeployScripts: personal || isNamedDeploy(work),
               threadBudget: computeThreadBudget(currentPools().compute, hostResources().cores),
               budget: currentVerificationBudget(),
+              environmentBudget: environmentBudget(currentVerificationBudget(), {
+                expectedMemoryMib: expectedMemoryMib.get(work.lease.leaseId),
+                machineMemoryBytes: hostResources().totalMemoryBytes
+              }),
               systemdScope: verificationSystemdScope,
               hostDocker,
               checksUnderWay,
@@ -5824,7 +5835,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                       )
                     )
 
-                    if (answer.workUnit !== undefined) activeWork.set(answer.workUnit.lease.leaseId, answer.workUnit)
+                    if (answer.workUnit !== undefined) {
+                      const { leaseId } = answer.workUnit.lease
+                      activeWork.set(leaseId, answer.workUnit)
+
+                      if (answer.expected !== undefined) expectedMemoryMib.set(leaseId, answer.expected.memoryMib)
+                    }
 
                     // Kitman offers a Runner under host pressure no compute work.
                     return {
@@ -5845,7 +5861,10 @@ function startCanonicalHerdrRunnerCommand(input: {
               },
               finished: (_workUnitId, leaseId) =>
                 Effect.andThen(
-                  Effect.sync(() => void activeWork.delete(leaseId)),
+                  Effect.sync(() => {
+                    activeWork.delete(leaseId)
+                    expectedMemoryMib.delete(leaseId)
+                  }),
                   room?.finished(leaseId) ?? Effect.void
                 ),
               heartbeatReplica: () =>
