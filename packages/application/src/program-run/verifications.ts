@@ -13,6 +13,8 @@ import {
   platformsBuiltOn,
   type ProjectPlatform,
   projectPlatformsOf,
+  type RunnerExecutionBackend,
+  type RunSandbox,
   windowsRunRefusal,
   isCommandTimedOut,
   isTestFilesCommand,
@@ -97,6 +99,7 @@ import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError, DeliveryGrantRequired } from '../errors'
+import { heldLeaseWhere } from '../lease'
 import { authorizeDeliveryActIn, settleGrantActIn } from '../mission-delivery-grant'
 import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } from '../program-journal'
 import { boundaryReachedIn } from '../oversight'
@@ -123,6 +126,7 @@ import {
   recordHostCauseIn,
   type ProgramLease,
   type StoreContext,
+  claimOf,
   heartbeatLease,
   leaseWorkUnit,
   heldOrOffered,
@@ -142,7 +146,14 @@ import {
   lapsedLease,
   type TeamReach
 } from './shared'
-import { baselineBranchIn, forgeRestartWait, maxForgeRestarts, runBaseRevisionIn, unfetchedAgain } from './agent-steps'
+import {
+  baselineBranchIn,
+  forgeRestartWait,
+  maxForgeRestarts,
+  runBaseRevisionIn,
+  runSandboxOf,
+  unfetchedAgain
+} from './agent-steps'
 import { recordLoss } from './lost-runners'
 import { lockMissionEventWaitsIn } from './questions'
 import { askAboutHeldVerificationIn, awaitsRefusedPush } from './refused-push'
@@ -151,7 +162,7 @@ import { manifestOf } from './admission'
 import {
   type EnvironmentClaim,
   holdUnlessItFits,
-  leavesOut,
+  offeredOutsideEnvironments,
   sizeInEnvironment,
   verificationSized
 } from './environment-room'
@@ -173,6 +184,8 @@ export type VerificationClaim = LeasedVerification & {
   readonly runsDeployScript: boolean
   /** The platform its repository's project needs, once known. */
   readonly projectPlatform?: ProjectPlatform
+  /** The sandbox its Run was started in, over what the Runner's settings say. */
+  readonly runSandbox?: RunSandbox
   /** What it is expected to need, when it runs in an Environment. */
   readonly expected?: WorkSize
 }
@@ -310,7 +323,9 @@ export interface VerificationsStore {
   ) => Effect.Effect<VerificationClaim | undefined, Error>
   readonly heartbeatVerification: (
     lease: ProgramLease,
-    leaseDurationSeconds?: number
+    leaseDurationSeconds?: number,
+    /** What its checks run in, once its Runner started them. */
+    ranIn?: RunnerExecutionBackend
   ) => Effect.Effect<{ readonly settled: boolean }, Error>
   /**
    * Gives the verification back to be offered again; a command, which may have changed something, ends interrupted, save
@@ -655,7 +670,38 @@ export const offeredVerification = (
     not(awaitsRefusedPush(workUnits.id))
   )
 
+  /** The checks and commands of a Run started in `sandbox`; a Docker build runs where its Runner builds images. */
+  const startedIn = (sandbox: RunSandbox, where?: SQL) =>
+    existsPerRow(
+      q
+        .select({ id: runVerifications.id })
+        .from(runVerifications)
+        .innerJoin(runs, eq(runs.id, runVerifications.runId))
+        .where(
+          and(
+            eq(runVerifications.id, workUnits.id),
+            eq(runs.sandbox, sandbox),
+            sql`(${needsNoEnvironment}) IS NOT TRUE`,
+            isNull(platformBuilt),
+            where
+          )
+        )
+    )
+
+  const chosenChecks = input.runSandboxes?.checks ?? []
+
+  // A macOS project's checks run outside `vm` on every Runner.
+  const startedElsewhere =
+    or(
+      startedIn('vm', chosenChecks.includes('vm') ? sql`${verificationPlatform} = 'macos'` : undefined),
+      chosenChecks.includes('current')
+        ? undefined
+        : startedIn('current', sql`${verificationPlatform} IS DISTINCT FROM 'macos'`)
+    ) ?? sql`false`
+
   const supported = and(
+    // Any Runner's claim ends a lost command.
+    or(lostCommand, not(startedElsewhere)),
     // An older Runner would run the finished command, or build the finished train, again.
     input.pushesFinishedWork === true ? undefined : not(isVerification(isNotNull(runVerifications.heldWorkJson))),
     // A Runner from before measures would decode the Work Unit as one with no checks, and fail it.
@@ -708,13 +754,15 @@ export const offeredVerification = (
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
     or(isNull(workUnits.leaseExpiresAt), deployLost(now), not(isVerification(isDeployCommand))),
     input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
-    input.withoutChecks === true || leavesOut(input, 'checks')
-      ? or(
-          isVerification(needsNoEnvironment),
-          inArray(workUnits.id, [...(input.carriesOn ?? [])]),
-          input.withoutChecks === true ? undefined : lostCommand
-        )
-      : undefined,
+    offeredOutsideEnvironments(input, 'checks', {
+      without: input.withoutChecks,
+      needsNone: isVerification(needsNoEnvironment),
+      goesOn: or(
+        inArray(workUnits.id, [...(input.carriesOn ?? [])]),
+        input.withoutChecks === true ? undefined : lostCommand
+      ),
+      startedIn
+    }),
     supported,
     // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
     input.isolates === true ? undefined : ne(workUnits.resourceClass, 'exclusive'),
@@ -1112,10 +1160,13 @@ export const verificationsStore = ({
                 return undefined
               }
 
+              const runSandbox = yield* runSandboxOf(tx, unit.runId)
+
               const expected = runsInEnvironment(candidate.verification)
                 ? yield* sizeInEnvironment(tx, input, 'checks', {
                     work: verificationSized(candidate.verification),
-                    repoBindingId: candidate.verification.repoBindingId
+                    repoBindingId: candidate.verification.repoBindingId,
+                    runSandbox: candidate.verification.commandJson?.platform === undefined ? runSandbox : null
                   })
                 : undefined
 
@@ -1191,6 +1242,7 @@ export const verificationsStore = ({
                 baselineBranch:
                   claimed.verification.requestJson?.profileOf ?? (yield* baselineBranchIn(tx, claimed.verification)),
                 runsDeployScript,
+                ...(runSandbox === null ? undefined : { runSandbox }),
                 ...(project === undefined || project.platform === null
                   ? undefined
                   : { projectPlatform: project.platform }),
@@ -1199,8 +1251,35 @@ export const verificationsStore = ({
             })
           )
         }).pipe(noticed),
-  heartbeatVerification: (lease, leaseDurationSeconds) =>
-    heartbeatLease(db, lease, 'verification', leaseDurationSeconds),
+  heartbeatVerification: (lease, leaseDurationSeconds, ranIn) =>
+    Effect.gen(function* () {
+      const state = yield* heartbeatLease(db, lease, 'verification', leaseDurationSeconds)
+
+      if (!state.settled && ranIn !== undefined)
+        yield* db
+          .update(runVerifications)
+          .set({ ranIn })
+          .where(
+            and(
+              eq(runVerifications.id, lease.workUnitId),
+              sql`${runVerifications.ranIn} IS DISTINCT FROM ${ranIn}`,
+              exists(
+                db
+                  .select({ id: workUnits.id })
+                  .from(workUnits)
+                  .where(
+                    and(
+                      eq(workUnits.id, lease.workUnitId),
+                      sql`${workUnits.status} = 'active'`,
+                      heldLeaseWhere(workUnits, claimOf(lease), yield* currentDate)
+                    )
+                  )
+              )
+            )
+          )
+
+      return state
+    }),
   releaseVerification: (lease, crashed) =>
     Effect.gen(function* () {
       const [released] = yield* db

@@ -180,6 +180,7 @@ export function runFromRow(row: typeof runs.$inferSelect): Run {
     ...(row.parentRunId === null ? undefined : { parentRunId: row.parentRunId }),
     ...(row.startedByRunId === null ? undefined : { startedByRunId: row.startedByRunId }),
     ...(row.purpose === null ? undefined : { purpose: row.purpose }),
+    ...(row.sandbox === null ? undefined : { sandbox: row.sandbox }),
     attempt: row.attempt,
     ...(row.retriedByRunId === null
       ? undefined

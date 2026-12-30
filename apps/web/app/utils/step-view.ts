@@ -1,4 +1,5 @@
 import type { RunDisplayState, RunGraphNode, SkippedChoice, StepRoutingProvenance } from '@kitman/core'
+import { sandboxOfNode } from '@kitman/core/run-graph'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { skippedReasonWords } from '@kitman/core/step-fallback'
 import { formatKitmanDate } from '~~/shared/types/date-format'
@@ -141,6 +142,7 @@ export const stepKindLine = (node: RunGraphNode) => {
 
 export const stepFacts = (node: RunGraphNode, recorded: { readonly revision?: string | undefined }, now: Date) => {
   const { agent } = node
+  const sandbox = sandboxOfNode(node)
   const until = node.endedAt === undefined ? now : new Date(node.endedAt)
   const duration = elapsed(until.getTime() - Date.parse(node.startedAt))
 
@@ -149,7 +151,7 @@ export const stepFacts = (node: RunGraphNode, recorded: { readonly revision?: st
     ...(agent?.harness === undefined
       ? []
       : [{ label: 'Harness', value: [agent.harness, agent.model].filter(RuntimeType.isString).join(' · ') }]),
-    ...(agent?.sandbox === undefined ? [] : [{ label: 'Sandbox', value: agent.sandbox }]),
+    ...(sandbox === undefined ? [] : [{ label: 'Sandbox', value: sandbox }]),
     ...(node.kind !== 'agent' ? [] : [{ label: 'Runner', value: agent?.runner?.name ?? 'Not claimed yet' }]),
     { label: 'Started', at: node.startedAt },
     ...(node.endedAt === undefined ? [] : [{ label: 'Ended', at: node.endedAt }]),

@@ -3,11 +3,14 @@ import type { PassOverReason, SkippedChoice } from './loop'
 import type { AgentChoice } from './loop-layers'
 import {
   DetectedHarnessIds,
+  harnessRunsInVm,
   servesSelectedTeams,
   type HarnessProviders,
   type Runner,
-  type RunnerCapabilities
+  type RunnerCapabilities,
+  type RunnerRunSandboxes
 } from './runner'
+import type { RunSandbox } from './execution-backend'
 import type { ProjectPlatform } from './project-platform'
 import type { RunnerExecutionRouting } from './runner-routing'
 
@@ -142,8 +145,28 @@ export function claimCapabilities(
   const disabled =
     disabledHarnesses === undefined || disabledHarnesses.length === 0 ? undefined : new Set(disabledHarnesses)
 
-  const harnesses = disabled === undefined ? rest.harnesses : rest.harnesses.filter(harness => !disabled.has(harness))
-  const capabilities = disabled === undefined ? rest : { ...rest, harnesses }
+  const enabled = <Harness extends string>(harnesses: readonly Harness[]) =>
+    disabled === undefined ? harnesses : harnesses.filter(harness => !disabled.has(harness))
+
+  const { runSandboxes } = rest
+
+  const capabilities =
+    disabled === undefined
+      ? rest
+      : {
+          ...rest,
+          harnesses: enabled(rest.harnesses),
+          ...(runSandboxes === undefined
+            ? undefined
+            : {
+                runSandboxes: {
+                  ...runSandboxes,
+                  agents: Object.fromEntries(
+                    Object.entries(runSandboxes.agents).map(([sandbox, harnesses]) => [sandbox, enabled(harnesses)])
+                  )
+                }
+              })
+        }
 
   const defaultHarness = runnerDefaultHarness(
     capabilities.harnesses,
@@ -170,6 +193,8 @@ export interface HarnessSupply {
   /** Which of them start in `srt`, where the Runner reports it. */
   readonly harnessesInSrt?: readonly string[] | undefined
   readonly harnessProviders?: HarnessProviders | undefined
+  /** Where the Runner runs a Run's work when a person chose it. */
+  readonly runSandboxes?: RunnerRunSandboxes | undefined
 }
 
 /** The Harness whose every model needs its provider's sign-in, also on a Runner that reports no providers. */
@@ -272,6 +297,8 @@ export interface StepNeeds {
   readonly toolless?: boolean
   /** It runs in `srt` whatever its Runner's settings say, as a macOS project's does. */
   readonly srt?: boolean
+  /** Its Run's own choice of where agents run, over what its Runner's settings say. */
+  readonly sandbox?: RunSandbox
 }
 
 /** What a Step in a project of this platform needs: a macOS project's always runs in `srt`. */
@@ -282,11 +309,16 @@ export const JudgementNeeds: StepNeeds = { toolless: true }
 
 export const harnessMeets = (harness: string, needs: StepNeeds) =>
   (needs.toolless !== true || ToollessHarnessIds.some(toolless => toolless === harness)) &&
-  (needs.srt !== true || !harnessesUnsupportedInSrt.includes(harness))
+  (needs.srt !== true || !harnessesUnsupportedInSrt.includes(harness)) &&
+  (needs.sandbox !== 'vm' || (needs.srt !== true && harnessRunsInVm(harness)))
 
 /** The choices whose Harness meets the Step's needs; one that names no Harness is left to the claiming Runner. */
 export const choicesThatCanRun = <Choice extends AgentChoice>(choices: readonly Choice[], needs: StepNeeds) =>
   choices.filter(choice => choice.harness === undefined || harnessMeets(choice.harness, needs))
+
+/** The Harnesses a Runner starts agents on where the Step's Run has them run; a macOS project's run in `srt` either way. */
+const harnessesWhereChosen = ({ harnesses, runSandboxes }: HarnessSupply, { srt, sandbox }: StepNeeds) =>
+  sandbox === undefined || (srt === true && sandbox === 'current') ? harnesses : (runSandboxes?.agents[sandbox] ?? [])
 
 /**
  * A Runner's Harnesses as a Step with these needs sees them: those that can run it, with its default among them, or else
@@ -296,12 +328,12 @@ export function harnessesThatCanRun(capabilities: HarnessSupply, needs: StepNeed
   const { harnessProviders } = capabilities
   const startedInSrt = needs.srt === true ? capabilities.harnessesInSrt : undefined
 
-  const harnesses = capabilities.harnesses.filter(
+  const harnesses = harnessesWhereChosen(capabilities, needs).filter(
     harness => harnessMeets(harness, needs) && (startedInSrt === undefined || startedInSrt.includes(harness))
   )
 
   const defaultHarness =
-    needs.toolless === true || needs.srt === true
+    needs.toolless === true || needs.srt === true || needs.sandbox !== undefined
       ? runnerDefaultHarness(harnesses, capabilities.defaultHarness)
       : capabilities.defaultHarness
 

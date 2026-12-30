@@ -127,6 +127,12 @@ describe('runHeaderFacts', () => {
     expect(runHeaderFacts(shown, undefined, now)).toMatchObject({ isolationNotice: 'Weaker than a VM.' })
   })
 
+  test('says which sandbox a person started the Run in', () => {
+    const shown = shownAs('running', { run: { ...run, sandbox: 'vm' } })
+
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({ startedIn: 'Started in: vm' })
+  })
+
   test('falls back to the Loop title for a Run with no Task, and names the event that started it', () => {
     const shown = shownAs('succeeded', {
       run: { ...run, taskId: undefined, status: 'completed', completedAt: at(36) },

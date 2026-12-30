@@ -127,6 +127,14 @@ export const isHumanStartedRun = (
   run.contextJson?.startedBy?.kind === 'person' &&
   RuntimeType.isString(run.triggerJson.metadata?.['inputGivenBy'])
 
+/** Whether a person asked for the top-level Run themselves: started, retried or released it, with any Input. */
+export const isPersonStartedRun = (run: Parameters<typeof isHumanStartedRun>[0]) =>
+  isHumanStartedRun(run) ||
+  (run.parentRunId === null &&
+    run.startedByRunId === null &&
+    (run.triggerJson.metadata?.['startedByPerson'] === true ||
+      run.triggerJson.metadata?.['releaseNowByHuman'] === true))
+
 /**
  * Whether a person started the Release or Release Set themselves, directly or with Release now. An Event starts the
  * latter's Run, so admission marks it `releaseNowByHuman` when a person, and no agent, asked for it.

@@ -513,8 +513,8 @@ Engine could not start the VM. Kitman never changes the machine's udev rules.
 A Runner makes the same check when it starts, and each heartbeat opens the device
 again, so `no_kvm` opens and clears within one heartbeat. While [Egress](#egress)
 is down it starts no test VM, and reports `egress_down` instead. Both do so only for a
-Runner whose `sandbox` or `checkSandbox` is `vm`. A Runner set to `vm` while it runs
-starts its test VM when it next restarts.
+Runner whose `sandbox` or `checkSandbox` is `vm`. Any other Runner with an Engine tries the
+test VM once it has started, and offers `vm` to [one Run](#one-run-in-another-backend) while VMs start.
 
 When it starts, the Runner offers each of Pi, Claude Code, Codex and Antigravity
 whose binary (`pi`, `claude`, `codex`, `agy`) is on its `PATH` and which is logged
@@ -650,6 +650,23 @@ measures, `command` Steps and `after-merge`, and of the agents those on [Claude 
 missing, and the Runner reports `sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm),
 an [Engine](#the-engine), an image to boot, or for agents `ANTHROPIC_API_KEY` and a Kitman served over HTTPS. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
 `appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
+
+#### One Run in another backend
+
+A person can start one Run with `sandbox` `vm` or `current` (`runs.start`, `kitman run start --sandbox`), whatever its
+Runner is set to. Its agents and checks, and those of its Child Runs, then run in `vm`, or in the Runner's backend other
+than `vm`. Loop programs and Docker image builds run where they did.
+
+- A Runner reports what it offers such a Run in `capabilities.runSandboxes`: for `vm` and `current` the Harnesses it starts
+  agents on, and where it runs checks. It offers `current` on the host only when its own settings say `host`. A Runner that
+  does not report it, as one whose kitman is older, gets no agents or checks of such a Run.
+- It offers `vm` once its test VM has started, and not while KVM or Egress is gone, or for agents without
+  `ANTHROPIC_API_KEY` and a Kitman served over HTTPS. While the disk of its Environments is full or an update waits, the Run's work waits.
+- What cannot run in `vm` waits in a `vm` Run, and the Run names why: a Harness other than Claude Code, a subscription
+  login, an Agent that requires `docker` or a macOS project. A command with further repositories still runs outside `vm`.
+- The Run's page and `kitman run show` say what each Step ran in.
+
+#### Checks in `vm`
 
 In `vm`, the checks of one Verification, and their baseline, run in an Environment of their own, deleted when they end:
 

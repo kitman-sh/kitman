@@ -1,4 +1,5 @@
 import type { Question, Run, RunDisplayState, RunGraph, RunGraphNode, StepAttempt, StepFallback } from './loop'
+import type { RunnerExecutionBackend } from './execution-backend'
 import type { LoopOutline } from './loop-outline'
 import { runOutlineInTurns, type ReturnedRun, type SettledFirst } from './run-outline'
 import { runGraphLayout, runTickets, type RunVisit } from './run-tickets'
@@ -21,6 +22,8 @@ type ReachedVerification = {
   readonly status: 'waiting' | 'completed' | 'failed' | 'canceled'
   readonly leased: boolean
   readonly failureSummary?: string
+  /** What its checks, measure or command ran in. */
+  readonly ranIn?: RunnerExecutionBackend
 }
 
 /** What the journal and its records say of one Step a Run reached. */
@@ -146,6 +149,12 @@ const launchOf = ({
 }: Extract<RunGraphStep, { kind: 'activity' }>): NonNullable<typeof launched> =>
   launched ?? { resolved: { at: recordedAt, ok } }
 
+const sandboxOf = (verification: ReachedVerification | undefined) =>
+  verification?.ranIn === undefined ? undefined : { sandbox: verification.ranIn }
+
+/** What a Step ran in, whether an agent or the repository's own code. */
+export const sandboxOfNode = (node: Pick<RunGraphNode, 'agent' | 'sandbox'>) => node.agent?.sandbox ?? node.sandbox
+
 const nodeOf = (run: Pick<Run, 'status'>, step: RunGraphStep): RunGraphNode => {
   if (step.kind === 'activity') {
     const launched = launchOf(step)
@@ -163,6 +172,7 @@ const nodeOf = (run: Pick<Run, 'status'>, step: RunGraphStep): RunGraphNode => {
       startedAt: step.recordedAt,
       ...endOf(step.recordedAt, ended?.at),
       ...(step.outcome === undefined ? undefined : { outcome: step.outcome }),
+      ...sandboxOf(launched.verification),
       attempts: []
     }
   }
@@ -211,6 +221,7 @@ const nodeOf = (run: Pick<Run, 'status'>, step: RunGraphStep): RunGraphNode => {
       return {
         ...base,
         status,
+        ...sandboxOf(verification),
         attempts:
           verification === undefined
             ? []

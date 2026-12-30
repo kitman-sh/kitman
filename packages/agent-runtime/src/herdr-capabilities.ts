@@ -8,7 +8,8 @@ import {
   type ProjectPlatform,
   type RepoBinding,
   type RunnerCapabilities,
-  type RunnerExecutionBackend
+  type RunnerExecutionBackend,
+  type RunSandbox
 } from '@kitman/core'
 import type { DockerBuildSupport } from './docker-build-probe'
 import type { HarnessDetection } from './harness-detection'
@@ -37,6 +38,8 @@ type HerdrRunnerProfile = {
   readonly agentSandbox?: RunnerExecutionBackend
   /** Whether the agents that can run in `vm` do. */
   readonly agentsInVm?: boolean
+  /** Where it can run the agents and the checks of a Run a person started in a sandbox of their choice. */
+  readonly runSandboxes?: { readonly agents: readonly RunSandbox[]; readonly checks: readonly RunSandbox[] }
   /** The platforms whose projects it runs; what its host runs by default. */
   readonly projectPlatforms?: readonly ProjectPlatform[]
   /** The Harnesses that start in srt, which it reports when it runs macOS projects. */
@@ -80,6 +83,19 @@ const launchableHarnesses = ({ harnesses: detected, agentSandbox, agentsInVm = f
     ]
   }
 }
+
+const harnessesByRunSandbox = (
+  { agents, checks }: NonNullable<HerdrRunnerProfile['runSandboxes']>,
+  profile: HerdrRunnerProfile
+) => ({
+  agents: {
+    ...(agents.includes('vm') ? { vm: DetectedHarnessIds.filter(harnessRunsInVm) } : undefined),
+    ...(agents.includes('current')
+      ? { current: launchableHarnesses({ ...profile, agentsInVm: false }).harnesses }
+      : undefined)
+  },
+  checks: [...checks]
+})
 
 type CredentialRefs = Pick<RepoBinding, 'credentialRefs'>
 
@@ -212,6 +228,9 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     deployFromRelease: true,
     deploySecrets: true,
     ...reportedDockerBuild(input.dockerBuild),
+    ...(input.runSandboxes === undefined
+      ? undefined
+      : { runSandboxes: harnessesByRunSandbox(input.runSandboxes, input) }),
     ...(input.acceptedDeploys === undefined ? undefined : { acceptedDeploys: input.acceptedDeploys }),
     versions: true,
     compare: true,

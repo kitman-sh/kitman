@@ -43,6 +43,7 @@ import {
   ResolvedChecks,
   TranscriptAppendEntry,
   WorkDomain,
+  RunSandbox,
   HeldVerification,
   RefusedPush,
   WorkUnitClaimInput,
@@ -713,7 +714,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       input: Schema.Json,
       /** Constraints the Child Run's Intent starts with besides its parent's. */
       constraints: Schema.optional(Schema.Array(Schema.String)),
-      deferredName: Schema.String
+      deferredName: Schema.String,
+      sandbox: Schema.optionalKey(RunSandbox)
     },
     success: Schema.Struct({ runId: Schema.String }),
     error: RunnerRpcError
@@ -725,7 +727,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       loop: Schema.String,
       input: Schema.Json,
       constraints: Schema.optional(Schema.Array(Schema.String)),
-      deferredName: Schema.String
+      deferredName: Schema.String,
+      sandbox: Schema.optionalKey(RunSandbox)
     },
     success: Schema.Struct({ runId: Schema.String }),
     error: RunnerRpcError

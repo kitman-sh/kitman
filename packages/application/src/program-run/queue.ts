@@ -7,6 +7,7 @@ import {
   type AgentChoice,
   type BuildPlatform,
   type ProjectPlatform,
+  type RunSandbox,
   type RunWaiting,
   type StepNeeds
 } from '@kitman/core'
@@ -74,6 +75,7 @@ import {
   agentStepCapabilities,
   agentStepEnvironment,
   agentStepNeedColumns,
+  agentStepRunSandbox,
   claimantsOf,
   drainingForUpdate,
   heldBackByHostPressure,
@@ -131,9 +133,13 @@ const stepLaunch = (row: {
 const needsOf = (row: {
   readonly toolless: boolean | null
   readonly stepPlatform: ProjectPlatform | null
+  readonly appliesChange: boolean
+  readonly finishedWork: boolean
+  readonly runSandbox: RunSandbox | null
 }): StepNeeds => ({
   ...(row.toolless === true ? JudgementNeeds : undefined),
-  ...projectNeeds(row.stepPlatform)
+  ...projectNeeds(row.stepPlatform),
+  ...(row.runSandbox === null || row.appliesChange || row.finishedWork ? undefined : { sandbox: row.runSandbox })
 })
 
 const heldUnder = ({
@@ -169,6 +175,7 @@ const workNeed = (
     readonly requestedByUserId: string | null
     readonly stepPlatform: ProjectPlatform | null
     readonly verificationPlatform: ProjectPlatform | null
+    readonly runSandbox: RunSandbox | null
     readonly buildPlatform: BuildPlatform | null
     readonly emulatesBuild: boolean
     readonly namedDeploy: Parameters<typeof verificationNeed>[0]['namedDeploy']
@@ -185,7 +192,8 @@ const workNeed = (
         sandbox: row.sandbox,
         capabilities: agentStepCapabilities(row),
         projectPlatform: row.stepPlatform,
-        ...agentStepEnvironment(row)
+        ...agentStepEnvironment(row),
+        ...agentStepRunSandbox(row)
       }
     case 'verification':
       return verificationNeed(row)

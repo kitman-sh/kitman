@@ -90,6 +90,7 @@ import type {
   RunnerServicesUpdateReport,
   RunnerUpdateDrainReport,
   RunnerVmWork,
+  RunSandbox,
   ResourceClaimList,
   SentFeedback,
   SecretSummary
@@ -114,7 +115,11 @@ import {
   releaseTasks,
   RepoTokenPurposes,
   repoTokenSetCommand,
-  servesRepository
+  servesRepository,
+  RunnerExecutionBackendKinds,
+  RunSandboxes,
+  runSandboxLabels,
+  sandboxOfNode
 } from '@kitman/core'
 import {
   alignCheckLogColumns,
@@ -431,6 +436,8 @@ type CommandFlags = {
   /** `run start --no-team`: launch in the Workspace, not the active Team nor the checkout's. */
   noTeam?: boolean
   overrideBlockers?: boolean
+  /** `run start --sandbox`: where the Run and its Child Runs work, over what a Runner's settings say. */
+  runSandbox?: RunSandbox
   json?: boolean
   verbose?: boolean
   local?: boolean
@@ -844,6 +851,13 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (arg === '--deploy-target') flags.deployTarget = value
       else flags.repository = value
+    } else if (group === 'run' && action === 'start' && arg === '--sandbox') {
+      const value = args[++index]
+      const sandbox = RunSandboxes.find(known => known === value)
+
+      if (sandbox === undefined) throw new Error('--sandbox is vm or current')
+
+      flags.runSandbox = sandbox
     } else if (group === 'repo' && action === 'token' && arg === '--purpose') {
       const value = args[++index]
       const purpose = RepoTokenPurposes.find(known => known === value)
@@ -3919,15 +3933,15 @@ function startCanonicalHerdrRunnerCommand(input: {
     const usesVm = (configured: RunnerSettings) => !deploysOnly && vmWorkOf(configured).length > 0
     const vmHost = makeVmHost(yield* yield* RunnerKvmDevice, yield* egressLook(input.runnerId))
 
-    const checkVms = (configured: RunnerSettings) =>
+    const checkVms = (used: boolean) =>
       vmHost.check({
-        usesVm: usesVm(configured),
+        usesVm: used,
         runnerId: input.runnerId,
         engine: runnerEngine,
         engineFix: runnerEngineFix(input.runnerId)
       })
 
-    const vmProblemAtStart = yield* checkVms(settings)
+    const vmProblemAtStart = yield* checkVms(usesVm(settings))
 
     const environments = runnerEngine === undefined ? undefined : yield* runnerEnvironments(input.runnerId)
 
@@ -4265,12 +4279,15 @@ function startCanonicalHerdrRunnerCommand(input: {
       inSrt
     }
 
+    /** What keeps VMs from starting now, whether or not its settings use them; `live.vmProblem` only where they do. */
+    let vmHeld = vmProblemAtStart
+
     const hostNow = (work: RunnerVmWork) => hostFor(work, live.settings, live.vmProblem)
 
     const agentsInVms = () => agentsInVm(live.settings, live.vmProblem)
 
     /** Egress is down, or was when the Runner was to try a VM. */
-    const vmsWaitForEgress = () => live.vmProblem?.code === 'egress_down' || vmTest === 'owed'
+    const vmsWaitForEgress = () => vmHeld?.code === 'egress_down' || vmTest === 'owed'
 
     const checksInVms = () => hostNow('checks').backends.includes('vm')
 
@@ -4281,9 +4298,22 @@ function startCanonicalHerdrRunnerCommand(input: {
       environments?.imageMissing === undefined &&
       kvmReadiness(live.vmProblem) === 'ready'
 
+    /** Whether it starts Environments for a Run a person started in `vm`, whatever its settings say. */
+    const startsVmRuns = () =>
+      !deploysOnly &&
+      runnerEngine !== undefined &&
+      environments !== undefined &&
+      environments.imageMissing === undefined &&
+      vmTest === 'passed' &&
+      vmHeld === undefined
+
+    const agentsInVmRuns = () => startsVmRuns() && agentsLackForVm.length === 0
+
     /** The disk of its Environments is nearly full, and deleting what nothing uses was not enough. */
     const environmentDiskProblem = () =>
-      checksInVms() || programsInVms() || agentsInVms() ? environmentDisk?.report().problem : undefined
+      checksInVms() || programsInVms() || agentsInVms() || startsVmRuns()
+        ? environmentDisk?.report().problem
+        : undefined
 
     /**
      * No VM is to start now: work waits for Egress or for room on the disk, or the Engine or Egress is to be updated
@@ -4298,6 +4328,8 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const agentsWaitForVms = () => agentsInVms() && vmsWait()
 
+    const vmRunsWait = () => runnerEngine !== undefined && (!startsVmRuns() || vmsWait())
+
     /** `programsInVms` as Kitman last heard it. Until it hears of a change, a claim could bring a program refused here. */
     let heardProgramsInVms = false
 
@@ -4307,7 +4339,7 @@ function startCanonicalHerdrRunnerCommand(input: {
      */
     const workToCarryOn = Effect.suspend(() => {
       const goOn =
-        !(checksWaitForVms() || agentsWaitForVms()) ||
+        !(checksWaitForVms() || agentsWaitForVms() || vmRunsWait()) ||
         (services?.waitsForWork() === true && (services.replacesUnusable() || !vmsWaitForEgress())) ||
         (environmentDiskProblem() !== undefined && !vmsWaitForEgress() && services?.claiming() !== false)
 
@@ -4331,6 +4363,25 @@ function startCanonicalHerdrRunnerCommand(input: {
         unavailable,
         fullAccessAllowed: hostSettings.fullAccessAllowed
       })
+    }
+
+    /** Where it can run the agents and checks of a Run whatever its settings say; on the host only where they say so. */
+    const runSandboxesNow = () => {
+      const { sandbox: checks } = checksNow(true)
+      const checksOnHost = (live.settings.checkSandbox ?? live.settings.sandbox) === 'host'
+
+      const runs = (backend: RunnerExecutionBackend, onHost: boolean) =>
+        backend === 'host' ? onHost : host.backends.some(available => available === backend)
+
+      const offered = (vm: boolean, current: boolean): readonly RunSandbox[] => [
+        ...(vm ? ['vm' as const] : []),
+        ...(current ? ['current' as const] : [])
+      ]
+
+      return {
+        agents: offered(agentsInVmRuns(), runs(live.sandbox, live.settings.sandbox === 'host')),
+        checks: offered(startsVmRuns(), runs(checks, checksOnHost))
+      }
     }
 
     // The agent backend reads each Harness's srt binary as a Step starts, so a later switch to srt fills this in.
@@ -4416,6 +4467,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         shared: !personal,
         agentSandbox: live.sandbox,
         agentsInVm: agentsInVms(),
+        ...(deploysOnly ? undefined : { runSandboxes: runSandboxesNow() }),
         projectPlatforms: projectPlatformsNow(),
         harnessesInSrt: harnessesInSrtNow()
       }
@@ -5197,8 +5249,16 @@ function startCanonicalHerdrRunnerCommand(input: {
                 }
 
           /** Where checks, commands, measures and `after-merge` run. */
-          const checkSandboxOrVm = (projectPlatform: ProjectPlatform | undefined) =>
-            (checksNow().sandbox === 'vm' ? checkVm(projectPlatform) : undefined) ?? checksOutsideVm(projectPlatform)
+          const checkSandboxOrVm = (projectPlatform: ProjectPlatform | undefined, runSandbox?: RunSandbox) => {
+            const inVm = runSandbox === undefined ? checksNow().sandbox === 'vm' : runSandbox === 'vm'
+            const vm = inVm ? checkVm(projectPlatform) : undefined
+
+            // The checks of a Run started in `vm` are refused rather than run elsewhere.
+            if (vm === undefined && runSandbox === 'vm' && !alwaysInSrt(projectPlatform))
+              return { runner: runnerState, backend: undefined, ...checkReach() }
+
+            return vm ?? checksOutsideVm(projectPlatform)
+          }
 
           /** Looked at apart from `live.vmProblem`, which holds KVM and Egress only where the settings use `vm`. */
           const imageBuildHold = Effect.gen(function* () {
@@ -5321,14 +5381,16 @@ function startCanonicalHerdrRunnerCommand(input: {
               yield* Console.error(`Runner: its settings run new Steps in ${wanted.sandbox} now`)
             })
 
-          const someWaitForVms = () => checksWaitForVms() || programsWaitForVms() || agentsWaitForVms()
+          const someWaitForVms = () => checksWaitForVms() || programsWaitForVms() || agentsWaitForVms() || vmRunsWait()
 
           const foundVmProblem = (found: RunnerProblemReport | undefined, tested = vmTest) =>
             Effect.gen(function* () {
               const waited = someWaitForVms()
-              const changed = found?.message !== live.vmProblem?.message || tested !== vmTest
-              const egressReturned = live.vmProblem?.code === 'egress_down' && found?.code !== 'egress_down'
-              live.vmProblem = found
+              const inSettings = usesVm(live.settings) ? found : undefined
+              const changed = inSettings?.message !== live.vmProblem?.message || tested !== vmTest
+              const egressReturned = vmHeld?.code === 'egress_down' && found?.code !== 'egress_down'
+              vmHeld = found
+              live.vmProblem = inSettings
               vmTest = tested
 
               if (changed) yield* applySettings(live.settings)
@@ -5348,11 +5410,11 @@ function startCanonicalHerdrRunnerCommand(input: {
           let tryingVm = false
 
           // Starting a VM outlasts a heartbeat.
-          const tryOwedVm = Effect.suspend(() => {
-            if (tryingVm) return Effect.void
+          const tryVm = Effect.suspend(() => {
+            if (tryingVm || deploysOnly || runnerEngine === undefined) return Effect.void
             tryingVm = true
 
-            return checkVms(live.settings).pipe(
+            return checkVms(true).pipe(
               Effect.flatMap(problem => foundVmProblem(problem, vmTestAfter(problem))),
               Effect.ensuring(Effect.sync(() => (tryingVm = false))),
               Effect.forkIn(scope),
@@ -5364,18 +5426,18 @@ function startCanonicalHerdrRunnerCommand(input: {
           const refreshVmProblem = Effect.gen(function* () {
             // Egress may not answer until its switch ends, after which this looks again.
             if (services?.switching() === true) return
-            const found = yield* vmHost.heartbeat(usesVm(live.settings))
+            const found = yield* vmHost.heartbeat(usesVm(live.settings) || runnerEngine !== undefined)
             yield* foundVmProblem(found)
 
-            if (found === undefined && vmTest === 'owed' && usesVm(live.settings)) yield* tryOwedVm
+            if (found === undefined && vmTest !== 'passed') yield* tryVm
           })
+
+          if (vmTest === 'none') yield* tryVm
 
           /** Tries a VM on the services it runs now, before it claims checks again. */
           const servicesSwitched = Effect.gen(function* () {
-            if (usesVm(live.settings)) {
-              vmTest = 'owed'
-              yield* tryOwedVm
-            }
+            vmTest = 'owed'
+            yield* tryVm
 
             yield* signals.push(WorkAvailable.make({}))
           })
@@ -5388,9 +5450,20 @@ function startCanonicalHerdrRunnerCommand(input: {
               Effect.forkScoped
             )
 
+          const agentSandboxes = (runSandbox: RunSandbox | undefined) => {
+            switch (runSandbox) {
+              case 'vm':
+                return { inVm: agentsInVmRuns(), otherwise: 'vm' as const }
+              case 'current':
+                return { inVm: false, otherwise: live.sandbox }
+              case undefined:
+                return { inVm: agentsInVms(), otherwise: live.sandbox }
+            }
+          }
+
           /** What a Step that starts now runs in; undefined where this machine has nothing for it. */
           const sandboxNow = (work: AgentStepWorkUnit) =>
-            stepSandbox(work, agentSandbox(work, { inVm: agentsInVms(), otherwise: live.sandbox }))
+            stepSandbox(work, agentSandbox(work, agentSandboxes(work.runSandbox)))
 
           /** What becomes of a Step this machine has no sandbox for; undefined for one it can run, or that starts no agent. */
           const withoutSandbox = (work: AgentStepWorkUnit) => {
@@ -5495,7 +5568,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               }),
             runAfterMerge: (work, repositoryNetwork, worktree, command, args, setup) =>
               afterMergeRunner(
-                checkSandboxOrVm(work.projectPlatform),
+                checkSandboxOrVm(work.projectPlatform, work.runSandbox),
                 computeThreadBudget(currentPools().compute, hostResources().cores),
                 hostDocker,
                 currentVerificationBudget(),
@@ -5661,7 +5734,17 @@ function startCanonicalHerdrRunnerCommand(input: {
                   secrets: [...secrets]
                 }).pipe(Effect.map(state => state.revokedSecrets ?? [])),
               followHosts: networkHosts.follow,
-              sandbox: checkSandboxOrVm,
+              sandbox: projectPlatform => checkSandboxOrVm(projectPlatform, work.runSandbox),
+              startsIn: (unit, ranIn) =>
+                heartbeat({
+                  workUnitId: unit.id,
+                  lease: leaseOf(unit),
+                  ...leaseDuration(renewedLeaseSeconds(unit)),
+                  ranIn
+                }).pipe(
+                  Effect.catch(error => Effect.logWarning('runner_checks_sandbox_not_reported', error.message)),
+                  Effect.asVoid
+                ),
               projectPlatforms: projectPlatformsNow()
             })(work)
 
@@ -5688,7 +5771,8 @@ function startCanonicalHerdrRunnerCommand(input: {
           const mayStartEnvironment = ({ resolveOnly, deployOnly, unnamedDeployOnly }: ClaimOptions) =>
             resolveOnly !== true && deployOnly !== true && unnamedDeployOnly !== true
 
-          const worksInEnvironments = () => agentsInVms() || checksNow().sandbox === 'vm' || programsInVms()
+          const worksInEnvironments = () =>
+            agentsInVms() || checksNow().sandbox === 'vm' || programsInVms() || startsVmRuns()
 
           if (programEnvironments !== undefined && room !== undefined)
             yield* Effect.forkScoped(
@@ -5730,6 +5814,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     const carriesOn = yield* workToCarryOn
                     const withoutChecks = checksWaitForVms()
                     const withoutAgents = agentsWaitForVms()
+                    const withoutVmRuns = vmRunsWait()
                     const withoutPrograms = programsWaitForVms() || programsInVms() !== heardProgramsInVms
 
                     const answer = yield* claims.watch(
@@ -5742,6 +5827,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                           ...(withoutChecks ? { withoutChecks: true } : undefined),
                           ...(withoutAgents ? { withoutAgents: true } : undefined),
                           ...(withoutPrograms ? { withoutPrograms: true } : undefined),
+                          ...(withoutVmRuns ? { withoutVmRuns: true } : undefined),
                           ...(carriesOn.length === 0
                             ? undefined
                             : { carriesOn: carriesOn.slice(0, MaxCarriedOnWorkUnits) }),
@@ -5758,7 +5844,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                     // Kitman offers a Runner under host pressure no compute work.
                     return {
                       answer,
-                      sought: !withoutChecks && !withoutAgents && !withoutPrograms && !pressureMonitor.current().paused
+                      sought:
+                        !withoutChecks &&
+                        !withoutAgents &&
+                        !withoutPrograms &&
+                        !withoutVmRuns &&
+                        !pressureMonitor.current().paused
                     }
                   }).pipe(Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))))
                 })
@@ -7489,6 +7580,17 @@ const runTokenLines = ({ tokens, tokensWithChildRuns }: RunShow) => [
   `Tokens, the Run’s own: ${reportedTokenWords(tokens)}`
 ]
 
+/** What each Step the Run reached ran in, one line for each sandbox. */
+const ranInLines = (graph: RunShow['graph']) => {
+  const nodes = graph.columns.flat()
+
+  return RunnerExecutionBackendKinds.flatMap(backend => {
+    const ranIn = nodes.filter(node => sandboxOfNode(node) === backend)
+
+    return ranIn.length === 0 ? [] : [`Ran in ${backend}: ${ranIn.map(node => node.name).join(', ')}`]
+  })
+}
+
 const runShowLines = (shown: RunShow) => [
   `Run ${shown.run.id}: ${runDisplayLabels[shown.display.state]}${shown.display.retried ? ' · Retried' : ''}`,
   ...(shown.display.summary === undefined ? [] : [`Now: ${shown.display.summary}`]),
@@ -7500,6 +7602,8 @@ const runShowLines = (shown: RunShow) => [
           .split('\n')
           .map(line => `  ${line}`)
       ]),
+  ...(shown.run.sandbox === undefined ? [] : [`Started in: ${runSandboxLabels[shown.run.sandbox]}`]),
+  ...ranInLines(shown.graph),
   ...shown.closures.map((closure, index) => (index === 0 ? closureLine(closure) : `Earlier: ${closureLine(closure)}`)),
   ...alignmentLines(shown.run.alignment),
   ...(shown.run.loopDigest === undefined
@@ -7917,6 +8021,7 @@ function runCommand(args: readonly string[]): CliEffect {
         context: yield* launchContext(command.flags),
         ...(command.flags.constraints === undefined ? undefined : { constraints: command.flags.constraints }),
         ...(command.flags.fresh === true ? { fresh: true } : undefined),
+        ...(command.flags.runSandbox === undefined ? undefined : { sandbox: command.flags.runSandbox }),
         ...(yield* blockerOverride(command.flags))
       })
 

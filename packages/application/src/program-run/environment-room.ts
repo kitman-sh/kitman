@@ -1,5 +1,14 @@
-import type { HeldBackWork, RunnerVmWork, SizedWork, VerificationToSize, WorkSize } from '@kitman/core'
+import type {
+  HeldBackWork,
+  RunnerRunSandboxes,
+  RunnerVmWork,
+  RunSandbox,
+  SizedWork,
+  VerificationToSize,
+  WorkSize
+} from '@kitman/core'
 import type { runVerifications } from '@kitman/db'
+import { not, or, type SQL } from 'drizzle-orm'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import { expectedSize } from '../expected-size'
@@ -13,10 +22,37 @@ export interface EnvironmentClaim {
   readonly freeMemoryMib?: number | undefined
   /** Offered no work that needs an Environment of its own. */
   readonly withoutEnvironments?: boolean | undefined
+  /** Offered no work of a Run a person started in `vm`. */
+  readonly withoutVmRuns?: boolean | undefined
+  /** Where the Runner runs a Run's work when a person chose it; none when left out. */
+  readonly runSandboxes?: RunnerRunSandboxes | undefined
 }
 
 export const leavesOut = ({ withoutEnvironments, inEnvironments }: EnvironmentClaim, work: RunnerVmWork) =>
   withoutEnvironments === true && inEnvironments?.includes(work) === true
+
+/** The work of this kind a claim is offered while its Runner starts no Environment for some of it; all when undefined. */
+export const offeredOutsideEnvironments = (
+  claim: EnvironmentClaim,
+  work: RunnerVmWork,
+  offered: {
+    /** The Runner starts no Environment for work its own settings run in one. */
+    readonly without: boolean | undefined
+    readonly needsNone: SQL | undefined
+    /** Offered all the same. */
+    readonly goesOn: SQL | undefined
+    /** The work whose Run was started in this sandbox. */
+    readonly startedIn: (sandbox: RunSandbox) => SQL | undefined
+  }
+) => {
+  if (offered.without === true || leavesOut(claim, work))
+    return or(offered.needsNone, offered.goesOn, offered.startedIn('current'))
+
+  if (claim.withoutEnvironments !== true && claim.withoutVmRuns !== true) return undefined
+  const inVm = offered.startedIn('vm')
+
+  return inVm === undefined ? undefined : or(not(inVm), offered.goesOn)
+}
 
 /** The first work in line that needs an Environment does not fit: the claim is made again without any that needs one. */
 export class WorkHeldBack extends Data.TaggedError('WorkHeldBack')<{ readonly heldBack: HeldBackWork }> {
@@ -32,9 +68,14 @@ export const sizeInEnvironment = (
   tx: Transaction,
   claim: EnvironmentClaim & { readonly runnerId: string },
   work: RunnerVmWork,
-  sized: { readonly work: SizedWork | VerificationToSize; readonly repoBindingId: string | null }
+  sized: {
+    readonly work: SizedWork | VerificationToSize
+    readonly repoBindingId: string | null
+    /** The Run's own choice, over what the Runner's settings say. */
+    readonly runSandbox: RunSandbox | null
+  }
 ): Effect.Effect<WorkSize | undefined, Error> =>
-  claim.inEnvironments?.includes(work) === true
+  (sized.runSandbox === null ? claim.inEnvironments?.includes(work) === true : sized.runSandbox === 'vm')
     ? expectedSize(tx, {
         runnerId: claim.runnerId,
         repoBindingId: sized.repoBindingId ?? undefined,

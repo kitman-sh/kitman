@@ -2735,6 +2735,7 @@ export const RunnerServiceLive = Layer.effect(
           ...hosts,
           ...(Object.keys(policies).length === 0 ? undefined : { policies }),
           ...(claimed.launch.sandbox === undefined ? undefined : { sandbox: claimed.launch.sandbox }),
+          ...(claimed.run.sandbox === null ? undefined : { runSandbox: claimed.run.sandbox }),
           ...delivered,
           ...(claimed.runBaseRevision === undefined ? undefined : { runBaseRevision: claimed.runBaseRevision }),
           ...(claimed.launch.mergeTarget === undefined || attempt.checkout !== 'write'
@@ -2783,6 +2784,7 @@ export const RunnerServiceLive = Layer.effect(
         },
         repoBinding: workUnitRepoBinding(claimed.repoBinding),
         ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
+        ...(claimed.runSandbox === undefined ? undefined : { runSandbox: claimed.runSandbox }),
         ...(claimed.repoBinding.deployNeedsSshAgent ? { deployNeedsSshAgent: true } : undefined),
         revision: verification.revision,
         ...(claimed.baselineBranch === null ? undefined : { baseline: `origin/${claimed.baselineBranch}` }),
@@ -3123,6 +3125,9 @@ export const RunnerServiceLive = Layer.effect(
               ? undefined
               : { harnessProviders: runner.capabilities.harnessProviders }),
             sandboxBackends: runner.capabilities.sandboxBackends,
+            ...(runner.capabilities.runSandboxes === undefined
+              ? undefined
+              : { runSandboxes: runner.capabilities.runSandboxes }),
             appliesChanges: runner.capabilities.applyChange === true,
             pushesFinishedWork: runner.capabilities.finishedWork === true,
             isolates: runner.capabilities.isolate === true,
@@ -5169,6 +5174,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
               ...(input.withoutPrograms === true ? { withoutPrograms: true } : undefined),
               ...(input.withoutAgents === true ? { withoutAgents: true } : undefined),
+              ...(input.withoutVmRuns === true ? { withoutVmRuns: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
               inEnvironments,
               ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),
@@ -5244,6 +5250,7 @@ export const RunnerServiceLive = Layer.effect(
               const verification = yield* programs.claimVerification({
                 ...claimant,
                 ...pass,
+                ...(capabilities.runSandboxes === undefined ? undefined : { runSandboxes: capabilities.runSandboxes }),
                 isolates: capabilities.isolates,
                 pushesFinishedWork: capabilities.pushesFinishedWork,
                 projectPlatforms: capabilities.projectPlatforms,
@@ -5412,7 +5419,7 @@ export const RunnerServiceLive = Layer.effect(
 
             case 'verification': {
               const state = yield* withNetworkRevision(
-                yield* programs.heartbeatVerification(lease, input.leaseDurationSeconds)
+                yield* programs.heartbeatVerification(lease, input.leaseDurationSeconds, input.ranIn)
               )
 
               // A command holds Secret references, which stop working once revoked, as an agent Step's do.

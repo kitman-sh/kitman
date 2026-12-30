@@ -588,7 +588,8 @@ export const lifecycleStore = ({
 
                 const expected = yield* sizeInEnvironment(tx, input, 'programs', {
                   work: { kind: 'program' },
-                  repoBindingId: null
+                  repoBindingId: null,
+                  runSandbox: null
                 })
 
                 if (held === undefined)

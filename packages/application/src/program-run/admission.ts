@@ -12,6 +12,7 @@ import {
   type Run,
   type RunContext,
   type RunResourceRef,
+  type RunSandbox,
   ReleaseTriggerProjectValue,
   releasesOn,
   SettingLayerProjectValue,
@@ -57,6 +58,7 @@ import { withTaskOutOfScope } from '../task-out-of-scope'
 import { withTaskSplit } from '../task-split'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { refuseUnreadyGateIn } from '../gate-standing'
+import { isPersonStartedRun } from '../mission-delivery-grant'
 import { notifyIfNoRunner, resolveTakenOn, resolveTask } from '../notifications'
 import { declaredSecrets, devLoop, kitPins, resolveChildLoop, resolveProgramLoop } from '../loop-catalog'
 import { refuseNewRunIn } from '../admission-hold'
@@ -121,6 +123,8 @@ export interface AdmissionStore {
     readonly inputNotTheirs?: boolean
     /** It retries a Run a person started with Release now, for a person. */
     readonly releaseNowByHuman?: boolean
+    /** Where the Run's agents and checks run; refused from anyone but a person. */
+    readonly sandbox?: RunSandbox
   }) => Effect.Effect<Run, Error>
   /** Admits a Child Run whose result resolves `deferredName`; a replay gets back the child it already admitted. */
   readonly admitChild: (
@@ -136,6 +140,8 @@ export interface AdmissionStore {
       readonly purpose?: string
       /** What the child's first agent Step reads as a steer from its parent. */
       readonly steer?: string
+      /** Where the agents and checks of the child and the Runs below it run; its parent's choice when left out. */
+      readonly sandbox?: RunSandbox
       /**
        * The caller named the Loop by id alone, with none of its schemas: admission checks the Input against the Loop's
        * Input schema, and refuses a Loop that needs a capability the parent was not granted.
@@ -249,12 +255,18 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
     db
       .transaction(tx =>
         Effect.gen(function* () {
-          const parent = input.retries === undefined ? undefined : yield* retryParentIn(tx, input.retries)
+          yield* refuseSandboxNotByPerson(input)
 
-          const requested: AdmitInput =
-            input.actor.actorType === 'human' && input.inputNotTheirs !== true
-              ? { ...input, inputGivenBy: input.requestedByUserId }
-              : input
+          const parent = input.retries === undefined ? undefined : yield* retryParentIn(tx, input.retries)
+          const sandbox = input.sandbox ?? (yield* retriedSandbox(tx, input.retries))
+          const byPerson = input.actor.actorType === 'human'
+
+          const requested: AdmitInput = {
+            ...input,
+            ...(sandbox === undefined ? undefined : { sandbox }),
+            ...(byPerson ? { startedByPerson: true } : undefined),
+            ...(byPerson && input.inputNotTheirs !== true ? { inputGivenBy: input.requestedByUserId } : undefined)
+          }
 
           if (parent === undefined) return yield* admitIn(tx, requested)
 
@@ -293,6 +305,7 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
           if (named !== undefined) yield* refuseSecondRun(tx, named, parent)
 
           const taskId = named ?? parent.taskId
+          const sandbox = yield* childSandbox(tx, parent, child.sandbox)
 
           const run = yield* admitIn(tx, {
             workspaceId: parent.workspaceId,
@@ -304,6 +317,7 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
             ...(taskId === null ? undefined : { taskId }),
             ...(child.constraints === undefined ? undefined : { constraints: child.constraints }),
             ...(child.purpose === undefined ? undefined : { purpose: child.purpose }),
+            ...(sandbox === undefined ? undefined : { sandbox }),
             parent: {
               runId: parent.id,
               deferredName: child.deferredName,
@@ -340,6 +354,47 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
       })
     )
 })
+
+/** Refuses a chosen `sandbox` from an agent, even one acting for a person. */
+export const refuseSandboxNotByPerson = (input: {
+  readonly actor: { readonly actorType: ActorType }
+  readonly sandbox?: RunSandbox | undefined
+}) =>
+  input.sandbox === undefined || input.actor.actorType === 'human'
+    ? Effect.void
+    : Effect.fail(new ApplicationError('forbidden', 'Only a person may choose the sandbox a Run works in'))
+
+/** A Run started again keeps the choice of the one it retries. */
+const retriedSandbox = (tx: Transaction, retries: string | undefined) =>
+  Effect.gen(function* () {
+    if (retries === undefined) return undefined
+    const [retried] = yield* tx.select({ sandbox: runs.sandbox }).from(runs).where(eq(runs.id, retries)).limit(1)
+
+    return retried?.sandbox ?? undefined
+  })
+
+/** Where a Child Run works: as its parent does, or as its parent's program chose in a family a person started. */
+const childSandbox = (tx: Transaction, parent: typeof runs.$inferSelect, chosen: RunSandbox | undefined) =>
+  Effect.gen(function* () {
+    if (chosen === undefined || chosen === parent.sandbox) return parent.sandbox ?? undefined
+
+    if (parent.sandbox !== null)
+      return yield* new ApplicationError(
+        'step_refused',
+        `This Run was started in \`${parent.sandbox}\`, so its Child Run cannot work in \`${chosen}\``
+      )
+
+    const topId = (yield* ancestryOf(tx, parent)).at(-1) ?? parent.id
+    const [top] = yield* tx.select().from(runs).where(eq(runs.id, topId)).limit(1)
+
+    if (top === undefined || !isPersonStartedRun(top))
+      return yield* new ApplicationError(
+        'step_refused',
+        `A Loop may choose \`${chosen}\` for a Child Run only in a Run a person started, and none started this one's`
+      )
+
+    return chosen
+  })
 
 /** Steers a Run just admitted, as an agent of the Run that started it. */
 export const steerStarted = (tx: Transaction, runId: string, startedByRunId: string, text: string) =>
@@ -472,6 +527,8 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
   readonly startedBy?: { readonly runId: string; readonly startKey: string; readonly granted: readonly string[] }
   /** The person who chose the Input; absent when an agent, a program or an Event gave it. */
   readonly inputGivenBy?: string
+  /** A person asked for the Run themselves, whoever gave its Input. */
+  readonly startedByPerson?: boolean
   /** A person pressed Release now, which the Event that then starts the Run does not say. */
   readonly releaseNowByHuman?: boolean
   /** The Loop as the caller already resolved it in this transaction. */
@@ -916,6 +973,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     const requester = {
       requestedByUserId: scoped.requestedByUserId,
       ...(scoped.inputGivenBy === undefined ? undefined : { inputGivenBy: scoped.inputGivenBy }),
+      ...(scoped.startedByPerson === true ? { startedByPerson: true } : undefined),
       ...releaseNow,
       ...(overridden.length === 0
         ? undefined
@@ -1267,6 +1325,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         contextJson: context,
         grantedCapabilities: granted,
         ...(input.purpose === undefined ? undefined : { purpose: input.purpose }),
+        ...(input.sandbox === undefined ? undefined : { sandbox: input.sandbox }),
         ...(input.parent === undefined
           ? undefined
           : { parentRunId: input.parent.runId, parentDeferredName: input.parent.deferredName }),

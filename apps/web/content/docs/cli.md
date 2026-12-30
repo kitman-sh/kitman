@@ -58,6 +58,14 @@ kitman run list
 
 On a terminal, `kitman run wait` asks each open Question in turn: the options are numbered, the recommended one is marked with why, and Enter takes it. Type a number, the option itself, or your own words where the Question takes them. `kitman run answer <run>` with no answer asks the same way.
 
+To run one Run in another sandbox than your Runners are set to, add `--sandbox`: `vm` runs its agents and checks in virtual machines, and `current` in the sandbox your Runner has besides `vm`. Its Child Runs keep it. Only you can choose it, not an agent. The Run waits, saying why, while no Runner can run it there:
+
+```sh
+kitman run start build ENG-142 --sandbox vm
+```
+
+The Run's page and `kitman run show` say which sandbox each Step used.
+
 Read and act on your Inbox:
 
 ```sh
