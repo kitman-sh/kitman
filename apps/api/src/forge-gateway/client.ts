@@ -705,7 +705,35 @@ export class ForgeClient {
    * the forge still names the previous commit's pipeline, which says nothing about the head.
    */
   pipeline(number: string, head: string) {
-    const logTail = (check: Check) =>
+    return Effect.andThen(requireVerb(this.provider, 'threads.checks', 'reading a pipeline'), () =>
+      this.headChecks(number).pipe(
+        Effect.flatMap(page =>
+          Effect.forEach(
+            page.items.filter(check => (checkCommit(check.raw) ?? head) === head),
+            check => this.withLogTail(check)
+          )
+        )
+      )
+    )
+  }
+
+  /** The checks on commit `sha` that `wanted` takes, each failed CI job with the end of its log, as `pipeline` gives it. */
+  checksWithLogs(sha: string, wanted: (check: CheckRecord) => boolean) {
+    return Effect.andThen(requireVerb(this.provider, 'checks.list', 'reading checks'), () =>
+      this.wholeChecks(() => this.provider.checks.list(this.repo, sha)).pipe(
+        Effect.flatMap(page =>
+          Effect.forEach(
+            page.items.filter(check => wanted(toCheck(check))),
+            check => this.withLogTail(check),
+            { concurrency: 4 }
+          )
+        )
+      )
+    )
+  }
+
+  private withLogTail(check: Check) {
+    const logTail =
       check.state !== 'failure' || check.ref.type !== 'job' || !fullySupported(this.provider, 'ci.log')
         ? Effect.undefined
         : forgeCall(this.provider, 'read_job_log', false, () =>
@@ -724,22 +752,12 @@ export class ForgeClient {
             Effect.orElseSucceed(() => undefined)
           )
 
-    return Effect.andThen(requireVerb(this.provider, 'threads.checks', 'reading a pipeline'), () =>
-      this.headChecks(number).pipe(
-        Effect.flatMap(page =>
-          Effect.forEach(
-            page.items.filter(check => (checkCommit(check.raw) ?? head) === head),
-            check =>
-              Effect.map(logTail(check), tail => ({
-                name: check.name,
-                state: check.state,
-                ...(check.url === undefined ? undefined : { url: check.url }),
-                ...(tail === undefined ? undefined : { logTail: tail })
-              }))
-          )
-        )
-      )
-    )
+    return Effect.map(logTail, tail => ({
+      name: check.name,
+      state: check.state,
+      ...(check.url === undefined ? undefined : { url: check.url }),
+      ...(tail === undefined ? undefined : { logTail: tail })
+    }))
   }
 
   /** Runs the failed jobs of each pipeline at `head` again, and says how many pipelines that was. */

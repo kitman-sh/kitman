@@ -201,7 +201,10 @@ export type RunChangeRequests = {
   /** The revision the ChangeRequest merged as, as `merge` gives it; null while it is not merged. */
   readonly findMerge: (input: { readonly number: string }) => Effect.Effect<{ readonly revision: string } | null, Error>
   /** Whether its target lands through the forge's merge queue or merge trains, whether it is in it now, and if it is a draft. */
-  readonly mergeQueue: (input: { readonly number: string }) => Effect.Effect<MergeQueueState, Error>
+  readonly mergeQueue: (input: {
+    readonly number: string
+    readonly logs?: boolean
+  }) => Effect.Effect<MergeQueueState, Error>
   /** Puts it in the forge's merge queue at `head`, once; one already in it stays. */
   readonly enqueue: (input: { readonly number: string; readonly head: string }) => Effect.Effect<EnqueueOutcome, Error>
   readonly dequeue: (input: { readonly number: string }) => Effect.Effect<DequeueOutcome, Error>
@@ -265,6 +268,10 @@ export type MergeQueueState = {
     readonly at: string
     /** The checks that failed in the queue; left out where none did or they could not be read. */
     readonly failedChecks?: readonly string[]
+    /** Read with `logs`: those checks, each with the end of its log; left out where they could not be read. */
+    readonly failedJobs?: readonly PipelineJob[]
+    /** Read with `logs`: those of `failedChecks` that fail on the commit the queue built on too. */
+    readonly failedAhead?: readonly string[]
   }
 }
 
@@ -557,7 +564,7 @@ export class HostEffects extends Context.Service<
     /** Reads whether a ChangeRequest in the Run's Team lands through its forge's merge queue, and whether it is in it. */
     readonly mergeQueue: (
       lease: ProgramLease,
-      request: { readonly changeRequestId: string }
+      request: { readonly changeRequestId: string; readonly logs?: boolean }
     ) => Effect.Effect<MergeQueueState & { readonly readAt: string }, Error>
     /** Puts a ChangeRequest in the Run's Team in its forge's merge queue at `head`; repeated, it changes nothing. */
     readonly enqueue: (
@@ -1991,13 +1998,14 @@ export const HostEffectsLive = Layer.effect(
           // Without the forge's word its checks run, as they would have.
           Effect.catch(error => Effect.as(Effect.logWarning('gate_proof_unread', error.message), undefined))
         ),
-      mergeQueue: (lease, { changeRequestId }) =>
+      mergeQueue: (lease, { changeRequestId, logs }) =>
         Effect.gen(function* () {
           const target = yield* programs.hostEffectTarget(lease, { capability: 'read_change_request', changeRequestId })
           const readAt = (yield* currentDate).toISOString()
 
           const queue = yield* (yield* forges.changeRequests(target.repository)).mergeQueue({
-            number: target.changeRequestNumber
+            number: target.changeRequestNumber,
+            ...(logs === true ? { logs } : undefined)
           })
 
           return { ...queue, readAt }

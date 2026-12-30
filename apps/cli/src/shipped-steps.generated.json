@@ -689,6 +689,11 @@
       "exported": "steps.forgeRechecked"
     },
     {
+      "name": "queueFailureWeighed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.queueFailureWeighed"
+    },
+    {
       "name": "heldReady",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.heldReady"
@@ -772,6 +777,11 @@
       "name": "ciFixOverran",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.ciFixOverran"
+    },
+    {
+      "name": "queueFailureCleared",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.queueFailureCleared"
     },
     {
       "name": "reran",

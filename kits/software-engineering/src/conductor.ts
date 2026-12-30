@@ -367,6 +367,16 @@ const ciFixPrompt = (
   ].join('\n\n')
 }
 
+/** Asks for a fix of what failed in the forge's merge queue; `pipeline` has the queue's failed jobs, at the branch's head. */
+const queueFixPrompt = (pipeline: PipelineStatus, target: string) =>
+  [
+    `The merge queue of ${target} took this ChangeRequest out, though its own pipeline passes at ${pipeline.head}, which has ${target} merged in. The queue may run more than the branch's pipeline does. These jobs failed on the commit the queue tested, with the end of each log:`,
+    ...failedJobs(pipeline),
+    'Find what failed in the logs, and run that here, not a whole job. Where a log names no failure, look for what this branch changes that the job could fail on, and run that.',
+    `If it fails here and passes on \`origin/${target}\`, which Kitman fetched just before this Step (do not fetch), it is this branch's own failure: write or fix a test that shows it first, unless the failing test does, then fix it, and answer fixed. Kitman pushes what you leave.`,
+    `Otherwise nothing here is at fault, and Conductor queues the ChangeRequest again: change nothing, and say in summary what you ran and saw. Answer pre_existing when it fails on \`origin/${target}\` too, infrastructure when the machine stopped the job before its tests, and flaky for anything else, such as a test that passes here or a failure that came from another ChangeRequest in the queue.`
+  ].join('\n\n')
+
 const threadLine = (thread: ReviewThreads['threads'][number]) =>
   [
     `### Thread ${thread.id}${thread.path === undefined ? '' : ` on ${thread.path}${thread.line === undefined ? '' : `:${thread.line}`}`}`,
@@ -524,6 +534,8 @@ export const Conducting = Schema.Struct({
   baton: Schema.optional(Baton),
   /** Each head a train or the forge's merge queue threw out, newest last. */
   evictions: Schema.optionalKey(Schema.Array(Schema.Struct({ head: Schema.String, why: Schema.String }))),
+  /** The checks that failed in the forge's merge queue when it last threw the ChangeRequest out, until they are weighed. */
+  queueFailed: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The head the forge's merge queue last took out for a conflict, which is no eviction, and how often. */
   queueConflicts: Schema.optionalKey(HeadCount),
   /** The head the forge last would not put in its merge queue, and how often since it last did. */
@@ -653,7 +665,9 @@ export class CiFixDue extends Schema.TaggedClass<CiFixDue>()('CiFixDue', {
   handBack: Standing,
   rechecked: Schema.optionalKey(Schema.Boolean),
   failedAgain: Schema.optionalKey(Schema.Array(FailingCheck)),
-  stoppedAgain: Schema.optionalKey(RunnerStopped)
+  stoppedAgain: Schema.optionalKey(RunnerStopped),
+  /** The failure is the forge's merge queue's, whose failed jobs `pipeline` has: the branch's own pipeline passes. */
+  inQueue: Schema.optionalKey(Schema.Literal(true))
 }) {}
 
 /** A review found what blocks `head`: a head-fix round fixes it, or the hand-back carries it to Build. */
@@ -1875,13 +1889,14 @@ export const ciFixAimed = step('ciFixAimed', {
   payload: {
     charge: Charge,
     pipeline: PipelineStatus,
-    failedAgain: Schema.optional(Schema.Array(FailingCheck))
+    failedAgain: Schema.optional(Schema.Array(FailingCheck)),
+    inQueue: Schema.optionalKey(Schema.Literal(true))
   },
-  run: ({ charge, pipeline, failedAgain }) =>
+  run: ({ charge, pipeline, failedAgain, inQueue }) =>
     recorded(
       'ci-fix-target',
       charge.changeRequestId,
-      `Conductor's ci-fix at ${pipeline.head} fixes ${fixingWords(pipeline, failedAgain)}`
+      `Conductor's ci-fix at ${pipeline.head} fixes ${inQueue === true ? 'what failed in the merge queue: ' : ''}${fixingWords(pipeline, failedAgain)}`
     )
 })
 
@@ -1922,7 +1937,7 @@ export const ciFixOverran = step('ciFixOverran', {
 /**
  * Has the implementer fix a failing pipeline, after ruling out a flake and a target branch that fails the same check;
  * `failedAgain` names the checks Kitman found failing again at the head, so it rules out no flake,
- * and `stoppedAgain` those the Runner stopped there.
+ * and `stoppedAgain` those the Runner stopped there. With `inQueue` it fixes what failed in the forge's merge queue.
  */
 export const ciFixed = step('ciFixed', {
   payload: {
@@ -1930,12 +1945,16 @@ export const ciFixed = step('ciFixed', {
     pipeline: PipelineStatus,
     onTarget: OnTarget,
     failedAgain: Schema.optional(Schema.Array(FailingCheck)),
-    stoppedAgain: Schema.optional(RunnerStopped)
+    stoppedAgain: Schema.optional(RunnerStopped),
+    inQueue: Schema.optionalKey(Schema.Literal(true))
   },
   success: CiFix,
-  run: ({ target, pipeline, onTarget, failedAgain, stoppedAgain }) =>
+  run: ({ target, pipeline, onTarget, failedAgain, stoppedAgain, inQueue }) =>
     implementer('ci-fix', {
-      prompt: ciFixPrompt(pipeline, target, onTarget, failedAgain, stoppedAgain),
+      prompt:
+        inQueue === true
+          ? queueFixPrompt(pipeline, target)
+          : ciFixPrompt(pipeline, target, onTarget, failedAgain, stoppedAgain),
       output: CiFix,
       timeout: stepBudget
     })
@@ -3002,7 +3021,8 @@ const evictedOut = (charge: Charge, at: Conducting, head: string, why: string) =
       reason: `${head} was kept from landing in ${charge.target} again, though its own pipeline passes: ${why}`
     })
 
-  // Merging the target in shows what broke in the ChangeRequest's own pipeline, where a ci-fix can mend it.
+  // Merging the target in shows what broke in the ChangeRequest's own pipeline, where a ci-fix can mend it. What that
+  // pipeline does not show, `queueFailureWeighed` reads from the queue.
   return new Again({ at: { ...evicted, behind: true } })
 }
 
@@ -3298,6 +3318,82 @@ export const queueLooked = step('queueLooked', {
     })
 })
 
+/** Shows on the Run what Conductor does about a failure in the forge's merge queue. */
+const queueFailureShown = (title: string, text: string) =>
+  artifact('queue-failure', { kind: 'merge_queue_failure', title, text }).pipe(
+    Effect.catchTag('StepFailed', () => Effect.void)
+  )
+
+/**
+ * Weighs the checks that failed when the forge's merge queue threw the ChangeRequest out, once its own pipeline passes
+ * with the target merged in: `CiFixDue` for those that did not fail on what was ahead in the queue too. `Onward`, to
+ * queue it again, when each did, or when the forge gives no output of them.
+ */
+export const queueFailureWeighed = step('queueFailureWeighed', {
+  payload: { charge: Charge, at: Conducting, pipeline: PipelineStatus },
+  success: Schema.Union([Onward, CiFixDue, ...Ended]),
+  run: ({ charge, at: before, pipeline }) =>
+    Effect.gen(function* () {
+      const { changeRequestId, target } = charge
+      const { queueFailed: _, ...at } = before
+
+      const removed = yield* mergeQueue('failed', { changeRequestId, logs: true }).pipe(
+        Effect.map(queue => queue.removed),
+        Effect.catchTag('StepFailed', () => Effect.undefined)
+      )
+
+      const failed = removed?.failedJobs ?? []
+      const ahead = removed?.failedAhead ?? []
+      const own = failed.filter(job => !ahead.includes(job.name))
+
+      if (failed.length === 0) return new Onward({ at })
+
+      if (own.length === 0) {
+        yield* queueFailureShown(
+          `Queued again without a fix: what was ahead in the merge queue fails ${listed(ahead)} too`,
+          `The commit the merge queue of ${target} built this ChangeRequest on fails ${listed(ahead)} as well, so the failure is not its own.`
+        )
+
+        return new Onward({ at })
+      }
+
+      const { runnerChecks: _checks, ...read } = pipeline
+      const inQueue = { ...read, status: 'failed' as const, jobs: own }
+      const failing = fixingWords(inQueue, undefined)
+
+      yield* queueFailureShown(
+        `Fixing what failed in the merge queue: ${listed(own.map(job => job.name))}`,
+        `Its own pipeline passes at ${pipeline.head}. Failed in the merge queue of ${target}: ${failing}.`
+      )
+
+      return new CiFixDue({
+        // The fix takes a while, so the next Run waiting merges first.
+        at: yield* passTurn(at),
+        pipeline: inQueue,
+        onTarget: { failed: [], passed: [] },
+        handBack: {
+          reason: `The merge queue of ${target} took it out, and what failed there is not fixed: ${listed(own.map(job => job.name))}`,
+          open: failedJobs(inQueue).join('\n\n')
+        },
+        inQueue: true
+      })
+    })
+})
+
+/** Has the ChangeRequest queued again after an agent found nothing here at fault for what failed in the merge queue. */
+export const queueFailureCleared = step('queueFailureCleared', {
+  payload: { at: Conducting, pipeline: PipelineStatus, summary: Schema.String },
+  success: Again,
+  run: ({ at, pipeline, summary }) =>
+    Effect.as(
+      queueFailureShown(
+        `Queued again without a fix: ${listed(failingJobs(pipeline))} failed in the merge queue, and nothing here is at fault`,
+        summary
+      ),
+      new Again({ at })
+    )
+})
+
 /** Takes the ChangeRequest out of the forge's merge queue; `refused` when the forge does not. */
 const takenFromQueue = (changeRequestId: string) =>
   dequeueChangeRequest('dequeue', { changeRequestId }).pipe(
@@ -3415,7 +3511,9 @@ export const queueLanded = step('queueLanded', {
             // The queue got past any conflict to throw it out for something else.
             const { queueConflicts: _, ...evicted } = at
 
-            return evictedOut(charge, evicted, head, why)
+            const failed = found.failedChecks ?? []
+
+            return evictedOut(charge, failed.length === 0 ? evicted : { ...evicted, queueFailed: failed }, head, why)
           }
         }
       }
@@ -4079,18 +4177,26 @@ export const looked = step('looked', {
         return yield* caughtUp({ charge, at: catching, head, targetHead }).pipe(endedOn(charge, catching))
       }
 
+      // Before a review, as a fix makes a new head to review.
+      const weighed =
+        replied.at.queueFailed === undefined
+          ? new Onward({ at: replied.at })
+          : yield* queueFailureWeighed({ charge, at: replied.at, pipeline }).pipe(endedOn(charge, replied.at))
+
+      if (weighed._tag !== 'Onward') return weighed
+
       // Its own review approved a head only while this read still shows the approval: a request for changes takes it
       // back.
       const approvedBefore =
         shownApproved ||
-        (replied.at.reviewedHeads.includes(head) &&
-          (latestPipeline.approved === head || unranOf(replied.at, head) !== undefined))
+        (weighed.at.reviewedHeads.includes(head) &&
+          (latestPipeline.approved === head || unranOf(weighed.at, head) !== undefined))
 
       const files =
-        replied.at.unreviewed === undefined
-          ? new Onward({ at: replied.at })
-          : yield* filesReviewed({ charge, at: replied.at, pipeline, files: replied.at.unreviewed }).pipe(
-              endedOn(charge, replied.at)
+        weighed.at.unreviewed === undefined
+          ? new Onward({ at: weighed.at })
+          : yield* filesReviewed({ charge, at: weighed.at, pipeline, files: weighed.at.unreviewed }).pipe(
+              endedOn(charge, weighed.at)
             )
 
       if (files._tag !== 'Onward' && files._tag !== 'Passed') return files
@@ -4293,7 +4399,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Conducting => {
  */
 export default defineLoop({
   id: 'conductor',
-  version: '3.5.0',
+  version: '3.6.0',
   intent: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [
@@ -4409,6 +4515,7 @@ export default defineLoop({
         if (look._tag === 'CiFixDue' && look.rechecked === true) recheckedHeads.add(look.pipeline.head)
         else if (
           look._tag === 'CiFixDue' &&
+          look.inQueue !== true &&
           failingOnRunner(look.pipeline) &&
           !recheckedHeads.has(look.pipeline.head) &&
           !(look.at.recheckedHeads ?? []).includes(look.pipeline.head)
@@ -4447,7 +4554,9 @@ export default defineLoop({
               limit: limits[kind],
               standing:
                 look._tag === 'CiFixDue'
-                  ? `the failing pipeline at ${look.pipeline.head}`
+                  ? look.inQueue === true
+                    ? `what failed in the merge queue of ${charge.target}: ${listed(failingJobs(look.pipeline))}`
+                    : `the failing pipeline at ${look.pipeline.head}`
                   : look.findings
                       .filter(isBlocking)
                       .map(finding => finding.id)
@@ -4488,18 +4597,20 @@ export default defineLoop({
           continue
         }
 
-        const { at, pipeline, onTarget }: CiFixDue = look
+        const { at, pipeline, onTarget, inQueue }: CiFixDue = look
+        const ofQueue: { readonly inQueue?: true } = inQueue === true ? { inQueue } : {}
 
         ciFixRuns++
 
-        yield* ciFixAimed({ charge, pipeline, failedAgain })
+        yield* ciFixAimed({ charge, pipeline, failedAgain, ...ofQueue })
 
         const fixed: typeof CiFix.Type | Ended = yield* ciFixed({
           target: charge.target,
           pipeline,
           onTarget,
           failedAgain,
-          stoppedAgain
+          stoppedAgain,
+          ...ofQueue
         }).pipe(
           Effect.catchIf(ranPastBudget, error =>
             ciFixOverran({ charge, at, pipeline, failedAgain, step: error.step, time: error.time })
@@ -4516,7 +4627,16 @@ export default defineLoop({
         // nothing.
         if (fixed.verdict === 'fixed') {
           rounds = withCount(rounds, 'ci-fix', rounds['ci-fix'] + 1)
-          next = new Again({ at: { ...at, fixedFrom: { head: pipeline.head, changed: true, looks: 0 } } })
+
+          // What failed in the queue most likely showed in the branch's own pipeline, and is fixed with it.
+          const { queueFailed: _, ...mended } = at
+
+          next = new Again({ at: { ...mended, fixedFrom: { head: pipeline.head, changed: true, looks: 0 } } })
+          continue
+        }
+
+        if (inQueue === true) {
+          next = yield* queueFailureCleared({ at, pipeline, summary: fixed.summary }).pipe(endedOn(charge, at))
           continue
         }
 

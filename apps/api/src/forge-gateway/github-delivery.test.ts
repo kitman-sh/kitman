@@ -714,13 +714,19 @@ describe('DeliveryForge on GitHub', () => {
     })
   )
 
-  const thrownOut = (checks: Answer) => {
+  /** Thrown out after `checks` on the queue's commit, built on `A`, whose own checks are `ahead`. */
+  const thrownOut = (checks: Answer, ahead?: Answer) => {
     const queueCommit = 'c'.repeat(40)
 
     return github(request => {
       if (ends(request, '/pulls/7')) return pullRequest({ node_id: 'PR_node_7' })
 
       if (request.url.pathname.endsWith(`/commits/${queueCommit}/check-runs`)) return checks
+
+      if (request.url.pathname.endsWith(`/commits/${A}/check-runs`)) return ahead
+
+      if (ends(request, `/commits/${queueCommit}`))
+        return { sha: queueCommit, commit: { message: 'Merge' }, parents: [{ sha: A }, { sha: B }] }
 
       if (!ends(request, '/graphql')) return undefined
       const query = text(request.body.query)
@@ -770,6 +776,62 @@ describe('DeliveryForge on GitHub', () => {
         draft: false,
         removed: { reason: 'failed_checks', at: '2026-12-25T16:10:41Z', failedChecks: ['platform'] }
       })
+    })
+  )
+
+  const checkRun = (id: number, name: string, conclusion: string, sha: string) => ({
+    id,
+    name,
+    status: 'completed',
+    conclusion,
+    head_sha: sha,
+    html_url: `https://github.test/runs/${id}`
+  })
+
+  it.effect(
+    'gives the failed jobs of the queue, and which of them fail on the commit it built on too, when asked',
+    () =>
+      Effect.gen(function* () {
+        const queueCommit = 'c'.repeat(40)
+
+        const { forge } = thrownOut(
+          {
+            total_count: 3,
+            check_runs: [
+              checkRun(1, 'tests (3)', 'failure', queueCommit),
+              checkRun(2, 'lint', 'failure', queueCommit),
+              checkRun(3, 'images', 'cancelled', queueCommit)
+            ]
+          },
+          {
+            total_count: 2,
+            check_runs: [checkRun(4, 'tests (3)', 'success', A), checkRun(5, 'lint', 'failure', A)]
+          }
+        )
+
+        const { removed } = { removed: undefined, ...(yield* mergeQueueOn(forge, '7', true)) }
+
+        expect(removed).toMatchObject({
+          failedChecks: ['tests (3)', 'lint'],
+          failedJobs: [
+            { name: 'tests (3)', status: 'failed' },
+            { name: 'lint', status: 'failed' }
+          ],
+          failedAhead: ['lint']
+        })
+      })
+  )
+
+  it.effect('names no check as failing ahead when the commit the queue built on cannot be read', () =>
+    Effect.gen(function* () {
+      const { forge } = thrownOut({
+        total_count: 1,
+        check_runs: [checkRun(1, 'tests (3)', 'failure', 'c'.repeat(40))]
+      })
+
+      const { removed } = { removed: undefined, ...(yield* mergeQueueOn(forge, '7', true)) }
+
+      expect(removed).toMatchObject({ failedJobs: [{ name: 'tests (3)' }], failedAhead: [] })
     })
   )
 

@@ -1383,6 +1383,113 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     expect(names(run)).toContain('looked#2/caughtUp/level/sync')
   })
 
+  describe('when its own pipeline passes with the target merged in, after checks failed in the queue', () => {
+    const removed = { ...thrownOut.removed, failedChecks: ['tests (3)', 'gate'] }
+
+    const failedJobs = [
+      { name: 'tests (3)', status: 'failed' as const, logTail: ' FAIL  src/services.test.ts > lists each field' },
+      { name: 'gate', status: 'failed' as const, logTail: 'A job it needs failed' }
+    ]
+
+    const weighed = 'looked#3/queueFailureWeighed'
+    const relanding = 'looked#4/mergedOnTurn/queueLanded'
+
+    /** Thrown out once for failed checks, of which a read with their logs gives `logged`. */
+    const failedInQueue = (
+      logged: { readonly failedJobs?: typeof failedJobs; readonly failedAhead?: readonly string[] },
+      script: Partial<Parameters<typeof conducting>[1]> = {}
+    ) =>
+      conducting(own, {
+        ...script,
+        hostSteps: {
+          [queue]: available,
+          [`${landing}/queueLooked/queue`]: { ...available, removed },
+          [`${weighed}/failed`]: { ...available, removed: { ...removed, ...logged } },
+          'looked#3/mergedOnTurn/queue': available,
+          'looked#4/mergedOnTurn/queue': available,
+          ...script.hostSteps
+        },
+        outputs: { ...twice, ...script.outputs }
+      })
+
+    const enqueued = (run: Awaited<ReturnType<typeof conducting>>) =>
+      run.hostRequests.filter(({ kind }) => kind === 'enqueue_change_request').length
+
+    const titles = (run: Awaited<ReturnType<typeof conducting>>) => run.artifacts.map(({ title }) => title)
+
+    it('has an agent fix what failed there, from its output, before it queues it again', async () => {
+      const mended = readyAt(sha('5'))
+
+      const run = await failedInQueue(
+        { failedJobs, failedAhead: ['gate'] },
+        {
+          reads: [readyAt(own.head), readyAt(own.head), readyAt(own.head), mended],
+          outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Lists the field' } },
+          events: { [`${relanding}/queueLooked/moved`]: closed }
+        }
+      )
+
+      const prompt = run.agentLaunches.find(({ step }) => step === 'ciFixed/ci-fix')?.prompt
+
+      expect(prompt).toContain('src/services.test.ts > lists each field')
+      expect(prompt).not.toContain('A job it needs failed')
+      expect(names(run).indexOf('ciFixed/ci-fix')).toBeLessThan(names(run).indexOf(`${relanding}/enqueue`))
+      expect(titles(run)).toContain('Fixing what failed in the merge queue: tests (3)')
+      expect(run.output).toMatchObject({ status: 'merged', fixRounds: 1 })
+    })
+
+    it('queues it again as it is when the agent finds nothing here at fault', async () => {
+      const run = await failedInQueue(
+        { failedJobs, failedAhead: [] },
+        {
+          outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'It passes here' } },
+          events: { [`${relanding}/queueLooked/moved`]: closed }
+        }
+      )
+
+      expect(enqueued(run)).toBe(2)
+      expect(titles(run)).toContain(
+        'Queued again without a fix: tests (3), gate failed in the merge queue, and nothing here is at fault'
+      )
+      expect(run.output).toMatchObject({ status: 'merged', fixRounds: 0 })
+    })
+
+    it('starts no fix when what was ahead in the queue fails the same checks', async () => {
+      const run = await failedInQueue(
+        { failedJobs, failedAhead: ['tests (3)', 'gate'] },
+        { events: { 'looked#3/mergedOnTurn/queueLanded/queueLooked/moved': closed } }
+      )
+
+      expect(names(run)).not.toContain('ciFixed')
+      expect(enqueued(run)).toBe(2)
+      expect(titles(run)).toContain(
+        'Queued again without a fix: what was ahead in the merge queue fails tests (3), gate too'
+      )
+      expect(run.output).toMatchObject({ status: 'merged' })
+    })
+
+    it('starts no fix where the forge gives no output of the queue', async () => {
+      const run = await failedInQueue({}, { events: { 'looked#3/mergedOnTurn/queueLanded/queueLooked/moved': closed } })
+
+      expect(names(run)).not.toContain('ciFixed')
+      expect(enqueued(run)).toBe(2)
+      expect(run.output).toMatchObject({ status: 'merged' })
+    })
+
+    it('stops for a person when it is thrown out again at a head the agent left as it was', async () => {
+      const run = await failedInQueue(
+        { failedJobs },
+        {
+          hostSteps: { [`${relanding}/queueLooked/queue`]: { ...available, removed } },
+          outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'It passes here' } }
+        }
+      )
+
+      expect(names(run).filter(name => name === 'ciFixed/ci-fix')).toHaveLength(1)
+      expect(run.output).toMatchObject({ status: 'needs_you', reason: expect.stringContaining('tests (3), gate') })
+    })
+  })
+
   it('acts on a removal no Event told it of at its next read of the queue, without waiting for a close', async () => {
     const run = await conducting(own, {
       hostSteps: {
@@ -1599,7 +1706,7 @@ describe("Conductor where the target lands through the forge's merge queue", () 
       synced,
       woken
     }: {
-      readonly queueRead?: () => MergeQueue
+      readonly queueRead?: () => Omit<MergeQueue, 'removed'>
       readonly enqueued: () => NonNullable<Script['hostSteps']>[string]
       readonly synced: () => NonNullable<Script['outputs']>[string]
       readonly woken: (step: string) => typeof mergedAnother | ReturnType<typeof dequeued> | undefined

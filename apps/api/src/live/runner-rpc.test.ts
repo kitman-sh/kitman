@@ -858,8 +858,8 @@ describe('Runner RPC group', () => {
             }
           },
           mergeQueue: {
-            request: { changeRequestId: 'cr-1' },
-            reaches: ['mergeQueue', { changeRequestId: 'cr-1' }],
+            request: { changeRequestId: 'cr-1', logs: true },
+            reaches: ['mergeQueue', { changeRequestId: 'cr-1', logs: true }],
             answer: {
               available: true,
               queued: false,
