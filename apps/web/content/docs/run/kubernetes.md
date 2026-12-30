@@ -63,7 +63,7 @@ kubectl -n kitman create secret generic kitman-agent-keys --from-literal=ANTHROP
 ```
 
 > [!WARNING]
-> A Team uses API keys. A Claude subscription is one person's, so its login is only for a cluster of your own. Agents in virtual machines take no subscription login yet.
+> A Team uses API keys. A Claude subscription is one person's, so its login is only for a personal Runner of your own.
 
 Agents also need a Kitman that is served over HTTPS.
 
@@ -124,6 +124,30 @@ A pod sends each code only once. It never tries one that Kitman refused again.
 The Runner, the program that runs its virtual machines and the one that decides what they reach are separate. When one stops, the pod starts that one again, and the others go on.
 
 Delete a pod, and its replacement is the same Runner. Delete its volume, and that Runner is gone for good: take it away on its page, and give the pod's number a new code.
+
+## Update Runners
+
+The StatefulSet uses `OnDelete`, so changing its image replaces no pod until that pod has drained and been deleted. Update one pod at a time, so the others keep taking work meanwhile.
+
+1. Set the new image on the StatefulSet:
+
+   ```sh
+   kubectl -n kitman set image statefulset/kitman-runner runner=ghcr.io/kitman-sh/runner:<version>
+   ```
+
+2. Drain the Runner and delete its pod once it has stopped:
+
+   ```sh
+   kitman runner drain <runner> && kubectl -n kitman delete pod kitman-runner-0
+   ```
+
+The Runner stops taking new work, finishes the Runs in flight, ends its Environments, tells Kitman it stopped, and exits so the pod ends. `kubectl delete pod` starts the new pod from the new image on the same volume, with the same Runner identity and snapshots.
+
+Pass `--no-wait` to `kitman runner drain` to start the drain and return at once. While it drains, the Runner shows as **Draining to update** on the Runners page and in `kitman runner show <runner>`.
+
+After the drain finishes, the container exits with code `0`. Until you run `kubectl delete pod`, Kubernetes may restart it and show `CrashLoopBackOff`. Each restart exits with code `0` at once. The pod never becomes Ready and never claims new work.
+
+Repeat step 2 for each remaining pod (`kitman-runner-1`, and so on).
 
 ## Fewer Runners
 

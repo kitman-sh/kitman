@@ -471,6 +471,19 @@ export {
   ReleaseBacklogStep,
   ReleaseBacklogRequest,
   BacklogReleased,
+  deleteBranch,
+  DeleteBranchRequest,
+  DeleteBranchResult,
+  DeleteBranchStep,
+  runTelemetry,
+  RunTelemetryRequest,
+  RunTelemetryResult,
+  RunTelemetryStep,
+  comparisonTasks,
+  ComparisonTask,
+  ComparisonTasksRequest,
+  ComparisonTasksResult,
+  ComparisonTasksStep,
   TranscriptPoint,
   transcripts,
   TranscriptsRequest,
@@ -576,6 +589,8 @@ export {
 export { capture, captureBaseline, CaptureResult } from './capture'
 
 export { ProfileChange, profileChange } from './profile-change'
+
+export { releaseBuild, ReleaseBuild } from './release-build'
 
 export { command, CommandResult } from './command'
 

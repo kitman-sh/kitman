@@ -152,7 +152,7 @@ const WorkspaceServiceAppLive = WorkspaceServiceLive.pipe(
 )
 
 const FeedbackForwarderAppLive = FeedbackForwarderFromConfig.pipe(
-  Layer.provide(Layer.merge(ApplicationDbLive, FetchHttpClient.layer))
+  Layer.provide(Layer.merge(NotifyingDbLive, FetchHttpClient.layer))
 )
 
 const KitmanFeedbackServiceAppLive = KitmanFeedbackServiceLive.pipe(

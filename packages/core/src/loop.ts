@@ -21,7 +21,7 @@ import { ShownRunEvent } from './run-event'
 import { WaitingOn } from './waiting-on'
 import { ClaimRanks } from './run-queue'
 import { AttemptTokens, TokenTotal, TokenUsage } from './tokens'
-import { redactCredentialText } from './redaction'
+import { durableSurfaceRefusal, redactCredentialText, scanDurableSurface } from './redaction'
 import { storableText } from './json'
 import { needsDecisionReason } from './needs-decision'
 import { RunOutline } from './run-outline'
@@ -329,9 +329,56 @@ export const LoopSafeText = Schema.String.check(
   )
 )
 
-/** A Question's recommendation as its default, when it can be stored as one: a default must be LoopSafeText. */
+/**
+ * Why a Question's option, description or answer cannot be kept under the same rule as an Output, naming the offending
+ * part and rule without echoing its value; undefined when clean.
+ */
+export const questionTextProblem = (value: string, path = 'answer'): string | undefined =>
+  durableSurfaceRefusal(value, path, { maxTextLength: loopSafeTextMaxLength })
+
+/**
+ * Why a Question's options cannot be asked under the same rule as an Output, naming the offending option (and
+ * description, if any) without echoing its value; undefined when clean.
+ */
+export const questionOptionsProblem = (
+  options: readonly (string | { readonly value: string; readonly description?: string })[]
+): string | undefined => {
+  const findings = options.flatMap((option, index) => {
+    if (RuntimeType.isString(option)) {
+      const problem = questionTextProblem(option, `options[${index}]`)
+
+      return problem === undefined ? [] : [problem]
+    }
+
+    const valueProblem = questionTextProblem(option.value, `options[${index}].value`)
+
+    const descriptionProblem =
+      option.description === undefined
+        ? undefined
+        : questionTextProblem(option.description, `options[${index}].description`)
+
+    return [valueProblem, descriptionProblem].filter(problem => problem !== undefined)
+  })
+
+  return findings.length === 0 ? undefined : findings.slice(0, 5).join('; ')
+}
+
+/** Whether a Question's answer or default passes the same credential and URL rule as an Output. */
+export const isQuestionSafeText = (value: string): boolean =>
+  value.length <= loopSafeTextMaxLength &&
+  scanDurableSurface(value, 'answer', { maxTextLength: loopSafeTextMaxLength }).clean
+
+/** Prose for a Question's answer, held to the same rule as an Output and options. */
+const QuestionAnswerText = Schema.String.check(
+  Schema.isMaxLength(loopSafeTextMaxLength),
+  Schema.makeFilter<string>(value => questionTextProblem(value, 'answer') ?? true, {
+    toJsonSchema: () => ({})
+  })
+)
+
+/** A Question's recommendation as its default, when it can be stored as one: held to the same rule as an Output. */
 export const recommendedDefault = (recommended: string | undefined) =>
-  recommended !== undefined && Schema.is(LoopSafeText)(recommended) ? recommended : undefined
+  recommended !== undefined && isQuestionSafeText(recommended) ? recommended : undefined
 
 /** Whether an answer can be stored and shown as a Question's answer is. */
 export const isLoopSafeText = Schema.is(LoopSafeText)
@@ -1339,7 +1386,7 @@ export const QuestionEvidence = Schema.Struct({
 export type QuestionEvidence = (typeof QuestionEvidence)['Type']
 
 export const QuestionAnswer = Schema.Struct({
-  value: LoopSafeText,
+  value: QuestionText,
   /** Set when `value` is the id of an option the asker drafted in the conversation. */
   drafted: Schema.optionalKey(DraftedAnswer),
   /** Left out when the Run took the Question's default or full-auto answer, or its `unanswered` rule applied. */
@@ -1445,7 +1492,7 @@ export const Question = Schema.Struct({
   /** The operation Kitman refused its Step attempt, which made it human-only. */
   refusedOperation: Schema.optionalKey(Schema.String),
   /** What the Run takes when nobody answers: at once when it is unattended, else at `defaultAt`. */
-  default: Schema.optionalKey(LoopSafeText),
+  default: Schema.optionalKey(QuestionText),
   defaultAt: Schema.optionalKey(Timestamp),
   responderPolicy: QuestionResponderPolicy,
   /** A PM asked it, of this kind, recommending this for this reason. */
@@ -1521,7 +1568,7 @@ export const StepOutputSubmissionResult = Schema.Union([
 export type StepOutputSubmissionResult = (typeof StepOutputSubmissionResult)['Type']
 
 export const QuestionAnswerCreate = Schema.Struct({
-  value: LoopSafeText,
+  value: QuestionAnswerText,
   idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
 
@@ -1909,6 +1956,19 @@ export const RunHeader = Schema.Struct({
 
 export type RunHeader = (typeof RunHeader)['Type']
 
+/** What a deploy command printed when it failed, redacted of Secrets and credentials. */
+export const RunDeployFailure = Schema.Struct({
+  id: Id,
+  step: Schema.String,
+  status: Schema.Literals(['failed', 'rolled_back', 'rollback_failed', 'export_failed']),
+  exitCode: Schema.optionalKey(Schema.Int),
+  outputTail: Schema.String,
+  logFileId: Schema.optionalKey(Schema.String),
+  recordedAt: Timestamp
+})
+
+export type RunDeployFailure = (typeof RunDeployFailure)['Type']
+
 export const RunShow = Schema.Struct({
   run: Run,
   header: RunHeader,
@@ -1953,6 +2013,8 @@ export const RunShow = Schema.Struct({
   evidence: Schema.Array(RunEvidence),
   /** The checks of the Run's `verify` Steps a Runner ended as stalled, oldest first; missing when none stalled. */
   stalledChecks: Schema.optionalKey(Schema.Array(RunCheckStall)),
+  /** The redacted output tails of deploy commands that failed, oldest first; missing when none failed. */
+  failedDeploys: Schema.optionalKey(Schema.Array(RunDeployFailure)),
   steers: Schema.Array(RunSteer),
   waiting: Schema.Array(RunWaiting),
   /** Every Closure, newest first; the first is the Run's. */
@@ -2168,7 +2230,7 @@ export const RunWaitResult = Schema.Struct({
 export type RunWaitResult = (typeof RunWaitResult)['Type']
 
 export const RunAnswer = Schema.Struct({
-  value: LoopSafeText,
+  value: QuestionAnswerText,
   /** The Question's Step name; needed only while several are open. */
   question: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))

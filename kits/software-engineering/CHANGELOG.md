@@ -120,6 +120,8 @@ What changes for a Kit that forks or imports these Loops.
 
 ### Fixed
 
+- **`pm-mission` gives its agent what Kitman recorded of a failed Release**, where its prompt told it to read a journal and Deploys no tool of its Step served. The prompt now says how the Release Run and each Deploy that did not succeed ended and why, and points to the standing orders in the brief. Kitman also counts a failed Release as superseded once each Deploy Target it has left runs a later Release of its repository, so the PM asks nothing about it. A `testLoop` script of a failed Deploy gains `deploy_result:<key>:<runId>` before `judgeRelease:<key>`.
+
 - **Conductor tells time waited on a person from time its agent worked**, as Conductor 3.4.1. When a fix runs past its budget after its agent asked a Question, the reason and the Task's note give both, such as `an agent fixing it for 3 minutes and waiting on a person for 42 minutes`, and time it waited on answers from no person, such as the PM's, on its own. A human-only Question stops the budget's clock, so it stays open until a person answers it. A `testLoop` script gives such a failure with `scriptedOverrun`.
 
 - **Errand no longer calls work a feature because it waited on an answer**, as Errand 2.2.1. An errand that runs past its hour with its agent at work for less than half of it ends `blocked`, saying how long it worked and how long it waited; any other still ends `too_big`, and gives these times when it waited.

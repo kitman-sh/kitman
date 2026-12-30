@@ -304,6 +304,8 @@ export * from './build-platform'
 
 export * from './registry-connection'
 
+export * from './build-digests'
+
 export * from './kit'
 
 export * from './kit-install'

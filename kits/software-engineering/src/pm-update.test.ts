@@ -178,6 +178,63 @@ describe('a Mission Update on a change of health', () => {
     expect(updates(ran.journal.activities)[0]?.[1]).toBe('First health reported, on track: no Task is parked.')
   })
 
+  it('is at risk and names a Task needing a person even when the Mission was already at risk for being parked', async () => {
+    const host = missionHost({
+      reported: { updateId: 'update-0', health: 'at_risk' },
+      parked
+    })
+
+    const nextStanding = {
+      ...host.facts,
+      needingPerson: [{ id: 'task-1', key: 'KIT-1', reason: 'Feedback is not configured on this control plane' }]
+    }
+
+    const ran = await run(host, {
+      recordedEvents: [leadChanged(101), leadChanged(102), completed],
+      activities: {
+        ...host.activities,
+        missionStanding: {
+          run: () => Effect.sync(() => ({ ...nextStanding, reported: { updateId: 'update-0', health: 'at_risk' } }))
+        }
+      }
+    })
+
+    const first = updates(ran.journal.activities)[0]
+
+    expect(first?.[1]).toContain('KIT-1 needs a person: its Kitman Feedback could not be delivered')
+    // Not drafted a second time for the same Task on leadChanged(102).
+    expect([...host.drafts.keys()]).toEqual(['101:mission.lead_changed', '900:mission.completed'])
+  })
+
+  it('names a Task needing a person when the Mission is already off track past its target date', async () => {
+    const host = missionHost({
+      reported: { updateId: 'update-0', health: 'off_track' },
+      targetDate: '2026-12-20',
+      at: '2026-12-24T08:00:00.000Z'
+    })
+
+    const nextStanding = {
+      ...host.facts,
+      needingPerson: [{ id: 'task-1', key: 'KIT-1', reason: 'Feedback is not configured on this control plane' }]
+    }
+
+    const ran = await run(host, {
+      recordedEvents: [leadChanged(101), leadChanged(102), completed],
+      activities: {
+        ...host.activities,
+        missionStanding: {
+          run: () => Effect.sync(() => ({ ...nextStanding, reported: { updateId: 'update-0', health: 'off_track' } }))
+        }
+      }
+    })
+
+    const first = updates(ran.journal.activities)[0]
+
+    expect(first?.[1]).toContain('Health remains off track')
+    expect(first?.[1]).toContain('KIT-1 needs a person: its Kitman Feedback could not be delivered')
+    expect([...host.drafts.keys()]).toEqual(['101:mission.lead_changed', '900:mission.completed'])
+  })
+
   it('is tried again at the next Event when Kitman refused it, journaling the refusal once and writing it once', async () => {
     const host = missionHost({ reported: onTrack, parked })
 

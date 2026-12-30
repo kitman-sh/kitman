@@ -92,16 +92,65 @@ describe('deployFilesAt', () => {
         forgeOf({
           'kitman.config.ts': config("{ extends: ['./base'] }"),
           'base/kitman.config.ts': config("{ commands: { deploy: { command: 'make deploy', files: ['Makefile'] } } }"),
-          Makefile: 'deploy:'
+          'base/Makefile': 'deploy:'
         })
       )
 
       expect(files).toEqual([
         { path: '.kitman/deploy', status: 'absent' },
-        read('Makefile'),
+        read('base/Makefile'),
         read('base/kitman.config.ts'),
         read('kitman.config.ts')
       ])
+    })
+  )
+
+  it.live(
+    'resolves inherited deploy directory and files from a non-root consumer config without doubling prefixes',
+    () =>
+      Effect.gen(function* () {
+        const files = yield* deployFiles(
+          forgeOf({
+            'apps/web/kitman.config.ts': config("{ extends: ['../shared/kitman.config.ts'] }"),
+            'apps/web/.kitman/deploy': '#!/bin/sh',
+            'apps/shared/kitman.config.ts': config(
+              "{ commands: { deploy: { command: './.kitman/deploy', directory: 'ops', files: ['chart.yaml', '../../infra/common.yaml'] } } }"
+            ),
+            'apps/shared/ops/.kitman/deploy': '#!/bin/sh',
+            'apps/shared/chart.yaml': 'name: web',
+            'infra/common.yaml': 'common: true'
+          }),
+          'apps/web'
+        )
+
+        expect(files).toEqual([
+          read('apps/shared/chart.yaml'),
+          read('apps/shared/kitman.config.ts'),
+          read('apps/shared/ops/.kitman/deploy'),
+          read('apps/web/.kitman/deploy'),
+          read('apps/web/kitman.config.ts'),
+          read('infra/common.yaml')
+        ])
+      })
+  )
+
+  it.live('leaves a non-root consumer config unread when an extended config deploy path escapes the repository', () =>
+    Effect.gen(function* () {
+      const files = yield* deployFiles(
+        forgeOf({
+          'apps/web/kitman.config.ts': config("{ extends: ['../shared/kitman.config.ts'] }"),
+          'apps/shared/kitman.config.ts': config(
+            "{ commands: { deploy: { command: './go', files: ['../../../outside'] } } }"
+          )
+        }),
+        'apps/web'
+      )
+
+      expect(files).toContainEqual({
+        path: 'apps/web/kitman.config.ts',
+        status: 'unread',
+        reason: 'apps/shared/kitman.config.ts: commands.deploy.files[0]: ../../../outside leads outside the checkout'
+      })
     })
   )
 

@@ -274,7 +274,7 @@ import {
 import { noVmForImageBuild, type VmHold } from './image-build-vm'
 import { runRunnerSupervisor } from './runner-supervisor'
 import { takeWorkerEnvironment, type WorkerHeld } from './runner-supervisor-ipc'
-import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
+import { holdsUpdateDrain, RequiredRetryAfter, RunnerDrained, type RunnerUpdated, runnerUpdater } from './runner-update'
 
 import {
   acceptedDeploys,
@@ -354,15 +354,19 @@ import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
 import { claudeKeyVariable } from '@kitman/agent-runtime/env'
 import { harnessKeysIn } from '@kitman/agent-runtime/harness-keys'
-import { runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
+import { hasRunnerLogin, runnerLoginFile, runnerLoginTexts, runnerWaysInVm } from '@kitman/agent-runtime/runner-logins'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
-import { environmentLostIn, type StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
+import type { EnvironmentSnapshots } from '@kitman/agent-runtime/environment-snapshots'
+import {
+  environmentLostIn,
+  stepOfferedSnapshots,
+  type StepEnvironments
+} from '@kitman/agent-runtime/environment/step-environment'
 import type { CheckEnvironmentLost } from '@kitman/agent-runtime/environment-shell'
 import { reservedSecretRefusal } from '@kitman/agent-runtime/reserved-secrets'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
 import type { KitWorkUnit, ProgramSandbox } from '@kitman/agent-runtime/program-process'
 import type { LocalVerificationQueueServer } from '@kitman/agent-runtime/local-verification-queue'
-import { runnerLoginTexts } from '@kitman/agent-runtime/runner-logins'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
 import { scaffoldKit } from './scaffold'
@@ -570,6 +574,7 @@ export type CommandFlags = {
   out?: string
   once?: boolean
   drain?: boolean
+  noWait?: boolean
   force?: boolean
   allowReadinessRepair?: boolean
   fixFlowAction?: FixFlowRecoveryAction
@@ -803,6 +808,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--include-descendants') flags.includeDescendants = true
     else if (arg === '--once') flags.once = true
     else if (arg === '--drain') flags.drain = true
+    else if (group === 'runner' && action === 'drain' && arg === '--no-wait') flags.noWait = true
     else if (group === 'runner' && action === 'remove' && arg === '--force') flags.force = true
     else if (arg === '--allow-readiness-repair') flags.allowReadinessRepair = true
     else if (arg === '--yes' || arg === '-y') flags.yes = true
@@ -3066,6 +3072,61 @@ function runnerCommand(args: readonly string[]) {
       return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
     }
 
+    if (command.action === 'drain') {
+      const runner = yield* resolveRunnerForCommand(
+        client,
+        workspaceId,
+        command.flags.runnerId ?? requiredArg(command, 'Runner')
+      )
+
+      const before = yield* client.listRunnerReplicas(runner.id)
+
+      const liveReplicaIds = before.items
+        .filter(replica => replica.status === 'active' || replica.status === 'draining')
+        .map(replica => replica.id)
+
+      const drained = yield* client.drainRunner(runner.id)
+
+      if (command.flags.noWait === true || (liveReplicaIds.length === 0 && runner.state.kind === 'offline')) {
+        const status = liveReplicaIds.length === 0 && runner.state.kind === 'offline' ? 'offline' : 'draining'
+
+        if (command.flags.json)
+          return yield* printJson({ id: runner.id, name: runner.name, version: drained.version, status })
+
+        return yield* Console.log(
+          status === 'offline'
+            ? `${runner.name} is already offline; delete its pod to replace it.`
+            : `Draining ${runner.name} (to ${drained.version}). It takes no new work and stops once its work in flight ends.`
+        )
+      }
+
+      if (!command.flags.json)
+        yield* Console.log(
+          `Draining ${runner.name} (to ${drained.version}). Waiting for its work in flight to finish...`
+        )
+
+      const liveSet = new Set(liveReplicaIds)
+
+      while (true) {
+        const [current, replicas] = yield* Effect.all([
+          client.getRunner(runner.id),
+          client.listRunnerReplicas(runner.id)
+        ])
+
+        const stillLive = replicas.items.some(
+          replica => liveSet.has(replica.id) && (replica.status === 'active' || replica.status === 'draining')
+        )
+
+        if (!stillLive || current.state.kind === 'offline') break
+        yield* Effect.sleep('2 seconds')
+      }
+
+      if (command.flags.json)
+        return yield* printJson({ id: runner.id, name: runner.name, version: drained.version, status: 'drained' })
+
+      return yield* Console.log(`${runner.name} has drained and stopped.`)
+    }
+
     if (command.action === 'list') {
       const response = yield* client.listRunners(workspaceId)
 
@@ -4131,12 +4192,25 @@ function startCanonicalHerdrRunnerCommand(input: {
     }
 
     const holdsClaudeKey = (yield* optionalEnv(claudeKeyVariable)) !== undefined
+    const loginDataDir = yield* herdrRunnerRootDir
+    const claudeLoginFile = runnerLoginFile({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'claude' })
+
+    const holdsClaudeLogin =
+      personal &&
+      (yield* hasRunnerLogin({ dataDir: loginDataDir, runnerId: input.runnerId, harness: 'claude' }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.orElseSucceed(() => false)
+      ))
 
     /** What agents need of this Runner to run in VMs, beside what its checks need too. */
     const agentsLackForVm = [
-      ...(holdsClaudeKey
+      ...(holdsClaudeKey || holdsClaudeLogin
         ? []
-        : [`the Runner's environment has no ${claudeKeyVariable}, the only login Claude Code has in vm`]),
+        : [
+            personal
+              ? `the Runner has no ${claudeKeyVariable} and no Claude login (\`kitman runner login add claude ${input.runnerId}\`)`
+              : `the Runner's environment has no ${claudeKeyVariable}, the only login Claude Code has in vm`
+          ]),
       ...(new URL(input.apiUrl).protocol === 'https:' ? [] : ['its Kitman is not served over HTTPS'])
     ]
 
@@ -4890,6 +4964,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       })
 
     let verifyQueue: LocalVerificationQueueServer | undefined
+    let environmentSnapshots: EnvironmentSnapshots | undefined
 
     const stepEnvironments: StepEnvironments | undefined =
       deploysOnly || runnerEngine === undefined || checkEnvironments === undefined || environments === undefined
@@ -4905,7 +4980,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               Effect.sync(() => live.settings.previousHarnesses)
             ),
             budget: Effect.sync(stepBudget),
-            ...(environments.image === undefined ? undefined : { image: environments.image })
+            ...(environments.image === undefined ? undefined : { image: environments.image }),
+            snapshots: owner =>
+              environmentSnapshots === undefined ? undefined : stepOfferedSnapshots(environmentSnapshots, owner),
+            ...(personal
+              ? { login: { directory: path.dirname(claudeLoginFile), file: path.basename(claudeLoginFile) } }
+              : undefined)
           }
 
     const root = herdrCoreAgentBackendLayer({
@@ -5047,8 +5127,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               : yield* makeEnvironmentSnapshots({
                   directory: environments.files.snapshots,
                   isAlone: aloneHere,
-                  hasRoom: () => environmentDisk?.report().hasRoom !== false
+                  hasRoom: () => environmentDisk?.report().hasRoom !== false,
+                  ...(runnerEngine === undefined ? undefined : { engine: runnerEngine })
                 })
+
+          environmentSnapshots = snapshots
+          yield* Effect.addFinalizer(() => Effect.sync(() => (environmentSnapshots = undefined)))
 
           // Only this process's own Environments are known to be in use here.
           if (checkEnvironments !== undefined)
@@ -5208,7 +5292,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
           >()
 
-          const updated = yield* Deferred.make<never, RunnerUpdated | RunnerStopped>()
+          const updated = yield* Deferred.make<never, RunnerUpdated | RunnerStopped | RunnerDrained>()
           const scope = yield* Effect.scope
 
           const runningWork = new Map<string, RunningWork>()
@@ -5409,7 +5493,15 @@ function startCanonicalHerdrRunnerCommand(input: {
             sweepEvery: '5 minutes',
             reconnectAfter: '2 seconds',
             update: (version, options) =>
-              container ? updater.cannotUpdate(version) : startUpdate(updater.update(version, options))
+              container
+                ? options.requested
+                  ? updater.drainAndStop(version, new RunnerDrained({ version })).pipe(
+                      Effect.catch(drained => Deferred.fail(updated, drained)),
+                      Effect.forkIn(scope),
+                      Effect.asVoid
+                    )
+                  : updater.cannotUpdate(version)
+                : startUpdate(updater.update(version, options))
           }).pipe(Effect.forkScoped)
 
           // Where a shared Runner runs what it does not run in vm: in docker or srt.
@@ -5806,8 +5898,9 @@ function startCanonicalHerdrRunnerCommand(input: {
                   lease: leaseOf(work),
                   harnessStarted: true,
                   ranIn,
-                  // An Environment takes no subscription login yet, whichever way in the claim chose.
-                  ...(ranIn === 'vm' ? { wayIn: 'api_key' as const } : undefined)
+                  ...(ranIn === 'vm'
+                    ? { wayIn: work.wayIn === 'subscription' ? ('subscription' as const) : ('api_key' as const) }
+                    : undefined)
                 })
               ),
             forgeAccess: rpcForgeAccess(rpc),
@@ -5860,7 +5953,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...(work.repoBinding?.pathPrefix === undefined
                           ? undefined
                           : { pathPrefix: work.repoBinding.pathPrefix }),
-                        ...(work.repoBinding === undefined ? undefined : { repoBindingId: work.repoBinding.id })
+                        ...(work.repoBinding === undefined ? undefined : { repoBindingId: work.repoBinding.id }),
+                        ...(work.expectsPostgres === true ? { expectsPostgres: true } : undefined)
                       },
                       launch: {
                         ...agentLaunch(work.brief, work.stepCredential),
@@ -5869,7 +5963,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...(work.secretDestinations === undefined
                           ? undefined
                           : { secretDestinations: work.secretDestinations }),
-                        ...(work.policies === undefined ? undefined : { policies: work.policies })
+                        ...(work.policies === undefined ? undefined : { policies: work.policies }),
+                        ...(work.wayIn === undefined ? undefined : { wayIn: work.wayIn })
                       },
                       recordRefusal: refused,
                       launched,
@@ -6429,7 +6524,11 @@ function startCanonicalHerdrRunnerCommand(input: {
         })
       )
     }).pipe(
-      Effect.ensuring(Effect.ignore(controlPlane.client.stopRunnerReplica(input.runnerId, replica.id))),
+      Effect.ensuring(
+        Effect.ignore(
+          controlPlane.client.stopRunnerReplica(input.runnerId, replica.id).pipe(Effect.timeout('10 seconds'))
+        )
+      ),
       Effect.provide(root)
     )
   }).pipe(Effect.scoped)
@@ -7929,6 +8028,14 @@ const runShowLines = (shown: RunShow) => [
   ]),
   ...evidenceLines(shown.evidence),
   ...(shown.stalledChecks ?? []).map(stall => terminalText(checkStallWords(stall))),
+  ...(shown.failedDeploys ?? []).flatMap(deploy => {
+    const tail = deploy.outputTail.replace(/\n+$/u, '')
+
+    return [
+      `Deploy ${terminalText(deploy.step)}: ${deploy.status}${deploy.exitCode === undefined ? '' : ` (exit code ${deploy.exitCode})`}`,
+      ...(tail === '' ? [] : tail.split('\n').map(line => `  ${terminalText(line)}`))
+    ]
+  }),
   ...shown.steers.map(
     steer => `Steer ${steer.delivery}${steer.step === undefined ? '' : ` in ${steer.step}`}: ${steer.text}`
   ),

@@ -230,6 +230,7 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     resourceLimits: { maxRunSeconds: 86400 },
     measure: true,
     resolve: true,
+    releaseBuild: true,
     resolveBesideSlots: true,
     deploy: true,
     deployBesideSlots: true,

@@ -8,6 +8,7 @@ import {
   QuestionList,
   QuestionStatuses,
   Run,
+  RunAnswer,
   RunStatuses,
   StepAttempt,
   StepAttemptStatuses,
@@ -18,8 +19,12 @@ import {
   LoopStepImplementationKinds,
   LoopStepOutput,
   StepOutputSubmissionResult,
+  questionOptionsProblem,
+  questionTextProblem,
+  recommendedDefault,
   safeFailureSummary,
-  storableNeedsDecision
+  storableNeedsDecision,
+  validateAgentOutput
 } from './index'
 import { decisionNeeded } from './needs-decision'
 
@@ -710,5 +715,82 @@ describe('storableNeedsDecision', () => {
 
   test('keeps a decision that holds no credential as it is', () => {
     expect(storableNeedsDecision('Which identity provider?')).toBe('NeedsDecision: Which identity provider?')
+  })
+})
+
+describe('Question options and answers share the Output credential rule', () => {
+  const outputSchema = { type: 'object', properties: { note: { type: 'string' } } }
+  const secretToken = ['ghp', 'K1tmanTestOnlyNotARealToken0000000000'].join('_')
+  const queryLink = 'https://example.com/callback?code=abc123'
+
+  const cases = [
+    ['Swap a bearer reference for both', true],
+    ['The API expects Bearer authentication.', true],
+    ['Bearer secret://team/<name> references instead of values', true],
+    ['Keep https://example.com/docs as the reference.', true],
+    ['Use Bearer abc.def', false],
+    ['Bearer 3f9a1c7e5b2d4f6a8c0e1b3d5f7a9c2e', false],
+    [`Found ${secretToken} in the option.`, false],
+    ['Use token=abc123 here.', false],
+    [queryLink, false],
+    ['https://example.com/callback?token=abc123', false],
+    ['https://ada:hunter2@example.com/repo.git', false]
+  ] as const
+
+  test.each(cases)('decides %j the same way on Outputs, options and answers (%s)', (text, allowed) => {
+    expect(validateAgentOutput(outputSchema, { note: text }).ok).toBe(allowed)
+    expect(questionOptionsProblem([text]) === undefined).toBe(allowed)
+    expect(questionTextProblem(text) === undefined).toBe(allowed)
+    expect(guard(QuestionAnswerCreate)({ value: text, idempotencyKey: 'answer-1' })).toBe(allowed)
+    expect(guard(RunAnswer)({ value: text, idempotencyKey: 'answer-1' })).toBe(allowed)
+    expect(recommendedDefault(text)).toBe(allowed ? text : undefined)
+  })
+
+  test('names which option, description or answer broke the rule without echoing its value', () => {
+    const optionRefusal = questionOptionsProblem([
+      'Keep them apart',
+      { value: 'Swap a bearer reference for both', description: `See ${queryLink}` }
+    ])
+
+    expect(optionRefusal).toContain('options[1].description')
+    expect(optionRefusal).toContain('credential-url')
+    expect(optionRefusal).not.toContain('abc123')
+
+    const plainOptionRefusal = questionOptionsProblem([`Use ${secretToken}`, 'Keep them apart'])
+
+    expect(plainOptionRefusal).toContain('options[0]')
+    expect(plainOptionRefusal).toContain('provider-token')
+    expect(plainOptionRefusal).not.toContain(secretToken)
+
+    const answerRefusal = questionTextProblem('Use Bearer abc.def')
+
+    expect(answerRefusal).toContain('answer')
+    expect(answerRefusal).toContain('bearer-token')
+    expect(answerRefusal).not.toContain('abc.def')
+  })
+
+  test('never refuses an already-stored answer or default when reading a Question', () => {
+    const question = {
+      id: 'question-1',
+      workspaceId: 'workspace-1',
+      runId: 'run-1',
+      stepKey: 'next:1',
+      waitId: 'wait-1',
+      prompt: 'How should the Step authenticate?',
+      responderPolicy: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
+      acceptsDrafts: false,
+      askerWriting: false,
+      status: 'answered' as const,
+      default: queryLink,
+      answer: {
+        value: `Use Bearer abc.def and ${queryLink}`,
+        answeredAt: '2026-12-01T00:01:00.000Z',
+        idempotencyKey: 'a'
+      },
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z'
+    }
+
+    expect(guard(Question)(question)).toBe(true)
   })
 })

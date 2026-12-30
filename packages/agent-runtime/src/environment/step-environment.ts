@@ -5,7 +5,9 @@ import { redactCredentials } from '@kitman/core/redaction'
 import { secretPlaceholder, secretReference } from '@kitman/core/secret'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
 import type * as Path from 'effect/Path'
+import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
 import type { ChildProcessSpawner } from 'effect/process'
@@ -14,14 +16,16 @@ import type { CheckpointTree } from '../agent-step-executor'
 import { certificateVariables } from '../certificate-trust'
 import type { OfferedSnapshots, RunnerCertificate } from '../check-environment'
 import type { CheckEnvironments } from '../check-environments'
+import { checkPostgresReady, checkPostgresUrl } from '../check-postgres-container'
 import { forgetCheckouts } from '../checkout-git'
 import { dockerHome } from '../docker-sandbox'
 import type { EnvironmentSecrets } from '../egress/policy'
 import { CheckEnvironmentLost, endedBy, environmentRoot, environmentShell, lost } from '../environment-shell'
-import type { Snapshot } from '../environment-snapshots'
+import type { EnvironmentSnapshots, RunningPostgres, Snapshot, SnapshotOwner } from '../environment-snapshots'
 import type { HarnessLaunch } from '../harness-adapters'
 import { herdrCoreThrough } from '../herdr-core-connection'
 import type { ContainerResourceBudget } from '../resource-budget'
+import { claudeLoginKind, readClaudeLogin } from '../runner-logins'
 import { runnerSecretOwner } from '../step-secrets'
 import { type EngineValue, type EnvironmentImage, type EnvironmentNetwork, type EnvironmentWork, GiB } from './engine'
 import type { EngineFiles } from './engine-files'
@@ -52,10 +56,35 @@ export type StepEnvironments = {
   /** Kitman's own by default. */
   readonly image?: EnvironmentImage
   /** The snapshots of a repository that a Step may start from; none are made for it. */
-  readonly snapshots?: (repoBindingId: string) => OfferedSnapshots | undefined
-  /** The Runner's subscription login: `file` in `directory`, which is mounted read-only and never copied. */
+  readonly snapshots?: (owner: SnapshotOwner) => OfferedSnapshots | undefined
+  /**
+   * The Runner's subscription login: `file` in `directory`. A setup token is mounted read-only; a normal login is
+   * mounted writable so Claude Code itself can renew it. Kitman never copies, swaps or renews either.
+   */
   readonly login?: { readonly directory: string; readonly file: string }
 }
+
+/** Adapts kept snapshots for agent Steps: owner-scoped reuse across sizes, preserving warm dependencies, zero builds. */
+export const stepOfferedSnapshots = (
+  snapshots: Pick<EnvironmentSnapshots, 'findExistingForStep' | 'refuse' | 'unusable' | 'used'>,
+  owner: SnapshotOwner
+): OfferedSnapshots => ({
+  find: like => snapshots.findExistingForStep(owner, like),
+  withCheckout: true,
+  refused: (snapshot, _like, reason) => snapshots.refuse(snapshot, reason),
+  unusable: (snapshot, _like, reason) => Effect.asVoid(snapshots.unusable(snapshot, reason)),
+  used: snapshots.used
+})
+
+const postgresReadyTime = '10 seconds'
+
+const postgresReadyPoll = '250 millis'
+
+const postgresReadyNotice =
+  'Postgres is running and ready in this Environment. Connect with the POSTGRES_URL environment variable.'
+
+const postgresDegradedNotice =
+  'This repository declares a Postgres service, but no healthy Postgres is available in this Environment, so POSTGRES_URL is not set.'
 
 const nanoCpus = 1e9
 
@@ -143,6 +172,26 @@ find "$1" -mindepth 1 -maxdepth 1 ! -path "$2" -exec rm -rf {} +
 cp -a "$3/." "$1/"
 rm -rf "$3"`
 
+/** Bind-mounts the Runner's normal login $2 onto $1/.claude/.credentials.json, once, without following symlinks. */
+const mountLogin = `set -e
+if [ -L "$1/.claude" ]; then
+  echo "refusing symlink at $1/.claude" >&2
+  exit 1
+fi
+if [ ! -L "$1/.claude/.credentials.json" ] && mountpoint -q "$1/.claude/.credentials.json" 2>/dev/null; then
+  exit 0
+fi
+mkdir -p "$1/.claude"
+if [ -L "$1/.claude/.credentials.json" ]; then
+  rm -f "$1/.claude/.credentials.json"
+fi
+if [ ! -e "$1/.claude/.credentials.json" ]; then
+  : >"$1/.claude/.credentials.json"
+  chown -h "$(stat -c %u:%g "$1")" "$1/.claude/.credentials.json"
+fi
+chown -h "$(stat -c %u:%g "$1")" "$1/.claude"
+mount --bind "$2" "$1/.claude/.credentials.json"`
+
 const isCommand = 'p=$(command -v -- "$1") && [ -f "$p" ] && [ -x "$p" ]'
 
 /** A failure of this machine's own, such as of git, loses no Environment, and would recur each time the Step is given back. */
@@ -169,7 +218,9 @@ export const openStepEnvironment = (
     readonly runnerId: string
     readonly attemptId: string
     readonly runId: string
+    readonly workspaceId?: string
     readonly repoBindingId: string | undefined
+    readonly expectsPostgres?: boolean
     readonly worktree: string
     /** The Step's config directory on this machine, whose home directory the Transcript is read from. */
     readonly configDir: string
@@ -186,6 +237,26 @@ export const openStepEnvironment = (
     if (refused !== undefined) return yield* refused
 
     const fs = yield* FileSystem.FileSystem
+
+    const subscription =
+      step.launch.wayIn === 'subscription'
+        ? login === undefined
+          ? yield* new AgentStepFailure({
+              reason: 'harness_launch_failed',
+              summary: 'This Runner has no Claude subscription login to mount for this Step.'
+            })
+          : {
+              directory: login.directory,
+              file: login.file,
+              kind: yield* readClaudeLogin(`${login.directory}/${login.file}`).pipe(
+                Effect.map(claudeLoginKind),
+                Effect.mapError(
+                  error => new AgentStepFailure({ reason: 'harness_launch_failed', summary: error.message })
+                )
+              )
+            }
+        : undefined
+
     const shell = environmentShell(engine)
     const { own, bringDirectory, executed, egressStart, unlessEgressStoppedSince } = shell
     const egressAtStart = yield* egressStart
@@ -259,13 +330,26 @@ export const openStepEnvironment = (
           yield* lost(engine.writeFile(environment, herdrCore, yield* fs.readFile(yield* herdrCoreProgram)))
           yield* own(environment, 'chmod 755 "$1"', herdrCore)
 
-          return { environment, checkout, harness: inHarnesses(claude.program), kitman, env: given.env }
+          return {
+            environment,
+            checkout,
+            harness: inHarnesses(claude.program),
+            kitman,
+            env: given.env,
+            postgres: from?.postgres
+          }
         })
 
       const fromImage = Effect.gen(function* () {
         const mounts = [
           ...given.mounts,
-          ...(login === undefined ? [] : [{ source: login.directory, target: guestLogin }])
+          ...(subscription === undefined
+            ? []
+            : [
+                subscription.kind === 'normal'
+                  ? { source: subscription.directory, target: guestLogin, writable: true as const }
+                  : { source: subscription.directory, target: guestLogin }
+              ])
         ]
 
         const environment = yield* using(
@@ -306,7 +390,9 @@ export const openStepEnvironment = (
 
       // The Engine adds no mount to what it restores, and the login may not be copied in.
       const offered =
-        step.repoBindingId === undefined || login !== undefined ? undefined : snapshots?.(step.repoBindingId)
+        step.repoBindingId === undefined || step.workspaceId === undefined || subscription !== undefined
+          ? undefined
+          : snapshots?.({ workspaceId: step.workspaceId, repoBindingId: step.repoBindingId })
 
       const snapshot = yield* offered?.find(like) ?? Effect.undefined
 
@@ -333,7 +419,7 @@ export const openStepEnvironment = (
     const { session } = step.launch
     const parkedIn = session?.parkedIn
 
-    const { environment, checkout, harness, kitman, env } = yield* parkedIn === undefined
+    const { environment, checkout, harness, kitman, env, postgres } = yield* parkedIn === undefined
       ? Effect.tap(made, ({ environment }) => giveSecrets(environment))
       : keptIn(parkedIn)
 
@@ -352,6 +438,33 @@ export const openStepEnvironment = (
 
     const [guestHome = '', guestPath = ''] = (yield* own(environment, prepare, environmentRoot)).split('\n')
 
+    const expectsPostgres = step.expectsPostgres === true
+
+    const isPostgresReady = (candidate: RunningPostgres) =>
+      onceOpened(
+        executed(environment, { command: ['docker', ...checkPostgresReady(candidate.container)] }).pipe(
+          Effect.repeat({ until: ({ exitCode }) => exitCode === 0, schedule: Schedule.spaced(postgresReadyPoll) }),
+          Effect.timeoutOption(postgresReadyTime),
+          Effect.map(Option.isSome)
+        )
+      )
+
+    const healthyPostgres =
+      expectsPostgres && postgres !== undefined && (yield* isPostgresReady(postgres)) ? postgres : undefined
+
+    const postgresUrl =
+      healthyPostgres === undefined
+        ? undefined
+        : checkPostgresUrl(healthyPostgres, '127.0.0.1', healthyPostgres.hostPort)
+
+    const environmentNotice = !expectsPostgres
+      ? undefined
+      : postgresUrl === undefined
+        ? postgresDegradedNotice
+        : postgresReadyNotice
+
+    const parkedPostgres = expectsPostgres ? healthyPostgres : postgres
+
     if (session?.parks !== undefined && parkedIn === undefined)
       yield* noteForParking({ engine, environments }, environment, {
         sessionId: session.id,
@@ -361,7 +474,8 @@ export const openStepEnvironment = (
         home: guestHome,
         harness,
         kitman,
-        env
+        env,
+        ...(parkedPostgres === undefined ? undefined : { postgres: parkedPostgres })
       })
 
     // The core has to outlive each connection to it, so none of them may be what starts it.
@@ -375,7 +489,8 @@ export const openStepEnvironment = (
     const ownVariables = {
       ...env,
       ...certificateVariables(environmentBundle),
-      PATH: `${guestPath}:${guestPrograms}`
+      PATH: `${guestPath}:${guestPrograms}`,
+      ...(postgresUrl === undefined ? undefined : { POSTGRES_URL: postgresUrl })
     }
 
     const throughExec = (argv: readonly string[]) => environmentExec(files, environment, argv)
@@ -391,7 +506,7 @@ export const openStepEnvironment = (
       ...step.launch,
       stepCredential: secretPlaceholder(step.launch.stepCredential, credential),
       kitmanMcp: { command: kitman, args: ['mcp', 'run'] },
-      ...(login === undefined ? undefined : { loginFile: `${guestLogin}/${login.file}` }),
+      ...(subscription === undefined ? undefined : { loginFile: `${guestLogin}/${subscription.file}` }),
       preflight: mcp => {
         const variables = Object.entries({ ...ownVariables, ...mcp.env }).map(([name, value]) => `${name}=${value}`)
         const [command, args] = throughExec(['env', ...variables, mcp.command, ...mcp.args])
@@ -455,6 +570,15 @@ export const openStepEnvironment = (
       configDir: guestConfigDir,
       /** Claude Code as its maker ships it. */
       harness,
+      ...(environmentNotice === undefined ? undefined : { environmentNotice }),
+      ...(subscription === undefined
+        ? undefined
+        : {
+            subscription: {
+              kind: subscription.kind,
+              file: `${guestLogin}/${subscription.file}` as const
+            }
+          }),
       launch,
       core: connection,
       /** Says that the agent started, which has the Environment deleted as the attempt ends unless it is parked again. */
@@ -497,12 +621,28 @@ export const openStepEnvironment = (
         }
 
         yield* own(environment, settle, guestConfigDir, attemptTempDirectory(guestConfigDir))
+
+        if (subscription?.kind === 'normal')
+          yield* executed(environment, {
+            command: ['sh', '-c', mountLogin, 'sh', guestHome, `${guestLogin}/${subscription.file}`],
+            user: '0'
+          }).pipe(
+            Effect.filterOrFail(
+              ({ exitCode }) => exitCode === 0,
+              ({ output }) => new CheckEnvironmentLost({ reason: output.trim().slice(-400) || 'mount failed' })
+            )
+          )
+
         updateSessions = (yield* followSessions({ files, environment, guestHome, home: homeHere })).lastUpdate
       }).pipe(Effect.mapError(attemptFailure), onceOpened),
       /** The variables of the Harness's terminal, from those of the Step. */
       variables: (variables: Readonly<Record<string, string>>) => ({
         ...Object.fromEntries(
-          Object.entries(variables).filter(([, value]) => !underAny(step.policy.writablePaths, value))
+          Object.entries(variables).filter(
+            ([name, value]) =>
+              !underAny(step.policy.writablePaths, value) &&
+              !(expectsPostgres && postgresUrl === undefined && name === 'POSTGRES_URL')
+          )
         ),
         ...ownVariables
       }),

@@ -57,8 +57,13 @@ export type HarnessAdapter = {
   /**
    * The owner's subscription token, which only its own harness may use: a Step outside docker gets `variable` from the
    * Runner's environment unchanged, where none of its other `loginSecrets` is set, and srt opens no TLS to `hosts`.
+   * In `vm`, `vmHosts` are the only provider hosts Egress allows for a subscription Step (none decrypted).
    */
-  readonly subscription?: { readonly variable: string; readonly hosts: readonly string[] }
+  readonly subscription?: {
+    readonly variable: string
+    readonly hosts: readonly string[]
+    readonly vmHosts?: readonly string[]
+  }
   /** The operator's login files that no sandboxed Step may read. */
   readonly deniedLoginFiles?: readonly string[]
   /** The model providers it reaches, which a sandboxed Step's network allows. */
@@ -326,7 +331,8 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     loginSecrets: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', claudeSubscriptionVariable],
     subscription: {
       variable: claudeSubscriptionVariable,
-      hosts: ['anthropic.com', '*.anthropic.com', 'claude.ai', '*.claude.ai', 'claude.com', '*.claude.com']
+      hosts: ['anthropic.com', '*.anthropic.com', 'claude.ai', '*.claude.ai', 'claude.com', '*.claude.com'],
+      vmHosts: ['api.anthropic.com', 'platform.claude.com']
     },
     deniedLoginFiles: ['~/.claude/.credentials.json'],
     providerHosts: anthropicHosts,

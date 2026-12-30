@@ -760,6 +760,31 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -2618,6 +2643,31 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -4409,8 +4459,7 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "properties": {
 "value": {
 "type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"maxLength": 4000
 },
 "idempotencyKey": {
 "type": "string",
@@ -4777,9 +4826,7 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -5942,9 +5989,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -6079,8 +6124,7 @@ true
 "properties": {
 "value": {
 "type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"maxLength": 4000
 },
 "question": {
 "type": "string",
@@ -6452,9 +6496,7 @@ true
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -7617,9 +7659,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -10515,6 +10555,31 @@ true
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -11650,6 +11715,31 @@ true
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -13297,6 +13387,31 @@ true
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -13611,6 +13726,10 @@ true
 "context": {
 "type": "object",
 "properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
 "task": {
 "type": "object",
 "properties": {
@@ -15663,6 +15782,20 @@ true
 ],
 "additionalProperties": false
 },
+"releaseBuild": {
+"type": "object",
+"properties": {
+"tag": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"tag"
+],
+"additionalProperties": false
+},
 "train": {
 "type": "object",
 "properties": {
@@ -15744,6 +15877,11 @@ true
 },
 "emulate": {
 "type": "boolean"
+},
+"tag": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
 },
 "branch": {
 "type": "string",
@@ -16660,6 +16798,10 @@ true
 "detail": {
 "type": "string",
 "maxLength": 1200
+},
+"outputTail": {
+"type": "string",
+"maxLength": 8000
 }
 },
 "required": [
@@ -16947,6 +17089,49 @@ true
 "additionalProperties": false
 }
 ]
+},
+"buildDigests": {
+"type": "object",
+"additionalProperties": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+},
+"propertyNames": {
+"type": "string",
+"pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+"maxLength": 520
+},
+"minProperties": 1,
+"maxProperties": 100
+},
+"tagBuild": {
+"type": "object",
+"properties": {
+"platforms": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"linux/amd64",
+"linux/arm64"
+]
+}
+},
+"configError": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+},
+"tagCommit": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+}
+},
+"required": [
+"platforms",
+"tagCommit"
+],
+"additionalProperties": false
 },
 "pushed": {
 "type": "string",
@@ -21515,6 +21700,10 @@ true
 "detail": {
 "type": "string",
 "maxLength": 1200
+},
+"outputTail": {
+"type": "string",
+"maxLength": 8000
 }
 },
 "required": [
@@ -21802,6 +21991,49 @@ true
 "additionalProperties": false
 }
 ]
+},
+"buildDigests": {
+"type": "object",
+"additionalProperties": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+},
+"propertyNames": {
+"type": "string",
+"pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+"maxLength": 520
+},
+"minProperties": 1,
+"maxProperties": 100
+},
+"tagBuild": {
+"type": "object",
+"properties": {
+"platforms": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"linux/amd64",
+"linux/arm64"
+]
+}
+},
+"configError": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+},
+"tagCommit": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+}
+},
+"required": [
+"platforms",
+"tagCommit"
+],
+"additionalProperties": false
 },
 "pushed": {
 "type": "string",
@@ -29136,6 +29368,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -30109,6 +30366,31 @@ false
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": false
 },
 "prereleases": {
 "type": "array",
@@ -33683,6 +33965,31 @@ true
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -37463,6 +37770,35 @@ true
 ],
 "additionalProperties": false
 },
+"drainRunner.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"runnerId"
+],
+"properties": {
+"runnerId": {
+"type": "string"
+}
+}
+},
+"drainRunner.output": {
+"type": "object",
+"properties": {
+"version": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"switchingNow": {
+"type": "boolean"
+}
+},
+"required": [
+"version"
+],
+"additionalProperties": false
+},
 "editFeedbackDraft.input": {
 "type": "object",
 "additionalProperties": false,
@@ -38475,6 +38811,31 @@ null
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -39546,6 +39907,31 @@ true
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -42445,6 +42831,7 @@ true
 "CommandExited",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",
@@ -42630,6 +43017,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
@@ -42860,6 +43248,7 @@ true
 "CommandExited",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",
@@ -43045,6 +43434,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
@@ -50219,6 +50609,9 @@ true
 "profileChange": {
 "type": "boolean"
 },
+"releaseBuild": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -57342,6 +57735,31 @@ null
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -59008,6 +59426,31 @@ null
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -62503,6 +62946,9 @@ null
 "profileChange": {
 "type": "boolean"
 },
+"releaseBuild": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -64018,6 +64464,9 @@ null
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -67515,6 +67964,7 @@ true
 "CommandExited",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",
@@ -67700,6 +68150,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
@@ -67930,6 +68381,7 @@ true
 "CommandExited",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",
@@ -68115,6 +68567,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
@@ -69341,6 +69794,9 @@ true
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -75069,6 +75525,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -76331,6 +76812,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -77235,6 +77741,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -78138,6 +78669,31 @@ false
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -80119,9 +80675,7 @@ false
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -81276,9 +81830,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -85554,6 +86106,9 @@ true
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -94338,9 +94893,7 @@ true
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -95495,9 +96048,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -98779,6 +99330,31 @@ true
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -100463,6 +101039,31 @@ true
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -101439,6 +102040,31 @@ true
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -104813,6 +105439,31 @@ false
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -106178,6 +106829,31 @@ false
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -108925,6 +109601,31 @@ true
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -109508,6 +110209,7 @@ true
 "CommandExited",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",
@@ -109693,6 +110395,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
@@ -109994,6 +110697,7 @@ true
 "CommandExited",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",
@@ -110179,6 +110883,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
@@ -112401,6 +113106,9 @@ false
 "profileChange": {
 "type": "boolean"
 },
+"releaseBuild": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -113553,9 +114261,7 @@ null
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -114718,9 +115424,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -119213,6 +119917,9 @@ true
 "profileChange": {
 "type": "boolean"
 },
+"releaseBuild": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -120280,6 +120987,9 @@ true
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -124633,6 +125343,31 @@ true
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -126280,6 +127015,31 @@ true
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -128623,6 +129383,9 @@ true
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -134231,6 +134994,31 @@ false
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -140567,6 +141355,9 @@ null
 "profileChange": {
 "type": "boolean"
 },
+"releaseBuild": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -142814,6 +143605,31 @@ null
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -143717,6 +144533,31 @@ null
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -144609,6 +145450,31 @@ null
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -145505,6 +146371,31 @@ null
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -146410,6 +147301,31 @@ null
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -156525,9 +157441,7 @@ true
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -157682,9 +158596,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -159811,9 +160723,7 @@ true
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -160968,9 +161878,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -163097,9 +164005,7 @@ true
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -164254,9 +165160,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -166383,9 +167287,7 @@ true
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -167540,9 +168442,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -169518,9 +170418,7 @@ true
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -170675,9 +171573,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -173938,9 +174834,7 @@ true
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -175095,9 +175989,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -175607,9 +176499,7 @@ true
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -176764,9 +177654,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",
@@ -177618,6 +178506,53 @@ true
 "silentMs",
 "attempt",
 "stalledAt"
+],
+"additionalProperties": false
+}
+},
+"failedDeploys": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"id": {
+"type": "string",
+"minLength": 1
+},
+"step": {
+"type": "string"
+},
+"status": {
+"type": "string",
+"enum": [
+"failed",
+"rolled_back",
+"rollback_failed",
+"export_failed"
+]
+},
+"exitCode": {
+"type": "integer",
+"minimum": -9007199254740991,
+"maximum": 9007199254740991
+},
+"outputTail": {
+"type": "string"
+},
+"logFileId": {
+"type": "string"
+},
+"recordedAt": {
+"type": "string",
+"format": "date-time"
+}
+},
+"required": [
+"id",
+"step",
+"status",
+"outputTail",
+"recordedAt"
 ],
 "additionalProperties": false
 }
@@ -185957,6 +186892,31 @@ true
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -191555,6 +192515,31 @@ true
 "reverted"
 ]
 },
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
+},
 "prereleases": {
 "type": "array",
 "items": {
@@ -192918,6 +193903,31 @@ true
 "released",
 "reverted"
 ]
+},
+"hasReleases": {
+"type": "boolean"
+},
+"latestFailedRelease": {
+"type": "object",
+"properties": {
+"runId": {
+"type": "string"
+},
+"status": {
+"type": "string"
+},
+"outcome": {
+"type": "string"
+},
+"tag": {
+"type": "string"
+}
+},
+"required": [
+"runId",
+"status"
+],
+"additionalProperties": true
 },
 "prereleases": {
 "type": "array",
@@ -195058,6 +196068,9 @@ true
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -197201,6 +198214,9 @@ null
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -204428,9 +205444,7 @@ true
 "type": "string"
 },
 "default": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "defaultAt": {
 "type": "string",
@@ -205585,9 +206599,7 @@ true
 "type": "object",
 "properties": {
 "value": {
-"type": "string",
-"maxLength": 4000,
-"pattern": "^(?![\\\\s\\\\S]*(?:(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|\\\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\\\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+\\\\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9+.-]*:\\\\/\\\\/(?:[^\\\\s/?#]*@|[^\\\\s?#]*\\\\?)))[\\\\s\\\\S]*$"
+"type": "string"
 },
 "drafted": {
 "type": "object",

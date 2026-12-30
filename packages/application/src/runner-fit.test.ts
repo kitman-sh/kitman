@@ -381,6 +381,7 @@ describe('why no online Runner can run a Work Unit', () => {
     versions: false,
     compare: false,
     profileChange: false,
+    releaseBuild: false,
     command: false,
     profile: false,
     heldWork: false,
@@ -492,6 +493,17 @@ describe('why no online Runner can run a Work Unit', () => {
       expect(lackOf({ [capability]: true, profile: true })).toBeUndefined()
     }
   )
+
+  test('a release build read waits for a Runner that reads them, named as such, and needs no Environment', () => {
+    const read = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, releaseBuild: true })
+    const inTeam = { ...teamless, teamId: 'team-1' }
+    const older = personal('ada', { resolve: true, resolveBesideSlots: true })
+    const current = personal('ada', { resolve: true, resolveBesideSlots: true, releaseBuild: true })
+
+    expect(read).not.toHaveProperty('environment')
+    expect(unrunnable([older], inTeam, read)?.why).toContain('does not run release build reads')
+    expect(unrunnable([current], inTeam, read)).toBeUndefined()
+  })
 
   test('a finished command waits for a Runner that pushes held work, which needs no Environment', () => {
     const command = { ...verification, deploy: false, deployScriptFound: false, command: true }
@@ -729,6 +741,7 @@ describe('why no online Runner can run the work of a Run started in a chosen san
       compare: false,
       surfaces: false,
       profileChange: false,
+      releaseBuild: false,
       command: false,
       profile: true,
       heldWork: false,
@@ -778,6 +791,7 @@ describe('which work a Runner claims beside its slots', () => {
     versions: false,
     compare: false,
     profileChange: false,
+    releaseBuild: false,
     command: false,
     profile: false,
     heldWork: false,
@@ -804,6 +818,13 @@ describe('which work a Runner claims beside its slots', () => {
       expect(takesBesideSlots(current, deploy)).toBe(true)
       expect(takesBesideSlots(older, deploy)).toBe(false)
     }
+  })
+
+  test('a `releaseBuild` Step, as it does a `resolveRevisions` Step', () => {
+    const read = verificationNeed({ ...verification, releaseBuild: true })
+
+    expect(takesBesideSlots(personal('ada', { releaseBuild: true, resolveBesideSlots: true }), read)).toBe(true)
+    expect(takesBesideSlots(personal('ada', { releaseBuild: true }), read)).toBe(false)
   })
 
   test('neither another command nor a check', () => {

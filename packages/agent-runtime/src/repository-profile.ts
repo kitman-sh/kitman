@@ -491,6 +491,10 @@ export const profileImage = (read: ReadProfile) =>
 /** Whether Kitman signs off the commits it makes in the repository; only a repository that asks gets the line. */
 export const profileSignsOff = (profile: RepositoryProfile) => profile.signOff === true
 
+/** Whether a Profile's `sandbox.services` declare a Postgres. */
+export const profileDeclaresPostgres = (profile: RepositoryProfile) =>
+  (profile.sandbox?.services ?? []).some(service => service.kind === 'postgres')
+
 /** The checks a Profile's `sandbox.services` give a Postgres. */
 export const postgresChecks = (profile: RepositoryProfile) => [
   ...new Set((profile.sandbox?.services ?? []).flatMap(service => service.checks ?? []))

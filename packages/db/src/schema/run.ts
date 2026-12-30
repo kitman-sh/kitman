@@ -38,6 +38,7 @@ import type {
   DescribedSurfacesReading,
   ProfileChangeSpec,
   SurfacesSpec,
+  ReleaseBuildSpec,
   TrainSpec,
   CommandLaunched,
   CommandRepository,
@@ -920,6 +921,8 @@ export const runVerifications = pgTable(
     surfacesReadJson: jsonb('surfaces_read_json').$type<DescribedSurfacesReading>(),
     /** A `profileChange` Step's revisions, between which it reads the Repository Profile's difference in place of checks. */
     profileChangeJson: jsonb('profile_change_json').$type<ProfileChangeSpec>(),
+    /** A `releaseBuild` Step's tag, whose commit and platforms it reads in place of checks. */
+    releaseBuildJson: jsonb('release_build_json').$type<ReleaseBuildSpec>(),
     /** A `buildTrain` Step's heads, which it merges and pushes as one branch in place of checks. */
     trainJson: jsonb('train_json').$type<TrainSpec>(),
     /** A `command` Step's request, which runs one Repository Command in place of checks. */

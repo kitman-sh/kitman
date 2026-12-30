@@ -17,7 +17,7 @@ export type ClaimRank = (typeof ClaimRanks)[number]
 
 /**
  * The ranks a Work Unit stores, by their index in `claim_rank`. Shipping is read at the claim instead, as a Release, a
- * Conductor holding its branch's merge turn, or a Child Run of either.
+ * Conductor holding its branch's merge turn or merged while a `drain` Release waits for it, or a Child Run of any.
  */
 export const StoredClaimRanks = ['in_progress', 'finishing', 'new'] as const satisfies readonly ClaimRank[]
 
@@ -296,6 +296,7 @@ export type RunnerCapability =
   | 'deployFromRelease'
   | 'deploySecrets'
   | 'measure'
+  | 'releaseBuild'
   | 'resolve'
   | 'versions'
   | 'command'
@@ -368,6 +369,7 @@ const capabilityWords: Record<RunnerCapability, string> = {
   deployFromRelease: 'deploys from a released tag',
   deploySecrets: 'deploys with the Secrets of their target',
   measure: 'measures',
+  releaseBuild: 'release build reads',
   resolve: 'revision resolves',
   versions: 'version reads',
   command: 'commands',

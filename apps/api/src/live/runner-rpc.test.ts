@@ -8,7 +8,7 @@ import {
   type ProgramRunStoreValue,
   type RunFileStoreValue
 } from '@kitman/application'
-import type { ProjectedRunner, WorkUnit } from '@kitman/core'
+import type { ProjectedRunner, WorkUnit, WorkUnitClaimResult } from '@kitman/core'
 import {
   Canceled,
   LeaseRevoked,
@@ -38,8 +38,10 @@ import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
 import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
+import * as Queue from 'effect/Queue'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
+import * as Scope from 'effect/Scope'
 import { ConnectionError, SqlError, UnknownError } from 'effect/sql/SqlError'
 import * as Stream from 'effect/Stream'
 import { TestClock } from 'effect/testing'
@@ -59,9 +61,9 @@ import { BetterAuthService } from '../auth/auth'
 import { toApiError } from '../http-error'
 import { CurrentWork } from '../main-thread-watch'
 import { AgentSessionCacheTtlMs } from '../plugins/actor'
-import { RunnerService, type RunnerServiceValue } from '../services/runner.service'
+import { ClaimMissed, RunnerService, type RunnerServiceValue } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
-import { createRunnerWebSocketHandlers, loggedClaim, runnerRpcLayer } from './runner-rpc'
+import { ClaimMissedRecheck, createRunnerWebSocketHandlers, loggedClaim, runnerRpcLayer } from './runner-rpc'
 
 type ProgramHostEffects = Effect.Success<ReturnType<NonNullable<RunnerServiceValue['programHostEffects']>>>
 
@@ -841,6 +843,12 @@ describe('Runner RPC group', () => {
             answer: { deleted: true },
             result: { deleted: true }
           },
+          deleteBranch: {
+            request: { branch: 'compare/cmp-1/kit-1/vm', repoBindingId: 'repo-1' },
+            reaches: ['deleteBranch', { step: 's', branch: 'compare/cmp-1/kit-1/vm', repoBindingId: 'repo-1' }],
+            answer: { deleted: true },
+            result: { deleted: true }
+          },
           branchPipeline: {
             request: { branch: 'kitman/train/main', requiredBy: 'main' },
             reaches: ['branchPipeline', { branch: 'kitman/train/main', requiredBy: 'main' }],
@@ -914,6 +922,18 @@ describe('Runner RPC group', () => {
             reaches: ['readTranscripts', { step: 's', days: 7, teamId: 'team-1' }],
             answer: { runs: [] },
             result: { runs: [] }
+          },
+          runTelemetry: {
+            request: { runIds: ['run-1'] },
+            reaches: ['readRunTelemetry', { runIds: ['run-1'] }],
+            answer: { runs: [] },
+            result: { runs: [] }
+          },
+          comparisonTasks: {
+            request: { count: 10 },
+            reaches: ['selectComparisonTasks', { count: 10 }],
+            answer: { tasks: [] },
+            result: { tasks: [] }
           },
           propose: {
             request: { kind: 'task', title: 'T', description: 'D', missionId: 'project-1', citations },
@@ -1557,6 +1577,8 @@ describe('Runner RPC group', () => {
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
           performHostEffect: answering('performHostEffect', 3),
           readTranscripts: answering('readTranscripts', 3),
+          readRunTelemetry: answering('readRunTelemetry', 3),
+          selectComparisonTasks: answering('selectComparisonTasks', 3),
           propose: answering('propose', 3),
           readProject: answering('readProject', 3),
           proposeLesson: answering('proposeLesson', 3),
@@ -2949,6 +2971,225 @@ describe('Runner RPC group', () => {
           WorkAvailable.make({})
         ])
       }).pipe(Effect.scoped)
+    )
+  })
+
+  describe('waking a replica after a missed claim', () => {
+    const claimInput = (slot: string) => ({
+      runnerReplicaId: 'replica-1',
+      capacitySlot: slot,
+      pool: 'io' as const,
+      idempotencyKey: slot
+    })
+
+    const miss = Effect.flatMap(ClaimMissed, notify => Effect.sync(() => notify?.()))
+
+    const watchSignals = (client: Effect.Success<ReturnType<typeof runnerHarness>['client']>, scope?: Scope.Scope) =>
+      Effect.gen(function* () {
+        const heard: (typeof WorkAvailable.Type)[] = []
+        const seen = yield* Queue.unbounded<typeof WorkAvailable.Type>()
+
+        const stream = authorized(
+          client.Signals({ runnerReplicaId: 'replica-1' }).pipe(
+            Stream.filter(Predicate.isTagged('WorkAvailable')),
+            Stream.runForEach(signal =>
+              Effect.andThen(
+                Effect.sync(() => void heard.push(signal)),
+                Queue.offer(seen, signal)
+              )
+            )
+          )
+        )
+
+        yield* scope === undefined ? Effect.forkScoped(stream) : Effect.forkIn(stream, scope)
+
+        yield* Queue.take(seen)
+
+        return { heard, next: Queue.take(seen) }
+      })
+
+    it.effect('asks once more shortly after a missed claim, without spinning, and resets on a real signal', () =>
+      Effect.gen(function* () {
+        const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          claimWorkUnit: () => Effect.as(miss, {})
+        })
+
+        const client = yield* harness.client
+        const { heard, next } = yield* watchSignals(client)
+
+        yield* authorized(client.Claim(claimInput('slot-1')))
+        yield* TestClock.adjust('999 millis')
+        expect(heard).toHaveLength(1)
+
+        yield* TestClock.adjust('1 millis')
+        expect(yield* next).toEqual(WorkAvailable.make({}))
+        expect(heard).toEqual([WorkAvailable.make({}), WorkAvailable.make({})])
+
+        // A second miss without a fresh signal or granted claim does not spin.
+        yield* authorized(client.Claim(claimInput('slot-2')))
+        yield* TestClock.adjust('5 seconds')
+        expect(heard).toHaveLength(2)
+
+        yield* harness.push({ workspaceId: 'ws-1', workUnitId: 'work-2' })
+        yield* next
+        expect(heard).toHaveLength(3)
+
+        yield* authorized(client.Claim(claimInput('slot-3')))
+        yield* TestClock.adjust(ClaimMissedRecheck)
+        yield* next
+        expect(heard).toHaveLength(4)
+      }).pipe(Effect.scoped)
+    )
+
+    it.effect('coalesces concurrent missed claims into one wake and keeps it when another slot claims work', () =>
+      Effect.gen(function* () {
+        let grants = false
+
+        const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          claimWorkUnit: () => (grants ? Effect.succeed({ workUnit: work }) : Effect.as(miss, {}))
+        })
+
+        const client = yield* harness.client
+        const { heard, next } = yield* watchSignals(client)
+
+        yield* authorized(client.Claim(claimInput('slot-1')))
+        yield* authorized(client.Claim(claimInput('slot-2')))
+        grants = true
+        yield* authorized(client.Claim(claimInput('slot-3')))
+
+        yield* TestClock.adjust(ClaimMissedRecheck)
+        yield* next
+        expect(heard).toHaveLength(2)
+      }).pipe(Effect.scoped)
+    )
+
+    it.effect('does not wake again when the claim reports replicaFull or heldBack', () =>
+      Effect.gen(function* () {
+        let answer: WorkUnitClaimResult = { replicaFull: true }
+
+        const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          claimWorkUnit: () => Effect.as(miss, answer)
+        })
+
+        const client = yield* harness.client
+        const { heard } = yield* watchSignals(client)
+
+        yield* authorized(client.Claim(claimInput('slot-1')))
+        yield* TestClock.adjust('5 seconds')
+        expect(heard).toHaveLength(1)
+
+        answer = { heldBack: { workUnitId: 'work-1', runId: 'run-1', neededMemoryMib: 1024, freeMemoryMib: 512 } }
+        yield* authorized(client.Claim(claimInput('slot-2')))
+        yield* TestClock.adjust('5 seconds')
+        expect(heard).toHaveLength(1)
+      }).pipe(Effect.scoped)
+    )
+
+    it.effect('cancels an already-pending missed-claim wake when a later claim reports replicaFull or heldBack', () =>
+      Effect.gen(function* () {
+        let mode: 'miss' | 'replicaFull' | 'heldBack' = 'miss'
+
+        const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          claimWorkUnit: () => {
+            if (mode === 'miss') return Effect.as(miss, {})
+
+            if (mode === 'replicaFull') return Effect.succeed({ replicaFull: true })
+
+            return Effect.succeed({
+              heldBack: { workUnitId: 'work-1', runId: 'run-1', neededMemoryMib: 1024, freeMemoryMib: 512 }
+            })
+          }
+        })
+
+        const client = yield* harness.client
+        const { heard, next } = yield* watchSignals(client)
+
+        // Arm a pending wake from a missed claim.
+        yield* authorized(client.Claim(claimInput('slot-1')))
+        yield* TestClock.adjust('500 millis')
+        expect(heard).toHaveLength(1)
+
+        // replicaFull must cancel the pending wake.
+        mode = 'replicaFull'
+        yield* authorized(client.Claim(claimInput('slot-2')))
+        yield* TestClock.adjust('5 seconds')
+        expect(heard).toHaveLength(1)
+
+        // Reset via a real signal, arm again, and verify heldBack cancels it too.
+        yield* harness.push({ workspaceId: 'ws-1', workUnitId: 'work-2' })
+        yield* next
+        expect(heard).toHaveLength(2)
+
+        mode = 'miss'
+        yield* authorized(client.Claim(claimInput('slot-3')))
+        yield* TestClock.adjust('500 millis')
+        expect(heard).toHaveLength(2)
+
+        mode = 'heldBack'
+        yield* authorized(client.Claim(claimInput('slot-4')))
+        yield* TestClock.adjust('5 seconds')
+        expect(heard).toHaveLength(2)
+      }).pipe(Effect.scoped)
+    )
+
+    it.effect(
+      'keeps a pending wake when an older signal stream disconnects while another remains connected, and cancels it when the last disconnects',
+      () =>
+        Effect.gen(function* () {
+          const handlers = new Set<(notification: WorkSignalFanoutNotification) => Effect.Effect<void, Error>>()
+
+          const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+            claimWorkUnit: () => Effect.as(miss, {}),
+            subscribeWorkSignals: (_actor, _runnerId, handler) =>
+              Effect.sync(() => {
+                handlers.add(handler)
+
+                return { dispose: () => Effect.sync(() => void handlers.delete(handler)) }
+              })
+          })
+
+          const pushAll = (notification: WorkSignalFanoutNotification) =>
+            Effect.forEach([...handlers], handler => handler(notification), { discard: true }).pipe(Effect.orDie)
+
+          const client = yield* harness.client
+          const scope1 = yield* Scope.make()
+          const scope2 = yield* Scope.make()
+          const target1 = yield* watchSignals(client, scope1)
+          const target2 = yield* watchSignals(client, scope2)
+
+          // Both connections are active; arm a pending wake from a missed claim.
+          yield* authorized(client.Claim(claimInput('slot-1')))
+          yield* TestClock.adjust('500 millis')
+          expect(target1.heard).toHaveLength(1)
+          expect(target2.heard).toHaveLength(1)
+
+          // Disconnect older target T1; T2 must still receive the pending wake.
+          yield* Scope.close(scope1, Exit.void)
+          yield* TestClock.adjust('500 millis')
+          expect(yield* target2.next).toEqual(WorkAvailable.make({}))
+          expect(target1.heard).toHaveLength(1)
+          expect(target2.heard).toHaveLength(2)
+
+          // Real signal resets rechecked; arm again, then disconnect last target T2.
+          yield* pushAll({ workspaceId: 'ws-1', workUnitId: 'work-2' })
+          yield* target2.next
+          expect(target2.heard).toHaveLength(3)
+
+          yield* authorized(client.Claim(claimInput('slot-2')))
+          yield* TestClock.adjust('500 millis')
+          yield* Scope.close(scope2, Exit.void)
+          yield* TestClock.adjust('5 seconds')
+          expect(target2.heard).toHaveLength(3)
+
+          // Reconnecting afterwards works cleanly and can schedule a new wake.
+          const scope3 = yield* Scope.make()
+          const target3 = yield* watchSignals(client, scope3)
+          yield* authorized(client.Claim(claimInput('slot-3')))
+          yield* TestClock.adjust(ClaimMissedRecheck)
+          expect(yield* target3.next).toEqual(WorkAvailable.make({}))
+          expect(target3.heard).toHaveLength(2)
+          yield* Scope.close(scope3, Exit.void)
+        }).pipe(Effect.scoped)
     )
   })
 })

@@ -409,7 +409,7 @@ export const followUpStepNameRefusal = (name: string) => {
 
 export const BranchRequest = Schema.Struct({
   branch: Schema.String,
-  /** The repository's default branch when left out. */
+  /** A branch name or exact commit SHA; the repository's default branch when left out. */
   from: Schema.optional(Schema.String),
   /** The Run's repository when left out. */
   repoBindingId: Schema.optional(Schema.String)
@@ -579,13 +579,14 @@ export const ApproveChangeRequestResult = Schema.Union([
 ])
 
 /**
- * Closes an open ChangeRequest on the Run's repository by its number, with one note saying why, while its head is still
- * the `head` the Run checked.
+ * Closes an open ChangeRequest on the Run's repository (or `repoBindingId` in its Workspace) by its number, with one
+ * note saying why, while its head is still the `head` the Run checked.
  */
 export const CloseChangeRequestRequest = Schema.Struct({
   number: Schema.String,
   head: Schema.String,
-  note: Schema.String
+  note: Schema.String,
+  repoBindingId: Schema.optionalKey(Schema.String)
 })
 
 export const CloseChangeRequestResult = Schema.Struct({
@@ -598,6 +599,17 @@ export const CloseChangeRequestResult = Schema.Struct({
 export const DiscardBranchRequest = Schema.Struct({ reason: Schema.String })
 
 export const DiscardBranchResult = Schema.Struct({
+  /** False when the forge had no such branch. */
+  deleted: Schema.Boolean
+})
+
+/** Deletes a comparison (`compare/...`) or descendant (`kitman/run/<childRunId>`) branch when no open ChangeRequest uses it. */
+export const DeleteBranchRequest = Schema.Struct({
+  branch: Schema.String,
+  repoBindingId: Schema.optionalKey(Schema.String)
+})
+
+export const DeleteBranchResult = Schema.Struct({
   /** False when the forge had no such branch. */
   deleted: Schema.Boolean
 })
@@ -946,6 +958,51 @@ export const TranscriptsResult = Schema.Struct({
 })
 
 export type TranscriptsResult = typeof TranscriptsResult.Type
+
+export const RunTelemetryRequest = Schema.Struct({
+  runIds: Schema.Array(Schema.String)
+})
+
+export const RunTelemetryResult = Schema.Struct({
+  runs: Schema.Array(
+    Schema.Struct({
+      runId: Schema.String,
+      status: Schema.optional(Schema.Literals(['completed', 'failed', 'canceled', 'expired'])),
+      failure: Schema.optional(Schema.String),
+      durationMs: Schema.Int,
+      tokens: Schema.Int,
+      tokensReported: Schema.Boolean,
+      networkHostRefused: Schema.Array(Schema.String),
+      networkHostsRequested: Schema.Array(Schema.String),
+      environmentsLost: Schema.Int
+    })
+  )
+})
+
+export type RunTelemetryResult = typeof RunTelemetryResult.Type
+
+export const ComparisonTasksRequest = Schema.Struct({
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))
+})
+
+export const ComparisonTask = Schema.Struct({
+  taskId: Schema.String,
+  taskKey: Schema.optionalKey(Schema.String),
+  title: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+  acceptanceCriteria: Schema.optionalKey(Schema.Array(Schema.String)),
+  repoBindingId: Schema.String,
+  baseRevision: Schema.String,
+  mergedChangeRequestId: Schema.String,
+  reviewPassed: Schema.Boolean,
+  completedAt: Schema.optionalKey(Schema.String)
+})
+
+export const ComparisonTasksResult = Schema.Struct({
+  tasks: Schema.Array(ComparisonTask)
+})
+
+export type ComparisonTasksResult = typeof ComparisonTasksResult.Type
 
 const Citations = Schema.NonEmptyArray(TranscriptPoint)
 
@@ -1566,6 +1623,15 @@ export const DiscardBranchStep = defineStep({
   double: () => Effect.succeed({ deleted: true })
 })
 
+export const DeleteBranchStep = defineStep({
+  id: 'deleteBranch',
+  kind: 'delete_branch',
+  capability: 'create_branch',
+  request: DeleteBranchRequest,
+  result: DeleteBranchResult,
+  double: () => Effect.succeed({ deleted: true })
+})
+
 export const RerunPipelineStep = defineStep({
   id: 'rerunPipeline',
   kind: 'rerun_pipeline',
@@ -1614,6 +1680,24 @@ export const TranscriptsStep = defineStep({
   request: TranscriptsRequest,
   result: TranscriptsResult,
   double: () => Effect.succeed({ runs: [] })
+})
+
+export const RunTelemetryStep = defineStep({
+  id: 'runTelemetry',
+  kind: 'run_telemetry',
+  capability: 'read_transcripts',
+  request: RunTelemetryRequest,
+  result: RunTelemetryResult,
+  double: () => Effect.succeed({ runs: [] })
+})
+
+export const ComparisonTasksStep = defineStep({
+  id: 'comparisonTasks',
+  kind: 'comparison_tasks',
+  capability: 'read_transcripts',
+  request: ComparisonTasksRequest,
+  result: ComparisonTasksResult,
+  double: () => Effect.succeed({ tasks: [] })
 })
 
 export const ProposeStep = defineStep({
@@ -2552,11 +2636,14 @@ export const hostSteps = [
   ApproveChangeRequestStep,
   CloseChangeRequestStep,
   DiscardBranchStep,
+  DeleteBranchStep,
   RerunPipelineStep,
   ReportPipelineStep,
   ReleaseStep,
   RecordReleaseStep,
   TranscriptsStep,
+  RunTelemetryStep,
+  ComparisonTasksStep,
   ProposeStep,
   ProjectActivityStep,
   PipelineStatusStep,
@@ -2759,6 +2846,9 @@ export const closeChangeRequest = CloseChangeRequestStep.step
  */
 export const discardBranch = DiscardBranchStep.step
 
+/** Deletes a comparison (`compare/...`) or descendant (`kitman/run/<childRunId>`) branch when no open ChangeRequest uses it. */
+export const deleteBranch = DeleteBranchStep.step
+
 /**
  * Waits for the ChangeRequest's next pipeline Event after `read`, on any head: a push moves the head, and only the new
  * head's pipeline reports. Events received before the read never settle it. A read with no `readAt` waits on its head.
@@ -2801,6 +2891,12 @@ export const recordRelease = RecordReleaseStep.step
 
 /** Reads Transcripts through the Transcript access rule, as the person the Run acts for. */
 export const transcripts = TranscriptsStep.step
+
+/** Reads real duration, token totals, refused/requested hosts and lost Environments for the named Runs and their descendants. */
+export const runTelemetry = RunTelemetryStep.step
+
+/** Selects newest finished Tasks with a merged ChangeRequest, approved Review and known base revision, spread across repositories. */
+export const comparisonTasks = ComparisonTasksStep.step
 
 /** Proposes Memory or a Task; a Step proposes once. */
 export const propose = ProposeStep.step

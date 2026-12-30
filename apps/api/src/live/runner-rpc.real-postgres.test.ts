@@ -126,6 +126,7 @@ import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core/errors'
 import * as Cause from 'effect/Cause'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Context from 'effect/Context'
+import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
@@ -2667,6 +2668,99 @@ contract('Runner RPC group against Postgres', () => {
             )
           )
         ).toEqual({ version: '1.2.0', switchingNow: true })
+      }),
+    20_000
+  )
+
+  it.live(
+    'drain tells a connected container Runner to drain with requested: true, works on the same version, is idempotent, and clears when its last replica stops',
+    () =>
+      Effect.gen(function* () {
+        const { runner } = yield* connected('container-drain', 'workspace')
+        const rpc = yield* rpcClient
+        const owner = { actorType: 'human', actorId: runner.ownerId, userId: runner.ownerId } as const
+
+        const agentActor = {
+          actorType: 'agent',
+          actorId: runner.agentId,
+          agentId: runner.agentId,
+          runnerId: runner.runnerId,
+          workspaceId: runner.workspaceId,
+          activeWorkspaceId: runner.workspaceId
+        } as const
+
+        // Non-container Runner is refused by drain.
+        const refused = yield* inRuntime(
+          Effect.flip(
+            Effect.flatMap(RunnerService, service =>
+              service.drain === undefined ? Effect.die('drain is missing') : service.drain(owner, runner.runnerId)
+            )
+          )
+        )
+
+        expect(refused.message).toContain('does not run in a container')
+
+        // Heartbeat as a container Runner on the same version the control plane serves.
+        yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.heartbeat(agentActor, runner.runnerId, { version: '1.1.0', container: true })
+          )
+        )
+
+        const signals = yield* RpcClient.withHeaders(
+          Stream.runCollect(Stream.take(rpc.Signals({ runnerReplicaId: runner.replicaId }), 2)),
+          { authorization: `Bearer agent:${runner.agentId}`, 'x-kitman-runner-id': runner.runnerId, ...protocol }
+        ).pipe(Effect.timeout('10 seconds'), Effect.forkChild)
+
+        yield* Effect.sleep('300 millis')
+
+        const first = yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.drain === undefined ? Effect.die('drain is missing') : service.drain(owner, runner.runnerId)
+          )
+        )
+
+        expect(first).toEqual({ version: '1.1.0' })
+        expect(yield* Fiber.join(signals)).toEqual([
+          WorkAvailable.make({}),
+          UpdateAvailable.make({ version: '1.1.0', requested: true })
+        ])
+
+        const updateDrain = { version: '1.1.0', since: '2026-11-28T15:13:00.000Z', until: '2026-11-28T15:43:00.000Z' }
+
+        const draining = yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.heartbeat(agentActor, runner.runnerId, { version: '1.1.0', container: true, updateDrain })
+          )
+        )
+
+        expect(draining.updateDrain).toEqual({ ...updateDrain, waitingFor: [] })
+
+        // Calling drain again while already draining is idempotent.
+        expect(
+          yield* inRuntime(
+            Effect.flatMap(RunnerService, service =>
+              service.drain === undefined ? Effect.die('drain is missing') : service.drain(owner, runner.runnerId)
+            )
+          )
+        ).toEqual({ version: '1.1.0' })
+
+        // Stopping its last replica clears updateDrain.
+        yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.stopReplica === undefined
+              ? Effect.die('stopReplica is missing')
+              : service.stopReplica(agentActor, runner.runnerId, runner.replicaId)
+          )
+        )
+
+        const stopped = yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.get === undefined ? Effect.die('get is missing') : service.get(owner, runner.runnerId)
+          )
+        )
+
+        expect(stopped.updateDrain).toBeUndefined()
       }),
     20_000
   )
@@ -6487,6 +6581,183 @@ contract('Runner RPC group against Postgres', () => {
       expect(yield* claim({ withoutPrograms: true })).toBeUndefined()
       expect(yield* claim({})).toBe('orchestration')
     })
+  )
+
+  it.live('hands a Runner the only Work Unit it could take soon after another transaction lets go of its row', () =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-row-held`)
+      yield* mine.as(mine.rpc.Release({ workUnitId: mine.work.id, lease: mine.lease, unstarted: true }))
+      // The release signals work too: that signal must not be what wakes the Runner below.
+      yield* Effect.sleep('300 millis')
+
+      const rowHeld = yield* Deferred.make<void>()
+      const letGo = yield* Deferred.make<void>()
+      const firstAnswer = yield* Deferred.make<void>()
+
+      const otherTransaction = yield* inRuntime(
+        Effect.flatMap(Db, db =>
+          db.transaction(tx =>
+            Effect.gen(function* () {
+              yield* tx.select({ id: workUnits.id }).from(workUnits).where(eq(workUnits.id, mine.work.id)).for('update')
+              yield* Deferred.succeed(rowHeld, undefined)
+              yield* Deferred.await(letGo)
+            })
+          )
+        )
+      ).pipe(Effect.forkChild)
+
+      yield* Deferred.await(rowHeld)
+
+      const claim = Effect.suspend(() =>
+        mine.as(
+          mine.rpc.Claim({
+            runnerReplicaId: mine.runner.replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'io',
+            idempotencyKey: createId()
+          })
+        )
+      ).pipe(Effect.ensuring(Deferred.succeed(firstAnswer, undefined)))
+
+      // As a Runner's idle slot does: it claims when it connects, and again only when it is told of work.
+      const claimed = yield* mine
+        .as(
+          mine.rpc.Signals({ runnerReplicaId: mine.runner.replicaId }).pipe(
+            Stream.filter(Predicate.isTagged('WorkAvailable')),
+            Stream.mapEffect(() => claim),
+            Stream.filter(({ workUnit }) => workUnit !== undefined),
+            Stream.runHead
+          )
+        )
+        .pipe(Effect.forkChild)
+
+      // A claim that waits for the row answers only once it is let go.
+      yield* Effect.timeoutOption(Deferred.await(firstAnswer), '500 millis')
+      yield* Deferred.succeed(letGo, undefined)
+      yield* Fiber.join(otherTransaction)
+
+      const answer = yield* Effect.timeoutOption(Fiber.join(claimed), '5 seconds')
+
+      expect(Option.getOrUndefined(Option.flatten(answer))?.workUnit?.id).toBe(mine.work.id)
+    }).pipe(Effect.scoped)
+  )
+
+  it.live('does not wake a full or memory-held-back Runner again when a claim sees offered work', () =>
+    Effect.gen(function* () {
+      const full = yield* claimedRun(`${id}-full-no-rewake`)
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const db = yield* Db
+          const store = yield* ProgramRunStore
+          yield* db
+            .update(runnerReplicas)
+            .set({ capacityJson: { ioConcurrency: 1, computeConcurrency: 2 } })
+            .where(eq(runnerReplicas.id, full.runner.replicaId))
+
+          return yield* store.admit({
+            workspaceId: full.runner.workspaceId,
+            teamId: `${full.runner.workspaceId}-team`,
+            loop: 'files',
+            input: {},
+            actor: { actorType: 'human', actorId: full.runner.ownerId },
+            requestedByUserId: full.runner.ownerId
+          })
+        })
+      )
+      yield* Effect.sleep('300 millis')
+
+      const expectNoExtraWake = <A, E>(
+        runner: typeof full.runner,
+        rpc: typeof full.rpc,
+        as: typeof full.as,
+        claim: Effect.Effect<A, E>
+      ) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const extraWake = yield* Deferred.make<void>()
+            const first = yield* Deferred.make<void>()
+            let seen = 0
+
+            yield* as(
+              rpc.Signals({ runnerReplicaId: runner.replicaId }).pipe(
+                Stream.filter(Predicate.isTagged('WorkAvailable')),
+                Stream.runForEach(() =>
+                  Effect.suspend(() => {
+                    seen += 1
+
+                    return seen === 1 ? Deferred.succeed(first, undefined) : Deferred.succeed(extraWake, undefined)
+                  })
+                )
+              )
+            ).pipe(Effect.forkScoped)
+
+            yield* Deferred.await(first)
+            const result = yield* claim
+            const waited = yield* Effect.timeoutOption(Deferred.await(extraWake), '1500 millis')
+
+            return { result, waited }
+          })
+        )
+
+      const fullAttempt = yield* expectNoExtraWake(
+        full.runner,
+        full.rpc,
+        full.as,
+        full.as(
+          full.rpc.Claim({
+            runnerReplicaId: full.runner.replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'io',
+            idempotencyKey: createId()
+          })
+        )
+      )
+
+      expect(fullAttempt.result).toEqual({ replicaFull: true })
+      expect(Option.isNone(fullAttempt.waited)).toBe(true)
+
+      const held = yield* claimedRun(`${id}-held-back-no-rewake`)
+      yield* held.as(held.rpc.Release({ workUnitId: held.work.id, lease: held.lease, unstarted: true }))
+      yield* inRuntime(
+        Effect.flatMap(Db, db =>
+          db
+            .update(runners)
+            .set({
+              appliedSettingsJson: {
+                sandbox: 'docker',
+                dockerImage: null,
+                checkHosts: [],
+                checkDockerImage: null,
+                checkRegistryImage: null,
+                fullAccessAllowed: false,
+                programsInVm: true
+              }
+            })
+            .where(eq(runners.id, held.runner.runnerId))
+        )
+      )
+      yield* Effect.sleep('300 millis')
+
+      const heldAttempt = yield* expectNoExtraWake(
+        held.runner,
+        held.rpc,
+        held.as,
+        held.as(
+          held.rpc.Claim({
+            runnerReplicaId: held.runner.replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'io',
+            idempotencyKey: createId(),
+            freeMemoryMib: 1000
+          })
+        )
+      )
+
+      expect(heldAttempt.result).toEqual({
+        heldBack: { workUnitId: held.work.id, runId: held.run.id, neededMemoryMib: 1024, freeMemoryMib: 1000 }
+      })
+      expect(Option.isNone(heldAttempt.waited)).toBe(true)
+    }).pipe(Effect.scoped)
   )
 
   it.live('holds back a program for a Runner that says it runs them in VMs, and hands it out with its size', () =>

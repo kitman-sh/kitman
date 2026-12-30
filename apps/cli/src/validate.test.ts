@@ -92,7 +92,7 @@ describe('kitman validate', () => {
         yield* validate([root])
 
         expect(yield* logged).toContain(
-          'build  make images  in ops, for linux/amd64 and linux/arm64, under emulation where needed  from shared/kitman.config.ts'
+          'build  make images  in shared/ops, for linux/amd64 and linux/arm64, under emulation where needed  from shared/kitman.config.ts'
         )
       })
     )

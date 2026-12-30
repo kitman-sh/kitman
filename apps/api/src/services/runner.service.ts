@@ -509,6 +509,8 @@ export interface RunnerServiceValue {
   ) => Effect.Effect<UnclaimedEnvironments, Error>
   /** Signals the Runner's replicas to update to the version this control plane serves: its owner or a Workspace admin. */
   readonly requestUpdate?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerUpdateRequested, Error>
+  /** Signals a container Runner's replicas to drain and exit so its pod can be replaced from a new image. */
+  readonly drain?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerUpdateRequested, Error>
   /** Offers each of the Workspace's Runners the release its channel now makes due, after the channel changed. */
   readonly offerChannelUpdates?: (workspaceId: string) => Effect.Effect<void, Error>
   /** Renames a Runner, or turns its automatic updates on or off: a personal Runner's owner, or a Workspace admin. */
@@ -905,6 +907,20 @@ export interface RunnerServiceValue {
       readonly fileIntoProjectId?: string
     }
   ) => ReturnType<ProgramRunStoreValue['readTranscripts']>
+  /** Reads real duration, token totals, refused/requested hosts and lost Environments for named Runs and descendants. */
+  readonly readRunTelemetry?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    request: { readonly runIds: readonly string[] }
+  ) => ReturnType<ProgramRunStoreValue['readRunTelemetry']>
+  /** Selects newest finished Tasks with a merged ChangeRequest, approved Review and base revision across repositories. */
+  readonly selectComparisonTasks?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    request: { readonly count: number }
+  ) => ReturnType<ProgramRunStoreValue['selectComparisonTasks']>
   /** Proposes Memory or a Task for a program, as the person its Run acts for; a Step proposes once. */
   readonly propose?: (
     caller: ProgramCaller,
@@ -1110,6 +1126,11 @@ export interface RunnerServiceValue {
     reply: AskerReplyCreate
   ) => Effect.Effect<QuestionMessage, Error>
 }
+
+/** Set by a caller that can wake the replica again when offered work could not be claimed. */
+export const ClaimMissed = Context.Reference<(() => void) | undefined>('kitman/api/ClaimMissed', {
+  defaultValue: () => undefined
+})
 
 export class RunnerService extends Context.Service<RunnerService, RunnerServiceValue>()('RunnerService') {}
 
@@ -2234,6 +2255,7 @@ export const RunnerServiceLive = Layer.effect(
           readsVersions,
           compares,
           readsProfileChanges,
+          readsReleaseBuilds,
           runsCommands,
           readsProfiles,
           environments
@@ -2250,6 +2272,7 @@ export const RunnerServiceLive = Layer.effect(
           compares &&
           capabilities.bringsUpSurfaces &&
           readsProfileChanges &&
+          readsReleaseBuilds &&
           runsCommands &&
           readsProfiles
         )
@@ -2266,6 +2289,7 @@ export const RunnerServiceLive = Layer.effect(
           readsVersions,
           compares,
           readsProfileChanges,
+          readsReleaseBuilds,
           runsCommands,
           readsProfiles,
           now
@@ -3059,6 +3083,7 @@ export const RunnerServiceLive = Layer.effect(
         ...(verification.versionsJson === null ? undefined : { versions: verification.versionsJson }),
         ...(verification.compareJson === null ? undefined : { compare: verification.compareJson }),
         ...(verification.profileChangeJson === null ? undefined : { profileChange: verification.profileChangeJson }),
+        ...(verification.releaseBuildJson === null ? undefined : { releaseBuild: verification.releaseBuildJson }),
         ...(verification.trainJson === null ? undefined : { train: verification.trainJson }),
         ...(verification.surfacesJson === null ? undefined : { surfaces: verification.surfacesJson }),
         ...(verification.requestJson?.changedSince === undefined
@@ -3425,7 +3450,7 @@ export const RunnerServiceLive = Layer.effect(
           resolves: runner.capabilities.resolve === true,
           /**
            * Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart, and
-           * a `profileChange` with it.
+           * a `profileChange` or `releaseBuild` with it.
            */
           slotsResolve: runner.capabilities.resolve === true && runner.capabilities.resolveBesideSlots !== true,
           deploys: runner.capabilities.deploy === true,
@@ -3437,6 +3462,9 @@ export const RunnerServiceLive = Layer.effect(
           readsProfileChanges: runner.capabilities.profileChange === true,
           slotsReadProfileChanges:
             runner.capabilities.profileChange === true && runner.capabilities.resolveBesideSlots !== true,
+          readsReleaseBuilds: runner.capabilities.releaseBuild === true,
+          slotsReadReleaseBuilds:
+            runner.capabilities.releaseBuild === true && runner.capabilities.resolveBesideSlots !== true,
           runsCommands: runner.capabilities.command === true,
           readsProfiles: runner.capabilities.profile === true,
           environments: {
@@ -4230,6 +4258,30 @@ export const RunnerServiceLive = Layer.effect(
           yield* signalUpdate(runner, update.version, { requested: true })
 
           return { version: update.version }
+        }),
+      drain: (actor, runnerId) =>
+        Effect.gen(function* () {
+          const row = yield* findRunner(runnerId)
+          yield* requireRunnerManager(actor, row, 'it')
+          const runner = yield* runnerView(db, row)
+
+          if (!runner.container)
+            return yield* new ConflictError(
+              `${runner.name} does not run in a container. Use \`kitman runner restart\` or "Update now" instead.`
+            )
+
+          if (runner.updateDrain !== undefined) return { version: runner.updateDrain.version }
+
+          const version = runnerUpdate(runner)?.version ?? runner.latestVersion ?? runner.version
+
+          if (version === undefined)
+            return yield* new ConflictError(
+              `${runner.name} has no reported version and this control plane serves none.`
+            )
+
+          yield* signalUpdate(runner, version, { requested: true })
+
+          return { version }
         }),
       offerChannelUpdates: workspaceId =>
         Effect.gen(function* () {
@@ -5638,6 +5690,37 @@ export const RunnerServiceLive = Layer.effect(
               if (!updated) return yield* new NotFoundError('RunnerReplica not found')
               // After the replica, the order rescoping and erasure lock them in.
               yield* dropReplicaContainerReport(transactionDb, runner.id, replicaId)
+
+              // Lock the Runner row before checking remaining live replicas so concurrent stops serialize
+              // under READ COMMITTED (following the replica→runner lock order above, independent of
+              // dropReplicaContainerReport internals).
+              const [lockedRunner] = yield* transactionDb
+                .select({ id: runners.id, updateDrainJson: runners.updateDrainJson })
+                .from(runners)
+                .where(eq(runners.id, runnerId))
+                .for('update')
+                .limit(1)
+
+              if (lockedRunner?.updateDrainJson != null) {
+                const [otherLive] = yield* transactionDb
+                  .select({ id: runnerReplicas.id })
+                  .from(runnerReplicas)
+                  .where(
+                    and(
+                      eq(runnerReplicas.runnerId, runnerId),
+                      eq(runnerReplicas.workspaceId, runner.workspaceId),
+                      inArray(runnerReplicas.status, ['active', 'draining'])
+                    )
+                  )
+                  .limit(1)
+
+                if (otherLive === undefined)
+                  yield* transactionDb
+                    .update(runners)
+                    .set({ updateDrainJson: null, updatedAt: now })
+                    .where(and(eq(runners.id, runnerId), isNotNull(runners.updateDrainJson)))
+              }
+
               const result = toRunnerReplica(updated)
               yield* append(
                 runnerLiveEvent({
@@ -5695,6 +5778,8 @@ export const RunnerServiceLive = Layer.effect(
             compares,
             readsProfileChanges: canReadProfileChanges,
             slotsReadProfileChanges,
+            readsReleaseBuilds: canReadReleaseBuilds,
+            slotsReadReleaseBuilds,
             runsCommands,
             readsProfiles,
             environments
@@ -5712,6 +5797,7 @@ export const RunnerServiceLive = Layer.effect(
 
           const resolves = resolveOnly ? canResolve : slotsResolve
           const readsProfileChanges = resolveOnly ? canReadProfileChanges : slotsReadProfileChanges
+          const readsReleaseBuilds = resolveOnly ? canReadReleaseBuilds : slotsReadReleaseBuilds
 
           if (programs !== undefined) {
             const claimant = {
@@ -5829,6 +5915,7 @@ export const RunnerServiceLive = Layer.effect(
                 readsVersions,
                 compares,
                 readsProfileChanges,
+                readsReleaseBuilds,
                 runsCommands,
                 readsProfiles
               })
@@ -5854,6 +5941,7 @@ export const RunnerServiceLive = Layer.effect(
               readsVersions,
               compares,
               readsProfileChanges,
+              readsReleaseBuilds,
               runsCommands,
               readsProfiles
             }
@@ -5893,6 +5981,9 @@ export const RunnerServiceLive = Layer.effect(
                 (yield* programs.replicaFull(input.runnerReplicaId, input.pool))
               )
                 return { replicaFull: true as const, ...held }
+
+              // A row another transaction held may have been skipped; ask again unless held back for lack of memory.
+              if (heldBack === undefined) (yield* ClaimMissed)?.()
             }
 
             return { ...held }
@@ -5943,6 +6034,7 @@ export const RunnerServiceLive = Layer.effect(
                   readsVersions,
                   compares,
                   slotsReadProfileChanges,
+                  slotsReadReleaseBuilds,
                   runsCommands,
                   readsProfiles
                 }) => ({
@@ -5955,6 +6047,7 @@ export const RunnerServiceLive = Layer.effect(
                   readsVersions,
                   compares,
                   readsProfileChanges: slotsReadProfileChanges,
+                  readsReleaseBuilds: slotsReadReleaseBuilds,
                   runsCommands,
                   readsProfiles,
                   runnerId: runner.id
@@ -6592,6 +6685,20 @@ export const RunnerServiceLive = Layer.effect(
           const programs = yield* authorizeProgramLease(caller, runnerId, lease)
 
           return yield* programs.readTranscripts(lease, request, proposing.readableAs)
+        }),
+      readRunTelemetry: (caller, runnerId, lease, request) =>
+        Effect.gen(function* () {
+          if (proposing === undefined) return yield* new BadRequestError('Transcript reads are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.readRunTelemetry(lease, request, proposing.readableAs)
+        }),
+      selectComparisonTasks: (caller, runnerId, lease, request) =>
+        Effect.gen(function* () {
+          if (proposing === undefined) return yield* new BadRequestError('Transcript reads are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.selectComparisonTasks(lease, request, proposing.readableAs)
         }),
       propose: (caller, runnerId, lease, request) =>
         Effect.gen(function* () {

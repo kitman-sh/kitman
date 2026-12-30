@@ -34,6 +34,7 @@ export {
   type OtherEvent,
   type QuestionLaunch,
   type ProfileLaunch,
+  type ReleaseBuildLaunch,
   type ResolveLaunch,
   ScriptedToLose,
   type StoppedLaunch,
@@ -78,6 +79,8 @@ export { changedSurfacesDeferred, surfacesDeferred } from './surfaces'
 export { captureDeferred, captureVariants, undeclaredBaseline } from './capture'
 
 export { profileChangeDeferred } from './profile-change'
+
+export { releaseBuildDeferred } from './release-build'
 
 export { trainDeferred } from './train'
 

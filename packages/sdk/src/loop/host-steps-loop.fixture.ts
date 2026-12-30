@@ -9,6 +9,8 @@ import {
   childRuns,
   changeRequest,
   closeChangeRequest,
+  comparisonTasks,
+  deleteBranch,
   discardBranch,
   comment,
   createTasks,
@@ -93,6 +95,7 @@ import {
   taskCriteria,
   taskSplit,
   pmStanding,
+  runTelemetry,
   transcripts,
   writeBack
 } from './index'
@@ -164,6 +167,7 @@ export const hostStepsLoop = defineLoop({
         approved: yield* approveChangeRequest('approve', { changeRequestId: opened.id, head: 'head', summary: 'Fine' }),
         closed: yield* closeChangeRequest('close', { number: '2', head: 'head', note: 'Superseded' }),
         discarded: yield* discardBranch('discarded', { reason: 'It changes a check' }),
+        deleted: yield* deleteBranch('deleted', { branch: 'compare/cmp-1/task-1/vm', repoBindingId: 'repo' }),
         branchChecks: yield* branchPipeline('branchChecks', { branch: 'main' }),
         queue: yield* mergeQueue('queue', { changeRequestId: opened.id }),
         enqueued: yield* enqueueChangeRequest('enqueued', { changeRequestId: opened.id, head: 'head' }),
@@ -178,6 +182,8 @@ export const hostStepsLoop = defineLoop({
           notes: 'By hand'
         }),
         transcripts: yield* transcripts('transcripts', { days: 7 }),
+        telemetry: yield* runTelemetry('telemetry', { runIds: ['run-1'] }),
+        comparisonTasks: yield* comparisonTasks('comparisonTasks', { count: 10 }),
         proposed: yield* propose('propose', {
           kind: 'memory',
           teamId: 'team',

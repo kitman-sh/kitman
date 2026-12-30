@@ -46,6 +46,8 @@ import type {
   ActorType,
   AgentLaunchSnapshotContent,
   AgentModelPreference,
+  BuildDigests,
+  BuildPlatform,
   ChangeRequestProviderMetadata,
   ChangeRequestReviewOutcome,
   ChangeRequestReviewProviderActionRef,
@@ -3440,6 +3442,30 @@ export const releaseCommits = pgTable(
   table => [
     primaryKey({ columns: [table.releaseId, table.revision] }),
     index('release_commits_revision_idx').on(table.revision)
+  ]
+)
+
+/**
+ * The digests of the images a Release's tag was built as, one row for each platform. The first build for a platform keeps
+ * them, and no later one replaces them.
+ */
+export const releaseBuildDigests = pgTable(
+  'release_build_digests',
+  {
+    releaseId: text('release_id')
+      .notNull()
+      .references(() => releases.id, { onDelete: 'cascade' }),
+    platform: text('platform').$type<BuildPlatform>().notNull(),
+    /** Each image's digest, by the image's name. */
+    digestsJson: jsonb('digests_json').$type<BuildDigests>().notNull(),
+    /** The Run that built them. */
+    runId: text('run_id').references(() => runs.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [
+    primaryKey({ columns: [table.releaseId, table.platform] }),
+    index('release_build_digests_run_idx').on(table.runId),
+    check('release_build_digests_platform_check', sql`${table.platform} IN ('linux/amd64', 'linux/arm64')`)
   ]
 )
 

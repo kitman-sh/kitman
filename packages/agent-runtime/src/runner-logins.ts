@@ -1,4 +1,4 @@
-import { type HarnessWaysIn, type RunnerLoginHarness, RunnerLoginHarnesses } from '@kitman/core'
+import { type HarnessWaysIn, type RunnerLoginHarness, RunnerLoginHarnesses, type RunnerLoginKind } from '@kitman/core'
 import { loginTextsIn } from '@kitman/core/login-redaction'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -14,13 +14,15 @@ const ClaudeAiOauth = Schema.StructWithRest(Schema.Struct({ accessToken: Schema.
   Schema.Record(Schema.String, Schema.Json)
 ])
 
-/** A Claude subscription login as a Runner's file keeps it. */
+/** A Claude subscription login as a Runner's file keeps it, or as Claude Code itself writes a renewed one. */
 export const ClaudeLogin = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('setup_token'), token: Schema.NonEmptyString }),
-  Schema.Struct({ kind: Schema.Literal('normal'), claudeAiOauth: ClaudeAiOauth })
+  Schema.Struct({ kind: Schema.optionalKey(Schema.Literal('normal')), claudeAiOauth: ClaudeAiOauth })
 ])
 
 export type ClaudeLogin = (typeof ClaudeLogin)['Type']
+
+export const claudeLoginKind = (login: ClaudeLogin): RunnerLoginKind => login.kind ?? 'normal'
 
 /** Says what is wrong with a login without quoting it. */
 export class RunnerLoginInvalid extends Data.TaggedError('RunnerLoginInvalid')<{ readonly message: string }> {}
@@ -63,6 +65,23 @@ export const runnerLoginFile = ({ dataDir, runnerId, harness }: KeptLogin) =>
 
 export const hasRunnerLogin = (kept: KeptLogin) =>
   Effect.flatMap(FileSystem.FileSystem, fs => fs.exists(runnerLoginFile(kept)))
+
+/** Reads and validates the Runner's Claude login file without quoting its contents. */
+export const readClaudeLogin = (file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const text = yield* fs.readFileString(file)
+
+    return yield* Schema.decodeEffect(ClaudeLoginFile)(text)
+  }).pipe(
+    Effect.mapError(
+      () =>
+        new RunnerLoginInvalid({
+          message:
+            'This Runner cannot read its claude login. Add the login again with `kitman runner login add claude`, or remove it.'
+        })
+    )
+  )
 
 /** The secret texts of every login the Runner has; none it can read of a login it has fails, as it could not be looked for. */
 export const runnerLoginTexts = (runner: Omit<KeptLogin, 'harness'>) =>

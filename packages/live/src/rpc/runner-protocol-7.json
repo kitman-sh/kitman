@@ -2211,6 +2211,18 @@
             "required": ["base", "head"],
             "additionalProperties": true
           },
+          "releaseBuild": {
+            "type": "object",
+            "properties": {
+              "tag": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              }
+            },
+            "required": ["tag"],
+            "additionalProperties": true
+          },
           "train": {
             "type": "object",
             "properties": {
@@ -2285,6 +2297,11 @@
               },
               "emulate": {
                 "type": "boolean"
+              },
+              "tag": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
               }
             },
             "required": ["run"],

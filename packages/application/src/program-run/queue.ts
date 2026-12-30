@@ -180,6 +180,7 @@ const workNeed = (
     readonly compare: boolean
     readonly surfaces: boolean
     readonly profileChange: boolean
+    readonly releaseBuild: boolean
     readonly command: boolean
     readonly profile: boolean
     readonly heldWork: boolean

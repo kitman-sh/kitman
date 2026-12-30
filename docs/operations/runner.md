@@ -614,6 +614,8 @@ needs no network, and deletes that Environment. Its next heartbeat reports what 
   or Egress is gone, the disk of its Environments is full, or an update holds back new Environments, the Runner reports
   no `dockerBuild` and why, so new builds wait for it or go to another Runner. It reports it again once that has passed.
 - A Runner without an Engine reports neither.
+- The build writes the digests it pushed to the file `KITMAN_BUILD_DIGESTS` names. The Runner reads it when the command
+  exits 0, and fails the Step, saying why, when it is missing, over 256 KiB, or no JSON object from image name to digest.
 
 #### Access to KVM
 
@@ -983,9 +985,10 @@ one of `compute` work 500, so a build an agent starts by itself yields to checks
 proportion. Checks in `srt` run in the Runner's own cgroup, at systemd's default of 100. An idle CPU is held back from
 neither.
 
-A `resolveRevisions` Step, such as the `pin` a Review starts with, only reads which commits revisions name, so it holds
-none of these slots. A Runner that reports the `resolveBesideSlots` capability keeps one more claim open per process, as
-capacity slot `resolve-1`, `resolve-2` and so on, with `resolveOnly: true`: Kitman offers that claim only these Steps,
+A `resolveRevisions` Step, such as the `pin` a Review starts with, only reads which commits revisions name, and a
+`releaseBuild` Step only a tag and the `kitman.config.ts` at it, so they hold none of these slots. Only a Runner that
+reports the `releaseBuild` capability gets the second. A Runner that reports the `resolveBesideSlots`
+capability keeps one more claim open per process, as capacity slot `resolve-1`, `resolve-2` and so on, with `resolveOnly: true`: Kitman offers that claim only these Steps,
 however many leases the replica holds, and offers its slots none. The process runs up to its `ioConcurrency` of them at
 once, and at least 4, since a first clone or an unreachable forge can keep one busy for minutes. Those of one repository
 take turns at its clone, and each keeps its place while it waits, so enough of them behind a slow first clone hold back
@@ -1742,7 +1745,8 @@ in place.
 #### A login kept on the Runner
 
 `kitman runner login add claude [<runner>]`, on the Runner's machine, puts the owner's own Claude login on their personal
-Runner once they accept what it risks. No Step uses it yet; the token above is what Claude Code Steps sign in with.
+Runner once they accept what it risks. Claude Code Steps of the owner's own Runs in `vm` use it; Kitman mounts it on
+the owner's own computer and does nothing else with it.
 
 - The login is in `logins/<runner id>/claude.json` in the Runner's data directory, with mode 0600 in a directory with mode 0700. srt denies the data directory.
 - It is the token of `claude setup-token`, or, with `--login-file`, the login in a `.credentials.json` of Claude Code,
@@ -1756,8 +1760,15 @@ Runner once they accept what it risks. No Step uses it yet; the token above is w
   `runner_logins` has the login. Every other Run, one without a requester included, uses the key. With no key it is not
   offered to this Runner, and the Run says that only a subscription stands in the way. A Step with `ANTHROPIC_API_KEY` or
   `ANTHROPIC_AUTH_TOKEN` among its Secrets uses that instead.
-- A Step records which way in it used, never anything of the login. As no Environment takes the login yet, a Step in `vm`
-  records `api_key`.
+- For a setup token, the login's directory is mounted read-only and Claude Code reads `CLAUDE_CODE_OAUTH_TOKEN` straight
+  from the file inside the VM, with no copy outside the mount. For a normal login, it is mounted writable and bind-mounted
+  at `~/.claude/.credentials.json` so Claude Code itself renews it through to the Runner's single file; all Environments
+  on the Runner share that one file under Claude Code's own locking. Egress lists `api.anthropic.com` and
+  `platform.claude.com` for the Step and decrypts neither.
+- A refused login (`authentication_failed`) puts the Harness on hold and tells the Runner's owner.
+- A Step records which way in it used (`api_key` or `subscription`), never anything of the login.
+- Whether Anthropic treats mounting a login on the owner's own computer as handling it is a question for the owner to
+  ask Anthropic.
 - `kitman runner login list` says when the file and the record disagree. `remove` deletes the file first, so it works
   for a Runner Kitman no longer has too, by its id. The login itself works until its owner revokes it at Anthropic.
 
@@ -1771,9 +1782,9 @@ base64 and URL-encoded. Text changed in another way is not found.
   one, a checkpoint goes on the commit the attempt started from instead, with the work as changes that are not committed.
 - The Run's Transcript says once that a login was removed, and the Runner's owner is told to revoke it.
 - An agent Step fails before its agent starts when the login's file cannot be read. Add the login again, or remove it.
-- An Environment gets the login by a read-only mount, never as a copy, and starts from its image: the Engine saves no
-  snapshot of an Environment with a mount. A parked Environment's memory, on the Runner's own disk until the Step ends,
-  can hold what its programs read.
+- An Environment gets a setup token by a read-only mount and a normal login by a writable mount so Claude Code itself can
+  renew it, never as a copy, and starts from its image: the Engine saves no snapshot of an Environment with a mount. A
+  parked Environment's memory, on the Runner's own disk until the Step ends, can hold what its programs read.
 
 #### Secret references in srt
 

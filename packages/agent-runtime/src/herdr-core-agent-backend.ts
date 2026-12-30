@@ -822,15 +822,16 @@ const runnerLogin = (
 
 /**
  * What Egress swaps for a Step in an Environment: its own Secrets, the token of its forge, and the Runner's key unless
- * one of the Secrets is a key.
+ * one of the Secrets is a key or the Step uses the owner's subscription login (whose hosts Egress does not decrypt).
  */
 const environmentSecrets = (
   secrets: Readonly<Record<string, string>>,
   { references, registry }: ReturnType<typeof secretReferences>,
-  forge: AgentForgeAccess | undefined
+  forge: AgentForgeAccess | undefined,
+  usesSubscription: boolean
 ) =>
   Effect.gen(function* () {
-    const key = claudeKeyVariable in secrets ? undefined : yield* optionalEnv(claudeKeyVariable)
+    const key = usesSubscription || claudeKeyVariable in secrets ? undefined : yield* optionalEnv(claudeKeyVariable)
     const reference = secretReference(runnerSecretOwner, claudeKeyVariable)
 
     const held = yield* environmentSecretRegistry(
@@ -867,14 +868,17 @@ const openedEnvironment = (
       (yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-harness-' }).pipe(Effect.orDie))
 
     const forge = request.launch.session?.forge
-    const secrets = yield* environmentSecrets(request.launch.secrets ?? {}, referenced, forge)
+    const usesSubscription = request.launch.wayIn === 'subscription'
+    const secrets = yield* environmentSecrets(request.launch.secrets ?? {}, referenced, forge, usesSubscription)
     const openedAt = yield* Clock.currentTimeMillis
 
     const environment = yield* openStepEnvironment(environments, {
       runnerId: request.runnerId,
       attemptId: attempt.id,
       runId: attempt.runId,
+      workspaceId: attempt.workspaceId,
       repoBindingId: request.workspace.repoBindingId,
+      ...(request.workspace.expectsPostgres === true ? { expectsPostgres: true } : undefined),
       worktree: request.workspace.path,
       configDir: hostConfigDir,
       policy,
@@ -897,6 +901,18 @@ const openedEnvironment = (
       )
     }
   })
+
+/** Reads a setup token straight from its read-only mount into `CLAUDE_CODE_OAUTH_TOKEN`, with no copy elsewhere. */
+const withSetupTokenFromMount = (file: string, argv: readonly string[]): readonly [string, ...string[]] => [
+  'sh',
+  '-c',
+  `f=$1; shift
+t=$(sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$f") && [ -n "$t" ] || { echo "No setup token in $f" >&2; exit 1; }
+${claudeSubscriptionVariable}=$t exec "$@"`,
+  'sh',
+  file,
+  ...argv
+]
 
 /** The request without a subscription token among its Secrets, while subscription logins are blocked for the Step. */
 const withoutBlockedLogin = (request: AgentBackendRequest): AgentBackendRequest => {
@@ -1329,7 +1345,10 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           ).pipe(Effect.mapError(harnessConfigUnwritable))
 
           return {
-            argv: harnessArgv,
+            argv:
+              environment.subscription?.kind === 'setup_token'
+                ? withSetupTokenFromMount(environment.subscription.file, harnessArgv)
+                : harnessArgv,
             env: environment.variables({ ...policy.environment, ...attemptEnvironment }),
             registry: undefined
           }
@@ -1678,7 +1697,18 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
       if (request.launched !== undefined) yield* request.launched
 
-      const brief = firstMessage(request.launch, workspace, launch.systemBrief === true)
+      const launchForBrief =
+        environment?.environmentNotice === undefined || request.launch.session === undefined
+          ? request.launch
+          : {
+              ...request.launch,
+              session: {
+                ...request.launch.session,
+                notes: [...(request.launch.session.notes ?? []), environment.environmentNotice]
+              }
+            }
+
+      const brief = firstMessage(launchForBrief, workspace, launch.systemBrief === true)
 
       // A pane still starting refuses the brief until its output settles, which takes longer on a loaded host.
       const sendSettled = (readyTurn: number, settleMs: number) =>

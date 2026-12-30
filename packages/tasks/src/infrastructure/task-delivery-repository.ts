@@ -1,7 +1,7 @@
-import { orderedDeployTargets } from '@kitman/core'
+import { orderedDeployTargets, releaseSucceededStatuses, releaseUnreleasedStatuses } from '@kitman/core'
 import { changeRequests, changeRequestTasks, releaseCommits, releases, repoBindings } from '@kitman/db'
 import { readableTeam, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { TaskDeliveryRepository } from '../application'
@@ -11,16 +11,24 @@ import {
   TaskId,
   type ChangeDelivery,
   type DeliveredRelease,
+  type FailedReleaseRun,
   type TaskDelivery
 } from '../domain'
 import { TasksDb } from './db'
 import {
   latestFullReleases,
+  latestReleaseRunsByRepository,
   mergedChange,
   releaseLines,
+  repositoriesWithReleases,
   runningDeployTargets,
   unrecordedVersions
 } from './task-delivery-sql'
+
+const okReleaseOutcomes = new Set([...releaseSucceededStatuses, ...releaseUnreleasedStatuses])
+
+const isFailedReleaseRun = (status: string, outcome: string | null) =>
+  status !== 'completed' || outcome === null || !okReleaseOutcomes.has(outcome)
 
 const changeColumns = {
   id: changeRequests.id,
@@ -133,29 +141,122 @@ export const makeTaskDeliveryRepository = Effect.gen(function* () {
         const repositories = [...new Set(merged.map(row => row.repoBindingId))]
         const revisions = [...new Set(merged.flatMap(row => row.mergeRevision ?? []))]
 
-        const [containing, latest, unrecorded, lines, running] = yield* Effect.all(
-          [
-            revisions.length === 0
-              ? Effect.succeed([])
-              : db
-                  .select({ revision: releaseCommits.revision, ...releaseColumns })
-                  .from(releaseCommits)
-                  .innerJoin(releases, eq(releases.id, releaseCommits.releaseId))
-                  .where(
-                    and(
-                      inArray(releaseCommits.revision, revisions),
-                      inArray(releases.repoBindingId, repositories),
-                      readableTeam(releases.teamId, reader)
+        const [containing, latest, unrecorded, lines, running, reposWithReleasesRows, latestReleaseRuns] =
+          yield* Effect.all(
+            [
+              revisions.length === 0
+                ? Effect.succeed([])
+                : db
+                    .select({ revision: releaseCommits.revision, ...releaseColumns })
+                    .from(releaseCommits)
+                    .innerJoin(releases, eq(releases.id, releaseCommits.releaseId))
+                    .where(
+                      and(
+                        inArray(releaseCommits.revision, revisions),
+                        inArray(releases.repoBindingId, repositories),
+                        readableTeam(releases.teamId, reader)
+                      )
                     )
-                  )
-                  .orderBy(asc(releases.publishedAt), asc(releases.id)),
-            latestFullReleases(db, reader, inArray(releases.repoBindingId, repositories)),
-            unrecordedVersions(db, reader, inArray(releases.repoBindingId, repositories)),
-            releaseLines(db, reader, repositories),
-            runningDeployTargets(db, reader, repositories)
-          ],
-          { concurrency: 'unbounded' }
-        )
+                    .orderBy(asc(releases.publishedAt), asc(releases.id)),
+              latestFullReleases(db, reader, inArray(releases.repoBindingId, repositories)),
+              unrecordedVersions(db, reader, inArray(releases.repoBindingId, repositories)),
+              releaseLines(db, reader, repositories),
+              runningDeployTargets(db, reader, repositories),
+              repositoriesWithReleases(db, reader, repositories),
+              latestReleaseRunsByRepository(db, reader, repositories)
+            ],
+            { concurrency: 'unbounded' }
+          )
+
+        const reposWithReleases = new Set(reposWithReleasesRows.map(row => row.repoBindingId))
+        const reposWithReleaseRuns = new Set<string>()
+
+        const candidateFailedRuns: {
+          readonly runId: string
+          readonly repoBindingId: string
+          readonly status: string
+          readonly outcome: string | null
+          readonly outputTag: string | null
+          readonly failedAt: Date
+        }[] = []
+
+        for (const run of latestReleaseRuns) {
+          if (run.repoBindingId === null) continue
+
+          reposWithReleaseRuns.add(run.repoBindingId)
+
+          if (isFailedReleaseRun(run.status, run.outcome))
+            candidateFailedRuns.push({
+              runId: run.runId,
+              repoBindingId: run.repoBindingId,
+              status: run.status,
+              outcome: run.outcome,
+              outputTag: run.outputTag,
+              failedAt: run.completedAt ?? run.createdAt
+            })
+        }
+
+        const missingTagRunIds = candidateFailedRuns.flatMap(run => (run.outputTag === null ? [run.runId] : []))
+
+        const [supersededRows, publishedTagRows] =
+          candidateFailedRuns.length === 0
+            ? [[], []]
+            : yield* Effect.all(
+                [
+                  db
+                    .selectDistinct({ repoBindingId: releases.repoBindingId })
+                    .from(releases)
+                    .where(
+                      and(
+                        inArray(
+                          releases.repoBindingId,
+                          candidateFailedRuns.map(run => run.repoBindingId)
+                        ),
+                        eq(releases.prerelease, false),
+                        readableTeam(releases.teamId, reader),
+                        or(
+                          ...candidateFailedRuns.map(run =>
+                            and(
+                              eq(releases.repoBindingId, run.repoBindingId),
+                              sql`${releases.runId} IS DISTINCT FROM ${run.runId}`,
+                              gt(releases.publishedAt, run.failedAt)
+                            )
+                          )
+                        )
+                      )
+                    ),
+                  missingTagRunIds.length === 0
+                    ? Effect.succeed([])
+                    : db
+                        .select({
+                          runId: releases.runId,
+                          repoBindingId: releases.repoBindingId,
+                          tag: releases.tag
+                        })
+                        .from(releases)
+                        .where(and(inArray(releases.runId, missingTagRunIds), readableTeam(releases.teamId, reader)))
+                        .orderBy(desc(releases.publishedAt), desc(releases.id))
+                ],
+                { concurrency: 'unbounded' }
+              )
+
+        const supersededRepos = new Set(supersededRows.map(row => row.repoBindingId))
+        const failedReleaseByRepo = new Map<string, FailedReleaseRun>()
+
+        for (const run of candidateFailedRuns) {
+          if (supersededRepos.has(run.repoBindingId)) continue
+
+          const tag =
+            run.outputTag ??
+            publishedTagRows.find(row => row.runId === run.runId && row.repoBindingId === run.repoBindingId)?.tag
+
+          failedReleaseByRepo.set(run.repoBindingId, {
+            runId: run.runId,
+            status: run.status,
+            ...(run.outcome === null ? undefined : { outcome: run.outcome }),
+            ...(tag === undefined ? undefined : { tag })
+          })
+        }
 
         const { lineOf, releaseOf } = linesAmong(lines)
 
@@ -199,6 +300,20 @@ export const makeTaskDeliveryRepository = Effect.gen(function* () {
               !listing.some(release => lineOf(release.id).after === version.tag)
           )
 
+          const status = changeDeliveryStatus({
+            reverted: revertedAt !== null,
+            released: first !== undefined,
+            unknown: sinceMerge(mergeRevision === null ? full?.latest : full?.unread) || mayBeUnrecorded,
+            prereleased: prereleases.length > 0
+          })
+
+          const hasReleases = reposWithReleases.has(row.repoBindingId) || reposWithReleaseRuns.has(row.repoBindingId)
+
+          const latestFailedRelease =
+            hasReleases && (status === 'merged' || status === 'prerelease')
+              ? failedReleaseByRepo.get(row.repoBindingId)
+              : undefined
+
           const change: ChangeDelivery = {
             changeRequestId: row.id,
             number: row.number,
@@ -209,12 +324,9 @@ export const makeTaskDeliveryRepository = Effect.gen(function* () {
             repository: `${row.owner}/${row.name}`,
             branch: row.branch,
             ...(mergeRevision === null ? undefined : { mergeRevision }),
-            status: changeDeliveryStatus({
-              reverted: revertedAt !== null,
-              released: first !== undefined,
-              unknown: sinceMerge(mergeRevision === null ? full?.latest : full?.unread) || mayBeUnrecorded,
-              prereleased: prereleases.length > 0
-            }),
+            status,
+            hasReleases,
+            ...(latestFailedRelease === undefined ? undefined : { latestFailedRelease }),
             prereleases,
             ...(first === undefined ? undefined : { release: deliveredRelease(first) }),
             deployTargets: (targetsOf.get(row.repoBindingId) ?? []).flatMap(({ target, tag, since }) => {

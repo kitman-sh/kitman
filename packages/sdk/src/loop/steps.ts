@@ -12,7 +12,7 @@ import {
   recommendationProblem,
   splitQuestionOptions
 } from '@kitman/core/question-recommendation'
-import { isLoopSafeText, type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
+import { questionTextProblem, type QuestionEvidence, recommendedDefault } from '@kitman/core/loop'
 import {
   answerProblem,
   type AnswerSchema,
@@ -321,7 +321,10 @@ export type VerificationLaunch = Launch & {
   readonly rerunFailed?: boolean
   /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
   readonly reuseProof?: boolean
-  /** `compute` when left out; a profile read, resolve, versions, compare, profile change or train only does git work, and is always `io`. */
+  /**
+   * `compute` when left out; a profile read, resolve, versions, compare, profile change, release build read or train
+   * only does git work, and is always `io`.
+   */
   readonly resourceClass?: ResourceClass
   /**
    * Runs only the checks whose `paths` match a file changed between this full commit SHA and the revision, those with
@@ -344,6 +347,8 @@ export type VerificationLaunch = Launch & {
   readonly surfaces?: SurfacesLaunch
   /** Reads how the Repository Profile differs between two revisions, in place of checks. */
   readonly profileChange?: ProfileChangeLaunch
+  /** Reads what a release tag builds, in place of checks. */
+  readonly releaseBuild?: ReleaseBuildLaunch
   /** Merges heads onto their target and pushes them as one train branch, in place of checks. */
   readonly train?: TrainLaunch
   /** Runs one of the repository's commands, in place of checks. */
@@ -361,11 +366,14 @@ export type CommandLaunch = {
   readonly timeoutMillis?: number
   readonly platform?: BuildPlatform
   readonly emulate?: boolean
+  readonly tag?: string
 }
 
 export type ProfileLaunch = { readonly branch: string }
 
 export type ResolveLaunch = { readonly revisions: readonly string[] }
+
+export type ReleaseBuildLaunch = { readonly tag: string }
 
 export type CompareLaunch = { readonly base: string; readonly head: string }
 
@@ -1109,8 +1117,7 @@ const askStructured = <A>(name: string, question: StructuredQuestion<A>) =>
     const declared = (what: string, value: A, stored: boolean) => {
       const answer = encodeUnknownJsonStringSync(value)
 
-      const problem =
-        stored && !isLoopSafeText(answer) ? 'it is too long, or holds a credential' : answerProblem(schema, answer)
+      const problem = (stored ? questionTextProblem(answer, what) : undefined) ?? answerProblem(schema, answer)
 
       return problem === undefined
         ? Effect.succeed(answer)

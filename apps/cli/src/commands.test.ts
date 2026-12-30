@@ -30,7 +30,9 @@ import {
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
+import * as TestClock from 'effect/testing/TestClock'
 import { CheckStalled, herdrRunnerCapabilities } from '@kitman/agent-runtime'
 import { Engine, EngineRefused, type EngineValue } from '@kitman/agent-runtime/environment/engine'
 import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
@@ -3417,6 +3419,216 @@ describe('CLI commands', () => {
             }
           ]
         })
+      })
+    )
+  )
+
+  const replicaDrainState = {
+    active: 'accepting',
+    draining: 'draining',
+    stopped: 'drained'
+  } as const
+
+  const runnerReplica = (status: 'active' | 'draining' | 'stopped') => ({
+    id: 'replica-1',
+    workspaceId: 'ws-2',
+    runnerId: 'runner-1',
+    name: 'pod:0',
+    status,
+    healthStatus: 'unknown',
+    drainState: replicaDrainState[status],
+    capacity: { ioConcurrency: 1 },
+    cacheHints: [],
+    telemetry: {},
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z'
+  })
+
+  it.live('runner drain with --no-wait starts the drain and returns without polling', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+          requests.push(`${method} ${url.pathname}`)
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (url.pathname === '/v1/runners/runner-1/replicas')
+            return Response.json({ items: [runnerReplica('active')] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST')
+            return Response.json({ version: '0.126.12' })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          ['runner', 'drain', 'Kitman Loop runner', '--no-wait', '--json', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+
+        expect(requests).toEqual([
+          'GET /v1/workspaces/ws-2/runners',
+          'GET /v1/runners/runner-1/replicas',
+          'POST /v1/runners/runner-1/drain'
+        ])
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toEqual({
+          id: 'runner-1',
+          name: 'Kitman Loop runner',
+          version: '0.126.12',
+          status: 'draining'
+        })
+      })
+    )
+  )
+
+  it.live('runner drain reports offline immediately when no live replica remains', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+          requests.push(`${method} ${url.pathname}`)
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners')
+            return Response.json({ items: [runner({ state: { kind: 'offline' } })] })
+
+          if (url.pathname === '/v1/runners/runner-1/replicas')
+            return Response.json({ items: [runnerReplica('stopped')] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST')
+            return Response.json({ version: '0.126.12' })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'drain', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests).toEqual([
+          'GET /v1/workspaces/ws-2/runners',
+          'GET /v1/runners/runner-1/replicas',
+          'POST /v1/runners/runner-1/drain'
+        ])
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toEqual({
+          id: 'runner-1',
+          name: 'Kitman Loop runner',
+          version: '0.126.12',
+          status: 'offline'
+        })
+      })
+    )
+  )
+
+  it.effect('runner drain waits until its live replica stops and prints JSON output', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let replicaReads = 0
+        let drainPosts = 0
+        const statuses = ['active', 'draining', 'stopped'] as const
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST') {
+            drainPosts += 1
+
+            return Response.json({ version: '0.126.12' })
+          }
+
+          if (url.pathname === '/v1/runners/runner-1/state') return Response.json(runner())
+
+          if (url.pathname === '/v1/runners/runner-1/replicas') {
+            const status = statuses[replicaReads] ?? 'stopped'
+            replicaReads += 1
+
+            return Response.json({ items: [runnerReplica(status)] })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const fiber = yield* Effect.forkChild(
+          run(['runner', 'drain', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        )
+
+        for (let attempt = 0; attempt < 50 && replicaReads < 3; attempt += 1) {
+          yield* TestClock.withLive(Effect.sleep('10 millis'))
+          yield* TestClock.adjust('2 seconds')
+        }
+
+        yield* Fiber.join(fiber)
+
+        expect(drainPosts).toBe(1)
+        expect(replicaReads).toBe(3)
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toEqual({
+          id: 'runner-1',
+          name: 'Kitman Loop runner',
+          version: '0.126.12',
+          status: 'drained'
+        })
+      })
+    )
+  )
+
+  it.effect('runner drain exits its wait loop when the Runner goes offline', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let stateReads = 0
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+
+          if (url.pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (url.pathname === '/v1/runners/runner-1/drain' && method === 'POST')
+            return Response.json({ version: '0.126.12' })
+
+          if (url.pathname === '/v1/runners/runner-1/replicas')
+            return Response.json({ items: [runnerReplica(stateReads === 0 ? 'active' : 'draining')] })
+
+          if (url.pathname === '/v1/runners/runner-1/state') {
+            stateReads += 1
+
+            return Response.json(runner({ state: { kind: stateReads >= 2 ? 'offline' : 'online' } }))
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const fiber = yield* Effect.forkChild(
+          run(['runner', 'drain', 'Kitman Loop runner', '--api-url', 'https://api.kitman.test'], fetch)
+        )
+
+        for (let attempt = 0; attempt < 50 && stateReads < 2; attempt += 1) {
+          yield* TestClock.withLive(Effect.sleep('10 millis'))
+          yield* TestClock.adjust('2 seconds')
+        }
+
+        yield* Fiber.join(fiber)
+
+        expect(stateReads).toBe(2)
+        expect(yield* logged).toContain('Kitman Loop runner has drained and stopped.')
       })
     )
   )

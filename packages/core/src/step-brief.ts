@@ -1,7 +1,7 @@
 import { Compile } from 'typebox/schema'
 import { hmacSha256, timingSafeEqualText } from './crypto'
 import { encodeJsonStringSync } from './json'
-import { scanDurableSurface, type RedactionFinding } from './redaction'
+import { durableSurfaceRefusal } from './redaction'
 import { runFileReferences, type CitedRunFile } from './run-file'
 import type { JsonObject } from './runtime-type'
 
@@ -43,66 +43,14 @@ export function validateAgentOutput(
   if (refused.length > 0) return { ok: false, message: refused.slice(0, 5).join('; ') }
 
   // An Output is prose an agent writes, such as a plan, so it runs past the 1 KiB a durable field otherwise keeps.
-  const scan = scanDurableSurface(output, 'output', { maxTextLength: maxOutputTextLength })
+  const scan = durableSurfaceRefusal(output, 'output', { maxTextLength: maxOutputTextLength })
 
-  return scan.clean
+  return scan === undefined
     ? { ok: true }
-    : {
-        ok: false,
-        message: `Output refused: ${scan.findings
-          .slice(0, 5)
-          .map(finding => `${finding.path} ${refusalReason(finding)}`)
-          .join('; ')}. Correct those fields and submit again.`
-      }
+    : { ok: false, message: `Output refused: ${scan}. Correct those fields and submit again.` }
 }
 
 export const maxOutputTextLength = 64 * 1024
-
-// Names the rule only; the finding's value never goes back to the agent.
-const refusalReason = (finding: RedactionFinding) =>
-  finding.rule === 'unbounded-text'
-    ? `is longer than ${maxOutputTextLength} characters`
-    : finding.rule === 'unsupported-value'
-      ? 'holds a value that is not text, a number, a boolean or null'
-      : `looks like ${classificationNames[finding.classification]}${spanOf(finding)}${ruleHint(finding.rule)}`
-
-// One-based and inclusive, as a person counts characters.
-const spanOf = (finding: RedactionFinding) =>
-  finding.span === undefined ? '' : ` at characters ${finding.span.start + 1}–${finding.span.end}`
-
-const ruleHints = new Map([
-  ['private-key', 'a private key block'],
-  ['bearer-token', 'a bearer token'],
-  ['provider-token', 'a provider token such as ghp_ or glpat-'],
-  ['credential-assignment', 'a value after a word such as token, secret or password'],
-  ['credential-url', 'a link with a user, a password or a query']
-])
-
-const credentialRules = new Set(['private-key', 'bearer-token', 'provider-token', 'credential-assignment'])
-
-const ruleHint = (rule: string) => {
-  const hint = ruleHints.get(rule)
-
-  if (hint === undefined) return ''
-
-  return credentialRules.has(rule)
-    ? ` (${rule}: ${hint}). Write a placeholder such as <token> or a secret reference instead, or reword it`
-    : ` (${rule}: ${hint})`
-}
-
-const classificationNames: Record<RedactionFinding['classification'], string> = {
-  secret: 'a secret',
-  credential: 'a credential',
-  pii: 'personal data',
-  source: 'pasted source code',
-  log: 'a pasted log',
-  diff: 'a pasted diff',
-  transcript: 'a pasted transcript',
-  provider_payload: 'a raw provider payload',
-  url: 'a URL with credentials or a query',
-  path: 'a local file path',
-  unknown: 'unsafe content'
-}
 
 /** The Step brief: the Harness's system prompt where it takes one there, otherwise the first message. */
 export function renderStepBriefPrompt(input: {

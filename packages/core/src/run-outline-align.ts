@@ -62,21 +62,38 @@ export type Aligned<H extends Happening> = {
   readonly end?: Omit<Placement<H>, 'happening'>
 }
 
+const noSequences: readonly (readonly OutlineNode[])[] = []
+
+const sequencesCache = new WeakMap<OutlineNode, readonly (readonly OutlineNode[])[]>()
+
 /** A node's child sequences in its own scope, which stop at a defined Step's own outline. */
 export const sequencesOf = (node: OutlineNode): readonly (readonly OutlineNode[])[] => {
+  const cached = sequencesCache.get(node)
+
+  if (cached !== undefined) return cached
+  let result: readonly (readonly OutlineNode[])[]
+
   switch (node.kind) {
     case 'branch':
-      return [...(node.nodes === undefined ? [] : [node.nodes]), ...node.paths.map(path => path.nodes)]
+      result = [...(node.nodes === undefined ? [] : [node.nodes]), ...node.paths.map(path => path.nodes)]
+      break
     case 'all':
     case 'first':
-      return node.paths.map(path => path.nodes)
+      result = node.paths.map(path => path.nodes)
+      break
     case 'repeat':
     case 'many':
     case 'phase':
-      return [node.nodes]
+      result = [node.nodes]
+      break
     default:
-      return []
+      result = noSequences
+      break
   }
+
+  sequencesCache.set(node, result)
+
+  return result
 }
 
 type Frame = {
@@ -225,6 +242,8 @@ type Trail<H extends Happening> =
   | { readonly both: readonly Trail<H>[] }
   /** Worked out only for the way found in the end. */
   | { readonly later: () => Trail<H> }
+  /** Ancestor repeat rounds stamped onto a cached subtree trail only when flattened. */
+  | { readonly withRounds: Rounds; readonly inner: Trail<H> }
   | undefined
 
 const joined = <H extends Happening>(...trails: readonly Trail<H>[]): Trail<H> => {
@@ -235,16 +254,29 @@ const joined = <H extends Happening>(...trails: readonly Trail<H>[]): Trail<H> =
 
 const placementsIn = <H extends Happening>(from: Trail<H>) => {
   const found: (Placement<H> & { readonly order: number })[] = []
-  const pending = [from]
+  const pending: { readonly trail: Trail<H>; readonly rounds?: Rounds }[] = [{ trail: from }]
 
-  for (let trail = pending.pop(); trail !== undefined || pending.length > 0; trail = pending.pop()) {
+  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+    const { trail, rounds } = item
+
     if (trail === undefined) continue
 
-    if ('both' in trail) pending.push(...trail.both)
-    else if ('later' in trail) pending.push(trail.later())
+    if ('both' in trail)
+      for (const part of trail.both) pending.push(rounds === undefined ? { trail: part } : { trail: part, rounds })
+    else if ('later' in trail)
+      pending.push(rounds === undefined ? { trail: trail.later() } : { trail: trail.later(), rounds })
+    else if ('withRounds' in trail)
+      pending.push({
+        trail: trail.inner,
+        rounds: rounds === undefined ? trail.withRounds : new Map([...rounds, ...trail.withRounds])
+      })
     else {
-      found.push(trail.placement)
-      pending.push(trail.before)
+      found.push(
+        rounds === undefined || rounds.size === 0
+          ? trail.placement
+          : { ...trail.placement, rounds: new Map([...rounds, ...trail.placement.rounds]) }
+      )
+      pending.push(rounds === undefined ? { trail: trail.before } : { trail: trail.before, rounds })
     }
   }
 
@@ -384,8 +416,18 @@ const isName = /^[\w$.\s]+$/u
 
 const declared = /\b(?:let|const|var)\s+([\w$]+)/u
 
-export const roundVariable = (repeat: OutlineNode) =>
-  repeat.kind === 'repeat' ? declared.exec(repeat.label)?.[1] : undefined
+const roundVariableCache = new WeakMap<OutlineNode, string | undefined>()
+
+export const roundVariable = (repeat: OutlineNode) => {
+  if (repeat.kind !== 'repeat') return undefined
+
+  if (roundVariableCache.has(repeat)) return roundVariableCache.get(repeat)
+  const found = declared.exec(repeat.label)?.[1]
+
+  roundVariableCache.set(repeat, found)
+
+  return found
+}
 
 /** Whether the code, and not a retry's schedule, says when a repeat goes round again. */
 export const isWritten = (repeat: OutlineNode) => repeat.kind === 'repeat' && /^(?:for|while|do)\b/u.test(repeat.label)
@@ -484,6 +526,8 @@ export const alignOutline = function* <H extends Happening>(
   walk(outline, [], 0)
 
   const nodes = [...order.keys()]
+
+  const hasFirst = nodes.some(node => node.kind === 'first')
 
   const testedNames = new Set(
     nodes.flatMap(node => (node.kind === 'branch' ? Object.values(node.tested ?? {}).flat() : []))
@@ -627,6 +671,53 @@ export const alignOutline = function* <H extends Happening>(
       ? noFirsts
       : byName([...later, ...firsts]).map(first => ({ ...first, apart: true, far: true }))
 
+  const keptSequences = new Set<readonly OutlineNode[]>()
+
+  if (keptFor.size > 0)
+    for (const node of holdsKept) for (const frame of framesOf.get(node) ?? []) keptSequences.add(frame.sequence)
+
+  const aheadCache = new Map<readonly OutlineNode[], Map<number, { done: boolean; prefixes: Onward<H>[] }>>()
+
+  const aheadCached = (sequence: readonly OutlineNode[], from: number, upTo: number, search: Search<H>): Onward<H> => {
+    let byFrom = aheadCache.get(sequence)
+
+    if (byFrom === undefined) {
+      byFrom = new Map()
+      aheadCache.set(sequence, byFrom)
+    }
+
+    let entry = byFrom.get(from)
+
+    if (entry === undefined) {
+      entry = { done: false, prefixes: [{ through: straight }] }
+      byFrom.set(from, entry)
+    }
+
+    const needed = upTo - from
+
+    if (needed <= 0) return entry.prefixes[0] ?? { through: straight }
+
+    if (entry.prefixes.length > needed) return entry.prefixes[needed] ?? { through: straight }
+
+    if (entry.done) return entry.prefixes.at(-1) ?? { through: straight }
+    let so = entry.prefixes.at(-1) ?? { through: straight }
+
+    for (let index = from + entry.prefixes.length - 1; index < upTo; index += 1) {
+      const node = sequence[index]
+
+      if (node === undefined || so.through === undefined) {
+        entry.done = true
+
+        return so
+      }
+
+      so = inTurn(so, () => across(node, nowhere, search), search)
+      entry.prefixes.push(so)
+    }
+
+    return so
+  }
+
   const ahead = (
     sequence: readonly OutlineNode[],
     from: number,
@@ -635,6 +726,8 @@ export const alignOutline = function* <H extends Happening>(
     won?: Won,
     upTo = sequence.length
   ): Onward<H> => {
+    if (search.known === passedNodes && firsts.length === 0 && won === undefined && !keptSequences.has(sequence))
+      return aheadCached(sequence, from, upTo, search)
     let so: Onward<H> = { through: straight }
 
     for (let index = from; index < upTo; index += 1) {
@@ -674,7 +767,12 @@ export const alignOutline = function* <H extends Happening>(
           pastFailure: route.pastFailure || next.pastFailure,
           pastRunning: route.pastRunning || next.pastRunning,
           handled: route.handled || next.handled,
-          again: [...route.again, ...next.again],
+          again:
+            route.again.length === 0
+              ? next.again
+              : next.again.length === 0
+                ? route.again
+                : [...route.again, ...next.again],
           placed: joined(route.placed, next.placed)
         }
 
@@ -688,10 +786,17 @@ export const alignOutline = function* <H extends Happening>(
           waits: waits && joinedBy(route, waits)
         }
 
-  const inTurn = (so: Onward<H>, next: () => Onward<H>, search: Search<H>) =>
-    so.through === undefined
-      ? so
-      : either([{ fails: so.fails, end: so.end, waits: so.waits }, after(so.through, next())], search)
+  const inTurn = (so: Onward<H>, next: () => Onward<H>, search: Search<H>): Onward<H> => {
+    if (so.through === undefined) return so
+    const then = after(so.through, next())
+
+    return {
+      through: then.through,
+      fails: better(so.fails, then.fails, search),
+      end: better(so.end, then.end, search),
+      waits: better(so.waits, then.waits, search)
+    }
+  }
 
   /** Goes on from a tried part into its handlers, or past them with the failures they do not catch. */
   const handling = (
@@ -887,6 +992,13 @@ export const alignOutline = function* <H extends Happening>(
 
   const passedNodes = new Map<OutlineNode, Onward<H>>()
 
+  const passingSearch: Search<H> = {
+    time: Number.POSITIVE_INFINITY,
+    weigh: likelier,
+    passing: true,
+    known: passedNodes
+  }
+
   const passingAt = (time: number): Search<H> => ({
     time,
     weigh: likelier,
@@ -906,6 +1018,8 @@ export const alignOutline = function* <H extends Happening>(
 
   /** The `first`s a node the Run was in settled, of which the ones a tried part ends with are right before what follows. */
   const wonIn = (node: OutlineNode, within: Within<H> | undefined): Winners => {
+    if (!hasFirst) return []
+
     switch (within?.kind) {
       case 'one': {
         const sequence = sequencesOf(node)[within.side] ?? []
@@ -960,6 +1074,7 @@ export const alignOutline = function* <H extends Happening>(
 
   /** The `first`s the Run settled in a sequence, the latest first. */
   const wonInside = (sequence: readonly OutlineNode[], reached: Reached<H>): Winners => {
+    if (!hasFirst) return []
     const node = sequence[reached.index]
     const last = node === undefined ? [] : wonIn(node, reached.within)
     const earlier = [...(reached.won ?? [])].toSorted(([a], [b]) => b - a).flatMap(([, won]) => won)
@@ -968,6 +1083,7 @@ export const alignOutline = function* <H extends Happening>(
   }
 
   const wonAfter = (sequence: readonly OutlineNode[], { index, within, won }: Reached<H>): Won | undefined => {
+    if (!hasFirst) return won
     const node = sequence[index]
     const latest = node === undefined ? [] : wonIn(node, within)
 
@@ -1601,19 +1717,398 @@ export const alignOutline = function* <H extends Happening>(
     trail: placedAt(target.node, place, asking)
   })
 
-  /** Every way to go from where the Run is in the sequence at `depth` on to one of `targets`. */
+  type RoundTargets = {
+    readonly value: string | undefined
+    readonly targets: readonly Target[]
+    readonly inner: TargetList
+  }
+
+  type TargetGroup = {
+    readonly index: number
+    readonly frame: Frame | undefined
+    readonly targets: readonly Target[]
+    readonly here: readonly Target[]
+    readonly inner: readonly Target[]
+    readonly sides: readonly (readonly [side: number, inner: TargetList])[]
+    readonly rounds: readonly RoundTargets[]
+    /** True when entering from `nothing` cannot create repeat rounds or run `many`/`all`/`first`. */
+    readonly cacheable: boolean
+  }
+
+  type TargetList = {
+    readonly targets: readonly Target[]
+    readonly groups: readonly TargetGroup[]
+    readonly cacheable: boolean
+  }
+
+  const emptyTargetList: TargetList = { targets: [], groups: [], cacheable: true }
+
+  const ancestorRoundVars = new Map<OutlineNode, readonly string[]>()
+
+  for (const node of nodes) {
+    const vars: string[] = []
+
+    for (const frame of framesOf.get(node) ?? []) {
+      const v = roundVariable(frame.node)
+
+      if (v !== undefined) vars.push(v)
+    }
+
+    if (vars.length > 0) ancestorRoundVars.set(node, vars)
+  }
+
+  const targetListCache = new Map<string, TargetList>()
+
+  const buildTargetList = (targets: readonly Target[], depth: number): TargetList => {
+    if (targets.length === 0) return emptyTargetList
+    const groups: TargetGroup[] = []
+    let allCacheable = true
+
+    for (const [index, groupTargets] of grouped(targets, target => target.frames[depth]?.index ?? -1)) {
+      const frame = groupTargets[0]?.frames[depth]
+
+      if (frame === undefined) {
+        groups.push({
+          index,
+          frame,
+          targets: groupTargets,
+          here: groupTargets,
+          inner: [],
+          sides: [],
+          rounds: [],
+          cacheable: true
+        })
+        continue
+      }
+
+      const here: Target[] = []
+      const inner: Target[] = []
+
+      for (const target of groupTargets) {
+        if (target.frames[depth + 1] === undefined) here.push(target)
+        else inner.push(target)
+      }
+
+      const isRepeat = frame.node.kind === 'repeat'
+
+      const sides =
+        inner.length === 0 || isRepeat
+          ? []
+          : grouped(inner, target => target.frames[depth + 1]?.side ?? 0).map(
+              ([side, sideTargets]) => [side, buildTargetList(sideTargets, depth + 1)] as const
+            )
+
+      const rounds =
+        inner.length === 0 || !isRepeat
+          ? []
+          : grouped(inner, target => roundValue(frame.node, target)).map(([value, roundTargets]) => ({
+              value,
+              targets: roundTargets,
+              inner: buildTargetList(roundTargets, depth + 1)
+            }))
+
+      const cacheable =
+        inner.length === 0 ? true : frame.node.kind === 'branch' && sides.every(([, children]) => children.cacheable)
+
+      if (!cacheable) allCacheable = false
+
+      groups.push({ index, frame, targets: groupTargets, here, inner, sides, rounds, cacheable })
+    }
+
+    return { targets, groups, cacheable: allCacheable }
+  }
+
+  const targetListFor = (options: readonly HappeningOption[]): TargetList => {
+    if (keptFor.size === 0) {
+      let cacheable = true
+      let sig = ''
+
+      for (const option of options) {
+        if (option.again === true) {
+          cacheable = false
+          break
+        }
+
+        const id = order.get(option.node)
+
+        if (id === undefined) {
+          cacheable = false
+          break
+        }
+
+        const vars = ancestorRoundVars.get(option.node)
+
+        if (vars !== undefined && option.filled.size > 0) {
+          for (const hole of option.filled.keys()) {
+            if (vars.includes(hole.trim())) {
+              cacheable = false
+              break
+            }
+          }
+
+          if (!cacheable) break
+        }
+
+        sig += `${id},`
+      }
+
+      if (cacheable) {
+        const cached = targetListCache.get(sig)
+
+        if (cached !== undefined) return cached
+
+        const built = buildTargetList(
+          options.map(option => ({ ...option, frames: framesOf.get(option.node) ?? [] })),
+          0
+        )
+
+        targetListCache.set(sig, built)
+
+        return built
+      }
+    }
+
+    return buildTargetList(
+      options.map(option => ({ ...option, frames: framesOf.get(option.node) ?? [] })),
+      0
+    )
+  }
+
+  const costSlack = 1e-9
+
+  const newBeam = () => {
+    let least = Number.POSITIVE_INFINITY
+    const kept = new Map<number, number>()
+    let keptMax = Number.POSITIVE_INFINITY
+
+    const refreshMax = () => {
+      let max = Number.NEGATIVE_INFINITY
+
+      for (const cost of kept.values()) if (cost > max) max = cost
+      keptMax = max
+    }
+
+    const record = (cost: number, reached: Reached<H>) => {
+      if (cost < least) least = cost
+
+      if (kept.size >= beamWidth && cost >= keptMax) return
+      const key = keyOf(reached)
+      const prev = kept.get(key)
+
+      if (prev === undefined) {
+        if (kept.size < beamWidth) {
+          kept.set(key, cost)
+
+          if (kept.size === beamWidth) refreshMax()
+        } else {
+          for (const [oldKey, oldCost] of kept)
+            if (oldCost === keptMax) {
+              kept.delete(oldKey)
+              break
+            }
+
+          kept.set(key, cost)
+          refreshMax()
+        }
+      } else if (cost < prev) {
+        kept.set(key, cost)
+
+        if (prev === keptMax) refreshMax()
+      }
+    }
+
+    const limit = () => {
+      const hopeless = least + costs.hopeless
+
+      return kept.size === beamWidth && keptMax < hopeless ? keptMax : hopeless
+    }
+
+    return { record, limit }
+  }
+
+  type Beam = ReturnType<typeof newBeam>
+
+  const minGoCache = new WeakMap<TargetList, number>()
+  const minEnterCache = new WeakMap<TargetGroup, number>()
+
+  const minEnterCost = (group: TargetGroup): number => {
+    const cached = minEnterCache.get(group)
+
+    if (cached !== undefined) return cached
+    let best = Number.POSITIVE_INFINITY
+    const node = group.frame?.node
+
+    if (node === undefined) best = costs.backward
+    else if (group.here.length > 0) best = 0
+    else if (node.kind === 'branch') {
+      const tried = node.nodes
+
+      for (const [side, children] of group.sides) {
+        const isAfter = tried !== undefined && side > 0
+
+        const skippedCost = isAfter
+          ? likelier((isHandler(node, side) ? asFailure : past)(ahead(tried, 0, nowhere, passingSearch)))
+          : 0
+
+        const total = skippedCost + minGoCost(children)
+
+        if (total < best) best = total
+      }
+    } else if (node.kind === 'repeat') {
+      for (const { inner: children } of group.rounds) {
+        const total = minGoCost(children)
+
+        if (total < best) best = total
+      }
+    } else best = 0
+
+    minEnterCache.set(group, best)
+
+    return best
+  }
+
+  const minGoCost = (targetList: TargetList): number => {
+    const cached = minGoCache.get(targetList)
+
+    if (cached !== undefined) return cached
+    let best = Number.POSITIVE_INFINITY
+
+    for (const group of targetList.groups) {
+      const { frame, index } = group
+
+      if (frame === undefined) {
+        if (costs.backward < best) best = costs.backward
+        continue
+      }
+
+      if (keptSequences.has(frame.sequence)) return 0
+      const skipCost = likelier(past(aheadCached(frame.sequence, 0, index, passingSearch)))
+      const total = skipCost + minEnterCost(group)
+
+      if (total < best) best = total
+    }
+
+    const result = Number.isFinite(best) ? best : 0
+
+    minGoCache.set(targetList, result)
+
+    return result
+  }
+
+  const canUseLowerBound = (around: Around) => keptFor.size === 0 && around.firsts.length === 0
+
+  let fromNothingCache = new Map<TargetList, readonly Move<H>[]>()
+
+  const goFromNothing = (asking: Asking<H>, targetList: TargetList): readonly Move<H>[] => {
+    const cached = fromNothingCache.get(targetList)
+
+    if (cached !== undefined) return cached
+    const useBeam = targetList.targets.length >= 16
+
+    const raw = computeGo(
+      asking,
+      targetList,
+      nothing,
+      { firsts: noFirsts, place: { at: emptyRounds, item: asking.happening.capture, rounds: [] } },
+      0,
+      useBeam ? newBeam() : undefined,
+      useBeam
+    )
+
+    if (raw.length <= 1) {
+      fromNothingCache.set(targetList, raw)
+
+      return raw
+    }
+
+    const best = raw.toSorted((a, b) => a.cost - b.cost)
+    const kept = new Map<number, Move<H>>()
+
+    for (const move of best) {
+      const key = keyOf(move.reached)
+
+      if (!kept.has(key)) kept.set(key, move)
+
+      if (kept.size === beamWidth) break
+    }
+
+    const result = [...kept.values()]
+
+    fromNothingCache.set(targetList, result)
+
+    return result
+  }
+
+  const emptyRounds: Rounds = new Map()
+
+  /** Every way to go from where the Run is in the sequence at `depth` on to one of `targetList`. */
   const go = (
     asking: Asking<H>,
-    targets: readonly Target[],
-    depth: number,
+    targetList: TargetList,
     reached: Reached<H>,
-    around: Around
-  ): readonly Move<H>[] =>
-    grouped(targets, target => target.frames[depth]?.index ?? -1).flatMap(([index, group]): readonly Move<H>[] => {
-      const frame = group[0]?.frames[depth]
+    around: Around,
+    baseCost: number,
+    beam: Beam | undefined,
+    recordTop = false
+  ): readonly Move<H>[] => {
+    if (
+      reached === nothing &&
+      !recordTop &&
+      targetList.targets.length >= 2 &&
+      targetList.cacheable &&
+      canUseLowerBound(around) &&
+      !asking.happening.unnamed
+    ) {
+      const cached = goFromNothing(asking, targetList)
+      const out: Move<H>[] = []
+      const hasRounds = around.place.at.size > 0
 
-      if (frame === undefined || index < reached.index)
-        return group.map(target => backward(target, reached, around.place, asking))
+      for (const move of cached) {
+        if (beam !== undefined && baseCost + move.cost > beam.limit() + costSlack) break
+        out.push(
+          hasRounds && move.trail !== undefined
+            ? { cost: move.cost, reached: move.reached, trail: { withRounds: around.place.at, inner: move.trail } }
+            : move
+        )
+      }
+
+      return out
+    }
+
+    return computeGo(asking, targetList, reached, around, baseCost, beam, recordTop)
+  }
+
+  const computeGo = (
+    asking: Asking<H>,
+    targetList: TargetList,
+    reached: Reached<H>,
+    around: Around,
+    baseCost: number,
+    beam: Beam | undefined,
+    recordTop = false
+  ): readonly Move<H>[] => {
+    const out: Move<H>[] = []
+    const unnamed = asking.happening.unnamed === true
+    const useBound = beam !== undefined && canUseLowerBound(around)
+    let hasWon = false
+    let cachedWon: Won | undefined
+
+    const emit = (move: Move<H>) => {
+      if (recordTop && beam !== undefined && (!unnamed || move.cost < likelier(skipping)))
+        beam.record(baseCost + move.cost, move.reached)
+      out.push(move)
+    }
+
+    for (const group of targetList.groups) {
+      const { index, frame } = group
+
+      if (frame === undefined || index < reached.index) {
+        if (beam !== undefined && baseCost + costs.backward > beam.limit() + costSlack) continue
+
+        for (const target of group.targets) emit(backward(target, reached, around.place, asking))
+        continue
+      }
+
       const { node, sequence } = frame
 
       const before = (won: Won | undefined) => ({
@@ -1621,30 +2116,71 @@ export const alignOutline = function* <H extends Happening>(
         place: around.place
       })
 
-      if (index === reached.index)
-        return goOn(asking, group, depth, node, reached.within, before(reached.won)).map(({ move, within }) => ({
-          ...move,
-          reached: { ...onward(index, within, reached.won), ...arrived(move) }
-        }))
+      if (index === reached.index) {
+        for (const { move, within } of goOn(asking, group, node, reached.within, before(reached.won), baseCost, beam))
+          emit({
+            cost: move.cost,
+            trail: move.trail,
+            reached: placeReached(index, within, reached.won, move)
+          })
+        continue
+      }
 
-      const won = wonAfter(sequence, reached)
+      if (useBound && reached === nothing && baseCost + minGoCost(targetList) > beam.limit() + costSlack) break
+
+      if (!hasWon) {
+        cachedWon = reached.index < 0 ? reached.won : wonAfter(sequence, reached)
+        hasWon = true
+      }
+
       const left = leave(sequence, reached, index, around, asking)
 
-      return enter(asking, group, depth, node, before(won)).map(({ move, within }) => ({
-        cost: move.cost + left.cost,
-        reached: { ...onward(index, within, won), ...arrived(move) },
-        trail: joined(left.trail, move.trail)
-      }))
-    })
+      if (beam !== undefined && baseCost + left.cost + (useBound ? minEnterCost(group) : 0) > beam.limit() + costSlack)
+        continue
 
-  const onward = (index: number, within: Within<H> | undefined, won: Won | undefined): Reached<H> => ({
-    index,
-    ...(within === undefined ? undefined : { within }),
-    ...(won === undefined ? undefined : { won })
-  })
+      for (const { move, within } of enter(asking, group, node, before(cachedWon), baseCost + left.cost, beam))
+        emit({
+          cost: move.cost + left.cost,
+          reached: placeReached(index, within, cachedWon, move),
+          trail: joined(left.trail, move.trail)
+        })
+    }
 
-  /** A move's own `reached` is inside `within`, unless it is at the node itself. */
-  const arrived = ({ reached: { index, ...here } }: Move<H>) => (index === nothing.index ? here : undefined)
+    return out
+  }
+
+  const placeReached = (
+    index: number,
+    within: Within<H> | undefined,
+    won: Won | undefined,
+    move: Move<H>
+  ): Reached<H> => {
+    if (move.reached === nothing) {
+      if (within === undefined && won === undefined) return { index }
+
+      return {
+        index,
+        ...(within === undefined ? undefined : { within }),
+        ...(won === undefined ? undefined : { won })
+      }
+    }
+
+    const { index: moveIndex, ...here } = move.reached
+
+    if (moveIndex === nothing.index)
+      return {
+        index,
+        ...(within === undefined ? undefined : { within }),
+        ...(won === undefined ? undefined : { won }),
+        ...here
+      }
+
+    return {
+      index,
+      ...(within === undefined ? undefined : { within }),
+      ...(won === undefined ? undefined : { won })
+    }
+  }
 
   type Inside = { readonly move: Move<H>; readonly within: Within<H> | undefined }
 
@@ -1653,14 +2189,14 @@ export const alignOutline = function* <H extends Happening>(
     const { failed, running, ended } = happening
     const until = running === true ? Number.POSITIVE_INFINITY : ended
     const kept = keptAsOf(node, start, place)
-    const filled = happening.options.find(option => option.node === node)?.filled ?? new Map<string, string>()
+
+    const misnamed =
+      kept !== undefined &&
+      kept.name !== happening.name &&
+      isOtherRounds(happening.options.find(option => option.node === node)?.filled ?? new Map<string, string>(), place)
 
     return {
-      cost:
-        cost +
-        (kept !== undefined && kept.name !== happening.name && isOtherRounds(filled, place)
-          ? costs.otherRoundsName
-          : 0),
+      cost: cost + (misnamed ? costs.otherRoundsName : 0),
       reached: {
         ...nothing,
         order: placed,
@@ -1675,14 +2211,12 @@ export const alignOutline = function* <H extends Happening>(
   const roundValue = (node: OutlineNode, { filled }: Target) => {
     const variable = roundVariable(node)
 
-    return [...filled].find(([hole]) => hole.trim() === variable)?.[1]
+    if (variable === undefined) return undefined
+
+    for (const [hole, text] of filled) if (hole.trim() === variable) return text
+
+    return undefined
   }
-
-  const deeper = (targets: readonly Target[], depth: number) =>
-    targets.filter(target => target.frames[depth + 1] !== undefined)
-
-  const bySide = (targets: readonly Target[], depth: number) =>
-    grouped(targets, target => target.frames[depth + 1]?.side ?? 0)
 
   /** Goes on from each of `ways`, which stay apart from whatever goes on beside them. */
   const goAmong = (ways: Alternatives<H>, goFrom: (reached: Reached<H>) => readonly Move<H>[]) => {
@@ -1707,17 +2241,17 @@ export const alignOutline = function* <H extends Happening>(
 
   const enter = (
     asking: Asking<H>,
-    targets: readonly Target[],
-    depth: number,
+    group: TargetGroup,
     node: OutlineNode,
-    around: Around
+    around: Around,
+    baseCost: number,
+    beam: Beam | undefined
   ): readonly Inside[] => {
     const { happening } = asking
     const { firsts, place } = around
-    const inner = deeper(targets, depth)
 
     const here: readonly Inside[] =
-      inner.length === targets.length
+      group.here.length === 0
         ? []
         : node.kind === 'first'
           ? [
@@ -1734,17 +2268,20 @@ export const alignOutline = function* <H extends Happening>(
             ]
           : [{ move: arriving(node, place, asking), within: undefined }]
 
-    const goIn = (group: readonly Target[], inside: Around) => (reached: Reached<H>) =>
-      go(asking, group, depth + 1, reached, inside)
+    const goIn =
+      (children: TargetList, inside: Around, extraCost = 0, innerBeam: Beam | undefined = beam) =>
+      (reached: Reached<H>) =>
+        go(asking, children, reached, inside, baseCost + extraCost, innerBeam)
 
-    if (inner.length === 0) return here
+    if (group.inner.length === 0) return here
 
     switch (node.kind) {
       case 'branch': {
         const tried = node.nodes
         const against = tried === undefined ? readSides(node, firsts).against : []
+        const out: Inside[] = []
 
-        return bySide(inner, depth).flatMap(([side, group]) => {
+        for (const [side, children] of group.sides) {
           const isAfter = tried !== undefined && side > 0
 
           const skipped: Route<H> = isAfter
@@ -1753,51 +2290,73 @@ export const alignOutline = function* <H extends Happening>(
 
           const cost = likelier(skipped) + (against[side] === true ? costs.losersSide : 0)
 
-          return goIn(
-            group,
-            isAfter ? { firsts: firstsFurther(firsts), place } : around
-          )(nothing).map(move => ({
-            move: atCost(
-              move.cost + cost,
-              joined(askedAgain(skipped.again, asking.start, asking.order - 0.5), move.trail)
-            ),
-            within: { kind: 'one' as const, side, reached: move.reached }
-          }))
-        })
+          const inside = isAfter ? { firsts: firstsFurther(firsts), place } : around
+
+          if (
+            beam !== undefined &&
+            baseCost + cost + (canUseLowerBound(inside) ? minGoCost(children) : 0) > beam.limit() + costSlack
+          )
+            continue
+
+          for (const move of goIn(children, inside, cost)(nothing))
+            out.push({
+              move: atCost(
+                move.cost + cost,
+                joined(askedAgain(skipped.again, asking.start, asking.order - 0.5), move.trail)
+              ),
+              within: { kind: 'one' as const, side, reached: move.reached }
+            })
+        }
+
+        return out
       }
 
-      case 'repeat':
-        return grouped(inner, target => roundValue(node, target)).flatMap(([value, group]) => {
+      case 'repeat': {
+        const out: Inside[] = []
+
+        for (const { value, targets: roundTargets, inner: children } of group.rounds) {
+          if (
+            beam !== undefined &&
+            canUseLowerBound(around) &&
+            baseCost + minGoCost(children) > beam.limit() + costSlack
+          )
+            continue
+
           const round = {
             round: nextRound(),
-            filled: filledBy(noneFilled, group, node),
+            filled: filledBy(noneFilled, roundTargets, node),
             earlier: undefined,
             before: nothingBefore,
             wonBefore: []
           }
 
-          return goIn(
-            group,
-            aroundRound(node, { ...round, filled: noneFilled }, around)
-          )(nothing).map(move => ({
-            move: atCost(move.cost, move.trail),
-            within: { kind: 'round' as const, ...round, reached: move.reached, value }
-          }))
-        })
+          for (const move of goIn(children, aroundRound(node, { ...round, filled: noneFilled }, around))(nothing))
+            out.push({
+              move: atCost(move.cost, move.trail),
+              within: { kind: 'round' as const, ...round, reached: move.reached, value }
+            })
+        }
 
-      case 'many':
+        return out
+      }
+
+      case 'many': {
+        const children = group.sides[0]?.[1] ?? emptyTargetList
+
         return goOnVisits(
           asking,
           node,
           { kind: 'visits', visits: noVisits, latest: unkeyed, busyUntil: Number.NEGATIVE_INFINITY, sideBySide: false },
           around,
-          (id, key) => goIn(inner, { firsts, place: inItem(place, node, id, key) })
+          (id, key) => goIn(children, { firsts, place: inItem(place, node, id, key) }, 0, undefined)
         )
+      }
+
       default:
         return [
           ...here,
-          ...bySide(inner, depth).map(([side, group]) => {
-            const { cost, ways } = goAmong(fresh, goIn(group, around))
+          ...group.sides.map(([side, children]) => {
+            const { cost, ways } = goAmong(fresh, goIn(children, around, 0, undefined))
 
             return {
               move: atCost(cost + reachedInOrder(node, new Map(), side, around, asking)),
@@ -1969,18 +2528,18 @@ export const alignOutline = function* <H extends Happening>(
 
   const goOn = (
     asking: Asking<H>,
-    targets: readonly Target[],
-    depth: number,
+    group: TargetGroup,
     node: OutlineNode,
     within: Within<H> | undefined,
-    around: Around
+    around: Around,
+    baseCost: number,
+    beam: Beam | undefined
   ): readonly Inside[] => {
     const { happening } = asking
     const { firsts, place } = around
-    const inner = deeper(targets, depth)
 
     const here: readonly Inside[] =
-      inner.length === targets.length
+      group.here.length === 0
         ? []
         : within?.kind === 'beside'
           ? [
@@ -1998,33 +2557,38 @@ export const alignOutline = function* <H extends Happening>(
                 }
               }
             ]
-          : [{ move: arriving(node, place, asking, asksOnce(node, targets) ? costs.askedTwice : 0), within }]
+          : [{ move: arriving(node, place, asking, asksOnce(node, group.targets) ? costs.askedTwice : 0), within }]
 
-    if (inner.length === 0 || within === undefined) return here
+    if (group.inner.length === 0 || within === undefined) return here
 
     const goIn =
-      (group: readonly Target[], inside = around) =>
+      (children: TargetList, inside = around, extraCost = 0, innerBeam: Beam | undefined = beam) =>
       (reached: Reached<H>) =>
-        go(asking, group, depth + 1, reached, inside)
+        go(asking, children, reached, inside, baseCost + extraCost, innerBeam)
 
     switch (within.kind) {
-      case 'one':
-        return bySide(inner, depth).flatMap(([side, group]): readonly Inside[] => {
+      case 'one': {
+        const out: Inside[] = []
+
+        for (const [side, children] of group.sides) {
           if (side === within.side) {
             const inside =
               within.triedWon === undefined ? around : { place, firsts: firstsFurther(firsts, within.triedWon) }
 
-            return goIn(
-              group,
-              inside
-            )(within.reached).map(move => ({
-              move: atCost(move.cost, move.trail),
-              within: { ...within, reached: move.reached }
-            }))
+            for (const move of goIn(children, inside)(within.reached))
+              out.push({
+                move: atCost(move.cost, move.trail),
+                within: { ...within, reached: move.reached }
+              })
+            continue
           }
 
-          if (!isTried(node, within.side))
-            return group.map(target => ({ move: backward(target, nothing, place, asking), within }))
+          if (!isTried(node, within.side)) {
+            if (beam !== undefined && baseCost + costs.backward > beam.limit() + costSlack) continue
+
+            for (const target of children.targets) out.push({ move: backward(target, nothing, place, asking), within })
+            continue
+          }
 
           const tried = sequencesOf(node)[0] ?? []
           const onward = onFrom(tried, within.reached, around, passingAt(asking.start))
@@ -2035,18 +2599,24 @@ export const alignOutline = function* <H extends Happening>(
             ? leftBy(failed ?? { ...straight, detour: costs.handlerEntered, placed }, asking)
             : leftBy(past(onward), asking)
 
+          if (beam !== undefined && baseCost + left.cost > beam.limit() + costSlack) continue
           const triedWon = wonInside(tried, within.reached)
 
-          return goIn(group, { firsts: firstsFurther(firsts, triedWon), place })(nothing).map(move => ({
-            move: atCost(move.cost + left.cost, joined(left.trail, move.trail)),
-            within: { kind: 'one', side, reached: move.reached, triedWon: byName(triedWon) }
-          }))
-        })
+          for (const move of goIn(children, { firsts: firstsFurther(firsts, triedWon), place }, left.cost)(nothing))
+            out.push({
+              move: atCost(move.cost + left.cost, joined(left.trail, move.trail)),
+              within: { kind: 'one', side, reached: move.reached, triedWon: byName(triedWon) }
+            })
+        }
+
+        return out
+      }
+
       case 'beside':
         return [
           ...here,
-          ...bySide(inner, depth).map(([side, group]) => {
-            const { cost, ways } = goAmong(within.sides.get(side) ?? fresh, goIn(group))
+          ...group.sides.map(([side, children]) => {
+            const { cost, ways } = goAmong(within.sides.get(side) ?? fresh, goIn(children, around, 0, undefined))
             const before = reachedInOrder(node, within.sides, side, around, asking)
 
             return {
@@ -2059,14 +2629,26 @@ export const alignOutline = function* <H extends Happening>(
             }
           })
         ]
-      case 'visits':
+      case 'visits': {
+        const children = group.sides[0]?.[1] ?? emptyTargetList
+
         return goOnVisits(asking, node, within, around, (id, key) =>
-          goIn(inner, { firsts, place: inItem(place, node, id, key) })
+          goIn(children, { firsts, place: inItem(place, node, id, key) }, 0, undefined)
         )
-      case 'round':
-        return grouped(inner, target => roundValue(node, target)).flatMap(([value, group]) =>
-          goOnRounds(asking, node, within, value, around, group, inside => goIn(group, inside))
-        )
+      }
+
+      case 'round': {
+        const out: Inside[] = []
+
+        for (const { value, targets: roundTargets, inner: children } of group.rounds)
+          out.push(
+            ...goOnRounds(asking, node, within, value, around, roundTargets, baseCost, beam, (inside, extraCost) =>
+              goIn(children, inside, extraCost)
+            )
+          )
+
+        return out
+      }
     }
   }
 
@@ -2078,19 +2660,25 @@ export const alignOutline = function* <H extends Happening>(
     value: string | undefined,
     around: Around,
     targets: readonly Target[],
-    goIn: (around: Around) => (reached: Reached<H>) => readonly Move<H>[]
+    baseCost: number,
+    beam: Beam | undefined,
+    goIn: (around: Around, extraCost: number) => (reached: Reached<H>) => readonly Move<H>[]
   ): readonly Inside[] => {
     const misnamed = value !== undefined && within.value !== undefined && value !== within.value
+    const sameCost = misnamed ? costs.otherRoundsName : 0
+    const out: Inside[] = []
 
-    const same = goIn(aroundRound(node, within, around))(within.reached).map(move => ({
-      move: atCost(move.cost + (misnamed ? costs.otherRoundsName : 0), move.trail),
-      within: {
-        ...within,
-        reached: move.reached,
-        value: within.value ?? value,
-        filled: filledBy(within.filled, targets, node)
-      }
-    }))
+    if (beam === undefined || baseCost + sameCost <= beam.limit() + costSlack)
+      for (const move of goIn(aroundRound(node, within, around), sameCost)(within.reached))
+        out.push({
+          move: atCost(move.cost + sameCost, move.trail),
+          within: {
+            ...within,
+            reached: move.reached,
+            value: within.value ?? value,
+            filled: filledBy(within.filled, targets, node)
+          }
+        })
 
     const another = roundAfter(node, within)
     const route = past(onWithin(node, within, around, passingAt(asking.start)))
@@ -2101,19 +2689,22 @@ export const alignOutline = function* <H extends Happening>(
       left.cost +
       (value !== undefined && wasEarlier(another.earlier, value) ? costs.otherRoundsName : 0)
 
-    return [
-      ...same,
-      ...goIn(aroundRound(node, another, around))(nothing).map(move => ({
-        move: atCost(move.cost + cost, joined(left.trail, move.trail)),
-        within: {
-          kind: 'round' as const,
-          ...another,
-          filled: filledBy(noneFilled, targets, node),
-          reached: move.reached,
-          value
-        }
-      }))
-    ]
+    const nextAround = aroundRound(node, another, around)
+
+    if (beam === undefined || baseCost + cost <= beam.limit() + costSlack)
+      for (const move of goIn(nextAround, cost)(nothing))
+        out.push({
+          move: atCost(move.cost + cost, joined(left.trail, move.trail)),
+          within: {
+            kind: 'round' as const,
+            ...another,
+            filled: filledBy(noneFilled, targets, node),
+            reached: move.reached,
+            value
+          }
+        })
+
+    return out
   }
 
   const noneFilled: Filled = new Map()
@@ -2172,18 +2763,15 @@ export const alignOutline = function* <H extends Happening>(
 
     if (known !== undefined) return known
 
-    const won = [...(reached.won ?? [])].map(([index, firsts]) => `${index}=${winnersKey(firsts)}`)
+    const won =
+      reached.won === undefined || reached.won.size === 0
+        ? ''
+        : [...reached.won].map(([index, firsts]) => `${index}=${winnersKey(firsts)}`).join(',')
+
     const within = reached.within === undefined ? '' : withinKey(reached.within)
 
     const id = idOf(
-      JSON.stringify([
-        reached.index,
-        reached.failedAt ?? null,
-        reached.until ?? null,
-        reached.stuck === true,
-        won,
-        within
-      ])
+      `${reached.index}|${reached.failedAt ?? ''}|${reached.until ?? ''}|${reached.stuck === true ? 1 : 0}|${won}|${within}`
     )
 
     keys.set(reached, id)
@@ -2212,11 +2800,11 @@ export const alignOutline = function* <H extends Happening>(
   const withinKey = (within: Within<H>): string => {
     switch (within.kind) {
       case 'one':
-        return `one ${within.side} ${keyOf(within.reached)} ${winnersKey(within.triedWon ?? [])}`
+        return `one ${within.side} ${keyOf(within.reached)} ${within.triedWon === undefined ? '' : winnersKey(within.triedWon)}`
       case 'round':
-        return `round ${keyOf(within.reached)} ${JSON.stringify(within.value)} ${JSON.stringify(
-          [...within.filled].map(([hole, texts]) => [hole, ...texts])
-        )} ${winnersKey(within.wonBefore)}`
+        return `round ${keyOf(within.reached)} ${within.value === undefined ? 'undefined' : JSON.stringify(within.value)} ${
+          within.filled.size === 0 ? '[]' : JSON.stringify([...within.filled].map(([hole, texts]) => [hole, ...texts]))
+        } ${within.wonBefore.length === 0 ? '' : winnersKey(within.wonBefore)}`
       case 'beside':
         return `beside ${within.settled} ${JSON.stringify([...within.names].toSorted(([a], [b]) => (a < b ? -1 : 1)))} ${[
           ...within.sides
@@ -2229,16 +2817,22 @@ export const alignOutline = function* <H extends Happening>(
     }
   }
 
-  const moveWays = (way: Way<H>, happening: H, start: number, placed: number): Way<H>[] => {
-    const targets = happening.options.map(option => ({ ...option, frames: framesOf.get(option.node) ?? [] }))
-
+  const moveWays = (
+    way: Way<H>,
+    happening: H,
+    start: number,
+    placed: number,
+    targetList: TargetList,
+    beam: Beam
+  ): Way<H>[] => {
     const around = { ...nowhere, place: { ...nowhere.place, item: happening.capture } }
+    const last = happening.settles === undefined ? placed : way.last
 
-    return go({ happening, start, order: placed }, targets, 0, way.reached, around).map(move => ({
+    return go({ happening, start, order: placed }, targetList, way.reached, around, way.cost, beam, true).map(move => ({
       cost: way.cost + move.cost,
       reached: move.reached,
       trail: joined(way.trail, move.trail),
-      last: happening.settles === undefined ? placed : way.last
+      last
     }))
   }
 
@@ -2343,8 +2937,8 @@ export const alignOutline = function* <H extends Happening>(
     .toSorted((a, b) => a.happening.start - b.happening.start || a.written - b.written)
 
   /** Every way `way` can go on to take in `happening`, the `placed`th to happen. */
-  const onwardWith = (way: Way<H>, happening: H, placed: number): Way<H>[] => {
-    const moved = moveWays(way, happening, happening.start, placed)
+  const onwardWith = (way: Way<H>, happening: H, placed: number, targetList: TargetList, beam: Beam): Way<H>[] => {
+    const moved = moveWays(way, happening, happening.start, placed, targetList, beam)
 
     if (happening.unnamed === true)
       return [
@@ -2364,14 +2958,24 @@ export const alignOutline = function* <H extends Happening>(
   let ways: Way<H>[] = [{ cost: 0, reached: nothing, trail: undefined }]
 
   for (const [index, { happening }] of happened.entries()) {
-    const next: Way<H>[][] = []
+    const targetList = targetListFor(happening.options)
+
+    fromNothingCache = new Map()
+    const beam = newBeam()
+    const next: Way<H>[] = []
 
     for (const way of ways) {
       yield
-      next.push(onwardWith(way, happening, index))
+
+      if (way.cost > beam.limit() + costSlack) break
+
+      for (const candidate of onwardWith(way, happening, index, targetList, beam)) {
+        beam.record(candidate.cost, candidate.reached)
+        next.push(candidate)
+      }
     }
 
-    ways = yield* likeliest(next.flat())
+    ways = yield* likeliest(next)
   }
 
   const [found] =

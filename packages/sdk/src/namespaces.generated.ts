@@ -348,6 +348,7 @@ export interface KitmanSdkNamespaces {
     readonly update: ClientMethod<'updateRunner'>
     readonly get: ClientMethod<'getRunner'>
     readonly requestUpdate: ClientMethod<'requestRunnerUpdate'>
+    readonly drain: ClientMethod<'drainRunner'>
     readonly remove: ClientMethod<'removeRunner'>
     readonly updateSettings: ClientMethod<'updateRunnerSettings'>
     readonly settingsHistory: ClientMethod<'listRunnerSettingsHistory'>

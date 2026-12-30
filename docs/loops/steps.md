@@ -1492,10 +1492,11 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `outcome` | `'feature' \| 'bug' \| 'refactor' \| 'investigation' \| 'docs' \| 'migration' \| 'performance'` | no | The Outcome the change must prove. |
 | `domain` | `'frontend' \| 'design' \| 'backend' \| 'devops' \| 'performance' \| 'general'` | no | Primary work domain override for dynamic model routing. |
 | `continuing` | `{ changeRequestId, number, url, branch, targetBranch, defaultBranch?, revision?, lastRunId?, lastRunStatus?, lastRunSummary? }` | no | The earlier Run whose branch this one continues. |
+| `targetMerged` | `string` | no | The target branch merged into the continued branch before this check ran. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Reproduced` | result | `check`, `test`, `base` |
+| `Reproduced` | result | `check`, `test`, `base`, `passedOnTarget?` |
 | `BaseVerified` | result | `base` |
 | `NotNeeded` | result |  |
 

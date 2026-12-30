@@ -901,6 +901,28 @@ const statusColor = (status: string) => {
               </ul>
             </template>
           </UAlert>
+          <UAlert
+            v-if="shown.failedDeploys"
+            color="error"
+            variant="soft"
+            icon="i-lucide-terminal"
+            :title="shown.failedDeploys.length === 1 ? 'A deploy command failed' : `${shown.failedDeploys.length} deploy commands failed`"
+          >
+            <template #description>
+              <div v-for="deploy in shown.failedDeploys" :key="deploy.id" class="mt-2 first:mt-0">
+                <p class="text-xs font-medium">
+                  {{ deploy.step }} · {{ deploy.status }}{{ deploy.exitCode === undefined ? '' : ` (exit code ${deploy.exitCode})` }}
+                </p>
+                <pre
+                  v-if="deploy.outputTail"
+                  class="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-xs"
+                  tabindex="0"
+                  role="region"
+                  :aria-label="`Output tail of ${deploy.step}`"
+                >{{ deploy.outputTail }}</pre>
+              </div>
+            </template>
+          </UAlert>
           <RunsRunNetworkHosts :workspace-id="run.workspaceId" :run-id="run.id" />
           <PmRatings v-if="personId" :questions="shown.questions" :user-id="personId" />
           <UAlert

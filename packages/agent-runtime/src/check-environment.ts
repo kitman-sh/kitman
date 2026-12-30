@@ -67,7 +67,7 @@ import { certificateSecret } from './environment/environment-builds'
 import { environmentBundle } from './environment/environment-trust'
 import { followSecrets, policyRetries } from './environment/follow-secrets'
 import { setupCommandName, sizedWork } from './environment/reported-size'
-import { RunningPostgres, type Snapshot, type SnapshotContent } from './environment-snapshots'
+import { RunningPostgres, type Snapshot, type SnapshotContent, snapshotIdentity } from './environment-snapshots'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
 import type { ListedHosts } from './network-host-watch'
 import {
@@ -252,6 +252,8 @@ export type EnvironmentCall = {
   readonly reaped: boolean
   /** The directory on this machine that gets the files it leaves in `KITMAN_RUN_FILES_DIR`. */
   readonly filesDir: string
+  /** Names of files there, each by the variable that has its path. */
+  readonly fileVariables?: Readonly<Record<string, string>> | undefined
   readonly timeout: Duration.Input
   readonly onOutput?: OutputSink | undefined
   readonly stall?: StallBound | undefined
@@ -260,6 +262,12 @@ export type EnvironmentCall = {
   /** The files of a Docker configuration directory that this script alone uses, by their path in it. */
   readonly dockerConfig?: Readonly<Record<string, string>> | undefined
 }
+
+/** What tells a script where it leaves its files, with a path of its own for each of `names`. */
+export const runFileVariables = (directory: string, names: Readonly<Record<string, string>> = {}) => ({
+  ...Object.fromEntries(Object.entries(names).map(([variable, name]) => [variable, `${directory}/${name}`])),
+  KITMAN_RUN_FILES_DIR: directory
+})
 
 const root = environmentRoot
 
@@ -980,6 +988,8 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
 
     /** The names of the Git LFS objects its repository has. */
     let lfsObjectNames: readonly string[] = []
+    /** The image and size the Environment was created with, persisted in a snapshot's `about.json`. */
+    let savedLike: EnvironmentLike | undefined
     /** Marks of scripts whose processes were let run on. */
     const unreaped = new Set<string>()
     let postgresId: string | undefined
@@ -1207,6 +1217,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               })
 
         const like = { image, ...size }
+        savedLike = like
         const { onStarted = () => Effect.void } = spec
 
         const using = <E, R>(made: Effect.Effect<Environment, E, R>) =>
@@ -1636,13 +1647,24 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           yield* own(environment, cleanCheckout, checkoutPath(checkout.number), checkout.revision)
 
           const postgres = services.postgres ? yield* runningPostgres('snapshot') : undefined
+
+          const identity =
+            savedLike === undefined
+              ? undefined
+              : yield* snapshotIdentity({
+                  engine,
+                  image: savedLike.image,
+                  size: { cpus: savedLike.cpus, memory: savedLike.memory }
+                }).pipe(Effect.mapError(error => new CheckEnvironmentLost({ reason: error.message })))
+
           yield* own(environment, 'rm -rf "$1"/run-*', root)
           yield* lost(engine.save(environment, file))
 
           return {
             revision: checkout.revision,
             lfsObjects: lfsObjectNames,
-            ...(postgres === undefined ? undefined : { postgres })
+            ...(postgres === undefined ? undefined : { postgres }),
+            ...identity
           }
         }).pipe(Effect.scoped, preparing),
       // `preparing`: a run has no process on this machine for the Runner to find.
@@ -1718,7 +1740,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                 ...(isTrusting ? certificateVariables(environmentBundle) : undefined),
                 ...call.env,
                 ...(call.dockerConfig === undefined ? undefined : { DOCKER_CONFIG: dockerConfigPath }),
-                KITMAN_RUN_FILES_DIR: `${scratchPath(place.number)}/files`,
+                ...runFileVariables(`${scratchPath(place.number)}/files`, call.fileVariables),
                 TMPDIR: `${scratchPath(place.number)}/tmp`
               }
             })

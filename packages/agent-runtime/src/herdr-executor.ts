@@ -72,7 +72,12 @@ const agentStepNetwork = (
     repoBindingHost: work.repoBinding?.host
   }
 
-  const providerHosts = harnessNetworkHosts(harnessAdapter(work.brief.harness))
+  const adapter = harnessAdapter(work.brief.harness)
+
+  const providerHosts =
+    backend === 'vm' && work.wayIn === 'subscription' && adapter?.subscription?.vmHosts !== undefined
+      ? adapter.subscription.vmHosts
+      : harnessNetworkHosts(adapter)
 
   if (backend === 'vm')
     return {

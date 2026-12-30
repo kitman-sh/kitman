@@ -486,11 +486,13 @@ describe('deploying', () => {
 
       const outcome = yield* deploy(origin)
 
-      expect(outcome.evidence?.deployed).toEqual({
+      expect(outcome.evidence?.deployed).toMatchObject({
         status: 'rolled_back',
         exitCode: 2,
         detail: 'v2 failed verify; rolled back to v1'
       })
+      expect(outcome.evidence?.deployed?.outputTail).toContain('args v2 v1')
+      expect(outcome.evidence?.deployed?.outputTail).toContain('kitman-deploy: rolled_back v2 failed verify')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -575,11 +577,12 @@ describe('deploying', () => {
         })
       )
 
-      expect(reported.evidence?.deployed).toEqual({
+      expect(reported.evidence?.deployed).toMatchObject({
         status: 'export_failed',
         exitCode: 4,
         detail: 'v2 deployed, but its export failed'
       })
+      expect(reported.evidence?.deployed?.outputTail).toContain('push rejected')
 
       const indented = yield* deploy(
         yield* deployForge({
@@ -587,7 +590,12 @@ describe('deploying', () => {
         })
       )
 
-      expect(indented.evidence?.deployed).toEqual(reported.evidence?.deployed)
+      expect(indented.evidence?.deployed).toMatchObject({
+        status: 'export_failed',
+        exitCode: 4,
+        detail: 'v2 deployed, but its export failed'
+      })
+      expect(indented.evidence?.deployed?.outputTail).toContain('kitman-deploy: export_failed v2 deployed')
 
       const unreported = yield* deploy(yield* deployForge({ main: script('echo "no such target"; exit 4') }))
 
@@ -605,6 +613,48 @@ describe('deploying', () => {
       expect(outcome.evidence?.deployed?.detail).toContain('exit code 7')
       expect(outcome.evidence?.deployed?.detail).toContain('it broke')
       expect(outcome.evidence?.deployed?.detail).not.toContain('hunter22secret')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keeps the redacted output tail of a failed deploy even when it prints a report line', () =>
+    Effect.gen(function* () {
+      const outcome = yield* deploy(
+        yield* deployForge({
+          main: script(
+            'echo "step 1: cloning https://alice:hunter22pass@git.example.test/acme/deploy.git"; echo "token=hunter22secret"; echo "step 2: migration failed on column foo"; echo "kitman-deploy: failed rollout failed"; exit 1'
+          )
+        })
+      )
+
+      expect(outcome.evidence?.deployed).toMatchObject({
+        status: 'failed',
+        exitCode: 1,
+        detail: 'rollout failed'
+      })
+      expect(outcome.evidence?.deployed?.outputTail).toContain('step 2: migration failed on column foo')
+      expect(outcome.evidence?.deployed?.outputTail).toContain('kitman-deploy: failed rollout failed')
+      expect(outcome.evidence?.deployed?.outputTail).not.toContain('hunter22pass')
+      expect(outcome.evidence?.deployed?.outputTail).not.toContain('hunter22secret')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keeps the redacted output tail when a deploy fails and its rollback fails too', () =>
+    Effect.gen(function* () {
+      const outcome = yield* deploy(
+        yield* deployForge({
+          main: script(
+            'echo "deploy broke db"; echo "rollback failed: lock held"; echo "kitman-deploy: rollback_failed db left half-migrated"; exit 3'
+          )
+        })
+      )
+
+      expect(outcome.evidence?.deployed).toMatchObject({
+        status: 'rollback_failed',
+        exitCode: 3,
+        detail: 'db left half-migrated'
+      })
+      expect(outcome.evidence?.deployed?.outputTail).toContain('deploy broke db')
+      expect(outcome.evidence?.deployed?.outputTail).toContain('rollback failed: lock held')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

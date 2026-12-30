@@ -1,6 +1,7 @@
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
+import { BuildDigests, PlatformDigests } from './build-digests'
 import { BuildPlatform } from './build-platform'
 import { CalverFormat } from './calver'
 import { CheckStall } from './check-stall'
@@ -602,6 +603,11 @@ export const DeployWork = Schema.Struct({
   deploySecrets: Schema.optionalKey(DeploySecrets)
 })
 
+/** The most of a command's output its result holds as its last line and its tail. */
+export const commandTextLimit = 8000
+
+const CommandText = Schema.String.check(Schema.isMaxLength(commandTextLimit))
+
 /**
  * What the repository's `deploy` command did, by its exit code: 0 deployed, or published a release candidate without
  * deploying it when its last line says `published`; 1 failed before production changed, 2 failed and rolled back, 3
@@ -621,7 +627,9 @@ export const DeployOutcome = Schema.Struct({
   /** Left out when it did not run, or did not exit in time. */
   exitCode: Schema.optionalKey(Schema.Int),
   /** The detail of its last `kitman-deploy: <status> <detail>` line, else how it ended and its output's redacted end. */
-  detail: Schema.String.check(Schema.isMaxLength(1200))
+  detail: Schema.String.check(Schema.isMaxLength(1200)),
+  /** The redacted end of what the deploy command printed when it failed. */
+  outputTail: Schema.optionalKey(CommandText)
 })
 
 const TagPrefix = Schema.String.check(Schema.isMaxLength(60), Schema.isPattern(/^[A-Za-z0-9._/-]*$/u))
@@ -715,6 +723,36 @@ export const Train = Schema.Struct({
       files: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(100)))
     })
   )
+})
+
+/** Reads a release tag's commit and the platforms its Repository Profile builds, running no checks. */
+export const ReleaseBuildSpec = Schema.Struct({ tag: ReleaseTag })
+
+/** The most of the evaluator's reason a `releaseBuild` Step answers. */
+export const configErrorLimit = 4000
+
+/** What a Runner reads of a release tag: its commit, and the platforms `build` lists in the Repository Profile there. */
+export const TagBuild = Schema.Struct({
+  /** Empty when the tag has no config, no `build` or no `platforms`, and when its config does not evaluate. */
+  platforms: Schema.Array(BuildPlatform),
+  /** Why the config at the tag does not evaluate, as one written for an earlier SDK may not. */
+  configError: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(configErrorLimit))),
+  /** The commit the tag names now. */
+  tagCommit: FullCommitSha
+})
+
+/** What a `releaseBuild` Step answers: what its Runner read of the tag, and what Kitman keeps of it. */
+export const ReleaseBuild = Schema.Struct({
+  ...TagBuild.fields,
+  /** Absent when Kitman has no Release of the tag. */
+  release: Schema.optionalKey(
+    Schema.Struct({
+      /** The commit it was released at; absent while the forge has not given it. */
+      commit: Schema.optionalKey(Schema.String)
+    })
+  ),
+  /** The digests kept on the Release, by platform. */
+  digests: PlatformDigests
 })
 
 /** Compares two revisions' histories, running no checks. */
@@ -857,14 +895,32 @@ export const CommandSpec = Schema.Struct({
   /** The one platform of the `build` command it builds for, on a Runner of that architecture. */
   platform: Schema.optionalKey(BuildPlatform),
   /** Also on a Runner that emulates `platform`, which the `build` command must allow too. */
-  emulate: Schema.optionalKey(Schema.Boolean)
+  emulate: Schema.optionalKey(Schema.Boolean),
+  /** The release tag it builds for, on whose Release its images' digests are kept. */
+  tag: Schema.optionalKey(ReleaseTag)
 })
 
-/** Why a `command` Step's `platform` is refused, if it is: `build` alone lists platforms, and alone may push images. */
-export const platformRefusal = ({ run, platform }: { readonly run: string; readonly platform?: BuildPlatform }) =>
-  platform === undefined || run === buildCommandName
-    ? undefined
-    : `Only the \`${buildCommandName}\` command takes a \`platform\`, and this Step runs \`${run}\``
+/**
+ * Why a `command` Step's `platform` and `tag` are refused, if they are: `build` alone lists platforms, and alone may
+ * push images, whose digests are kept by both.
+ */
+export const platformRefusal = ({
+  run,
+  platform,
+  tag
+}: {
+  readonly run: string
+  readonly platform?: BuildPlatform
+  readonly tag?: string
+}) => {
+  if (platform === undefined)
+    return tag === undefined ? undefined : 'A `tag` needs the `platform` it builds images for beside it'
+
+  if (run !== buildCommandName)
+    return `Only the \`${buildCommandName}\` command takes a \`platform\`, and this Step runs \`${run}\``
+
+  return tag === undefined ? 'A `platform` needs the `tag` whose images it builds beside it' : undefined
+}
 
 /** The Run's branch a command's change is pushed to: it runs at the Run's head in a Loop that writes its checkout. */
 const CommandBranch = Schema.String.check(Schema.isMinLength(1))
@@ -892,11 +948,6 @@ export const CommandWork = Schema.Struct({
   released: Schema.optionalKey(ReleasedDeploy),
   deploySecrets: Schema.optionalKey(DeploySecrets)
 })
-
-/** The most of a command's output its result holds as its last line and its tail. */
-export const commandTextLimit = 8000
-
-const CommandText = Schema.String.check(Schema.isMaxLength(commandTextLimit))
 
 /**
  * What a `command` Step came to. exited: it ran and exited, its output redacted of the Run's Secrets and credentials,
@@ -930,8 +981,8 @@ export const CommandResult = Schema.Union([
  * `deploy`, runs the repository's deploy script for a tag; or, with `versions`, reads its tags for the next version; or,
  * with `compare`, reads what two revisions' histories each have that the other lacks; or, with `surfaces`, reads the
  * Surfaces its Repository Profile declares, or which a change touches; or, with `profileChange`, reads how
- * the Repository Profile differs between two revisions; or, with `command`, runs one of the repository's commands at
- * the revision.
+ * the Repository Profile differs between two revisions; or, with `releaseBuild`, reads a release tag's commit and the
+ * platforms it builds; or, with `command`, runs one of the repository's commands at the revision.
  */
 export const VerificationWorkUnit = Schema.Struct({
   kind: Schema.Literal('verification'),
@@ -961,6 +1012,7 @@ export const VerificationWorkUnit = Schema.Struct({
   compare: Schema.optionalKey(CompareSpec),
   surfaces: Schema.optionalKey(SurfacesSpec),
   profileChange: Schema.optionalKey(ProfileChangeSpec),
+  releaseBuild: Schema.optionalKey(ReleaseBuildSpec),
   train: Schema.optionalKey(TrainSpec),
   command: Schema.optionalKey(CommandWork),
   /** Its command or train is finished and held, as the forge refused the push: the Runner pushes it and runs nothing. */
@@ -1026,7 +1078,7 @@ export const WorkUnitClaimInput = Schema.Struct({
   pool: ResourcePool.pipe(Schema.withDecodingDefaultKey(Effect.succeed('io' as const))),
   /** `true` to take back only a lease this idempotency key already holds, and no new work. */
   heldOnly: Schema.optionalKey(Schema.Boolean),
-  /** `true` to take only a `resolveRevisions` Step, which holds none of the Runner's slots. */
+  /** `true` to take only a `resolveRevisions` or `releaseBuild` Step, which hold none of the Runner's slots. */
   resolveOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to take only a deploy to a target that names the Runner, which holds none of its slots. */
   deployOnly: Schema.optionalKey(Schema.Boolean),
@@ -1229,7 +1281,7 @@ export const RunnerLoad = Schema.Struct({
   /** The machine's 1, 5 and 15 minute load averages. */
   loadAverage: Schema.Array(Schema.Finite).check(Schema.isMaxLength(3)),
   freeMemoryMb: Count,
-  /** The Work Units besides this one its Runner process ran, by kind, save `resolveRevisions` Steps. */
+  /** The Work Units besides this one its Runner process ran, by kind, save `resolveRevisions` and `releaseBuild` Steps. */
   otherWork: Schema.Struct({
     verifications: Count,
     agentSteps: Count,
@@ -1271,6 +1323,9 @@ export const VerificationEvidence = Schema.Struct({
   deployScriptFound: Schema.optionalKey(Schema.Literal(true)),
   versions: Schema.optionalKey(TagVersions),
   commanded: Schema.optionalKey(CommandResult),
+  /** The digests a `build` for one platform wrote of the images it pushed. */
+  buildDigests: Schema.optionalKey(BuildDigests),
+  tagBuild: Schema.optionalKey(TagBuild),
   /** What a command's change pushed to the Run's branch. */
   pushed: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
   /** The Run's whole change once a command's change is pushed, as Oversight reads an agent Step's. */
@@ -1473,6 +1528,12 @@ export type CommandLaunched = (typeof CommandLaunched)['Type']
 export type CommandWork = (typeof CommandWork)['Type']
 
 export type CommandResult = (typeof CommandResult)['Type']
+
+export type ReleaseBuildSpec = (typeof ReleaseBuildSpec)['Type']
+
+export type TagBuild = (typeof TagBuild)['Type']
+
+export type ReleaseBuild = (typeof ReleaseBuild)['Type']
 
 export type VersionsSpec = (typeof VersionsSpec)['Type']
 

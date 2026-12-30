@@ -8,6 +8,7 @@ import {
   harnessRunsInVm,
   JudgementNeeds,
   PiKeyProviders,
+  PinnedHarnessIds,
   choiceLaunch,
   createId,
   decodeJournalExit,
@@ -110,6 +111,7 @@ import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix 
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
 import { lockRuns, recordRunDisplays } from '../run-display-record'
 import { readSubscriptionsBlockedBy } from '../subscription-policy'
+import { tellOfRefusedLogin } from '../runner-people'
 import { claimableRun, existsPerRow, launchesModel, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import { agentStepNeedColumns } from '../runner-fit'
@@ -917,7 +919,62 @@ export const agentStepsStore = ({
                 })
               )
 
-        const { choices, domain, routing } = resolved
+        const metadata = run.triggerJson.metadata
+
+        const harnessOverride =
+          RuntimeType.isString(metadata.harnessOverride) && metadata.harnessOverride.trim() !== ''
+            ? metadata.harnessOverride.trim()
+            : undefined
+
+        const modelOverride =
+          RuntimeType.isString(metadata.modelOverride) && metadata.modelOverride.trim() !== ''
+            ? metadata.modelOverride.trim()
+            : undefined
+
+        const hasOverride = harnessOverride !== undefined || modelOverride !== undefined
+
+        if (hasOverride) {
+          if (resolved.choices.length === 0)
+            return yield* new ApplicationError(
+              'step_refused',
+              `Cannot apply harness/model override to Step ${launch.step}: no launchable routing choice was resolved`
+            )
+
+          if (harnessOverride !== undefined) {
+            if (harnessOverride.length > 128 || !new Set<string>(PinnedHarnessIds).has(harnessOverride))
+              return yield* new ApplicationError(
+                'step_refused',
+                `Harness override \`${harnessOverride}\` is not a supported Harness (${PinnedHarnessIds.join(', ')})`
+              )
+
+            if (run.sandbox === 'vm' && !harnessRunsInVm(harnessOverride))
+              return yield* new ApplicationError(
+                'step_refused',
+                `Harness override \`${harnessOverride}\` cannot run in \`vm\``
+              )
+          }
+
+          if (modelOverride !== undefined && modelOverride.length > 128)
+            return yield* new ApplicationError(
+              'step_refused',
+              'Model override must be a non-empty string of at most 128 characters'
+            )
+        }
+
+        const primaryChoice = resolved.choices[0]
+
+        const choices =
+          !hasOverride || primaryChoice === undefined
+            ? resolved.choices
+            : [
+                {
+                  ...primaryChoice,
+                  ...(harnessOverride === undefined ? undefined : { harness: harnessOverride }),
+                  ...(modelOverride === undefined ? undefined : { model: modelOverride })
+                }
+              ]
+
+        const { domain, routing } = resolved
 
         const stepAttemptId = createId()
 
@@ -1565,6 +1622,15 @@ export const agentStepsStore = ({
                     { ...harnessHold, reason },
                     now
                   )
+
+            if (held !== undefined && reason === 'login_refused')
+              yield* tellOfRefusedLogin(tx, {
+                runnerId: lease.leaseOwnerId,
+                harness: held.harness,
+                createdAt: held.createdAt,
+                summary: failureSummary,
+                ...(attempt.launchJson?.wayIn === undefined ? undefined : { wayIn: attempt.launchJson.wayIn })
+              })
 
             // Another Runner may start what failed to start on this one.
             if (held !== undefined && reason === 'failed_to_start')
@@ -2352,6 +2418,7 @@ const holdHarness = (
           reason: sql`CASE WHEN ${end} > ${runnerHarnessHolds.until} THEN excluded.reason ELSE ${runnerHarnessHolds.reason} END`,
           until: sql`greatest(${end}, ${runnerHarnessHolds.until})`,
           quotaResetsAt: sql`greatest(excluded.quota_resets_at, ${runnerHarnessHolds.quotaResetsAt})`,
+          createdAt: sql`CASE WHEN ${lte(runnerHarnessHolds.until, now)} THEN excluded.created_at ELSE ${runnerHarnessHolds.createdAt} END`,
           updatedAt: now
         }
       })

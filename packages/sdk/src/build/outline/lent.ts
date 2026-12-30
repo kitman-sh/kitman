@@ -42,6 +42,7 @@ export const lentSteps = new Map<string, LentStep>(
     capture: named,
     captureBaseline: named,
     profileChange: named,
+    releaseBuild: named,
     buildTrain: named
   })
 )

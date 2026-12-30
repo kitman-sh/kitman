@@ -7,7 +7,7 @@ import { probeDockerBuild } from '@kitman/agent-runtime/docker-build-probe'
 import { machineLookup } from '@kitman/agent-runtime/egress/upstream'
 import { Engine, type EngineValue } from '@kitman/agent-runtime/environment/engine'
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
-import type { BuildPlatform } from '@kitman/core/build-platform'
+import type { CommandWork } from '@kitman/core/work-unit'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toIso, wallClockMillis } from '@kitman/core/time'
 import * as Context from 'effect/Context'
@@ -98,66 +98,75 @@ export const buildsPushing = Effect.gen(function* () {
     authorityDirectory
   })
 
+  /**
+   * A repository whose `build` runs `script` for either platform, at `commit`. The default branch has since `movedOn` to
+   * a `build` that fails.
+   */
+  const building = (script: string, options: { readonly movedOn?: true } = {}) =>
+    Effect.gen(function* () {
+      const config = (command: string) => {
+        const profile = {
+          commands: { build: { command, platforms: ['linux/amd64', 'linux/arm64'] } },
+          sandbox: { registry: 'images' }
+        }
+
+        return `import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository(${encodeUnknownJsonStringSync(profile)})
+`
+      }
+
+      const origin = yield* checkedOrigin({
+        main: {
+          'kitman.config.ts': config('sh build.sh'),
+          'build.sh': script,
+          Dockerfile: 'FROM scratch\nCOPY build.sh /\n'
+        },
+        feature: {}
+      })
+
+      if (options.movedOn === true) {
+        yield* origin.git('checkout', '--quiet', 'main')
+        yield* origin.write({ 'kitman.config.ts': config('exit 9') })
+        yield* origin.git('commit', '--quiet', '--all', '-m', 'later')
+      }
+
+      return {
+        commit: origin.main,
+        /** What running `command` at the commit came to. */
+        run: (command: CommandWork) =>
+          verify(
+            { ...checkedWork({ url: origin.url, feature: origin.main }, []), command },
+            {
+              in: 'srt',
+              imageBuildsInVm: true,
+              registryPush: () =>
+                Effect.map(registry.pushToken('acme/app'), token => {
+                  tokens.push(token)
+
+                  return {
+                    host: registry.at,
+                    repository: 'acme/app',
+                    token,
+                    expiresAt: toIso(wallClockMillis() + 300_000)
+                  }
+                })
+            }
+          )
+      }
+    })
+
   return {
     registry,
     tokens,
     held,
     /** What a Runner on this machine finds of Docker as it starts. */
     probe: probeDockerBuild({ engine, runnerId, image: environmentImage, processor: process.arch }),
-    /**
-     * What the `build` that runs `script` came to. For one `platform`, the Step names the commit with `script`, and the
-     * default branch has since moved on to a `build` that fails.
-     */
-    build: (script: string, platform?: BuildPlatform) =>
+    building,
+    /** What the `build` that runs `script` came to. */
+    build: (script: string) =>
       Effect.gen(function* () {
-        const config = (command: string) => {
-          const profile = {
-            commands: { build: { command, platforms: ['linux/amd64', 'linux/arm64'] } },
-            sandbox: { registry: 'images' }
-          }
-
-          return `import { defineRepository } from '@kitman-sh/sdk/repository'
-
-export default defineRepository(${encodeUnknownJsonStringSync(profile)})
-`
-        }
-
-        const origin = yield* checkedOrigin({
-          main: {
-            'kitman.config.ts': config('sh build.sh'),
-            'build.sh': script,
-            Dockerfile: 'FROM scratch\nCOPY build.sh /\n'
-          },
-          feature: {}
-        })
-
-        if (platform !== undefined) {
-          yield* origin.git('checkout', '--quiet', 'main')
-          yield* origin.write({ 'kitman.config.ts': config('exit 9') })
-          yield* origin.git('commit', '--quiet', '--all', '-m', 'later')
-        }
-
-        const outcome = yield* verify(
-          {
-            ...checkedWork({ url: origin.url, feature: origin.main }, []),
-            command: { run: 'build', ...(platform === undefined ? undefined : { platform }) }
-          },
-          {
-            in: 'srt',
-            imageBuildsInVm: true,
-            registryPush: () =>
-              Effect.map(registry.pushToken('acme/app'), token => {
-                tokens.push(token)
-
-                return {
-                  host: registry.at,
-                  repository: 'acme/app',
-                  token,
-                  expiresAt: toIso(wallClockMillis() + 300_000)
-                }
-              })
-          }
-        )
+        const outcome = yield* (yield* building(script)).run({ run: 'build' })
 
         return outcome.evidence?.commanded ?? outcome.failureSummary
       })

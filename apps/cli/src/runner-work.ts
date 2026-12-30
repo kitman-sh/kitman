@@ -42,6 +42,9 @@ const endHerdrCore = (runnerId: string) =>
 
     if (session === undefined || !(yield* fs.exists(directory))) return []
 
+    const { herdrCoreServerShutdown, stopUnreferencedShutdownMarkers } = yield* agentRuntime
+    const shutdown = yield* herdrCoreServerShutdown({ HC_SESSION: session, HC_SOCKET: '' }, session)
+
     return yield* (yield* (yield* OpenHerdrCore)({ session })).stopServer.pipe(
       Effect.timeout('10 seconds'),
       Effect.catchTags({
@@ -50,6 +53,11 @@ const endHerdrCore = (runnerId: string) =>
         // The server can go before its answer comes.
         HerdrCoreConnectionLost: error => (error.method === 'server.stop' ? Effect.void : error)
       }),
+      Effect.ensuring(
+        shutdown === undefined
+          ? Effect.void
+          : stopUnreferencedShutdownMarkers(shutdown.markers, { waitForServeUnit: shutdown.serveUnit })
+      ),
       Effect.andThen(fs.remove(directory, { recursive: true, force: true })),
       Effect.as<readonly LeftOver[]>([]),
       Effect.catch(({ message }) => Effect.succeed([{ what: `its herdr-core session ${directory}`, why: message }]))

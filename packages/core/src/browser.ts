@@ -11,6 +11,7 @@ export {
   matchRunnerToLoopStep,
   RunnerSettingNames,
   sameRunnerSetting,
+  servesTeam,
   shownRunnerSetting,
   RunnerFlightDeckLiveSnapshot,
   RunnerOperationsLiveSnapshot,

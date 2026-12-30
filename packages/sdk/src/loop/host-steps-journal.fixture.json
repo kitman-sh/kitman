@@ -120,6 +120,12 @@
           "deleted": true
         }
       },
+      "delete_branch/deleted/1": {
+        "_tag": "Success",
+        "value": {
+          "deleted": true
+        }
+      },
       "branch_pipeline/branchChecks/1": {
         "_tag": "Success",
         "value": {
@@ -180,6 +186,18 @@
         "_tag": "Success",
         "value": {
           "runs": []
+        }
+      },
+      "run_telemetry/telemetry/1": {
+        "_tag": "Success",
+        "value": {
+          "runs": []
+        }
+      },
+      "comparison_tasks/comparisonTasks/1": {
+        "_tag": "Success",
+        "value": {
+          "tasks": []
         }
       },
       "propose/propose/1": {
@@ -818,6 +836,9 @@
     "discarded": {
       "deleted": true
     },
+    "deleted": {
+      "deleted": true
+    },
     "branchChecks": {
       "head": "branch-head",
       "status": "none",
@@ -852,6 +873,12 @@
     },
     "transcripts": {
       "runs": []
+    },
+    "telemetry": {
+      "runs": []
+    },
+    "comparisonTasks": {
+      "tasks": []
     },
     "proposed": {
       "kind": "memory",
@@ -1380,6 +1407,14 @@
       }
     },
     {
+      "name": "deleted",
+      "kind": "delete_branch",
+      "status": "succeeded",
+      "result": {
+        "deleted": true
+      }
+    },
+    {
       "name": "branchChecks",
       "kind": "branch_pipeline",
       "status": "succeeded",
@@ -1457,6 +1492,22 @@
       "status": "succeeded",
       "result": {
         "runs": []
+      }
+    },
+    {
+      "name": "telemetry",
+      "kind": "run_telemetry",
+      "status": "succeeded",
+      "result": {
+        "runs": []
+      }
+    },
+    {
+      "name": "comparisonTasks",
+      "kind": "comparison_tasks",
+      "status": "succeeded",
+      "result": {
+        "tasks": []
       }
     },
     {
