@@ -189,6 +189,7 @@ import {
 } from '@kitman-sh/sdk/effect'
 import {
   agentCredentialForApi,
+  normalizeApiUrl,
   readAuthStore,
   removeAllSessions,
   removeSession,
@@ -308,8 +309,11 @@ import {
   runnerServiceState,
   ServiceManager
 } from './init'
+import { keepSignIn } from './joined-machine'
 import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
+import { watchRemoval } from './removal-note'
 import { runnerLoginCommand } from './runner-login-command'
+import { removeMachineRunner } from './runner-removal'
 import { hostCauseOfReason } from '@kitman/agent-runtime/host-cause-reasons'
 import { RunnerEgressProblem } from './runner-egress'
 import {
@@ -540,6 +544,7 @@ export type CommandFlags = {
   out?: string
   once?: boolean
   drain?: boolean
+  force?: boolean
   allowReadinessRepair?: boolean
   fixFlowAction?: FixFlowRecoveryAction
   stepKey?: string
@@ -769,6 +774,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--include-descendants') flags.includeDescendants = true
     else if (arg === '--once') flags.once = true
     else if (arg === '--drain') flags.drain = true
+    else if (group === 'runner' && action === 'remove' && arg === '--force') flags.force = true
     else if (arg === '--allow-readiness-repair') flags.allowReadinessRepair = true
     else if (arg === '--yes' || arg === '-y') flags.yes = true
     else if (arg === '--me') flags.me = true
@@ -1278,6 +1284,7 @@ export function browserSession(apiUrl: string) {
 
     const session = toStoredSession(token)
     yield* storeSession(apiUrl, session)
+    yield* keepSignIn(normalizeApiUrl(apiUrl))
 
     return session
   })
@@ -2879,6 +2886,15 @@ function runnerCommand(args: readonly string[]) {
     if (command.action === 'login')
       return yield* runnerLoginCommand({ args: command.args, apiUrl, flags: command.flags })
 
+    if (command.action === 'remove') {
+      const runnerId = command.flags.runnerId ?? command.args[0]
+
+      return yield* removeMachineRunner(apiUrl, {
+        force: command.flags.force === true,
+        ...(runnerId === undefined ? undefined : { runnerId })
+      })
+    }
+
     if (command.action === 'engine')
       return yield* machineEngineCommand(command.args[0], apiUrl, command.flags.runnerId ?? command.args[1])
 
@@ -2886,7 +2902,6 @@ function runnerCommand(args: readonly string[]) {
       command.action === 'status' ||
       command.action === 'logs' ||
       command.action === 'restart' ||
-      command.action === 'remove' ||
       command.action === 'install'
     ) {
       const runnerId = command.flags.runnerId ?? command.args[0]
@@ -5723,10 +5738,12 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const claims = claimWatch(signals.generation)
 
+          const isBeingRemoved = yield* watchRemoval(input.runnerId)
+
           const claimHeld = (options?: Parameters<RunnerReplicaControl['claim']>[1]) =>
             holdsClaim(
               {
-                claiming: updater.claiming() && !siblings.draining(),
+                claiming: updater.claiming() && !siblings.draining() && !isBeingRemoved(),
                 diskLow,
                 memorySaturated: pressureMonitor.current().memorySaturated
               },

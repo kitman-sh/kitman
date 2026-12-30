@@ -6,6 +6,7 @@ import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { closedEgress } from '../egress/closed-egress'
 import { processIdentity } from '../process-identity'
+import { endProcessesOf } from './directory-processes'
 import { Engine } from './engine'
 import { engineCommand, engineFilesIn } from './engine-files'
 import { engineAnswers } from './engine-health'
@@ -21,47 +22,12 @@ const ownerMark = (pid: number) =>
     identity === undefined ? undefined : `${pid}-${digestSha256(identity, 'hex').slice(0, 8)}`
   )
 
-/**
- * The processes that run from `directory` or were given a path in it. Linux tells nobody the program of a VM's process,
- * whose arguments name its files.
- */
-const processesOf = (directory: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const inside = `${directory}/`
-
-    const pids = (yield* fs.readDirectory('/proc').pipe(Effect.orElseSucceed(() => []))).filter(name =>
-      /^\d+$/u.test(name)
-    )
-
-    const found = yield* Effect.forEach(
-      pids.map(Number).filter(pid => pid !== process.pid),
-      pid =>
-        Effect.gen(function* () {
-          const program = yield* fs.readLink(`/proc/${pid}/exe`).pipe(Effect.orElseSucceed(() => ''))
-          const given = yield* fs.readFileString(`/proc/${pid}/cmdline`).pipe(Effect.orElseSucceed(() => ''))
-
-          return program.startsWith(inside) || given.includes(inside) ? [pid] : []
-        }),
-      { concurrency: 16 }
-    )
-
-    return found.flat()
-  })
-
 /** Ends every process of `directory`, then deletes it. */
 const removeEngineDirectory = (directory: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
 
-    for (let tried = 0; tried < 100; tried += 1) {
-      const running = yield* processesOf(directory)
-
-      if (running.length === 0) break
-      yield* Effect.forEach(running, pid => Effect.ignore(Effect.try(() => process.kill(pid, 'SIGKILL'))))
-      yield* Effect.sleep('100 millis')
-    }
-
+    yield* endProcessesOf(directory)
     yield* fs.remove(directory, { recursive: true, force: true })
   }).pipe(
     Effect.catch(({ message }) => Effect.logWarning('temporary_engine_not_removed', { directory, reason: message }))

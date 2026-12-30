@@ -1,0 +1,724 @@
+import { endProcessesOf } from '@kitman/agent-runtime/environment/directory-processes'
+import { environmentRuns } from '@kitman/agent-runtime/environment/engine-pause'
+import { ClaudeLogin, runnerLoginFile } from '@kitman/agent-runtime/runner-logins'
+import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
+import { resolveRunnerDataDir, runnerDataLayout } from '@kitman/agent-runtime/runner-storage'
+import { runCommand } from '@kitman/agent-runtime/command'
+import type { RunnerRemoveResult } from '@kitman/core'
+import type { KitmanClientError } from '@kitman-sh/sdk/effect'
+import * as Config from 'effect/Config'
+import * as Console from 'effect/Console'
+import type * as Duration from 'effect/Duration'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
+import * as Schema from 'effect/Schema'
+import { userInfo } from 'node:os'
+import { normalizeApiUrl, readAuthStore, removeAgentCredential, removeSession } from './auth'
+import { clientFor, promptLine, sessionForApiWithRefresh } from './commands'
+import {
+  acceptedDeploysPath,
+  bundleCacheDir,
+  deployOnlyRunnerPath,
+  joinedPath,
+  joiningPath,
+  readJsonFile,
+  runnerReleaseChannelPath,
+  userAuthPath,
+  userConfigPath
+} from './config'
+import { CliError } from './errors'
+import { createHerdrRunnerClient, storedHerdrRunnerCredential } from './herdr-runner-credential'
+import {
+  foreignRunnerServiceFile,
+  foreignRunnerServiceNote,
+  removeRunnerService,
+  runnerServiceDefinition,
+  runnerServiceFile,
+  runnerServiceLog,
+  runnerServiceName,
+  ServiceManager
+} from './init'
+import { joinedMachine } from './joined-machine'
+import { machineRunnerServices, serviceApiUrl, serviceNamed } from './machine-runners'
+import { managedKitman } from './managed-install'
+import {
+  claimsEndWithin,
+  forgetRemoval,
+  type RemovalNote,
+  removalNote,
+  runnersBeingRemoved,
+  writeRemovalNote
+} from './removal-note'
+import { egressOf } from './runner-egress'
+import { engineOf, engineVmsRun, OpenRunnerEngine } from './runner-engine'
+import { howToRevokeLogin, loginKindNames } from './runner-login-text'
+import { RunnerWork } from './runner-work'
+import { systemctl } from './user-unit'
+
+const credentialPrefix = 'herdr-runner:'
+
+/** Whether `runnerId` can name a unit and a file. */
+const isRunnerId = (runnerId: string) => /^[\w-]+$/u.test(runnerId)
+
+/** The Runners this machine has a service of any kind for, by the names of their files alone. */
+const runnersWithServices = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const { platform } = yield* ServiceManager
+  const directory = path.dirname(yield* runnerServiceFile(platform, runnerServiceName('')))
+  const files = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []))
+
+  return files.flatMap(
+    file => /^(?:dev\.kitman\.)?kitman-(?:runner|engine|egress)-([\w-]+)\.(?:service|plist)$/u.exec(file)?.[1] ?? []
+  )
+})
+
+/** The Runners this machine holds a credential of, each with its control plane. */
+const runnersWithCredentials = Effect.map(readAuthStore(), ({ agentCredentials = {} }) =>
+  Object.entries(agentCredentials).flatMap(([apiUrl, byName]) =>
+    Object.keys(byName).flatMap(name => {
+      const runnerId = name.slice(credentialPrefix.length)
+
+      return name.startsWith(credentialPrefix) && isRunnerId(runnerId) ? [{ apiUrl, runnerId }] : []
+    })
+  )
+)
+
+/** Every Runner this machine has something of but files. */
+const runnersHere = Effect.gen(function* () {
+  const credentials = (yield* runnersWithCredentials).map(({ runnerId }) => runnerId)
+
+  return new Set([...(yield* runnersWithServices), ...(yield* runnersBeingRemoved), ...credentials])
+})
+
+/** The id of the Runner to remove: the one `given` names, by its id or as Kitman shows it, else this machine's only one. */
+const chosenRunner = (apiUrl: string, given: string | undefined) =>
+  Effect.gen(function* () {
+    if (given !== undefined) {
+      if ((yield* runnersHere).has(given)) return given
+      const named = yield* serviceNamed(yield* machineRunnerServices, apiUrl, given)
+
+      if (named !== undefined) return named.runnerId
+
+      return isRunnerId(given) ? given : yield* new CliError({ message: `No Runner ${given} runs on this machine` })
+    }
+
+    const served = new Set([...(yield* runnersWithServices), ...(yield* runnersBeingRemoved)])
+    const [only, ...others] = served.size > 0 ? served : yield* runnersHere
+
+    if (only === undefined) return yield* new CliError({ message: 'No Runner service runs on this machine' })
+
+    if (others.length > 0)
+      return yield* new CliError({
+        message: `This machine runs several Runners; choose one with ${[only, ...others].map(id => `--runner ${id}`).join(' or ')}`
+      })
+
+    return only
+  })
+
+/** The data directory a Runner's service sets for it, which this command may not have in its own environment. */
+const dataDirOfService = (definition: string | undefined) => {
+  const root = /(?:^|["'\s=])KITMAN_HERDR_ROOT_DIR=([^"'\s]+)/mu.exec(definition ?? '')?.[1]
+  const home = /(?:^|["'\s=])KITMAN_HOME=([^"'\s]+)/mu.exec(definition ?? '')?.[1]
+
+  if (root !== undefined) return `${root}/.kitman`
+
+  return home === undefined ? undefined : `${home}/runner/data`
+}
+
+/** Where Runner `runnerId` keeps its data: where its services say, else where a Runner started now would. */
+const dataDirOf = (runnerId: string) =>
+  Effect.gen(function* () {
+    const { platform } = yield* ServiceManager
+
+    if (platform === 'linux') {
+      const engine = yield* engineOf(runnerId)
+
+      if (engine.definition !== undefined) return engine.files.directory.replace(/\/engines\/[^/]+$/u, '')
+      const egress = yield* egressOf(runnerId)
+
+      if (egress.definition !== undefined) return egress.files.directory.replace(/\/egress\/[^/]+$/u, '')
+    }
+
+    const definition = yield* runnerServiceDefinition(
+      yield* runnerServiceFile(platform, runnerServiceName(runnerId))
+    ).pipe(Effect.orElseSucceed(() => undefined))
+
+    return dataDirOfService(definition) ?? (yield* resolveRunnerDataDir).dataDir
+  })
+
+/** What a data directory that Runners share has of Runner `runnerId` alone. */
+const ownDataOf = (dataDir: string, runnerId: string) => {
+  const layout = runnerDataLayout(dataDir)
+
+  return [
+    `${layout.engines}/${runnerId}`,
+    `${layout.egress}/${runnerId}`,
+    `${layout.sizes}/${runnerId}.json`,
+    `${layout.environmentReports}/${runnerId}`,
+    `${layout.authorities}/${runnerId}`,
+    `${layout.logins}/${runnerId}`
+  ]
+}
+
+const reasonOf = (error: Error) => error.message.trim() || error.name
+
+/** What a removal deleted and what it could not, written down as it goes. */
+const makeLedger = (runnerId: string, begun: Omit<RemovalNote, 'process'>) => {
+  let note = begun
+  const left: { readonly what: string; readonly why: string }[] = []
+
+  const update = (changes: Partial<RemovalNote>) =>
+    Effect.suspend(() => writeRemovalNote(runnerId, (note = { ...note, ...changes })))
+
+  const deleted = (what: string) =>
+    Effect.suspend(() => (note.deleted.includes(what) ? Effect.void : update({ deleted: [...note.deleted, what] })))
+
+  return {
+    note: () => note,
+    left,
+    update,
+    deleted,
+    /** Notes what comes of `removing`, which says whether there was anything to delete. */
+    attempt: <E extends Error, R>(what: string, removing: Effect.Effect<boolean, E, R>) =>
+      removing.pipe(
+        Effect.flatMap(existed => (existed ? deleted(what) : Effect.void)),
+        Effect.catch(error => Effect.sync(() => void left.push({ what, why: reasonOf(error) })))
+      )
+  }
+}
+
+type Ledger = ReturnType<typeof makeLedger>
+
+/** Whether something is at `file`, also a link to nothing. */
+const isThere = (file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    return (
+      (yield* fs.exists(file)) ||
+      (yield* fs.readLink(file).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false)
+      ))
+    )
+  })
+
+/** Deletes `file` with all in it, also what a package manager made read-only; whether it was there. */
+const deletePath = (file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    if (!(yield* isThere(file))) return false
+    const removing = fs.remove(file, { recursive: true, force: true })
+
+    yield* removing.pipe(
+      Effect.catch(() =>
+        Effect.andThen(Effect.ignore(runCommand('chmod', ['-R', 'u+rwX', file], { timeout: '5 minutes' })), removing)
+      )
+    )
+
+    return true
+  })
+
+const deleteIfEmpty = (directory: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    if ((yield* fs.readDirectory(directory)).length === 0) yield* fs.remove(directory, { recursive: true })
+  }).pipe(Effect.ignore)
+
+/** What a Runner puts in its data directory, for one that may hold files of others too. */
+const dataEntries = [...Object.values(runnerDataLayout('')).map(entry => entry.replace(/^\/+/u, '')), 'locks'].filter(
+  entry => entry !== ''
+)
+
+/** Deletes a data directory no other Runner uses. One that `KITMAN_HERDR_ROOT_DIR` names can hold a project's own files. */
+const deleteDataDirectory = (ledger: Ledger, dataDir: string, kept: string[]) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+
+    if (!(yield* isThere(dataDir))) return
+    const legacy = path.join(yield* Config.String('HOME'), '.kitman-herdr-runner')
+    const ofRunners = dataDir.endsWith('/runner/data')
+    const directory = dataDir === `${legacy}/.kitman` ? legacy : dataDir
+    const held = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []))
+    const entries = ofRunners || directory === legacy ? held : held.filter(entry => dataEntries.includes(entry))
+    const target = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory))
+    const before = ledger.left.length
+
+    yield* Console.log(`Deleting ${directory}, which can take a while`)
+
+    yield* Effect.forEach(
+      entries,
+      entry => {
+        const file = path.join(directory, entry)
+
+        return deletePath(file).pipe(
+          Effect.asVoid,
+          Effect.catch(error => Effect.sync(() => void ledger.left.push({ what: file, why: reasonOf(error) })))
+        )
+      },
+      { discard: true }
+    )
+
+    if (ledger.left.length === before) {
+      // A link to another disk goes with the directory it names.
+      yield* deleteIfEmpty(target)
+
+      if (target !== directory && !(yield* fs.exists(target))) yield* Effect.ignore(fs.remove(directory))
+      const emptied = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []))
+
+      if ((yield* isThere(directory)) && emptied.length === 0)
+        // Such as one the user mounted there.
+        kept.push(`${directory}, which is empty now and which this user may not delete`)
+      yield* ledger.deleted(`${directory}: snapshots, images, Harnesses, certificates, logins and logs`)
+    }
+
+    if (!ofRunners) return
+    yield* deleteIfEmpty(path.dirname(dataDir))
+    const home = path.join(yield* Config.String('HOME'), '.kitman')
+
+    if (path.dirname(path.dirname(dataDir)) === home) yield* deleteIfEmpty(home)
+  })
+
+/** Stops systemd's `unit` with every process in it, and deletes its definition with its drop-ins. */
+const removeUnit = (unit: string, file: string, options: { readonly within: Duration.Input; readonly vms: boolean }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    if (!(yield* fs.exists(file)) && !(yield* fs.exists(`${file}.d`))) return false
+
+    const runs = Effect.map(systemctl('show', unit, '--property=ActiveState'), shown =>
+      /^ActiveState=(?!inactive|failed)/mu.test(shown)
+    )
+
+    yield* systemctl('disable', '--now', unit).pipe(Effect.timeout(options.within), Effect.ignore)
+    const stillRuns = yield* runs
+
+    // Its VMs outlive an Engine that stopped; with nothing left in the unit, systemd refuses this.
+    if (options.vms || stillRuns) yield* Effect.ignore(systemctl('kill', '--signal=SIGKILL', unit))
+
+    if (stillRuns) yield* systemctl('stop', unit).pipe(Effect.timeout('10 seconds'), Effect.ignore)
+
+    if (stillRuns && (yield* runs))
+      return yield* new CliError({ message: 'systemd did not stop it, not even with SIGKILL' })
+
+    yield* fs.remove(file, { force: true })
+    yield* fs.remove(`${file}.d`, { recursive: true, force: true })
+    yield* Effect.ignore(systemctl('daemon-reload'))
+    yield* Effect.ignore(systemctl('reset-failed', unit))
+
+    return true
+  })
+
+type KitmanAnswer =
+  | { readonly outcome: 'removed' | 'refused' | 'unasked' }
+  | { readonly outcome: 'unanswered'; readonly why: string }
+
+/** Has Kitman remove Runner `runnerId`, as the person signed in here, else as the Runner itself. */
+const removeAtKitman = (apiUrl: string, runnerId: string) =>
+  Effect.gen(function* () {
+    const session = yield* sessionForApiWithRefresh(apiUrl).pipe(Effect.orElseSucceed(() => undefined))
+
+    const removedBy = (removing: Effect.Effect<RunnerRemoveResult, KitmanClientError>) =>
+      Effect.match(removing, {
+        onSuccess: (): KitmanAnswer => ({ outcome: 'removed' }),
+        onFailure: (error): KitmanAnswer => {
+          if (error.status === 404) return { outcome: 'removed' }
+
+          return error.status === 401 || error.status === 403
+            ? { outcome: 'refused' }
+            : { outcome: 'unanswered', why: reasonOf(error) }
+        }
+      })
+
+    const asOwner =
+      session === undefined ? undefined : yield* removedBy((yield* clientFor(apiUrl, session)).removeRunner(runnerId))
+
+    if (asOwner !== undefined && asOwner.outcome !== 'refused') return asOwner
+    const credential = yield* storedHerdrRunnerCredential(apiUrl, runnerId)
+
+    if (credential === undefined) return asOwner ?? ({ outcome: 'unasked' } satisfies KitmanAnswer)
+
+    return yield* removedBy(
+      (yield* createHerdrRunnerClient({ apiUrl, runnerId, credential })).client.removeRunner(runnerId)
+    )
+  }).pipe(
+    Effect.timeout('20 seconds'),
+    Effect.catch(error => Effect.succeed<KitmanAnswer>({ outcome: 'unanswered', why: reasonOf(error) }))
+  )
+
+const stillListed = 'if the Runners page lists it, remove it there'
+
+const kitmanNote = (answer: KitmanAnswer) => {
+  if (answer.outcome === 'removed') return undefined
+
+  if (answer.outcome === 'unanswered') return `Kitman could not be asked to remove it (${answer.why}): ${stillListed}.`
+
+  return answer.outcome === 'refused'
+    ? `Kitman refused this machine's credential for it, so it may still exist: ${stillListed}.`
+    : `This machine holds no credential to remove it from Kitman with: ${stillListed}.`
+}
+
+/** The kinds of the subscription logins Runner `runnerId` has on this machine. */
+const loginsOf = (dataDir: string, runnerId: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const file = runnerLoginFile({ dataDir, runnerId, harness: 'claude' })
+
+    if (!(yield* fs.exists(file))) return []
+
+    const login = Schema.decodeUnknownOption(ClaudeLogin)(
+      yield* readJsonFile(file).pipe(Effect.orElseSucceed(() => undefined))
+    )
+
+    return [Option.isSome(login) ? login.value.kind : ('unknown' as const)]
+  })
+
+const loginNote = (kind: RemovalNote['logins'][number]) =>
+  `It had your Claude login, ${kind === 'unknown' ? 'of a kind that could not be read' : loginKindNames[kind]}. ${howToRevokeLogin}`
+
+/** What an Engine that answers in time has. */
+const environmentsOf = (runnerId: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux') return undefined
+    const { definition, files } = yield* engineOf(runnerId)
+
+    if (definition === undefined || !(yield* (yield* FileSystem.FileSystem).exists(files.socket))) return undefined
+    const engine = yield* (yield* OpenRunnerEngine)(runnerId)
+
+    return engine === undefined ? undefined : { engine, environments: yield* engine.list({}) }
+  }).pipe(
+    Effect.timeout('5 seconds'),
+    Effect.orElseSucceed(() => undefined)
+  )
+
+const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
+
+/** What Runner `runnerId` works on now, in words; undefined when it does nothing. */
+const workUnderWay = (runnerId: string) =>
+  Effect.gen(function* () {
+    const listed = yield* environmentsOf(runnerId)
+
+    const environments = listed?.environments.filter(
+      environment => environmentRuns(environment) && environment.work.kind !== 'spare'
+    ).length
+
+    const unlisted =
+      environments === undefined && (yield* engineVmsRun(runnerId).pipe(Effect.orElseSucceed(() => false)))
+
+    const programs = yield* (yield* RunnerWork).running(runnerId)
+
+    const parts = [
+      ...(environments === undefined || environments === 0
+        ? []
+        : [counted(environments, 'Environment', 'Environments')]),
+      ...(unlisted ? ['Environments its Engine does not list'] : []),
+      ...(programs === 0
+        ? []
+        : [counted(programs, 'program of its Steps and checks', 'programs of its Steps and checks')])
+    ]
+
+    return parts.length === 0 ? undefined : parts.join(' and ')
+  })
+
+/** Whether the person agrees to end the work under way. */
+const mayEndWork = (runnerId: string) =>
+  Effect.gen(function* () {
+    const work = yield* workUnderWay(runnerId)
+
+    if (work === undefined) return true
+    yield* Console.log(`Runner ${runnerId} is at work, with ${work} running. Removing it ends that work.`)
+
+    const answer = yield* promptLine('End it and remove the Runner? [y/N] ').pipe(
+      Effect.catchTag(
+        'QuitError',
+        () =>
+          new CliError({
+            message: `Nothing removed. \`kitman runner remove --runner ${runnerId} --force\` ends its work without asking.`
+          })
+      )
+    )
+
+    return ['y', 'yes'].includes(answer.trim().toLowerCase())
+  })
+
+const deleteEnvironments = (ledger: Ledger, runnerId: string) =>
+  Effect.gen(function* () {
+    const listed = yield* environmentsOf(runnerId)
+
+    if (listed === undefined || listed.environments.length === 0) return
+
+    // Those that do not go this way end with the Engine's unit.
+    yield* Effect.forEach(listed.environments, ({ id }) => listed.engine.remove(id), { concurrency: 4 }).pipe(
+      Effect.timeout('30 seconds'),
+      Effect.ignore
+    )
+    yield* ledger.deleted(`${counted(listed.environments.length, 'Environment', 'Environments')}`)
+  })
+
+const removeServices = (ledger: Ledger, runnerId: string, foreign: boolean) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const { platform } = yield* ServiceManager
+    const name = runnerServiceName(runnerId)
+    const file = yield* runnerServiceFile(platform, name)
+
+    if (platform !== 'linux') {
+      if (foreign) return
+      yield* ledger.attempt(
+        `the service ${name}`,
+        Effect.gen(function* () {
+          const existed = yield* fs.exists(file)
+          yield* removeRunnerService(name)
+
+          return existed
+        })
+      )
+
+      const log = yield* runnerServiceLog(name)
+      yield* ledger.attempt(log, deletePath(log))
+
+      return yield* deleteIfEmpty((yield* Path.Path).dirname(log))
+    }
+
+    if (!foreign)
+      // A Runner hands its work back as it stops, which takes as long as that takes.
+      yield* ledger.attempt(
+        `the service ${name}.service`,
+        removeUnit(`${name}.service`, file, { within: '30 seconds', vms: false })
+      )
+  })
+
+const removeEngineServices = (ledger: Ledger, runnerId: string, foreign: boolean) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux') return
+    const engine = yield* engineOf(runnerId)
+    const egress = yield* egressOf(runnerId)
+
+    for (const { unit, unitFile, files } of [engine, egress]) {
+      yield* ledger.attempt(
+        `the service ${unit}`,
+        removeUnit(unit, unitFile, { within: '10 seconds', vms: unit === engine.unit })
+      )
+
+      const running = yield* endProcessesOf(files.directory)
+
+      if (running.length > 0)
+        ledger.left.push({ what: `processes ${running.join(', ')} of ${unit}`, why: 'they did not end when killed' })
+    }
+
+    if (foreign) return
+    const slice = runnerSliceName(runnerId)
+    yield* Effect.ignore(systemctl('stop', slice))
+    // Deletes the weights a running Runner gave it.
+    yield* Effect.ignore(systemctl('revert', slice))
+  })
+
+/** Deletes what this machine keeps in the user's Kitman config for its last Runner, and what joining put there. */
+const deleteSharedConfig = (ledger: Ledger) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const joined = yield* joinedMachine
+
+    for (const file of [yield* acceptedDeploysPath, yield* bundleCacheDir, yield* joiningPath])
+      yield* ledger.attempt(file, deletePath(file))
+
+    for (const url of joined?.signedInTo ?? [])
+      if ((yield* readAuthStore()).sessions[url] !== undefined)
+        yield* ledger.attempt(`the sign-in to ${url} that joining made`, Effect.as(removeSession(url), true))
+
+    const { sessions, agentCredentials = {} } = yield* readAuthStore()
+    const auth = yield* userAuthPath
+
+    if (Object.keys(sessions).length === 0 && Object.keys(agentCredentials).length === 0) {
+      for (const file of [auth, `${auth}.lock`, `${auth}.lock.holder`]) yield* fs.remove(file, { force: true })
+      const config = yield* userConfigPath
+      const settings = Object.keys((yield* readJsonFile(config)) ?? {})
+
+      if (joined?.wroteConfig === true && settings.every(key => key === 'apiUrl' || key === 'activeWorkspaceId'))
+        yield* ledger.attempt(config, deletePath(config))
+    }
+
+    const home = yield* Config.String('HOME')
+    const cacheHome = Option.getOrUndefined(yield* Config.option(Config.String('XDG_CACHE_HOME')))
+
+    for (const cache of new Set([path.join(home, '.cache'), cacheHome || path.join(home, '.cache')]))
+      yield* ledger.attempt(path.join(cache, 'kitman'), deletePath(path.join(cache, 'kitman')))
+  })
+
+/** Services of this user that run while they are signed out, as joining asked for. */
+const lingers = Effect.gen(function* () {
+  const { platform, run } = yield* ServiceManager
+
+  if (platform !== 'linux') return false
+  const shown = yield* run('loginctl', ['show-user', userInfo().username, '--property=Linger'])
+
+  return /^Linger=yes$/mu.test(shown)
+}).pipe(Effect.orElseSucceed(() => false))
+
+/** Deletes the last files of this machine's Kitman, its program among them, with the note that would have it go on. */
+const deleteProgram = (ledger: Ledger, runnerId: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const joined = yield* joinedMachine
+    const config = path.dirname(yield* joinedPath)
+
+    for (const file of yield* managedKitman((yield* ServiceManager).platform))
+      yield* ledger.attempt(file, deletePath(file))
+
+    if (ledger.left.length > 0) return
+    yield* deletePath(yield* joinedPath)
+    yield* forgetRemoval(runnerId)
+    yield* deleteIfEmpty(config)
+
+    for (const directory of [...(joined?.madeDirectories ?? [])].reverse()) yield* deleteIfEmpty(directory)
+  }).pipe(Effect.uninterruptible)
+
+const list = (title: string, items: readonly string[]) =>
+  items.length === 0 ? [] : [`${title}:`, ...items.map(item => `- ${item}`)]
+
+/** `kitman runner remove`: takes everything Runner `given`, or this machine's only one, made off the machine. */
+export const removeMachineRunner = (
+  givenApiUrl: string,
+  options: { readonly runnerId?: string; readonly force: boolean }
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const runnerId = yield* chosenRunner(givenApiUrl, options.runnerId)
+    const before = yield* removalNote(runnerId)
+    const credential = (yield* runnersWithCredentials).find(held => held.runnerId === runnerId)
+    const service = (yield* machineRunnerServices).find(found => found.runnerId === runnerId)
+
+    const apiUrl =
+      service === undefined
+        ? normalizeApiUrl(before?.apiUrl ?? credential?.apiUrl ?? givenApiUrl)
+        : serviceApiUrl(service, givenApiUrl)
+
+    const dataDir = before?.dataDir ?? (yield* dataDirOf(runnerId))
+    const ownData = ownDataOf(dataDir, runnerId)
+
+    const isHere =
+      (yield* runnersHere).has(runnerId) || (yield* Effect.filter(ownData, file => fs.exists(file))).length > 0
+
+    if (!isHere) {
+      const answer = yield* removeAtKitman(apiUrl, runnerId)
+
+      if (answer.outcome !== 'removed')
+        return yield* new CliError({
+          message: `This machine has nothing of Runner ${runnerId}. ${kitmanNote(answer)} To remove it from here, sign in with \`kitman login --api-url ${apiUrl}\` and run this again.`
+        })
+
+      return yield* Console.log(`Removed Runner ${runnerId} from Kitman; this machine had nothing of it`)
+    }
+
+    const foreign = yield* foreignRunnerServiceFile(runnerId)
+
+    const logins = new Set([...(before?.logins ?? []), ...(yield* loginsOf(dataDir, runnerId))])
+    const ledger = makeLedger(runnerId, { ...(before ?? { apiUrl, dataDir, deleted: [] }), logins: [...logins] })
+
+    // From here on its Runner claims no more.
+    yield* ledger.update({})
+
+    if (!options.force) {
+      const agreed = yield* Effect.gen(function* () {
+        if (service !== undefined) yield* Effect.sleep(claimsEndWithin)
+
+        return yield* mayEndWork(runnerId)
+      }).pipe(Effect.onError(() => (before === undefined ? Effect.ignore(forgetRemoval(runnerId)) : Effect.void)))
+
+      if (!agreed) {
+        if (before === undefined) yield* forgetRemoval(runnerId)
+
+        return yield* Console.log('Nothing removed')
+      }
+    }
+
+    yield* removeServices(ledger, runnerId, foreign !== undefined)
+
+    const answer: KitmanAnswer =
+      ledger.note().gone === true ? { outcome: 'removed' } : yield* removeAtKitman(apiUrl, runnerId)
+
+    if (answer.outcome === 'removed') yield* ledger.update({ gone: true })
+
+    if (foreign === undefined) {
+      const processes = yield* (yield* RunnerWork).end(runnerId)
+
+      if (processes > 0)
+        ledger.left.push({
+          what: counted(processes, 'process of its Steps', 'processes of its Steps'),
+          why: 'they did not end when killed'
+        })
+    }
+
+    yield* deleteEnvironments(ledger, runnerId)
+    yield* removeEngineServices(ledger, runnerId, foreign !== undefined)
+
+    const others = [...(yield* runnersHere)].filter(id => id !== runnerId)
+    const kept: string[] = []
+
+    const sharing = yield* Effect.filter(others, id => Effect.map(dataDirOf(id), directory => directory === dataDir))
+
+    if (sharing.length === 0 && foreign === undefined) yield* deleteDataDirectory(ledger, dataDir, kept)
+    else {
+      yield* Effect.forEach(ownData, file => ledger.attempt(file, deletePath(file)), { discard: true })
+
+      if (yield* fs.exists(dataDir))
+        kept.push(
+          `${dataDir}, which ${sharing.length === 0 ? 'that service' : `Runner ${sharing.join(' and ')}`} may use`
+        )
+    }
+
+    for (const file of [yield* runnerReleaseChannelPath(runnerId), yield* deployOnlyRunnerPath(runnerId)]) {
+      yield* ledger.attempt(file, deletePath(file))
+      yield* deleteIfEmpty((yield* Path.Path).dirname(file))
+    }
+
+    if (credential !== undefined)
+      yield* ledger.attempt(
+        'its credential',
+        Effect.as(removeAgentCredential(credential.apiUrl, `${credentialPrefix}${runnerId}`), true)
+      )
+
+    const isLast = others.length === 0 && foreign === undefined
+
+    if (isLast) yield* deleteSharedConfig(ledger)
+
+    if (ledger.left.length === 0) {
+      if (isLast) yield* deleteProgram(ledger, runnerId)
+      else yield* forgetRemoval(runnerId)
+    }
+
+    const { deleted } = ledger.note()
+    const places = answer.outcome === 'removed' ? 'Kitman and this machine' : 'this machine'
+    const wasLast = isLast && ledger.left.length === 0
+
+    yield* Console.log(
+      [
+        `${ledger.left.length === 0 ? 'Removed' : 'Partly removed'} Runner ${runnerId} from ${places}${foreign === undefined ? '.' : `, while ${foreign} is still installed`}`,
+        ...(answer.outcome === 'removed' ? [] : [kitmanNote(answer)]),
+        ...list('Deleted', deleted),
+        ...list('Kept', [...(foreign === undefined ? [] : [foreignRunnerServiceNote(foreign, runnerId)]), ...kept]),
+        ...list(
+          'Could not delete',
+          ledger.left.map(({ what, why }) => `${what}: ${why}`)
+        ),
+        ...[...logins].map(loginNote),
+        ...(wasLast && (yield* lingers)
+          ? [
+              'Your services still run while you are signed out, as Runners need. If nothing else here needs that, run: loginctl disable-linger'
+            ]
+          : [])
+      ].join('\n')
+    )
+
+    if (ledger.left.length > 0)
+      return yield* new CliError({
+        message: `Some of Runner ${runnerId} is still on this machine. Fix what the list names, then run \`kitman runner remove --runner ${runnerId}\` again.`
+      })
+  })

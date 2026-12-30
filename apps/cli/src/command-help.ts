@@ -223,7 +223,8 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
     [
       '  kitman runner list',
       '  kitman runner show <runner> [--since <iso>]   (its state, how many Environments its last 200 Runs that used `vm` lost and to what, or with --since all such Runs that began after that time, how much memory and processor it may use now and what others on its machine use, the Environments it wants or runs without a claim, for `after-merge` or to prepare a snapshot or image, and while it drains to update: since when, until when, and the Runs it waits on)',
-      '  kitman runner status|logs|restart|remove <runner> [--follow]   (--follow keeps printing logs)',
+      '  kitman runner status|logs|restart <runner> [--follow]   (--follow keeps printing logs)',
+      '  kitman runner remove [<runner>] [--force]   (takes the Runner off Kitman and this machine with everything it made there, and kitman with the last one; it asks before it ends running work, unless --force is given, and run again it finishes what was left)',
       "  kitman runner install [<runner>]   (moves this machine's service for the Runner into its slice, keeping the rest of it, and restarts it)",
       "  kitman runner engine install|status|remove [<runner>]   (the Engine, which runs the Runner's Environments, and Egress, which decides their connections, each a service of its own; Linux only)",
       "  kitman egress serve --runner <runner> --port <port> [--directory <dir>]   (decides every connection out of the Runner's Environments, on this machine's loopback, until it is stopped; --directory is where it keeps its files)",
@@ -339,6 +340,7 @@ const examples: readonly string[] = [
   'kitman runner show my-runner',
   'kitman runner show my-runner --since 2026-12-18T00:00:00Z',
   'kitman runner logs my-runner --follow',
+  'kitman runner remove my-runner',
   'kitman runner install my-runner',
   'kitman runner engine install my-runner',
   'kitman egress serve --runner my-runner --port 20100',

@@ -3583,6 +3583,8 @@ const sections = [
 "kitman runner remove <runner>",
 "```",
 "",
+"This removes the Runner from Kitman and everything it made from the machine: its services, its Environments and its data. The `kitman` program goes too, unless another Runner there uses it. It asks before it ends running work; `--force` does not. At the end it lists what it deleted. If something interrupts it, run it again to finish.",
+"",
 "More in [every detail about Runners](/docs/runner-operations).",
 ]},
 { section: {"title":"Sandbox","path":"run/sandbox","level":1,"link":"https://kitman.sh/docs/run/sandbox"}, text: [
