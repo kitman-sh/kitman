@@ -2739,7 +2739,7 @@ const stepAttempt =
       const sessions =
         adapter?.session?.location.inConfigDir === true
           ? { home: configDir }
-          : backend === 'docker'
+          : backend === 'docker' || backend === 'vm'
             ? { home: dockerHome(configDir), confinedTo: configDir }
             : backend === 'srt' && writableSessions !== undefined
               ? { home, confinedTo: writableSessions }
