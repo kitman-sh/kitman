@@ -914,7 +914,7 @@ const missingKey = ({ launch, attempt, sandbox }: AgentBackendRequest, home: str
     model: RuntimeType.isString(model) ? model : undefined,
     backend: sandbox.backend,
     home,
-    secrets: Object.keys(launch.secrets ?? {})
+    secrets: launch.secrets ?? {}
   })
 }
 
@@ -1392,8 +1392,13 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       // Claude Code asks to trust a directory it is given with --add-dir as it does the workspace.
       const directories = addsDirectory(launch.args, configDir) ? [workspace, configDir] : [workspace]
 
+      const ownKey =
+        request.sandbox.backend === 'host' && request.launch.policies?.subscriptions !== undefined
+          ? secrets[claudeKeyVariable]
+          : undefined
+
       const trusted = yield* Effect.result(
-        Effect.forEach(directories, directory => trustClaudeWorkspace(home, directory), { discard: true })
+        Effect.forEach(directories, directory => trustClaudeWorkspace(home, directory, ownKey), { discard: true })
       )
 
       if (Result.isFailure(trusted)) {

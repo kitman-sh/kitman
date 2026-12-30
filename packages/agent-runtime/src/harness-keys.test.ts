@@ -22,6 +22,10 @@ const machine = (files: Readonly<Record<string, JsonObject>>, env: Readonly<Reco
 
 const claudeKey = 'sk-ant-api03-a-key-that-is-long-enough'
 
+const answered = (answer: 'approved' | 'rejected') => ({
+  '/home/me/.claude.json': { customApiKeyResponses: { [answer]: [claudeKey.slice(-20)] } }
+})
+
 const chatGptLogin = { auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { access_token: 'chatgpt' } }
 
 const piLogin = {
@@ -39,14 +43,20 @@ describe('the Harnesses an API key signs in', () => {
       {}
     ],
     [
-      'Claude Code with a key in the environment beside its subscription',
-      { '/home/me/.claude/.credentials.json': {} },
+      'Claude Code with a key in the environment its owner approved, beside its subscription',
+      { '/home/me/.claude/.credentials.json': {}, ...answered('approved') },
       { ANTHROPIC_API_KEY: claudeKey, CLAUDE_CODE_OAUTH_TOKEN: 't' },
       { claude: [], pi: ['anthropic'] }
     ],
     [
       'no Claude Code whose owner refused it the key',
-      { '/home/me/.claude.json': { customApiKeyResponses: { rejected: [claudeKey.slice(-20)] } } },
+      answered('rejected'),
+      { ANTHROPIC_API_KEY: claudeKey },
+      { pi: ['anthropic'] }
+    ],
+    [
+      'no Claude Code whose owner was never asked about the key',
+      { '/home/me/.claude/.credentials.json': {} },
       { ANTHROPIC_API_KEY: claudeKey },
       { pi: ['anthropic'] }
     ],
@@ -88,7 +98,7 @@ describe('the Harnesses an API key signs in', () => {
 })
 
 describe('a Step while subscription logins are blocked', () => {
-  const step = { level: 'team', harness: 'claude', backend: 'host', home, secrets: [] } as const
+  const step = { level: 'team', harness: 'claude', backend: 'host', home, secrets: {} } as const
 
   it.effect('may not start on a machine without a key, and is told the policy and its level', () =>
     lacksHarnessKey(step).pipe(
@@ -101,11 +111,45 @@ describe('a Step while subscription logins are blocked', () => {
     )
   )
 
-  it.effect('starts on the machine’s key in every backend that passes one, and on its own Secret', () =>
+  it.effect('starts on the machine’s key in every backend that passes one', () =>
     Effect.gen(function* () {
       for (const backend of ['host', 'srt', 'vm'] as const)
         expect(yield* lacksHarnessKey({ ...step, backend })).toBeUndefined()
-    }).pipe(Effect.provide(machine({}, { ANTHROPIC_API_KEY: claudeKey })))
+    }).pipe(Effect.provide(machine(answered('approved'), { ANTHROPIC_API_KEY: claudeKey })))
+  )
+
+  it.effect('starts on its own key, unless the machine’s owner refused Claude Code that key', () => {
+    const own = { ...step, secrets: { ANTHROPIC_API_KEY: claudeKey } }
+    const approvedOther = 'sk-ant-api03-another-key-that-is-long'
+
+    const refusedOwn = {
+      '/home/me/.claude.json': {
+        customApiKeyResponses: { approved: [approvedOther.slice(-20)], rejected: [claudeKey.slice(-20)] }
+      }
+    }
+
+    return Effect.gen(function* () {
+      expect(yield* lacksHarnessKey(own).pipe(Effect.provide(machine({})))).toBeUndefined()
+
+      const refusing = machine(refusedOwn, { ANTHROPIC_API_KEY: approvedOther })
+
+      expect(yield* lacksHarnessKey(own).pipe(Effect.provide(refusing))).toContain('no API key for claude')
+      expect(yield* lacksHarnessKey({ ...own, backend: 'srt' }).pipe(Effect.provide(refusing))).toBeUndefined()
+    })
+  })
+
+  it.effect('needs a key of its own in docker, which gives it none of the machine’s', () =>
+    Effect.gen(function* () {
+      const inDocker = { ...step, backend: 'docker' } as const
+
+      expect(yield* lacksHarnessKey(inDocker)).toContain('no API key for claude')
+      expect(yield* lacksHarnessKey({ ...inDocker, secrets: { ANTHROPIC_API_KEY: claudeKey } })).toBeUndefined()
+
+      const codex = { ...inDocker, harness: 'codex', secrets: { OPENAI_API_KEY: 'sk' } }
+
+      expect(yield* lacksHarnessKey(codex)).toBeUndefined()
+      expect(yield* lacksHarnessKey({ ...codex, backend: 'host' })).toContain('no API key for codex')
+    }).pipe(Effect.provide(machine({ '/home/me/.codex/auth.json': chatGptLogin }, { ANTHROPIC_API_KEY: claudeKey })))
   )
 
   it.effect('needs the key of the provider its model names', () =>
@@ -114,7 +158,12 @@ describe('a Step while subscription logins are blocked', () => {
 
       expect(yield* lacksHarnessKey({ ...onPi, model: 'openai-codex/gpt-6' })).toContain('openai-codex on pi')
       expect(yield* lacksHarnessKey({ ...onPi, model: 'groq/llama' })).toBeUndefined()
-      expect(yield* lacksHarnessKey({ ...step, secrets: ['ANTHROPIC_API_KEY'] })).toBeUndefined()
+
+      const withOpenAi = { ...onPi, secrets: { OPENAI_API_KEY: 'sk' } }
+
+      expect(yield* lacksHarnessKey({ ...withOpenAi, model: 'openai/gpt-6' })).toBeUndefined()
+      expect(yield* lacksHarnessKey({ ...withOpenAi, model: 'groq/llama' })).toBeUndefined()
+      expect(yield* lacksHarnessKey({ ...withOpenAi, model: 'anthropic/claude-opus-5-6' })).toContain('anthropic on pi')
       expect(yield* lacksHarnessKey({ ...step, backend: 'vm' })).toContain('no API key for claude')
     }).pipe(Effect.provide(machine({ '/home/me/.pi/agent/auth.json': piLogin })))
   )

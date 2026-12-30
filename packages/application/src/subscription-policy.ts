@@ -107,7 +107,6 @@ const blockedBy = (policy: PolicyName, runId: AnyColumn | SQL, repository: SQL) 
 export const subscriptionsBlockedBy = (runId: AnyColumn | SQL, repoBindingId: AnyColumn | SQL) =>
   blockedBy('subscriptions', runId, repositoryBlocksSubscriptions(runId, repoBindingId))
 
-/** `subscriptionsBlockedBy`, read for one Step. */
 export const readSubscriptionsBlockedBy = (
   db: Pick<Transaction, 'select'>,
   step: { readonly runId: string; readonly repoBindingId: string | null }

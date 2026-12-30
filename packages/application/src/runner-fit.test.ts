@@ -272,12 +272,39 @@ describe('a Step that subscription logins are blocked for', () => {
     expect(unrunnable([pi], adasRun, onPi('openai-codex/gpt-6'))?.why).toContain('no API key for openai-codex on pi')
   })
 
-  test('needs nothing of its Runner for a Harness its own Secrets sign in, or in docker, which has no other login', () => {
+  test('needs nothing of its Runner for a Harness its own Secrets sign in', () => {
     const runner = signedIn('ada', ['subscription'])
 
     expect(unrunnable([runner], adasRun, blocked(claude, { secrets: ['ANTHROPIC_API_KEY'] }))).toBeUndefined()
     expect(unrunnable([runner], adasRun, blocked(claude, { secrets: ['OTHER_TOKEN'] }))).toBeDefined()
-    expect(unrunnable([runner], adasRun, blocked(claude, { inDocker: true }))).toBeUndefined()
+  })
+
+  test('takes a Secret of Pi’s for its own provider alone, beside the Runner’s keys', () => {
+    const pi = personal('ada', { harnesses: ['pi'], harnessKeys: { pi: ['anthropic'] } })
+
+    const onPi = (model: string) =>
+      unrunnable([pi], adasRun, blocked({ harness: 'pi', model }, { secrets: ['OPENAI_API_KEY'] }))
+
+    expect(onPi('openai/gpt-6')).toBeUndefined()
+    expect(onPi('anthropic/claude-opus-5-6')).toBeUndefined()
+    expect(onPi('google/gemini-4')?.why).toContain('no API key for google on pi')
+  })
+
+  test('needs a key of its own in docker, whatever keys its Runner has', () => {
+    const keyed = signedIn('ada', ['api_key'])
+
+    const inDocker = (harness: string, ...secrets: readonly string[]) =>
+      unrunnable(
+        [{ ...keyed, capabilities: { ...keyed.capabilities, harnesses: [harness], harnessKeys: { [harness]: [] } } }],
+        adasRun,
+        blocked({ harness }, { inDocker: true, secrets })
+      )?.why
+
+    expect(inDocker('claude')).toContain('no API key for claude while the Workspace blocks subscription logins')
+    expect(inDocker('claude', 'CLAUDE_CODE_OAUTH_TOKEN')).toContain('no API key for claude')
+    expect(inDocker('claude', 'ANTHROPIC_API_KEY')).toBeUndefined()
+    expect(inDocker('codex')).toContain('no API key for codex')
+    expect(inDocker('codex', 'OPENAI_API_KEY')).toBeUndefined()
   })
 
   test('goes by the keys outside vm for a macOS project, which runs in srt', () => {

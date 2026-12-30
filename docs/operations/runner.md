@@ -1534,12 +1534,18 @@ Signing in with a subscription is a Policy too, `subscriptions`, and Kitman appl
 
 - A blocked Step goes only to a Runner with an API key for its Harness, also when the Runner's owner requested the Run. In
   `vm` that is a key in `harnessWaysInVm`; elsewhere the Runner reports `harnessKeys`, the Harnesses an API key signs in,
-  with the providers for Pi. An API key among the Step's own Secrets is enough. With no such Runner the Run's page names the
-  policy and the level that blocks it.
+  with the providers for Pi. An API key among the Step's own Secrets is enough for Claude Code, for Pi with a model of that
+  key's provider, and for Codex where the Agent requires `docker`. A Step of such an Agent gets no key of its Runner's, so
+  it needs one of its own. With no such Runner the Run's page names the policy and the level that blocks it.
+- On the `host`, Claude Code uses `ANTHROPIC_API_KEY` only once its owner approved it, and until then a stored subscription.
+  So the Runner reports that key once `claude`, started by hand with it set, was told to use it. A key among the Step's own
+  Secrets the Runner approves in `~/.claude.json` as the Step starts, but for one the owner refused there: that Step fails
+  with `subscriptions_blocked`.
 - The block is recorded with the Step at the claim. A Step already running on a subscription finishes on it.
 - Kitman stores a repository's `sandbox.subscriptions` when a Runner reads the `kitman.config.ts` at the head of the base
   branch. If the first Step after a change reaches a Runner without a key, it fails with `subscriptions_blocked` before its
-  agent starts, and Kitman routes the next ones.
+  agent starts, and Kitman routes the next ones. A block taken out of the file holds until a Runner next reads the file
+  there. A verification does so too, and needs no key.
 - The Runner leaves `CLAUDE_CODE_OAUTH_TOKEN` out of the Step and account logins out of Pi's copy, keeps Codex to the key in
   its `auth.json`, and starts no agent without a key.
 - OpenCode and Antigravity get no blocked Step: OpenCode keeps some plans as keys, so Kitman cannot tell those apart, and

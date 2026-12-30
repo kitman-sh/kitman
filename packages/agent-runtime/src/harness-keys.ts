@@ -3,6 +3,7 @@ import {
   claudeSubscriptionVariable,
   harnessesThatCanRun,
   HarnessKeyVariables,
+  PiKeyProviders,
   policyLevelNames,
   type HarnessProviders,
   type PolicyLevel,
@@ -20,14 +21,6 @@ type JsonObject = RuntimeType.JsonObject
 
 /** Claude Code remembers its owner's answer about an `ANTHROPIC_API_KEY` by the key's end. */
 export const rememberedKeyEnd = -20
-
-/** pi's name for the provider each key variable signs in to. */
-const piProviderOf: ReadonlyMap<string, string> = new Map([
-  ['ANTHROPIC_API_KEY', 'anthropic'],
-  ['OPENAI_API_KEY', 'openai'],
-  ['GEMINI_API_KEY', 'google'],
-  ['OPENROUTER_API_KEY', 'openrouter']
-])
 
 /** The most providers a Runner reports for one Harness. */
 const mostProviders = 100
@@ -53,19 +46,30 @@ export const keyCredentials = (credentials: JsonObject): JsonObject =>
 /** The API keys in a login file of pi's. */
 export const storedKeysIn = (file: string) => Effect.map(readObject(file), stored => keyCredentials(stored ?? {}))
 
-/** Claude Code takes a stored subscription before a key in its environment that its owner once refused it. */
+/**
+ * What Claude Code's owner answered when it asked whether to use `key`, by its `.claude.json`. Until they approve it,
+ * it takes a stored subscription instead, or waits on that question.
+ */
+export const claudeKeyAnswer = (config: JsonObject | undefined, key: string) => {
+  const answers = config?.customApiKeyResponses
+
+  if (!RuntimeType.isJsonObject(answers)) return undefined
+  const end = key.slice(rememberedKeyEnd)
+
+  return (['rejected', 'approved'] as const).find(answer => {
+    const keys = answers[answer]
+
+    return Array.isArray(keys) && keys.includes(end)
+  })
+}
+
 const claudeIsKeyed = (home: string, backend: 'host' | 'srt') =>
   Effect.gen(function* () {
     if ((yield* optionalEnv('ANTHROPIC_AUTH_TOKEN')) !== undefined) return true
     const config = yield* readObject(`${home}/.claude.json`)
     const key = yield* optionalEnv(claudeKeyVariable)
 
-    if (key !== undefined) {
-      const answers = config?.customApiKeyResponses
-      const rejected = RuntimeType.isJsonObject(answers) ? answers.rejected : undefined
-
-      return backend === 'srt' || !Array.isArray(rejected) || !rejected.includes(key.slice(rememberedKeyEnd))
-    }
+    if (key !== undefined) return backend === 'srt' || claudeKeyAnswer(config, key) === 'approved'
 
     // Off macOS a Console API key of `/login` is here, and a subscription in a file srt never gives a Step.
     if (process.platform !== 'linux' || !isSet(config?.primaryApiKey)) return false
@@ -102,7 +106,7 @@ const piKeyProviders = (home: string) =>
 
     return [
       ...new Set([
-        ...inEnvironment.flatMap(name => piProviderOf.get(name) ?? []),
+        ...inEnvironment.flatMap(name => PiKeyProviders.get(name) ?? []),
         ...Object.keys(stored),
         ...Object.entries(RuntimeType.isJsonObject(providers) ? providers : {}).flatMap(([name, provider]) =>
           RuntimeType.isJsonObject(provider) && isSet(provider.apiKey) ? [name] : []
@@ -128,6 +132,24 @@ export const harnessKeysIn = (backend: RunnerExecutionBackend, home: string) =>
     } satisfies HarnessProviders
   })
 
+/** The Step's own key takes the place of the machine's, and this machine's owner refused it to Claude Code. */
+const refusesOwnKey = (step: {
+  readonly harness: string
+  readonly backend: RunnerExecutionBackend
+  readonly home: string
+  readonly secrets: Readonly<Record<string, string>>
+}) =>
+  Effect.gen(function* () {
+    const key = step.secrets[claudeKeyVariable]
+
+    if (step.harness !== 'claude' || step.backend !== 'host' || key === undefined) return false
+
+    if ('ANTHROPIC_AUTH_TOKEN' in step.secrets || (yield* optionalEnv('ANTHROPIC_AUTH_TOKEN')) !== undefined)
+      return false
+
+    return claudeKeyAnswer(yield* readObject(`${step.home}/.claude.json`), key) === 'rejected'
+  })
+
 /** Why a Step may not start on `harness` while `level` blocks subscription logins: none of its keys sign it in there. */
 export const lacksHarnessKey = (step: {
   readonly level: PolicyLevel
@@ -136,8 +158,8 @@ export const lacksHarnessKey = (step: {
   readonly backend: RunnerExecutionBackend
   /** The operator's home directory. */
   readonly home: string
-  /** The names of the Step's own Secrets. */
-  readonly secrets: readonly string[]
+  /** The Step's own Secrets. */
+  readonly secrets: Readonly<Record<string, string>>
 }) =>
   Effect.gen(function* () {
     const { level, harness, model, backend } = step
@@ -150,10 +172,14 @@ export const lacksHarnessKey = (step: {
           }
         : undefined
 
+    const { harnessKeys, secrets } = (yield* refusesOwnKey(step))
+      ? { harnessKeys: {}, secrets: [] }
+      : { harnessKeys: yield* harnessKeysIn(backend, step.home), secrets: Object.keys(step.secrets) }
+
     const lack = choiceLack(
       harnessesThatCanRun(
-        { harnesses: [harness], harnessKeys: yield* harnessKeysIn(backend, step.home), vmLogins },
-        { keyOnly: { level, secrets: step.secrets, inDocker: backend === 'docker' } }
+        { harnesses: [harness], harnessKeys, vmLogins },
+        { keyOnly: { level, secrets, inDocker: backend === 'docker' } }
       ),
       { harness, ...(model === undefined ? undefined : { model }) }
     )

@@ -20,8 +20,22 @@ export type HarnessWayIn = (typeof HarnessWayIn)['Type']
  */
 export const claudeSubscriptionVariable = 'CLAUDE_CODE_OAUTH_TOKEN'
 
+/** Pi's name for the provider each of its key variables signs in to. */
+export const PiKeyProviders: ReadonlyMap<string, string> = new Map([
+  ['ANTHROPIC_API_KEY', 'anthropic'],
+  ['OPENAI_API_KEY', 'openai'],
+  ['GEMINI_API_KEY', 'google'],
+  ['OPENROUTER_API_KEY', 'openrouter']
+])
+
 /** The names of the Secrets that are an API key to a Harness. */
 export const HarnessKeyVariables: ReadonlyMap<string, readonly string[]> = new Map([
   ['claude', ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']],
-  ['pi', ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY']]
+  ['pi', [...PiKeyProviders.keys()]]
+])
+
+/** The same in `docker`, where Codex has no stored login that goes before its key. */
+export const HarnessKeyVariablesInDocker: ReadonlyMap<string, readonly string[]> = new Map([
+  ...HarnessKeyVariables,
+  ['codex', ['OPENAI_API_KEY']]
 ])

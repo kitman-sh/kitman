@@ -5436,6 +5436,71 @@ contract('Claiming the oldest Run first', () => {
       })
     )
 
+    it.live('offers a Step that runs in docker to a Runner only with a key among its own Secrets', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const dockerRunner = { harnesses: ['claude', 'codex'], harnessKeys: { claude: [], codex: [] } }
+
+        yield* run(reports(space, { ...dockerRunner, sandboxBackends: ['host', 'docker'] }))
+
+        const claim = () =>
+          run(
+            withStep(store =>
+              store.claimAgentStep({
+                workspaceId: space.id,
+                teamIds: [space.teamId],
+                runnerId: `${space.id}-runner`,
+                runnerReplicaId: `${space.id}-replica`,
+                pool: 'io',
+                capacitySlot: createId(),
+                idempotencyKey: createId(),
+                sandboxBackends: ['host', 'docker'],
+                ...dockerRunner
+              })
+            )
+          )
+
+        const docker = (harness: string, ...secrets: readonly string[]) =>
+          run(claudeStep(space, { harness, sandbox: 'docker', secrets }))
+
+        yield* run(blockedAt(space))
+        const { runId } = yield* docker('claude', 'CLAUDE_CODE_OAUTH_TOKEN')
+        yield* docker('codex')
+
+        expect(yield* claim()).toBeUndefined()
+        expect(yield* run(queuedOf(runId))).toMatchObject([{ unrunnable: noKey('the Workspace') }])
+
+        for (const [harness, secret] of [
+          ['claude', 'ANTHROPIC_API_KEY'],
+          ['codex', 'OPENAI_API_KEY']
+        ] as const) {
+          const { id } = yield* docker(harness, secret)
+
+          expect(yield* claim()).toMatchObject({ attempt: { id } })
+        }
+      })
+    )
+
+    it.live('takes a Secret of Pi’s for its own provider alone', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(reports(space, { harnesses: ['pi'] }))
+        yield* run(blockedAt(space))
+
+        const onPi = (model: string) =>
+          run(claudeStep(space, { choices: [{ harness: 'pi', model }], secrets: ['OPENAI_API_KEY'] }))
+
+        const { claim } = runner(space, { harnesses: ['pi'] })
+
+        yield* onPi('anthropic/claude-opus-5-6')
+        expect(yield* run(claim())).toBeUndefined()
+
+        const { id } = yield* onPi('openai/gpt-6')
+
+        expect(yield* run(claim())).toMatchObject({ id })
+      })
+    )
+
     it.live('launches a Step on its next choice, for the provider the Runner has a key of', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)

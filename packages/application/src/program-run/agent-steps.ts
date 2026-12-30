@@ -2,9 +2,11 @@ import {
   claudeSubscriptionVariable,
   HarnessesInVm,
   HarnessKeyVariables,
+  HarnessKeyVariablesInDocker,
   harnessesThatCanRun,
   harnessRunsInVm,
   JudgementNeeds,
+  PiKeyProviders,
   choiceLaunch,
   createId,
   decodeJournalExit,
@@ -513,59 +515,66 @@ const needsEnvironment = (
   harness !== undefined &&
   harnessRunsInVm(harness)
 
-/** One of the Step's Secrets is a key for `harness`. */
-const bringsKeyFor = (harness: string) => {
+const bringsKeyFor = (harness: string, variables = HarnessKeyVariables) => {
   const keys = sql.join(
-    (HarnessKeyVariables.get(harness) ?? []).map(name => sql`${name}`),
+    (variables.get(harness) ?? []).map(name => sql`${name}`),
     sql`, `
   )
 
   return sql`coalesce(${stepAttempts.launchJson}->'secrets' ?| ARRAY[${keys}]::text[], false)`
 }
 
+const bringsPiKeyOf = (provider: SQL) => sql`EXISTS (
+  SELECT 1
+  FROM (VALUES ${sql.join(
+    [...PiKeyProviders].map(([name, of]) => sql`(${name}::text, ${of}::text)`),
+    sql`, `
+  )}) AS key(name, provider)
+  WHERE key.provider = ${provider}
+    AND ${stepAttempts.launchJson}->'secrets' ? key.name
+)`
+
 /**
  * Subscription logins are blocked for the Step, and this Runner has no API key for the Harness and provider it would
  * launch on, as `choiceLack` has it. Reads `launch` and `step_attempts`.
  */
 const refusedWithoutKey = (input: StepClaimant, forcedIntoSrt: SQL) => {
-  const keyless = (srt: boolean) => {
+  const keyless = ({ srt = false, inDocker = false }) => {
     const { signIns, keyOnly } = harnessesThatCanRun(input, {
       srt,
-      keyOnly: { level: 'workspace', secrets: [], inDocker: false }
+      keyOnly: { level: 'workspace', secrets: [], inDocker }
     })
 
-    return or(
-      ...[...(signIns ?? [])].map(([harness, signIn]) => {
-        const providers = keyOnly?.providers.get(harness)
+    const variables = inDocker ? HarnessKeyVariablesInDocker : HarnessKeyVariables
 
-        if (signIn !== 'refused' && providers === undefined) return undefined
+    const lacking = [...(signIns ?? [])].flatMap(([harness, signIn]) => {
+      const without = signIn === 'refused' ? not(bringsKeyFor(harness, variables)) : undefined
 
-        return and(
+      if (harness !== 'pi') return without === undefined ? [] : [and(sql`launch.harness = ${harness}`, without)]
+
+      const provider = sql`split_part(launch.model, '/', 1)`
+
+      return [
+        and(
           sql`launch.harness = ${harness}`,
-          not(bringsKeyFor(harness)),
-          providers === undefined
-            ? undefined
-            : and(sql`strpos(launch.model, '/') > 1`, notInArray(sql`split_part(launch.model, '/', 1)`, [...providers]))
+          sql`CASE WHEN strpos(launch.model, '/') > 1
+            THEN ${notInArray(provider, [...(keyOnly?.providers.get(harness) ?? [])])} AND NOT ${bringsPiKeyOf(provider)}
+            ELSE ${without ?? sql`false`}
+          END`
         )
-      })
-    )
+      ]
+    })
+
+    return or(...lacking) ?? sql`false`
   }
-
-  const inSrt = keyless(true)
-  const elsewhere = keyless(false)
-
-  if (inSrt === undefined && elsewhere === undefined) return undefined
 
   // The level is worked out last, as it reads every Run above.
   return and(
-    or(
-      and(sql`(${forcedIntoSrt}) IS TRUE`, inSrt ?? sql`false`),
-      and(
-        sql`(${forcedIntoSrt}) IS NOT TRUE`,
-        sql`${stepAttempts.launchJson}->>'sandbox' IS NULL`,
-        elsewhere ?? sql`false`
-      )
-    ),
+    sql`CASE
+      WHEN ${forcedIntoSrt} THEN ${keyless({ srt: true })}
+      WHEN ${stepAttempts.launchJson}->>'sandbox' IS NOT NULL THEN ${keyless({ inDocker: true })}
+      ELSE ${keyless({})}
+    END`,
     sql`NOT ${agentStepNeedColumns.finishedWork}`,
     sql`${agentStepNeedColumns.subscriptionsBlockedBy} IS NOT NULL`
   )

@@ -104,7 +104,7 @@ const chooseHarness = ({ policies }: Pick<RunConversation, 'policies'>) =>
       message:
         blocked === undefined
           ? `Kitman found none of ${attachHarnessNames} installed and logged in here. Install and log in to one, then attach again.`
-          : `Subscription logins are blocked by ${policyLevelNames[blocked.level]} (policy "subscriptions"), and Kitman found none of ${attachHarnessNames} signed in here with an API key. Set one up, then attach again.`
+          : `Subscription logins are blocked by ${policyLevelNames[blocked.level]} (policy "subscriptions"), and Kitman found none of ${attachHarnessNames} signed in here with an API key. Set one up, and approve it in Claude Code if you use that, then attach again.`
     })
   })
 

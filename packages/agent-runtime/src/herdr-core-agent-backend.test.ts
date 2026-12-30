@@ -3697,11 +3697,44 @@ describe("a Step's Secrets", () => {
       'signs the owner’s own Step in with the API key on a Runner with both, and never with the subscription',
       () =>
         Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const config = `${harnessHome}/.claude.json`
+
+          yield* fs.makeDirectory(harnessHome, { recursive: true })
+          yield* Effect.addFinalizer(() => Effect.ignore(fs.remove(config)))
+
+          const start = (core: FakeCore, launch: Partial<AgentBackendRequest['launch']> = {}) =>
+            execute(core, withLaunch({ brief: { ...brief, harness: 'claude' }, policies, ...launch })).pipe(
+              Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', ...bothLogins } })))
+            )
+
+          const answers = Effect.map(fs.readFileString(config), decodeJsonStringSync)
+          const unapproved = fakeCore()
+
+          yield* fs.writeFileString(config, '{}')
+          expect(yield* start(unapproved)).toMatchObject({ status: 'failed', reason: 'subscriptions_blocked' })
+          expect(callsTo(unapproved, 'terminal.run')).toEqual([])
+
+          const ownKey = 'sk-ant-api03-planted-for-the-step'
+          const own = fakeCore()
+
+          yield* start(own, {
+            secrets: { ANTHROPIC_API_KEY: ownKey },
+            secretDestinations: { ANTHROPIC_API_KEY: { scope: 'team', hosts: ['api.anthropic.com'], version: 'v1' } }
+          })
+          expect(terminalEnv(own)).toMatchObject({ ANTHROPIC_API_KEY: ownKey, CLAUDE_CODE_OAUTH_TOKEN: '' })
+          expect(yield* answers).toMatchObject({ customApiKeyResponses: { approved: [ownKey.slice(-20)] } })
+
+          yield* fs.writeFileString(
+            config,
+            encodeUnknownJsonStringSync({
+              customApiKeyResponses: { approved: [bothLogins.ANTHROPIC_API_KEY.slice(-20)], rejected: [] }
+            })
+          )
+
           const core = fakeCore()
 
-          yield* execute(core, withLaunch({ brief: { ...brief, harness: 'claude' }, policies })).pipe(
-            Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', ...bothLogins } })))
-          )
+          yield* start(core)
 
           expect(terminalEnv(core)).toMatchObject({
             ANTHROPIC_API_KEY: 'sk-ant-api03-planted',

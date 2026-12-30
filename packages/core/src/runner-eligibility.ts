@@ -1,7 +1,13 @@
 import * as Schema from 'effect/Schema'
 import type { PassOverReason, SkippedChoice } from './loop'
 import type { AgentChoice } from './loop-layers'
-import { claudeSubscriptionVariable, HarnessKeyVariables, type HarnessWayIn } from './execution-backend'
+import {
+  claudeSubscriptionVariable,
+  HarnessKeyVariables,
+  HarnessKeyVariablesInDocker,
+  PiKeyProviders,
+  type HarnessWayIn
+} from './execution-backend'
 import {
   DetectedHarnessIds,
   HarnessesInVm,
@@ -389,15 +395,15 @@ export const loginNeeds = (
     : { login: { requestedByUserId: step.requestedByUserId, secrets: step.secrets } }
 }
 
-const bringsKey = (harness: string, secrets: readonly string[]) =>
-  HarnessKeyVariables.get(harness)?.some(name => secrets.includes(name)) === true
+const keysAmong = (secrets: readonly string[], harness: string, variables = HarnessKeyVariables) =>
+  (variables.get(harness) ?? []).filter(name => secrets.includes(name))
 
 const signInOf = (
   harness: string,
   { waysIn, ownerUserId, recorded }: VmLogins,
   { requestedByUserId, secrets }: StepLogin
 ): SignIn | undefined => {
-  if (bringsKey(harness, secrets)) return 'api_key'
+  if (keysAmong(secrets, harness).length > 0) return 'api_key'
 
   const ways = new Map(Object.entries(waysIn)).get(harness) ?? []
   const own = ownerUserId !== undefined && requestedByUserId === ownerUserId && recorded.includes(harness)
@@ -417,27 +423,30 @@ const keySignIns = (
 ): Required<Pick<HarnessSupply, 'signIns' | 'keyOnly'>> => {
   const waysInVm = vmLogins === undefined || srt ? undefined : new Map(Object.entries(vmLogins.waysIn))
   const keys = new Map(Object.entries(harnessKeys ?? {}))
+  const ownKeysOnly = inDocker && !srt
   const signIns = new Map<string, SignIn>()
   const providers = new Map<string, readonly string[]>()
 
   for (const harness of new Set([...harnesses, ...(defaultHarness === undefined ? [] : [defaultHarness])])) {
-    if (bringsKey(harness, secrets)) {
-      signIns.set(harness, 'api_key')
+    const brought = keysAmong(secrets, harness, ownKeysOnly ? HarnessKeyVariablesInDocker : HarnessKeyVariables)
+
+    if (!ownKeysOnly && waysInVm !== undefined && HarnessesInVm.includes(harness)) {
+      const keyed = brought.length > 0 || waysInVm.get(harness)?.includes('api_key') === true
+
+      signIns.set(harness, keyed ? 'api_key' : 'refused')
       continue
     }
 
-    if (inDocker && !srt) continue
+    const keyed = ownKeysOnly ? undefined : keys.get(harness)
 
-    if (waysInVm !== undefined && HarnessesInVm.includes(harness)) {
-      signIns.set(harness, waysInVm.get(harness)?.includes('api_key') === true ? 'api_key' : 'refused')
-      continue
-    }
+    signIns.set(harness, brought.length === 0 && keyed === undefined ? 'refused' : 'api_key')
 
-    const keyed = keys.get(harness)
+    const keyProviders = [
+      ...(harness === 'pi' ? brought.flatMap(name => PiKeyProviders.get(name) ?? []) : []),
+      ...(keyed ?? [])
+    ]
 
-    signIns.set(harness, keyed === undefined ? 'refused' : 'api_key')
-
-    if (keyed !== undefined && keyed.length > 0) providers.set(harness, keyed)
+    if (keyProviders.length > 0) providers.set(harness, keyProviders)
   }
 
   return { signIns, keyOnly: { level, providers } }

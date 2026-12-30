@@ -368,7 +368,14 @@ describe('kitman run attach', () => {
             )
           )
 
-        yield* withEnv({ ANTHROPIC_API_KEY: 'sk-ant-test', CLAUDE_CODE_OAUTH_TOKEN: 'subscription' })
+        const withKey = withEnv({ ANTHROPIC_API_KEY: 'sk-ant-test', CLAUDE_CODE_OAUTH_TOKEN: 'subscription' })
+
+        expect(String(yield* Effect.flip(withKey))).toContain('approve it in Claude Code')
+
+        yield* writeText(`${root}/.claude.json`, '{"customApiKeyResponses":{"approved":["sk-ant-test"]}}').pipe(
+          Effect.provide(BunServicesLayer.layer)
+        )
+        yield* withKey
 
         expect(sessions[0]?.env).toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN', undefined)
 
