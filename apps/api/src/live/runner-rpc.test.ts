@@ -917,6 +917,39 @@ describe('Runner RPC group', () => {
             answer: { tag: '1.0.0', revision: 'abc' },
             result: { tag: '1.0.0', revision: 'abc' }
           },
+          prepareCommandRelease: {
+            request: { tag: '1.0.0', revision: 'abc', branch: 'main' },
+            reaches: ['prepareCommandRelease', { tag: '1.0.0', revision: 'abc', branch: 'main' }],
+            answer: { status: 'ready', branch: 'main', preRunBranchHead: 'def', preRunTags: {} },
+            result: { status: 'ready', branch: 'main', preRunBranchHead: 'def', preRunTags: {} }
+          },
+          verifyCommandRelease: {
+            request: {
+              tag: '1.0.0',
+              revision: 'abc',
+              branch: 'main',
+              preRunBranchHead: 'def',
+              preRunTags: {},
+              commandStatus: 'succeeded',
+              title: '1.0.0',
+              notes: 'Notes'
+            },
+            reaches: [
+              'verifyCommandRelease',
+              {
+                tag: '1.0.0',
+                revision: 'abc',
+                branch: 'main',
+                preRunBranchHead: 'def',
+                preRunTags: {},
+                commandStatus: 'succeeded',
+                title: '1.0.0',
+                notes: 'Notes'
+              }
+            ],
+            answer: { status: 'published', tag: '1.0.0', revision: 'abc' },
+            result: { status: 'published', tag: '1.0.0', revision: 'abc' }
+          },
           transcripts: {
             request: { days: 7, teamId: 'team-1' },
             reaches: ['readTranscripts', { step: 's', days: 7, teamId: 'team-1' }],

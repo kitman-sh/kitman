@@ -777,6 +777,56 @@ export const CommandReleaseVerificationResult = Schema.Union([
 
 export type CommandReleaseVerificationResult = typeof CommandReleaseVerificationResult.Type
 
+/** Requests a pre-run forge snapshot and tag-availability check before running `commands.release`. */
+export const PrepareCommandReleaseRequest = Schema.Struct({
+  tag: Schema.String,
+  revision: Schema.String,
+  branch: Schema.optional(Schema.String)
+})
+
+export type PrepareCommandReleaseRequest = typeof PrepareCommandReleaseRequest.Type
+
+/** Result of the pre-run forge snapshot before running `commands.release`. */
+export const PrepareCommandReleaseResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal('ready'),
+    branch: Schema.String,
+    preRunBranchHead: Schema.NullOr(Schema.String),
+    preRunTags: Schema.Record(Schema.String, Schema.String)
+  }),
+  Schema.Struct({
+    status: Schema.Literal('taken'),
+    tag: Schema.String,
+    reason: Schema.String,
+    releasedByOther: Schema.Boolean
+  }),
+  Schema.Struct({
+    status: Schema.Literal('unverifiable'),
+    tag: Schema.String,
+    reason: Schema.String,
+    detail: Schema.String
+  })
+])
+
+export type PrepareCommandReleaseResult = typeof PrepareCommandReleaseResult.Type
+
+/** Requests post-run forge verification after `commands.release` exits or is interrupted. */
+export const VerifyCommandReleaseRequest = Schema.Struct({
+  tag: Schema.String,
+  revision: Schema.String,
+  branch: Schema.String,
+  preRunBranchHead: Schema.NullOr(Schema.String),
+  preRunTags: Schema.Record(Schema.String, Schema.String),
+  commandStatus: CommandReleaseStatus,
+  title: Schema.String,
+  notes: Schema.String,
+  prerelease: Schema.optional(Schema.Boolean),
+  previousTag: Schema.optional(Schema.NullOr(Schema.String)),
+  squashed: Schema.optional(Schema.Boolean)
+})
+
+export type VerifyCommandReleaseRequest = typeof VerifyCommandReleaseRequest.Type
+
 /** A ChangeRequest in the Run's Team, which need not be the Run's own. */
 export const ChangeRequestReadRequest = Schema.Struct({ changeRequestId: Schema.String })
 
@@ -1725,6 +1775,24 @@ export const RecordReleaseStep = defineStep({
   double: request => Effect.succeed({ tag: request.tag, revision: request.revision })
 })
 
+export const PrepareCommandReleaseStep = defineStep({
+  id: 'prepareCommandRelease',
+  kind: 'prepare_command_release',
+  capability: 'publish_release',
+  request: PrepareCommandReleaseRequest,
+  result: PrepareCommandReleaseResult,
+  double: () => Effect.succeed({ status: 'ready' as const, branch: 'main', preRunBranchHead: null, preRunTags: {} })
+})
+
+export const VerifyCommandReleaseStep = defineStep({
+  id: 'verifyCommandRelease',
+  kind: 'verify_command_release',
+  capability: 'publish_release',
+  request: VerifyCommandReleaseRequest,
+  result: CommandReleaseVerificationResult,
+  double: request => Effect.succeed({ status: 'published' as const, tag: request.tag, revision: request.revision })
+})
+
 export const TranscriptsStep = defineStep({
   id: 'transcripts',
   kind: 'transcripts',
@@ -2637,6 +2705,8 @@ export const hostSteps = [
   ReportPipelineStep,
   ReleaseStep,
   RecordReleaseStep,
+  PrepareCommandReleaseStep,
+  VerifyCommandReleaseStep,
   TranscriptsStep,
   RunTelemetryStep,
   ComparisonTasksStep,
@@ -2882,6 +2952,12 @@ export const release = ReleaseStep.step
 
 /** Records a tag already on the Run's repository, as one tagged by hand, as a Release, once per Step; it tags nothing. */
 export const recordRelease = RecordReleaseStep.step
+
+/** Captures a pre-run forge snapshot and checks that the target tag does not exist before running `commands.release`. */
+export const prepareCommandRelease = PrepareCommandReleaseStep.step
+
+/** Verifies forge state after `commands.release` exits or is interrupted, recording verified tags without pushing. */
+export const verifyCommandRelease = VerifyCommandReleaseStep.step
 
 /** Reads Transcripts through the Transcript access rule, as the person the Run acts for. */
 export const transcripts = TranscriptsStep.step

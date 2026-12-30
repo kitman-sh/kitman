@@ -44,6 +44,7 @@ import {
   checkOutputTailLimit,
   deployCommandName,
   releaseCommandName,
+  releaseCommandRefusal,
   type ReleaseCommandSpec,
   type ReleaseShippedCommits,
   type Redact,
@@ -972,6 +973,16 @@ export const verificationsStore = ({
 
             if (misplaced !== undefined) return yield* new ApplicationError('step_refused', misplaced)
 
+            const releaseRefusal = releaseCommandRefusal(command)
+
+            if (releaseRefusal !== undefined) return yield* new ApplicationError('step_refused', releaseRefusal)
+
+            if (command.release !== undefined && revision.toLowerCase() !== command.release.revision.toLowerCase())
+              return yield* new ApplicationError(
+                'step_refused',
+                `\`release\` metadata revision ${command.release.revision} does not match requested revision ${revision}`
+              )
+
             const build = taggedBuildOf(command)
 
             const unreleased =
@@ -1011,6 +1022,7 @@ export const verificationsStore = ({
             const branch =
               launch.revision === undefined &&
               command.platform === undefined &&
+              command.release === undefined &&
               run.branch !== null &&
               manifestOf(manifest ?? {}).checkout === 'write'
                 ? run.branch

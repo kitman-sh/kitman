@@ -26,7 +26,7 @@ import type { WorkDomain } from '@kitman/core'
 import type { BuildPlatform } from '@kitman/core/build-platform'
 import type { RunSandbox } from '@kitman/core/execution-backend'
 import type { ResourceClass } from '@kitman/core/resource-class'
-import type { VerifyTier } from '@kitman/core/work-unit'
+import type { ReleaseCommandSpec, VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import { stepFailureMessage } from '@kitman/core/program-failure'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
@@ -331,6 +331,7 @@ export type CommandLaunch = {
   readonly emulate?: boolean
   readonly tag?: string
   readonly digests?: PlatformDigests
+  readonly release?: ReleaseCommandSpec
 }
 
 export type ProfileLaunch = { readonly branch: string }

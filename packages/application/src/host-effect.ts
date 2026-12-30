@@ -43,9 +43,12 @@ import {
 } from './forge-errors'
 import {
   fullRevision,
+  verifyCommandRelease,
   type BranchChangeRequestTarget,
+  type CommandReleaseStatus,
   type IntegrationTarget,
-  type OwnChangeRequest
+  type OwnChangeRequest,
+  type VerifyCommandReleaseResult
 } from './program-run/forge-effects'
 import type { DeliveryAuthorization } from './mission-delivery-grant'
 import { readPendingRelease, readUntaggedRelease, ReleaseHistories } from './release-records'
@@ -617,6 +620,81 @@ export class HostEffects extends Context.Service<
         readonly branch?: string | undefined
       }
     ) => Effect.Effect<{ readonly tag: string; readonly revision: string; readonly url?: string }, Error>
+    /**
+     * Captures the pre-run forge snapshot (`branchHead` and `listTags`) and rejects any pre-existing target `tag`
+     * before running `commands.release`.
+     */
+    readonly prepareCommandRelease: (
+      lease: ProgramLease,
+      request: {
+        readonly tag: string
+        readonly revision: string
+        readonly branch?: string | undefined
+      }
+    ) => Effect.Effect<
+      | {
+          readonly status: 'ready'
+          readonly branch: string
+          readonly preRunBranchHead: string | null
+          readonly preRunTags: Readonly<Record<string, string>>
+        }
+      | {
+          readonly status: 'taken'
+          readonly tag: string
+          readonly reason: string
+          readonly releasedByOther: boolean
+        }
+      | {
+          readonly status: 'unverifiable'
+          readonly tag: string
+          readonly reason: string
+          readonly detail: string
+        },
+      Error
+    >
+    /**
+     * Verifies forge state after `commands.release` exits or is interrupted using `verifyCommandRelease`, recording
+     * verified tags without pushing.
+     */
+    readonly verifyCommandRelease: (
+      lease: ProgramLease,
+      request: {
+        readonly tag: string
+        readonly revision: string
+        readonly branch: string
+        readonly preRunBranchHead: string | null
+        readonly preRunTags: Readonly<Record<string, string>>
+        readonly commandStatus: CommandReleaseStatus
+        readonly title: string
+        readonly notes: string
+        readonly prerelease?: boolean | undefined
+        readonly previousTag?: string | null | undefined
+        readonly squashed?: boolean | undefined
+      }
+    ) => Effect.Effect<
+      | {
+          readonly status: 'published'
+          readonly tag: string
+          readonly revision: string
+          readonly url?: string
+          readonly title?: string
+          readonly notes?: string
+          readonly prerelease?: boolean
+        }
+      | {
+          readonly status: 'command-failed-after-push'
+          readonly commandStatus: 'failed' | 'interrupted'
+          readonly tag: string
+          readonly revision: string
+          readonly reason: string
+          readonly url?: string
+          readonly title?: string
+          readonly notes?: string
+          readonly prerelease?: boolean
+        }
+      | Extract<VerifyCommandReleaseResult, { readonly status: 'tag-missing' | 'violation' | 'unverifiable' }>,
+      Error
+    >
     /**
      * Reads what may have changed since a landing of a Task of the Mission stopped, as its PM; a branch head its forge
      * does not tell is left out.
@@ -1865,9 +1943,171 @@ export const HostEffectsLive = Layer.effect(
         }
       }).pipe(waitingOnForge('publish_release'))
 
+    const prepareCommandRelease = (
+      lease: ProgramLease,
+      request: Parameters<HostEffects['Service']['prepareCommandRelease']>[1]
+    ) =>
+      Effect.gen(function* () {
+        const target = yield* programs.repositoryTarget(lease, 'publish_release')
+        const branch = request.branch ?? target.baseBranch
+
+        const read = yield* Effect.gen(function* () {
+          const [releases, crs] = yield* Effect.all([
+            forges.releases(target.repository),
+            forges.changeRequests(target.repository)
+          ])
+
+          return yield* Effect.all({
+            tagged: releases.tagged({ tag: request.tag }),
+            preRunBranchHead: crs.branchHead({ branch }),
+            preRunTags: releases.listTags()
+          })
+        }).pipe(
+          Effect.map(value => ({ ok: true as const, value })),
+          Effect.catch(error =>
+            Effect.succeed({
+              ok: false as const,
+              result: {
+                status: 'unverifiable' as const,
+                tag: request.tag,
+                reason: `Unable to snapshot forge state before releasing "${request.tag}"`,
+                detail: error.message
+              }
+            })
+          )
+        )
+
+        if (!read.ok) return read.result
+
+        const { tagged, preRunBranchHead, preRunTags } = read.value
+        const hasListedTag = Object.hasOwn(preRunTags, request.tag)
+        const listedRevision = hasListedTag ? preRunTags[request.tag] : undefined
+
+        if (
+          tagged !== null &&
+          listedRevision !== undefined &&
+          tagged.revision.toLowerCase() !== listedRevision.toLowerCase()
+        )
+          return {
+            status: 'unverifiable' as const,
+            tag: request.tag,
+            reason: `Unable to snapshot forge state before releasing "${request.tag}"`,
+            detail: `Tag reads disagreed for "${request.tag}": tagged=${tagged.revision}, listTags=${listedRevision}`
+          }
+
+        if (tagged !== null) {
+          const sameRevision = tagged.revision.toLowerCase() === request.revision.toLowerCase()
+          const releasedByOther = sameRevision && tagged.url !== undefined
+
+          return {
+            status: 'taken' as const,
+            tag: request.tag,
+            reason: releasedByOther
+              ? `TAG_RELEASED: tag "${request.tag}" is already released at ${tagged.revision}`
+              : `TAG_ELSEWHERE: tag "${request.tag}" already points at ${tagged.revision}`,
+            releasedByOther
+          }
+        }
+
+        if (listedRevision !== undefined)
+          return {
+            status: 'taken' as const,
+            tag: request.tag,
+            reason: `TAG_ELSEWHERE: tag "${request.tag}" already points at ${listedRevision}`,
+            releasedByOther: false
+          }
+
+        return {
+          status: 'ready' as const,
+          branch,
+          preRunBranchHead,
+          preRunTags
+        }
+      })
+
+    const verifyCommandReleaseEffect = (
+      lease: ProgramLease,
+      request: Parameters<HostEffects['Service']['verifyCommandRelease']>[1]
+    ) =>
+      Effect.gen(function* () {
+        const target = yield* programs.repositoryTarget(lease, 'publish_release')
+
+        const readers = yield* Effect.all({
+          writer: forges.releases(target.repository),
+          crs: forges.changeRequests(target.repository)
+        }).pipe(
+          Effect.map(value => ({ ok: true as const, value })),
+          Effect.catch(error =>
+            Effect.succeed({
+              ok: false as const,
+              result: {
+                status: 'unverifiable' as const,
+                tag: request.tag,
+                reason: `Unable to verify release tag "${request.tag}" on the forge`,
+                detail: error.message
+              }
+            })
+          )
+        )
+
+        if (!readers.ok) return readers.result
+
+        const { writer, crs } = readers.value
+
+        const verified = yield* verifyCommandRelease(
+          {
+            tag: request.tag,
+            expectedRevision: request.revision,
+            branch: request.branch,
+            preRunBranchHead: request.preRunBranchHead,
+            preRunTags: request.preRunTags,
+            commandStatus: request.commandStatus
+          },
+          {
+            releases: { tagged: writer.tagged, listTags: writer.listTags },
+            changeRequests: { branchHead: crs.branchHead, contains: crs.contains },
+            recordRelease: found =>
+              Effect.gen(function* () {
+                const prerelease =
+                  found.prerelease === true || request.prerelease === true || tagVersion(found.tag).prerelease
+
+                const releaseId = yield* programs.recordReleased(lease, {
+                  tag: found.tag,
+                  revision: found.revision,
+                  ...(found.url === undefined ? undefined : { url: found.url }),
+                  title: found.title !== undefined && found.title !== '' ? found.title : request.title,
+                  notes: found.notes ?? request.notes,
+                  prerelease,
+                  ...(request.previousTag === undefined ? undefined : { previousTag: request.previousTag }),
+                  branch: request.branch,
+                  ...(request.squashed === true ? { squashed: true } : undefined)
+                })
+
+                if (releaseId !== undefined) yield* readReleased(releaseId)
+              })
+          }
+        )
+
+        if (verified.status === 'published' || verified.status === 'command-failed-after-push') {
+          const { url, title, notes, prerelease, ...base } = verified
+
+          return {
+            ...base,
+            ...(url === undefined ? undefined : { url }),
+            ...(title === undefined ? undefined : { title }),
+            ...(notes === undefined ? undefined : { notes }),
+            ...(prerelease === undefined ? undefined : { prerelease })
+          }
+        }
+
+        return verified
+      })
+
     return HostEffects.of({
       release,
       recordRelease,
+      prepareCommandRelease,
+      verifyCommandRelease: verifyCommandReleaseEffect,
       integrationBranch: (lease, repoBindingId, base) =>
         Effect.gen(function* () {
           const target = yield* programs.integrationTarget(lease, repoBindingId, base)

@@ -98,6 +98,54 @@ describe('command', () => {
     })
   )
 
+  it.effect('forwards release metadata for release command and refuses missing or mismatched metadata', () =>
+    Effect.gen(function* () {
+      const revision = 'a'.repeat(40)
+      const other = 'b'.repeat(40)
+
+      const releasing = (request: Parameters<typeof command>[1]) =>
+        testLoop(
+          defineLoop({
+            ...changelog(),
+            run: () =>
+              command('release', request).pipe(
+                Effect.map(result => result.status),
+                Effect.catchTag('StepFailed', error => Effect.succeed(error.reason))
+              )
+          }),
+          { input: {}, commands: { release: exited } }
+        )
+
+      const ok = yield* releasing({
+        run: 'release',
+        revision,
+        release: { tag: 'v1.4.0', revision, previousTag: 'v1.3.2' }
+      })
+
+      expect(ok.result).toEqual(Exit.succeed('exited'))
+      expect(ok.commandLaunches).toEqual([
+        {
+          step: 'release',
+          run: 'release',
+          revision,
+          release: { tag: 'v1.4.0', revision, previousTag: 'v1.3.2' }
+        }
+      ])
+
+      const missing = yield* releasing({ run: 'release', revision })
+      const wrongRun = yield* releasing({ run: 'deploy', revision, release: { tag: 'v1.4.0', revision } })
+      const mismatched = yield* releasing({ run: 'release', revision: other, release: { tag: 'v1.4.0', revision } })
+
+      expect(missing.result).toEqual(Exit.succeed('`release` requires release metadata with `tag` and `revision`'))
+      expect(wrongRun.result).toEqual(
+        Exit.succeed('Only the `release` command takes `release` metadata, and this Step runs `deploy`')
+      )
+      expect(mismatched.result).toEqual(
+        Exit.succeed(`\`release\` metadata revision ${revision} does not match requested revision ${other}`)
+      )
+    })
+  )
+
   it.effect('sends a build for one platform with its revision and tag, and refuses either without the other', () =>
     Effect.gen(function* () {
       const building = (request: Parameters<typeof command>[1]) =>

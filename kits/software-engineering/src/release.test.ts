@@ -9,6 +9,9 @@ import {
   type DeployTargetResult,
   type LoopServices,
   type Comparison,
+  type CommandReleaseVerificationResult,
+  type CommandResult,
+  type PrepareCommandReleaseResult,
   type ReleaseChange,
   type ReleaseScope,
   scriptedFailure,
@@ -314,6 +317,8 @@ describe('release', () => {
           'grant-order',
           'deploy-target',
           'ready#2/target',
+          'publish/prepare',
+          'publish/release',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -911,6 +916,8 @@ describe('release', () => {
           'grant-order',
           'deploy-target',
           'ready#2/target',
+          'publish/prepare',
+          'publish/release',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -1025,7 +1032,7 @@ describe('release', () => {
         })
         expect(run.childLaunches).toEqual([])
         expect(run.waits).toEqual([])
-        expect(run.commandLaunches).toEqual([])
+        expect(run.commandLaunches.filter(launch => launch.run === 'deploy')).toEqual([])
         expect(run.steps.map(step => step.name)).not.toContain('deploy-target')
         expect(stored.map(artifact => artifact.title)).toEqual(['Release 1.4.0', 'v1.4.0 published, not deployed'])
       })
@@ -4528,6 +4535,8 @@ describe('a fork of Release', () => {
           'grant-order',
           'deploy-target',
           'ready#2/target',
+          'publish/prepare',
+          'publish/release',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -4928,6 +4937,8 @@ describe('release in two halves', () => {
           'grant-order',
           'deploy-target',
           'ready#2/target',
+          'publish/prepare',
+          'publish/release',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -4983,6 +4994,353 @@ describe('release in two halves', () => {
         expect(value(run.result)).toMatchObject({ status: 'gate_failed', revision: 'gated-1' })
         expect(released).toEqual([])
         expect(stored.map(artifact => artifact.kind)).toEqual(['gate_code_failure'])
+      })
+    ))
+})
+
+describe('commands.release inside publish', () => {
+  const proved = 'a'.repeat(40)
+  const branchHead = 'b'.repeat(40)
+  const otherCommit = 'c'.repeat(40)
+  const newCommit = 'd'.repeat(40)
+
+  const exited = (exitCode: number): CommandResult => ({
+    status: 'exited',
+    exitCode,
+    lastLine: exitCode === 0 ? 'released' : 'failed',
+    outputTail: exitCode === 0 ? 'released' : 'failed',
+    durationMs: 25
+  })
+
+  const runWithCommand = (options: {
+    readonly input?: { readonly [key: string]: Schema.Json }
+    readonly prepare?: PrepareCommandReleaseResult
+    readonly command?: CommandResult
+    readonly verify?: CommandReleaseVerificationResult
+  }) => {
+    const h = host()
+
+    const prepared: Array<{ readonly tag: string; readonly revision: string; readonly branch?: string | undefined }> =
+      []
+
+    const verified: Array<{
+      readonly tag: string
+      readonly revision: string
+      readonly branch: string
+      readonly preRunBranchHead: string | null
+      readonly preRunTags: Readonly<Record<string, string>>
+      readonly commandStatus: string
+    }> = []
+
+    const prepareResult: PrepareCommandReleaseResult = options.prepare ?? {
+      status: 'ready',
+      branch: 'main',
+      preRunBranchHead: branchHead,
+      preRunTags: { 'v1.3.2': branchHead }
+    }
+
+    const verifyResult: CommandReleaseVerificationResult = options.verify ?? {
+      status: 'published',
+      tag: 'v1.4.0',
+      revision: proved,
+      url: 'https://code.example/acme/app/releases/v1.4.0'
+    }
+
+    return Effect.gen(function* () {
+      const run = yield* releaseRun({
+        input: options.input ?? {},
+        outputs: { 'notes/draft': drafted },
+        answers: { 'approve/ask': 'Approve' },
+        verifications: { 'gate/verify': { revision: proved, tree: 't1', passed: true, checks: [] } },
+        commands: options.command === undefined ? {} : { 'publish/release': options.command },
+        activities: {
+          ...h.activities,
+          release: {
+            ...h.activities.release,
+            prepareCommand: request =>
+              Effect.sync(() => {
+                prepared.push(request)
+
+                return prepareResult
+              }),
+            verifyCommand: request =>
+              Effect.sync(() => {
+                verified.push(request)
+
+                return verifyResult
+              })
+          }
+        }
+      })
+
+      return { run, prepared, verified, released: h.released, stored: h.stored }
+    })
+  }
+
+  it('falls through unchanged to release host effect when commands.release is missing', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, prepared, verified, released } = yield* runWithCommand({ command: { status: 'missing' } })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: proved })
+        expect(prepared).toEqual([{ tag: 'v1.4.0', revision: proved }])
+        expect(verified).toEqual([])
+        expect(released).toHaveLength(1)
+        expect(run.commandLaunches).toEqual([
+          {
+            step: 'publish/release',
+            run: 'release',
+            revision: proved,
+            release: { tag: 'v1.4.0', revision: proved, previousTag: 'v1.3.2' }
+          }
+        ])
+      })
+    ))
+
+  it('rejects a pre-existing tag as TagTaken before invoking commands.release', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, prepared, verified, released } = yield* runWithCommand({
+          input: { tag: 'v1.4.0' },
+          prepare: {
+            status: 'taken',
+            tag: 'v1.4.0',
+            reason: 'TAG_ELSEWHERE: tag "v1.4.0" already points at ' + otherCommit,
+            releasedByOther: false
+          }
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'version_taken',
+          tag: 'v1.4.0',
+          reason: expect.stringContaining('TAG_ELSEWHERE')
+        })
+        expect(prepared).toEqual([{ tag: 'v1.4.0', revision: proved }])
+        expect(run.commandLaunches).toEqual([])
+        expect(verified).toEqual([])
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
+      })
+    ))
+
+  it('stops before invoking commands.release when pre-run snapshot is unverifiable', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, verified, released } = yield* runWithCommand({
+          prepare: {
+            status: 'unverifiable',
+            tag: 'v1.4.0',
+            reason: 'Unable to snapshot forge state before releasing "v1.4.0"',
+            detail: 'forge 503'
+          }
+        })
+
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain('forge 503')
+        expect(run.commandLaunches).toEqual([])
+        expect(verified).toEqual([])
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
+      })
+    ))
+
+  it('succeeds and deploys when commands.release pushes the tag at the proved revision, never calling writer.publish', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, verified, released } = yield* runWithCommand({
+          command: exited(0),
+          verify: {
+            status: 'published',
+            tag: 'v1.4.0',
+            revision: proved,
+            url: 'https://code.example/acme/app/releases/v1.4.0'
+          }
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'deployed',
+          tag: 'v1.4.0',
+          revision: proved,
+          url: 'https://code.example/acme/app/releases/v1.4.0'
+        })
+        expect(run.commandLaunches).toEqual([
+          {
+            step: 'publish/release',
+            run: 'release',
+            revision: proved,
+            release: { tag: 'v1.4.0', revision: proved, previousTag: 'v1.3.2' }
+          }
+        ])
+        expect(verified).toEqual([
+          expect.objectContaining({
+            tag: 'v1.4.0',
+            revision: proved,
+            branch: 'main',
+            preRunBranchHead: branchHead,
+            preRunTags: { 'v1.3.2': branchHead },
+            commandStatus: 'succeeded'
+          })
+        ])
+        expect(released).toEqual([])
+        expect(run.childLaunches).toHaveLength(1)
+      })
+    ))
+
+  it('stops before deployPublished when commands.release fails before pushing the tag', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, verified, released } = yield* runWithCommand({
+          command: exited(1),
+          verify: {
+            status: 'tag-missing',
+            tag: 'v1.4.0',
+            reason: 'Release tag "v1.4.0" was not found on the forge after the release command ran'
+          }
+        })
+
+        expect(verified[0]?.commandStatus).toBe('failed')
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain('was not found on the forge')
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
+      })
+    ))
+
+  it('stops before deployPublished on command-failed-after-push so retry uses continues without re-running commands.release', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, verified, released } = yield* runWithCommand({
+          command: exited(1),
+          verify: {
+            status: 'command-failed-after-push',
+            commandStatus: 'failed',
+            tag: 'v1.4.0',
+            revision: proved,
+            reason: `The release command failed after pushing tag "v1.4.0" at ${proved}`
+          }
+        })
+
+        expect(verified[0]?.commandStatus).toBe('failed')
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain(
+          `failed after pushing tag "v1.4.0" at ${proved}`
+        )
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
+
+        // Retry continues directly from the recorded release without re-cutting or re-running commands.release.
+        const continued = yield* releaseRun({
+          input: { continues: { runId: 'r-prev', tag: 'v1.4.0', revision: proved } },
+          activities: host().activities
+        })
+
+        expect(value(continued.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: proved })
+        expect(continued.commandLaunches).toEqual([])
+        expect(continued.childLaunches).toHaveLength(1)
+      })
+    ))
+
+  it.each([
+    {
+      name: 'tag missing after exit 0',
+      verify: {
+        status: 'tag-missing' as const,
+        tag: 'v1.4.0',
+        reason: 'Release tag "v1.4.0" was not found on the forge after the release command ran'
+      },
+      expected: 'was not found on the forge'
+    },
+    {
+      name: 'wrong revision violation',
+      verify: {
+        status: 'violation' as const,
+        tag: 'v1.4.0',
+        violations: [
+          { kind: 'wrong-revision' as const, tag: 'v1.4.0', expectedRevision: proved, actualRevision: otherCommit }
+        ],
+        reason: `Release verification failed for "v1.4.0": tag "v1.4.0" points at ${otherCommit}, expected ${proved}`
+      },
+      expected: `points at ${otherCommit}, expected ${proved}`
+    },
+    {
+      name: 'moved default branch violation',
+      verify: {
+        status: 'violation' as const,
+        tag: 'v1.4.0',
+        violations: [
+          { kind: 'branch-moved' as const, branch: 'main', expectedHead: branchHead, actualHead: newCommit }
+        ],
+        reason: `Release verification failed for "v1.4.0": branch "main" moved from ${branchHead} to ${newCommit}`
+      },
+      expected: `branch "main" moved from ${branchHead} to ${newCommit}`
+    },
+    {
+      name: 'extra tag on proved/new commit violation',
+      verify: {
+        status: 'violation' as const,
+        tag: 'v1.4.0',
+        violations: [{ kind: 'extra-tag' as const, tags: [{ name: 'v1.4.0-extra', revision: proved }] }],
+        reason: `Release verification failed for "v1.4.0": unexpected extra tag(s): v1.4.0-extra (${proved})`
+      },
+      expected: 'unexpected extra tag(s): v1.4.0-extra'
+    },
+    {
+      name: 'unverifiable forge state',
+      verify: {
+        status: 'unverifiable' as const,
+        tag: 'v1.4.0',
+        reason: 'Unable to verify release tag "v1.4.0" on the forge',
+        detail: 'listTags timed out'
+      },
+      expected: 'listTags timed out'
+    }
+  ])('stops before deployPublished on $name with exact reason', ({ verify, expected }) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, released } = yield* runWithCommand({ command: exited(0), verify })
+
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain(expected)
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
+      })
+    )
+  )
+
+  it('ignores unrelated new tag (verified published) and deploys', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, released } = yield* runWithCommand({
+          command: exited(0),
+          verify: { status: 'published', tag: 'v1.4.0', revision: proved }
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: proved })
+        expect(released).toEqual([])
+        expect(run.childLaunches).toHaveLength(1)
+      })
+    ))
+
+  it('runs post-run check on Runner interrupted without re-running commands.release', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, verified, released } = yield* runWithCommand({
+          command: { status: 'interrupted' },
+          verify: {
+            status: 'command-failed-after-push',
+            commandStatus: 'interrupted',
+            tag: 'v1.4.0',
+            revision: proved,
+            reason: `The release command was interrupted after pushing tag "v1.4.0" at ${proved}`
+          }
+        })
+
+        expect(run.commandLaunches).toHaveLength(1)
+        expect(verified[0]?.commandStatus).toBe('interrupted')
+        expect(Exit.isFailure(run.result)).toBe(true)
+        expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain('was interrupted after pushing')
+        expect(released).toEqual([])
+        expect(run.childLaunches).toEqual([])
       })
     ))
 })

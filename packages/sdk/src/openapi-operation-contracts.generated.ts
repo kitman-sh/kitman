@@ -12347,14 +12347,6 @@ true
 },
 "additionalProperties": false
 },
-"branch": {
-"type": "string",
-"minLength": 1
-},
-"runBase": {
-"type": "string",
-"minLength": 1
-},
 "release": {
 "type": "object",
 "properties": {
@@ -12378,6 +12370,14 @@ true
 "revision"
 ],
 "additionalProperties": false
+},
+"branch": {
+"type": "string",
+"minLength": 1
+},
+"runBase": {
+"type": "string",
+"minLength": 1
 },
 "secretValues": {
 "type": "object",

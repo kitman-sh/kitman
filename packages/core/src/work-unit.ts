@@ -867,8 +867,32 @@ export const CommandSpec = Schema.Struct({
   /** The release tag it builds for, on whose Release its images' digests are kept. */
   tag: Schema.optionalKey(ReleaseTag),
   /** The image digests kept on the Release being deployed, by platform, passed to `deploy` in `KITMAN_BUILD_DIGESTS`. */
-  digests: Schema.optionalKey(PlatformDigests)
+  digests: Schema.optionalKey(PlatformDigests),
+  /** Metadata for the `release` command: the tag, proved revision, and previous tag when known. */
+  release: Schema.optionalKey(Schema.suspend((): typeof ReleaseCommandSpec => ReleaseCommandSpec))
 })
+
+/**
+ * Why a `command` Step's `release` metadata is refused, if it is: `release` alone runs with `release` metadata, and
+ * always requires it.
+ */
+export const releaseCommandRefusal = ({
+  run,
+  release
+}: {
+  readonly run: string
+  readonly release?: ReleaseCommandSpec
+}) => {
+  if (release === undefined)
+    return run === releaseCommandName
+      ? `\`${releaseCommandName}\` requires release metadata with \`tag\` and \`revision\``
+      : undefined
+
+  if (run !== releaseCommandName)
+    return `Only the \`${releaseCommandName}\` command takes \`release\` metadata, and this Step runs \`${run}\``
+
+  return undefined
+}
 
 /**
  * Why a `command` Step's `platform`, `tag` and `digests` are refused, if they are: `build` alone lists platforms, and
@@ -927,8 +951,6 @@ export const CommandLaunched = Schema.Struct({
   branch: Schema.optionalKey(CommandBranch),
   /** Where the Run's change began, which Oversight reads the Run's change from once the command's change is pushed. */
   runBase: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
-  /** Metadata for the `release` command: the tag, proved revision, and previous tag when known. */
-  release: Schema.optionalKey(ReleaseCommandSpec),
   /** Precomputed commits shipped by a `release` command; never sent to Runners. */
   releaseShips: Schema.optionalKey(ReleaseShippedCommits)
 })

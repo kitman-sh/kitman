@@ -13,6 +13,7 @@ import {
   chain,
   ChangeRequestResult,
   claim,
+  command,
   compare,
   ComparedChange,
   type ComparedSide,
@@ -24,8 +25,11 @@ import {
   failedInBoth,
   letGo,
   listedTests,
+  prepareCommandRelease,
   recordRelease,
   release,
+  releaseCommandName,
+  type ReleaseCommandSpec,
   type ReleaseChange,
   type ReleaseTask,
   ReleaseRoleInput,
@@ -47,6 +51,7 @@ import {
   type EvidenceCheck,
   type VerifyResult,
   verify,
+  verifyCommandRelease,
   type VersionRequest,
   VersionScheme,
   versionScheme,
@@ -1223,29 +1228,100 @@ export const publish = step('publish', {
   },
   success: Published,
   error: Schema.Union([TagTaken, Rejected]),
-  run: ({ tag, revision, title, notes: text, prerelease, previousTag, branch, squashed }) => {
-    const tagged = (name: string) =>
-      release(name, {
+  run: ({ tag, revision, title, notes: text, prerelease, previousTag, branch, squashed }) =>
+    Effect.gen(function* () {
+      const prepared = yield* prepareCommandRelease('prepare', {
         tag,
         revision,
-        title,
-        notes: text,
-        ...(prerelease === true ? { prerelease: true } : undefined),
-        ...(previousTag === undefined ? undefined : { previousTag }),
-        ...(branch === undefined ? undefined : { branch }),
-        ...(squashed === true ? { squashed: true } : undefined)
+        ...(branch === undefined ? undefined : { branch })
       })
 
-    return tagged('tag').pipe(
-      Effect.catchIf(isGrantRefusal, refused => Effect.andThen(tagAgreed(tag, revision, refused), tagged('tag:2'))),
-      Effect.map(released => new Published(released)),
-      Effect.catchTag('StepFailed', (failed): Effect.Effect<never, StepFailed | TagTaken> =>
-        isTagElsewhere(failed) || isReleasedByOther(failed)
-          ? Effect.fail(new TagTaken({ tag, reason: failed.reason, releasedByOther: isReleasedByOther(failed) }))
-          : Effect.fail(failed)
+      if (prepared.status === 'taken')
+        return yield* new TagTaken({ tag, reason: prepared.reason, releasedByOther: prepared.releasedByOther })
+
+      if (prepared.status === 'unverifiable')
+        return yield* new StepFailed({
+          step: 'publish/prepare',
+          code: 'unverifiable',
+          reason: `${prepared.reason}: ${prepared.detail}`
+        })
+
+      const releaseSpec: ReleaseCommandSpec = {
+        tag,
+        revision,
+        ...(previousTag !== undefined && previousTag !== null ? { previousTag } : undefined)
+      }
+
+      const runCommand = (name: string) =>
+        command(name, {
+          run: releaseCommandName,
+          revision,
+          release: releaseSpec
+        })
+
+      let agreed = false
+
+      const commanded = yield* runCommand('release').pipe(
+        Effect.catchIf(isGrantRefusal, refused =>
+          Effect.gen(function* () {
+            agreed = true
+            yield* tagAgreed(tag, revision, refused)
+
+            return yield* runCommand('release:2')
+          })
+        )
       )
-    )
-  }
+
+      if (commanded.status !== 'missing') {
+        const commandStatus =
+          commanded.status === 'interrupted' ? 'interrupted' : commanded.exitCode === 0 ? 'succeeded' : 'failed'
+
+        const verified = yield* verifyCommandRelease('verify', {
+          tag,
+          revision,
+          branch: prepared.branch,
+          preRunBranchHead: prepared.preRunBranchHead,
+          preRunTags: prepared.preRunTags,
+          commandStatus,
+          title,
+          notes: text,
+          ...(prerelease === true ? { prerelease: true } : undefined),
+          ...(previousTag === undefined ? undefined : { previousTag }),
+          ...(squashed === true ? { squashed: true } : undefined)
+        })
+
+        if (verified.status === 'published')
+          return new Published({ tag: verified.tag, revision: verified.revision, url: verified.url ?? '' })
+
+        const reason = verified.status === 'unverifiable' ? `${verified.reason}: ${verified.detail}` : verified.reason
+
+        return yield* new StepFailed({ step: 'publish/verify', code: verified.status, reason })
+      }
+
+      const tagged = (name: string) =>
+        release(name, {
+          tag,
+          revision,
+          title,
+          notes: text,
+          ...(prerelease === true ? { prerelease: true } : undefined),
+          ...(previousTag === undefined ? undefined : { previousTag }),
+          ...(branch === undefined ? undefined : { branch }),
+          ...(squashed === true ? { squashed: true } : undefined)
+        })
+
+      const maybeAskForGrant = (failed: unknown): failed is StepFailed => !agreed && isGrantRefusal(failed)
+
+      return yield* tagged('tag').pipe(
+        Effect.catchIf(maybeAskForGrant, refused => Effect.andThen(tagAgreed(tag, revision, refused), tagged('tag:2'))),
+        Effect.map(released => new Published(released)),
+        Effect.catchTag('StepFailed', (failed): Effect.Effect<never, StepFailed | TagTaken> =>
+          isTagElsewhere(failed) || isReleasedByOther(failed)
+            ? Effect.fail(new TagTaken({ tag, reason: failed.reason, releasedByOther: isReleasedByOther(failed) }))
+            : Effect.fail(failed)
+        )
+      )
+    })
 })
 
 /**
@@ -1539,7 +1615,16 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           'Lands and releases a ChangeRequest delivering a Task once it is approved and green and no Run works it, only when it releases on merge: under a merge release trigger, or for a Task in no Mission under a Milestone or Mission trigger; otherwise each such Run ends not_due.'
       }
     ],
-    capabilities: ['agent_work', 'ask', 'call', 'verify', 'claim', 'publish_release', 'read_change_request'],
+    capabilities: [
+      'agent_work',
+      'ask',
+      'call',
+      'verify',
+      'claim',
+      'publish_release',
+      'read_change_request',
+      'run_command'
+    ],
     calls: (): readonly CalledLoop[] => [deployLoop, landLoop],
     run: input => {
       // What the Release holds, once it has cut its version.
@@ -1597,13 +1682,13 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
       ) =>
         Effect.gen(function* () {
           const { tag, previousTag, squashed } = published
-          const at = published.url === undefined ? '' : `. ${published.url}`
+          const at = published.url === undefined || published.url === '' ? '' : `. ${published.url}`
 
           const settled = {
             tag,
             revision: published.revision,
             ...(published.notesArtifactId === undefined ? undefined : { notesArtifactId: published.notesArtifactId }),
-            ...(published.url === undefined ? undefined : { url: published.url }),
+            ...(published.url === undefined || published.url === '' ? undefined : { url: published.url }),
             ...landed
           }
 
