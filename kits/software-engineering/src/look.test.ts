@@ -1,3 +1,4 @@
+import { checkedOutSurface } from '@kitman/core'
 import { testLoop, type TestLoopScript } from '@kitman-sh/sdk/loop'
 import { describe, expect } from 'bun:test'
 import * as Effect from 'effect/Effect'
@@ -38,7 +39,11 @@ describe("Look in Build's rally", () => {
       const { run } = yield* built()
 
       expect(
-        run.captureLaunches.map(({ step, surface, baseline }) => [step, surface.commit, baseline !== undefined])
+        run.captureLaunches.map(({ step, surface, baseline }) => [
+          step,
+          checkedOutSurface(surface).commit,
+          baseline !== undefined
+        ])
       ).toEqual([
         [`${first}/head`, head, false],
         [`${first}/base`, base, true]
@@ -72,7 +77,7 @@ describe("Look in Build's rally", () => {
 
       expect([branch, target]).toEqual([secondHead, 'e'.repeat(40)])
       expect(run.surfacesLaunches.filter(({ kind }) => kind === 'changed')).toMatchObject([{ from: base, to: head }])
-      expect(run.captureLaunches.map(({ surface }) => surface.commit)).toEqual([head, base])
+      expect(run.captureLaunches.map(({ surface }) => checkedOutSurface(surface).commit)).toEqual([head, base])
 
       for (const { prompt } of run.agentLaunches.filter(({ step }) => step.includes('surfaceLooked'))) {
         expect(prompt).toContain(`git diff ${base} ${head}`)
@@ -320,7 +325,12 @@ describe("Look in Build's rally", () => {
       expect(output).toMatchObject({ settled: true, rounds: 2 })
       expect(output.look?.[0]).toMatchObject({ outcome: 'looked', findings: [] })
       expect(output.look?.[0]?.pairs[0]).toMatchObject({ after: expect.any(String), cause: 'not_found' })
-      expect(run.captureLaunches.map(({ surface }) => surface.commit)).toEqual([head, base, secondHead, base])
+      expect(run.captureLaunches.map(({ surface }) => checkedOutSurface(surface).commit)).toEqual([
+        head,
+        base,
+        secondHead,
+        base
+      ])
     }))
 
   test('keeps a blocker open while a later Look cannot see it', () =>
@@ -542,7 +552,7 @@ describe("Look in Build's rally", () => {
           surfaces: [{ name: 'web' }]
         }
       ])
-      expect(run.captureLaunches.map(({ step, surface }) => [step, surface.commit])).toEqual([
+      expect(run.captureLaunches.map(({ step, surface }) => [step, checkedOutSurface(surface).commit])).toEqual([
         [`${first}/head`, head],
         [`${first}/base`, base]
       ])
@@ -603,7 +613,7 @@ describe("Look in Build's rally", () => {
       const launch = accepted.run.agentLaunches.find(({ step }) => step === rebuttalStep)
       const reusedPairs = acceptedOutput.look?.[0]?.pairs ?? []
 
-      expect(accepted.run.captureLaunches.map(({ surface }) => surface.commit)).toEqual([head, base])
+      expect(accepted.run.captureLaunches.map(({ surface }) => checkedOutSurface(surface).commit)).toEqual([head, base])
       expect(launch).toBeDefined()
       expect(launch?.surfaces).toBeUndefined()
       expect(launch?.prompt).toContain(`git diff ${head} ${secondHead}`)
@@ -623,7 +633,7 @@ describe("Look in Build's rally", () => {
       const rejected = yield* runWith(false, [{ findingId, accepted: true }])
       const rejectedOutput = outputOf(rejected.run)
 
-      expect(rejected.run.captureLaunches.map(({ surface }) => surface.commit)).toEqual([head, base])
+      expect(rejected.run.captureLaunches.map(({ surface }) => checkedOutSurface(surface).commit)).toEqual([head, base])
       expect(rejectedOutput).toMatchObject({ settled: false, rounds: 2 })
       expect(rejectedOutput.findings?.map(({ id, severity }) => [id, severity])).toEqual([[findingId, 'major']])
     }))
@@ -649,7 +659,7 @@ describe("Look in Build's rally", () => {
           surfaces: [{ name: 'web' }]
         }
       ])
-      expect(run.captureLaunches.map(({ step, surface }) => [step, surface.commit])).toEqual([
+      expect(run.captureLaunches.map(({ step, surface }) => [step, checkedOutSurface(surface).commit])).toEqual([
         [`${first}/head`, head],
         [`${first}/base`, base],
         ['rallied/reviewed#2/surfaceLooked[web]/head', secondHead],
@@ -709,7 +719,9 @@ describe("Look in Build's rally", () => {
 
       const output = outputOf(run)
 
-      expect(run.captureLaunches.map(({ step, surface }) => [step, surface.name, surface.commit])).toEqual([
+      expect(
+        run.captureLaunches.map(({ step, surface }) => [step, surface.name, checkedOutSurface(surface).commit])
+      ).toEqual([
         [`${first}/head`, 'web', head],
         [`${first}/base`, 'web', base],
         ['rallied/reviewed#2/surfaceLooked[admin]/head', 'admin', secondHead],

@@ -13320,6 +13320,49 @@ true
 "type": "object",
 "properties": {
 "surface": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"address"
+]
+},
+"name": {
+"type": "string",
+"minLength": 1,
+"maxLength": 200
+},
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"baseCommit": {
+"type": "string",
+"pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+},
+"definitionDigest": {
+"type": "string",
+"pattern": "^[0-9a-f]{64}$"
+},
+"url": {
+"type": "string",
+"maxLength": 2048
+}
+},
+"required": [
+"kind",
+"name",
+"repoBindingId",
+"baseCommit",
+"definitionDigest",
+"url"
+],
+"additionalProperties": false
+},
+{
 "type": "object",
 "properties": {
 "name": {
@@ -13352,6 +13395,8 @@ true
 "commit"
 ],
 "additionalProperties": false
+}
+]
 },
 "targets": {
 "type": "array",
@@ -42263,6 +42308,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -42411,6 +42457,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",
@@ -42678,6 +42725,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -42826,6 +42874,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",
@@ -68006,6 +68055,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -68154,6 +68204,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",
@@ -68421,6 +68472,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -68569,6 +68621,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",
@@ -108559,6 +108612,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -108707,6 +108761,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",
@@ -109045,6 +109100,7 @@ true
 "InvalidDeliveryGrant",
 "InvalidPlannedVersion",
 "InvalidPushKeys",
+"InvalidSurfaceAddress",
 "InvalidTaskQuery",
 "JoiningStopped",
 "JournalWriteFailed",
@@ -109193,6 +109249,7 @@ true
 "SurfaceServiceUnavailable",
 "SurfaceSettingInvalid",
 "SurfaceUpFailed",
+"SurfaceWithoutCapture",
 "TagTaken",
 "TargetDateMoveRefused",
 "TargetUnreadable",

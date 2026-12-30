@@ -551,13 +551,17 @@ export { TagVersions, versions } from './versions'
 export { compare, ComparedChange, ComparedSide, Comparison, isLevel } from './compare'
 
 export {
+  AddressRef,
   changedSurfaces,
   deletedFiles,
   DescribedSurface,
   DescribedSurfaces,
+  InvalidSurfaceAddress,
   surface,
+  surfaceAddress,
   SurfaceRef,
   surfaces,
+  SurfaceWithoutCapture,
   UnknownSurface,
   UnpinnedSurface
 } from './surfaces'
