@@ -13117,6 +13117,45 @@ true
 "enum": [
 "interrupted"
 ]
+},
+"reason": {
+"type": "string",
+"enum": [
+"out_of_memory"
+]
+},
+"images": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"pattern": "^[a-z0-9.:-]+$",
+"maxLength": 260
+},
+"repository": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*(?:\\\\/[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*)*$",
+"maxLength": 255
+},
+"tag": {
+"type": "string",
+"pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"
+},
+"digest": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+}
+},
+"required": [
+"host",
+"repository",
+"digest"
+],
+"additionalProperties": false
+},
+"maxItems": 200
 }
 },
 "required": [
@@ -16974,6 +17013,45 @@ true
 "enum": [
 "interrupted"
 ]
+},
+"reason": {
+"type": "string",
+"enum": [
+"out_of_memory"
+]
+},
+"images": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"pattern": "^[a-z0-9.:-]+$",
+"maxLength": 260
+},
+"repository": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*(?:\\\\/[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*)*$",
+"maxLength": 255
+},
+"tag": {
+"type": "string",
+"pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"
+},
+"digest": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+}
+},
+"required": [
+"host",
+"repository",
+"digest"
+],
+"additionalProperties": false
+},
+"maxItems": 200
 }
 },
 "required": [
@@ -17512,8 +17590,100 @@ false
 "NoChecks",
 "DeployRefused",
 "DeployNotApproved",
+"out_of_memory",
 "DeliveryGrantRequired"
 ]
+},
+"outOfMemory": {
+"type": "object",
+"properties": {
+"work": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"check"
+]
+},
+"check": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"check"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent",
+"setup",
+"measure",
+"command",
+"after_merge",
+"program",
+"preparation"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+}
+]
+},
+"memoryMib": {
+"type": "number",
+"minimum": 0
+},
+"images": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"pattern": "^[a-z0-9.:-]+$",
+"maxLength": 260
+},
+"repository": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*(?:\\\\/[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*)*$",
+"maxLength": 255
+},
+"tag": {
+"type": "string",
+"pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"
+},
+"digest": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+}
+},
+"required": [
+"host",
+"repository",
+"digest"
+],
+"additionalProperties": false
+},
+"maxItems": 200
+}
+},
+"required": [
+"work",
+"memoryMib"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -35207,6 +35377,7 @@ true
 "CheckEnvironmentLost",
 "CheckFailed",
 "CheckPostgresUnavailable",
+"CheckRanOutOfMemory",
 "CheckStalled",
 "CheckoutFileUnread",
 "CheckpointBehindBranch",
@@ -35600,6 +35771,7 @@ true
 "CheckEnvironmentLost",
 "CheckFailed",
 "CheckPostgresUnavailable",
+"CheckRanOutOfMemory",
 "CheckStalled",
 "CheckoutFileUnread",
 "CheckpointBehindBranch",
@@ -41972,6 +42144,10 @@ false
 }
 },
 "additionalProperties": false
+},
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
 },
 "measure": {
 "type": "boolean"
@@ -52418,6 +52594,10 @@ null
 },
 "additionalProperties": false
 },
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
+},
 "measure": {
 "type": "boolean"
 },
@@ -53780,6 +53960,10 @@ null
 }
 },
 "additionalProperties": false
+},
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
 },
 "measure": {
 "type": "boolean"
@@ -57277,6 +57461,7 @@ true
 "CheckEnvironmentLost",
 "CheckFailed",
 "CheckPostgresUnavailable",
+"CheckRanOutOfMemory",
 "CheckStalled",
 "CheckoutFileUnread",
 "CheckpointBehindBranch",
@@ -57670,6 +57855,7 @@ true
 "CheckEnvironmentLost",
 "CheckFailed",
 "CheckPostgresUnavailable",
+"CheckRanOutOfMemory",
 "CheckStalled",
 "CheckoutFileUnread",
 "CheckpointBehindBranch",
@@ -58898,6 +59084,10 @@ true
 }
 },
 "additionalProperties": false
+},
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
 },
 "measure": {
 "type": "boolean"
@@ -70327,6 +70517,10 @@ true
 }
 },
 "additionalProperties": false
+},
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
 },
 "measure": {
 "type": "boolean"
@@ -88947,6 +89141,7 @@ false
 "CheckEnvironmentLost",
 "CheckFailed",
 "CheckPostgresUnavailable",
+"CheckRanOutOfMemory",
 "CheckStalled",
 "CheckoutFileUnread",
 "CheckpointBehindBranch",
@@ -89411,6 +89606,7 @@ false
 "CheckEnvironmentLost",
 "CheckFailed",
 "CheckPostgresUnavailable",
+"CheckRanOutOfMemory",
 "CheckStalled",
 "CheckoutFileUnread",
 "CheckpointBehindBranch",
@@ -91611,6 +91807,10 @@ false
 }
 },
 "additionalProperties": false
+},
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
 },
 "measure": {
 "type": "boolean"
@@ -97150,6 +97350,10 @@ false
 },
 "additionalProperties": false
 },
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
+},
 "measure": {
 "type": "boolean"
 },
@@ -98064,6 +98268,10 @@ false
 }
 },
 "additionalProperties": false
+},
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
 },
 "measure": {
 "type": "boolean"
@@ -99981,6 +100189,7 @@ true
 "NoChecks",
 "DeployRefused",
 "DeployNotApproved",
+"out_of_memory",
 "DeliveryGrantRequired"
 ]
 },
@@ -105678,6 +105887,10 @@ true
 }
 },
 "additionalProperties": false
+},
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
 },
 "measure": {
 "type": "boolean"
@@ -116130,6 +116343,10 @@ null
 }
 },
 "additionalProperties": false
+},
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
 },
 "measure": {
 "type": "boolean"
@@ -145186,6 +145403,10 @@ true
 },
 "additionalProperties": false
 },
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
+},
 "measure": {
 "type": "boolean"
 },
@@ -146954,6 +147175,10 @@ null
 }
 },
 "additionalProperties": false
+},
+"environmentMemoryMib": {
+"type": "number",
+"minimum": 0
 },
 "measure": {
 "type": "boolean"

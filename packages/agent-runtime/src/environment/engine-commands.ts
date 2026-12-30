@@ -15,6 +15,19 @@ const processIdentity = `identity() {
 }`
 
 /**
+ * `kernel_log` prints the kernel's log, also in an image without `dmesg`. `ran_out_of_memory` prints the last process
+ * the kernel ended because the whole VM had no memory left, and `memory_mark` marks what ended a command of directory $1
+ * that failed when that is another than as it began. The kernel words a kill at a container's own limit differently.
+ */
+const outOfMemory = `kernel_log() { dmesg || dd if=/dev/kmsg iflag=nonblock bs=8192; }
+ran_out_of_memory() { { kernel_log | grep 'Out of memory: Killed process' | tail -n 1; } 2>/dev/null; }
+memory_mark() {
+  [ -e "$1/memory" ] || return 0
+  last=$(ran_out_of_memory)
+  [ -z "$last" ] || [ "$last" = "$(cat "$1/memory")" ] || echo ':out_of_memory'
+}`
+
+/**
  * Runs the command after its directory, its note and its working directory. It keeps in the directory when it began, its
  * output and, once it has ended, when that was, its exit code and how long its output was then. The traps keep it alive
  * through a signal to its whole group; the command does not inherit them, as it would an ignored signal. The programs
@@ -22,11 +35,13 @@ const processIdentity = `identity() {
  */
 const wrapper = `${processIdentity}
 ${uptime}
+${outOfMemory}
 d=$1 note=$2 w=$3
 shift 3
 mkdir "$d/started" 2>/dev/null || exit 0
 trap : HUP INT QUIT TERM USR1 USR2
 : >"$d/output"
+ran_out_of_memory >"$d/memory"
 uptime >"$d/began"
 [ -z "$note" ] || echo "$d $note" >>${notedCommands}
 identity $$ >"$d/id.new" && mv "$d/id.new" "$d/id"
@@ -34,6 +49,7 @@ identity $$ >"$d/id.new" && mv "$d/id.new" "$d/id"
 s=$?
 trap '' HUP INT QUIT TERM USR1 USR2
 uptime >"$d/ended"
+[ "$s" = 0 ] || s=$s$(memory_mark "$d")
 echo "$s $(wc -c <"$d/output")" >"$d/exit.new" && mv "$d/exit.new" "$d/exit"`
 
 /**
@@ -64,6 +80,7 @@ const blocksPerRead = 64
  * files, or their content, so a command without them was cut off with it.
  */
 const progress = `${processIdentity}
+${outOfMemory}
 progress() {
   [ -e "$1/output" ] || { echo 'killed 0'; return; }
   s=
@@ -72,7 +89,7 @@ progress() {
     if [ "$(identity "\${id%% *}")" = "$id" ]; then
       s=running
     elif [ ! -s "$1/exit" ]; then
-      s=killed
+      s=killed$(memory_mark "$1")
     fi
   fi
   if [ -n "$s" ]; then echo "$s $(wc -c <"$1/output")"; else cat "$1/exit"; fi
@@ -168,15 +185,17 @@ const commandExit = (exitCode: number): CommandExit => {
  * or the end of the VM, ends a wrapper before it has written its command's exit code.
  */
 export const commandProgress = (said: string) => {
-  const found = /^(running|killed|\d+) +(\d+)$/u.exec(said.trim())
+  const found = /^(running|killed|\d+)(:out_of_memory)? +(\d+)$/u.exec(said.trim())
 
   if (found === null) return undefined
 
-  const [, ended, size] = found
+  const [, ended, ranOut, size] = found
 
   if (ended === 'running') return { size: Number(size) }
 
-  return { size: Number(size), exit: ended === 'killed' ? cutOff : commandExit(Number(ended)) }
+  const exit = ended === 'killed' ? cutOff : commandExit(Number(ended))
+
+  return { size: Number(size), exit: ranOut === undefined ? exit : { ...exit, outOfMemory: true as const } }
 }
 
 /** The commands `listCommands` printed; undefined when it makes no sense. */

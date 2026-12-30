@@ -216,6 +216,13 @@ describe('the real-VM tests', () => {
     expect(many.flat().flatMap(files => files.split(' '))).toHaveLength(names.length + 30)
   })
 
+  test('fill the last step of a job before a new file opens another', () => {
+    const files = ['lint', 'harness-agents']
+
+    expect(realVmJobsOf([...files, 'one-more'])).toEqual([[...files, 'one-more']])
+    expect(realVmJobsOf([...files, 'one-more', 'another'])).toEqual([[...files, 'another'], ['one-more']])
+  })
+
   test('have no command for a file that is gone', () => {
     const names = realVmJobs.flat().flatMap(files => files.split(' '))
 
