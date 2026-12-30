@@ -215,6 +215,31 @@ describe('kitman run', () => {
     )
   )
 
+  it.live('starts a Run in the sandbox --sandbox names, and takes no other', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'POST /v1/runs/start': () => Response.json({ run, inferred: { trackerKeys: [] } })
+        })
+
+        yield* kitman(['run', 'start', 'build', 'x'], api.fetch)
+        yield* kitman(['run', 'start', 'build', 'x', '--sandbox', 'vm'], api.fetch)
+        yield* kitman(['run', 'start', 'build', 'x', '--sandbox', 'current'], api.fetch)
+
+        expect(api.requests.map(request => request.body)).toEqual([
+          expect.not.objectContaining({ sandbox: expect.anything() }),
+          expect.objectContaining({ sandbox: 'vm' }),
+          expect.objectContaining({ sandbox: 'current' })
+        ])
+        expect(yield* failureMessage(kitman(['run', 'start', 'build', 'x', '--sandbox', 'host'], api.fetch))).toContain(
+          '--sandbox is vm or current'
+        )
+      })
+    )
+  )
+
   it.live('asks to override blockers only with the flag', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -1495,6 +1520,70 @@ describe('kitman run show display', () => {
         yield* kitman(['run', 'show', 'run-1'], api.fetch)
 
         expect(yield* logged).toContain(['Run run-1: Failed · Retried', 'Now: verify:2 failed: test'].join('\n'))
+      })
+    )
+  )
+
+  it.live('says which sandbox the Run was started in, and which each Step used', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const startedAt = '2026-10-09T00:00:00.000Z'
+        const ended = { status: 'succeeded', startedAt, attempts: [] }
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/intent': noIntent,
+          'GET /v1/runs/run-1/drift': noDrift,
+          'GET /v1/runs/run-1/overview': () =>
+            Response.json({
+              run: { ...run, sandbox: 'vm' },
+              display: { state: 'running', retried: false },
+              header: { loopTitle: 'Build' },
+              graph: {
+                columns: [
+                  [
+                    {
+                      ...ended,
+                      id: 'agent_work/implement',
+                      name: 'implement',
+                      kind: 'agent',
+                      agent: { id: 'implementer', sandbox: 'vm' }
+                    }
+                  ],
+                  [{ ...ended, id: 'verify/verify', name: 'verify', kind: 'check', sandbox: 'vm' }],
+                  [
+                    {
+                      ...ended,
+                      id: 'agent_work/review',
+                      name: 'review',
+                      kind: 'agent',
+                      agent: { id: 'reviewer', sandbox: 'docker' }
+                    }
+                  ]
+                ],
+                needs: []
+              },
+              steps: [],
+              questions: [],
+              children: [],
+              activities: [],
+              artifacts: [],
+              findings: [],
+              events: [],
+              evidence: [],
+              steers: [],
+              waiting: [],
+              closures: []
+            })
+        })
+
+        yield* kitman(['run', 'show', 'run-1'], api.fetch)
+
+        const shown = yield* logged
+        expect(shown).toContain('Started in: vm\n')
+        expect(shown).toContain('Ran in vm: implement, verify')
+        expect(shown).toContain('Ran in docker: review')
       })
     )
   )

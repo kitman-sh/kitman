@@ -49,6 +49,7 @@ import {
   type RefusedPush,
   type ReleasedDeploy,
   type RepositoryCheck,
+  type RunnerExecutionBackend,
   type SelectedCheck,
   testFilesCheck,
   wholeCheck,
@@ -4172,6 +4173,8 @@ export const verificationExecutor =
     readonly systemdScope?: VerificationSystemdOptions | undefined
     /** Where a check or deploy script on the host, other than a pipeline check, sends its Docker clients; the host's Docker by default. */
     readonly hostDocker?: HostDocker
+    /** Told once what the checks, command or measure of `work` run in, as the first of them starts. */
+    readonly startsIn?: (work: VerificationWorkUnit, backend: RunnerExecutionBackend) => Effect.Effect<void>
     /** Where the Runner keeps each Workspace's package cache, which its Verifications and agent Steps share. */
     readonly packageCacheDir?: string
     /** Watches a Verification that runs checks, and each check process it runs while that runs. */
@@ -4212,13 +4215,23 @@ export const verificationExecutor =
 
       const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work))
 
+      let toldStart = false
+
+      const tellStartIn = (backend: RunnerExecutionBackend) =>
+        Effect.suspend(() => {
+          if (toldStart) return Effect.void
+          toldStart = true
+
+          return input.startsIn?.(work, backend) ?? Effect.void
+        })
+
       // A check or command may also reach the hosts the base branch's Repository Profile names.
       const hostedRunner = (
         network: RepositoryNetwork,
         sandbox: RunnableSandbox | OpenedEnvironment | undefined,
         sharesPackages = true
-      ) =>
-        checkRunner(
+      ) => {
+        const runIn = checkRunner(
           withHosts(work, network),
           processes,
           sandbox,
@@ -4231,6 +4244,13 @@ export const verificationExecutor =
           sharesPackages ? packageCache : undefined,
           input.checksUnderWay
         )
+
+        return (checkout: string) => {
+          const run = runIn(checkout)
+
+          return (call: CheckCall) => Effect.andThen(tellStartIn(sandbox?.backend ?? 'host'), run(call))
+        }
+      }
 
       const snapshotsFor = (
         sandbox: EnvironmentSandbox,

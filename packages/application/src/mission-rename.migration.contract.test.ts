@@ -145,6 +145,9 @@ const heldRefusedPushesMigration = await Effect.runPromise(migrationNamed('held_
 /** Adds the Release column the Mission's delivery reads. */
 const missionDeliveryGrantsMigration = await Effect.runPromise(migrationNamed('mission_delivery_grants'))
 
+/** Adds the Run column every read and write of a Run names, and the Verification column a retry reads. */
+const runSandboxMigration = await Effect.runPromise(migrationNamed('run_sandbox'))
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -277,7 +280,8 @@ contract('the Mission rename migration', () => {
               runStartedByMigration,
               runRetriesMigration,
               projectPlatformMigration,
-              heldRefusedPushesMigration
+              heldRefusedPushesMigration,
+              runSandboxMigration
             ],
             name => migrations.apply(name)
           )
@@ -351,7 +355,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes, project platforms, the Runners Deploy Targets name, a deploy's need of an SSH agent and Runner logins. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes, project platforms, the Runners Deploy Targets name, a deploy's need of an SSH agent, Runner logins and Run sandboxes. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
@@ -370,7 +374,8 @@ contract('the Mission rename runbook', () => {
     deployNeedsSshAgentMigration,
     unrecordedLeasesMigration,
     unrecordedClaimsMigration,
-    runnerLoginsMigration
+    runnerLoginsMigration,
+    runSandboxMigration
   ]
 
   const check = run(missionCutoverCheck([]))

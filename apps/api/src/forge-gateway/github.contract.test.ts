@@ -770,6 +770,35 @@ describe('GitHub raw calls the forges gateway makes', () => {
     })
   )
 
+  it.effect('takes a ChangeRequest out of the merge queue and reads the order of what is in it', () =>
+    Effect.gen(function* () {
+      const target = { number: '136', nodeId: 'PR_kwDOVCTdtM8AAAABJCMFHg', targetBranch: 'main', sourceSha: head }
+
+      const order = (mergeQueue: Exclude<Parameters<typeof documented>[3], undefined>) =>
+        documented('POST', 'https://api.github.com/graphql', 200, { data: { repository: { mergeQueue } } })
+
+      const { client: github, sent } = client(fixtures, [
+        documented('POST', 'https://api.github.com/graphql', 200, {
+          data: { dequeuePullRequest: { mergeQueueEntry: { id: 'MQE_1' } } }
+        }),
+        order({
+          entries: {
+            nodes: [
+              { position: 2, pullRequest: { number: 136 } },
+              { position: 1, pullRequest: { number: 135 } }
+            ]
+          }
+        }),
+        order(null)
+      ])
+
+      yield* github.dequeueMerge(target)
+      expect(sent[0]?.body).toMatchObject({ variables: { pullRequestId: target.nodeId } })
+      expect(yield* github.queueOrder('main')).toEqual(['135', '136'])
+      expect(yield* github.queueOrder('release/1.x')).toBeUndefined()
+    })
+  )
+
   it.effect('reads the rulesets that apply to a repository', () =>
     Effect.gen(function* () {
       const ruleset = {

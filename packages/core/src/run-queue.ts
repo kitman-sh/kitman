@@ -1,4 +1,5 @@
 import type { BuildArchitecture } from './build-platform'
+import type { RunSandbox } from './execution-backend'
 import type { ProviderSignIn } from './runner-eligibility'
 import { toDate, toIso } from './time'
 import { projectPlatformNames, type ProjectPlatform } from './project-platform'
@@ -298,6 +299,9 @@ export type RunnerCapability =
   | 'applyChange'
   | 'finishedWork'
 
+/** What keeps work from ever running in `vm`: its Agent's own sandbox, its login or its project. */
+export type BarredFromVm = 'docker_agent' | 'subscription_login' | 'macos_project'
+
 /** Why an online Runner that reaches a Work Unit cannot run it. */
 export type RunnerLack =
   /** Its kitman is from before the capability. */
@@ -320,6 +324,15 @@ export type RunnerLack =
       readonly subscriptions?: readonly string[]
     }
   | { readonly kind: 'sandbox'; readonly sandbox: string }
+  /** It does not run `work` where a person had the Run work, or none of `harnesses` there. */
+  | {
+      readonly kind: 'run_sandbox'
+      readonly sandbox: RunSandbox
+      readonly work: 'agents' | 'checks'
+      readonly harnesses?: readonly string[]
+    }
+  /** The Run was started in `vm`, where `barredBy` keeps this work from ever running. */
+  | { readonly kind: 'never_in_vm'; readonly barredBy: BarredFromVm }
   /** It gives an Environment no more memory than the work ran out of. */
   | { readonly kind: 'memory'; readonly ranOutAtMib: number }
   /** The Loop opens the network, and the Runner runs its programs in `vm`. */
@@ -402,6 +415,26 @@ const harnessLackWords = ({
   return words.length === 0 ? 'has no default Harness' : listed(words)
 }
 
+const barredFromVmWords: Record<BarredFromVm, string> = {
+  docker_agent: 'its Agent requires docker',
+  subscription_login: 'it signs in with a Claude subscription',
+  macos_project: 'its project needs macOS'
+}
+
+const runSandboxWords: Record<RunSandbox, string> = { vm: 'in vm', current: 'outside vm' }
+
+const runSandboxLackWords = ({
+  sandbox,
+  work,
+  harnesses = []
+}: Extract<RunnerLack, { readonly kind: 'run_sandbox' }>) => {
+  const where = `${runSandboxWords[sandbox]}, where the Run was started`
+
+  return harnesses.length === 0
+    ? `cannot run one Run's ${work} ${where}`
+    : `starts no agent on ${harnesses.join(' or ')} ${where}`
+}
+
 /** An amount of memory as people read it. */
 export const inGib = (memoryMib: number) => `${Number((memoryMib / 1024).toFixed(1))} GiB`
 
@@ -419,6 +452,10 @@ const lackWords = (runner: LackingRunner) => {
       return harnessLackWords(runner.lack)
     case 'sandbox':
       return `has no ${runner.lack.sandbox} sandbox`
+    case 'run_sandbox':
+      return runSandboxLackWords(runner.lack)
+    case 'never_in_vm':
+      return `cannot run it in vm, where the Run was started: ${barredFromVmWords[runner.lack.barredBy]}`
     case 'memory':
       return `gives an Environment no more than the ${inGib(runner.lack.ranOutAtMib)} of memory it ran out of`
     case 'open_network_in_vm':
