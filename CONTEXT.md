@@ -1045,6 +1045,12 @@ A Runner runs Loop programs, agent StepAttempts through its Agent Backend, and v
 
 Something wrong with a Runner that only a person can fix, such as a refused credential or a missing sandbox, with the one command or action that fixes it. A Runner reports its open Runner Problems on heartbeat, and Kitman records those it sees itself. A Runner Problem that opens notifies the Runner's owner, or the Workspace admins for a shared Runner; a Runner merely going offline is not one.
 
+## Runner Login
+
+The subscription login a personal [Runner](#runner)'s owner put on it with `kitman runner login add`, after accepting what that risks. The login is in a file on the Runner's machine that only its user reads, and never reaches Kitman, which records that the Runner has one, its kind (`setup_token`, made for scripts, or `normal`) and when the owner accepted. Only the owner, in person, adds or removes it; the record ends when the Runner changes owner or stops being personal. A shared Runner takes API keys instead. Kitman does not renew it, and no Step uses it yet.
+
+_Avoid_: credential, which is a Runner's own towards Kitman; Secret, which Kitman keeps
+
 ## Runner Priority
 
 How readily a Runner's work gives way to the rest of its machine: `normal`, or `background`, which runs it only on CPU nothing else on the machine wants, and still on every core while the machine is idle. It is one of the Runner's settings, and covers the work it is already running.
