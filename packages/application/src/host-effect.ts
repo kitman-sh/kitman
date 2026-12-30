@@ -168,6 +168,8 @@ export type RunChangeRequests = {
   }) => Effect.Effect<{ readonly head: string; readonly pipelines: number }, Error>
   /** The head of `branch`, null when it does not exist. */
   readonly branchHead: (input: { readonly branch: string }) => Effect.Effect<string | null, Error>
+  /** Deletes `branch`; false when there is none. */
+  readonly deleteBranch: (input: { readonly branch: string }) => Effect.Effect<boolean, Error>
   /** The parents of the commit `revision`, the first parent first. */
   readonly parents: (input: { readonly revision: string }) => Effect.Effect<readonly string[], Error>
   /** Whether `ancestor` is `revision` or one of its ancestors. */
@@ -674,6 +676,11 @@ export class HostEffects extends Context.Service<
       lease: ProgramLease,
       request: { readonly step: string; readonly number: string; readonly head: string; readonly note: string }
     ) => Effect.Effect<{ readonly closed: boolean; readonly head?: string }, Error>
+    /** Deletes the Run's own branch, and tells its Delivery Owner `reason`. */
+    readonly discardBranch: (
+      lease: ProgramLease,
+      request: { readonly step: string; readonly reason: string }
+    ) => Effect.Effect<{ readonly deleted: boolean }, Error>
     /** Runs the failed jobs of the ChangeRequest's head pipeline, or of the newest pipeline of `ref`, again. */
     readonly rerunPipeline: (
       lease: ProgramLease,
@@ -2362,6 +2369,15 @@ export const HostEffectsLive = Layer.effect(
 
           return { closed: closing.status === 'closed' }
         }).pipe(waitingOnForge('close')),
+      discardBranch: (lease, { reason }) =>
+        Effect.gen(function* () {
+          const { repository, branch } = yield* programs.discardTarget(lease)
+          const deleted = yield* (yield* forges.changeRequests(repository)).deleteBranch({ branch })
+
+          yield* programs.changeDiscarded(lease, reason)
+
+          return { deleted }
+        }).pipe(waitingOnForge('branch delete')),
       // ponytail: a lost answer reruns the failed jobs again on retry; a ledger entry if that ever matters.
       rerunPipeline: (lease, { changeRequestId, ref, all }) =>
         Effect.gen(function* () {

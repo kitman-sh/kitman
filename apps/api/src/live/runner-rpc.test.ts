@@ -835,6 +835,12 @@ describe('Runner RPC group', () => {
             answer: { closed: true },
             result: { closed: true }
           },
+          discardBranch: {
+            request: { reason: 'It changed more' },
+            reaches: ['discardBranch', { step: 's', reason: 'It changed more' }],
+            answer: { deleted: true },
+            result: { deleted: true }
+          },
           branchPipeline: {
             request: { branch: 'kitman/train/main', requiredBy: 'main' },
             reaches: ['branchPipeline', { branch: 'kitman/train/main', requiredBy: 'main' }],

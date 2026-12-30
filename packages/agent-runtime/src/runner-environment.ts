@@ -8,11 +8,20 @@ import type { HeldBack } from './verification-executor'
 
 type Verified = Pick<VerificationWorkUnit, 'id' | 'resourceClass'>
 
-/** A Work Unit's kind as its Runner process counts it: a `resolveRevisions` Step runs no check, so it is no Verification. */
+/**
+ * A Work Unit's kind as its Runner process counts it: a `resolveRevisions` or `profileChange` Step runs no check, so it
+ * is no Verification.
+ */
 export type RunningKind = WorkUnit['kind'] | 'resolve'
 
-export const runningKindOf = (work: { readonly kind: WorkUnit['kind']; readonly resolve?: unknown }): RunningKind =>
-  work.kind === 'verification' && work.resolve !== undefined ? 'resolve' : work.kind
+export const runningKindOf = (work: {
+  readonly kind: WorkUnit['kind']
+  readonly resolve?: unknown
+  readonly profileChange?: unknown
+}): RunningKind =>
+  work.kind === 'verification' && (work.resolve !== undefined || work.profileChange !== undefined)
+    ? 'resolve'
+    : work.kind
 
 /** What a Runner process runs now of one Work Unit. */
 export type RunningWork = { readonly kind: RunningKind; readonly resourceClass: ResourceClass }

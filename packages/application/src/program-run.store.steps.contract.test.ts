@@ -29,7 +29,9 @@ import {
   questions,
   runFiles,
   runnerHarnessHolds,
+  runnerLosses,
   runners,
+  runJournalClocks,
   runs,
   stepAttempts,
   storageDisposals,
@@ -38,7 +40,7 @@ import {
   workSessionUpdates,
   workUnits
 } from '@kitman/db'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { seedTask } from '@kitman/db/test-tasks'
 import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
@@ -51,7 +53,7 @@ import {
 } from './program-run.store'
 import { maxUnrecordedLeases } from './program-run/shared'
 import { launchedColumns } from './run-displays'
-import { failedRunner, lossesLimit, recordLoss } from './program-run/lost-runners'
+import { failedRunner, lossesLimit, lostEnvironment, recordLoss } from './program-run/lost-runners'
 import { RunService } from './run.service'
 import { ObjectStorage } from './object-storage'
 import { RunFileStore } from './run-file.store'
@@ -1070,7 +1072,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     Effect.gen(function* () {
       const admitted = yield* run(admit())
       const lease = leaseOf(yield* run(claimRun(admitted.id)))
-      const firesAt = toDate(wallClockMillis() + 500)
+      const firesAt = toDate(wallClockMillis() + 600_000)
 
       yield* run(
         withStore(store => store.scheduleClock(lease, { name: 'nap', deferredName: 'DurableClock/nap', firesAt }))
@@ -1081,7 +1083,15 @@ contract('ProgramRunStore journal against Postgres', () => {
         { kind: 'clock', name: 'nap', firesAt: firesAt.toISOString() }
       ])
 
-      yield* Effect.sleep('600 millis')
+      // Its time comes only now, however long the steps before took.
+      yield* run(
+        withDb(db =>
+          db
+            .update(runJournalClocks)
+            .set({ firesAt: toDate(wallClockMillis() - 1) })
+            .where(eq(runJournalClocks.runId, admitted.id))
+        )
+      )
       yield* run(withStore(store => store.fireDueClocks()))
 
       // Another test process firing due clocks may hold this one (SKIP LOCKED); wait for whichever fired it to commit.
@@ -1134,7 +1144,7 @@ contract('ProgramRunStore journal against Postgres', () => {
             agentId: 'agent-implementer',
             prompt: 'Do errand',
             outputSchema: { type: 'object' },
-            timeoutMillis: 300
+            timeoutMillis: 600_000
           })
         )
       )
@@ -1144,7 +1154,19 @@ contract('ProgramRunStore journal against Postgres', () => {
       const claimed = yield* run(claimStepOf(admitted.id))
 
       expect(claimed.attempt.id).toBe(launched.stepAttemptId)
-      yield* Effect.sleep('400 millis')
+
+      // Its budget ends only now, however long the claim took.
+      const reached = yield* run(
+        withDb(db =>
+          db
+            .update(stepAttempts)
+            .set({ deadlineAt: toDate(wallClockMillis() - 1) })
+            .where(and(eq(stepAttempts.id, launched.stepAttemptId), isNotNull(stepAttempts.deadlineAt)))
+            .returning({ id: stepAttempts.id })
+        )
+      )
+
+      expect(reached).toHaveLength(1)
       yield* run(withStore(store => store.fireDueClocks()))
 
       // Another test process firing due clocks may hold this one (SKIP LOCKED); wait for whichever fired it to commit.
@@ -2486,6 +2508,61 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  it.live('tells the Runner’s people once in a Run that its login was found in it', () =>
+    Effect.gen(function* () {
+      const secret = `${id}-login-secret`
+      const personal = `${runnerId}-personal`
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+      yield* run(launchStep(lease, 'build'))
+      yield* run(withStore(store => store.suspend(lease)))
+      const { attempt, unit } = yield* run(claimStepOf(admitted.id, { runner: personal }))
+
+      const update = (loginFound?: true) =>
+        RunService.use(
+          service =>
+            service.recordStepSessionUpdate?.({
+              attemptId: attempt.id,
+              credential: mintStepCredential(secret, {
+                stepAttemptId: attempt.id,
+                leaseId: unit.leaseId ?? '',
+                fencingToken: unit.fencingToken ?? ''
+              }),
+              secret,
+              kind: 'progress',
+              content: 'Working',
+              ...(loginFound === undefined ? undefined : { loginFound })
+            }) ?? Effect.die('SessionUpdates are not recorded')
+        )
+
+      const ofThisRun = and(
+        eq(notifications.subjectId, personal),
+        sql`${notifications.payloadJson}->>'problem' like ${`%${admitted.id}%`}`
+      )
+
+      const told = run(
+        withDb(db =>
+          db
+            .select({ recipient: notifications.recipientUserId, payload: notifications.payloadJson })
+            .from(notifications)
+            .where(ofThisRun)
+        )
+      )
+
+      // The other tests count what the people of this Runner were told.
+      yield* Effect.addFinalizer(() => run(withDb(db => db.delete(notifications).where(ofThisRun))))
+
+      yield* run(update())
+      expect(yield* told).toEqual([])
+
+      yield* run(update(true))
+      yield* run(update(true))
+      expect(yield* told).toEqual([
+        { recipient: 'user-1', payload: expect.objectContaining({ fix: expect.stringMatching(/revoke/iu) }) }
+      ])
+    }).pipe(Effect.scoped)
+  )
+
   it.live(
     'tells a shared Runner’s owners and admins once a UTC day that it keeps losing Steps, not after one loss',
     () =>
@@ -2764,6 +2841,118 @@ contract('ProgramRunStore journal against Postgres', () => {
       expect(yield* run(RunFileStore.use(store => store.list(files, {})))).toEqual([])
       expect(yield* run(RunFileStore.use(store => store.count(files, {})))).toBe(0)
       expect(yield* failure(RunFileStore.use(store => store.urls(files, [file.id])))).toBe('not_found')
+    })
+  )
+
+  const lostItsEnvironment = {
+    reason: 'The Environment was lost: its VM ended: killed',
+    environmentLost: true
+  } as const
+
+  it.live('goes on with the same attempt on another Runner, from its checkpoint, once its Environment was lost', () =>
+    Effect.gen(function* () {
+      const first = yield* run(claimedBuild)
+      const bytes = yield* session('half of the work')
+      const file = yield* run(keepSession(first, bytes))
+      const ref = `refs/kitman/checkpoints/${first.run.id}/${first.attempt.id}`
+
+      yield* run(
+        withStore(store =>
+          store.recordCheckpoint(stepLease(first), {
+            ref,
+            revision: 'rev-1',
+            session: { harness: 'claude', id: 'session-1', name: 'session-1.jsonl', fileId: file.id }
+          })
+        )
+      )
+      // Handed in from the workspace that is lost, so the Step has to hand it in again.
+      yield* run(
+        withDb(db =>
+          db
+            .update(stepAttempts)
+            .set({ submittedOutputJson: { summary: 'drafted' } })
+            .where(eq(stepAttempts.id, first.attempt.id))
+        )
+      )
+      yield* run(withStore(store => store.releaseAgentStep(stepLease(first), undefined, undefined, lostItsEnvironment)))
+
+      const second = yield* run(claimStepOf(first.run.id, { runner: `${runnerId}-personal` }))
+
+      expect(second.attempt).toMatchObject({ id: first.attempt.id, attempt: 1, submittedOutputJson: null })
+      expect(yield* buildAttemptsOf(first.run.id)).toEqual([{ status: 'waiting', failure: null }])
+
+      const resumed = yield* run(withStore(store => store.resumePoint(stepLease(second))))
+
+      expect(resumed).toMatchObject({ ref, revision: 'rev-1', session: { id: 'session-1' } })
+      expect(yield* run(download(resumed?.session?.url ?? ''))).toEqual(bytes)
+      expect(
+        yield* run(
+          withDb(db =>
+            db
+              .select({ runnerId: runnerLosses.runnerId })
+              .from(runnerLosses)
+              .where(eq(runnerLosses.workUnitId, first.attempt.id))
+          )
+        )
+      ).toEqual([{ runnerId }])
+    })
+  )
+
+  it.live('fails a Step whose Environment is lost on three different Runners, and says why it was the last time', () =>
+    Effect.gen(function* () {
+      const first = yield* run(claimedBuild)
+      const runId = first.run.id
+
+      const loseEnvironment = (claimed: ClaimedAgentStep) =>
+        withStore(store => store.releaseAgentStep(stepLease(claimed), undefined, undefined, lostItsEnvironment))
+
+      yield* run(
+        withDb(db =>
+          db.insert(runnerLosses).values({
+            id: createId(),
+            runnerId: `${runnerId}-third`,
+            workspaceId,
+            runId,
+            deferredName: 'agent_work/build',
+            workUnitId: first.attempt.id,
+            lostAt: toDate(wallClockMillis() - 60_000)
+          })
+        )
+      )
+      yield* run(loseEnvironment(first))
+      yield* run(loseEnvironment(yield* run(claimStepOf(runId, { runner: `${runnerId}-personal` }))))
+
+      expect(yield* buildAttemptsOf(runId)).toEqual([
+        {
+          status: 'failed',
+          failure: `${lostEnvironment}, on 3 different Runners, so the Step may be what stops them. The last time: ${lostItsEnvironment.reason}`
+        }
+      ])
+    })
+  )
+
+  it.live('offers a Step whose Environment never opened again, however often, with no loss recorded', () =>
+    Effect.gen(function* () {
+      let claimed = yield* run(claimedBuild)
+
+      const {
+        run: { id: runId },
+        attempt
+      } = claimed
+
+      for (let release = 0; release < lossesLimit; release += 1) {
+        yield* run(
+          withStore(store =>
+            store.releaseAgentStep(stepLease(claimed), undefined, undefined, { reason: 'The Engine is away' })
+          )
+        )
+        claimed = yield* run(claimStepOf(runId))
+      }
+
+      expect(claimed.attempt).toMatchObject({ id: attempt.id, attempt: 1 })
+      expect(
+        yield* run(withDb(db => db.select().from(runnerLosses).where(eq(runnerLosses.workUnitId, attempt.id))))
+      ).toEqual([])
     })
   )
 

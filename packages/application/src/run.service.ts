@@ -7,6 +7,8 @@ import {
   createId,
   type LiveEventPayload,
   LiveEventTypes,
+  type NetworkHostRequest,
+  type NetworkHostRequested,
   type Run,
   type Question,
   type QuestionAdvice,
@@ -34,7 +36,8 @@ import {
   storableNeedsDecision,
   shownAnswerSchema,
   type VisionRecordPage,
-  type VisionRecordQuery
+  type VisionRecordQuery,
+  type StepSessionUpdate
 } from '@kitman/core'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -65,10 +68,13 @@ import { KitmanDb } from './db'
 import { lockEventWaits } from './event-waits'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { isJudgement } from './oversight'
+import { requestNetworkHostIn } from './network-host-requests'
 import type { RunFileScope } from './run-file.store'
 import { settleAgentStep, type Transaction } from './program-journal'
+import { tellOfFoundLogin } from './runner-people'
 import { humanOnlyClass } from './program-run/human-only'
-import { pmTurnLapseReason } from './program-run/pm-turn'
+import { startBudgetClock, stopBudgetClock } from './program-run/step-budget'
+import { endedPmTurnIfOpen, pmTurnLapseReason } from './program-run/pm-turn'
 import { isPmRunIn } from './pm-questions'
 import { stepWaitsOnQuestion } from './program-run/refused-push'
 import { announceQuestionWithPmTurnIn, attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
@@ -126,11 +132,13 @@ export interface RunServiceValue {
     input: StepCredentialInput & { readonly output: JsonObject }
   ) => Effect.Effect<StepOutputSubmissionResult, Error>
   /** A program agent Step's SessionUpdate, which a retry of the Step gets as handoff. */
-  readonly recordStepSessionUpdate?: (
-    input: StepCredentialInput & { readonly kind: string; readonly content: string }
-  ) => Effect.Effect<void, Error>
+  readonly recordStepSessionUpdate?: (input: StepCredentialInput & StepSessionUpdate) => Effect.Effect<void, Error>
   /** An agent's Question from its StepAttempt, put on the Run for a human to answer. */
   readonly askFromStep?: (input: StepCredentialInput & StepQuestion) => Effect.Effect<Question, Error>
+  /** Asks a person to let the agent's Environment reach a host, answering at once; the Step works on. */
+  readonly requestNetworkHost?: (
+    input: StepCredentialInput & NetworkHostRequest
+  ) => Effect.Effect<NetworkHostRequested, Error>
   /**
    * Records on the StepAttempt an operation the Kitman API refused it as needing a person or a wider grant, so a
    * Question it asks afterwards is human-only.
@@ -332,6 +340,15 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
           split: row.splitJson
         }),
     ...(row.deployFilesQuestionJson === null ? undefined : { deployFiles: row.deployFilesQuestionJson }),
+    ...(row.networkHost === null
+      ? undefined
+      : {
+          networkHost: {
+            host: row.networkHost,
+            ...(row.networkHostReason === null ? undefined : { reason: redactCredentials(row.networkHostReason) })
+          }
+        }),
+    ...(row.networkHostProposalJson === null ? undefined : { networkHostProposal: row.networkHostProposalJson }),
     ...(row.humanOnly ? { humanOnly: true } : undefined),
     ...(row.refusedOperation === null ? undefined : { refusedOperation: row.refusedOperation }),
     responderPolicy: row.responderPolicyJson,
@@ -557,19 +574,20 @@ export const RunServiceLive = Layer.effect(
         const endsStep =
           !personOnly && defaultValue === undefined && (yield* fullAuto(tx, run)) && !(yield* attended(tx, run))
 
+        // The attempt before its Run, the order settling it takes them in.
+        const [attempt] = yield* tx
+          .select()
+          .from(stepAttempts)
+          .where(eq(stepAttempts.id, row.id))
+          .for('update')
+          .limit(1)
+
+        if (attempt?.status !== 'waiting')
+          return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
+
         if (endsStep) {
           // Before the reason is clipped to fit, so a clipped Secret value still matches.
           const reason = unansweredQuestionReason(yield* withoutSecretsOf(run.id, input.prompt))
-
-          const [attempt] = yield* tx
-            .select()
-            .from(stepAttempts)
-            .where(eq(stepAttempts.id, row.id))
-            .for('update')
-            .limit(1)
-
-          if (attempt?.status !== 'waiting')
-            return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
 
           yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
         } else {
@@ -592,7 +610,7 @@ export const RunServiceLive = Layer.effect(
               status: 'cancelled',
               // A replacement that counts is the one interruption; otherwise the person asked stays counted.
               ...(interruptsForPm ? { askedByRunId: null } : undefined),
-              pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+              ...endedPmTurnIfOpen(now),
               resolvedAt: now,
               updatedAt: now
             })
@@ -616,7 +634,7 @@ export const RunServiceLive = Layer.effect(
             ...(split === undefined ? undefined : { splitJson: split }),
             ...(defaultValue === undefined ? undefined : { defaultValue }),
             ...(defaultAt === undefined ? undefined : { defaultAt }),
-            ...(endsStep ? { status: 'cancelled' as const, resolvedAt: now } : undefined),
+            ...(endsStep ? { status: 'cancelled' as const, createdAt: now, resolvedAt: now } : undefined),
             ...(interruptsForPm ? { askedByRunId: run.id } : undefined),
             responderPolicyJson: {
               eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],
@@ -628,6 +646,11 @@ export const RunServiceLive = Layer.effect(
         if (stored === undefined) return yield* new ApplicationNotFoundError('Question not found')
 
         if (endsStep) return questionFromRow(stored)
+        // This Question replaced any that had stopped the clock.
+        yield* stored.humanOnly
+          ? stopBudgetClock(tx, attempt, now)
+          : startBudgetClock(tx, attempt.id, now, { answered: false })
+
         const taken = yield* takeDueDefault(tx, stored, now)
 
         const askedRow = taken === undefined ? yield* announceQuestionWithPmTurnIn(tx, run, stored, now) : undefined
@@ -702,11 +725,12 @@ export const RunServiceLive = Layer.effect(
                 .update(questions)
                 .set({
                   status: 'cancelled',
-                  pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+                  ...endedPmTurnIfOpen(now),
                   resolvedAt: now,
                   updatedAt: now
                 })
                 .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
+              yield* startBudgetClock(tx, row.id, now, { answered: false })
             } else yield* settleAgentStep(tx, row, { status: 'completed', output }, now)
 
             return { status: 'accepted' } as const
@@ -991,6 +1015,14 @@ export const RunServiceLive = Layer.effect(
             })
           )
         }).pipe(noticed),
+      requestNetworkHost: ({ host, reason, ...credentialed }) =>
+        Effect.gen(function* () {
+          const row = yield* runningAttempt(credentialed)
+          const request = { host, reason: yield* withoutSecretsOf(row.runId, reason) }
+          const now = yield* currentDate
+
+          return yield* db.transaction(tx => requestNetworkHostIn(tx, row, request, now))
+        }).pipe(noticed),
       recordStepRefusal: input =>
         Effect.gen(function* () {
           const row = yield* credentialedAttempt(input)
@@ -1029,6 +1061,9 @@ export const RunServiceLive = Layer.effect(
                 content: input.content,
                 createdAt
               })
+
+              if (input.loginFound === true) yield* noticed(tellOfFoundLogin(tx, row))
+
               yield* announceSessionUpdate(row, createdAt)
             })
           )

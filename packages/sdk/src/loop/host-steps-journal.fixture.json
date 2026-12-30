@@ -114,6 +114,12 @@
           "closed": true
         }
       },
+      "discard_branch/discarded/1": {
+        "_tag": "Success",
+        "value": {
+          "deleted": true
+        }
+      },
       "branch_pipeline/branchChecks/1": {
         "_tag": "Success",
         "value": {
@@ -803,6 +809,9 @@
     "closed": {
       "closed": true
     },
+    "discarded": {
+      "deleted": true
+    },
     "branchChecks": {
       "head": "branch-head",
       "status": "none",
@@ -1351,6 +1360,14 @@
       "status": "succeeded",
       "result": {
         "closed": true
+      }
+    },
+    {
+      "name": "discarded",
+      "kind": "discard_branch",
+      "status": "succeeded",
+      "result": {
+        "deleted": true
       }
     },
     {

@@ -18,7 +18,8 @@ export default defineConfig({
             }
           ]
         },
-        test: { name: 'unit', exclude: ['**/node_modules/**', mounted] }
+        // In a process each, these files spend more time on starting than on their tests.
+        test: { name: 'unit', exclude: ['**/node_modules/**', mounted], isolate: false, unstubGlobals: true }
       },
       // The Nuxt app is here, wherever vitest runs from.
       await defineVitestProject({

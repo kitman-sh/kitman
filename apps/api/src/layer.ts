@@ -357,9 +357,7 @@ const RegistryConnectionStoreAppLive = RegistryConnectionStoreLive.pipe(
 
 const OwnersAppLive = OwnersLive.pipe(Layer.provide(Layer.merge(ApplicationDbLive, SecretKeyringLive)))
 
-const TranscriptStoreAppLive = TranscriptStoreLive.pipe(
-  Layer.provide(Layer.merge(ApplicationDbLive, SecretStoreAppLive))
-)
+const TranscriptStoreAppLive = TranscriptStoreLive.pipe(Layer.provide(Layer.merge(NotifyingDbLive, SecretStoreAppLive)))
 
 const PersonErasureAppLive = PersonErasureLive.pipe(
   Layer.provide(Layer.mergeAll(BetterAuthLive, TranscriptStoreAppLive, TasksAppLive))
@@ -459,6 +457,7 @@ const RunnerServiceAppLive = RunnerServiceLive.pipe(
   Layer.provide(
     Layer.mergeAll(
       InfraLive,
+      RegistryConnectionStoreAppLive,
       TasksAppLive,
       WorkspaceAccessAppLive,
       RunServiceAppLive,

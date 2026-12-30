@@ -1,0 +1,133 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "1c71c25a-3a5c-414b-87f6-3192c7e94ca7",
+  "prevIds": [
+    "c1dd2fb7-d30c-4608-8c80-ae4e065bba23"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "network_host"
+      ],
+      "writes": [
+        "s|col|public.questions.network_host",
+        "n|col|public.questions.network_host",
+        "e|col|public.questions.network_host"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "questions",
+        "network_host_step_attempt_ids_json"
+      ],
+      "writes": [
+        "s|col|public.questions.network_host_step_attempt_ids_json",
+        "n|col|public.questions.network_host_step_attempt_ids_json",
+        "e|col|public.questions.network_host_step_attempt_ids_json"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "questions",
+        "questions_open_network_host_uidx"
+      ],
+      "writes": [
+        "s|idx|public.questions_open_network_host_uidx",
+        "n|idx|public.questions_open_network_host_uidx",
+        "e|idx|public.questions_open_network_host_uidx",
+        "n|rel|public.questions_open_network_host_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.questions",
+        "n|sch|public",
+        "n|col|public.questions.run_id",
+        "n|col|public.questions.network_host"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "network_host",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "network_host_step_attempt_ids_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "questions",
+        "name": "questions_open_network_host_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "network_host",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"status\" = 'open' AND \"network_host\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

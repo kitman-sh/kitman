@@ -1,4 +1,11 @@
 {
+  "allow-host": [
+    {
+      "name": "opened",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.opened"
+    }
+  ],
   "backport": [
     {
       "name": "relanded",
@@ -385,11 +392,6 @@
   "talk-to-pm": [],
   "release": [
     {
-      "name": "ready",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.ready"
-    },
-    {
       "name": "deploy",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.deploy"
@@ -413,6 +415,11 @@
       "name": "adopt",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.adopt"
+    },
+    {
+      "name": "ready",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ready"
     },
     {
       "name": "approve",

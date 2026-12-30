@@ -404,7 +404,7 @@ const herdrCoreOver = (transport: HerdrCoreTransport): HerdrCoreValue => ({
     )
 })
 
-const spawnedTransport = (env: Readonly<Record<string, string>>) =>
+const spawnedTransport = (program: string, args: readonly string[], env: Readonly<Record<string, string>>) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const input = yield* Queue.unbounded<Uint8Array>()
@@ -412,7 +412,7 @@ const spawnedTransport = (env: Readonly<Record<string, string>>) =>
 
     const handle = yield* spawner
       .spawn(
-        ChildProcess.make('herdr-core', ['connect'], {
+        ChildProcess.make(program, args, {
           extendEnv: false,
           env,
           stdin: Stream.fromQueue(input),
@@ -460,7 +460,19 @@ export const herdrCoreLayer = (options: {
     HerdrCore,
     Effect.map(ChildProcessSpawner.ChildProcessSpawner, spawner =>
       herdrCoreOver(
-        spawnedTransport(coreEnv(options)).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
+        spawnedTransport('herdr-core', ['connect'], coreEnv(options)).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+        )
+      )
+    )
+  )
+
+/** Reaches a herdr-core that runs elsewhere through `program`, which runs its `herdr-core connect` there. */
+export const herdrCoreThrough = (program: string, args: readonly string[]) =>
+  Effect.map(ChildProcessSpawner.ChildProcessSpawner, spawner =>
+    herdrCoreOver(
+      spawnedTransport(program, args, coreEnv({})).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
       )
     )
   )

@@ -8,6 +8,8 @@ import {
   type Run,
   type RunDisplay,
   type AgentEffort,
+  type HarnessWayIn,
+  type RunnerExecutionBackend,
   type SkippedChoice,
   type StepFallback,
   type SlotWait,
@@ -148,6 +150,9 @@ export const launchedColumns = {
   ranHarness: sql<string | null>`${stepAttempts.launchJson}->>'harness'`,
   ranModel,
   ranEffort: sql<AgentEffort | null>`${stepAttempts.launchJson}->>'effort'`,
+  ranIn: sql<RunnerExecutionBackend | null>`${stepAttempts.launchJson}->>'ranIn'`,
+  /** Only of `vm`: a claim chooses it before its Runner says what the Harness runs in. */
+  wayIn: sql<HarnessWayIn | null>`CASE WHEN ${stepAttempts.launchJson}->>'ranIn' = 'vm' THEN ${stepAttempts.launchJson}->>'wayIn' END`,
   firstPassedOver: sql<SkippedChoice | null>`${stepAttempts.launchJson}->'firstPassedOver'`,
   unplacedClaim: sql<UnplacedClaim | null>`case when not ${stepAttempts.launchJson} ? 'launchedChoice' then jsonb_strip_nulls(jsonb_build_object('choices', ${stepAttempts.launchJson}->'choices', 'skipped', ${stepAttempts.launchJson}->'skipped', 'failedToStart', ${stepAttempts.launchJson}->'failedToStart', 'cannotServe', ${stepAttempts.launchJson}->'cannotServe')) end`
 }

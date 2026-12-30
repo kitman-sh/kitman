@@ -148,6 +148,10 @@ export {
   CloseChangeRequestRequest,
   CloseChangeRequestResult,
   CloseChangeRequestStep,
+  discardBranch,
+  DiscardBranchRequest,
+  DiscardBranchResult,
+  DiscardBranchStep,
   comment,
   CommentRequest,
   CommentStep,
@@ -471,6 +475,7 @@ export {
   ScriptedFailure,
   scriptedAsk,
   scriptedFailure,
+  scriptedOverrun,
   testCalledRunId,
   testLoop,
   type HostActivities,
@@ -537,6 +542,8 @@ export { TagVersions, versions } from './versions'
 
 export { compare, ComparedChange, ComparedSide, Comparison, isLevel } from './compare'
 
+export { ProfileChange, profileChange } from './profile-change'
+
 export { command, CommandResult } from './command'
 
 export * from './version-scheme'
@@ -564,6 +571,8 @@ export {
 } from '@kitman/core/plan-review'
 
 export { isUnansweredQuestion, unansweredQuestionReason } from '@kitman/core/loop'
+
+export { spentWords, StepTime, timeWords } from '@kitman/core/step-time'
 
 export {
   ReleaseFallback,

@@ -90,6 +90,7 @@ import {
 import { maxUnrecordedClaims } from './unrecorded-claims'
 import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { endRunIn, readJournal } from './journal'
+import { endedPmTurnIfOpen } from './pm-turn'
 import { cancelOpenQuestionsIn } from './questions'
 import { queuedWork } from './queue'
 import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
@@ -410,7 +411,8 @@ export const lifecycleStore = ({
               and(
                 inArray(questions.runId, runIds),
                 eq(questions.status, 'open'),
-                or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId))
+                or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId)),
+                isNull(questions.networkHost)
               )
             )
             .orderBy(asc(questions.createdAt)),
@@ -1044,7 +1046,7 @@ const stopLaunchesIn = (
       .update(questions)
       .set({
         status: 'cancelled',
-        pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+        ...endedPmTurnIfOpen(now),
         resolvedAt: now,
         updatedAt: now
       })

@@ -1,6 +1,7 @@
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
+import { StepTime } from './step-time'
 
 /** The largest encoded journal entry Kitman stores; larger content belongs in a Run artifact. */
 export const journalEntryMaxBytes = 256 * 1024
@@ -20,7 +21,8 @@ export const journalSuccess = (value: Schema.Json) => Effect.runSync(encodeJourn
 export const JournalStepFailed = Schema.TaggedStruct('StepFailed', {
   step: Schema.String,
   reason: Schema.String,
-  code: Schema.optionalKey(Schema.String)
+  code: Schema.optionalKey(Schema.String),
+  time: Schema.optionalKey(StepTime)
 })
 
 /** Kitman's code for a forge ask it could not confirm, which its next ask looks up before making again. */

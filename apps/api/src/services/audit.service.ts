@@ -65,10 +65,14 @@ export type AuditAction =
   | 'runner_team_grant_added'
   | 'runner_team_grant_removed'
   | 'runner_harness_hold_cleared'
+  | 'runner_login_added'
+  | 'runner_login_removed'
   | 'runner_workspace_attached'
   | 'runner_workspace_detached'
   | 'runner_setting_changed'
   | 'forge_access_refused'
+  | 'registry_push_issued'
+  | 'registry_push_refused'
   | 'repo_token_set'
   | 'repo_token_removed'
   | 'team_delivery_changed'
@@ -93,7 +97,7 @@ export type AuditActorAttribution = Pick<ActorContext, 'actorType' | 'actorId'> 
   readonly delegatedByUserId?: string
 }
 
-type AuditEventMetadata = {
+export type AuditEventMetadata = {
   readonly [field: string]: JsonValue | undefined
 }
 

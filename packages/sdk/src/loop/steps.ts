@@ -23,11 +23,13 @@ import {
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { decisionNeeded, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import type { WorkDomain } from '@kitman/core'
+import type { BuildPlatform } from '@kitman/core/build-platform'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import { stepFailureMessage } from '@kitman/core/program-failure'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
+import { StepTime } from '@kitman/core/step-time'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
 import { LoopCapabilities } from '@kitman/core/kit-declarations'
@@ -38,7 +40,9 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()('StepFailed', {
   step: Schema.String,
   reason: Schema.String,
   /** Kitman's code for a refused request, to tell one refusal from another without reading its text. */
-  code: Schema.optional(Schema.String)
+  code: Schema.optional(Schema.String),
+  /** How an agent Step that ran past its time budget spent its time, when it waited on an answer. */
+  time: Schema.optional(StepTime)
 }) {
   override get message() {
     return stepFailureMessage(this.step, this.reason)
@@ -283,7 +287,7 @@ export type VerificationLaunch = Launch & {
   readonly rerunFailed?: boolean
   /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
   readonly reuseProof?: boolean
-  /** `compute` when left out; a profile read, resolve, versions, compare or train only does git work, and is always `io`. */
+  /** `compute` when left out; a profile read, resolve, versions, compare, profile change or train only does git work, and is always `io`. */
   readonly resourceClass?: ResourceClass
   /** Benchmarks the revision against `base` (the Run's base branch head when left out) in place of checks. */
   readonly measure?: MeasureLaunch
@@ -297,6 +301,8 @@ export type VerificationLaunch = Launch & {
   readonly versions?: VersionsLaunch
   /** Compares two revisions' histories, in place of checks. */
   readonly compare?: CompareLaunch
+  /** Reads how the Repository Profile differs between two revisions, in place of checks. */
+  readonly profileChange?: ProfileChangeLaunch
   /** Merges heads onto their target and pushes them as one train branch, in place of checks. */
   readonly train?: TrainLaunch
   /** Runs one of the repository's commands, in place of checks. */
@@ -312,6 +318,8 @@ export type CommandLaunch = {
   readonly env?: { readonly [name: string]: string }
   readonly secrets?: readonly string[]
   readonly timeoutMillis?: number
+  readonly platform?: BuildPlatform
+  readonly emulate?: boolean
 }
 
 export type ProfileLaunch = { readonly branch: string }
@@ -319,6 +327,8 @@ export type ProfileLaunch = { readonly branch: string }
 export type ResolveLaunch = { readonly revisions: readonly string[] }
 
 export type CompareLaunch = { readonly base: string; readonly head: string }
+
+export type ProfileChangeLaunch = { readonly base: string; readonly head: string }
 
 /** `branch` starts with `kitman/train/`; what it held is replaced. */
 export type TrainLaunch = {

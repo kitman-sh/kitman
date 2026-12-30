@@ -49,7 +49,7 @@ import {
 
 const forgeCredential = { username: 'oauth2', password: 'secret-token' }
 
-describe('agentStepExecutor', () => {
+describe.concurrent('agentStepExecutor', () => {
   /** A Kitman whose `checkpointed` waits for the checkpoint to end, saved or not. */
   const quietKitman = Effect.gen(function* () {
     const updates = yield* Queue.unbounded<void>()

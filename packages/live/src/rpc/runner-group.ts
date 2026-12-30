@@ -16,6 +16,8 @@ import {
   HeldRepository,
   MeasurePlan,
   QuestionEvidence,
+  RegistryConnectionName,
+  RegistryPushAccess,
   ReportedEnvironmentEnd,
   reportedEnvironmentEndsMax,
   ReportedUnclaimedEnvironment,
@@ -33,6 +35,7 @@ import {
   VersionsSpec,
   VerifyTier,
   CompareSpec,
+  ProfileChangeSpec,
   TrainSpec,
   CommandSpec,
   ProfileChecks,
@@ -383,6 +386,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   /**
+   * A short-lived token that pushes images to the one repository of the Registry Connection `connection`, which the
+   * Repository Profile names, for the `build` command the Runner holds. Fails for every other command and Step.
+   */
+  Rpc.make('RegistryPushAccess', {
+    payload: { lease: ProgramLease, connection: RegistryConnectionName },
+    success: RegistryPushAccess,
+    error: RunnerRpcError
+  }),
+  /**
    * A short-lived credential for git transfers of the repository of a Work Unit the Runner holds, with no more access
    * than `purpose` needs; none when no connection reaches the repository's host, and the Runner's own git auth is used.
    * With `repository`, for that one of the command's `CommandRepositories`: a token for it alone, or a failure.
@@ -641,6 +653,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       versions: Schema.optionalKey(VersionsSpec),
       /** Compares two revisions' histories, in place of checks. */
       compare: Schema.optionalKey(CompareSpec),
+      /** Reads how the Repository Profile differs between two revisions, in place of checks. */
+      profileChange: Schema.optionalKey(ProfileChangeSpec),
       /** Heads to merge onto the target and push as one train branch, in place of checks. */
       train: Schema.optionalKey(TrainSpec),
       /** One of the repository's commands to run, in place of checks. */

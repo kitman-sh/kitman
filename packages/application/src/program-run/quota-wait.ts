@@ -5,6 +5,7 @@ import {
   JudgementNeeds,
   type LoopCheckout,
   launchChoices,
+  loginNeeds,
   offeredChoice,
   type AgentChoice,
   type RunnerHarnessHold,
@@ -60,13 +61,20 @@ export const placedStepChoices = (
   })
 }
 
-/** What a launch needs of its Harness: a Judgement's runs with no tools but Kitman's. */
+/** What a launch needs of its Harness, for whoever requested its Run: a Judgement's runs with no tools but Kitman's. */
 export const stepNeeds = (
-  launch: Pick<ProgramStepLaunch, 'untrustedEvidence'>,
-  projectPlatform: ProjectPlatform | null
+  launch: Pick<ProgramStepLaunch, 'untrustedEvidence' | 'sandbox' | 'finishedWork' | 'secrets'>,
+  projectPlatform: ProjectPlatform | null,
+  requestedByUserId: string | null
 ): StepNeeds => ({
   ...(launch.untrustedEvidence === undefined ? undefined : JudgementNeeds),
-  ...projectNeeds(projectPlatform)
+  ...projectNeeds(projectPlatform),
+  ...loginNeeds({
+    requestedByUserId,
+    secrets: launch.secrets ?? [],
+    finishedWork: launch.finishedWork === true,
+    sandbox: launch.sandbox ?? null
+  })
 })
 
 export const stepChoices = (launch: StepChoices): readonly AgentChoice[] =>
@@ -167,7 +175,7 @@ export const launchableAt = (
     readonly repoBindingId: string | null
     readonly checkout: LoopCheckout | null
     readonly launch: StepChoices &
-      Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange' | 'finishedWork'>
+      Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange' | 'finishedWork' | 'secrets'>
   },
   reportedBy: string,
   now: Date
@@ -190,7 +198,7 @@ export const launchableAt = (
     if (run === undefined) return undefined
 
     const projectPlatform = worksInProject(step) ? run.projectPlatform : null
-    const needs = stepNeeds(step.launch, projectPlatform)
+    const needs = stepNeeds(step.launch, projectPlatform, run.requestedByUserId)
     const choices = choicesThatCanRun(openChoices(step.launch), needs)
 
     if (choices.length === 0) return undefined
@@ -216,6 +224,7 @@ export const launchableAt = (
         choices: [choice],
         sandbox: step.launch.sandbox ?? null,
         projectPlatform,
+        login: needs.login,
         capabilities: agentStepCapabilities({
           appliesChange: step.launch.applyChange !== undefined,
           finishedWork: step.launch.finishedWork === true,

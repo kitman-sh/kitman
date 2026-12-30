@@ -94,6 +94,23 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 
 ## From `@kitman-sh/software-engineering`
 
+### `opened`
+
+`steps.opened` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/opened.ts`](../../kits/software-engineering/src/opened.ts). Called by Allow a host, Build, Errand, Hillclimb, Sweep, Tidy.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `title` | `string` | yes | A new ChangeRequest's title. |
+| `body` | `string` | yes | A new ChangeRequest's description, or the report on the one the Run continues. |
+| `writeBack` | `boolean` | no | Whether a new ChangeRequest is written back to the Task, which needs `write_back`; it is when left out. |
+| `continues` | `{ changeRequestId, number, url }` | no | The open ChangeRequest to report on instead of opening one. |
+| `report` | `string` | no | The key of the report on a continued ChangeRequest, which keeps one comment for it: a later report with the same key edits that comment. |
+| `settled` | `{ head, summary, review? }` | no | Given only when nothing is unsettled: the head to approve, what the approval says, and the Step of the passing Review it is, as `rallied` names it. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Opened` | result | `changeRequest`, `approval?` |
+
 ### `runnerStopped`
 
 `steps.runnerStopped` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/runner-stopped.ts`](../../kits/software-engineering/src/runner-stopped.ts). Called by Conductor.
@@ -392,6 +409,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- |
 | `Published` | result | `tag`, `revision`, `url` |
 | `TagTaken` | error | `tag`, `reason`, `releasedByOther` |
+| `Rejected` | error | `reason` |
 
 ### `adopt`
 
@@ -804,6 +822,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, profileUnread?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, draft?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, unrequired?, missingSignOff?, target? }` | yes |  |
 | `failedAgain` | `({ name, failedTests })[]` | no |  |
 | `step` | `string` | yes |  |
+| `time` | `{ workedMillis, waitedMillis, otherWaitMillis? }` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1317,23 +1336,6 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unrequired?: ({ head, checks, unsigned? })[] \| null; unsettled?: string[] \| null; notStarted?: string \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
-
-### `opened`
-
-`steps.opened` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/opened.ts`](../../kits/software-engineering/src/opened.ts). Called by Build, Errand, Hillclimb, Sweep, Tidy.
-
-| Payload field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `title` | `string` | yes | A new ChangeRequest's title. |
-| `body` | `string` | yes | A new ChangeRequest's description, or the report on the one the Run continues. |
-| `writeBack` | `boolean` | no | Whether a new ChangeRequest is written back to the Task, which needs `write_back`; it is when left out. |
-| `continues` | `{ changeRequestId, number, url }` | no | The open ChangeRequest to report on instead of opening one. |
-| `report` | `string` | no | The key of the report on a continued ChangeRequest, which keeps one comment for it: a later report with the same key edits that comment. |
-| `settled` | `{ head, summary, review? }` | no | Given only when nothing is unsettled: the head to approve, what the approval says, and the Step of the passing Review it is, as `rallied` names it. |
-
-| Outcome | Kind | Carries |
-| --- | --- | --- |
-| `Opened` | result | `changeRequest`, `approval?` |
 
 ### `reviewed`
 

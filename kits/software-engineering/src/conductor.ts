@@ -54,6 +54,8 @@ import {
   followUp,
   resolveRevisions,
   StepFailed,
+  StepTime,
+  timeWords,
   WaitTimedOut,
   type LoopServices,
   type ReviewThreads,
@@ -70,6 +72,7 @@ import { approved } from './approved'
 import { landingTier } from './change-request-body'
 import { ConductorInput } from './conductor-input'
 import { epicOf, ownDeliveryTarget } from './delivery'
+import { isGrantRefusal } from './delivery-grant-refusal'
 import landEpic, { LandEpicInput, LandEpicOutput } from './land-epic'
 import { OutOfScopeFinding } from './out-of-scope'
 import release, { approvalRef } from './release'
@@ -1028,6 +1031,18 @@ export const handedBack = step('handedBack', {
     )
 })
 
+/** How long a Step that ran past its budget had an agent on it, telling its waits on answers apart. */
+const agentTime = (time: StepTime | undefined) => {
+  if (time === undefined) return stepBudget
+  const { workedMillis, waitedMillis, otherWaitMillis = 0 } = time
+
+  return [
+    timeWords(workedMillis),
+    ...(waitedMillis === 0 ? [] : [`waiting on a person for ${timeWords(waitedMillis)}`]),
+    ...(otherWaitMillis === 0 ? [] : [`waiting on other answers for ${timeWords(otherWaitMillis)}`])
+  ].join(' and ')
+}
+
 /** An agent Step ran past its budget; an unanswered Question's reason may mention a time budget in the agent's words. */
 const ranPastBudget = (error: unknown): error is StepFailed =>
   error instanceof StepFailed && !isUnansweredQuestion(error.reason) && error.reason.includes('time budget')
@@ -1052,7 +1067,14 @@ const endedOn =
           })
 
         if (error instanceof StepFailed && error.reason.includes('time budget'))
-          return Effect.succeed(new NeedsYou({ at, reason: `Step "${error.step}" ran past its ${stepBudget} budget` }))
+          return Effect.succeed(
+            new NeedsYou({
+              at,
+              reason: `Step "${error.step}" ran past its ${stepBudget} budget${
+                error.time === undefined ? '' : ` after an agent working on it for ${agentTime(error.time)}`
+              }`
+            })
+          )
 
         if (error instanceof WaitTimedOut)
           return Effect.succeed(
@@ -1870,17 +1892,18 @@ export const ciFixOverran = step('ciFixOverran', {
     at: Conducting,
     pipeline: PipelineStatus,
     failedAgain: Schema.optional(Schema.Array(FailingCheck)),
-    step: Schema.String
+    step: Schema.String,
+    time: Schema.optional(StepTime)
   },
   success: NeedsYou,
-  run: ({ charge, at, pipeline, failedAgain, step: overran }) =>
+  run: ({ charge, at, pipeline, failedAgain, step: overran, time }) =>
     Effect.gen(function* () {
       const rerun =
         failedAgain === undefined
           ? ''
           : `running ${listed(failedAgain.map(check => check.name))} again on the Runner, which failed again, then `
 
-      const tried = `${rerun}an agent fixing it for ${stepBudget}, which pushed nothing`
+      const tried = `${rerun}an agent fixing it for ${agentTime(time)}, which pushed nothing`
       const failing = fixingWords(pipeline, failedAgain)
 
       yield* recorded(
@@ -2361,10 +2384,6 @@ export const targetWatched = step('targetWatched', {
       return new Ready({ at: watching.at, reason: ready })
     })
 })
-
-/** Kitman refused a merge no delivery grant covers, which `mergeUngranted` settles. */
-const isGrantRefusal = (error: unknown): error is StepFailed =>
-  error instanceof StepFailed && error.code === 'DeliveryGrantRequired'
 
 /**
  * Gives the turn on and asks a person about a merge the Mission's delivery grant does not cover. The answer may take
@@ -4482,7 +4501,9 @@ export default defineLoop({
           failedAgain,
           stoppedAgain
         }).pipe(
-          Effect.catchIf(ranPastBudget, error => ciFixOverran({ charge, at, pipeline, failedAgain, step: error.step })),
+          Effect.catchIf(ranPastBudget, error =>
+            ciFixOverran({ charge, at, pipeline, failedAgain, step: error.step, time: error.time })
+          ),
           endedOn(charge, at)
         )
 

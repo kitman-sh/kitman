@@ -63,18 +63,16 @@ USER 0
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts
 RUN bun --filter @kitman/api test && bun --filter @kitman/api typecheck
 
-FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS build-deps
+FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS runner-build
 WORKDIR /app
 ENV BUN_CONFIG_NO_UPDATE_NOTIFIER=1 BUN_INSTALL_CACHE_DIR=/tmp/bun-cache CI=1
 COPY --from=manifests /app ./
-# Every platform's optional packages, so each binary below embeds its own secure-exec sidecar.
-RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts --os='*' --cpu='*'
-
-FROM build-deps AS build-source
+# The optional packages of each platform below, so each binary embeds its own secure-exec sidecar. The packages of every
+# workspace for every platform would be five times as much.
+RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts \
+  --filter @kitman-sh/cli --os=linux --os=darwin --cpu=x64 --cpu=arm64
 COPY --from=source /app ./
 COPY scripts/compile-kitman.ts scripts/
-
-FROM build-source AS runner-build
 COPY --from=runner-source /app ./
 ARG KITMAN_VERSION=0.0.0-dev
 # The release's Environment image, by the digest scripts/platform-images.sh pushed it with.
@@ -101,8 +99,15 @@ RUN printf 'export const kitmanVersion: string | undefined = "%s"\n' "$KITMAN_VE
 FROM scratch AS runner-out
 COPY --from=runner-build /out/runner /out/runner
 
-FROM build-source AS build
+FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS build
+WORKDIR /app
+ENV BUN_CONFIG_NO_UPDATE_NOTIFIER=1 BUN_INSTALL_CACHE_DIR=/tmp/bun-cache CI=1
 ARG TARGETARCH
+COPY --from=manifests /app ./
+RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts \
+  --filter @kitman/api --os=linux --cpu="$(echo "$TARGETARCH" | sed 's/amd64/x64/')"
+COPY --from=source /app ./
+COPY scripts/compile-kitman.ts scripts/
 RUN case "${TARGETARCH}" in amd64) target=bun-linux-x64 ;; arm64) target=bun-linux-arm64 ;; *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; esac \
   && ln -s /app/node_modules /tmp/node_modules && cd /tmp \
   && bun /app/scripts/compile-kitman.ts /app/apps/api/src/index.ts "$target" /out/kitman-api

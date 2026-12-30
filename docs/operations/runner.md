@@ -35,6 +35,34 @@ that mounts the file runs `kitman runner start --credential-file <path>`, or
 sets `KITMAN_RUNNER_CREDENTIAL_FILE`. They all run as one Runner, each its own
 RunnerReplica.
 
+### Join a machine for VMs
+
+`kitman pair <code> --vm`, or the install command with `--vm` after its code, joins a Linux machine whose Runner works in
+[VMs](#vms-for-agents-and-checks). It needs KVM, a systemd user manager and the network, and no Docker, herdr-core,
+bubblewrap, Bun or Harness: with `--vm` the install command installs `kitman` alone. It works on x86_64 and arm64:
+
+1. It tests [access to KVM](#access-to-kvm) before it spends the code. No Runner exists then, so it downloads the pinned
+   Engine, checks its hash and runs it from a new directory in the home directory that only this user can open. That
+   Engine, its VM and the directory are gone when the check ends, however it ends. What a killed command leaves, the next
+   one removes. The checked archive is kept for the Runner's own Engine.
+2. It registers the Runner, or pairs the one the code names, sets its `sandbox` to `vm`, and runs its Engine, Egress and
+   the Runner as services. A code that names a Runner sets `vm` with the authority of the person who minted it.
+3. It downloads the Environment image, clones a small repository that is part of `kitman` in an Environment, runs that
+   repository's check and prints how long it took. It prepares no snapshot.
+
+It ends by saying what agents still need: `ANTHROPIC_API_KEY` for the Runner's service, herdr-core for their terminals,
+and a Kitman served over HTTPS.
+
+When a step fails, the command says why and what to run, and the same command can be run again: a machine that spent its
+code already goes on with the Runner it has. Nothing runs as root. Where the machine refuses to keep the user's services
+running after they sign out, or needs a udev rule, the command to run is printed.
+
+It reports `checking_machine`, `installing`, `first_check` and then `ready` or `failed`, with the Problem and its fix,
+to the status of the Pairing Code. A report Kitman does not take stops nothing. `--vm` does not go with `--deploy` or
+`--credential-file`.
+
+### The Runner's service
+
 The service always starts the managed install, `~/.local/bin/kitman runner start
 --runner <runner-id>`. That link points at one version under
 `<data dir>/kitman/versions/`, so switching it and restarting the service moves
@@ -96,7 +124,7 @@ On a machine:
 
 The Engine is smolvm, the program that runs a Runner's Environments
 ([ADR-0125](../adr/0125-run-every-run-in-a-microvm-of-its-own.md)). Checks set
-to `vm` run in them, and a shared Runner's [Loop programs](#loop-programs-in-vm). `kitman runner engine install` downloads
+and [Claude Code Steps](#claude-code-steps-in-vm) set to `vm` run in them, and a shared Runner's [Loop programs](#loop-programs-in-vm). `kitman runner engine install` downloads
 the one version Kitman pins, for x86_64 or arm64, from smolvm's own release,
 checks its sha256 and unpacks it beside earlier versions. Run again, it changes
 nothing while that version runs and answers; otherwise it repairs what is wrong.
@@ -110,8 +138,9 @@ Each Runner has an Engine of its own, in `engines/<runner-id>` of the Runner's
 data directory, which only the Runner's user can open:
 
 - `versions/<version>`: each unpacked smolvm.
-- `engine.sock`: the Unix socket `smolvm serve` answers on. Linux limits its
-  path to 107 bytes, so install refuses a data directory that is too deep.
+- `engine.sock`: the Unix socket `smolvm serve` answers on. Linux limits the
+  path of a socket to 107 bytes, and smolvm first makes its own in a directory beside this one, so install refuses a
+  data directory that leaves its Engine's a path of more than 83 bytes.
 - `state`: its machines, images and database, apart from any smolvm you run.
 - `images`: the only directory whose image archives it boots. A released Runner
   leaves it empty.
@@ -144,9 +173,30 @@ Kitman keeps sizes for 90 days and learns from them what work is expected to nee
 on that Runner, by repository and kind of work or by check: the 90th percentile of
 the last 20 sizes, or, with fewer than 3, a careful default where that is larger.
 `kitman runner sizes <runner>`, or `runners.sizes` in the API, SDK and MCP, lists
-what is expected and the highest seen, for the repositories you may read. Nothing
-starts by it yet
+what is expected and the highest seen, for the repositories you may read
 ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
+
+An Environment for a Verification, a measure or a `command` Step gets its share of the
+Runner's memory, or what its work is expected to need when that is more, in whole GiB.
+It never gets more than the machine's memory less what the Runner keeps free: 2 GiB or a
+tenth, whichever is more.
+
+When a check, setup or measure fails and the Environment's own kernel ended a process
+because the whole VM had no memory left, or when the machine ended the VM for memory, it
+ran out of memory, which is no failed check:
+
+- The Verification keeps no evidence and runs again, up to three times in all, with at
+  least twice the memory. This counts as no lost Runner.
+- The size is kept with the memory it ran out of, and that work is expected to need at
+  least twice as much until 20 further sizes of it are recorded.
+- When it had the most its Runner gives one Environment, only a Runner that gives more is
+  offered it. With none, or after the third time, the Step fails with code
+  `out_of_memory` and names the check, what it had, and the most any Runner has.
+- A `command` Step is not run again, since it may have had effects outside. It ends
+  `interrupted` with the reason `out_of_memory`, and a `build` with the `images` it had
+  pushed. When its setup ran out, the command had not begun, and it is offered again.
+
+A container that hits a limit the project set on it fails its check, as anywhere else.
 
 A Runner also reports how each of its Environments ended, before it settles or gives
 back the Work Unit: `ended`, or `lost` with a reason. What Kitman does not take, the
@@ -214,10 +264,10 @@ and takes a new one into use only while no Environment runs on it:
    the Engine's unit instead. While one is there it waits on and reports `update_failed`,
    with how to end them.
 3. After 24 hours it claims no more work that needs an Environment: its claims carry
-   `withoutChecks: true`, and `withoutPrograms: true` where its Loop programs run in `vm`,
-   as while [Egress](#egress) is down, and it keeps no spare. Checks that an earlier
-   process of the Runner left running are named in `carriesOn`, and Kitman offers those
-   all the same, so they end rather than start over. The 24 hours go on
+   `withoutChecks: true`, and `withoutAgents: true` or `withoutPrograms: true` where its agents or
+   Loop programs run in `vm`, as while [Egress](#egress) is down, and it keeps no spare. Checks that an earlier
+   process of the Runner left running, and agent Steps it has a paused Environment for, are named in
+   `carriesOn`, and Kitman offers those all the same, so they end rather than start over. The 24 hours go on
    through a restart of the Runner. Where it cannot use the Egress that runs, it stops at once.
 4. Once none runs, it holds back new Environments, switches the service and has it
    answer at the new version within 60 seconds. It then deletes the older versions,
@@ -298,9 +348,9 @@ runs it from that checkout.
   Environment and reports `egress_down`, with the command that restarts it. Checks,
   measures and commands set to `vm` wait rather than run in another sandbox: its claims
   carry `withoutChecks: true`, and Kitman offers those no verify Step, measure or command
-  but `deploy`. Loop programs set to `vm` wait too, by `withoutPrograms: true`. What a Step needs is known only once a Runner has read the Repository
+  but `deploy`. Loop programs set to `vm` wait too, by `withoutPrograms: true`, and Claude Code Steps, by `withoutAgents: true`. What a Step needs is known only once a Runner has read the Repository
   Profile, so one that would run outside an Environment, such as a command with further
-  repositories, waits too. Deploys and agent Steps go on; a base sync that has to run
+  repositories, waits too. Deploys and Steps on another Harness go on; a base sync that has to run
   `after-merge` is given back until Egress answers. A check or measure that fails after
   Egress stopped under it counts for nothing and is offered again, and a command ends
   interrupted. Within a heartbeat of Egress answering again, the Problem clears and the Runner takes
@@ -320,7 +370,8 @@ What it decides:
 - **A refused program is told why.** Where it named a host over TLS or HTTP that is not
   listed, is blocked or has an address it may not reach, Egress answers its request with a 403 and
   sends nothing on. The text names the host, says whether it is not listed or which level
-  blocks it, and where a person can allow it; the header `Kitman-Blocked-Host` has the
+  blocks it, and where a person can allow it. To an agent Step it says instead to ask with
+  `request_network_host`, where the Step has it, and go on with other work; the header `Kitman-Blocked-Host` has the
   host. Over TLS, Egress presents a certificate for that host from the Runner's
   authority, the one the Environment was given to trust. A program with a trust store of
   its own sees a certificate error instead. Every other refusal closes the connection.
@@ -424,9 +475,9 @@ containers of a Docker the image starts reach any listed host by name.
 
 #### Secrets in an Environment
 
-A check or `command` Step in `vm` holds each Secret it names as a reference,
-`secret://team/API_TOKEN`. Its value never enters the Environment. While that check or
-command runs, the Runner gives Egress its references, values and hosts with the VM's policy.
+A check, `command` Step or agent Step in `vm` holds each Secret it names as a reference,
+`secret://team/API_TOKEN`. Its value never enters the Environment. While that check,
+command or Step runs, the Runner gives Egress its references, values and hosts with the VM's policy.
 
 - **Egress opens the TLS of a Secret's hosts alone**, with a certificate of the Runner's own
   authority, which the Environment trusts. Every other connection passes as it is, with the
@@ -453,8 +504,53 @@ command runs, the Runner gives Egress its references, values and hosts with the 
   the check or command keeps its own outcome, and says so with the Secret's name when it fails.
 - Only HTTP/1.1 reaches a Secret's host. A client that insists on HTTP/2, such as gRPC, and a
   WebSocket do not work there.
+- **A step of a Docker build gets the certificate as the build secret `kitman_ca`.** As an Environment comes
+  to trust the certificate, the Runner puts a `docker-buildx` of its own into `cli-plugins` of the user's Docker
+  settings and into `/usr/local/lib/docker/cli-plugins`, for a script that sets `DOCKER_CONFIG` or `HOME`.
+  It starts the image's own buildx, to which `/etc/kitman/buildx` leads, and refuses a build argument with a
+  reference. A buildx before 0.22.0 cannot add a secret to those of a bake, so its bakes run without `kitman_ca`,
+  and say so. An image without Docker or buildx gets none, and neither does the Environment a snapshot or a
+  project's image is made in. [The guide](../../apps/web/content/docs/runner-operations.md#docker-builds-that-need-a-secret)
+  says what a Dockerfile adds and what goes past it.
 - An Egress from before it could swap Secrets takes none. Work that names one is given back until
   the Runner has [switched it](#updates-of-the-engine-and-egress).
+
+#### A build that pushes images
+
+A repository's `build` command with `platforms` runs in an Environment on any Runner that has `vm`,
+whatever its sandbox for checks. When the repository names a
+[Registry Connection](../../CONTEXT.md#registry-connection), the Runner asks Kitman for a token to push to
+its one repository, renews it while the build runs, and gives Egress its reference with the VM's policy.
+
+- The Runner looks at KVM, Egress and its disk before it starts the build. It waits up to 30 minutes for Egress, room on
+  the disk, or an update of the Engine or Egress, and refuses the build with the reason when no VM can start.
+- Kitman audits each token it issues, renewals too, as `registry_push_issued` on the Run, and each refusal as
+  `registry_push_refused` on the Runner. Neither holds the token.
+- Docker's config in the Environment holds the reference as `registrytoken`. Neither the credential nor
+  the token enters the Environment.
+- The build runs only at a commit merged to the default branch, with that branch's command line, or for one
+  `platform` with that commit's own, with no `env` from its Loop program, and neither a snapshot nor the shared
+  package cache.
+- Egress swaps the reference only as the Bearer token of `Authorization`, since a registry may answer with what
+  another header held, and only in requests under that repository's `/v2/` paths. Any other request to
+  the registry with it gets 403, which names the repository, and a request for a token names what it asked for.
+- Egress notes each manifest the registry took. The Runner reads them when the build ends, for the
+  command's result. An Egress that restarts during a build forgets those from before.
+
+#### Which builds a Runner gets
+
+A `build` for one `platform` goes only to a Runner that reports `dockerBuild` with the platform's CPU architecture, or,
+where the Step says `emulate`, to an x86_64 one for `linux/arm64`. Each Runner with an Engine finds out in the background
+as it starts, whatever its sandbox for checks: it builds a small image with the Docker of an Environment of its own, which
+needs no network, and deletes that Environment. Its next heartbeat reports what it found.
+
+- A Runner whose test build fails gets no such build. `kitman runner doctor` says why under its table, and as
+  `dockerBuildUnavailable` with `--json`. The Runner tries again every 15 minutes, and each minute while it only waits for
+  Egress, room on the disk, or an update.
+- After its test build worked, each heartbeat looks at what such a build needs, whatever the Runner's sandbox. While KVM
+  or Egress is gone, the disk of its Environments is full, or an update holds back new Environments, the Runner reports
+  no `dockerBuild` and why, so new builds wait for it or go to another Runner. It reports it again once that has passed.
+- A Runner without an Engine reports neither.
 
 #### Access to KVM
 
@@ -518,7 +614,8 @@ credential (`credential_refused`), a removed Runner (`runner_removed`), or a
 personal Runner on a host with no sandbox it can run, neither its setting nor another
 (`sandbox_missing`, which it also reports in a heartbeat), or a host without a
 herdr-core it can use (`herdr_core_missing`, see [herdr-core
-sessions](#herdr-core-sessions)). The systemd unit
+sessions](#herdr-core-sessions)). A Runner whose checks can run in VMs reports the last two and
+stays up for those checks, without agents. The systemd unit
 restarts only on failure, backing off to five minutes, and the launchd agent
 keeps alive only a Runner that did not exit successfully, so neither restarts
 a Runner that stopped on a Problem.
@@ -570,7 +667,7 @@ deleted is made or downloaded again when work next needs it. Each deletion is lo
 `unused_environment_files_deleted`.
 
 While the disk is still nearly full, a Runner whose checks run in `vm` claims none, nor measures, `command` Steps or
-`after-merge`, and builds no snapshot. Agent Steps and deploys go on. It reports `disk_nearly_full` with what it deleted
+`after-merge`, and builds no snapshot. One whose agents run there claims no Claude Code Step either. Other agent Steps and deploys go on. It reports `disk_nearly_full` with what it deleted
 and what still takes room, and claims again by itself once there is room. A budget that is exceeded only by what
 Environments use stops no work.
 
@@ -600,10 +697,10 @@ than these settings is not sent them.
 ### VMs for agents and checks
 
 `sandbox: vm` runs agents and checks in VMs, and `checkSandbox: vm` checks alone. This kitman runs checks in a VM, with
-measures, `command` Steps and `after-merge`, and agents not yet. On a shared Runner `sandbox: vm` also runs its
+measures, `command` Steps and `after-merge`, and of the agents those on [Claude Code](#claude-code-steps-in-vm). On a shared Runner `sandbox: vm` also runs its
 [Loop programs](#loop-programs-in-vm) there. Work set to `vm` that cannot run there runs in `srt` or `docker` instead, as with any sandbox that is
 missing, and the Runner reports `sandbox_missing` with everything that is missing: working [access to KVM](#access-to-kvm),
-an [Engine](#the-engine), an image to boot, or a kitman that runs the work. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
+an [Engine](#the-engine), an image to boot, or for agents `ANTHROPIC_API_KEY` and a Kitman served over HTTPS. A shared Runner reports it too. `capabilities.sandboxUnavailable` lists the same, and
 `appliedSettings` the sandboxes it uses. A Runner whose kitman is older than `vm` is sent its default sandbox instead.
 
 In `vm`, the checks of one Verification, and their baseline, run in an Environment of their own, deleted when they end:
@@ -673,6 +770,38 @@ the default image:
 Checks and commands that name Secrets [hold references](#secrets-in-an-environment). A `command` Step with further
 repositories still runs in the Runner's other sandbox, as does `kitman verify`. A shared Runner with no other sandbox
 refuses them. A deploy never runs in a VM.
+
+### Claude Code Steps in `vm`
+
+A Runner whose `sandbox` is `vm`, that starts VMs and has `ANTHROPIC_API_KEY` in its environment runs each Claude Code
+Step in an Environment of its own, and lists `vm` in `capabilities.sandboxBackends`. The Environment brings Claude Code, so
+the machine needs none.
+
+- The Step holds the key as `secret://runner/ANTHROPIC_API_KEY`, and each Secret it names as a reference too.
+  [Egress](#secrets-in-an-environment) swaps the key for `api.anthropic.com` alone.
+- `ANTHROPIC_AUTH_TOKEN` and a subscription login do not count as the key: without `ANTHROPIC_API_KEY` the Runner reports
+  `sandbox_missing` and runs Claude Code in its other sandbox.
+- A Step on another Harness, or of an Agent that requires `docker`, runs in the other sandbox: `srt` or `docker`, as
+  this machine has them. A Harness that has none there is not offered, and no Claude Code either while the Runner starts no VMs.
+- A Step whose Secrets hold a subscription login never runs in `vm`. Without another sandbox it is refused by name.
+- A Step parked in its Environment carries on there, also when the Runner runs new Steps in another sandbox by then. It
+  starts again from its last checkpoint, in the sandbox of new Steps, only when it cannot carry on. Its claim is not held
+  back for memory.
+- About once a minute, and as it is parked or fails, the Runner saves a checkpoint out of the Environment: what the agent
+  changed in the checkout, and the Harness's session. Nothing else in the Environment is saved: not running processes, nor
+  what git ignores. The agent's files are only copied, never run on the machine. A new link that may lead out of the
+  checkout, also through another link, is left out, and what the repository had in its place is kept. Special files such
+  as a FIFO are left out too. A change of over 100 MiB is not saved.
+- A Step that merges or applies a change starts over from the Runner's merge or apply, with a new session: its checkpoint
+  cannot hold a merge that is open.
+- When the Environment is lost, the Step is given back and goes on as the same attempt from its last checkpoint, in a new
+  Environment, on any Runner that can run it. A lost Runner's Step does so as a new attempt. Neither uses one of the
+  Step's attempts, but a Step lost on 3 different Runners, or 20 times, fails. An Output that was submitted before the
+  loss and not delivered has to be submitted again. A Step whose Environment did not open, as while the Engine is away, is
+  given back too, but that counts as no loss.
+- An Agent with `network: 'open'` gets no open network in `vm`. Its Step reaches what any other does, and the first such
+  Step of a Run says so in its Transcript.
+- A Step reports what it ran in as its Harness starts. The Run's graph has it as the agent's `sandbox`.
 
 ### Loop programs in `vm`
 
@@ -748,7 +877,8 @@ once, and at least 4, since a first clone or an unreachable forge can keep one b
 take turns at its clone, and each keeps its place while it waits, so enough of them behind a slow first clone hold back
 another repository's until it ends. Neither its slots, CPU pressure nor `exclusive`
 work holds them back, and a Verification's `environment` does not count them as other work. Memory pressure, a
-low disk and an update hold them like the claims of its slots. Kitman leaves them out of the leases it counts against
+low disk and an update hold them like the claims of its slots. A `profileChange` Step, which reads the Repository Profile
+at two revisions, is taken by the same claim, from a Runner that also reports the `profileChange` capability. Kitman leaves both out of the leases it counts against
 `ioConcurrency` and out of the queue throughput that ages other work. A Runner without that capability takes them in its `io`
 slots.
 
@@ -873,7 +1003,7 @@ keeps. The weight is on the slice, so it covers the Steps already running. The R
 `appliedSettings.priority`, and where it cannot apply it, the reason in `appliedSettings.priorityNotApplied`, with
 `normal` when it is not Linux or has no systemd user manager, and when `systemctl` failed, the Priority it last
 applied, or none before it applied one; its page shows that. Kitman sets no other property on
-the slice and chooses no CPU, IO or memory number.
+the slice.
 
 A Runner that starts as its Kitman-installed service outside its slice, as one installed before the slice was, sets
 its unit's `Slice=` itself, keeping the rest of it, reloads systemd and restarts into the slice, without enabling the
@@ -888,6 +1018,14 @@ and its agents:
 ```sh
 systemctl --user set-property "$(systemd-escape kitman-runner-<runner-id>).slice" MemoryHigh=16G IOWeight=50
 ```
+
+Kitman sets one memory limit itself, on the systemd scope of each agent Step: together, its processes may take half of
+the memory the Runner may use, which is 80% of the machine's or of its own cgroup's limit, and at least 2 GiB. That is
+12.8 GB on a machine with 32. Past it, and an eighth of it in swap, the kernel ends the largest command the agent
+started. The agent goes on: a note in its terminal tells it, and the Runner logs `agent_command_out_of_memory`.
+Without a systemd user manager, or where systemd takes no `OOMPolicy` for a scope (before 253), a Step has no limit,
+and the Runner logs `step_memory_unlimited` for the latter as it starts. Agents in `docker` and `vm` have the limits
+of their container or Environment.
 
 A Runner from before resource classes speaks an older client protocol. It finishes the work it holds, but claims no new
 work and reads no settings until it updates. The upgrade kept its settings: its concurrency became `ioConcurrency`, raised
@@ -994,7 +1132,7 @@ slices, and builds BuildKit runs inside the daemon, count as other processes.
 
 ### Memory for one more Environment
 
-A Runner whose checks or Loop programs run in `vm` starts another Environment only when its free memory holds what that work is expected
+A Runner whose checks, agents or Loop programs run in `vm` starts another Environment only when its free memory holds what that work is expected
 to need: by its repository and kind of work, or by check, as learned from what the Runner reported it used, and a default
 until then. A `command` Step with further repositories waits for it too, though it then runs outside Environments.
 
@@ -1174,6 +1312,25 @@ its Output with `submit_output`; the Runner never reads a result from terminal o
 `kitman mcp run` serves the StepAttempt tools alone (`step_brief`, `submit_output`, `session_update`, `ask`,
 `skills`, `search_run_files`, `test_failures`, `vision_record`, `check_output`, `run_file`, `attach_file`) and never reads the auth store, so a Step reaches Kitman only with its own credential and has no Code
 Mode of Kitman's.
+
+The Runner names the sandbox in `KITMAN_STEP_SANDBOX`, and in `vm` `kitman mcp run` also serves
+`request_network_host({ host, reason })`. It answers at once with `requested`, `already_allowed`, `refused`, or `blocked`
+and the level, and never parks the Step. Kitman asks a person on the Run, once for each host, and steers the answer to
+each agent that asked; a parked one gets it as it goes on. Hosts that overlap count as one, such as `*.example.com` and
+`docs.example.com`, or a host with and without a port. A Run has at most 10 such Questions open; Kitman refuses another
+with `too_many_network_host_questions`. Kitman answers `not_available` for a Step whose Runner did not report that it started in `vm`, and for one that may
+ask nobody.
+
+The answer "This repository" allows the host for the Run and starts an `allow-host` Run as the person who answered, which
+adds the host to `network` in the repository's `kitman.config.ts` and opens a ChangeRequest. Only Kitman starts that Loop.
+When an unsettled `allow-host` Run or an open ChangeRequest of one proposes the same host for the repository, the
+Question links that instead. Its `checked` Step has a Runner read the Repository Profile at the base branch and at the
+change: when the change does more than add the host, or touches a file other than the one config that Profile is read
+from, the Run deletes its branch, ends `refused` and tells the person what else it did. A repository without a
+`kitman.config.ts` gets one that holds the host and the checks and commands its task runner gives already, since a config
+replaces those. Where that file would replace a Kit's `kitman.config.ts`, which cannot list hosts, the Run ends `refused`
+and says so. The answer is offered only for a Run on a repository where Kitman opens ChangeRequests, and where the Loop
+resolves.
 
 OpenCode offers these tools through its own Code Mode, so its session records one `execute` call and nothing of what
 the script in it calls until it ends. While that call runs, the Runner's heartbeat says whether the Step waits on a
@@ -1412,6 +1569,42 @@ offer Claude Code, nor does one with no login at all: `kitman runner doctor` and
 can use, and to run `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` for the Runner. On `host`, Claude Code uses the owner's own login
 in place.
 
+#### A login kept on the Runner
+
+`kitman runner login add claude [<runner>]`, on the Runner's machine, puts the owner's own Claude login on their personal
+Runner once they accept what it risks. No Step uses it yet; the token above is what Claude Code Steps sign in with.
+
+- The login is in `logins/<runner id>/claude.json` in the Runner's data directory, with mode 0600 in a directory with mode 0700. srt denies the data directory.
+- It is the token of `claude setup-token`, or, with `--login-file`, the login in a `.credentials.json` of Claude Code,
+  without the MCP servers' tokens that file may hold.
+- Kitman's `runner_logins` has the Runner, the kind and when the owner accepted. The login is in no request to Kitman.
+- Only the owner, in person, adds or removes one. A shared Runner is refused. The record ends when the Runner changes
+  owner or stops being personal; the file stays on the machine until `remove` deletes it there.
+- The Runner reports its ways in to `vm` for each Harness, as `harnessWaysInVm`: `api_key` with `ANTHROPIC_API_KEY` set,
+  `subscription` with a login in that file, or both.
+- Where agents run in `vm`, a claim gives the subscription only to a Run the Runner's owner requested, and only while
+  `runner_logins` has the login. Every other Run, one without a requester included, uses the key. With no key it is not
+  offered to this Runner, and the Run says that only a subscription stands in the way. A Step with `ANTHROPIC_API_KEY` or
+  `ANTHROPIC_AUTH_TOKEN` among its Secrets uses that instead.
+- A Step records which way in it used, never anything of the login. As no Environment takes the login yet, a Step in `vm`
+  records `api_key`.
+- `kitman runner login list` says when the file and the record disagree. `remove` deletes the file first, so it works
+  for a Runner Kitman no longer has too, by its id. The login itself works until its owner revokes it at Anthropic.
+
+While a Runner has a login, it looks for the login's text in what each agent Step sends from the machine, as it is, in
+base64 and URL-encoded. Text changed in another way is not found.
+
+- In the session and the Transcript it becomes `[login removed]`. So it does in Run Files and the Output, by `kitman mcp`
+  of a Step whose Environment has the login mounted.
+- A file that holds it is left out of the checkpoint, or stays as the last commit has it. An Antigravity conversation that holds it is not kept.
+- A commit that holds it is not pushed: the Step fails and names the file. While the checkout has
+  one, a checkpoint goes on the commit the attempt started from instead, with the work as changes that are not committed.
+- The Run's Transcript says once that a login was removed, and the Runner's owner is told to revoke it.
+- An agent Step fails before its agent starts when the login's file cannot be read. Add the login again, or remove it.
+- An Environment gets the login by a read-only mount, never as a copy, and starts from its image: the Engine saves no
+  snapshot of an Environment with a mount. A parked Environment's memory, on the Runner's own disk until the Step ends,
+  can hold what its programs read.
+
 #### Secret references in srt
 
 In srt an agent never holds a Secret's value, a Harness provider key from the Runner's environment, or a token from
@@ -1646,7 +1839,8 @@ manager), update it through that package manager; otherwise check that the machi
 `https://releases.herdr.dev`. Then run `kitman runner restart <runner-id>`. The Problem clears at the next start
 whose update succeeds.
 
-A Runner that cannot use herdr-core reports `herdr_core_missing` and stops. Its message names the case:
+A Runner that cannot use herdr-core reports `herdr_core_missing` and stops, unless its checks run in VMs: it then goes on
+with those and offers no Harness until it restarts with one it can use. Its message names the case:
 
 - `herdr-core` is not on the Runner's `PATH`: install it with
   `curl -fsSL https://releases.herdr.dev/core/install.sh | sh` (pairing does this), then restart the Runner.

@@ -22,6 +22,7 @@ import {
   runFileStoreLayer,
   RunServiceLive,
   SecretKeyringLive,
+  RegistryConnectionStore,
   SecretStore,
   environmentsOf,
   sizesOf,
@@ -81,6 +82,8 @@ import {
   resourceClaims,
   runFiles as runFileRows,
   runIntents,
+  runnerLogins,
+  runnerLosses,
   runnerReplicas,
   runners,
   runs,
@@ -599,6 +602,26 @@ contract('Runner RPC group against Postgres', () => {
 
   const gitlab = fakeGitlab()
 
+  /** The push tokens asked for, and by whom. */
+  const pushTokensAsked: { readonly workspaceId: string; readonly teamId?: string; readonly name: string }[] = []
+
+  const registryConnections = RegistryConnectionStore.of({
+    add: () => Effect.die('no Runner adds one'),
+    remove: () => Effect.die('no Runner removes one'),
+    list: () => Effect.die('no Runner lists them'),
+    pushToken: asked =>
+      Effect.sync(() => {
+        pushTokensAsked.push(asked)
+
+        return {
+          host: 'registry.example.com',
+          repository: 'acme/app',
+          token: Redacted.make('short-lived-token'),
+          expiresAt: toDate('2999-01-01T00:00:00.000Z')
+        }
+      })
+  })
+
   const runnerService = RunnerServiceLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -614,7 +637,10 @@ contract('Runner RPC group against Postgres', () => {
         secrets,
         networkHostStore,
         PolicyStoreLive.pipe(Layer.provide(kitmanDb)),
-        TranscriptStoreLive.pipe(Layer.provide(Layer.merge(kitmanDb, secrets))),
+        Layer.succeed(RegistryConnectionStore, registryConnections),
+        TranscriptStoreLive.pipe(
+          Layer.provide(Layer.mergeAll(kitmanDb, secrets, Layer.succeed(Notifications, silentNotifications)))
+        ),
         forgeTokens,
         Layer.succeed(Notifications, silentNotifications),
         ConfigProvider.layer(ConfigProvider.fromUnknown({ KITMAN_VERSION: '1.1.0' }))
@@ -3163,6 +3189,36 @@ contract('Runner RPC group against Postgres', () => {
     )
 
     it.live(
+      'offers a Step again as the same attempt, and records the loss, once its Runner says its Environment was lost',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('environment-lost', 'write')
+          const { workUnitId, ...lease } = mine.lease
+
+          yield* mine.as(
+            mine.rpc.Release({
+              workUnitId,
+              lease,
+              crashed: { reason: 'its VM ended: killed', environmentLost: true }
+            })
+          )
+
+          const found = yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .select({ id: stepAttempts.id, status: stepAttempts.status, lostOn: runnerLosses.runnerId })
+                .from(stepAttempts)
+                .leftJoin(runnerLosses, eq(runnerLosses.workUnitId, stepAttempts.id))
+                .where(eq(stepAttempts.runId, mine.run.id))
+            )
+          )
+
+          expect(found).toEqual([{ id: workUnitId, status: 'waiting', lostOn: mine.runner.runnerId }])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
       'asks a person about a push refused for a workflow file, and asks for that permission once they grant it',
       () =>
         Effect.gen(function* () {
@@ -5127,6 +5183,100 @@ contract('Runner RPC group against Postgres', () => {
       30_000
     )
 
+    const asBuild = (mine: Effect.Success<ReturnType<typeof heldCommand>>, run = 'build') =>
+      mine.change(db =>
+        db.update(runVerifications).set({ commandJson: { run } }).where(eq(runVerifications.id, mine.lease.workUnitId))
+      )
+
+    it.live(
+      "gives a `build` a token for its Registry Connection's repository, by the Run's own Workspace and Team",
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('images-build')
+          yield* asBuild(mine)
+          const before = pushTokensAsked.length
+
+          expect(yield* mine.as(mine.rpc.RegistryPushAccess({ lease: mine.lease, connection: 'images' }))).toEqual({
+            host: 'registry.example.com',
+            repository: 'acme/app',
+            token: 'short-lived-token',
+            expiresAt: '2999-01-01T00:00:00.000Z'
+          })
+          expect(pushTokensAsked.slice(before)).toEqual([
+            {
+              workspaceId: mine.runner.workspaceId,
+              teamId: `${mine.runner.workspaceId}-team`,
+              name: 'images'
+            }
+          ])
+
+          const audited = yield* mine.change(db =>
+            db
+              .select({ workspaceId: auditEvents.workspaceId, metadata: auditEvents.metadataJson })
+              .from(auditEvents)
+              .where(and(eq(auditEvents.entityType, 'run'), eq(auditEvents.action, 'registry_push_issued')))
+          )
+
+          expect(audited.filter(event => event.workspaceId === mine.runner.workspaceId)).toEqual([
+            {
+              workspaceId: mine.runner.workspaceId,
+              metadata: {
+                runnerId: mine.runner.runnerId,
+                workUnitId: mine.lease.workUnitId,
+                connection: 'images',
+                host: 'registry.example.com',
+                repository: 'acme/app'
+              }
+            }
+          ])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'gives no push token to an agent Step of the same Run, its Loop program, another command or checks',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldCommand('images-others')
+          yield* asBuild(mine)
+          const step = yield* mine.agentStep
+          const before = pushTokensAsked.length
+
+          const refusedFor = (lease: typeof mine.lease) =>
+            refusalOf(mine.as(mine.rpc.RegistryPushAccess({ lease, connection: 'images' })))
+
+          for (const held of [step, mine.programLease])
+            expect(yield* refusedFor(held)).toMatchObject({ code: 'not_found' })
+
+          yield* asBuild(mine, 'export')
+          expect(yield* refusedFor(mine.lease)).toMatchObject({ code: 'capability_denied', status: 403 })
+
+          yield* mine.change(db =>
+            db.update(runVerifications).set({ commandJson: null }).where(eq(runVerifications.id, mine.lease.workUnitId))
+          )
+          expect(yield* refusedFor(mine.lease)).toMatchObject({ code: 'capability_denied', status: 403 })
+          expect(pushTokensAsked).toHaveLength(before)
+
+          const audited = yield* mine.change(db =>
+            db
+              .select({ metadata: auditEvents.metadataJson })
+              .from(auditEvents)
+              .where(
+                and(eq(auditEvents.entityId, mine.runner.runnerId), eq(auditEvents.action, 'registry_push_refused'))
+              )
+          )
+
+          expect(audited).toHaveLength(4)
+          expect(audited.map(event => event.metadata)).toContainEqual({
+            runnerId: mine.runner.runnerId,
+            workUnitId: mine.lease.workUnitId,
+            connection: 'images',
+            reason: 'capability_denied'
+          })
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
     it.live(
       'fails, naming the repository, when it is not bound here, is ambiguous or no connection reaches it',
       () =>
@@ -5945,6 +6095,61 @@ contract('Runner RPC group against Postgres', () => {
       })
   )
 
+  it.live('hands a check that a Runner says ran out of memory out again with twice as much', () =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-out-of-memory`, true)
+
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+          yield* store.startVerification(mine.lease, {
+            step: 'verify',
+            deferredName: 'verify/verify',
+            revision: 'head-1'
+          })
+          yield* store.suspend(mine.lease)
+          yield* (yield* Db)
+            .update(runners)
+            .set({
+              settingsJson: { checkSandbox: 'vm' },
+              capabilitiesJson: { ...capabilities, environmentMemoryMib: 32_768 }
+            })
+            .where(eq(runners.id, mine.runner.runnerId))
+        })
+      )
+
+      const claim = Effect.suspend(() =>
+        mine.as(
+          mine.rpc.Claim({
+            runnerReplicaId: mine.runner.replicaId,
+            capacitySlot: 'slot-2',
+            pool: 'compute',
+            idempotencyKey: createId()
+          })
+        )
+      )
+
+      const { workUnit } = yield* claim
+
+      if (workUnit === undefined) return yield* Effect.die('expected the verification')
+
+      yield* mine.as(
+        mine.rpc.Complete({
+          workUnitId: workUnit.id,
+          lease: { ...workUnit.lease, runnerReplicaId: mine.runner.replicaId },
+          idempotencyKey: `${workUnit.id}-out-of-memory`,
+          outcome: {
+            status: 'failed',
+            failureSummary: 'Check "test" ran out of memory with 8 GiB',
+            outOfMemory: { work: { kind: 'check', check: 'test' }, memoryMib: 8192 }
+          }
+        })
+      )
+
+      expect(yield* claim).toMatchObject({ workUnit: { id: workUnit.id }, expected: { memoryMib: 16_384 } })
+    })
+  )
+
   it.live('hands a full Runner a resolveRevisions Step beside its slots, and its slots only checks', () =>
     Effect.gen(function* () {
       const mine = yield* claimedRun(`${id}-resolve-beside`, true)
@@ -6301,6 +6506,144 @@ contract('Runner RPC group against Postgres', () => {
 
         yield* reports({ opencode: ['opencode-go', 'google-ai-plan'] })
         expect(yield* claim('signed-in')).toBe(stepAttemptId)
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    'claims a Step a subscription signs in to only for the Runner’s owner, while Kitman has a record of their login',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-subscription`)
+        const { runnerId, workspaceId, replicaId } = mine.runner
+        const owner = `${runnerId}-owner`
+
+        const stepAttemptId = yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const store = yield* ProgramRunStore
+
+            yield* db.insert(users).values({ id: owner, name: 'Owner', email: `${owner}@example.com` })
+            yield* db.insert(members).values({
+              id: `${owner}-member`,
+              organizationId: workspaceId,
+              userId: owner,
+              createdAt: toDate(wallClockMillis())
+            })
+            yield* db
+              .update(runners)
+              .set({
+                scopeKind: 'personal',
+                ownerUserId: owner,
+                teamAccessMode: 'all',
+                capabilitiesJson: {
+                  ...capabilities,
+                  harnesses: ['claude'],
+                  harnessWaysInVm: { claude: ['subscription'] }
+                },
+                appliedSettingsJson: {
+                  sandbox: 'vm',
+                  dockerImage: null,
+                  checkHosts: [],
+                  checkDockerImage: null,
+                  checkRegistryImage: null,
+                  fullAccessAllowed: false
+                }
+              })
+              .where(eq(runners.id, runnerId))
+
+            const started = yield* store.startAgentStep(mine.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Build it',
+              outputSchema: { type: 'object' }
+            })
+
+            const choice = { harness: 'claude' }
+
+            yield* db
+              .update(stepAttempts)
+              .set({
+                launchJson: sql`${stepAttempts.launchJson} || ${encodeJsonStringSync({ ...choice, choices: [choice] })}::jsonb`
+              })
+              .where(eq(stepAttempts.id, started.stepAttemptId))
+            yield* store.suspend(mine.lease)
+
+            return started.stepAttemptId
+          })
+        )
+
+        const requestedBy = (metadata: { readonly requestedByUserId?: string }) =>
+          inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(runs)
+                .set({
+                  triggerJson: sql`jsonb_set(${runs.triggerJson}, '{metadata}', ${encodeJsonStringSync(metadata)}::jsonb)`
+                })
+                .where(eq(runs.id, mine.run.id))
+            )
+          )
+
+        const claim = (key: string) =>
+          Effect.map(
+            mine.as(
+              mine.rpc.Claim({
+                runnerReplicaId: replicaId,
+                capacitySlot: 'slot-2',
+                pool: 'io',
+                idempotencyKey: `${id}-subscription-${key}`,
+                leaseDurationSeconds: 60
+              })
+            ),
+            ({ workUnit }) => (workUnit?.kind === 'agent_step' ? workUnit : undefined)
+          )
+
+        yield* requestedBy({ requestedByUserId: owner })
+        expect(yield* claim('unrecorded')).toBeUndefined()
+
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db.insert(runnerLogins).values({
+              runnerId,
+              harness: 'claude',
+              kind: 'setup_token',
+              acceptedAt: toDate(wallClockMillis())
+            })
+          )
+        )
+
+        yield* requestedBy({ requestedByUserId: 'user-1' })
+        expect(yield* claim('teammate')).toBeUndefined()
+
+        yield* requestedBy({})
+        expect(yield* claim('nobody')).toBeUndefined()
+
+        yield* requestedBy({ requestedByUserId: owner })
+        const step = yield* claim('owner')
+
+        if (step === undefined) return yield* new TestFailure({ message: 'expected the agent Step' })
+        expect(step).toMatchObject({ id: stepAttemptId, wayIn: 'subscription' })
+
+        yield* mine.as(
+          mine.rpc.Heartbeat({
+            workUnitId: step.id,
+            lease: step.lease,
+            harnessStarted: true,
+            ranIn: 'vm',
+            wayIn: 'api_key'
+          })
+        )
+
+        const [stored] = yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db.select({ launch: stepAttempts.launchJson }).from(stepAttempts).where(eq(stepAttempts.id, step.id))
+          )
+        )
+
+        expect(stored?.launch?.wayIn).toBe('api_key')
       }).pipe(Effect.scoped),
     30_000
   )
@@ -6791,6 +7134,10 @@ contract('Runner RPC group against Postgres', () => {
         if (first?.kind !== 'agent_step') return yield* new TestFailure({ message: 'expected the agent Step' })
         expect(first.id).toBe(stepAttemptId)
         expect(first.resumeNotes).toBeUndefined()
+        expect(first.ranIn).toBeUndefined()
+        yield* mine.as(
+          mine.rpc.Heartbeat({ workUnitId: first.id, lease: first.lease, harnessStarted: true, ranIn: 'vm' })
+        )
 
         const questionId = `${id}-resume-notes-question`
 
@@ -6826,6 +7173,7 @@ contract('Runner RPC group against Postgres', () => {
 
         if (resumed?.kind !== 'agent_step') return yield* new TestFailure({ message: 'expected the agent Step' })
         expect(resumed.id).toBe(stepAttemptId)
+        expect(resumed.ranIn).toBe('vm')
         expect(resumed.resumeNotes).toEqual([
           'Your last question to the person: Which identity provider?\n\nThe answer, which your `ask` call may not have returned: Okta'
         ])

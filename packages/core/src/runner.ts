@@ -9,6 +9,7 @@ import {
   type AgentEnvironment as AgentEnvironmentValue
 } from './agent-environment'
 import { AcceptedDeploys } from './accepted-deploy'
+import { BuildArchitecture } from './build-platform'
 import { ActorType, Id, Timestamp } from './common'
 import { NetworkHost } from './network-host'
 import { PinnedImage } from './pinned-image'
@@ -31,6 +32,7 @@ import {
 import { nativeExtensionIdentity } from './extension'
 import type { DeliveryMode } from './team-context'
 import type { ControlCommandList } from './run'
+import { HarnessWayIn, HarnessWayInKinds, RunnerExecutionBackend } from './execution-backend'
 import { WorkUnitLeaseProjection } from './work-unit'
 import { PersonalDevelopmentProfileName } from './personal-development-profile'
 
@@ -345,10 +347,6 @@ const RunnerLoopProviderActionsCapability = Schema.Struct({
   release: Schema.optionalKey(RunnerLoopProviderActionPosture)
 })
 
-export const RunnerExecutionBackendKinds = ['host', 'srt', 'docker', 'vm'] as const
-
-export const RunnerExecutionBackend = Schema.Literals(RunnerExecutionBackendKinds)
-
 /**
  * Open, validated runtime implementation identifier used for capability
  * advertisement and portable selection (backends, harnesses, sandboxes).
@@ -427,10 +425,22 @@ export const HarnessProviders = Schema.Record(
 
 export type HarnessProviders = (typeof HarnessProviders)['Type']
 
+/** Each Harness's ways in, and never anything of a login. */
+export const HarnessWaysIn = Schema.Record(
+  RuntimeImplementationId,
+  Schema.Array(HarnessWayIn).check(Schema.isMaxLength(HarnessWayInKinds.length))
+).check(Schema.isMaxProperties(10))
+
+export type HarnessWaysIn = (typeof HarnessWaysIn)['Type']
+
+export const dockerBuildReasonLimit = 500
+
 export const RunnerCapabilities = Schema.Struct({
   harnesses: Schema.Array(RuntimeImplementationId),
   /** Without an entry for it, a Harness's choices need no sign-in, except OpenCode's (ADR-0117). */
   harnessProviders: Schema.optionalKey(HarnessProviders),
+  /** What it can sign each Harness in with in `vm`, whether or not its agents run there now. */
+  harnessWaysInVm: Schema.optionalKey(HarnessWaysIn),
   /** The Harness an Agent that names none launches on. */
   defaultHarness: Schema.optionalKey(RuntimeImplementationId),
   harnessUnavailable: Schema.optionalKey(Schema.Array(RunnerHarnessUnavailable).check(Schema.isMaxLength(10))),
@@ -464,6 +474,8 @@ export const RunnerCapabilities = Schema.Struct({
   repoBindings: Schema.optionalKey(Schema.Array(RunnerRepoBindingCapability)),
   runs: Schema.optionalKey(RunnerLoopExecutionCapability),
   resourceLimits: Schema.optionalKey(RunnerResourceLimits),
+  /** The most memory it gives one Environment, in MiB. */
+  environmentMemoryMib: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
   /** It benchmarks a verification's measure; a Runner without it is offered none, as one from before measures was. */
   measure: Schema.optionalKey(Schema.Boolean),
   /** It resolves a verification's revisions to commits; a Runner without it is offered none. */
@@ -497,6 +509,8 @@ export const RunnerCapabilities = Schema.Struct({
   versions: Schema.optionalKey(Schema.Boolean),
   /** It reads two revisions' histories for a verification's compare; a Runner without it is offered none. */
   compare: Schema.optionalKey(Schema.Boolean),
+  /** It reads how a Repository Profile differs between two revisions, beside its slots; a Runner without it is offered none. */
+  profileChange: Schema.optionalKey(Schema.Boolean),
   /** It runs a repository's command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
   /**
@@ -515,7 +529,16 @@ export const RunnerCapabilities = Schema.Struct({
    * It pushes finished work held for a person without running the Step's agent again; a Runner without it is offered
    * none, since it would do the work over and complete the Step with the earlier Output.
    */
-  finishedWork: Schema.optionalKey(Schema.Boolean)
+  finishedWork: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Docker built an image in an Environment of it, on this CPU architecture; a Runner without it is offered no `build`
+   * for a platform.
+   */
+  dockerBuild: Schema.optionalKey(Schema.Struct({ architecture: BuildArchitecture })),
+  /** Why it reports no `dockerBuild`, where it has Environments. */
+  dockerBuildUnavailable: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(dockerBuildReasonLimit))
+  )
 })
 
 const mibBytes = 1024 ** 2
@@ -798,6 +821,11 @@ export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
 
 /** The kinds of work a Runner can run in VMs. */
 export type RunnerVmWork = 'agents' | 'checks' | 'programs'
+
+/** The Harnesses whose agents can run in a VM; every other runs in its Runner's other sandbox. */
+export const HarnessesInVm: readonly string[] = ['claude'] satisfies readonly PinnedHarnessId[]
+
+export const harnessRunsInVm = (harness: string) => HarnessesInVm.includes(harness)
 
 /** The agents and checks a Runner's settings run in VMs. */
 export const vmWorkOf = (settings: Pick<RunnerSettings, 'sandbox' | 'checkSandbox'>): readonly RunnerVmWork[] => [
@@ -1126,6 +1154,36 @@ export const RunnerHarnessHoldList = Schema.Struct({
 export const RunnerHarnessHoldClearResult = Schema.Struct({
   cleared: Schema.Int
 })
+
+/** The makers whose subscription login a personal Runner takes, by the Harness that signs in with it. */
+export const RunnerLoginHarnesses = ['claude'] as const
+
+/** `setup_token` is made for scripts by `claude setup-token`; `normal` is one a person signs in with. */
+export const RunnerLoginKinds = ['setup_token', 'normal'] as const
+
+/** That a Runner's machine keeps its owner's subscription login. The login itself never reaches Kitman. */
+export const RunnerLogin = Schema.Struct({
+  harness: Schema.Literals(RunnerLoginHarnesses),
+  kind: Schema.Literals(RunnerLoginKinds),
+  /** When the owner accepted what the login risks. */
+  acceptedAt: Timestamp
+})
+
+export const RunnerLoginInput = Schema.Struct({
+  kind: Schema.Literals(RunnerLoginKinds)
+})
+
+export const RunnerLoginList = Schema.Struct({
+  items: Schema.Array(RunnerLogin)
+})
+
+export const RunnerLoginRemoveResult = Schema.Struct({
+  removed: Schema.Boolean
+})
+
+/** Why shared Runner `name` takes no subscription login, and what it takes instead. */
+export const sharedRunnerLoginRefusal = (name: string) =>
+  `${name} is a shared Runner, and only a personal Runner takes a subscription login. Shared Runners use API keys: set ANTHROPIC_API_KEY for it instead.`
 
 /** Another Workspace a personal Runner serves, for the Teams its owner can read there, while the owner is a member. */
 export const RunnerWorkspaceAttachment = Schema.Struct({
@@ -2187,6 +2245,18 @@ export type RunnerHarnessHoldList = (typeof RunnerHarnessHoldList)['Type']
 
 export type RunnerHarnessHoldClearResult = (typeof RunnerHarnessHoldClearResult)['Type']
 
+export type RunnerLogin = (typeof RunnerLogin)['Type']
+
+export type RunnerLoginHarness = RunnerLogin['harness']
+
+export type RunnerLoginKind = RunnerLogin['kind']
+
+export type RunnerLoginInput = (typeof RunnerLoginInput)['Type']
+
+export type RunnerLoginList = (typeof RunnerLoginList)['Type']
+
+export type RunnerLoginRemoveResult = (typeof RunnerLoginRemoveResult)['Type']
+
 export type RunnerWorkspaceAttachment = (typeof RunnerWorkspaceAttachment)['Type']
 
 export type RunnerWorkspaceAttachmentCreate = (typeof RunnerWorkspaceAttachmentCreate)['Type']
@@ -2220,8 +2290,6 @@ type RunnerBunCapability = (typeof RunnerBunCapability)['Type']
 type RunnerResourceLimits = (typeof RunnerResourceLimits)['Type']
 
 type RunnerLoopProviderActionsCapability = (typeof RunnerLoopProviderActionsCapability)['Type']
-
-export type RunnerExecutionBackend = (typeof RunnerExecutionBackend)['Type']
 
 export type RunnerLoopExecutionCapability = (typeof RunnerLoopExecutionCapability)['Type']
 

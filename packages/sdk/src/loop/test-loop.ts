@@ -82,6 +82,7 @@ import { agentRoundOf } from '@kitman/core/agent-round'
 import { needsDecisionCode, needsDecisionReason } from '@kitman/core/needs-decision'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { overranReason, type StepTime } from '@kitman/core/step-time'
 import type { MeasureEvidence } from '@kitman/core/work-unit'
 import type { AnswerSchema } from '@kitman/core/question-answer'
 import type { VerifyResult } from './evidence'
@@ -94,6 +95,7 @@ import { type Train, trainDeferred } from './train'
 import { type DeployOutcome, deployDeferred } from './deploy'
 import { type TagVersions, versionsDeferred } from './versions'
 import { type Comparison, compareDeferred } from './compare'
+import { type ProfileChange, profileChangeDeferred } from './profile-change'
 import { type CommandResult, commandDeferred } from './command'
 import { conversationDeferred, type ConversationSettled } from './converse'
 import {
@@ -116,6 +118,7 @@ import {
   type CommandLaunch,
   type VersionsLaunch,
   type CompareLaunch,
+  type ProfileChangeLaunch,
   type TrainLaunch,
   type ConversationLaunch,
   type EventWaitLaunch,
@@ -139,6 +142,7 @@ export type LoopJournal = typeof LoopJournal.Type
 export class ScriptedFailure extends Data.TaggedClass('ScriptedFailure')<{
   readonly reason: string
   readonly code?: string
+  readonly time?: StepTime
 }> {}
 
 /** Scripts an agent Step whose agent asks `decision` with the Kitman MCP ask tool, instead of submitting an Output. */
@@ -159,6 +163,10 @@ const askedOrScripted = (scripted: ScriptedRound | undefined, launch: Pick<Agent
 
 /** The id a test Run gives the Child Run a `call` Step started, which names its Loop and the Step. */
 export const testCalledRunId = (loop: string, step: string) => `test-call:${loop}:${encodeURIComponent(step)}`
+
+/** Scripts an agent Step that ran past its time budget; `time` when it waited on an answer meanwhile. */
+export const scriptedOverrun = (time?: StepTime) =>
+  new ScriptedFailure({ reason: overranReason(time), ...(time === undefined ? undefined : { time }) })
 
 /** Scripts a failed agent Step or Child Run, or a verify, command, runDeploy or host Step Kitman refused with its `code`. */
 export const scriptedFailure = (reason: string, code?: string) =>
@@ -341,6 +349,11 @@ export type TestLoopScript = {
    * `commits` would resolve them and `base` as their merge base.
    */
   readonly comparisons?: { readonly [step: string]: Comparison | ScriptedFailure }
+  /**
+   * What each `profileChange` Step read, by Step name; one left out finds no change, with `base` and `head` as `commits`
+   * would resolve them.
+   */
+  readonly profileChanges?: { readonly [step: string]: ProfileChange | ScriptedFailure }
   /** What each `buildTrain` Step built; one left out merges every head, its revisions made up from the heads. */
   readonly trains?: { readonly [step: string]: Train | ScriptedFailure }
   /** What each `command` Step came to; one left out is `missing`, as on a repository with no such command. */
@@ -421,6 +434,8 @@ export type TestLoopResult<Out, E> = {
   readonly versionsLaunches: readonly VersionsRecord[]
   /** Every `compare` started, in order. */
   readonly compareLaunches: readonly CompareRecord[]
+  /** Every `profileChange` started, in order. */
+  readonly profileChangeLaunches: readonly ProfileChangeRecord[]
   readonly trainLaunches: readonly TrainRecord[]
   /** Every `command` started, in order. */
   readonly commandLaunches: readonly CommandRecord[]
@@ -472,6 +487,8 @@ type DeployRecord = { readonly step: string } & DeployLaunch
 type VersionsRecord = { readonly step: string } & VersionsLaunch
 
 type CompareRecord = { readonly step: string } & CompareLaunch
+
+type ProfileChangeRecord = { readonly step: string } & ProfileChangeLaunch
 
 type TrainRecord = { readonly step: string } & TrainLaunch
 
@@ -628,11 +645,11 @@ const journaled = (
     })
 })
 
-const scriptedExit = <E>(scripted: Scripted | undefined, failure: (reason: string) => E) =>
+const scriptedExit = <E>(scripted: Scripted | undefined, failure: (reason: string, time?: StepTime) => E) =>
   scripted === undefined
     ? Exit.fail(failure('nothing was scripted for this Step'))
     : scripted instanceof ScriptedFailure
-      ? Exit.fail(failure(scripted.reason))
+      ? Exit.fail(failure(scripted.reason, scripted.time))
       : Exit.succeed(scripted)
 
 const refusedStep = (step: string, { reason, code }: ScriptedFailure) =>
@@ -656,6 +673,7 @@ const scriptedHost = (
   deployLaunches: DeployRecord[],
   versionsLaunches: VersionsRecord[],
   compareLaunches: CompareRecord[],
+  profileChangeLaunches: ProfileChangeRecord[],
   trainLaunches: TrainRecord[],
   commandLaunches: CommandRecord[],
   questions: QuestionRecord[],
@@ -709,7 +727,8 @@ const scriptedHost = (
           launch.token,
           scriptedExit(
             askedOrScripted(scriptedOutput(script, launch), launch),
-            reason => new StepFailed({ step: launch.step, reason })
+            (reason, time) =>
+              new StepFailed({ step: launch.step, reason, ...(time === undefined ? undefined : { time }) })
           )
         )
       ),
@@ -880,15 +899,36 @@ const scriptedHost = (
       ),
     startVerification: launch => {
       const scripted = script.verifications?.[launch.step]
+      const commitOf = (revision: string) => script.commits?.[revision] ?? madeUpCommit(revision)
+
+      const unnamedOf = (revisions: readonly string[]) =>
+        revisions.filter(revision => script.commits?.[revision] === null)
+
+      if (launch.profileChange !== undefined) {
+        const read = script.profileChanges?.[launch.step]
+        const { base, head } = launch.profileChange
+        const unnamed = unnamedOf([base, head])
+
+        profileChangeLaunches.push({ step: launch.step, base, head })
+
+        return resolve(
+          profileChangeDeferred(launch.step),
+          launch.token,
+          read instanceof ScriptedFailure
+            ? Exit.fail(new StepFailed({ step: launch.step, reason: read.reason }))
+            : read === undefined && unnamed.length > 0
+              ? Exit.fail(new StepFailed({ step: launch.step, reason: `No commit named ${unnamed.join(', ')}` }))
+              : Exit.succeed(read ?? { base: commitOf(base), head: commitOf(head), changed: [], files: [] })
+        )
+      }
 
       if (launch.compare !== undefined) {
         const compared = script.comparisons?.[launch.step]
         const { base, head } = launch.compare
+        const unnamed = unnamedOf([base, head])
 
         compareLaunches.push({ step: launch.step, base, head })
 
-        const commitOf = (revision: string) => script.commits?.[revision] ?? madeUpCommit(revision)
-        const unnamed = [base, head].filter(revision => script.commits?.[revision] === null)
         const nothing = { commits: 0, changeRequests: [], unlinked: 0 }
 
         return resolve(
@@ -1252,6 +1292,7 @@ export const testLoopTaking =
     const deployLaunches: DeployRecord[] = []
     const versionsLaunches: VersionsRecord[] = []
     const compareLaunches: CompareRecord[] = []
+    const profileChangeLaunches: ProfileChangeRecord[] = []
     const trainLaunches: TrainRecord[] = []
     const commandLaunches: CommandRecord[] = []
     const questions: QuestionRecord[] = []
@@ -1352,6 +1393,7 @@ export const testLoopTaking =
             deployLaunches,
             versionsLaunches,
             compareLaunches,
+            profileChangeLaunches,
             trainLaunches,
             commandLaunches,
             questions,
@@ -1405,6 +1447,7 @@ export const testLoopTaking =
         deployLaunches,
         versionsLaunches,
         compareLaunches,
+        profileChangeLaunches,
         trainLaunches,
         commandLaunches,
         questions,

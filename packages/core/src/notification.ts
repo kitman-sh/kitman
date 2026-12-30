@@ -57,7 +57,8 @@ const notificationTextKeys = [
   'branch',
   'base',
   'reason',
-  'host'
+  'host',
+  'requestedHost'
 ] as const
 
 /** The most files a delivery conflict's Notification names; `moreFiles` counts the rest. */
@@ -114,6 +115,8 @@ export const NotificationPayload = Schema.Struct({
   endsAt: Schema.optionalKey(Timestamp),
   /** Why a Mission's PM passed a Question on to its person, or which Runners a Run waits for. */
   reason: Schema.optionalKey(NotificationText),
+  /** The network host an agent asks for, while its Run works on. */
+  requestedHost: Schema.optionalKey(NotificationText),
   /** The Run a Notification about another subject came from, for a recipient who may read it. */
   runId: Schema.optionalKey(Id)
 })
@@ -249,6 +252,9 @@ export const awaitingApproval = 'approval'
 /** The `cause` a `review_ready` shows when a Run ended with work left and its Task's ChangeRequest still open. */
 export const workLeftOpen = 'partial'
 
+/** The `cause` a `run_finished` has when the Run dropped its change, for the `reason` it gives. */
+export const changeDiscarded = 'discarded'
+
 const deliveryConflictWords = (loop: string, payload: NotificationPayload) => {
   if (payload.files === undefined)
     return `${loop} could not settle it. It ran in a Team you are not in; ask that Team which files conflict.`
@@ -307,6 +313,15 @@ export const renderNotification = (notification: {
 
   switch (notification.kind) {
     case 'question_waiting':
+      if (payload.requestedHost !== undefined)
+        return {
+          title: `${loop} asks to reach a host`,
+          body: about(
+            `The Step "${payload.cause ?? 'a Step'}" asks to reach ${payload.requestedHost}, and works on meanwhile.`
+          ),
+          link: runLink
+        }
+
       return {
         title: `${loop} is waiting on your answer`,
         body: about(
@@ -355,6 +370,13 @@ export const renderNotification = (notification: {
         link: runLink
       }
     case 'run_finished':
+      if (payload.cause === changeDiscarded)
+        return {
+          title: `${loop} left no change`,
+          body: about(payload.reason ?? 'The Run dropped its change.'),
+          link: runLink
+        }
+
       return { title: `${loop} finished`, body: about('The Run completed.'), link: runLink }
     case 'drift_unresolved':
       if (payload.cause === 'alignment')

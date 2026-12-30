@@ -102,16 +102,18 @@ export const fakeKitman = (answer: (route: string, nth: number) => Response | un
   return { calls, fetch }
 }
 
-export const storeRunnerCredential = Effect.gen(function* () {
+export const storeRunnerCredentialAt = Effect.fnUntraced(function* (kitman: string) {
   const keyPair = yield* generateAgentKeyPair
 
-  yield* storeAgentCredential(apiUrl, 'herdr-runner:runner-1', {
+  yield* storeAgentCredential(kitman, 'herdr-runner:runner-1', {
     agentId: 'agent-1',
     hostId: 'host-1',
     privateKeyJwk: keyPair.privateKeyJwk,
     publicKeyJwk: keyPair.publicKeyJwk
   })
 })
+
+export const storeRunnerCredential = storeRunnerCredentialAt(apiUrl)
 
 type HostProbe = (command: string, args: readonly string[]) => Effect.Effect<boolean>
 
@@ -153,17 +155,22 @@ export const idleRunnerRpc: RunnerRpcClient = {
   settledCheckpoints: Effect.succeed([]),
   forgetCheckpoints: () => Effect.void,
   commandRepositories: unexpected('commandRepositories'),
+  registryPushAccess: unexpected('registryPushAccess'),
   forgeAccess: () => Effect.undefined,
   repositoryFetchAccess: () => Effect.undefined,
   checkpointCleanupAccess: () => Effect.undefined,
   listen: () => Effect.never
 }
 
-/** `herdr`, which logs each call to `herdr.log`, and a `kitman` whose MCP server hands out the brief. */
+/**
+ * `herdr`, which logs each call to `herdr.log`, a `kitman` whose MCP server hands out the brief, and a `docker` with no
+ * daemon: `settle` waits for each command, so a slow daemon would hold a test until its time limit.
+ */
 export const stubCommands = (home: string) =>
   Effect.gen(function* () {
     yield* (yield* FileSystem.FileSystem).makeDirectory(`${home}/bin`)
     yield* writeText(`${home}/bin/herdr`, `#!/bin/sh\necho "herdr $*" >> "${home}/herdr.log"\n`, { mode: 0o755 })
+    yield* writeText(`${home}/bin/docker`, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
     yield* writeText(
       `${home}/bin/kitman`,
       `#!/bin/sh\nprintf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"brief"}]}}'\n`,

@@ -50,6 +50,7 @@ type Machine = {
   readonly name: string
   readonly image: string
   readonly mounts: readonly object[]
+  readonly memoryMb: number
   readonly env: Record<string, string>
   labels: Record<string, string>
   state: 'created' | 'running' | 'pausing' | 'paused' | 'stopped'
@@ -114,6 +115,8 @@ const stubEngine = (directory: string) => {
   // This host's own would wait for the writes of everything on it.
   mkdirSync(`${directory}/bin`)
   writeFileSync(`${directory}/bin/sync`, '#!/bin/sh\n', { mode: 0o755 })
+  // This host's clock is not a machine's to set.
+  writeFileSync(`${directory}/bin/date`, '#!/bin/sh\n[ "$1" = -s ] || exec /bin/date "$@"\n', { mode: 0o755 })
   const socket = `${directory}/engine.sock`
   let server: Server | undefined
   let launched = 0
@@ -175,12 +178,13 @@ const stubEngine = (directory: string) => {
 
   const failure = (status: number, code: string, error: string) => ({ status, json: { error, code } })
 
-  const shown = ({ name, labels, mounts, state, mediationMachineId, pid }: Machine) => ({
+  const shown = ({ name, labels, mounts, memoryMb, state, mediationMachineId, pid }: Machine) => ({
     status: 200,
     json: {
       name,
       labels,
       mounts: mounts.map(mount => ({ tag: 'smolvm0', staged: false, ...mount })),
+      memoryMb,
       state,
       ...(state === 'running' ? { mediationMachineId, pid } : undefined)
     }
@@ -218,6 +222,7 @@ const stubEngine = (directory: string) => {
         name: given.name,
         image: from?.image ?? given.image,
         mounts: given.mounts ?? [],
+        memoryMb: from?.memoryMb ?? given.memoryMb,
         env: from?.env ?? given.env,
         labels: given.labels,
         state: 'created',
@@ -312,7 +317,9 @@ const stubEngine = (directory: string) => {
 
       return {
         status: 200,
-        bytes: Buffer.from(JSON.stringify({ directory: saved, image: machine.image, env: machine.env }))
+        bytes: Buffer.from(
+          JSON.stringify({ directory: saved, image: machine.image, env: machine.env, memoryMb: machine.memoryMb })
+        )
       }
     }
 
@@ -716,6 +723,10 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         yield* engine.resume(id)
 
         expect(sent(stub, '/resume')).toEqual({ egressInterceptor: { ...egress.binding, mediated: true } })
+        expect(sent(stub, '/exec')).toMatchObject({
+          command: ['date', '-s', expect.stringMatching(/^@\d+$/u)],
+          user: '0'
+        })
         expect([...egress.policies]).toEqual([['2'.padStart(32, '0'), { ...network, work: spec.work }]])
       }).pipe(inNewProcess)
 
@@ -809,6 +820,15 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
 
         if (vm !== undefined) egress.refusals.set(vm, refused)
         expect(yield* engine.secretRefusals(id)).toEqual(refused)
+
+        const pushed = [
+          { host: 'registry.example', repository: 'acme/app', tag: 'v1', digest: `sha256:${'a'.repeat(64)}` }
+        ]
+
+        expect(yield* engine.pushedImages(id)).toEqual([])
+
+        if (vm !== undefined) egress.pushedImages.set(vm, pushed)
+        expect(yield* engine.pushedImages(id)).toEqual(pushed)
 
         yield* engine.assign(id, { ...spec.work, runId: 'run-2' })
         expect([...egress.policies.values()]).toEqual([{ ...held, work: { ...spec.work, runId: 'run-2' } }])

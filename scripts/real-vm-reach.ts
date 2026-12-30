@@ -77,7 +77,7 @@ export const isCovered = (file: string) => !notCovered.some(pattern => pattern.t
 
 /** They bring together every part of the Runner, so what only they name is not followed. */
 const gathering =
-  /^packages\/agent-runtime\/src\/(?:agent-step-executor|herdr-executor|runner-host-cause|verification-executor)\.ts$/u
+  /^packages\/agent-runtime\/src\/(?:agent-step-executor|harness-adapters|herdr-core-agent-backend|herdr-executor|runner-host-cause|verification-executor)\.ts$/u
 
 /**
  * `tests`, and every file they reach that `counts`, through the files that `follows` says to read. As CI asks it, those

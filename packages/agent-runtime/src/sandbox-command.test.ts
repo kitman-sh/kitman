@@ -91,7 +91,7 @@ describe('runSandboxCommand in srt', () => {
         if (adapter === undefined) throw new Error('pi has an adapter row')
 
         const policy = stepSandboxPolicy({
-          policy: agentStepSandboxPolicy(work('run-a'), 'https://kitman.test', runner),
+          policy: agentStepSandboxPolicy(work('run-a'), 'https://kitman.test', runner, 'srt'),
           adapter,
           workspace,
           configDir,
@@ -191,7 +191,7 @@ describe('runSandboxCommand in srt', () => {
         const read = yield* runSandboxCommand({
           backend: 'srt',
           policy: stepSandboxPolicy({
-            policy: agentStepSandboxPolicy(work('run-a'), 'https://kitman.test', runner),
+            policy: agentStepSandboxPolicy(work('run-a'), 'https://kitman.test', runner, 'srt'),
             adapter,
             workspace,
             configDir,
@@ -296,7 +296,7 @@ describe('runSandboxCommand in srt', () => {
               const ran = yield* runSandboxCommand({
                 backend: 'srt',
                 policy: stepSandboxPolicy({
-                  policy: agentStepSandboxPolicy(stepWork, 'https://kitman.test', runner),
+                  policy: agentStepSandboxPolicy(stepWork, 'https://kitman.test', runner, 'srt'),
                   adapter,
                   workspace: worktree,
                   configDir,
