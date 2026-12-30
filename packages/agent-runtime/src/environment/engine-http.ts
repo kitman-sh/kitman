@@ -42,6 +42,7 @@ import {
 } from './engine-commands'
 import { EngineHealth } from './engine-health'
 import { type EngineAnswer, type EngineRequest, isSuccess, requestEngine } from './engine-request'
+import { dockerUser, offerCertificate } from './environment-builds'
 import { workOf } from './environment-sizes'
 import { trustCertificate } from './environment-trust'
 import { linuxVmHost, type VmHost } from './vm-host'
@@ -705,6 +706,9 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         if (refused !== '')
           yield* Effect.logWarning('environment_java_without_certificate', { environment, reason: refused })
 
+        const user = yield* execute(environment, operation, dockerUser)
+        yield* execute(environment, operation, offerCertificate(Buffer.from(user.stdoutB64, 'base64').toString('utf8')))
+
         yield* holdingPolicyOf(
           environment,
           changePolicy(environment, operation, policy => ({ ...policy, trusts: certificateId(certificate) }))
@@ -843,6 +847,13 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         const { heldBy } = yield* policyOf(operation, yield* machineOf(environment))
 
         return yield* whileEgressRestarts(egress.secretRefusals(heldBy))
+      }),
+    pushedImages: environment =>
+      Effect.gen(function* () {
+        const operation = 'say what images an Environment pushed'
+        const { heldBy } = yield* policyOf(operation, yield* machineOf(environment))
+
+        return yield* whileEgressRestarts(egress.pushedImages(heldBy))
       }),
     refusedHosts: environment =>
       Effect.gen(function* () {

@@ -16,13 +16,16 @@ import {
 export const secretRequestFilter =
   (
     readRegistry: () => SecretRegistry | undefined,
-    refused: (refusals: readonly SecretRefusal[]) => void
+    refused: (refusals: readonly SecretRefusal[]) => void,
+    /** Told of each manifest that a registry took, with the digest it answered, if any. */
+    pushed?: (manifest: { readonly repository: string; readonly manifest: string; readonly digest?: string }) => void
   ): FilterRequestCallback =>
   (request, info) => {
     const url = new URL(request.url)
 
     const decision = decideSecretRequest(
       {
+        method: request.method,
         headers: [...request.headers.entries()],
         host: info?.target?.host ?? url.hostname,
         port: info?.target?.port ?? (url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port)),
@@ -32,12 +35,24 @@ export const secretRequestFilter =
       readRegistry
     )
 
-    if (decision.action === 'allow')
-      return Promise.resolve(
-        decision.setHeaders === undefined
-          ? { action: 'allow' }
-          : { action: 'allow', setHeaders: decision.setHeaders.map(([name, value]) => [name, value]) }
-      )
+    if (decision.action === 'allow') {
+      const { setHeaders, pushes } = decision
+
+      return Promise.resolve({
+        action: 'allow',
+        ...(setHeaders === undefined ? undefined : { setHeaders: setHeaders.map(([name, value]) => [name, value]) }),
+        ...(pushes === undefined || pushed === undefined
+          ? undefined
+          : {
+              onResponse: (status, headers) => {
+                const [digest] = [headers['docker-content-digest'] ?? []].flat()
+
+                if (status >= 200 && status < 300)
+                  pushed({ ...pushes, ...(digest === undefined ? undefined : { digest }) })
+              }
+            })
+      })
+    }
 
     refused(decision.refusals)
 

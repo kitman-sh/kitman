@@ -101,17 +101,30 @@ export const journalRows = (runId: string, journal: readonly string[], subject: 
 /** The outlines the PM Loops are built with. */
 export const kitOutlines = readOutlines(fileURLToPath(new URL('../../../kits/software-engineering', import.meta.url)))
 
-/** Runs `work`, and how long in all it kept the main thread from anything else, such as answering `/v1/health`. */
+/** The processor time this process has used, which stands still while it waits for a processor. */
+export const processorMillis = () => {
+  const { user, system } = process.cpuUsage()
+
+  return (user + system) / 1_000
+}
+
+/**
+ * Runs `work`, and how long in all it kept the main thread from anything else, such as answering `/v1/health`. Only what
+ * it computed counts: on a busy machine a beat is also late as other processes had the processor.
+ */
 export const blockedMillisDuring = <A, E, R>(work: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     let blocked = 0
     let last = yield* Clock.currentTimeMillis
+    let used = processorMillis()
 
     const beat = Effect.map(Clock.currentTimeMillis, now => {
-      const late = now - last - beatMillis
+      const usedNow = processorMillis()
+      const late = Math.min(now - last - beatMillis, usedNow - used)
 
       if (late > stalledMillis) blocked += late
       last = now
+      used = usedNow
     })
 
     const beating = yield* Effect.forkChild(Effect.forever(Effect.andThen(Effect.sleep(beatMillis), beat)))

@@ -474,8 +474,37 @@ command runs, the Runner gives Egress its references, values and hosts with the 
   the check or command keeps its own outcome, and says so with the Secret's name when it fails.
 - Only HTTP/1.1 reaches a Secret's host. A client that insists on HTTP/2, such as gRPC, and a
   WebSocket do not work there.
+- **A step of a Docker build gets the certificate as the build secret `kitman_ca`.** As an Environment comes
+  to trust the certificate, the Runner puts a `docker-buildx` of its own into `cli-plugins` of the user's Docker
+  settings and into `/usr/local/lib/docker/cli-plugins`, for a script that sets `DOCKER_CONFIG` or `HOME`.
+  It starts the image's own buildx, to which `/etc/kitman/buildx` leads, and refuses a build argument with a
+  reference. A buildx before 0.22.0 cannot add a secret to those of a bake, so its bakes run without `kitman_ca`,
+  and say so. An image without Docker or buildx gets none, and neither does the Environment a snapshot or a
+  project's image is made in. [The guide](../../apps/web/content/docs/runner-operations.md#docker-builds-that-need-a-secret)
+  says what a Dockerfile adds and what goes past it.
 - An Egress from before it could swap Secrets takes none. Work that names one is given back until
   the Runner has [switched it](#updates-of-the-engine-and-egress).
+
+#### A build that pushes images
+
+A repository's `build` command with `platforms` runs in an Environment on any Runner that has `vm`,
+whatever its sandbox for checks. When the repository names a
+[Registry Connection](../../CONTEXT.md#registry-connection), the Runner asks Kitman for a token to push to
+its one repository, renews it while the build runs, and gives Egress its reference with the VM's policy.
+
+- The Runner looks at KVM, Egress and its disk before it starts the build. It waits up to 30 minutes for Egress, room on
+  the disk, or an update of the Engine or Egress, and refuses the build with the reason when no VM can start.
+- Kitman audits each token it issues, renewals too, as `registry_push_issued` on the Run, and each refusal as
+  `registry_push_refused` on the Runner. Neither holds the token.
+- Docker's config in the Environment holds the reference as `registrytoken`. Neither the credential nor
+  the token enters the Environment.
+- The build runs only at a commit merged to the default branch, with that branch's command line, no `env` from
+  its Loop program, and neither a snapshot nor the shared package cache.
+- Egress swaps the reference only as the Bearer token of `Authorization`, since a registry may answer with what
+  another header held, and only in requests under that repository's `/v2/` paths. Any other request to
+  the registry with it gets 403, which names the repository, and a request for a token names what it asked for.
+- Egress notes each manifest the registry took. The Runner reads them when the build ends, for the
+  command's result. An Egress that restarts during a build forgets those from before.
 
 #### Access to KVM
 

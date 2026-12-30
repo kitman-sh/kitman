@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os'
 import { repositoryClone, runCheckouts, type ForgeAccess } from './agent-step-executor'
 import { afterRetries, forgeRefusing } from './agent-step-executor.test-support'
 import { settleCheckout } from './checkout-git'
+import { engineRunningHere, inVm } from './check-engine.test-support'
 import { CheckStalled, makeCheckHistory } from './check-stall'
 import { runCommand } from './command'
 import { contendedReference, withoutRetryWaits } from './contended-reference.test-support'
@@ -1625,9 +1626,12 @@ describe("the base branch's Repository Profile", () => {
 
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-replica-' })
 
+      const { engine } = yield* engineRunningHere()
+
       const outcome = yield* verificationExecutor({
         rootDir,
-        known: () => Effect.die('a command looks up no evidence')
+        known: () => Effect.die('a command looks up no evidence'),
+        sandbox: inVm(engine)
       })({ ...work(host.origin, 'origin/main'), checks: [], command: { run: 'build', args: ['v1.0.0'] } })
 
       expect(outcome.evidence?.commanded).toMatchObject({

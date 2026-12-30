@@ -187,6 +187,9 @@ jobs:
           fi
 
   # Independent of the Environment image, so it starts at once.
+  #
+  # Neither these nor the api image keep a build cache in the registry: each change to the sources, and each release's
+  # version, builds nearly every layer again, and storing them took up to 105 seconds of a job.
   image-base:
     strategy:
       fail-fast: false
@@ -224,8 +227,6 @@ jobs:
         run: |
           image="${IMAGES}/${COMPONENT}"
           docker buildx build --platform "linux/${ARCH}" \
-            --cache-from "type=registry,ref=${image}:buildcache-${ARCH}" \
-            --cache-to "type=registry,ref=${image}:buildcache-${ARCH},mode=max,image-manifest=true,oci-mediatypes=true" \
             --output "type=image,name=${image},push-by-digest=true,name-canonical=true,push=true" \
             --metadata-file metadata.json \
             --build-arg "KITMAN_VERSION=${VERSION}" --build-arg "KITMAN_COMMIT=${GITHUB_SHA}" \
@@ -261,19 +262,12 @@ jobs:
       - name: Set up a native builder
         run: docker buildx create --name kitman --driver docker-container --use --bootstrap
 
-      - name: Log in to ghcr.io
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-
       - name: Build Runner binaries
         env:
           VERSION: ${{ inputs.version }}
           ENVIRONMENT_IMAGE: ${{ needs.environment-manifest.outputs.image }}
         run: |
           docker buildx build --platform linux/amd64 \
-            --cache-from "type=registry,ref=${IMAGES}/api:buildcache-runner" \
-            --cache-to "type=registry,ref=${IMAGES}/api:buildcache-runner,mode=max,compression=zstd,image-manifest=true,oci-mediatypes=true" \
             --output "type=local,dest=runner-out" \
             --build-arg "KITMAN_VERSION=${VERSION}" \
             --build-arg "KITMAN_ENVIRONMENT_IMAGE=${ENVIRONMENT_IMAGE}" \
@@ -327,13 +321,7 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           image="${IMAGES}/${COMPONENT}"
-          cache_from=(--cache-from "type=registry,ref=${image}:buildcache-${ARCH}")
-          if [ "$ARCH" = amd64 ]; then
-            cache_from+=(--cache-from "type=registry,ref=${image}:buildcache-runner")
-          fi
           docker buildx build --platform "linux/${ARCH}" \
-            "${cache_from[@]}" \
-            --cache-to "type=registry,ref=${image}:buildcache-${ARCH},mode=max,compression=zstd,image-manifest=true,oci-mediatypes=true" \
             --build-context runner-build=runner-out \
             --output "type=image,name=${image},push-by-digest=true,name-canonical=true,push=true" \
             --metadata-file metadata.json \

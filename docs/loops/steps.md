@@ -392,6 +392,7 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | --- | --- | --- |
 | `Published` | result | `tag`, `revision`, `url` |
 | `TagTaken` | error | `tag`, `reason`, `releasedByOther` |
+| `Rejected` | error | `reason` |
 
 ### `adopt`
 
@@ -804,6 +805,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, profileUnread?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, draft?, conflicts?, needsRebase?, behind?, forgeChecksRequired?, unrequired?, missingSignOff?, target? }` | yes |  |
 | `failedAgain` | `({ name, failedTests })[]` | no |  |
 | `step` | `string` | yes |  |
+| `time` | `{ workedMillis, waitedMillis, otherWaitMillis? }` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |

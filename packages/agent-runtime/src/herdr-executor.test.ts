@@ -1,6 +1,6 @@
 import type { AgentStepWorkUnit } from '@kitman/core'
 import { describe, expect, it } from 'vitest'
-import { agentStepExecutionLimit, agentStepSandboxPolicy, homeDirectories } from './herdr-executor'
+import { agentStepExecutionLimit, agentStepOutOfTime, agentStepSandboxPolicy, homeDirectories } from './herdr-executor'
 import { profileNetwork, withHosts } from './repository-profile'
 
 const work: AgentStepWorkUnit = {
@@ -175,6 +175,17 @@ describe("agentStepSandboxPolicy's network", () => {
       'git.example:443'
     ])
     expect(agentStepSandboxPolicy(work, 'https://kitman.test', runner)).not.toHaveProperty('runnerHosts')
+  })
+})
+
+describe('agentStepOutOfTime', () => {
+  it.each([
+    [{ settled: false, budgetSpent: false }, false],
+    [{ settled: false, budgetSpent: true }, true],
+    [{ settled: false }, true],
+    [{ settled: true, budgetSpent: false }, true]
+  ])('reads the heartbeat %o as %s', (state, outOfTime) => {
+    expect(agentStepOutOfTime(state)).toBe(outOfTime)
   })
 })
 

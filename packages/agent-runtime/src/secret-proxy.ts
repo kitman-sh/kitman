@@ -7,7 +7,12 @@ import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs
 import { egressAllowed } from './egress-proxy'
 
 /** What the proxy swaps a reference for, and where it may. */
-export type SecretRegistryEntry = { readonly value: string; readonly hosts: readonly string[] }
+export type SecretRegistryEntry = {
+  readonly value: string
+  readonly hosts: readonly string[]
+  /** The image repository of a registry that it is for: it is swapped in pushes to it and pulls from it alone. */
+  readonly repository?: string
+}
 
 /** The references a Step holds, by reference. One removed is revoked: the proxy refuses it from then on. */
 export type SecretRegistry = Readonly<Record<string, SecretRegistryEntry>>
@@ -16,6 +21,7 @@ export type SecretRegistry = Readonly<Record<string, SecretRegistryEntry>>
 export type SecretRefusal = { readonly reference?: string; readonly host: string; readonly reason: string }
 
 export type SecretRequest = {
+  readonly method: string
   readonly headers: readonly (readonly [string, string])[]
   readonly host: string
   readonly port: number
@@ -25,7 +31,12 @@ export type SecretRequest = {
 }
 
 export type SecretDecision =
-  | { readonly action: 'allow'; readonly setHeaders?: readonly (readonly [string, string])[] }
+  | {
+      readonly action: 'allow'
+      readonly setHeaders?: readonly (readonly [string, string])[]
+      /** The manifest that it pushes to the repository of its reference, by tag or digest. */
+      readonly pushes?: { readonly repository: string; readonly manifest: string }
+    }
   | { readonly action: 'deny'; readonly reason: string; readonly refusals: readonly SecretRefusal[] }
 
 const basicPrefix = /^basic\s+/i
@@ -41,14 +52,21 @@ const tokenIssuingEndpoints: readonly { readonly path: string; readonly hosts?: 
   { path: '/api/oauth/claude_cli/create_api_key' }
 ]
 
-/** The path as a server reads it: decoded, without its query, dot segments, repeated or trailing slashes, in lower case. */
-const normalizedPath = (target: string) => {
+/** Whether a server could read the path of `target` in another way than it is written, as `resolvedPath` cannot rule out. */
+const isAmbiguousPath = (target: string) => {
+  const path = target.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?]*/i, '').split('?', 1)[0] ?? ''
+
+  return /[\\#]|%(?:2e|2f|5c|25)|\/\/|\/\.{1,2}(?:\/|$)/i.test(path)
+}
+
+/** The path as a server reads it: decoded, without its query, dot segments, repeated or trailing slashes. */
+const resolvedPath = (target: string) => {
   const path = (URL.canParse(target) ? new URL(target).pathname : target).split(/[?#]/, 1)[0] ?? ''
   const decoded = Option.getOrElse(Option.liftThrowable(decodeURIComponent)(path), () => path)
 
   const segments: string[] = []
 
-  for (const segment of decoded.toLowerCase().split('/')) {
+  for (const segment of decoded.split('/')) {
     if (segment === '..') segments.pop()
     else if (segment !== '' && segment !== '.') segments.push(segment)
   }
@@ -57,7 +75,7 @@ const normalizedPath = (target: string) => {
 }
 
 const issuesTokens = (request: SecretRequest) => {
-  const path = normalizedPath(request.target)
+  const path = resolvedPath(request.target).toLowerCase()
 
   return tokenIssuingEndpoints.some(
     endpoint =>
@@ -65,6 +83,63 @@ const issuesTokens = (request: SecretRequest) => {
       (endpoint.hosts === undefined || egressAllowed(endpoint.hosts, request.host, request.port))
   )
 }
+
+const pushAndPull = ['pull', 'push']
+
+/** The image repositories that a token request asks for, and what it would do in each. */
+const scopesAsked = (target: string) =>
+  (URL.parse(target, 'https://registry')?.searchParams.getAll('scope') ?? [])
+    .flatMap(scopes => scopes.split(' '))
+    .flatMap(scope => {
+      const [, name, actions] = /^repository:(.+):([^:]*)$/.exec(scope) ?? []
+
+      return name === undefined || actions === undefined ? [] : [{ name, actions: actions.split(',') }]
+    })
+
+/** The image repository in the path of a registry's API, and what of it the path names. */
+const inRegistry = (target: string) => {
+  const [, name, part, rest] = /^\/v2\/(.+)\/(manifests|referrers|tags|blobs)\/(.+)$/.exec(resolvedPath(target)) ?? []
+
+  return name === undefined || part === undefined || rest === undefined ? undefined : { name, part, rest }
+}
+
+type CarryingHeader = { readonly name: string; readonly value: string; readonly references: readonly string[] }
+
+/** Why a reference of `repository` is not swapped in `request`, or undefined where that pushes to it or pulls from it. */
+const outsideRepository = ({ method, target }: SecretRequest, repository: string) => {
+  const only = `The reference works only in pushes to ${repository} and pulls from it`
+
+  if (isAmbiguousPath(target))
+    return `${only}, with a path that has no dot segments, empty segments or encoded slashes.`
+
+  const named = inRegistry(target)
+  const asked = scopesAsked(target)
+  const other = [...(named === undefined ? [] : [named]), ...asked].find(({ name }) => name !== repository)
+
+  if (other !== undefined) return `${only}, not in ${other.name}.`
+
+  const more = asked.flatMap(({ actions }) => actions).filter(action => !pushAndPull.includes(action))
+
+  if (more.length > 0) return `${only}, not ${more.join(', ')}.`
+
+  if (named === undefined)
+    return resolvedPath(target) === '/v2' ? undefined : `${only}. The registry gets no token request with it.`
+
+  const cancelsUpload = named.part === 'blobs' && /^uploads?\//.test(named.rest)
+
+  return method === 'DELETE' && !cancelsUpload ? `${only}, not delete.` : undefined
+}
+
+/**
+ * Whether every header that carries `reference` is an `Authorization` with it alone as the Bearer token. A registry may
+ * answer with what another header held: one builds its upload addresses from `X-Forwarded-Host`.
+ */
+const isBearerAlone = (reference: string, carrying: readonly CarryingHeader[]) =>
+  carrying
+    .filter(({ references }) => references.includes(reference))
+    .every(
+      ({ name, value }) => name.toLowerCase() === 'authorization' && /^bearer +(\S+)$/i.exec(value)?.[1] === reference
+    )
 
 /** A Basic credential holds its reference base64-encoded, as git and most HTTP clients send one. */
 const basicCredential = (value: string) => {
@@ -90,8 +165,10 @@ const swapped = (value: string, registry: SecretRegistry) => {
 /**
  * Swaps each reference in a request's headers for its value where the request goes to one of that Secret's hosts over
  * HTTPS, and refuses the whole request otherwise: a reference that is unknown or revoked, sent to another host, sent in
- * the clear, written into the URL, or sent to an endpoint that would answer it with a new token. A request with no
- * reference passes untouched. A body is never read or changed, so a reference written there stays a reference.
+ * the clear, written into the URL, sent to an endpoint that would answer it with a new token, or, for one of an image
+ * repository, sent for anything but a push to it or a pull from it, or anywhere but as the Bearer token of
+ * `Authorization`. A request with no reference passes untouched. A body is never read or changed, so a reference
+ * written there stays a reference.
  */
 export const decideSecretRequest = (
   request: SecretRequest,
@@ -132,7 +209,11 @@ export const decideSecretRequest = (
             ? 'A reference is swapped only over HTTPS.'
             : !egressAllowed(entry.hosts, request.host, request.port)
               ? `The Secret may be sent only to ${entry.hosts.join(', ')}.`
-              : undefined
+              : entry.repository === undefined
+                ? undefined
+                : isBearerAlone(reference, carrying)
+                  ? outsideRepository(request, entry.repository)
+                  : `The reference of ${entry.repository} is swapped only as the Bearer token of an Authorization header.`
 
       return reason === undefined ? [] : [{ reference, host: request.host, reason }]
     })
@@ -148,8 +229,12 @@ export const decideSecretRequest = (
   // `setHeaders` replaces every spelling of a name, so each value of a name that carries a reference is set again.
   const names = new Set(carrying.map(header => header.name.toLowerCase()))
 
+  const pushed = request.method === 'PUT' ? inRegistry(request.target) : undefined
+  const isBound = pushed?.part === 'manifests' && carried.some(it => registry?.[it]?.repository === pushed.name)
+
   return {
     action: 'allow',
+    ...(isBound ? { pushes: { repository: pushed.name, manifest: pushed.rest } } : undefined),
     setHeaders: request.headers
       .filter(([name]) => names.has(name.toLowerCase()))
       .map(([name, value]) => [name, registry === undefined ? value : swapped(value, registry)] as const)
@@ -158,7 +243,11 @@ export const decideSecretRequest = (
 
 const Registry = Schema.Record(
   Schema.String,
-  Schema.Struct({ value: Schema.String, hosts: Schema.Array(Schema.String) })
+  Schema.Struct({
+    value: Schema.String,
+    hosts: Schema.Array(Schema.String),
+    repository: Schema.optionalKey(Schema.String)
+  })
 )
 
 const Refusal = Schema.Struct({

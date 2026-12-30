@@ -510,22 +510,23 @@ const programRefusal = (tx: Transaction, runId: string) =>
  * Gives a lease back and counts the crashes in a row. The crash that reaches `maxProgramCrashes`, or one of a program
  * Kitman refuses, keeps the lease, so its holder can finish the Run under it: `exhausted`, and `refused` says why.
  */
-export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkUnitKind, crashed = false) =>
-  db.transaction(tx =>
-    Effect.gen(function* () {
-      const unit = yield* requireLease(tx, lease, kind)
-      const now = yield* currentDate
-      const consecutiveCrashes = crashed ? unit.consecutiveCrashes + 1 : 0
-      const refused = crashed && kind === 'orchestration' ? yield* programRefusal(tx, unit.runId) : undefined
-      const exhausted = refused !== undefined || consecutiveCrashes >= maxProgramCrashes
-      yield* tx
-        .update(workUnits)
-        .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, unrecordedLeases: 0, updatedAt: now })
-        .where(eq(workUnits.id, lease.workUnitId))
+export const releaseLeaseIn = (tx: Transaction, lease: ProgramLease, kind: WorkUnitKind, crashed = false) =>
+  Effect.gen(function* () {
+    const unit = yield* requireLease(tx, lease, kind)
+    const now = yield* currentDate
+    const consecutiveCrashes = crashed ? unit.consecutiveCrashes + 1 : 0
+    const refused = crashed && kind === 'orchestration' ? yield* programRefusal(tx, unit.runId) : undefined
+    const exhausted = refused !== undefined || consecutiveCrashes >= maxProgramCrashes
+    yield* tx
+      .update(workUnits)
+      .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, unrecordedLeases: 0, updatedAt: now })
+      .where(eq(workUnits.id, lease.workUnitId))
 
-      return { exhausted, refused, runId: unit.runId }
-    })
-  )
+    return { exhausted, refused, runId: unit.runId }
+  })
+
+export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkUnitKind, crashed = false) =>
+  db.transaction(tx => releaseLeaseIn(tx, lease, kind, crashed))
 
 /** Records, on a Work Unit its Runner failed for a cause on its own host, that cause and the Runner. */
 export const recordHostCauseIn = (

@@ -1,3 +1,4 @@
+import type { PushedImage } from '@kitman/core'
 import type { EnvironmentLoss } from '@kitman/core/runner-environment'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
@@ -76,6 +77,7 @@ export const makeInMemoryEngine = (
   const secrets = new Map<string, EnvironmentSecrets>()
   const secretsGiven: EnvironmentSecrets[] = []
   const refusals = new Map<string, readonly EnvironmentSecretRefusal[]>()
+  const pushedImages = new Map<string, readonly PushedImage[]>()
   const refusedHosts = new Map<string, Map<string, RefusedHost>>()
   const answers = Latch.makeUnsafe(true)
   let made = 0
@@ -338,6 +340,7 @@ export const makeInMemoryEngine = (
         secretsGiven.push(given)
       }),
     secretRefusals: id => Effect.map(held(id), () => refusals.get(id) ?? []),
+    pushedImages: id => Effect.map(held(id), () => pushedImages.get(id) ?? []),
     refusedHosts: id => Effect.map(held(id), () => [...(refusedHosts.get(id)?.values() ?? [])]),
     version: Effect.as(reached, 'in-memory'),
     egressStart: Effect.suspend(() =>
@@ -362,6 +365,9 @@ export const makeInMemoryEngine = (
       Effect.map(Clock.currentTimeMillis, now => {
         refusals.set(environment, [...(refusals.get(environment) ?? []), { ...refused, firstAt: now, lastAt: now }])
       }),
+    /** Has Egress say that an Environment pushed these images. */
+    push: (environment: string, images: readonly PushedImage[]) =>
+      Effect.sync(() => void pushedImages.set(environment, images)),
     /** What each Environment not yet removed was created with, and the network it has now. */
     spec: (environment: string) => environments.get(environment)?.spec,
     /** Stops the Engine's service: operations wait for `startService`, then fail with `EngineUnavailable`. */

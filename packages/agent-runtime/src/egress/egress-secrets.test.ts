@@ -33,7 +33,7 @@ const planted = 'kitman-planted-value-5b2e'
 const upstreamAuthority = testAuthority('The upstream')
 
 /** What answers each HTTP request, over TLS or not, with the whole request it got. */
-const echo = (tls: boolean) =>
+const echo = (tls: boolean, fields = '') =>
   Effect.gen(function* () {
     const received: string[] = []
 
@@ -42,7 +42,7 @@ const echo = (tls: boolean) =>
       socket.on('data', bytes => {
         const request = bytes.toString('latin1')
         received.push(request)
-        socket.write(`HTTP/1.1 200 OK\r\nContent-Length: ${request.length}\r\n\r\n${request}`)
+        socket.write(`HTTP/1.1 200 OK\r\n${fields}Content-Length: ${request.length}\r\n\r\n${request}`)
       })
     }
 
@@ -97,7 +97,7 @@ const startedEgress = (given: Partial<EgressOptions> = {}) =>
       policy,
       control,
       /** The answer to one request with `headers` that a VM sends to `api.example` over TLS. */
-      send: (port: number, headers: string, from: string = vm, path = '/') =>
+      send: (port: number, headers: string, from: string = vm, path = '/', method = 'GET') =>
         Effect.scoped(
           Effect.gen(function* () {
             const socket = yield* programConnection(egress.port, to(port, from), {
@@ -107,7 +107,7 @@ const startedEgress = (given: Partial<EgressOptions> = {}) =>
 
             return yield* answerTo(
               socket,
-              `GET ${path} HTTP/1.1\r\nHost: api.example\r\n${headers}\r\nConnection: close\r\n\r\n`
+              `${method} ${path} HTTP/1.1\r\nHost: api.example\r\n${headers}\r\nConnection: close\r\n\r\n`
             )
           })
         ),
@@ -362,6 +362,107 @@ describe.skipIf(!unixSocketsAllowed)("Egress with an Environment's Secrets", () 
         { answer: 'deny' }
       )
       expect(refusals).toEqual([{ vm, host: 'api.example', port: 443, reason: 'no_authority' }])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('sends a reference of one image repository there alone, and to no endpoint that issues tokens', () =>
+    Effect.gen(function* () {
+      const { port, received } = yield* echo(true)
+      const { control, policy, send } = yield* startedEgress()
+      const hosts = ['api.example']
+      yield* control.setPolicy(vm, policy(hosts, { [reference]: { value: planted, hosts, repository: 'acme/app' } }))
+      const asking = (method: string, path: string) => send(port, bearer, vm, path, method)
+
+      for (const [method, path] of [
+        ['GET', '/v2/'],
+        ['HEAD', '/v2/acme/app/blobs/sha256:0a'],
+        ['POST', '/v2/acme/app/blobs/uploads/'],
+        ['PATCH', '/v2/acme/app/blobs/uploads/1?_state=x'],
+        ['PUT', '/v2/acme/app/manifests/v1'],
+        ['DELETE', '/v2/acme/app/blobs/uploads/1']
+      ] as const)
+        expect(yield* asking(method, path)).toMatch(/^HTTP\/1\.1 200 /u)
+
+      expect(received).toHaveLength(6)
+      expect(received.join('')).not.toContain(reference)
+
+      for (const [method, path, why] of [
+        ['PUT', '/v2/acme/other/manifests/v1', 'not in acme/other'],
+        ['PUT', '/v2/acme/app/below/manifests/v1', 'not in acme/app/below'],
+        ['PUT', '/v2/acme/app/%2e%2e/other/manifests/v1', 'dot segments'],
+        ['PUT', '/v2/acme/other/manifests/..%2F..%2F..%2Facme%2Fapp%2Fmanifests%2Fv1', 'encoded slashes'],
+        ['PUT', '/v2/acme/other/../app/manifests/v1', 'dot segments'],
+        ['PUT', '/v2/acme/app/manifests/%252e%252e', 'encoded slashes'],
+        ['PUT', '/v2//acme/app/manifests/v1', 'empty segments'],
+        ['GET', '/token?scope=repository:acme/other:pull,push', 'not in acme/other'],
+        ['GET', '/token?scope=repository%3Aacme%2Fapp%3Apull%2Cdelete', 'not delete'],
+        ['GET', '/token?scope=registry:catalog:*', 'no token'],
+        ['GET', '/token?scope=repository:acme/app:pull,push', 'no token'],
+        ['GET', '/v2/_catalog', 'no token'],
+        ['DELETE', '/v2/acme/app/manifests/v1', 'not delete']
+      ] as const) {
+        const answer = yield* asking(method, path)
+        expect(answer).toMatch(/^HTTP\/1\.1 403 /u)
+        expect(answer).toContain('acme/app')
+        expect(answer).toContain(why)
+      }
+
+      for (const headers of [
+        `X-Forwarded-Host: ${reference}`,
+        `${bearer}\r\nForwarded: host=${reference}`,
+        `Authorization: Basic ${btoa(`user:${reference}`)}`,
+        `Authorization: Bearer ${reference}, ${reference}`
+      ]) {
+        const answer = yield* send(port, headers, vm, '/v2/acme/app/blobs/uploads/', 'POST')
+        expect(answer).toMatch(/^HTTP\/1\.1 403 /u)
+        expect(answer).toContain('only as the Bearer token of an Authorization header')
+      }
+
+      expect(received).toHaveLength(6)
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('keeps the digest of each image pushed with a reference of its repository', () =>
+    Effect.gen(function* () {
+      const digest = `sha256:${'a'.repeat(64)}`
+      const other = `sha256:${'b'.repeat(64)}`
+      const named = yield* echo(true, `Docker-Content-Digest: ${digest}\r\n`)
+      const unnamed = yield* echo(true)
+      const { control, policy, send } = yield* startedEgress()
+      const hosts = ['api.example']
+      yield* control.setPolicy(vm, policy(hosts, { [reference]: { value: planted, hosts, repository: 'acme/app' } }))
+      yield* send(named.port, bearer, vm, '/v2/acme/app/manifests/V1', 'PUT')
+      yield* send(named.port, bearer, vm, '/v2/acme/app/manifests/V1', 'PUT')
+      yield* send(named.port, bearer, vm, '/v2/acme/app/manifests/read', 'GET')
+      yield* send(named.port, 'Accept: */*', vm, '/v2/acme/app/manifests/anonymous', 'PUT')
+      yield* send(unnamed.port, bearer, vm, `/v2/acme/app/manifests/${other}`, 'PUT')
+      yield* send(unnamed.port, bearer, vm, '/v2/acme/app/manifests/unknown', 'PUT')
+
+      expect(yield* control.pushedImages(vm)).toEqual([
+        { host: `api.example:${named.port}`, repository: 'acme/app', tag: 'V1', digest },
+        { host: `api.example:${unnamed.port}`, repository: 'acme/app', digest: other }
+      ])
+      expect(yield* control.pushedImages(otherVm)).toEqual([])
+      yield* control.removePolicy(vm)
+      expect(yield* control.pushedImages(vm)).toEqual([])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live("gives a repository's reference to no Egress from before it held one to its repository", () =>
+    Effect.gen(function* () {
+      const { control, files, policy } = yield* startedEgress()
+      const hosts = ['api.example']
+      const socket = `${files.directory}/before.sock`
+      yield* controlSocketOfVersion({ socket, egress: files.socket, control: 2, swapsSecrets: true })
+      const before = egressControl(socket)
+
+      const refused = yield* Effect.flip(
+        before.setPolicy(vm, policy(hosts, { [reference]: { value: planted, hosts, repository: 'acme/app' } }))
+      )
+
+      expect(refused).toBeInstanceOf(EgressPolicyRefused)
+      expect(yield* control.policy(vm)).toBeUndefined()
+      yield* before.setPolicy(vm, policy(hosts, { [reference]: { value: planted, hosts } }))
     }).pipe(Effect.provide(BunServices.layer))
   )
 

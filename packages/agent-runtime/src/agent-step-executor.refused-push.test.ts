@@ -58,7 +58,7 @@ const noAgent: AgentStepRun = () => Effect.die('an agent was started')
 
 const newRoot = Effect.flatMap(FileSystem.FileSystem, fs => fs.makeTempDirectoryScoped({ prefix: 'kitman-step-root-' }))
 
-describe('a push the forge refuses for a workflow file', () => {
+describe.concurrent('a push the forge refuses for a workflow file', () => {
   it.live('asks once while the agent works, and keeps each checkpoint for another Runner', () =>
     Effect.gen(function* () {
       const { origin } = yield* guardedForge

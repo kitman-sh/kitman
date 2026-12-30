@@ -28,6 +28,7 @@ import type { VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import { stepFailureMessage } from '@kitman/core/program-failure'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
+import { StepTime } from '@kitman/core/step-time'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
 import { LoopCapabilities } from '@kitman/core/kit-declarations'
@@ -38,7 +39,9 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()('StepFailed', {
   step: Schema.String,
   reason: Schema.String,
   /** Kitman's code for a refused request, to tell one refusal from another without reading its text. */
-  code: Schema.optional(Schema.String)
+  code: Schema.optional(Schema.String),
+  /** How an agent Step that ran past its time budget spent its time, when it waited on an answer. */
+  time: Schema.optional(StepTime)
 }) {
   override get message() {
     return stepFailureMessage(this.step, this.reason)

@@ -48,16 +48,16 @@ describe('vitest-shard-sequencer', () => {
     expect(Object.keys(FILE_DURATION_SECONDS).filter(file => !existsSync(file))).toEqual([])
   })
 
-  it('partitions all known files and unknowns into 14 disjoint, balanced shards deterministically', () => {
+  it.each([1, 2, 5, 14])('partitions all files into %i disjoint, balanced shards deterministically', count => {
     const known = Object.keys(FILE_DURATION_SECONDS)
     const unknown = Array.from({ length: 60 }, (_, index) => `packages/core/src/unknown-${index}.test.ts`)
     const all = [...known, ...unknown]
 
-    const first = assignShards(all, 14, path => path)
-    const reversed = assignShards([...all].toReversed(), 14, path => path)
+    const first = assignShards(all, count, path => path)
+    const reversed = assignShards([...all].toReversed(), count, path => path)
 
     expect(first).toEqual(reversed)
-    expect(first).toHaveLength(14)
+    expect(first).toHaveLength(count)
 
     const seen = new Set<string>()
 
@@ -76,7 +76,7 @@ describe('vitest-shard-sequencer', () => {
     const min = Math.min(...totals)
     const max = Math.max(...totals)
 
-    expect(max - min).toBeLessThan(2)
+    expect(max - min).toBeLessThan(DEFAULT_FILE_WEIGHT * 2)
   })
 
   it('starts the files it is given first in their order, then the others, the longest first', () => {
@@ -89,6 +89,51 @@ describe('vitest-shard-sequencer', () => {
       'c.test.ts',
       'd.test.ts'
     ])
+  })
+
+  it('starts the files of no recorded time before the short ones, the largest first, as a new one may be long', () => {
+    const weights = { 'long.test.ts': 30, 'middling.test.ts': 8, 'short.test.ts': 7.9, 'shorter.test.ts': 2 }
+
+    const sizes = new Map([
+      ['new-large.test.ts', 40_000],
+      ['new-small.test.ts', 900],
+      ['short.test.ts', 90_000]
+    ])
+
+    const inOrder = [
+      'long.test.ts',
+      'middling.test.ts',
+      'new-large.test.ts',
+      'new-small.test.ts',
+      'short.test.ts',
+      'shorter.test.ts'
+    ]
+
+    expect(inOrder.toReversed().toSorted(compareToRun([], weights, path => ({ size: sizes.get(path) ?? 0 })))).toEqual(
+      inOrder
+    )
+  })
+
+  it('keeps the files of a project that share a process together, but for the long ones', () => {
+    const weights = { 'api/long.test.ts': 30, 'api/short.test.ts': 2 }
+
+    const about = (path: string) => ({
+      size: path.includes('large') ? 9_000 : 100,
+      ...(path.startsWith('api/') || path.startsWith('core/') ? { sharedBy: path.split('/')[0] } : undefined)
+    })
+
+    const inOrder = [
+      'api/long.test.ts',
+      'api/large.test.ts',
+      'api/a.test.ts',
+      'api/short.test.ts',
+      'core/large.test.ts',
+      'core/a.test.ts',
+      'web/large.test.ts',
+      'web/a.test.ts'
+    ]
+
+    expect(inOrder.toReversed().toSorted(compareToRun([], weights, about))).toEqual(inOrder)
   })
 
   it('handles zero-weight files and sorts heaviest files first with path tie-breaking', () => {

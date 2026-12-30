@@ -153,6 +153,7 @@ export const idleRunnerRpc: RunnerRpcClient = {
   settledCheckpoints: Effect.succeed([]),
   forgetCheckpoints: () => Effect.void,
   commandRepositories: unexpected('commandRepositories'),
+  registryPushAccess: unexpected('registryPushAccess'),
   forgeAccess: () => Effect.undefined,
   repositoryFetchAccess: () => Effect.undefined,
   checkpointCleanupAccess: () => Effect.undefined,
