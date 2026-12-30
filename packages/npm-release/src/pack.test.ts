@@ -117,6 +117,10 @@ beforeAll(() =>
 afterAll(() => services(Effect.flatMap(FileSystem.FileSystem, fs => fs.remove(out, { recursive: true }))))
 
 describe('the public npm packages', () => {
+  it('includes @kitman-sh/capture-agent-browser', () => {
+    expect(published).toContain('@kitman-sh/capture-agent-browser')
+  })
+
   it('each packs at the release version with no workspace or private dependency', () =>
     services(
       Effect.gen(function* () {
