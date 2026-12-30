@@ -1294,9 +1294,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                   Effect.gen(function* () {
                     yield* db.update(runs).set({ parentRunId: own.pm.id }).where(eq(runs.id, child.id))
                     yield* db
-                    .update(missions)
-                    .set({ pmChildRunId: child.id, promise: 'Ship the Mission safely.' })
-                    .where(eq(missions.id, own.missionId))
+                      .update(missions)
+                      .set({ pmChildRunId: child.id, promise: 'Ship the Mission safely.' })
+                      .where(eq(missions.id, own.missionId))
                   })
                 )
               )

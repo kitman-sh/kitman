@@ -4878,6 +4878,108 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -6561,6 +6663,108 @@ true
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -82506,6 +82710,108 @@ false
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -96733,6 +97039,108 @@ true
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -115962,6 +116370,108 @@ null
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -150692,6 +151202,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -150935,6 +151448,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -151172,6 +151688,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -151408,6 +151927,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -151706,6 +152228,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -152001,6 +152526,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -152382,6 +152910,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -152676,6 +153207,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -152972,6 +153506,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -153209,6 +153746,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -153512,6 +154052,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -153827,6 +154370,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -154140,6 +154686,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -154378,6 +154927,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -154615,6 +155167,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -154848,6 +155403,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -155116,6 +155674,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -155356,6 +155917,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -155598,6 +156162,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -155838,6 +156405,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -156099,6 +156669,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -156335,6 +156908,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -156667,6 +157243,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -159099,6 +159678,108 @@ true
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -162393,6 +163074,108 @@ true
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -165687,6 +166470,108 @@ true
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -168981,6 +169866,108 @@ true
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -172124,6 +173111,108 @@ true
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -176552,6 +177641,108 @@ true
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -178229,6 +179420,108 @@ true
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
@@ -181256,6 +182549,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -181499,6 +182795,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -181736,6 +183035,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -181972,6 +183274,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -182270,6 +183575,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -182565,6 +183873,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -182946,6 +184257,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -183240,6 +184554,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -183536,6 +184853,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -183773,6 +185093,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -184076,6 +185399,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -184391,6 +185717,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -184704,6 +186033,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -184942,6 +186274,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -185179,6 +186514,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -185412,6 +186750,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -185680,6 +187021,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -185920,6 +187264,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -186162,6 +187509,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -186402,6 +187752,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -186663,6 +188016,9 @@ true
 },
 "detail": {
 "type": "string"
+},
+"rule": {
+"type": "string"
 }
 },
 "required": [
@@ -186899,6 +188255,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -187231,6 +188590,9 @@ true
 ]
 },
 "detail": {
+"type": "string"
+},
+"rule": {
 "type": "string"
 }
 },
@@ -207058,6 +208420,108 @@ true
 },
 "reason": {
 "type": "string"
+},
+"kind": {
+"type": "string",
+"enum": [
+"routine",
+"taste"
+]
+},
+"precedent": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"decision": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"decision"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"tasteMemory": {
+"type": "string",
+"minLength": 1
+}
+},
+"required": [
+"tasteMemory"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"guide": {
+"type": "object",
+"properties": {
+"repoBindingId": {
+"type": "string",
+"minLength": 1
+},
+"path": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"section": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"repoBindingId",
+"path",
+"section"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"guide"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"mission": {
+"type": "object",
+"properties": {
+"missionId": {
+"type": "string",
+"minLength": 1
+},
+"part": {
+"type": "string",
+"enum": [
+"problem",
+"promise",
+"scope"
+]
+}
+},
+"required": [
+"missionId",
+"part"
+],
+"additionalProperties": false
+}
+},
+"required": [
+"mission"
+],
+"additionalProperties": false
+}
+]
 }
 },
 "required": [
