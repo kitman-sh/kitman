@@ -8,7 +8,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import { runScript, ScriptError } from './script'
 import { changedFiles, exitAs, git, isDocOnlyChange, mergeBase, repositoryAt, vitestFilesOf } from './test-affected'
-import { affectsEveryTest, distances, importsIn, packageOf } from './test-distance'
+import { affectsEveryTest, distances, importsIn, packageOf, readsIn } from './test-distance'
 import { weightOf } from './vitest-shard-sequencer'
 
 /** How many shards the merge queue runs every test on, as `ci.yml` has it. */
@@ -25,8 +25,8 @@ export const maxShards = 4
 export const shardSeconds = 430
 
 /**
- * Tests that read files of the whole repository instead of importing them, so that no import leads from a change to
- * them. They always run; none takes over 3 seconds.
+ * Tests that read files of the whole repository through what they import or start, where neither an import nor `readsIn`
+ * leads from each change to them. They always run; none takes over 3 seconds.
  */
 export const wholeRepositoryTests: readonly string[] = [
   'apps/api/scripts/operation-contracts-file.test.ts',
@@ -125,9 +125,10 @@ const chosen = Effect.gen(function* () {
 
   const changed = yield* changedFiles(root, base.value)
   const { files, texts } = yield* repositoryAt(root)
-  const distanceOf = distances(files, importsIn(root, files, texts), changed)
+  const tests = vitestFilesOf(files)
+  const distanceOf = distances(files, importsIn(root, files, texts), changed, readsIn(files, texts, tests))
 
-  return choosePullRequestTests({ tests: vitestFilesOf(files), distanceOf, changed })
+  return choosePullRequestTests({ tests, distanceOf, changed })
 })
 
 /** What Vitest gets for one shard of `choice`; undefined without a file, as it would then run every one. */
