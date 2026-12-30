@@ -46,7 +46,7 @@ type Published = {
   readonly types: boolean
 }
 
-export type PublicPackage = '@kitman-sh/sdk' | '@kitman-sh/cli'
+export type PublicPackage = '@kitman-sh/sdk' | '@kitman-sh/cli' | '@kitman-sh/capture-agent-browser'
 
 /** What Kits and CI need, and nothing else. */
 export const publicPackages: readonly (Published & { readonly name: PublicPackage })[] = [
@@ -85,6 +85,15 @@ export const publicPackages: readonly (Published & { readonly name: PublicPackag
       'opencode-reader.main.ts': 'packages/npm-release/assets/opencode-reader.main.ts'
     },
     types: false
+  },
+  {
+    name: '@kitman-sh/capture-agent-browser',
+    directory: 'packages/capture-agent-browser',
+    description: 'Capture Kitman web Surfaces with agent-browser in isolated sessions.',
+    keywords: ['kitman', 'surface', 'capture', 'agent-browser', 'screenshots'],
+    entries: { '.': 'src/index.ts' },
+    published: ['@kitman-sh/sdk'],
+    types: true
   }
 ]
 
