@@ -56,7 +56,8 @@ export default defineConfig({
       ...(runFiles === undefined || runFiles === ''
         ? configDefaults.reporters
         : ['default', new KeptJUnitReporter(`${runFiles}/vitest-junit.xml`)]),
-      ...(process.env.GITHUB_ACTIONS === 'true' ? [new RecordedTimesReporter()] : [])
+      // In the merge queue a slower host would fail the changes of others for a file that just passed.
+      ...(process.env.GITHUB_EVENT_NAME === 'pull_request' ? [new RecordedTimesReporter()] : [])
     ]
   }
 })

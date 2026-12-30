@@ -27,8 +27,8 @@ export const missingTimes = (
     .map(({ file, seconds }) => `  '${file}': ${Number((seconds + DEFAULT_FILE_WEIGHT).toFixed(1))},`)
 
 /**
- * Fails a run in which a slow test file has no recorded time, and prints the lines to add. For GitHub only: the recorded
- * times are GitHub's, and files take longer on a machine that does other work.
+ * Fails a run in which a slow test file has no recorded time, and prints the lines to add. For the CI of a pull
+ * request only: the recorded times are GitHub's, and files take longer on a machine that does other work.
  */
 export class RecordedTimesReporter implements Reporter {
   private vitest: Vitest | undefined
