@@ -7,6 +7,7 @@ import type {
   VerificationToSize,
   WorkSize
 } from '@kitman/core'
+import { afterOutOfMemory } from '@kitman/core/runner-size'
 import type { runVerifications } from '@kitman/db'
 import { and, not, or, type SQL } from 'drizzle-orm'
 import * as Data from 'effect/Data'
@@ -20,6 +21,8 @@ export interface EnvironmentClaim {
   readonly inEnvironments?: readonly RunnerVmWork[] | undefined
   /** The memory the Runner has for one more Environment; no limit when left out. */
   readonly freeMemoryMib?: number | undefined
+  /** The most memory the Runner gives one Environment; unknown when left out. */
+  readonly environmentMemoryMib?: number | undefined
   /** Offered no work that needs an Environment of its own. */
   readonly withoutEnvironments?: boolean | undefined
   /** Offered no work of a Run a person started in `vm`. */
@@ -56,6 +59,10 @@ export const offeredOutsideEnvironments = (
   return outsideVmRuns === undefined ? undefined : or(outsideVmRuns, offered.goesOn)
 }
 
+/** Whether a Runner that gives an Environment at most `mostMib` can give one more than `ranOutAtMib`. */
+export const givesMoreThan = (mostMib: number | undefined, ranOutAtMib: number) =>
+  mostMib !== undefined && mostMib > ranOutAtMib
+
 /** The first work in line that needs an Environment does not fit: the claim is made again without any that needs one. */
 export class WorkHeldBack extends Data.TaggedError('WorkHeldBack')<{ readonly heldBack: HeldBackWork }> {
   override get message() {
@@ -65,7 +72,10 @@ export class WorkHeldBack extends Data.TaggedError('WorkHeldBack')<{ readonly he
   }
 }
 
-/** What a Runner is expected to need for work it runs in an Environment. */
+/**
+ * What a Runner is expected to need for work it runs in an Environment, and no more memory than it gives one. Work that
+ * `ranOutAtMib` needs at least twice that.
+ */
 export const sizeInEnvironment = (
   tx: Transaction,
   claim: EnvironmentClaim & { readonly runnerId: string },
@@ -75,14 +85,25 @@ export const sizeInEnvironment = (
     readonly repoBindingId: string | null
     /** The Run's own choice, over what the Runner's settings say. */
     readonly runSandbox: RunSandbox | null
+    readonly ranOutAtMib?: number | undefined
   }
 ): Effect.Effect<WorkSize | undefined, Error> =>
   (sized.runSandbox === null ? claim.inEnvironments?.includes(work) === true : sized.runSandbox === 'vm')
-    ? expectedSize(tx, {
-        runnerId: claim.runnerId,
-        repoBindingId: sized.repoBindingId ?? undefined,
-        work: sized.work
-      })
+    ? Effect.map(
+        expectedSize(tx, {
+          runnerId: claim.runnerId,
+          repoBindingId: sized.repoBindingId ?? undefined,
+          work: sized.work
+        }),
+        learned => {
+          const expected = afterOutOfMemory(learned, sized.ranOutAtMib ?? 0)
+
+          return {
+            ...expected,
+            memoryMib: Math.min(expected.memoryMib, claim.environmentMemoryMib ?? expected.memoryMib)
+          }
+        }
+      )
     : Effect.undefined
 
 /** Fails with `WorkHeldBack` when the claim's Runner has too little memory for what `unit` is expected to need. */

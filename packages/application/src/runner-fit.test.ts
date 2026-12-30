@@ -229,7 +229,8 @@ describe('why no online Runner can run a Work Unit', () => {
     buildPlatform: null,
     emulatesBuild: false,
     runSandbox: null,
-    namedDeploy: null
+    namedDeploy: null,
+    outOfMemory: null
   }
 
   test('a build for one platform waits for a Runner whose Docker builds on its architecture, which it names', () => {
@@ -524,7 +525,8 @@ describe('why no online Runner can run the work of a Run started in a chosen san
       buildPlatform: null,
       emulatesBuild: false,
       runSandbox: 'vm',
-      namedDeploy: null
+      namedDeploy: null,
+      outOfMemory: null
     } as const
 
     const reads = personal('bob', { profile: true, command: true })
@@ -539,6 +541,16 @@ describe('why no online Runner can run the work of a Run started in a chosen san
       verificationNeed({ ...checks, command: true, deployCommand: true, profile: false }).runSandbox
     ).toBeUndefined()
     expect(verificationNeed({ ...checks, command: true, buildPlatform: 'linux/amd64' }).runSandbox).toBeUndefined()
+
+    const givesGib = (gib: number) => ({
+      ...both,
+      capabilities: { ...both.capabilities, profile: true, environmentMemoryMib: gib * 1024 }
+    })
+
+    const ranOut = verificationNeed({ ...checks, outOfMemory: { memoryMib: 8 * 1024 } })
+
+    expect(unrunnable([givesGib(16)], inTeam, ranOut)).toBeUndefined()
+    expect(unrunnable([givesGib(8)], inTeam, ranOut)?.why).toContain('no more than the 8 GiB of memory it ran out of')
   })
 })
 
@@ -561,7 +573,8 @@ describe('which work a Runner claims beside its slots', () => {
     buildPlatform: null,
     emulatesBuild: false,
     runSandbox: null,
-    namedDeploy: null
+    namedDeploy: null,
+    outOfMemory: null
   }
 
   const script = verificationNeed({ ...verification, deploy: true })

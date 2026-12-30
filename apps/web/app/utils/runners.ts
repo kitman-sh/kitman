@@ -1,4 +1,4 @@
-import type { PairingStatus, Runner, RunnerActivity, RunnerActivityList } from '@kitman/core'
+import type { PairingProgress, PairingStatus, Runner, RunnerActivity, RunnerActivityList } from '@kitman/core'
 import { runnerStateLabel, runnerStateTone } from '~~/shared/types/runner-operations'
 
 const plural = (count: number, unit: string) => `${count} ${unit}${count === 1 ? '' : 's'}`
@@ -88,12 +88,53 @@ export function runnerActivityView(list: RunnerActivityList | undefined, runnerI
   return { load: runnerLoad(activity), work, summary: work.join('; ') || 'Idle' }
 }
 
-export type PairingView =
-  | { readonly state: 'waiting'; readonly signedIn: boolean }
-  | { readonly state: 'expired' }
-  | { readonly state: 'paired'; readonly runner: Runner }
+export type PairingProblem = Extract<PairingProgress, { readonly step: 'failed' }>['problem']
 
-/** Paired once the code's Runner, or without one a personal Runner of `me`, checks in after the code was redeemed. */
+export type PairingView =
+  | { readonly state: 'waiting'; readonly signedIn: boolean; readonly progress?: PairingProgress | undefined }
+  | { readonly state: 'expired'; readonly problem?: PairingProblem | undefined }
+  | { readonly state: 'paired'; readonly runner: Runner; readonly progress?: PairingProgress | undefined }
+
+/** A joining machine reports `installing` just before it redeems its code; any other earlier report is of a try that ended. */
+function currentProgress(status: PairingStatus) {
+  if (status.state === 'expired') return undefined
+  const { progress } = status
+
+  if (status.state === 'waiting' || progress === undefined || progress.step === 'installing') return progress
+
+  return Date.parse(progress.at) >= Date.parse(status.redeemedAt) ? progress : undefined
+}
+
+const pairingSteps = {
+  checking_machine: {
+    title: 'Checking the machine',
+    detail: 'Step 1 of 4. It starts and stops a virtual machine before it signs in.'
+  },
+  installing: { title: 'Installing', detail: 'Step 2 of 4. It registers its Runner and starts its services.' },
+  first_check: {
+    title: 'First check running',
+    detail: 'Step 3 of 4. It runs in a virtual machine, whose image is downloaded first.'
+  },
+  ready: { title: 'Ready', detail: 'Step 4 of 4. Waiting for its Runner to check in.' }
+} as const satisfies Record<Exclude<PairingProgress['step'], 'failed'>, { title: string; detail: string }>
+
+/** What a waiting pairing shows: the step its machine reported, or without one whether it signed in. */
+export function pairingWaitWords(view: Extract<PairingView, { readonly state: 'waiting' }>, pairsRunner: boolean) {
+  if (view.progress !== undefined && view.progress.step !== 'failed') return pairingSteps[view.progress.step]
+
+  if (view.signedIn)
+    return {
+      title: pairsRunner ? 'The machine took its credential' : 'Your machine signed in',
+      detail: 'Waiting for its Runner to check in.'
+    }
+
+  return { title: 'Waiting for the machine…', detail: 'This page updates when it signs in.' }
+}
+
+/**
+ * Paired once the code's Runner, or without one a personal Runner of `me`, checks in after the code was redeemed, and a
+ * machine that reports its progress is ready.
+ */
 export function pairingView(input: {
   readonly status: PairingStatus
   readonly expiresAt: string
@@ -101,13 +142,19 @@ export function pairingView(input: {
   readonly me: string | undefined
   readonly runnerId?: string | undefined
   readonly now: Date
+  /** The problem the machine last reported, which an expired code's status no longer gives. */
+  readonly problem?: PairingProblem | undefined
 }): PairingView {
   const { status } = input
 
   if (status.state !== 'redeemed')
     return status.state === 'expired' || input.now.getTime() >= Date.parse(input.expiresAt)
-      ? { state: 'expired' }
-      : { state: 'waiting', signedIn: false }
+      ? { state: 'expired', problem: input.problem }
+      : { state: 'waiting', signedIn: false, progress: currentProgress(status) }
+
+  const progress = currentProgress(status)
+
+  if (progress !== undefined && progress.step !== 'ready') return { state: 'waiting', signedIn: true, progress }
 
   const redeemedAt = Date.parse(status.redeemedAt)
 
@@ -124,5 +171,5 @@ export function pairingView(input: {
     .toSorted((left, right) => (right.lastHeartbeatAt ?? '').localeCompare(left.lastHeartbeatAt ?? ''))
     .at(0)
 
-  return runner === undefined ? { state: 'waiting', signedIn: true } : { state: 'paired', runner }
+  return runner === undefined ? { state: 'waiting', signedIn: true, progress } : { state: 'paired', runner, progress }
 }

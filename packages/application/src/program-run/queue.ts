@@ -178,6 +178,7 @@ const workNeed = (
     readonly buildPlatform: BuildPlatform | null
     readonly emulatesBuild: boolean
     readonly namedDeploy: Parameters<typeof verificationNeed>[0]['namedDeploy']
+    readonly outOfMemory: Parameters<typeof verificationNeed>[0]['outOfMemory']
   }
 ): WorkNeed => {
   switch (row.kind) {

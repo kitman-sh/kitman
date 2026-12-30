@@ -330,6 +330,8 @@ export type RunnerLack =
     }
   /** The Run was started in `vm`, where `barredBy` keeps this work from ever running. */
   | { readonly kind: 'never_in_vm'; readonly barredBy: BarredFromVm }
+  /** It gives an Environment no more memory than the work ran out of. */
+  | { readonly kind: 'memory'; readonly ranOutAtMib: number }
   /** The Loop opens the network, and the Runner runs its programs in `vm`. */
   | { readonly kind: 'open_network_in_vm' }
 
@@ -423,6 +425,9 @@ const runSandboxLackWords = ({
     : `starts no agent on ${harnesses.join(' or ')} ${where}`
 }
 
+/** An amount of memory as people read it. */
+export const inGib = (memoryMib: number) => `${Number((memoryMib / 1024).toFixed(1))} GiB`
+
 const lackWords = (runner: LackingRunner) => {
   switch (runner.lack.kind) {
     case 'capability':
@@ -441,6 +446,8 @@ const lackWords = (runner: LackingRunner) => {
       return runSandboxLackWords(runner.lack)
     case 'never_in_vm':
       return `cannot run it in vm, where the Run was started: ${barredFromVmWords[runner.lack.barredBy]}`
+    case 'memory':
+      return `gives an Environment no more than the ${inGib(runner.lack.ranOutAtMib)} of memory it ran out of`
     case 'open_network_in_vm':
       return 'runs Loop programs in vm, where none opens the network'
   }

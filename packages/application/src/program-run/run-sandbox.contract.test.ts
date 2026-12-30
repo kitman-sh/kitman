@@ -411,6 +411,31 @@ contract('a Run in a chosen backend', () => {
     })
   )
 
+  it.live('offers a check that ran out of memory again where its Run works, to a Runner that gives it more', () =>
+    Effect.gen(function* () {
+      const { check } = yield* run(work((yield* run(start('vm'))).id))
+
+      yield* run(
+        withDb(db =>
+          db
+            .update(runVerifications)
+            .set({ outOfMemoryJson: { work: { kind: 'check', check: 'test' }, memoryMib: 8192, times: 1 } })
+            .where(eq(runVerifications.id, check))
+        )
+      )
+
+      const givenMib = (environmentMemoryMib: number) =>
+        run(claimCheck({ runSandboxes: runsIn('vm'), environmentMemoryMib }))
+
+      expect(yield* givenMib(8192)).toBeUndefined()
+
+      const claimed = yield* givenMib(32_768)
+
+      expect(claimed?.verification.id).toBe(check)
+      expect(claimed?.expected?.memoryMib).toBe(16_384)
+    })
+  )
+
   it.live('offers a Step that applies a change, which starts an agent on a conflict, only where its Run works', () =>
     Effect.gen(function* () {
       const { step } = yield* run(work((yield* run(start('vm'))).id))

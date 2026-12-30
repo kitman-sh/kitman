@@ -15,7 +15,7 @@ import { ChildProcessSpawner } from 'effect/process'
 import { psCpuSeconds } from './check-stall'
 import { runCommand } from './command'
 import { optionalEnv } from './env'
-import { cpuWeight } from './resource-budget'
+import { cpuWeight, stepMemoryLimit, type StepMemoryLimit } from './resource-budget'
 import { runnerSliceName } from './runner-slice'
 import {
   dockerStepContainers,
@@ -382,7 +382,23 @@ export type StepScopes = {
   ) => Effect.Effect<readonly string[]>
   /** The processes in the attempt's scopes, or in every scope of the Runner's attempts. */
   readonly processes: (runnerId: string, attemptId?: string) => Effect.Effect<readonly StepProcess[]>
+  /** Left out where scopes have no memory limit. */
+  readonly watchMemory?: StepProcessesValue['watchMemory']
 }
+
+/** Watches the memory limit on what an attempt's agent runs. */
+export type StepMemoryWatch = {
+  /** What the attempt's processes may take together. */
+  readonly limitBytes: number
+  /**
+   * How many of the attempt's processes the kernel ended for memory since it was last asked. Has it also end what the
+   * agent started since the watch began before the Harness, which may be larger than each of many small ones.
+   */
+  readonly ended: Effect.Effect<number>
+}
+
+/** Added to the `oom_score_adj` of what an agent starts: as if each took 30% of the limit more than it does. */
+const commandOomScore = 300
 
 // Unit names allow only some characters, so the rest become `_` and their hex; `.` separates the ids.
 const unitPart = (id: string) => id.replaceAll(/[^A-Za-z0-9-]/g, char => `_${char.charCodeAt(0).toString(16)}`)
@@ -402,15 +418,17 @@ export const stepScopeUnit = (runnerId: string, id: string) =>
 
 const busVariables = ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] as const
 
-/**
- * Each attempt's terminal runs in a systemd user scope, a cgroup a process cannot leave by detaching or clearing its
- * environment. Without a systemd user manager it is `undefined`, and the environment alone finds a Step's processes.
- */
-export const systemdScopes: Effect.Effect<
-  StepScopes | undefined,
-  never,
-  FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
-> = Effect.gen(function* () {
+const memoryProperties = ({ memoryMaxBytes, swapMaxBytes }: StepMemoryLimit) => [
+  `--property=MemoryMax=${memoryMaxBytes}`,
+  `--property=MemorySwapMax=${swapMaxBytes}`,
+  // By default systemd ends the whole scope, and so the agent, once the kernel ended one process in it.
+  '--property=OOMPolicy=continue'
+]
+
+/** `systemdScopes`, whose attempts may take `limit` each. */
+export const systemdScopesWithin = Effect.fnUntraced(function* (
+  limit: StepMemoryLimit
+): Effect.fn.Return<StepScopes | undefined, never, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner> {
   if (process.platform !== 'linux') return undefined
   const fs = yield* FileSystem.FileSystem
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -420,12 +438,26 @@ export const systemdScopes: Effect.Effect<
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
     )
 
-  const usable = yield* systemd('systemd-run', ['--user', '--scope', '--quiet', '--collect', '--', 'true']).pipe(
-    Effect.as(true),
-    Effect.catch(error => Effect.as(Effect.logWarning('step_scopes_unavailable', error), false))
-  )
+  const limits = memoryProperties(limit)
 
-  if (!usable) return undefined
+  const refusal = (properties: readonly string[]) =>
+    systemd('systemd-run', ['--user', '--scope', '--quiet', '--collect', ...properties, '--', 'true']).pipe(
+      Effect.as(undefined),
+      Effect.catch(error => Effect.succeed(error))
+    )
+
+  const unlimited = yield* refusal(limits)
+  const limited = unlimited === undefined
+
+  if (!limited) {
+    const unusable = yield* refusal([])
+
+    if (unusable !== undefined)
+      return yield* Effect.as(Effect.logWarning('step_scopes_unavailable', unusable), undefined)
+
+    // systemd before 253 takes no `OOMPolicy` for a scope, and a limit without it could end the agent.
+    yield* Effect.logWarning('step_memory_unlimited', unlimited)
+  }
 
   // herdr-core may start a terminal without them, and systemd-run needs them to reach the user's systemd.
   const bus = Object.entries(yield* inheritedEnvironment(busVariables)).map(([name, value]) => `${name}=${value}`)
@@ -445,7 +477,82 @@ export const systemdScopes: Effect.Effect<
       return pids.flatMap(text => text.split('\n').filter(pid => /^\d+$/.test(pid))).map(Number)
     })
 
+  const cgroupsOf = (runnerId: string, attemptId?: string) =>
+    Effect.gen(function* () {
+      const units = (yield* systemd('systemctl', [
+        '--user',
+        'list-units',
+        '--all',
+        '--plain',
+        '--no-legend',
+        '--type=scope',
+        `${unitPrefix(runnerId, attemptId)}*`
+      ]))
+        .split('\n')
+        .flatMap(line => line.trim().split(/\s+/)[0] ?? [])
+        .filter(unit => unit.endsWith('.scope'))
+
+      const cgroups = yield* Effect.forEach(units, unit =>
+        systemd('systemctl', ['--user', 'show', '--property=ControlGroup', '--value', unit])
+      )
+
+      return cgroups.map(cgroup => cgroup.trim()).filter(cgroup => cgroup !== '')
+    })
+
+  const pidsIn = (cgroups: readonly string[]) =>
+    Effect.map(Effect.forEach(cgroups, cgroupProcesses), pids => [...new Set(pids.flat())])
+
+  const oomScoreFile = (pid: number) => `/proc/${pid}/oom_score_adj`
+
+  const oomScoreOf = (pid: number) =>
+    fs.readFileString(oomScoreFile(pid)).pipe(
+      Effect.map(Number),
+      Effect.orElseSucceed(() => undefined)
+    )
+
+  const oomKillsIn = (cgroups: readonly string[]) =>
+    Effect.map(
+      Effect.forEach(cgroups, cgroup =>
+        fs.readFileString(`/sys/fs/cgroup${cgroup}/memory.events`).pipe(Effect.orElseSucceed(() => ''))
+      ),
+      events => events.reduce((sum, text) => sum + Number(/^oom_kill (\d+)$/mu.exec(text)?.[1] ?? 0), 0)
+    )
+
+  const watchMemory: StepProcessesValue['watchMemory'] = (runnerId, attemptId) =>
+    Effect.gen(function* () {
+      const cgroups = yield* Effect.orElseSucceed(cgroupsOf(runnerId, attemptId), () => [])
+      const harness = yield* pidsIn(cgroups)
+      const scores = (yield* Effect.forEach(harness, oomScoreOf)).filter(score => score !== undefined)
+
+      if (scores.length === 0) return undefined
+
+      const raised = Math.min(1000, Math.max(...scores) + commandOomScore)
+      const known = new Set(harness)
+      let counted = yield* oomKillsIn(cgroups)
+
+      return {
+        limitBytes: limit.memoryMaxBytes,
+        ended: Effect.gen(function* () {
+          for (const pid of yield* pidsIn(cgroups)) {
+            if (known.has(pid)) continue
+            known.add(pid)
+
+            // What a raised process starts has its score already. One that ended, or another user's, is left.
+            if (((yield* oomScoreOf(pid)) ?? raised) < raised)
+              yield* Effect.ignore(fs.writeFileString(oomScoreFile(pid), String(raised)))
+          }
+
+          const kills = yield* oomKillsIn(cgroups)
+          const since = Math.max(0, kills - counted)
+          counted = Math.max(counted, kills)
+
+          return since
+        })
+      }
+    })
+
   return {
+    ...(limited ? { watchMemory } : undefined),
     contain: (runnerId, attemptId, argv, pool) =>
       Effect.map(stepScopeUnit(runnerId, attemptId), unit => {
         const scoped = [
@@ -457,6 +564,7 @@ export const systemdScopes: Effect.Effect<
           `--unit=${unit}`,
           `--slice=${runnerSliceName(runnerId)}`,
           `--property=CPUWeight=${cpuWeight[pool]}`,
+          ...(limited ? limits : []),
           `--description=Kitman StepAttempt ${attemptId}`,
           '--',
           ...argv
@@ -466,31 +574,18 @@ export const systemdScopes: Effect.Effect<
       }),
     processes: (runnerId, attemptId) =>
       Effect.gen(function* () {
-        const units = (yield* systemd('systemctl', [
-          '--user',
-          'list-units',
-          '--all',
-          '--plain',
-          '--no-legend',
-          '--type=scope',
-          `${unitPrefix(runnerId, attemptId)}*`
-        ]))
-          .split('\n')
-          .flatMap(line => line.trim().split(/\s+/)[0] ?? [])
-          .filter(unit => unit.endsWith('.scope'))
+        const pids = yield* pidsIn(yield* cgroupsOf(runnerId, attemptId))
 
-        const pids = yield* Effect.forEach(units, unit =>
-          Effect.flatMap(systemd('systemctl', ['--user', 'show', '--property=ControlGroup', '--value', unit]), cgroup =>
-            cgroup.trim() === '' ? Effect.succeed([]) : cgroupProcesses(cgroup.trim())
-          )
-        )
-
-        return yield* Effect.forEach([...new Set(pids.flat())], pid =>
-          Effect.map(procCommand(fs, pid), command => ({ pid, command }))
-        )
+        return yield* Effect.forEach(pids, pid => Effect.map(procCommand(fs, pid), command => ({ pid, command })))
       }).pipe(Effect.orElseSucceed(() => []))
   }
 })
+
+/**
+ * Each attempt's terminal runs in a systemd user scope, a cgroup a process cannot leave by detaching or clearing its
+ * environment. Without a systemd user manager it is `undefined`, and the environment alone finds a Step's processes.
+ */
+export const systemdScopes = Effect.suspend(() => systemdScopesWithin(stepMemoryLimit()))
 
 const reapRounds = 3
 
@@ -531,6 +626,11 @@ export type StepProcessesValue = {
    * removing again, without waiting for it, what Docker could not remove before.
    */
   readonly problems: Effect.Effect<readonly RunnerProblemReport[]>
+  /**
+   * Watches the memory limit on what the attempt's agent starts from now on. Undefined where the attempt has none: outside
+   * a scope, or where systemd cannot leave the agent running once the kernel ended a command.
+   */
+  readonly watchMemory: (runnerId: string, attemptId: string) => Effect.Effect<StepMemoryWatch | undefined>
 }
 
 export const makeStepProcesses = (
@@ -738,6 +838,7 @@ export const makeStepProcesses = (
 
   return {
     scoped: scopes !== undefined,
+    watchMemory: (runnerId, attemptId) => scopes?.watchMemory?.(runnerId, attemptId) ?? Effect.undefined,
     contain: (runnerId, attemptId, argv, pool) =>
       scopes === undefined ? Effect.succeed(argv) : scopes.contain(runnerId, attemptId, argv, pool),
     dockerEnvironment: (runnerId, attemptId) =>

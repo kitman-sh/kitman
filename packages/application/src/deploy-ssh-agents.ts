@@ -97,7 +97,8 @@ export const unusableDeploySshAgents = (
       buildPlatform: null,
       emulatesBuild: false,
       runSandbox: null,
-      namedDeploy: yield* runnersNamed(tx, binding, target)
+      namedDeploy: yield* runnersNamed(tx, binding, target),
+      outOfMemory: null
     })
 
     return ableRunners(online, { teamId: run.teamId, requestedByUserId, heldFor: null, heldIn: null }, need).flatMap(

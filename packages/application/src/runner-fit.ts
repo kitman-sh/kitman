@@ -58,6 +58,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import { namedDeploy, runsBesideSlots } from './named-deploys'
 import type { Transaction } from './program-journal'
+import { givesMoreThan } from './program-run/environment-room'
 import { runRequester } from './program-run/shared'
 import { stepPlatform, verificationPlatform } from './project-platform'
 import {
@@ -342,6 +343,8 @@ export type WorkNeed = {
   readonly runSandbox?: RunSandbox
   /** Why it never runs in `vm`, for work of a Run started there. */
   readonly barredFromVm?: BarredFromVm
+  /** The memory of the last Environment it ran out of, so only a Runner that gives one more can run it. */
+  readonly ranOutAtMib?: number
 } &
   /** An `open` Loop's orchestration, which a shared Runner runs only in docker, and not while its programs run in `vm`. */
   (
@@ -452,7 +455,8 @@ export const verificationNeedColumns = {
   requestedByUserId: runRequester,
   verificationPlatform,
   runSandbox: runs.sandbox,
-  namedDeploy
+  namedDeploy,
+  outOfMemory: runVerifications.outOfMemoryJson
 }
 
 type VerificationNeeds = {
@@ -475,6 +479,7 @@ type VerificationNeeds = {
   /** The sandbox its Run was started in, null where the Runner's settings decide. */
   readonly runSandbox: RunSandbox | null
   readonly namedDeploy: NamedDeploy | null
+  readonly outOfMemory: { readonly memoryMib: number } | null
 }
 
 /** Each capability `offeredVerification` requires for the verification. */
@@ -527,6 +532,7 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   pool: resourcePool(verification.resourceClass),
   capabilities: verificationCapabilities(verification),
   projectPlatform: verification.verificationPlatform,
+  ...(verification.outOfMemory === null ? undefined : { ranOutAtMib: verification.outOfMemory.memoryMib }),
   ...(runsRepositoryCode(verification) ? { environment: 'checks' } : undefined),
   ...verificationRunSandbox(verification),
   ...((verification.deploy || verification.deployCommand) && verification.namedDeploy === null
@@ -593,6 +599,13 @@ const agentsRunSandboxLack = (
   return kept.length === 0 ? undefined : { kind: 'run_sandbox', sandbox, work: 'agents', harnesses: [...harnesses] }
 }
 
+/**
+ * The most memory the Runner gives an Environment for the checks of a Run started in `runSandbox`; undefined for one
+ * that runs them elsewhere, or does not say.
+ */
+export const environmentMemoryOf = ({ inEnvironments, capabilities }: OnlineRunner, runSandbox?: RunSandbox) =>
+  runSandbox === 'vm' || inEnvironments?.includes('checks') === true ? capabilities.environmentMemoryMib : undefined
+
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
   const { capabilities } = runner
@@ -641,9 +654,13 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
       const architecture = capabilities.dockerBuild?.architecture
 
-      return need.buildsOn === undefined || (architecture !== undefined && need.buildsOn.includes(architecture))
+      if (need.buildsOn !== undefined && (architecture === undefined || !need.buildsOn.includes(architecture)))
+        return { kind: 'docker_build', architectures: need.buildsOn }
+
+      return need.ranOutAtMib === undefined ||
+        givesMoreThan(environmentMemoryOf(runner, need.runSandbox), need.ranOutAtMib)
         ? undefined
-        : { kind: 'docker_build', architectures: need.buildsOn }
+        : { kind: 'memory', ranOutAtMib: need.ranOutAtMib }
     }
   }
 }

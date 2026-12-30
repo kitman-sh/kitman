@@ -8,9 +8,11 @@ import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Schedule from 'effect/Schedule'
 import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
+import { budget } from './check-environment.test-support'
 import { EngineRefused, type EngineValue } from './environment/engine'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- each test's own, as its Runner's would be
 import { makeEnvironmentSnapshots, snapshotAboutFile } from './environment-snapshots'
+import { budgetWithMemory } from './resource-budget'
 
 export const declaring = (profile: RepositoryProfile) => ({
   'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
@@ -115,14 +117,18 @@ export const runner = Effect.gen(function* () {
         Effect.repeat({ until: ready => ready, schedule: Schedule.spaced('20 millis') }),
         Effect.timeout('20 seconds')
       ),
-    verify: (work: VerificationWorkUnit) =>
+    /** With Environments of `memoryGib`, or of the default size. */
+    verify: (work: VerificationWorkUnit, memoryGib?: number) =>
       Effect.suspend(() => {
         verified += 1
 
         return verifying(
           {
             sandbox: inVm(here.engine, undefined, { snapshots }),
-            resolveChecks: ({ checks }) => Effect.succeed({ checks })
+            resolveChecks: ({ checks }) => Effect.succeed({ checks }),
+            ...(memoryGib === undefined
+              ? undefined
+              : { budget, environmentBudget: budgetWithMemory(budget, memoryGib * 1024 ** 3) })
           },
           { ...work, id: `verification-${verified}` }
         )
