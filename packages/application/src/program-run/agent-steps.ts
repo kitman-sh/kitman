@@ -898,7 +898,30 @@ export const agentStepsStore = ({
                 })
               )
 
-        const { choices, domain, routing } = resolved
+        const metadata = run.triggerJson.metadata
+
+        const harnessOverride =
+          RuntimeType.isString(metadata.harnessOverride) && metadata.harnessOverride.trim() !== ''
+            ? metadata.harnessOverride.trim()
+            : undefined
+
+        const modelOverride =
+          RuntimeType.isString(metadata.modelOverride) && metadata.modelOverride.trim() !== ''
+            ? metadata.modelOverride.trim()
+            : undefined
+
+        const choices =
+          harnessOverride === undefined && modelOverride === undefined
+            ? resolved.choices
+            : [
+                {
+                  ...resolved.choices[0],
+                  ...(harnessOverride === undefined ? undefined : { harness: harnessOverride }),
+                  ...(modelOverride === undefined ? undefined : { model: modelOverride })
+                }
+              ]
+
+        const { domain, routing } = resolved
 
         const stepAttemptId = createId()
 

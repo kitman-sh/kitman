@@ -871,6 +871,20 @@ export interface RunnerServiceValue {
       readonly fileIntoProjectId?: string
     }
   ) => ReturnType<ProgramRunStoreValue['readTranscripts']>
+  /** Reads real duration, token totals, refused/requested hosts and lost Environments for named Runs and descendants. */
+  readonly readRunTelemetry?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    request: { readonly runIds: readonly string[] }
+  ) => ReturnType<ProgramRunStoreValue['readRunTelemetry']>
+  /** Selects newest finished Tasks with a merged ChangeRequest, approved Review and base revision across repositories. */
+  readonly selectComparisonTasks?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    request: { readonly count: number }
+  ) => ReturnType<ProgramRunStoreValue['selectComparisonTasks']>
   /** Proposes Memory or a Task for a program, as the person its Run acts for; a Step proposes once. */
   readonly propose?: (
     caller: ProgramCaller,
@@ -6243,6 +6257,20 @@ export const RunnerServiceLive = Layer.effect(
           const programs = yield* authorizeProgramLease(caller, runnerId, lease)
 
           return yield* programs.readTranscripts(lease, request, proposing.readableAs)
+        }),
+      readRunTelemetry: (caller, runnerId, lease, request) =>
+        Effect.gen(function* () {
+          if (proposing === undefined) return yield* new BadRequestError('Transcript reads are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.readRunTelemetry(lease, request, proposing.readableAs)
+        }),
+      selectComparisonTasks: (caller, runnerId, lease, request) =>
+        Effect.gen(function* () {
+          if (proposing === undefined) return yield* new BadRequestError('Transcript reads are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.selectComparisonTasks(lease, request, proposing.readableAs)
         }),
       propose: (caller, runnerId, lease, request) =>
         Effect.gen(function* () {

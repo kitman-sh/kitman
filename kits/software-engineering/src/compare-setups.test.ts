@@ -8,11 +8,13 @@ import compareSetups, {
   allowedVmGap,
   CompareSetupsRefused,
   type CompareTaskSpec,
+  hostFromText,
   selectComparisonTasks,
   taskBuildWords
 } from './compare-setups'
 
 const personContext = {
+  runId: 'run-cmp-1',
   startedBy: { kind: 'person' as const, userId: 'user-1', attended: true },
   branch: 'run-cmp-1'
 }
@@ -298,11 +300,25 @@ describe('compare-setups', () => {
 
     const branchRequests = ran.hostRequests.filter(entry => entry.kind === 'branch')
     const closeRequests = ran.hostRequests.filter(entry => entry.kind === 'close_change_request')
-    const discardRequests = ran.hostRequests.filter(entry => entry.kind === 'discard_branch')
+    const deleteRequests = ran.hostRequests.filter(entry => entry.kind === 'delete_branch')
 
     expect(branchRequests).toHaveLength(4)
     expect(closeRequests).toHaveLength(4)
-    expect(discardRequests).toHaveLength(4)
+    expect(deleteRequests).toHaveLength(8) // 4 compare branches + 4 child kitman/run/* branches
+
+    const CloseRequest = Schema.Struct({ repoBindingId: Schema.optionalKey(Schema.String) })
+    const DeleteRequest = Schema.Struct({ branch: Schema.String, repoBindingId: Schema.optionalKey(Schema.String) })
+
+    for (const entry of closeRequests) {
+      const request = Schema.decodeUnknownSync(CloseRequest)(entry.request)
+
+      expect(request.repoBindingId).toBeDefined()
+    }
+
+    const deletedBranches = deleteRequests.map(entry => Schema.decodeUnknownSync(DeleteRequest)(entry.request).branch)
+
+    expect(deletedBranches.filter(name => /^compare\/cmp-clean\/kit-\d+\/(current|vm)$/u.test(name))).toHaveLength(4)
+    expect(deletedBranches.filter(name => name.startsWith('kitman/run/'))).toHaveLength(4)
 
     if (Exit.isSuccess(ran.result)) {
       expect(ran.result.value.cleanup).toEqual({
@@ -389,9 +405,13 @@ describe('compare-setups', () => {
     ])
   })
 
-  it('reports network_host_refused, request_network_host (vm only) and environmentsLost from transcripts', async () => {
+  it('reports real durationMs, tokens, refused/requested hosts and environmentsLost from runTelemetry', async () => {
     const task = makeTask(1)
     const slug = (task.taskKey ?? task.taskId).toLowerCase()
+
+    expect(hostFromText('refused registry.example.com: not_allowed')).toBe('registry.example.com')
+    expect(hostFromText('request_network_host {"host":"api.example.com","reason":"tests"}')).toBe('api.example.com')
+    expect(hostFromText('host: blocked.example.com')).toBe('blocked.example.com')
 
     const ran = await Effect.runPromise(
       testLoop(compareSetups, {
@@ -399,51 +419,38 @@ describe('compare-setups', () => {
         context: personContext,
         childSettlements: settlementsFor([task]),
         activities: {
-          transcripts: {
-            run: () =>
-              Effect.succeed({
+          runTelemetry: {
+            run: request => {
+              expect(request.runIds).toEqual([
+                `test-child/build/build:${slug}:current`,
+                `test-child/build/build:${slug}:vm`
+              ])
+
+              return Effect.succeed({
                 runs: [
                   {
                     runId: `test-child/build/build:${slug}:current`,
-                    loopId: 'build',
                     status: 'completed' as const,
-                    entries: [
-                      {
-                        stepAttemptId: 'a1',
-                        sequence: 1,
-                        kind: 'network_host_refused',
-                        text: 'host: blocked.example.com'
-                      },
-                      {
-                        stepAttemptId: 'a1',
-                        sequence: 2,
-                        kind: 'tool_call',
-                        text: 'request_network_host {"host":"should-not-count.example.com"}'
-                      }
-                    ]
+                    durationMs: 12_500,
+                    tokens: 4_200,
+                    tokensReported: true,
+                    networkHostRefused: ['refused blocked.example.com: not_allowed'],
+                    networkHostsRequested: ['should-not-count.example.com'],
+                    environmentsLost: 2
                   },
                   {
                     runId: `test-child/build/build:${slug}:vm`,
-                    loopId: 'build',
                     status: 'completed' as const,
-                    failure: 'environment_lost: vm exited',
-                    entries: [
-                      {
-                        stepAttemptId: 'a2',
-                        sequence: 1,
-                        kind: 'network_host_refused',
-                        text: 'host: registry.example.com'
-                      },
-                      {
-                        stepAttemptId: 'a2',
-                        sequence: 2,
-                        kind: 'tool_call',
-                        text: 'request_network_host {"host":"registry.example.com"}'
-                      }
-                    ]
+                    durationMs: 18_750,
+                    tokens: 5_100,
+                    tokensReported: true,
+                    networkHostRefused: ['refused registry.example.com: not_allowed'],
+                    networkHostsRequested: ['registry.example.com'],
+                    environmentsLost: 1
                   }
                 ]
               })
+            }
           }
         }
       })
@@ -453,21 +460,81 @@ describe('compare-setups', () => {
 
     if (!Exit.isSuccess(ran.result)) return
 
+    expect(ran.result.value.totals.current.durationMs).toBe(12_500)
+    expect(ran.result.value.totals.current.tokens).toBe(4_200)
     expect(ran.result.value.totals.current.networkHostRefused).toEqual(['blocked.example.com'])
     expect(ran.result.value.totals.current.networkHostsRequested).toEqual([])
     expect(ran.result.value.totals.current.environmentsLost).toBe(0)
+    expect(ran.result.value.totals.vm.durationMs).toBe(18_750)
+    expect(ran.result.value.totals.vm.tokens).toBe(5_100)
     expect(ran.result.value.totals.vm.networkHostRefused).toEqual(['registry.example.com'])
     expect(ran.result.value.totals.vm.networkHostsRequested).toEqual(['registry.example.com'])
     expect(ran.result.value.totals.vm.environmentsLost).toBe(1)
   })
 
-  it('selects newest passing Tasks spread across repositories and builds prompts without real change hints', () => {
+  it('auto-selects finished Tasks via comparisonTasks, forwards harness/model, and uses context.runId for comparisonId', async () => {
+    const autoTasks = [makeTask(1), makeTask(2)]
+
+    const ran = await Effect.runPromise(
+      testLoop(compareSetups, {
+        input: { count: 2, harness: 'claude', model: 'claude-sonnet-4' },
+        context: { startedBy: { kind: 'person' as const, userId: 'user-1', attended: true }, runId: 'run-unique-42' },
+        childSettlements: settlementsFor(autoTasks),
+        activities: {
+          comparisonTasks: {
+            run: request => {
+              expect(request.count).toBe(2)
+
+              return Effect.succeed({
+                tasks: autoTasks.map(task => ({
+                  ...task,
+                  mergedChangeRequestId: task.mergedChangeRequestId ?? 'real-cr-auto',
+                  reviewPassed: true
+                }))
+              })
+            }
+          }
+        }
+      })
+    )
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+
+    if (!Exit.isSuccess(ran.result)) return
+
+    expect(ran.result.value.comparisonId).toBe('run-unique-42')
+    expect(ran.result.value.selectedTasks).toHaveLength(2)
+
+    const StartRequest = Schema.Struct({
+      harness: Schema.optionalKey(Schema.String),
+      model: Schema.optionalKey(Schema.String)
+    })
+
+    for (const entry of ran.hostRequests.filter(item => item.kind === 'start_child')) {
+      const request = Schema.decodeUnknownSync(StartRequest)(entry.request)
+
+      expect(request.harness).toBe('claude')
+      expect(request.model).toBe('claude-sonnet-4')
+    }
+  })
+
+  it('selects newest passing Tasks spread across repositories, requires reviewPassed === true, and hides real change hints', () => {
+    const withoutReviewFlag: CompareTaskSpec = {
+      taskId: 'task-6',
+      taskKey: 'KIT-106',
+      title: 'Task 6 title',
+      repoBindingId: 'repo-c',
+      baseRevision: 'rev-6'.padEnd(40, '0'),
+      completedAt: '2026-12-22T00:00:00Z'
+    }
+
     const tasks: CompareTaskSpec[] = [
       makeTask(1, { repoBindingId: 'repo-a', completedAt: '2026-12-20T00:00:00Z' }),
       makeTask(2, { repoBindingId: 'repo-a', completedAt: '2026-12-19T00:00:00Z' }),
       makeTask(3, { repoBindingId: 'repo-b', completedAt: '2026-12-18T00:00:00Z' }),
       makeTask(4, { repoBindingId: 'repo-b', reviewPassed: false, completedAt: '2026-12-21T00:00:00Z' }),
-      makeTask(5, { repoBindingId: 'repo-c', completedAt: '2026-12-17T00:00:00Z' })
+      makeTask(5, { repoBindingId: 'repo-c', completedAt: '2026-12-17T00:00:00Z' }),
+      withoutReviewFlag
     ]
 
     const selected = selectComparisonTasks(tasks, 3)

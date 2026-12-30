@@ -680,15 +680,26 @@ export class HostEffects extends Context.Service<
       { readonly approved: true; readonly reviewId: string } | { readonly approved: false; readonly reason: string },
       Error
     >
-    /** Notes once on an open ChangeRequest on the Run's repository why it is closed, then closes it. */
+    /** Notes once on an open ChangeRequest on the Run's repository (or `repoBindingId`) why it is closed, then closes it. */
     readonly closeChangeRequest: (
       lease: ProgramLease,
-      request: { readonly step: string; readonly number: string; readonly head: string; readonly note: string }
+      request: {
+        readonly step: string
+        readonly number: string
+        readonly head: string
+        readonly note: string
+        readonly repoBindingId?: string
+      }
     ) => Effect.Effect<{ readonly closed: boolean; readonly head?: string }, Error>
     /** Deletes the Run's own branch, and tells its Delivery Owner `reason`. */
     readonly discardBranch: (
       lease: ProgramLease,
       request: { readonly step: string; readonly reason: string }
+    ) => Effect.Effect<{ readonly deleted: boolean }, Error>
+    /** Deletes a comparison or descendant Run branch when no open ChangeRequest uses it. */
+    readonly deleteBranch: (
+      lease: ProgramLease,
+      request: { readonly step: string; readonly branch: string; readonly repoBindingId?: string }
     ) => Effect.Effect<{ readonly deleted: boolean }, Error>
     /** Runs the failed jobs of the ChangeRequest's head pipeline, or of the newest pipeline of `ref`, again. */
     readonly rerunPipeline: (
@@ -2389,9 +2400,9 @@ export const HostEffectsLive = Layer.effect(
 
           return { approved: true, reviewId: recorded.reviewId } as const
         }).pipe(waitingOnForge('approval')),
-      closeChangeRequest: (lease, { step, number, head, note }) =>
+      closeChangeRequest: (lease, { step, number, head, note, repoBindingId }) =>
         Effect.gen(function* () {
-          const target = yield* programs.repositoryTarget(lease, 'merge_change_request')
+          const target = yield* programs.repositoryTarget(lease, 'merge_change_request', repoBindingId)
           const closing = yield* (yield* forges.changeRequests(target.repository)).close({ number, head })
 
           // A head pushed since it was checked is work nobody checked: it stays open, with no note.
@@ -2415,6 +2426,19 @@ export const HostEffectsLive = Layer.effect(
           const deleted = yield* (yield* forges.changeRequests(repository)).deleteBranch({ branch })
 
           yield* programs.changeDiscarded(lease, reason)
+
+          return { deleted }
+        }).pipe(waitingOnForge('branch delete')),
+      deleteBranch: (lease, { branch, repoBindingId }) =>
+        Effect.gen(function* () {
+          const target = yield* programs.deleteBranchTarget(lease, {
+            branch,
+            ...(repoBindingId === undefined ? undefined : { repoBindingId })
+          })
+
+          const deleted = yield* (yield* forges.changeRequests(target.repository)).deleteBranch({
+            branch: target.branch
+          })
 
           return { deleted }
         }).pipe(waitingOnForge('branch delete')),

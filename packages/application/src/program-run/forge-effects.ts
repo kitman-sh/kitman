@@ -232,8 +232,20 @@ export interface ForgeEffectsStore {
     { readonly id: string; readonly number: string; readonly url: string; readonly opened: boolean },
     Error
   >
-  /** Checks the lease and `capability`, and names the Run's repository and its base branch. */
-  readonly repositoryTarget: (lease: ProgramLease, capability: string) => Effect.Effect<RunReleaseTarget, Error>
+  /** Checks the lease and `capability`, and names the Run's repository (or `repoBindingId` in its Workspace) and its base branch. */
+  readonly repositoryTarget: (
+    lease: ProgramLease,
+    capability: string,
+    repoBindingId?: string
+  ) => Effect.Effect<RunReleaseTarget, Error>
+  /**
+   * Checks the lease and `create_branch`, and validates deleting a comparison (`compare/...`) or descendant
+   * (`kitman/run/<childRunId>`) branch on the given repository (or the Run's own) when no open ChangeRequest uses it.
+   */
+  readonly deleteBranchTarget: (
+    lease: ProgramLease,
+    request: { readonly branch: string; readonly repoBindingId?: string }
+  ) => Effect.Effect<{ readonly repository: ChangeRequestRepository; readonly branch: string }, Error>
   /**
    * Checks the lease and `create_branch`, or `merge_change_request` for a Loop from before it, and names the Run's
    * integration branch on a repository (the Run's own when left out) and the base branch it is made from. With `base`,
@@ -997,11 +1009,11 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
         } as const
       })
     ),
-  repositoryTarget: (lease, capability) =>
+  repositoryTarget: (lease, capability, repoBindingId) =>
     db.transaction(tx =>
       Effect.gen(function* () {
         const run = yield* requireGranted(tx, lease, capability)
-        const repository = yield* runRepository(tx, run)
+        const repository = yield* runRepository(tx, run, repoBindingId ?? run.repoBindingId)
 
         return {
           workspaceId: run.workspaceId,
@@ -1011,6 +1023,65 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           repository: repository.target,
           baseBranch: run.baseBranch ?? repository.row.defaultTargetBranch
         }
+      })
+    ),
+  deleteBranchTarget: (lease, request) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireGranted(tx, lease, 'create_branch')
+        const { row, target } = yield* runRepository(tx, run, request.repoBindingId ?? run.repoBindingId)
+        const branch = request.branch.trim()
+
+        if (branch === '' || branch.includes('..') || branch.startsWith('/'))
+          return yield* new ApplicationError('step_refused', `Refusing to delete unsafe branch "${request.branch}"`)
+
+        const isCompareBranch = branch.startsWith('compare/')
+
+        if (!isCompareBranch) {
+          const match = /^kitman\/run\/([^/]+)$/u.exec(branch)
+
+          if (match === null || match[1] === undefined)
+            return yield* new ApplicationError(
+              'step_refused',
+              `Only compare/ or descendant kitman/run/ branches may be deleted (got "${branch}")`
+            )
+
+          const targetRunId = match[1]
+
+          const [descendant] = yield* tx
+            .select({ id: runs.id })
+            .from(runs)
+            .where(
+              and(eq(runs.id, targetRunId), eq(runs.workspaceId, run.workspaceId), inRunsBelow([run.id], undefined))
+            )
+            .limit(1)
+
+          if (descendant === undefined)
+            return yield* new ApplicationError(
+              'step_refused',
+              `Branch "${branch}" does not belong to a descendant Run of ${run.id}`
+            )
+        }
+
+        const [open] = yield* tx
+          .select({ number: changeRequests.externalId })
+          .from(changeRequests)
+          .where(
+            and(
+              eq(changeRequests.repoBindingId, row.id),
+              eq(changeRequests.sourceBranch, branch),
+              inArray(changeRequests.status, ['draft', 'open'])
+            )
+          )
+          .limit(1)
+
+        if (open !== undefined)
+          return yield* new ApplicationError(
+            'step_refused',
+            `ChangeRequest ${open.number} is open from ${branch}, so its branch stays`
+          )
+
+        return { repository: target, branch }
       })
     ),
   discardTarget: lease =>

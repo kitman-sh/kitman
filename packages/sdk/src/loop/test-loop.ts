@@ -66,6 +66,9 @@ import type {
   RerunPipelineStep,
   ReportPipelineStep,
   ReviewThreadsStep,
+  DeleteBranchStep,
+  RunTelemetryStep,
+  ComparisonTasksStep,
   TranscriptsStep,
   WriteBackStep,
   KitmanHostStep
@@ -218,6 +221,9 @@ export type HostActivities = {
     readonly record: RunOf<typeof RecordReleaseStep>
   }
   readonly transcripts: { readonly run: RunOf<typeof TranscriptsStep> }
+  readonly runTelemetry: { readonly run: RunOf<typeof RunTelemetryStep> }
+  readonly comparisonTasks: { readonly run: RunOf<typeof ComparisonTasksStep> }
+  readonly deleteBranch: { readonly run: RunOf<typeof DeleteBranchStep> }
   readonly changeRequestRead: {
     readonly pipeline: RunOf<typeof PipelineStatusStep>
     readonly reviewThreads: RunOf<typeof ReviewThreadsStep>
@@ -275,6 +281,9 @@ const overriddenSteps = (
     release: overrides.release?.run,
     recordRelease: overrides.release?.record,
     transcripts: overrides.transcripts?.run,
+    runTelemetry: overrides.runTelemetry?.run,
+    comparisonTasks: overrides.comparisonTasks?.run,
+    deleteBranch: overrides.deleteBranch?.run,
     pipelineStatus: overrides.changeRequestRead?.pipeline,
     reviewThreads: overrides.changeRequestRead?.reviewThreads,
     openChangeRequests: overrides.changeRequestRead?.opened,

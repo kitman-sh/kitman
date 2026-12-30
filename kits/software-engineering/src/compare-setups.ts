@@ -3,17 +3,17 @@ import {
   type ChildSettled,
   branch,
   closeChangeRequest,
+  comparisonTasks,
   defineLoop,
-  discardBranch,
+  deleteBranch,
   nextEvents,
   openQuestion,
   QuestionSettled,
   questionSettledEvent,
   runContext,
   runSettledEvent,
-  startChild,
-  transcripts,
-  type TranscriptsResult
+  runTelemetry,
+  startChild
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -207,6 +207,8 @@ const branchSegment = (raw: string) =>
     .replace(/[^a-z0-9._-]+/gu, '-')
     .replace(/^-+|-+$/gu, '') || 'task'
 
+const childRunBranch = (runId: string) => `kitman/run/${runId}`
+
 const comparisonBranch = (comparisonId: string, taskSlug: string, setup: SetupKind) =>
   `compare/${branchSegment(comparisonId)}/${branchSegment(taskSlug)}/${setup}`
 
@@ -232,7 +234,7 @@ export const taskBuildWords = (task: CompareTaskSpec) => {
  */
 export const selectComparisonTasks = (tasks: readonly CompareTaskSpec[], count: number): readonly CompareTaskSpec[] => {
   const eligible = tasks
-    .filter(task => task.baseRevision.trim() !== '' && task.reviewPassed !== false)
+    .filter(task => task.baseRevision.trim() !== '' && task.reviewPassed === true)
     .toSorted((left, right) => {
       const leftTime = left.completedAt === undefined ? '' : left.completedAt
       const rightTime = right.completedAt === undefined ? '' : right.completedAt
@@ -417,53 +419,21 @@ const evaluateBuild = (settled: ChildSettled | undefined): BuildEvaluation => {
   return { finished: true, ...cr }
 }
 
-const hostFromText = (text: string): string => {
-  const match = /\b(?:host|address)\s*[:=]\s*([^\s,;]+)/iu.exec(text)
+/** Extracts a hostname from real `refused <host>: <reason>` transcript text, JSON, or key/value strings. */
+export const hostFromText = (text: string): string => {
+  const refusedMatch = /^refused\s+([^\s:;]+)(?::|$)/iu.exec(text.trim())
 
-  if (match !== null && match[1] !== undefined) return match[1]
+  if (refusedMatch !== null && refusedMatch[1] !== undefined) return refusedMatch[1]
 
   const jsonMatch = /"host"\s*:\s*"([^"]+)"/u.exec(text)
 
   if (jsonMatch !== null && jsonMatch[1] !== undefined) return jsonMatch[1]
 
+  const match = /\b(?:host|address)\s*[:=]\s*([^\s,;]+)/iu.exec(text)
+
+  if (match !== null && match[1] !== undefined) return match[1]
+
   return text.trim()
-}
-
-type TranscriptRun = TranscriptsResult['runs'][number]
-
-const telemetryFromTranscript = (
-  run: TranscriptRun | undefined,
-  settled: ChildSettled | undefined,
-  setup: SetupKind
-) => {
-  const refused: string[] = []
-  const requested: string[] = []
-  let environmentsLost = 0
-
-  if (run !== undefined) {
-    for (const entry of run.entries) {
-      if (entry.kind === 'network_host_refused') refused.push(hostFromText(entry.text))
-      else if (setup === 'vm' && entry.kind === 'tool_call' && entry.text.includes('request_network_host'))
-        requested.push(hostFromText(entry.text))
-
-      if (setup === 'vm' && /environment_lost/iu.test(entry.text)) environmentsLost += 1
-    }
-
-    if (setup === 'vm' && run.failure !== undefined && /environment_lost/iu.test(run.failure)) environmentsLost += 1
-  } else if (
-    setup === 'vm' &&
-    settled?.failure?.summary !== undefined &&
-    /environment_lost/iu.test(settled.failure.summary)
-  )
-    environmentsLost += 1
-
-  return {
-    durationMs: 0,
-    tokens: 0,
-    networkHostRefused: uniqueStrings(refused),
-    networkHostsRequested: setup === 'vm' ? uniqueStrings(requested) : [],
-    environmentsLost
-  }
 }
 
 const askForCount = () =>
@@ -578,7 +548,15 @@ export default defineLoop({
   output: CompareSetupsOutput,
   agents: {},
   checkout: 'none',
-  capabilities: ['call', 'ask', 'create_branch', 'change_request', 'merge_change_request', 'read_transcripts'],
+  capabilities: [
+    'call',
+    'ask',
+    'create_branch',
+    'change_request',
+    'approve_change_request',
+    'merge_change_request',
+    'read_transcripts'
+  ],
   calls: (): readonly CalledLoop[] => [build],
   run: input =>
     Effect.gen(function* () {
@@ -589,7 +567,9 @@ export default defineLoop({
           message: 'Only a person may start compare-setups'
         })
 
-      const comparisonId = input.comparisonId ?? branchSegment(context.branch ?? context.startedBy.userId)
+      const comparisonId =
+        input.comparisonId ?? branchSegment(context.runId ?? context.branch ?? context.startedBy.userId)
+
       let eventCursor = 0
       let requestedCount = input.count
 
@@ -604,7 +584,12 @@ export default defineLoop({
         eventCursor = answer.cursor
       }
 
-      const selected = selectComparisonTasks(input.tasks ?? [], requestedCount)
+      const candidateTasks =
+        input.tasks === undefined
+          ? (yield* comparisonTasks('select-tasks', { count: requestedCount })).tasks
+          : input.tasks
+
+      const selected = selectComparisonTasks(candidateTasks, requestedCount)
 
       const selectedSummary = selected.map(({ taskId, taskKey, title, repoBindingId, baseRevision }) => ({
         taskId,
@@ -674,7 +659,9 @@ export default defineLoop({
             },
             {
               sandbox: setup,
-              purpose: `compare:${comparisonId}:${taskSlug}:${setup}`
+              purpose: `compare:${comparisonId}:${taskSlug}:${setup}`,
+              ...(input.harness === undefined ? undefined : { harness: input.harness }),
+              ...(input.model === undefined ? undefined : { model: input.model })
             }
           )
 
@@ -716,14 +703,22 @@ export default defineLoop({
             const closed = yield* closeChangeRequest(`close:${taskSlug}:${entry.setup}`, {
               number: evaluated.changeRequestNumber,
               head: evaluated.head,
+              repoBindingId: task.repoBindingId,
               note: `Comparison ${comparisonId} finished for ${taskLabel} (${entry.setup}); closing without merging.`
             })
 
             changeRequestClosed = closed.closed
           }
 
-          const discarded = yield* discardBranch(`discard:${taskSlug}:${entry.setup}`, {
-            reason: `Comparison ${comparisonId} finished for ${taskLabel} (${entry.setup}); deleting branch ${entry.branch}.`
+          const discarded = yield* deleteBranch(`delete:${taskSlug}:${entry.setup}`, {
+            branch: entry.branch,
+            repoBindingId: task.repoBindingId
+          })
+
+          // `build` pushes to its own `kitman/run/<childRunId>` branch targeting `entry.branch`; delete it too.
+          yield* deleteBranch(`delete-child:${taskSlug}:${entry.setup}`, {
+            branch: childRunBranch(entry.runId),
+            repoBindingId: task.repoBindingId
           })
 
           resultsBySetup.set(entry.setup, {
@@ -764,9 +759,10 @@ export default defineLoop({
       }
 
       if (pendingByPair.length > 0) {
-        const read = yield* transcripts('telemetry', { days: 31 })
+        const runIds = pendingByPair.flatMap(entry => entry.started.map(item => item.runId))
+        const read = yield* runTelemetry('telemetry', { runIds })
         const byRunId = new Map(read.runs.map(run => [run.runId, run]))
-        const newRunIds = new Set(pendingByPair.flatMap(entry => entry.started.map(item => item.runId)))
+        const newRunIds = new Set(runIds)
 
         for (let index = 0; index < pairs.length; index++) {
           const pair = pairs[index]
@@ -776,13 +772,29 @@ export default defineLoop({
           const enrich = (item: SetupBuildResult): SetupBuildResult => {
             if (item.runId === undefined || !newRunIds.has(item.runId)) return item
 
-            const telemetry = telemetryFromTranscript(
-              byRunId.get(item.runId),
-              settledByRunId.get(item.runId),
-              item.setup
-            )
+            const row = byRunId.get(item.runId)
+            const settled = settledByRunId.get(item.runId)
 
-            return { ...item, ...telemetry }
+            if (row === undefined) {
+              const environmentsLost =
+                item.setup === 'vm' &&
+                settled?.failure?.summary !== undefined &&
+                /environment_lost/iu.test(settled.failure.summary)
+                  ? 1
+                  : 0
+
+              return { ...item, environmentsLost }
+            }
+
+            return {
+              ...item,
+              durationMs: row.durationMs,
+              tokens: row.tokens,
+              networkHostRefused: uniqueStrings(row.networkHostRefused.map(hostFromText)),
+              networkHostsRequested:
+                item.setup === 'vm' ? uniqueStrings(row.networkHostsRequested.map(hostFromText)) : [],
+              environmentsLost: item.setup === 'vm' ? row.environmentsLost : 0
+            }
           }
 
           pairs[index] = {

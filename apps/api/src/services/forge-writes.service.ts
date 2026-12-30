@@ -64,13 +64,31 @@ const jobStatus = (state: string) =>
     Match.orElse(() => 'running' as const)
   )
 
-const requiredBranchHead = (forge: DeliveryForge, branch: string) =>
+const requiredBranchHead = (forge: Pick<DeliveryForge, 'readBranch'>, branch: string) =>
   Effect.gen(function* () {
     const head = yield* forge.readBranch(branch)
 
     if (head === null) return yield* new ApplicationError('step_refused', `Branch "${branch}" does not exist`)
 
     return head
+  })
+
+const exactCommitSha = /^[0-9a-f]{40}$/iu
+
+/** Resolves a branch creation base: exact 40-char commit SHAs pass straight through; branch names are read from the forge. */
+export const resolveBranchBaseHead = (forge: Pick<DeliveryForge, 'readBranch'>, from: string) =>
+  exactCommitSha.test(from) ? Effect.succeed(from.toLowerCase()) : requiredBranchHead(forge, from)
+
+const ensureBranchOn = (forge: Pick<DeliveryForge, 'readBranch' | 'createBranch'>, branch: string, from: string) =>
+  Effect.gen(function* () {
+    const existing = yield* forge.readBranch(branch)
+
+    if (existing !== null) return { revision: existing, created: false }
+
+    return {
+      revision: yield* forge.createBranch(branch, yield* resolveBranchBaseHead(forge, from)),
+      created: true
+    }
   })
 
 /** The ChangeRequest, with its target branch's head now. */
@@ -590,14 +608,7 @@ export const ForgeWritesLive = Layer.effect(
           const requiredHead = (branch: string) => requiredBranchHead(forge, branch)
           const read = (number: string) => readWithTarget(forge, number)
 
-          const ensureBranch = (branch: string, from: string) =>
-            Effect.gen(function* () {
-              const existing = yield* forge.readBranch(branch)
-
-              if (existing !== null) return { revision: existing, created: false }
-
-              return { revision: yield* forge.createBranch(branch, yield* requiredHead(from)), created: true }
-            })
+          const ensureBranch = (branch: string, from: string) => ensureBranchOn(forge, branch, from)
 
           const includes = (source: string, target: string) =>
             Effect.gen(function* () {

@@ -145,6 +145,10 @@ export interface AdmissionStore {
       readonly steer?: string
       /** Where the agents and checks of the child and the Runs below it run; its parent's choice when left out. */
       readonly sandbox?: RunSandbox
+      /** Optional Harness override shared by the child and its descendants. */
+      readonly harness?: string
+      /** Optional model override shared by the child and its descendants. */
+      readonly model?: string
       /**
        * The caller named the Loop by id alone, with none of its schemas: admission checks the Input against the Loop's
        * Input schema, and refuses a Loop that needs a capability the parent was not granted.
@@ -310,6 +314,17 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
           const taskId = named ?? parent.taskId
           const sandbox = yield* childSandbox(tx, parent, child.sandbox)
 
+          const parentHarness = RuntimeType.isString(parent.triggerJson.metadata.harnessOverride)
+            ? parent.triggerJson.metadata.harnessOverride
+            : undefined
+
+          const parentModel = RuntimeType.isString(parent.triggerJson.metadata.modelOverride)
+            ? parent.triggerJson.metadata.modelOverride
+            : undefined
+
+          const harnessOverride = child.harness ?? parentHarness
+          const modelOverride = child.model ?? parentModel
+
           const run = yield* admitIn(tx, {
             workspaceId: parent.workspaceId,
             ...(parent.teamId === null ? undefined : { teamId: parent.teamId }),
@@ -321,6 +336,8 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
             ...(child.constraints === undefined ? undefined : { constraints: child.constraints }),
             ...(child.purpose === undefined ? undefined : { purpose: child.purpose }),
             ...(sandbox === undefined ? undefined : { sandbox }),
+            ...(harnessOverride === undefined ? undefined : { harnessOverride }),
+            ...(modelOverride === undefined ? undefined : { modelOverride }),
             parent: {
               runId: parent.id,
               deferredName: child.deferredName,
@@ -510,6 +527,10 @@ const withTaskTeam = (tx: Transaction, input: AdmitInput) =>
   })
 
 type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
+  /** Optional Harness override inherited by Child Runs and applied to agent Steps. */
+  readonly harnessOverride?: string
+  /** Optional model override inherited by Child Runs and applied to agent Steps. */
+  readonly modelOverride?: string
   readonly parent?: {
     readonly runId: string
     readonly deferredName: string
@@ -984,6 +1005,8 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
       requestedByUserId: scoped.requestedByUserId,
       ...(scoped.inputGivenBy === undefined ? undefined : { inputGivenBy: scoped.inputGivenBy }),
       ...(scoped.startedByPerson === true ? { startedByPerson: true } : undefined),
+      ...(scoped.harnessOverride === undefined ? undefined : { harnessOverride: scoped.harnessOverride }),
+      ...(scoped.modelOverride === undefined ? undefined : { modelOverride: scoped.modelOverride }),
       ...releaseNow,
       ...(overridden.length === 0
         ? undefined
@@ -1278,6 +1301,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
             : yield* freeBranch(tx, repoBinding.id, branches.branch))
 
     const context = yield* runContextIn(tx, {
+      runId,
       workspaceId: input.workspaceId,
       teamId: input.teamId,
       taskId: input.taskId,

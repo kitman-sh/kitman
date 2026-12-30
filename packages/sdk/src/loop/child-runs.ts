@@ -193,7 +193,9 @@ export const StartChildRequest = Schema.Struct({
   constraints: Schema.optionalKey(Schema.Array(Schema.String)),
   purpose: Schema.optionalKey(Schema.String),
   steer: Schema.optionalKey(SteerText),
-  sandbox: Schema.optionalKey(RunSandbox)
+  sandbox: Schema.optionalKey(RunSandbox),
+  harness: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(Schema.String)
 })
 
 /** The Child Run started, and the Run that started it, which its `run.settled` is correlated by. */
@@ -364,6 +366,10 @@ export type StartChildOptions = CallOptions & {
   readonly purpose?: string
   /** What the child's first agent Step reads as a steer. */
   readonly steer?: string
+  /** Optional Harness override shared by the child and its descendants. */
+  readonly harness?: string
+  /** Optional model override shared by the child and its descendants. */
+  readonly model?: string
 }
 
 /**
@@ -408,7 +414,9 @@ export function startChild<In, Out>(
       ...(constraints.length === 0 ? undefined : { constraints }),
       ...(options?.purpose === undefined ? undefined : { purpose: options.purpose }),
       ...(options?.steer === undefined ? undefined : { steer: options.steer }),
-      ...(options?.sandbox === undefined ? undefined : { sandbox: options.sandbox })
+      ...(options?.sandbox === undefined ? undefined : { sandbox: options.sandbox }),
+      ...(options?.harness === undefined ? undefined : { harness: options.harness }),
+      ...(options?.model === undefined ? undefined : { model: options.model })
     })
   })
 }

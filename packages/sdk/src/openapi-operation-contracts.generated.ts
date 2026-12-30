@@ -10409,6 +10409,10 @@ false
 "context": {
 "type": "object",
 "properties": {
+"runId": {
+"type": "string",
+"minLength": 1
+},
 "task": {
 "type": "object",
 "properties": {
@@ -35804,6 +35808,7 @@ true
 "CodexAppServerFailed",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",
@@ -36201,6 +36206,7 @@ true
 "CodexAppServerFailed",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",
@@ -58242,6 +58248,7 @@ true
 "CodexAppServerFailed",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",
@@ -58639,6 +58646,7 @@ true
 "CodexAppServerFailed",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",
@@ -90324,6 +90332,7 @@ false
 "CodexAppServerFailed",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",
@@ -90792,6 +90801,7 @@ false
 "CodexAppServerFailed",
 "CommandFailed",
 "CommandRepositoryRefused",
+"CompareSetupsRefused",
 "CompressionError",
 "ConfigLockHeld",
 "Conflict",

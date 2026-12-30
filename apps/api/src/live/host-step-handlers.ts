@@ -276,6 +276,8 @@ export const hostStepHandlersFor = ({
       withHostEffects(options, lease, effects => effects.closeChangeRequest(lease, { step, ...request })),
     discardBranch: (request, { lease, step, options }) =>
       withHostEffects(options, lease, effects => effects.discardBranch(lease, { step, ...request })),
+    deleteBranch: (request, { lease, step, options }) =>
+      withHostEffects(options, lease, effects => effects.deleteBranch(lease, { step, ...request })),
     // Wider than its Step's request: the older tag may name neither a ChangeRequest nor a ref, which Kitman refuses.
     rerunPipeline: (
       request: Omit<Parameters<HostEffects['Service']['rerunPipeline']>[1], 'step'>,
@@ -316,6 +318,20 @@ export const hostStepHandlersFor = ({
             ...(fileIntoMissionId === undefined ? undefined : { fileIntoProjectId: fileIntoMissionId })
           })
         )
+      }),
+    runTelemetry: (request, { lease, options }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(options.clientId)
+        const readRunTelemetry = yield* required(runners.readRunTelemetry)
+
+        return yield* call(readRunTelemetry(program.as, program.runnerId, lease, request))
+      }),
+    comparisonTasks: (request, { lease, options }) =>
+      Effect.gen(function* () {
+        const program = yield* programCaller(options.clientId)
+        const selectComparisonTasks = yield* required(runners.selectComparisonTasks)
+
+        return yield* call(selectComparisonTasks(program.as, program.runnerId, lease, request))
       }),
     propose: (proposal, { lease, step, options }) =>
       Effect.gen(function* () {
