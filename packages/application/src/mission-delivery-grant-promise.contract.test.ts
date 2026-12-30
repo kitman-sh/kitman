@@ -405,7 +405,7 @@ contract("a person lets the PM deliver one Mission's work, as far as they allow 
   const revoke = (mission: Mission) =>
     run(Effect.flatMap(MissionCommands, commands => commands.revokeDeliveryGrant(ofLead(mission))))
 
-  /** What each act came to, newest first, as the Mission page and `kitman` list them. */
+  /** What each act came to, newest first. */
   const actsOf = ({ missionId }: Mission) =>
     Effect.map(
       run(Effect.flatMap(MissionQueries, queries => queries.deliveryGrantActs({ workspaceId, projectId: missionId }))),
@@ -656,10 +656,19 @@ contract("a person lets the PM deliver one Mission's work, as far as they allow 
       yield* allow(granted, { ceiling: 'deploy', deployTargets: ['stage'] })
 
       const { changeRequestId } = yield* workOf(other)
-      const { merge } = yield* merging(other, changeRequestId)
+      const ungranted = yield* merging(other, changeRequestId)
+      const mergedBefore = host.merged.length
 
-      expect(yield* Effect.flip(attempted(merge))).toContain('the Mission has no delivery grant')
+      expect(yield* Effect.flip(attempted(ungranted.merge))).toContain('the Mission has no delivery grant')
       expect(yield* actsOf(granted)).toEqual([])
+
+      const reaching = yield* merging(granted, changeRequestId)
+
+      expect(yield* Effect.flip(attempted(reaching.merge))).toContain(
+        `work outside this Mission (Tasks: 1 in the Mission "${other.missionId}")`
+      )
+      expect(host.merged.length).toBe(mergedBefore)
+      expect(yield* actsOf(granted)).toEqual(['merge refused'])
     })
   )
 })
