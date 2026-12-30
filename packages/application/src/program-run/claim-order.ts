@@ -445,6 +445,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
             stepPlatform,
             runSandbox,
             secrets,
+            subscriptionsBlockedBy,
             ...step
           }) => ({
             ...step,
@@ -455,7 +456,13 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository }),
               projectPlatform: stepPlatform,
               ...agentStepRunSandbox({ finishedWork, onSubscription, sandbox, stepPlatform, runSandbox }),
-              ...loginNeeds({ requestedByUserId: step.requestedByUserId, secrets, finishedWork, sandbox })
+              ...loginNeeds({
+                requestedByUserId: step.requestedByUserId,
+                secrets,
+                finishedWork,
+                sandbox,
+                subscriptionsBlockedBy
+              })
             } satisfies WorkNeed
           })
         ),

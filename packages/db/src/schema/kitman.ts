@@ -63,6 +63,7 @@ import type {
   ExternalEffectProviderTargetIdentity,
   ForgeAccessPurpose,
   LoopStepOutput,
+  PolicyLevel,
   PolicyValue,
   ProjectPlatform,
   ProposalApplicationAction,
@@ -194,6 +195,8 @@ export type ProgramStepLaunch = {
   readonly ranIn?: RunnerExecutionBackend
   /** What signed its Harness in to `vm`: as the claim chose, or as its Runner said once the Harness started. */
   readonly wayIn?: HarnessWayIn
+  /** The level that blocked subscription logins when it was claimed, which a block set since does not change. */
+  readonly subscriptionsBlockedBy?: PolicyLevel
   /** What earlier attempts failed to start on for this Step's own reason; `model` is `''` for the Harness's own. */
   readonly failedToStart?: readonly {
     readonly harness: string
@@ -310,6 +313,8 @@ export const repoBindings = pgTable(
     projectPlatform: text('project_platform').$type<ProjectPlatform>(),
     /** Its `deploy` command needs its Runner's SSH agent, as last read there too. */
     deployNeedsSshAgent: boolean('deploy_needs_ssh_agent').default(false).notNull(),
+    /** It blocks subscription logins, as last read there too; null until a Runner that says so reads it. */
+    subscriptionsBlocked: boolean('subscriptions_blocked'),
     ...timestamps
   },
   table => [
@@ -2590,6 +2595,8 @@ export const runs = pgTable(
     baseBranchLayer: text('base_branch_layer').$type<BaseBranchLayer>(),
     /** Its repository's `projectPlatform` when the Run started, then what its Runners read at its base; null while unknown. */
     projectPlatform: text('project_platform').$type<ProjectPlatform>(),
+    /** Its repository's `subscriptionsBlocked` as read at a base other than the default branch; null to go by that. */
+    subscriptionsBlocked: boolean('subscriptions_blocked'),
     /** The latest revision a Step pushed to the branch; the next Step starts from it. */
     headRevision: text('head_revision'),
     /** The earlier Run that opened the ChangeRequest this Run continues on its branch. */

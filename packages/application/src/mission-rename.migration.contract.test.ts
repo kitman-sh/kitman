@@ -151,6 +151,12 @@ const branchSyncsMigration = await Effect.runPromise(migrationNamed('branch_sync
 /** Adds the Run column every read and write of a Run names, and the Verification column a retry reads. */
 const runSandboxMigration = await Effect.runPromise(migrationNamed('run_sandbox'))
 
+/** Adds the policy blocks table the subscription policy migration updates. */
+const blockPoliciesMigration = await Effect.runPromise(migrationNamed('block_policies'))
+
+/** Adds the subscription policy columns every read and write of a repository or Run names. */
+const subscriptionPolicyMigration = await Effect.runPromise(migrationNamed('subscription_policy'))
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -285,7 +291,9 @@ contract('the Mission rename migration', () => {
               runRetriesMigration,
               projectPlatformMigration,
               heldRefusedPushesMigration,
-              runSandboxMigration
+              runSandboxMigration,
+              blockPoliciesMigration,
+              subscriptionPolicyMigration
             ],
             name => migrations.apply(name)
           )
@@ -359,7 +367,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes, project platforms, the Runners Deploy Targets name, a deploy's need of an SSH agent, Runner logins and Run sandboxes. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns, resource classes, host causes, project platforms, the Runners Deploy Targets name, a deploy's need of an SSH agent, Runner logins, Run sandboxes and subscription policy. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
@@ -379,7 +387,9 @@ contract('the Mission rename runbook', () => {
     unrecordedLeasesMigration,
     unrecordedClaimsMigration,
     runnerLoginsMigration,
-    runSandboxMigration
+    runSandboxMigration,
+    blockPoliciesMigration,
+    subscriptionPolicyMigration
   ]
 
   const check = run(missionCutoverCheck([]))

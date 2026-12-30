@@ -1,6 +1,5 @@
 import {
   createId,
-  highestBlock,
   type BlockedPolicies,
   type PolicyBlockSummary,
   type PolicyName,
@@ -16,6 +15,7 @@ import * as Layer from 'effect/Layer'
 import { KitmanDb, type KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
+import { readPoliciesBlockedBy } from './subscription-policy'
 import { managesWorkspace, requireTeamResourceChangeable, type TeamResourceActor } from './team-resource'
 
 export type PolicyChange = {
@@ -199,14 +199,19 @@ const shownBlocksOfRun = (
     return blocks.map(block => (isSeen(block) ? summary(block) : hiddenSummary(block)))
   })
 
-/** What the Run, a Run above it, a Team of either or the Workspace blocks, each with the highest level that does. */
-export const blockedPoliciesOf = (db: Transaction, run: LineageRun & { readonly workspaceId: string }) =>
-  Effect.gen(function* () {
-    const blocks = yield* blocksOfLineage(db, run.workspaceId, yield* lineageOf(db, run))
-    const webSearch = highestBlock(blocks.filter(block => block.policy === 'webSearch').map(levelOf))
-
-    return (webSearch === undefined ? {} : { webSearch }) satisfies BlockedPolicies
-  })
+/**
+ * What the Run, a Run above it, a Team of either or the Workspace blocks, each with the highest level that does, and
+ * whether its repository blocks subscription logins.
+ */
+export const blockedPoliciesOf = (db: Transaction, runId: string) =>
+  Effect.map(
+    readPoliciesBlockedBy(db, runId),
+    ({ webSearch, subscriptions }) =>
+      ({
+        ...(webSearch === null ? undefined : { webSearch: { level: webSearch } }),
+        ...(subscriptions === null ? undefined : { subscriptions: { level: subscriptions } })
+      }) satisfies BlockedPolicies
+  )
 
 /** Whether the person may answer a Question of the Run: who started it, one it addressed, or an owner or admin. */
 const answersRun = (db: KitmanDbValue, run: typeof runs.$inferSelect, actor: TeamResourceActor) =>
@@ -362,7 +367,7 @@ export const PolicyStoreLive = Layer.effect(
 
           return (yield* blocksOf(db, { workspaceId, teamIds: [team.id], runIds: [] })).map(row => summary(row))
         }),
-      blockedForRun: runId => Effect.flatMap(findRun(db, runId), run => blockedPoliciesOf(db, run))
+      blockedForRun: runId => Effect.flatMap(findRun(db, runId), run => blockedPoliciesOf(db, run.id))
     })
   })
 )

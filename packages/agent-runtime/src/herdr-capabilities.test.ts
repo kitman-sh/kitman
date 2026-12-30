@@ -32,6 +32,13 @@ describe('herdr Runner capabilities', () => {
     expect(herdrRunnerCapabilities({ harnesses: pi, waysInVm: {} })).not.toHaveProperty('harnessWaysInVm')
   })
 
+  test('report which Harnesses an API key signs in outside vm, also that none does', () => {
+    expect(herdrRunnerCapabilities({ harnesses: pi, harnessKeys: { pi: ['anthropic'] } }).harnessKeys).toEqual({
+      pi: ['anthropic']
+    })
+    expect(herdrRunnerCapabilities({ harnesses: pi, harnessKeys: {} }).harnessKeys).toEqual({})
+  })
+
   test('leave out a Harness that cannot run in srt when agents run there, so its Steps go elsewhere', () => {
     const codex = { harnesses: ['codex' as const, 'claude' as const], unavailable: [] }
     const inSrt = herdrRunnerCapabilities({ harnesses: codex, agentSandbox: 'srt' })

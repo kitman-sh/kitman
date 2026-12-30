@@ -20,6 +20,7 @@ import {
   type RunnerHarnessHold,
   type RunSandbox,
   type StepRoutingSource,
+  type PolicyLevel,
   type ProjectPlatform,
   type StepNeeds,
   ToollessHarnessIds,
@@ -40,6 +41,7 @@ import { and, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
 import { runPlatform, worksInProject } from '../project-platform'
+import { readSubscriptionsBlockedBy } from '../subscription-policy'
 import { claimantsOf, onlineRunnersOf, type OnlineRunner, type WorkFor } from '../runner-fit'
 import { ApplicationError } from '../errors'
 import { workspaceModelRouting } from '../workspace-preferences'
@@ -423,6 +425,8 @@ export const canClaimAttemptAtFleetBest = (input: {
   readonly repoBindingId: string | null
   /** The platform that repository's project needs, null while unknown or for a Step that checks nothing out. */
   readonly projectPlatform: ProjectPlatform | null
+  /** The level that blocks subscription logins for the Step; none when left out. */
+  readonly subscriptionsBlockedBy?: PolicyLevel | null
   /** The sandbox its Run was started in, null where the Runner's settings decide. */
   readonly runSandbox: RunSandbox | null
   readonly launch: ProgramStepLaunch
@@ -430,15 +434,15 @@ export const canClaimAttemptAtFleetBest = (input: {
 }): boolean => {
   const choices = placedStepChoices(input.launch).map(({ choice }) => choice)
   const passed = passedOver(input.launch, input.now)
-  const { requestedByUserId } = input.work
-  const needs = stepNeeds(input.launch, input.projectPlatform, { sandbox: input.runSandbox, requestedByUserId })
-  const runnerCapabilities = harnessesThatCanRun(input.runner.capabilities, needs)
 
-  const eligibleFleet = claimantsOf(
-    input.onlineRunners,
-    input.work,
-    launchNeed({ ...input, choices, requestedByUserId })
-  )
+  const run = {
+    requestedByUserId: input.work.requestedByUserId,
+    subscriptionsBlockedBy: input.subscriptionsBlockedBy ?? null
+  }
+
+  const needs = stepNeeds(input.launch, input.projectPlatform, { ...run, sandbox: input.runSandbox })
+  const runnerCapabilities = harnessesThatCanRun(input.runner.capabilities, needs)
+  const eligibleFleet = claimantsOf(input.onlineRunners, input.work, launchNeed({ ...input, ...run, choices }))
 
   const fleetSupply: FleetRunnerSupply[] = eligibleFleet.map(fleetRunner =>
     fleetRunner.id === input.runner.id
@@ -531,6 +535,7 @@ export const runnerMeetsFleetBestForAttempt = (
       work: run,
       repoBindingId: input.repoBindingId,
       projectPlatform: worksInProject(input) ? run.projectPlatform : null,
+      subscriptionsBlockedBy: yield* readSubscriptionsBlockedBy(tx, input),
       runSandbox: run.sandbox,
       launch: input.launch,
       now: input.now

@@ -73,6 +73,12 @@ Web search, too:
 kitman policy block webSearch --workspace
 ```
 
+And signing agents in with a subscription, which leaves them only API keys:
+
+```sh
+kitman policy block subscriptions --workspace
+```
+
 ## Which sandbox
 
 | Name     | What it is                                                          |

@@ -262,7 +262,12 @@ export const RepositorySandbox = Schema.Struct({
   /** The name of the Registry Connection its pushes use. */
   registry: Schema.optionalKey(RepositoryRegistry),
   /** Switches its agents' web search off; allowed when left out. A config that extends one with it cannot lift it. */
-  webSearch: Schema.optionalKey(Schema.Literal('blocked'))
+  webSearch: Schema.optionalKey(Schema.Literal('blocked')),
+  /**
+   * Keeps its agents off subscription logins, so each signs in with an API key; allowed when left out. A config that
+   * extends one with it cannot lift it.
+   */
+  subscriptions: Schema.optionalKey(Schema.Literal('blocked'))
 }).check(
   Schema.makeFilter(
     ({ image, dockerfile }) =>

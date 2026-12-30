@@ -353,6 +353,40 @@ describe('kitman run attach', () => {
     )
   )
 
+  it.live('launches the Harness on its API key alone when Kitman blocks subscription logins for the session', () =>
+    machine(root =>
+      Effect.gen(function* () {
+        const blocked = { policies: { subscriptions: { level: 'workspace' } } } as const
+        const sessions: HarnessSession[] = []
+        const launch = (session: HarnessSession) => Effect.sync(() => void sessions.push(session))
+
+        const withEnv = (env: Record<string, string>) =>
+          attach(conversationApi(blocked), launch).pipe(
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromEnvRecord({ HOME: root, XDG_CONFIG_HOME: root, PATH: `${root}/bin`, ...env })
+            )
+          )
+
+        const withKey = withEnv({ ANTHROPIC_API_KEY: 'sk-ant-test', CLAUDE_CODE_OAUTH_TOKEN: 'subscription' })
+
+        expect(String(yield* Effect.flip(withKey))).toContain('approve it in Claude Code')
+
+        yield* writeText(`${root}/.claude.json`, '{"customApiKeyResponses":{"approved":["sk-ant-test"]}}').pipe(
+          Effect.provide(BunServicesLayer.layer)
+        )
+        yield* withKey
+
+        expect(sessions[0]?.env).toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN', undefined)
+
+        const refused = yield* Effect.flip(withEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'subscription' }))
+
+        expect(String(refused)).toContain('subscriptions')
+        expect(sessions).toHaveLength(1)
+      })
+    )
+  )
+
   it.live('renews the lease while the Harness runs', () =>
     machine(() =>
       Effect.gen(function* () {
