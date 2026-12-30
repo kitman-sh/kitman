@@ -3314,13 +3314,16 @@ describe('build', () => {
           activities: conflictHost.activities
         })
 
-        expect(Exit.isSuccess(conflictRun.result)).toBe(true)
-        expect(conflictHost.noted.map(entry => entry.text)).toContain(
-          'Could not merge main into the branch before the first check: src/cache.ts (Both sides rewrote the key).'
-        )
-        expect(conflictRun.agentLaunches.find(launch => launch.step === 'reproduced/reproduce')?.prompt).not.toContain(
-          'Kitman merged'
-        )
+        expect(Exit.isFailure(conflictRun.result)).toBe(true)
+        expect(Exit.isFailure(conflictRun.result) && JSON.stringify(conflictRun.result.cause)).toContain('BuildBlocked')
+        expect(conflictHost.noted).toEqual([
+          {
+            kind: 'blocker',
+            text: 'Could not merge main into the branch before the first check: src/cache.ts (Both sides rewrote the key).'
+          }
+        ])
+        expect(conflictRun.agentLaunches.map(launch => launch.step)).toEqual(['sync'])
+        expect(conflictHost.opened).toHaveLength(0)
       })
     ))
 

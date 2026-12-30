@@ -686,10 +686,13 @@ const build = defineLoop({
         yield* note('sync:resolved', {
           text: `Merged ${targetLabel} into the branch before the first check and resolved conflicts in: ${targetSync.settled.join(', ')}.`
         })
-      else if (targetSync?.status === 'conflict')
-        yield* note('sync:conflict', {
-          text: `Could not merge ${targetLabel} into the branch before the first check: ${targetSync.files.join(', ')} (${targetSync.reason}).`
-        })
+      else if (targetSync?.status === 'conflict') {
+        const message = `Could not merge ${targetLabel} into the branch before the first check: ${targetSync.files.join(', ')} (${targetSync.reason}).`
+
+        yield* note('sync:conflict', { kind: 'blocker', text: message })
+
+        return yield* new BuildBlocked({ message })
+      }
 
       const targetMerged = targetSync?.status === 'merged' ? targetLabel : undefined
 
