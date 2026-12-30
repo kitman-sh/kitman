@@ -462,6 +462,7 @@ const RunnerServiceAppLive = RunnerServiceLive.pipe(
   Layer.provide(
     Layer.mergeAll(
       InfraLive,
+      RegistryConnectionStoreAppLive,
       TasksAppLive,
       WorkspaceAccessAppLive,
       RunServiceAppLive,

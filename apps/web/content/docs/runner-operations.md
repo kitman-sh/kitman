@@ -170,6 +170,38 @@ A Workspace or Team can block any host in this list, such as `kitman network-hos
 
 <!-- End of the generated list. -->
 
+#### Docker builds that need a Secret
+
+A check or command that runs in `vm` holds a [Secret](/docs/reference/config#a-check) as a reference, such as `secret://team/NPM_TOKEN`. Kitman swaps it for its value on the way to the Secret's hosts, which then show a certificate of your Runner's own authority. The virtual machine trusts it, but the image a `docker build` starts from does not. So a step that needs such a host has to mount two build secrets: the certificates, which Kitman offers to every build as `kitman_ca`, and the reference, which you pass yourself:
+
+```dockerfile
+RUN --mount=type=secret,id=kitman_ca,target=/etc/ssl/certs/ca-certificates.crt,mode=0444 \
+  --mount=type=secret,id=token,env=NPM_TOKEN \
+  curl -fsS -H "Authorization: Bearer $NPM_TOKEN" https://packages.example.com/
+```
+
+```sh
+docker build --secret id=token,env=NPM_TOKEN .
+```
+
+The first mount is the one line to add. Outside a virtual machine nobody offers `kitman_ca`, and the mount is skipped. The image keeps neither the certificates nor the reference, unless the step itself copies them.
+
+- It works with `docker build`, `docker buildx build`, `docker buildx bake` for every target, `docker compose build` and `docker compose up --build`, in the default image and in a project's own image that has Docker with buildx. There, a bake takes buildx 0.22.0 or later, and Compose builds take that and Compose 2.37.0 or later.
+- **Without the mount** the step fails on the certificate. When a build fails, its output ends with the mount to add.
+- **A reference in a build argument is refused**, and the build does not start: it would stay in the image's history. The output names the argument, whether it came from the command line, a variable, a bake file or a Compose file. Use a build secret, as above.
+- curl, cargo, Go, apt and pip from 24.2 need only that mount. npm in the `node` images reads its own certificates, so name the file too: `NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt npm ci`.
+- An older pip, an image without `ca-certificates`, and a step that installs that package cannot use the mount as it is. Leave out its `target`, so that the file is `/run/secrets/kitman_ca`, and name that in the client's own variable, such as `PIP_CERT` or `CURL_CA_BUNDLE`, but only if the file exists.
+- Images based on Fedora, RHEL or openSUSE keep their certificates elsewhere, and were not tried.
+
+What goes past Kitman gets no `kitman_ca`, so its steps fail at such a host. Its build arguments are not checked either:
+
+- `DOCKER_BUILDKIT=0`, the legacy builder. It also refuses any `RUN --mount`.
+- Programs that call Docker's API themselves instead of running `docker`.
+- A buildx that a script calls by its path, or installs in `~/.docker/cli-plugins` itself.
+- Compose that builds without buildx: before 2.37.0, unless `COMPOSE_BAKE=true` is set, and before 5.0.0 with `COMPOSE_BAKE=false`.
+
+A bake or Compose build through a buildx before 0.22.0 runs as it would without Kitman, and gets no `kitman_ca` either. Its output says so, though Compose shows that only when the build fails. Its build arguments are still checked. Update buildx in the image, or use `docker build`, which works with older ones too.
+
 #### Switch web search off
 
 A Workspace, a Team, a repository or a Run can switch off web search for the agents of its own Runs. One that blocks it is enough, and nothing below can switch it on again:

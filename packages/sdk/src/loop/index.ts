@@ -467,6 +467,7 @@ export {
   ScriptedFailure,
   scriptedAsk,
   scriptedFailure,
+  scriptedOverrun,
   testCalledRunId,
   testLoop,
   type HostActivities,
@@ -560,6 +561,8 @@ export {
 } from '@kitman/core/plan-review'
 
 export { isUnansweredQuestion, unansweredQuestionReason } from '@kitman/core/loop'
+
+export { spentWords, StepTime, timeWords } from '@kitman/core/step-time'
 
 export {
   ReleaseFallback,

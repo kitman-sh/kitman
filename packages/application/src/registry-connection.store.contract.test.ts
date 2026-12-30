@@ -254,6 +254,23 @@ contract('Registry Connections against Postgres', () => {
     })
   )
 
+  it.live('pushes to the path prefix when no repository is named, and to nothing without one', () =>
+    Effect.gen(function* () {
+      yield* use(store => store.add(connection))
+      const issued = yield* use(store => store.pushToken({ workspaceId, teamId, name: 'images' }))
+      expect(issued.repository).toBe('acme/app')
+
+      const { pathPrefix: _, ...unprefixed } = connection
+      yield* use(store => store.add({ ...unprefixed, name: 'unprefixed', repository: 'acme/app' }))
+      const before = registry.requests.length
+      expect(yield* refusal(store => store.pushToken({ workspaceId, teamId, name: 'unprefixed' }))).toMatchObject({
+        code: 'validation_failed',
+        message: expect.stringContaining('unprefixed')
+      })
+      expect(registry.requests.length).toBe(before)
+    })
+  )
+
   it.live('asks for no token outside the path prefix, or for a name that would widen the scope', () =>
     Effect.gen(function* () {
       yield* use(store => store.add(connection))

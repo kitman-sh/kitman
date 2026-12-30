@@ -220,6 +220,12 @@ export type ProgramStepLaunch = {
   readonly outputSchema: JsonValue
   /** The Step's time budget, which starts when a Runner first claims it. */
   readonly timeoutMillis?: number
+  /** What was left of the budget when its clock last stopped; the claim after that starts it with this. */
+  readonly remainingMillis?: number
+  /** What answers added to the budget, beyond `timeoutMillis`. */
+  readonly grantedMillis?: number
+  /** When a resume gave the Step a whole new budget; what it waited on before then came out of an earlier one. */
+  readonly budgetSince?: string
   /** The branch whose head the Runner merges into the checkout before the agent starts. */
   readonly mergeTarget?: string
   /** The Runner drops a merge an agent would have to settle, and starts none. */
@@ -2751,7 +2757,10 @@ export const stepAttempts = pgTable(
     terminalIdempotencyKey: text('terminal_idempotency_key'),
     startedAt: timestamp('started_at'),
     completedAt: timestamp('completed_at'),
-    /** When a program's agent Step runs out of its time budget, across every attempt; none before its first claim. */
+    /**
+     * When a program's agent Step runs out of its time budget, across every attempt; none before its first claim, nor
+     * while the budget's clock stands still for a human-only Question.
+     */
     deadlineAt: timestamp('deadline_at'),
     /** Whether the attempt's Harness reported the tokens below; null when no Runner reported on it. */
     tokensReported: boolean('tokens_reported'),
@@ -2895,6 +2904,8 @@ export const questions = pgTable(
     pmTurnReadAt: timestamp('pm_turn_read_at'),
     /** When the PM's turn passed its limit unanswered, ending it. */
     pmTurnLapsedAt: timestamp('pm_turn_lapsed_at'),
+    /** When the PM's turn ended, for whatever reason. */
+    pmTurnEndedAt: timestamp('pm_turn_ended_at'),
     /** The PM Run that answered it. */
     answeredByRunId: text('answered_by_run_id'),
     /** The PM Run that handed it on to a person. */

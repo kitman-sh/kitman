@@ -129,6 +129,7 @@ export const kitmanErrorClasses = [
   'HerdrCoreUpdateFailed',
   'HistoryUnread',
   'HostResolutionError',
+  'ImagePushRefused',
   'InboxChangedInPart',
   'InputInvalid',
   'InstallFailed',

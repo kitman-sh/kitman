@@ -88,7 +88,14 @@ export const reopenPmTurnsIn = (tx: Transaction, pm: RunRow, missionId: string, 
 
     const reopened = yield* tx
       .update(questions)
-      .set({ pmTurn: 'open', pmTurnRunId: childRunId, pmTurnReadAt: null, pmReason: null, updatedAt: now })
+      .set({
+        pmTurn: 'open',
+        pmTurnRunId: childRunId,
+        pmTurnReadAt: null,
+        pmTurnEndedAt: null,
+        pmReason: null,
+        updatedAt: now
+      })
       .where(and(inArray(questions.id, ids), leftWithoutPmWhere))
       .returning({ id: questions.id })
 

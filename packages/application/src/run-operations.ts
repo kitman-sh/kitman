@@ -120,6 +120,7 @@ import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
+import { withFullBudget } from './program-run/step-budget'
 import {
   ancestryOf,
   manifestOf as declarationsOf,
@@ -895,21 +896,23 @@ const resumeRunIn = (
         continue
       retried.push(attempt.deferredName)
 
+      const freshBudget = refusedRounds.has(attempt.deferredName)
+
       const [retry] = yield* tx
         .insert(stepAttempts)
         .values({
           ...attempt,
           id: createId(),
           attempt: attempt.attempt + 1,
-          launchJson: retryLaunch(attempt.launchJson),
+          launchJson: freshBudget
+            ? withFullBudget(retryLaunch(attempt.launchJson), now)
+            : retryLaunch(attempt.launchJson),
           ...nothingSpent,
           retryOfAttemptId: attempt.id,
           status: 'waiting',
           briefJson: null,
           // The refused round finished: its work is the Run's head, and its time budget ran its course.
-          ...(refusedRounds.has(attempt.deferredName)
-            ? { baseRevision: run.headRevision ?? attempt.baseRevision, deadlineAt: null }
-            : undefined),
+          ...(freshBudget ? { baseRevision: run.headRevision ?? attempt.baseRevision, deadlineAt: null } : undefined),
           outputRejections: 0,
           failureSummary: null,
           submittedOutputJson: null,
