@@ -45,7 +45,7 @@ export type QuestionView = {
   readonly accepts?: string
   readonly reason?: string
   readonly informationOnly: boolean
-  /** The answer of the option chosen before the person touches anything: the recommended one. */
+  /** The answer of the option chosen before the person touches anything: the recommended one, but none for a deploy. */
   readonly preselected?: string
   /** A recommended typed answer, when no option is recommended. */
   readonly suggestion?: string
@@ -106,7 +106,9 @@ export const questionView = (question: Question, source?: QuestionSource): Quest
     ...(question.answerSchema === undefined ? undefined : { accepts: answerAccepts(question.answerSchema) }),
     ...(reason === undefined ? undefined : { reason }),
     informationOnly,
-    ...(recommended === undefined ? undefined : { preselected: recommended.answer }),
+    ...(recommended === undefined || question.deployFiles !== undefined
+      ? undefined
+      : { preselected: recommended.answer }),
     ...(suggestion === undefined ? undefined : { suggestion }),
     ...(question.split === undefined ? undefined : { split: question.split }),
     ...(question.deployFiles === undefined
