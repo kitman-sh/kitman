@@ -190,6 +190,11 @@ export type ProgramStepLaunch = {
   readonly harnessRan?: true
   /** What its Runner said the Harness ran in; absent from one that does not say. */
   readonly ranIn?: RunnerExecutionBackend
+  /**
+   * The leases its Runner held before it claimed again an agent still at work, whose credentials hold too until that
+   * Runner says it follows the agent: the agent uses one of them until then.
+   */
+  readonly earlierLeases?: readonly { readonly leaseId: string; readonly fencingToken: string }[]
   /** What signed its Harness in to `vm`: as the claim chose, or as its Runner said once the Harness started. */
   readonly wayIn?: HarnessWayIn
   /** What earlier attempts failed to start on for this Step's own reason; `model` is `''` for the Harness's own. */

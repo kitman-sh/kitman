@@ -302,9 +302,13 @@ export interface AgentStepsStore {
   ) => Effect.Effect<void, Error>
   /**
    * Ends the lease of a Step whose agent works on in an Environment without its stopping Runner, to which alone the Step
-   * is offered again meanwhile.
+   * is offered again meanwhile, adding what its Harness spent so far to the attempt.
    */
-  readonly leaveAgentStep: (lease: ProgramLease) => Effect.Effect<void, Error>
+  readonly leaveAgentStep: (
+    lease: ProgramLease,
+    tokens?: AttemptTokens,
+    ranModel?: string
+  ) => Effect.Effect<void, Error>
   /** Steers waiting to be pushed into a StepAttempt's live Session. */
   readonly pendingSteers: (
     stepAttemptId: string
@@ -1004,6 +1008,7 @@ export const agentStepsStore = ({
           }
 
           const budgetMillis = budgetAtClaim(launchJson)
+          const takenFrom = candidate.takenAgain ? yield* takenAgainFrom(tx, candidate) : undefined
 
           const claimed =
             held ??
@@ -1014,12 +1019,15 @@ export const agentStepsStore = ({
                   ...(launchJson === null
                     ? undefined
                     : {
-                        launchJson: signedInAs(
-                          offer === undefined
-                            ? launchJson
-                            : launchedOn(launchJson, offer, placed, runnable.defaultHarness),
-                          runnable.signIns
-                        )
+                        launchJson: {
+                          ...signedInAs(
+                            offer === undefined
+                              ? launchJson
+                              : launchedOn(launchJson, offer, placed, runnable.defaultHarness),
+                            runnable.signIns
+                          ),
+                          ...(takenFrom === undefined ? undefined : { earlierLeases: takenFrom })
+                        }
                       }),
                   startedAt: candidate.attempt.startedAt ?? now,
                   // The budget is for running: a Step queued behind older Runs has spent none of it.
@@ -1153,12 +1161,12 @@ export const agentStepsStore = ({
 
         yield* db
           .update(stepAttempts)
-          .set({ launchJson: sql`${stepAttempts.launchJson} || ${ran}` })
+          .set({ launchJson: sql`(${stepAttempts.launchJson} - 'earlierLeases') || ${ran}` })
           .where(
             and(
               eq(stepAttempts.id, lease.workUnitId),
               isNotNull(stepAttempts.launchJson),
-              sql`not (${stepAttempts.launchJson} @> ${ran})`,
+              sql`(not (${stepAttempts.launchJson} @> ${ran}) OR ${stepAttempts.launchJson} ? 'earlierLeases')`,
               exists(
                 db
                   .select({ id: workUnits.id })
@@ -1239,8 +1247,10 @@ export const agentStepsStore = ({
         )
         .pipe(noticed)
     ),
-  leaveAgentStep: lease =>
-    db.transaction(tx =>
+  leaveAgentStep: (lease, tokens, ranModel) =>
+    Effect.andThen(
+      db.transaction(tx => recordTokens(tx, lease, tokens, ranModel, redactorFor)),
+      db.transaction(tx =>
       Effect.gen(function* () {
         yield* requireStepLease(tx, lease)
         const now = yield* currentDate
@@ -1254,6 +1264,7 @@ export const agentStepsStore = ({
           .set({ leaseExpiresAt: now, lastHeartbeatAt: now, updatedAt: now })
           .where(eq(workUnits.id, lease.workUnitId))
       })
+      )
     ),
   recordCheckpoint: (lease, checkpoint) =>
     db.transaction(tx =>
@@ -1688,6 +1699,7 @@ const withChoice = (launch: ProgramStepLaunch, choice: AgentChoice) => {
     harnessRan: _harnessRan,
     ranIn: _ranIn,
     wayIn: _wayIn,
+    earlierLeases: _earlierLeases,
     ...kept
   } = launch
 
