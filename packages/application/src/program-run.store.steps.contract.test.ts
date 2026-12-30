@@ -30,6 +30,7 @@ import {
   runFiles,
   runnerHarnessHolds,
   runners,
+  runJournalClocks,
   runs,
   stepAttempts,
   storageDisposals,
@@ -38,7 +39,7 @@ import {
   workSessionUpdates,
   workUnits
 } from '@kitman/db'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { seedTask } from '@kitman/db/test-tasks'
 import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
@@ -1070,7 +1071,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     Effect.gen(function* () {
       const admitted = yield* run(admit())
       const lease = leaseOf(yield* run(claimRun(admitted.id)))
-      const firesAt = toDate(wallClockMillis() + 500)
+      const firesAt = toDate(wallClockMillis() + 600_000)
 
       yield* run(
         withStore(store => store.scheduleClock(lease, { name: 'nap', deferredName: 'DurableClock/nap', firesAt }))
@@ -1081,7 +1082,15 @@ contract('ProgramRunStore journal against Postgres', () => {
         { kind: 'clock', name: 'nap', firesAt: firesAt.toISOString() }
       ])
 
-      yield* Effect.sleep('600 millis')
+      // Its time comes only now, however long the steps before took.
+      yield* run(
+        withDb(db =>
+          db
+            .update(runJournalClocks)
+            .set({ firesAt: toDate(wallClockMillis() - 1) })
+            .where(eq(runJournalClocks.runId, admitted.id))
+        )
+      )
       yield* run(withStore(store => store.fireDueClocks()))
 
       // Another test process firing due clocks may hold this one (SKIP LOCKED); wait for whichever fired it to commit.
@@ -1134,7 +1143,7 @@ contract('ProgramRunStore journal against Postgres', () => {
             agentId: 'agent-implementer',
             prompt: 'Do errand',
             outputSchema: { type: 'object' },
-            timeoutMillis: 300
+            timeoutMillis: 600_000
           })
         )
       )
@@ -1144,7 +1153,19 @@ contract('ProgramRunStore journal against Postgres', () => {
       const claimed = yield* run(claimStepOf(admitted.id))
 
       expect(claimed.attempt.id).toBe(launched.stepAttemptId)
-      yield* Effect.sleep('400 millis')
+
+      // Its budget ends only now, however long the claim took.
+      const reached = yield* run(
+        withDb(db =>
+          db
+            .update(stepAttempts)
+            .set({ deadlineAt: toDate(wallClockMillis() - 1) })
+            .where(and(eq(stepAttempts.id, launched.stepAttemptId), isNotNull(stepAttempts.deadlineAt)))
+            .returning({ id: stepAttempts.id })
+        )
+      )
+
+      expect(reached).toHaveLength(1)
       yield* run(withStore(store => store.fireDueClocks()))
 
       // Another test process firing due clocks may hold this one (SKIP LOCKED); wait for whichever fired it to commit.
