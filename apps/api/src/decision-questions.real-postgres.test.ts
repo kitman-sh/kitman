@@ -1080,7 +1080,7 @@ contract('Questions in the decision schema, against Postgres', () => {
             storedQuestion(waits.questionId)
           ])
         ).toEqual(before)
-        expect(before.map(row => row?.status)).toEqual(['answered', 'cancelled', 'open'])
+        expect(before.map(row => row?.status)).toEqual(['answered', 'no_longer_needed', 'open'])
         expect(yield* settlements(answered.questionId)).toEqual([
           expect.objectContaining({ status: 'answered', answer: 'merge', by: 'person' })
         ])

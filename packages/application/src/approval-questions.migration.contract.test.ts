@@ -33,7 +33,7 @@ contract('An open approval Question asked before the decision schema', () => {
         FROM (VALUES ('approval', 'change', 'open', NULL), ('other', NULL, 'open', NULL), ('settled', 'change', 'answered', '{"value":"Approve","answeredAt":"2026-12-01T00:00:00.000Z","idempotencyKey":"k"}'))
         AS asked(id, approves, status, answer)`
 
-        yield* (yield* Migrations).apply(migration)
+        yield* (yield* Migrations).applyFrom(migration)
 
         const [approval, other, settled] = yield* (yield* KitmanDb).select().from(questions).orderBy(asc(questions.id))
 
