@@ -43,6 +43,7 @@ export const FILE_DURATION_SECONDS = {
   'apps/cli/src/runner-start.host-problems.test.ts': 36.8,
   'packages/agent-runtime/src/environment-work.test.ts': 36.5,
   'packages/agent-runtime/src/environment-snapshots.test.ts': 36.1,
+  'apps/api/src/mission-status.real-postgres.test.ts': 35.5,
   'apps/cli/src/pair.test.ts': 35,
   'packages/agent-runtime/src/transcript-relay.test.ts': 34.6,
   'packages/agent-runtime/src/agent-step-executor.refused-push.test.ts': 33.9,

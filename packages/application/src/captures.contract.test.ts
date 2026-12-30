@@ -4,6 +4,7 @@ import {
   createId,
   journalSuccess,
   surfaceDefinitionDigest,
+  type AddressRef,
   type CaptureReport,
   type CaptureRequest,
   type SurfaceDefinition
@@ -211,7 +212,7 @@ contract('Captures of a Surface against Postgres', () => {
     readsProfiles: true
   })
 
-  const request: CaptureRequest = {
+  const request = {
     surface: {
       name: 'web',
       repoBindingId,
@@ -224,7 +225,7 @@ contract('Captures of a Surface against Postgres', () => {
       { id: 'list', locator: { css: 'main ul', nth: 1 } }
     ],
     variants: ['phone']
-  }
+  } satisfies CaptureRequest
 
   /** A Run of `loop` and the lease its program holds. */
   const orchestrate = (loop = looker) =>
@@ -255,7 +256,7 @@ contract('Captures of a Surface against Postgres', () => {
       return yield* Effect.die('the Run was not claimed')
     })
 
-  const start = (lease: ProgramLease, asked = request) =>
+  const start = (lease: ProgramLease, asked: CaptureRequest = request) =>
     ProgramRunStore.use(store => store.startCapture(lease, { step: 'shoot', deferredName: 'capture/shoot', ...asked }))
 
   const leaseOf = (claimed: {
@@ -492,11 +493,11 @@ contract('Captures of a Surface against Postgres', () => {
 
   const baseCommit = 'e'.repeat(40)
 
-  const baselineRequest: CaptureRequest = {
+  const baselineRequest = {
     ...request,
     surface: { ...request.surface, baseCommit, commit: baseCommit },
     baseline: { remove: ['pages/list.vue'] }
-  }
+  } satisfies CaptureRequest
 
   const definition: SurfaceDefinition = {
     name: 'web',
@@ -710,6 +711,30 @@ contract('Captures of a Surface against Postgres', () => {
         yield* refusal(start(lease, { ...request, surface: { ...request.surface, repoBindingId: 'another-repo' } }))
       ).toBe('SurfaceBindingRefused')
       expect(yield* run(attemptsOf(runId))).toEqual([])
+    })
+  )
+
+  it.live('captures an address from its baseCommit, and refuses a baseline of one', () =>
+    Effect.gen(function* () {
+      const store = yield* run(ProgramRunStore.use(Effect.succeed))
+      const { runId, lease } = yield* run(orchestrate())
+      const { commit: _commit, ...approved } = request.surface
+      const surface: AddressRef = { kind: 'address', ...approved, url: 'https://kitman.example/app' }
+
+      expect(yield* refusal(start(lease, { ...request, surface, baseline: { remove: [] } }))).toBe(
+        'SurfaceAddressRefused'
+      )
+      expect(yield* run(attemptsOf(runId))).toEqual([])
+
+      yield* run(start(lease, { ...request, surface }))
+      yield* run(store.suspend(lease))
+      const claimed = yield* run(claimCapture)
+
+      expect(claimed).toMatchObject({
+        attempt: { baseRevision: approved.baseCommit },
+        repoBinding: { id: repoBindingId },
+        capture: { ...request, surface }
+      })
     })
   )
 
