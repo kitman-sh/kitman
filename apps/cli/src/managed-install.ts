@@ -49,6 +49,19 @@ export const installedKitmanVersion = Effect.gen(function* () {
   )
 })
 
+/** The files of the managed install: its versions, and its link unless that names another `kitman`. */
+export const managedKitman = (platform: NodeJS.Platform) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const link = yield* managedKitmanPath
+    const versions = yield* versionsDirectory(platform)
+    const target = yield* fs.readLink(link).pipe(Effect.orElseSucceed(() => ''))
+    const isOurs = path.resolve(path.dirname(link), target).startsWith(`${versions}/`)
+
+    return [path.dirname(versions), ...(isOurs ? [link] : [])]
+  })
+
 /** Whether this process is a compiled `kitman` from the managed install, not a checkout or another install. */
 export const runningManagedInstall = (platform: NodeJS.Platform) =>
   Effect.gen(function* () {

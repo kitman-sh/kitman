@@ -39,6 +39,7 @@ import type {
   CommandLaunched,
   CommandRepository,
   ControlCommand,
+  RunnerExecutionBackend,
   RunClosureKind,
   RunEvent,
   RunMessage,
@@ -900,6 +901,8 @@ export const runVerifications = pgTable(
     outOfMemoryJson: jsonb('out_of_memory_json').$type<RanOutOfMemory & { readonly times: number }>(),
     status: text('status').$type<'waiting' | 'completed' | 'failed' | 'canceled'>().default('waiting').notNull(),
     attempt: integer('attempt').default(1).notNull(),
+    /** What its Runner said its commands ran in; null from one that does not say. */
+    ranIn: text('ran_in').$type<RunnerExecutionBackend>(),
     /** Each check its Runner ended as stalled, oldest first. */
     stallsJson: jsonb('stalls_json').$type<readonly CheckStall[]>().default([]).notNull(),
     /** When its Run last resumed it after it failed: its earlier stalls and results no longer count. */

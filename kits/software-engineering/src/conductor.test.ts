@@ -376,8 +376,10 @@ describe('conductor', () => {
     expect(run.agentLaunches).toEqual([])
     expect(run.steps.map(step => step.name)).toEqual([
       'looked/pipeline',
+      'looked/outOfQueue/queue',
       'looked/green/moved:1',
       'looked/green/pipeline:1',
+      'looked#2/outOfQueue/queue',
       'looked#2/answered/threads',
       'looked#2/mergeable-now',
       'looked#2/mergeable',
@@ -415,8 +417,9 @@ describe('conductor', () => {
       reason: 'Stopped after 2 looks without landing it',
       passes: 2
     })
-    expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
+    expect(run.steps.map(step => step.name).slice(0, 6)).toEqual([
       'looked/pipeline',
+      'looked/outOfQueue/queue',
       'looked/green/moved:1',
       'looked/green/pipeline:1',
       'looked#2/continue',
@@ -2711,9 +2714,11 @@ describe('conductor', () => {
     })
     expect(run.steps.map(step => step.name)).toEqual([
       'looked/pipeline',
+      'looked/outOfQueue/queue',
       'looked/green/runner:1',
       'looked/green/report:1',
       'looked/green/pipeline:1',
+      'looked#2/outOfQueue/queue',
       'looked#2/answered/threads',
       'looked#2/mergeable-now',
       'looked#2/mergeable',
@@ -3657,7 +3662,11 @@ describe('conductor', () => {
 
       expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
       expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked/caughtUp/level/sync'])
-      expect(run.steps.map(step => step.name).slice(0, 2)).toEqual(['looked/pipeline', 'looked/caughtUp/level/sync'])
+      expect(run.steps.map(step => step.name).slice(0, 3)).toEqual([
+        'looked/pipeline',
+        'looked/outOfQueue/queue',
+        'looked/caughtUp/level/sync'
+      ])
     })
 
     it.each([
@@ -3676,7 +3685,11 @@ describe('conductor', () => {
 
         expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
         expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked/caughtUp/level/sync'])
-        expect(run.steps.map(step => step.name).slice(0, 2)).toEqual(['looked/pipeline', 'looked/caughtUp/level/sync'])
+        expect(run.steps.map(step => step.name).slice(0, 3)).toEqual([
+          'looked/pipeline',
+          'looked/outOfQueue/queue',
+          'looked/caughtUp/level/sync'
+        ])
         expect(run.merges.map(merge => merge.head)).toEqual([after])
       }
     )
@@ -3765,7 +3778,7 @@ describe('conductor', () => {
         const names = run.steps.map(step => step.name)
 
         expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
-        expect(names.slice(0, 2)).toEqual(['looked/pipeline', 'looked/caughtUp/level/sync'])
+        expect(names.slice(0, 3)).toEqual(['looked/pipeline', 'looked/outOfQueue/queue', 'looked/caughtUp/level/sync'])
         expect(waitedOnTheForge(names)).toEqual([])
         expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: after }])
       })
@@ -6784,6 +6797,7 @@ describe('conductor', () => {
         // Read once more after the wait for its approval, in case the target moved meanwhile.
         expect(run.steps.map(step => step.name)).toEqual([
           'looked/pipeline',
+          'looked/outOfQueue/queue',
           'looked/answered/threads',
           'looked/mergeable',
           'looked/approved',
@@ -7148,7 +7162,11 @@ describe('conductor', () => {
       )
 
       expect(output(run.result)).toMatchObject({ status: 'merged', passes: 2 })
-      expect(run.steps.map(step => step.name).slice(0, 2)).toEqual(['looked/pipeline', 'looked/green/moved:1'])
+      expect(run.steps.map(step => step.name).slice(0, 3)).toEqual([
+        'looked/pipeline',
+        'looked/outOfQueue/queue',
+        'looked/green/moved:1'
+      ])
     })
 
     it('fixes only the required failure beside one the target does not require', async () => {

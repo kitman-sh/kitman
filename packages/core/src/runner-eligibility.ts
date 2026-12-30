@@ -6,16 +6,19 @@ import {
   HarnessKeyVariables,
   HarnessKeyVariablesInDocker,
   PiKeyProviders,
-  type HarnessWayIn
+  type HarnessWayIn,
+  type RunSandbox
 } from './execution-backend'
 import {
   DetectedHarnessIds,
   HarnessesInVm,
+  harnessRunsInVm,
   servesSelectedTeams,
   type HarnessProviders,
   type HarnessWaysIn,
   type Runner,
   type RunnerCapabilities,
+  type RunnerRunSandboxes,
   type RunnerVmWork
 } from './runner'
 import type { PolicyLevel } from './policy'
@@ -153,8 +156,28 @@ export function claimCapabilities(
   const disabled =
     disabledHarnesses === undefined || disabledHarnesses.length === 0 ? undefined : new Set(disabledHarnesses)
 
-  const harnesses = disabled === undefined ? rest.harnesses : rest.harnesses.filter(harness => !disabled.has(harness))
-  const capabilities = disabled === undefined ? rest : { ...rest, harnesses }
+  const enabled = <Harness extends string>(harnesses: readonly Harness[]) =>
+    disabled === undefined ? harnesses : harnesses.filter(harness => !disabled.has(harness))
+
+  const { runSandboxes } = rest
+
+  const capabilities =
+    disabled === undefined
+      ? rest
+      : {
+          ...rest,
+          harnesses: enabled(rest.harnesses),
+          ...(runSandboxes === undefined
+            ? undefined
+            : {
+                runSandboxes: {
+                  ...runSandboxes,
+                  agents: Object.fromEntries(
+                    Object.entries(runSandboxes.agents).map(([sandbox, harnesses]) => [sandbox, enabled(harnesses)])
+                  )
+                }
+              })
+        }
 
   const defaultHarness = runnerDefaultHarness(
     capabilities.harnesses,
@@ -184,21 +207,26 @@ export interface VmLogins {
    * subscription the Runner reports without one is nobody's to use.
    */
   readonly recorded: readonly string[]
+  /** Its settings run its agents elsewhere, so only those of a Run started in `vm` sign in with these. */
+  readonly onlyForVmRuns?: true
 }
 
-/** The `vmLogins` of a Runner that reports `capabilities`; none where its agents run elsewhere. */
+/** The `vmLogins` of a Runner that reports `capabilities`; none where its agents run elsewhere and it reports no ways in. */
 export const vmLoginsOf = ({
   capabilities,
   inEnvironments,
   ownerUserId,
   recorded
-}: Omit<VmLogins, 'waysIn'> & {
+}: Pick<VmLogins, 'ownerUserId' | 'recorded'> & {
   readonly capabilities: Pick<RunnerCapabilities, 'harnessWaysInVm'>
   readonly inEnvironments: readonly RunnerVmWork[]
-}): Pick<HarnessSupply, 'vmLogins'> =>
-  inEnvironments.includes('agents')
-    ? { vmLogins: { waysIn: capabilities.harnessWaysInVm ?? {}, ownerUserId, recorded } }
-    : {}
+}): Pick<HarnessSupply, 'vmLogins'> => {
+  const { harnessWaysInVm: waysIn } = capabilities
+
+  if (inEnvironments.includes('agents')) return { vmLogins: { waysIn: waysIn ?? {}, ownerUserId, recorded } }
+
+  return waysIn === undefined ? {} : { vmLogins: { waysIn, ownerUserId, recorded, onlyForVmRuns: true } }
+}
 
 /** How a Harness would sign in for a Step; `refused` when only a login the Step may not use could. */
 export type SignIn = HarnessWayIn | 'refused'
@@ -217,7 +245,9 @@ export interface HarnessSupply {
   /** Which of them start in `srt`, where the Runner reports it. */
   readonly harnessesInSrt?: readonly string[] | undefined
   readonly harnessProviders?: HarnessProviders | undefined
-  /** Set where its agents run in `vm`. */
+  /** Where the Runner runs a Run's work when a person chose it. */
+  readonly runSandboxes?: RunnerRunSandboxes | undefined
+  /** Set where its agents run in `vm`, or those of a Run started there do. */
   readonly vmLogins?: VmLogins | undefined
   /** The Harnesses an API key signs in outside `vm`, with the providers it has keys for; none where it reports none. */
   readonly harnessKeys?: HarnessProviders | undefined
@@ -348,6 +378,8 @@ export interface StepNeeds {
   readonly toolless?: boolean
   /** It runs in `srt` whatever its Runner's settings say, as a macOS project's does. */
   readonly srt?: boolean
+  /** Its Run's own choice of where agents run, over what its Runner's settings say. */
+  readonly sandbox?: RunSandbox
   /** Set where it signs in with its Runner's logins when that runs it in `vm`. */
   readonly login?: StepLogin | undefined
   /** Set where subscription logins are blocked for it, also its Runner's owner's own. */
@@ -415,15 +447,21 @@ const signInOf = (
   return ways.includes('subscription') ? 'refused' : undefined
 }
 
+/** Whether the Runner starts a Step with these needs in `vm`, on a Harness that runs there. */
+const startsInVm = ({ vmLogins }: HarnessSupply, { srt, sandbox }: StepNeeds) =>
+  srt !== true && (sandbox === undefined ? vmLogins !== undefined && vmLogins.onlyForVmRuns !== true : sandbox === 'vm')
+
 /** How each Harness signs in with an API key alone, and the providers of those whose keys are one provider's each. */
 const keySignIns = (
-  { harnesses, defaultHarness, vmLogins, harnessKeys }: HarnessSupply,
+  supply: HarnessSupply,
   { level, secrets, inDocker }: KeyOnlyLogin,
-  srt: boolean
+  needs: StepNeeds
 ): Required<Pick<HarnessSupply, 'signIns' | 'keyOnly'>> => {
-  const waysInVm = vmLogins === undefined || srt ? undefined : new Map(Object.entries(vmLogins.waysIn))
+  const { defaultHarness, vmLogins, harnessKeys } = supply
+  const harnesses = harnessesWhereChosen(supply, needs)
+  const waysInVm = startsInVm(supply, needs) ? new Map(Object.entries(vmLogins?.waysIn ?? {})) : undefined
   const keys = new Map(Object.entries(harnessKeys ?? {}))
-  const ownKeysOnly = inDocker && !srt
+  const ownKeysOnly = inDocker && needs.srt !== true
   const signIns = new Map<string, SignIn>()
   const providers = new Map<string, readonly string[]>()
 
@@ -452,8 +490,11 @@ const keySignIns = (
   return { signIns, keyOnly: { level, providers } }
 }
 
-const signInsFor = ({ vmLogins }: HarnessSupply, { login, srt }: StepNeeds) =>
-  vmLogins === undefined || login === undefined || srt === true
+const signInsFor = (supply: HarnessSupply, needs: StepNeeds) => {
+  const { vmLogins } = supply
+  const { login } = needs
+
+  return vmLogins === undefined || login === undefined || !startsInVm(supply, needs)
     ? undefined
     : new Map(
         HarnessesInVm.flatMap(harness => {
@@ -462,6 +503,7 @@ const signInsFor = ({ vmLogins }: HarnessSupply, { login, srt }: StepNeeds) =>
           return signIn === undefined ? [] : [[harness, signIn] as const]
         })
       )
+}
 
 /** What a Step in a project of this platform needs: a macOS project's always runs in `srt`. */
 export const projectNeeds = (platform: ProjectPlatform | null): StepNeeds => (platform === 'macos' ? { srt: true } : {})
@@ -471,11 +513,16 @@ export const JudgementNeeds: StepNeeds = { toolless: true }
 
 export const harnessMeets = (harness: string, needs: StepNeeds) =>
   (needs.toolless !== true || ToollessHarnessIds.some(toolless => toolless === harness)) &&
-  (needs.srt !== true || !harnessesUnsupportedInSrt.includes(harness))
+  (needs.srt !== true || !harnessesUnsupportedInSrt.includes(harness)) &&
+  (needs.sandbox !== 'vm' || (needs.srt !== true && harnessRunsInVm(harness)))
 
 /** The choices whose Harness meets the Step's needs; one that names no Harness is left to the claiming Runner. */
 export const choicesThatCanRun = <Choice extends AgentChoice>(choices: readonly Choice[], needs: StepNeeds) =>
   choices.filter(choice => choice.harness === undefined || harnessMeets(choice.harness, needs))
+
+/** The Harnesses a Runner starts agents on where the Step's Run has them run; a macOS project's run in `srt` either way. */
+const harnessesWhereChosen = ({ harnesses, runSandboxes }: HarnessSupply, { srt, sandbox }: StepNeeds) =>
+  sandbox === undefined || (srt === true && sandbox === 'current') ? harnesses : (runSandboxes?.agents[sandbox] ?? [])
 
 /**
  * A Runner's Harnesses as a Step with these needs sees them: those that can run it, with its default among them, or else
@@ -487,16 +534,16 @@ export function harnessesThatCanRun(capabilities: HarnessSupply, needs: StepNeed
   const { signIns, keyOnly } =
     needs.keyOnly === undefined
       ? { signIns: signInsFor(capabilities, needs), keyOnly: undefined }
-      : keySignIns(capabilities, needs.keyOnly, needs.srt === true)
+      : keySignIns(capabilities, needs.keyOnly, needs)
 
   const startedInSrt = needs.srt === true ? capabilities.harnessesInSrt : undefined
 
-  const harnesses = capabilities.harnesses.filter(
+  const harnesses = harnessesWhereChosen(capabilities, needs).filter(
     harness => harnessMeets(harness, needs) && (startedInSrt === undefined || startedInSrt.includes(harness))
   )
 
   const defaultHarness =
-    needs.toolless === true || needs.srt === true
+    needs.toolless === true || needs.srt === true || needs.sandbox !== undefined
       ? runnerDefaultHarness(harnesses, capabilities.defaultHarness)
       : capabilities.defaultHarness
 

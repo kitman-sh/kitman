@@ -21,6 +21,9 @@ import {
   type ProjectPlatform,
   type RunnerAppliedChange,
   type RunnerExecutionBackend,
+  type RunSandbox,
+  RunSandboxes,
+  type StepNeeds,
   type BoundaryChange,
   type CatchUp,
   type AttemptTokens,
@@ -74,9 +77,9 @@ import {
   like,
   lte,
   ne,
+  not,
   notExists,
   notInArray,
-  not,
   or,
   sql,
   type SQL
@@ -134,7 +137,12 @@ import {
 import { manifestOf } from './admission'
 import { lockMissionEventWaitsIn } from './questions'
 import { agentAsked, askAboutRefusedPushIn, stepWaitsOnQuestion } from './refused-push'
-import { type EnvironmentClaim, holdUnlessItFits, leavesOut, sizeInEnvironment } from './environment-room'
+import {
+  type EnvironmentClaim,
+  holdUnlessItFits,
+  offeredOutsideEnvironments,
+  sizeInEnvironment
+} from './environment-room'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
 import { resolveRunStepRouting, routedThatCanRun, runnerMeetsFleetBestForAttempt } from './model-routing'
 import {
@@ -190,6 +198,12 @@ const projectPlatformOf = (tx: Transaction, attempt: Pick<StepAttempt, 'runId' |
         ([run]) => run?.platform ?? null
       )
     : Effect.succeed(null)
+
+export const runSandboxOf = (tx: Transaction, runId: string) =>
+  Effect.map(
+    tx.select({ sandbox: runs.sandbox }).from(runs).where(eq(runs.id, runId)).limit(1),
+    ([run]) => run?.sandbox ?? null
+  )
 
 export interface AgentStepsStore {
   /** Launches a program's agent Step as a StepAttempt; a replay gets back the one it already launched. */
@@ -538,10 +552,21 @@ const bringsPiKeyOf = (provider: SQL) => sql`EXISTS (
  * Subscription logins are blocked for the Step, and this Runner has no API key for the Harness and provider it would
  * launch on, as `choiceLack` has it. Reads `launch` and `step_attempts`.
  */
-const refusedWithoutKey = (input: StepClaimant, forcedIntoSrt: SQL) => {
-  const keyless = ({ srt = false, inDocker = false }) => {
+const refusedWithoutKey = (
+  input: StepClaimant,
+  {
+    forcedIntoSrt,
+    startedIn,
+    requiresSandbox
+  }: {
+    readonly forcedIntoSrt: SQL
+    readonly startedIn: (sandbox: RunSandbox) => SQL | undefined
+    readonly requiresSandbox: SQL
+  }
+) => {
+  const keyless = ({ inDocker = false, ...where }: Pick<StepNeeds, 'srt' | 'sandbox'> & { inDocker?: boolean }) => {
     const { signIns, keyOnly } = harnessesThatCanRun(input, {
-      srt,
+      ...where,
       keyOnly: { level: 'workspace', secrets: [], inDocker }
     })
 
@@ -568,12 +593,18 @@ const refusedWithoutKey = (input: StepClaimant, forcedIntoSrt: SQL) => {
     return or(...lacking) ?? sql`false`
   }
 
+  const keylessWhere = (chosen: Pick<StepNeeds, 'sandbox'>) =>
+    sql`CASE WHEN ${requiresSandbox} THEN ${keyless({ ...chosen, inDocker: true })} ELSE ${keyless(chosen)} END`
+
   // The level is worked out last, as it reads every Run above.
   return and(
     sql`CASE
       WHEN ${forcedIntoSrt} THEN ${keyless({ srt: true })}
-      WHEN ${stepAttempts.launchJson}->>'sandbox' IS NOT NULL THEN ${keyless({ inDocker: true })}
-      ELSE ${keyless({})}
+      ${sql.join(
+        RunSandboxes.map(sandbox => sql`WHEN ${startedIn(sandbox)} THEN ${keylessWhere({ sandbox })}`),
+        sql` `
+      )}
+      ELSE ${keylessWhere({})}
     END`,
     sql`NOT ${agentStepNeedColumns.finishedWork}`,
     sql`${agentStepNeedColumns.subscriptionsBlockedBy} IS NOT NULL`
@@ -584,13 +615,20 @@ const refusedWithoutKey = (input: StepClaimant, forcedIntoSrt: SQL) => {
  * The Step would launch on a Harness that only a subscription it may not use signs in to, as `choiceLack` has it;
  * undefined for a Runner without one. Reads `launch`, `step_attempts` and `work_units`.
  */
-const refusedSubscription = (q: Pick<Transaction, 'select'>, input: StepClaimant, forcedIntoSrt: SQL) => {
+const refusedSubscription = (
+  q: Pick<Transaction, 'select'>,
+  input: StepClaimant,
+  {
+    forcedIntoSrt,
+    startedIn
+  }: { readonly forcedIntoSrt: SQL; readonly startedIn: (sandbox: RunSandbox) => SQL | undefined }
+) => {
   const ownerUserId = input.vmLogins?.ownerUserId
 
   const refusedTo = (requestedByUserId: string | null) =>
-    [...(harnessesThatCanRun(input, { login: { requestedByUserId, secrets: [] } }).signIns ?? [])].flatMap(
-      ([harness, signIn]) => (signIn === 'refused' ? [harness] : [])
-    )
+    [
+      ...(harnessesThatCanRun(input, { sandbox: 'vm', login: { requestedByUserId, secrets: [] } }).signIns ?? [])
+    ].flatMap(([harness, signIn]) => (signIn === 'refused' ? [harness] : []))
 
   const refused = refusedTo(null)
 
@@ -612,14 +650,13 @@ const refusedSubscription = (q: Pick<Transaction, 'select'>, input: StepClaimant
     sql`NOT ${agentStepNeedColumns.finishedWork}`,
     sql`NOT ${agentStepNeedColumns.onSubscription}`,
     sql`(${forcedIntoSrt}) IS NOT TRUE`,
+    input.vmLogins?.onlyForVmRuns === true ? startedIn('vm') : not(startedIn('current') ?? sql`false`),
     or(...onHarness)
   )
 }
 
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
   const toolless = sql`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`
-  const toollessRunner = harnessesThatCanRun(input, JudgementNeeds)
-  const srtRunner = harnessesThatCanRun(input, { srt: true })
   const platforms = projectPlatformsOf(input)
 
   const inProject = (where: SQL | undefined) =>
@@ -632,7 +669,35 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
 
   const forcedIntoSrt = platforms.includes('macos') ? inProject(sql`${stepPlatform} = 'macos'`) : sql`false`
 
-  const refused = or(refusedSubscription(q, input, forcedIntoSrt), refusedWithoutKey(input, forcedIntoSrt))
+  const requiresSandbox = sql`${stepAttempts.launchJson}->>'sandbox' IS NOT NULL`
+
+  const startedIn = (sandbox: RunSandbox) =>
+    and(not(agentStepNeedColumns.finishedWork), inProject(eq(runs.sandbox, sandbox)))
+
+  const suppliesWhere = (when: SQL | undefined, chosen: StepNeeds) => [
+    { when: and(when, toolless), supply: harnessesThatCanRun(input, { ...chosen, ...JudgementNeeds }) },
+    { when: and(when, forcedIntoSrt), supply: harnessesThatCanRun(input, { ...chosen, srt: true }) }
+  ]
+
+  // As `stepNeeds` has them, the first that holds.
+  const supplies = [
+    ...RunSandboxes.flatMap(sandbox => [
+      ...suppliesWhere(startedIn(sandbox), { sandbox }),
+      { when: startedIn(sandbox), supply: harnessesThatCanRun(input, { sandbox }) }
+    ]),
+    ...suppliesWhere(undefined, {})
+  ]
+
+  const bySupply = (read: (supply: Pick<StepClaimant, 'harnesses' | 'defaultHarness'>) => SQL) =>
+    sql`CASE ${sql.join(
+      supplies.map(({ when, supply }) => sql`WHEN ${when} THEN ${read(supply)}`),
+      sql` `
+    )} ELSE ${read(input)} END`
+
+  const refused = or(
+    refusedSubscription(q, input, { forcedIntoSrt, startedIn }),
+    refusedWithoutKey(input, { forcedIntoSrt, startedIn, requiresSandbox })
+  )
 
   // A released attempt resumes on what it launched; one whose Runner was lost is retried, and chooses again.
   const launchableChoices = sql`
@@ -652,20 +717,11 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
           coalesce(
             choice.value->>'harness',
             refused.value->>'harness',
-            CASE WHEN ${toolless}
-              THEN ${toollessRunner.defaultHarness ?? null}::text
-              WHEN ${forcedIntoSrt}
-              THEN ${srtRunner.defaultHarness ?? null}::text
-              ELSE ${input.defaultHarness ?? null}::text
-            END
+            ${bySupply(({ defaultHarness }) => sql`${defaultHarness ?? null}::text`)}
           ) AS harness,
           coalesce(choice.value->>'model', '') AS model
       ) AS launch
-      WHERE CASE
-        WHEN ${toolless} THEN ${launchableOn(toollessRunner)}
-        WHEN ${forcedIntoSrt} THEN ${launchableOn(srtRunner)}
-        ELSE ${launchableOn(input)}
-      END
+      WHERE ${bySupply(launchableOn)}
       AND ${launchesModel({
         providers: sql`${encodeJsonStringSync(input.harnessProviders ?? {})}::jsonb`,
         harness: sql`launch.harness`,
@@ -701,7 +757,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
 
   // As `needsEnvironment` has it, of the choice the claim takes first.
   const needsNoEnvironment = sql`(
-    ${stepAttempts.launchJson}->>'sandbox' IS NOT NULL
+    ${requiresSandbox}
     OR ${agentStepNeedColumns.appliesChange}
     OR ${agentStepNeedColumns.finishedWork}
     OR ${agentStepNeedColumns.onSubscription}
@@ -726,9 +782,14 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
         ? sql`false`
         : inArray(sql`${stepAttempts.launchJson}->>'sandbox'`, [...input.sandboxBackends])
     ),
-    input.withoutAgents === true || leavesOut(input, 'agents')
-      ? or(needsNoEnvironment, inArray(workUnits.id, [...(input.carriesOn ?? [])]))
-      : undefined,
+    // None of these runs in `vm`, as `agentStepRunSandbox` says of them.
+    not(and(startedIn('vm'), or(requiresSandbox, agentStepNeedColumns.onSubscription, forcedIntoSrt)) ?? sql`false`),
+    offeredOutsideEnvironments(input, 'agents', {
+      without: input.withoutAgents,
+      needsNone: needsNoEnvironment,
+      goesOn: inArray(workUnits.id, [...(input.carriesOn ?? [])]),
+      startedIn
+    }),
     // A Runner from before applyChange would run it as agent work, and push what the agent left.
     input.appliesChanges === true ? undefined : sql`${stepAttempts.launchJson}->'applyChange' IS NULL`,
     // A Runner from before held work would run the agent again and complete the Step with its earlier Output.
@@ -940,12 +1001,16 @@ export const agentStepsStore = ({
           const sizeOf = (
             attempt: StepAttempt,
             harness: string | undefined,
-            subscriptionsBlockedBy: PolicyLevel | null
+            {
+              runSandbox,
+              subscriptionsBlockedBy
+            }: { readonly runSandbox: RunSandbox | null; readonly subscriptionsBlockedBy: PolicyLevel | null }
           ) =>
             needsEnvironment(attempt.launchJson, harness, subscriptionsBlockedBy)
               ? sizeInEnvironment(tx, input, 'agents', {
                   work: { kind: 'agent' },
-                  repoBindingId: attempt.repoBindingId
+                  repoBindingId: attempt.repoBindingId,
+                  runSandbox
                 })
               : Effect.undefined
 
@@ -1010,8 +1075,7 @@ export const agentStepsStore = ({
 
           const placed = choosing ? placedStepChoices(launchJson) : []
           const projectPlatform = yield* projectPlatformOf(tx, candidate.attempt)
-
-          const requestedByUserId = yield* requesterOf(tx, candidate.attempt.runId)
+          const runSandbox = yield* runSandboxOf(tx, candidate.attempt.runId)
 
           // A Step held already goes on as it was claimed, whatever was blocked since.
           const subscriptionsBlockedBy =
@@ -1024,7 +1088,11 @@ export const agentStepsStore = ({
               ? input
               : harnessesThatCanRun(
                   input,
-                  stepNeeds(launchJson, projectPlatform, requestedByUserId, subscriptionsBlockedBy)
+                  stepNeeds(launchJson, projectPlatform, {
+                    sandbox: runSandbox,
+                    requestedByUserId: yield* requesterOf(tx, candidate.attempt.runId),
+                    subscriptionsBlockedBy
+                  })
                 )
 
           const offer = choosing
@@ -1047,7 +1115,10 @@ export const agentStepsStore = ({
             yield* holdUnlessItFits(
               input,
               { workUnitId, runId, step },
-              yield* sizeOf(offered.attempt, offer?.choice.harness ?? launchJson?.harness, subscriptionsBlockedBy)
+              yield* sizeOf(offered.attempt, offer?.choice.harness ?? launchJson?.harness, {
+                runSandbox,
+                subscriptionsBlockedBy
+              })
             )
           }
 
@@ -1149,7 +1220,7 @@ export const agentStepsStore = ({
               : yield* baselineBranchIn(tx, { runId: run.id, repoBindingId: repoBinding.id })
 
           const claimedPlatform = yield* projectPlatformOf(tx, attempt)
-          const expected = yield* sizeOf(attempt, harness, subscriptionsBlockedBy)
+          const expected = yield* sizeOf(attempt, harness, { runSandbox: run.sandbox, subscriptionsBlockedBy })
 
           return {
             attempt,

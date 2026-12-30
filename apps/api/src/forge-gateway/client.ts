@@ -671,9 +671,23 @@ export class ForgeClient {
     )
   }
 
-  /** The ChangeRequest's head checks, read whole: a forge that leaves some out (a 403 on one endpoint) fails the read. */
+  /** The checks on commit `sha`, read whole. */
+  allChecks(sha: string) {
+    return Effect.andThen(requireVerb(this.provider, 'checks.list', 'reading checks'), () =>
+      this.wholeChecks(() => this.provider.checks.list(this.repo, sha)).pipe(
+        Effect.map(page => page.items.map(toCheck))
+      )
+    )
+  }
+
+  /** The ChangeRequest's head checks, read whole. */
   private headChecks(number: string) {
-    return forgeCall(this.provider, 'read_checks', false, () => this.provider.threads.checks(this.thread(number))).pipe(
+    return this.wholeChecks(() => this.provider.threads.checks(this.thread(number)))
+  }
+
+  /** Fails a read of checks that the forge left some out of, as for an endpoint that answers 403. */
+  private wholeChecks(read: () => ReturnType<ForgeProvider['checks']['list']>) {
+    return forgeCall(this.provider, 'read_checks', false, read).pipe(
       Effect.filterOrFail(
         page => (page.warnings ?? []).length === 0,
         () =>
@@ -934,8 +948,22 @@ export class ForgeClient {
     return this.raw().enqueueMerge(this.repo, target)
   }
 
+  dequeueMerge(target: QueueTarget) {
+    return this.raw().dequeueMerge(this.repo, target)
+  }
+
+  /** The ChangeRequest's place in the forge's merge queue; undefined for one not in it. */
+  queueEntry(target: QueueTarget) {
+    return this.raw().queueEntry(this.repo, target)
+  }
+
   isQueued(target: QueueTarget) {
-    return this.raw().isQueued(this.repo, target)
+    return Effect.map(this.queueEntry(target), entry => entry !== undefined)
+  }
+
+  /** The numbers of the ChangeRequests in `branch`'s merge queue, in order; undefined on a forge that does not say. */
+  queueOrder(branch: string): Effect.Effect<readonly string[] | undefined, ForgeCallError> {
+    return rawSupported(this.provider, 'queueOrder') ? this.raw().queueOrder(this.repo, branch) : Effect.undefined
   }
 
   /** The last time the forge's merge queue let the ChangeRequest go; undefined on a forge that does not say. */

@@ -879,6 +879,12 @@ describe('Runner RPC group', () => {
             answer: { status: 'queued' },
             result: { status: 'queued' }
           },
+          dequeueChangeRequest: {
+            request: { changeRequestId: 'cr-1' },
+            reaches: ['dequeue', { step: 's', changeRequestId: 'cr-1' }],
+            answer: { status: 'dequeued' },
+            result: { status: 'dequeued' }
+          },
           rerunPipeline: {
             request: { ref: 'main', all: true },
             reaches: ['rerunPipeline', { step: 's', ref: 'main', all: true }],

@@ -2280,7 +2280,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'start'],
     tags: ['runs'],
     summary:
-      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill. A Build on a Task with an unsettled Build returns that Build with `reused`. With `fresh`, a Build that writes the Task’s branch is refused with `task_run_unsettled` while another Build on that Task has not settled; the error names that Run when you can read it.',
+      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill. A Build on a Task with an unsettled Build returns that Build with `reused`. With `fresh`, a Build that writes the Task’s branch is refused with `task_run_unsettled` while another Build on that Task has not settled; the error names that Run when you can read it. A person may give `sandbox`: the Run’s agents and checks, and those of its Child Runs, then run in `vm`, or in `current`, a Runner’s backend other than `vm`, whatever the Runner is set to; an agent, a Schedule or an Event is refused.',
     examples: [
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'plan', words: 'add SSO to admin', context: { teamId: 'team-1' } })",
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'research', task: 'KIT-42' })"

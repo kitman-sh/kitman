@@ -141,6 +141,12 @@
           "status": "queued"
         }
       },
+      "dequeue_change_request/dequeued/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "dequeued"
+        }
+      },
       "rerun_pipeline/rerun/1": {
         "_tag": "Success",
         "value": {
@@ -818,6 +824,9 @@
     "enqueued": {
       "status": "queued"
     },
+    "dequeued": {
+      "status": "dequeued"
+    },
     "rerun": {
       "head": "head",
       "pipelines": 1
@@ -1386,6 +1395,14 @@
       "status": "succeeded",
       "result": {
         "status": "queued"
+      }
+    },
+    {
+      "name": "dequeued",
+      "kind": "dequeue_change_request",
+      "status": "succeeded",
+      "result": {
+        "status": "dequeued"
       }
     },
     {

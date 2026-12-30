@@ -25,12 +25,14 @@ import {
   type ProjectPlatform,
   type RunnerCapabilities,
   type RunnerRole,
-  type RunnerVmWork
+  type RunnerVmWork,
+  type RunSandbox
 } from '@kitman/core'
 import { resourcePool, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
 import {
   namedRunnersOfflineWords,
   unrunnableWords,
+  type BarredFromVm,
   type DrainWaitRun,
   type HostPressureReport,
   type LackingRunner,
@@ -353,6 +355,10 @@ export type WorkNeed = {
   readonly projectPlatform?: ProjectPlatform | null
   /** The setting by which a Runner may run it in an Environment; left out for work that never needs one. */
   readonly environment?: RunnerVmWork
+  /** Where a person had its Run work, for work that choice covers; left out, the Runner's settings decide. */
+  readonly runSandbox?: RunSandbox
+  /** Why it never runs in `vm`, for work of a Run started there. */
+  readonly barredFromVm?: BarredFromVm
   /** The memory of the last Environment it ran out of, so only a Runner that gives one more can run it. */
   readonly ranOutAtMib?: number
 } &
@@ -397,7 +403,8 @@ export const agentStepNeedColumns = {
   subscriptionsBlockedBy: stepSubscriptionsBlockedBy,
   inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`,
   secrets: sql<readonly string[]>`coalesce(${stepAttempts.launchJson}->'secrets', '[]'::jsonb)`,
-  stepPlatform
+  stepPlatform,
+  runSandbox: runs.sandbox
 }
 
 /** What an agent Step needs of its Runner: one in a repository is held to the base's Repository Profile. */
@@ -426,6 +433,34 @@ export const agentStepEnvironment = (step: {
     ? {}
     : { environment: 'agents' }
 
+const barredFromVm = (step: {
+  readonly onSubscription: boolean
+  readonly sandbox: string | null
+  readonly stepPlatform: ProjectPlatform | null
+}): BarredFromVm | undefined => {
+  if (step.stepPlatform === 'macos') return 'macos_project'
+
+  if (step.onSubscription) return 'subscription_login'
+
+  return step.sandbox === null ? undefined : 'docker_agent'
+}
+
+/**
+ * What a Run's own sandbox asks of an agent Step's Runner: nothing of finished work, which runs no agent. `applyChange`
+ * starts one on a conflict.
+ */
+export const agentStepRunSandbox = (
+  step: Parameters<typeof barredFromVm>[0] & {
+    readonly finishedWork: boolean
+    readonly runSandbox: RunSandbox | null
+  }
+): Pick<WorkNeed, 'runSandbox' | 'barredFromVm'> => {
+  if (step.runSandbox === null || step.finishedWork) return {}
+  const barred = step.runSandbox === 'vm' ? barredFromVm(step) : undefined
+
+  return { runSandbox: step.runSandbox, ...(barred === undefined ? undefined : { barredFromVm: barred }) }
+}
+
 /** What `verificationNeed` reads of a verification, joined with its Work Unit and Run. */
 export const verificationNeedColumns = {
   deploy: sql<boolean>`${runVerifications.deployJson} IS NOT NULL`,
@@ -445,6 +480,7 @@ export const verificationNeedColumns = {
   resourceClass: workUnits.resourceClass,
   requestedByUserId: runRequester,
   verificationPlatform,
+  runSandbox: runs.sandbox,
   namedDeploy,
   outOfMemory: runVerifications.outOfMemoryJson
 }
@@ -467,6 +503,8 @@ type VerificationNeeds = {
   readonly resourceClass: ResourceClass
   readonly requestedByUserId: string | null
   readonly verificationPlatform: ProjectPlatform | null
+  /** The sandbox its Run was started in, null where the Runner's settings decide. */
+  readonly runSandbox: RunSandbox | null
   readonly namedDeploy: NamedDeploy | null
   readonly outOfMemory: { readonly memoryMib: number } | null
 }
@@ -494,6 +532,28 @@ const verificationCapabilities = (verification: VerificationNeeds): readonly Run
   return needed.flatMap(([capability, needs]) => (needs ? [capability] : []))
 }
 
+/** Whether it runs the repository's own code, which a Runner may run in an Environment. */
+const runsRepositoryCode = (verification: VerificationNeeds) =>
+  !verification.heldWork &&
+  ((verification.profile && !verification.profileOnly) ||
+    verification.measure ||
+    (verification.command && !verification.deployCommand))
+
+/** What a Run's own sandbox asks of a verification's Runner: a Docker build runs where its Runner builds images. */
+const verificationRunSandbox = (
+  verification: VerificationNeeds
+): Pick<WorkNeed, 'runSandbox' | 'barredFromVm'> | undefined => {
+  const { runSandbox, buildPlatform } = verification
+  const macos = verification.verificationPlatform === 'macos'
+
+  if (runSandbox === null || buildPlatform !== null || !runsRepositoryCode(verification)) return undefined
+
+  // A macOS project's checks run outside `vm` on every Runner.
+  if (macos) return runSandbox === 'vm' ? { runSandbox, barredFromVm: 'macos_project' } : undefined
+
+  return { runSandbox }
+}
+
 /** What a verification needs of its Runner beyond running checks, from what it carries. */
 export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { readonly kind: 'verification' } => ({
   kind: 'verification',
@@ -501,12 +561,8 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   capabilities: verificationCapabilities(verification),
   projectPlatform: verification.verificationPlatform,
   ...(verification.outOfMemory === null ? undefined : { ranOutAtMib: verification.outOfMemory.memoryMib }),
-  ...(!verification.heldWork &&
-  ((verification.profile && !verification.profileOnly) ||
-    verification.measure ||
-    (verification.command && !verification.deployCommand))
-    ? { environment: 'checks' }
-    : undefined),
+  ...(runsRepositoryCode(verification) ? { environment: 'checks' } : undefined),
+  ...verificationRunSandbox(verification),
   ...((verification.deploy || verification.deployCommand) && verification.namedDeploy === null
     ? { unnamedDeploy: true }
     : undefined),
@@ -570,9 +626,32 @@ const choicesLack = (lacks: readonly ChoiceLack[]): RunnerLack => {
   }
 }
 
-/** The most memory the Runner gives an Environment for checks; undefined for one that runs them elsewhere, or does not say. */
-export const environmentMemoryOf = ({ inEnvironments, capabilities }: OnlineRunner) =>
-  inEnvironments?.includes('checks') === true ? capabilities.environmentMemoryMib : undefined
+/** Why the Runner launches none of the Step's choices where its Run was started, and otherwise would. */
+const agentsRunSandboxLack = (
+  runner: OnlineRunner,
+  need: Extract<WorkNeed, { readonly kind: 'agent_step' }>
+): RunnerLack | undefined => {
+  const { runSandbox: sandbox, choices } = need
+
+  if (sandbox === undefined) return undefined
+
+  if ((runner.capabilities.runSandboxes?.agents[sandbox] ?? []).length === 0)
+    return { kind: 'run_sandbox', sandbox, work: 'agents' }
+
+  const elsewhere = harnessesThatCanRun(runner.capabilities, projectNeeds(need.projectPlatform ?? null))
+  const kept = choices.filter(choice => choiceLack(elsewhere, choice) === undefined)
+
+  const harnesses = new Set(kept.flatMap(({ harness = elsewhere.defaultHarness }) => harness ?? []))
+
+  return kept.length === 0 ? undefined : { kind: 'run_sandbox', sandbox, work: 'agents', harnesses: [...harnesses] }
+}
+
+/**
+ * The most memory the Runner gives an Environment for the checks of a Run started in `runSandbox`; undefined for one
+ * that runs them elsewhere, or does not say.
+ */
+export const environmentMemoryOf = ({ inEnvironments, capabilities }: OnlineRunner, runSandbox?: RunSandbox) =>
+  runSandbox === 'vm' || inEnvironments?.includes('checks') === true ? capabilities.environmentMemoryMib : undefined
 
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
@@ -582,6 +661,8 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
 
   if (projectPlatform !== null && !projectPlatformsOf(capabilities).includes(projectPlatform))
     return { kind: 'platform', platform: projectPlatform }
+
+  if (need.barredFromVm !== undefined) return { kind: 'never_in_vm', barredBy: need.barredFromVm }
 
   switch (need.kind) {
     case 'orchestration':
@@ -596,11 +677,22 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
       if (missing !== undefined) return { kind: 'capability', capability: missing }
 
       const needs = { ...projectNeeds(projectPlatform), login: need.login, keyOnly: need.keyOnly }
-      const supply = harnessesThatCanRun(capabilities, needs)
+
+      const supply = harnessesThatCanRun(capabilities, {
+        ...needs,
+        ...(need.runSandbox === undefined ? undefined : { sandbox: need.runSandbox })
+      })
 
       const lacks = need.choices.map(choice => choiceLack(supply, choice))
 
-      if (!lacks.includes(undefined)) return choicesLack(lacks.filter(lack => lack !== undefined))
+      if (!lacks.includes(undefined)) {
+        const refused = lacks.filter(lack => lack?.kind === 'subscription' || lack?.kind === 'api_key')
+
+        // It starts these where the Run was started, so the sandbox is not what it lacks.
+        if (need.runSandbox !== undefined && refused.length > 0) return choicesLack(refused)
+
+        return agentsRunSandboxLack(runner, need) ?? choicesLack(lacks.filter(lack => lack !== undefined))
+      }
 
       return need.sandbox === null || needs.srt === true || capabilities.sandboxBackends.includes(need.sandbox)
         ? undefined
@@ -610,12 +702,16 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
     case 'verification': {
       if (missing !== undefined) return { kind: 'capability', capability: missing }
 
+      if (need.runSandbox !== undefined && capabilities.runSandboxes?.checks.includes(need.runSandbox) !== true)
+        return { kind: 'run_sandbox', sandbox: need.runSandbox, work: 'checks' }
+
       const architecture = capabilities.dockerBuild?.architecture
 
       if (need.buildsOn !== undefined && (architecture === undefined || !need.buildsOn.includes(architecture)))
         return { kind: 'docker_build', architectures: need.buildsOn }
 
-      return need.ranOutAtMib === undefined || givesMoreThan(environmentMemoryOf(runner), need.ranOutAtMib)
+      return need.ranOutAtMib === undefined ||
+        givesMoreThan(environmentMemoryOf(runner, need.runSandbox), need.ranOutAtMib)
         ? undefined
         : { kind: 'memory', ranOutAtMib: need.ranOutAtMib }
     }
@@ -740,7 +836,11 @@ export const heldBackByHostPressure = (
 
 /** Whether the Runner would start an Environment for work that needs `need`. */
 const startsEnvironment = ({ inEnvironments, capabilities }: OnlineRunner, need: WorkNeed) => {
-  if (need.environment === undefined || inEnvironments?.includes(need.environment) !== true) return false
+  if (need.environment === undefined) return false
+
+  if (need.runSandbox !== undefined) return need.runSandbox === 'vm'
+
+  if (inEnvironments?.includes(need.environment) !== true) return false
 
   if (need.kind !== 'agent_step') return true
   const { harnesses, defaultHarness } = capabilities

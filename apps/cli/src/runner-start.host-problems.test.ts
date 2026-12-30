@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from '@effect/vitest'
 import { engineRunningHere } from '@kitman/agent-runtime/check-engine.test-support'
-import { type EngineValue, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { EngineUnavailable, type EngineValue, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
 import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
 import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { type RunnerProblemReport } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
@@ -212,6 +213,116 @@ describe('a Runner whose Egress stops', () => {
         expect(forgot).toBe(forgotWhileDown + 1)
         // The Environment every start tries.
         expect(here.removed).toHaveLength(1)
+      })
+    )
+  )
+})
+
+describe('a Runner set to vm whose test VM does not start', () => {
+  const egressDown: RunnerProblemReport = { code: 'egress_down', message: 'Egress does not run.', fix: 'Restart it.' }
+
+  /** Starts one with `create` in place of its Engine's own. */
+  const starting = Effect.fnUntraced(function* (
+    create: EngineValue['create'],
+    egress: () => RunnerProblemReport | undefined = () => undefined
+  ) {
+    const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'vm' })))
+    yield* storeRunnerCredential
+    const rpc = yield* fakeRunnerRpc(undefined)
+    const here = yield* engineRunningHere()
+    const claims = { withChecks: 0 }
+
+    const open: (typeof OpenRunnerRpc)['Service'] = () =>
+      Effect.map(rpc.open(), client => ({
+        ...client,
+        claim: ({ pool, withoutChecks }) =>
+          Effect.sync(() => {
+            if (pool === 'compute' && withoutChecks !== true) claims.withChecks += 1
+
+            return {}
+          })
+      }))
+
+    const runner = yield* Effect.forkChild(
+      start(kitman.fetch, open).pipe(
+        onCore(makeFakeHerdrCore()),
+        Effect.provideService(RunnerHostPressureReader, idleHost),
+        Effect.provideService(OpenRunnerEngine, () => Effect.succeed({ ...here.engine, create })),
+        Effect.provideService(RunnerEgressProblem, () => Effect.sync(egress)),
+        Effect.provideService(EnvironmentImageRelease, environmentImage),
+        Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) }))
+      )
+    )
+
+    return { kitman, claims, runner }
+  })
+
+  const wait = (seconds: number) =>
+    Effect.gen(function* () {
+      for (let passed = 0; passed < seconds; passed += 1) {
+        yield* settle
+        yield* TestClock.adjust('1 second')
+      }
+
+      yield* settle
+    })
+
+  it.effect('tries it once as it starts, and reports no_kvm at every heartbeat', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let tried = 0
+
+        const { kitman, runner } = yield* starting(() =>
+          Effect.suspend(() => {
+            tried += 1
+
+            return Effect.fail(new EngineUnavailable({ reason: 'it is stopped' }))
+          })
+        )
+
+        yield* wait(120)
+        yield* Fiber.interrupt(runner)
+
+        const codes = heartbeatProblems(kitman.calls).map(problems =>
+          problems.filter(Schema.is(Schema.Struct({ code: Schema.String }))).map(({ code }) => code)
+        )
+
+        expect(tried).toBe(1)
+        expect(codes.length).toBeGreaterThan(1)
+        expect(codes.filter(reported => !reported.includes('no_kvm'))).toEqual([])
+      })
+    )
+  )
+
+  it.effect('claims checks for its other sandbox at once when the VM it tries after Egress returns fails', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let egress: RunnerProblemReport | undefined = egressDown
+        const trying = yield* Deferred.make<void>()
+        const fails = yield* Deferred.make<void>()
+
+        const { claims, runner } = yield* starting(
+          () =>
+            Deferred.succeed(trying, undefined).pipe(
+              Effect.andThen(Deferred.await(fails)),
+              Effect.andThen(Effect.fail(new EngineUnavailable({ reason: 'it is stopped' })))
+            ),
+          () => egress
+        )
+
+        yield* wait(60)
+        egress = undefined
+
+        for (let seconds = 0; seconds < 120 && !(yield* Deferred.isDone(trying)); seconds += 1) yield* wait(1)
+        expect(yield* Deferred.isDone(trying)).toBe(true)
+        expect(claims.withChecks).toBe(0)
+
+        yield* Deferred.succeed(fails, undefined)
+        // It opens the KVM device for two seconds more; no other claim is due that soon.
+        yield* wait(3)
+        yield* Fiber.interrupt(runner)
+
+        expect(claims.withChecks).toBeGreaterThan(0)
       })
     )
   )

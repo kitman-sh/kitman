@@ -6575,6 +6575,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -10318,6 +10325,9 @@ false
 "withoutAgents": {
 "type": "boolean"
 },
+"withoutVmRuns": {
+"type": "boolean"
+},
 "carriesOn": {
 "type": "array",
 "items": {
@@ -11397,6 +11407,13 @@ true
 "docker"
 ]
 },
+"runSandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "secrets": {
 "type": "object",
 "additionalProperties": {
@@ -11669,6 +11686,13 @@ true
 "linux",
 "macos",
 "windows"
+]
+},
+"runSandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
 ]
 },
 "deployNeedsSshAgent": {
@@ -14610,6 +14634,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -25240,6 +25271,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -41107,6 +41145,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -42583,6 +42628,53 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -53075,6 +53167,53 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -54485,6 +54624,53 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -59665,6 +59851,53 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -68890,6 +69123,13 @@ false
 },
 "paused": {
 "type": "boolean"
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 }
 },
 "required": [
@@ -71194,6 +71434,53 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -72537,6 +72824,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -76533,6 +76827,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -87611,6 +87912,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -90907,6 +91215,13 @@ false
 },
 "overrideBlockers": {
 "type": "boolean"
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 }
 },
 "required": [
@@ -92599,6 +92914,53 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -96172,6 +96534,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -98246,6 +98615,53 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -99208,6 +99624,53 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -106870,6 +107333,53 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -108347,6 +108857,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -117369,6 +117886,53 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -124244,6 +124808,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -126129,6 +126700,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -128016,6 +128594,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -129901,6 +130486,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -133419,6 +134011,13 @@ false
 "minLength": 1,
 "maxLength": 80
 },
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
 "attempt": {
 "type": "integer",
 "minimum": 1,
@@ -134462,6 +135061,15 @@ false
 "id"
 ],
 "additionalProperties": false
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"host",
+"srt",
+"docker",
+"vm"
+]
 },
 "fallback": {
 "type": "object",
@@ -139460,6 +140068,13 @@ false
 },
 "overrideBlockers": {
 "type": "boolean"
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 }
 },
 "required": [
@@ -140047,6 +140662,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -142466,6 +143088,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",
@@ -146809,6 +147438,53 @@ true
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -148625,6 +149301,53 @@ null
 "type": "string",
 "minLength": 1,
 "maxLength": 500
+},
+"runSandboxes": {
+"type": "object",
+"properties": {
+"agents": {
+"type": "object",
+"properties": {
+"vm": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+},
+"current": {
+"type": "array",
+"items": {
+"type": "string",
+"minLength": 1,
+"maxLength": 64,
+"pattern": "^[a-z0-9][a-z0-9_-]*$"
+},
+"maxItems": 20
+}
+},
+"additionalProperties": false
+},
+"checks": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
+},
+"maxItems": 10
+}
+},
+"required": [
+"agents",
+"checks"
+],
+"additionalProperties": false
 }
 },
 "required": [
@@ -154286,6 +155009,13 @@ false
 "type": "string",
 "minLength": 1,
 "maxLength": 80
+},
+"sandbox": {
+"type": "string",
+"enum": [
+"vm",
+"current"
+]
 },
 "attempt": {
 "type": "integer",

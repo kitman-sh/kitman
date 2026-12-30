@@ -30,6 +30,7 @@ import {
   type RunList,
   type RunContext,
   type RunResourceRef,
+  type RunSandbox,
   type RunRecovery,
   type RunSteerSent,
   type RunStatuses,
@@ -122,6 +123,7 @@ import { nothingSpent, retryLaunch } from './program-run/agent-steps'
 import { withFullBudget } from './program-run/step-budget'
 import {
   ancestryOf,
+  refuseSandboxNotByPerson,
   manifestOf as declarationsOf,
   lockBuildTask,
   refuseSecondBuild,
@@ -579,6 +581,7 @@ const ledgeredActivities: ReadonlyMap<string, string> = new Map([
   ['change_request', 'change_request'],
   ['comment', 'post_comment'],
   ['merge_change_request', 'merge_change_request'],
+  ['dequeue_change_request', 'dequeue_change_request'],
   ['release', 'publish_release']
 ])
 
@@ -952,6 +955,7 @@ const resumeRunIn = (
           resumedAt: now,
           failureSummary: null,
           resultJson: null,
+          ranIn: null,
           completedAt: null,
           updatedAt: now
         })
@@ -1790,6 +1794,7 @@ export const RunOperationsLive = Layer.effect(
       readonly buildExcept?: readonly string[]
       readonly inputNotTheirs?: boolean
       readonly releaseNowByHuman?: boolean
+      readonly sandbox?: RunSandbox | undefined
     }) =>
       store.admit({
         workspaceId: input.workspaceId,
@@ -1812,7 +1817,8 @@ export const RunOperationsLive = Layer.effect(
         ...(input.buildExcept === undefined ? undefined : { buildExcept: input.buildExcept }),
         ...(input.retries === undefined ? undefined : { retries: input.retries }),
         ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined),
-        ...(input.releaseNowByHuman === true ? { releaseNowByHuman: true } : undefined)
+        ...(input.releaseNowByHuman === true ? { releaseNowByHuman: true } : undefined),
+        ...(input.sandbox === undefined ? undefined : { sandbox: input.sandbox })
       })
 
     /** The Task an id, or any key it has had, names in the Workspace, with its Type's Outcome and default Loop. */
@@ -2075,6 +2081,7 @@ export const RunOperationsLive = Layer.effect(
     ) =>
       Effect.gen(function* () {
         yield* refuseOverride(input)
+        yield* refuseSandboxNotByPerson(input)
 
         const {
           loop,
@@ -2140,8 +2147,15 @@ export const RunOperationsLive = Layer.effect(
                   })
                 : undefined
 
-            if (task !== undefined && reused !== undefined)
+            if (task !== undefined && reused !== undefined) {
+              if (input.sandbox !== undefined && reused.sandbox !== input.sandbox)
+                return yield* new ApplicationError(
+                  'task_run_unsettled',
+                  `${task.taskKey} already has Run ${reused.id}, which was not started in \`${input.sandbox}\`; ask fresh to start another, or stop it first`
+                )
+
               return { run: runFromRow(reused), reused: true, task, inferred: inferredOfRun(reused, task) }
+            }
 
             if (alone && task !== undefined)
               yield* refuseSecondAgent(task, yield* newestUnsettledOn(task.id), input.requestedByUserId)
@@ -2171,6 +2185,7 @@ export const RunOperationsLive = Layer.effect(
               ...(input.constraints === undefined ? undefined : { constraints: input.constraints }),
               ...(input.fresh === true ? { fresh: true } : undefined),
               overrideBlockers: input.overrideBlockers,
+              sandbox: input.sandbox,
               ...(input.inputNotTheirs === true ? { inputNotTheirs: true } : undefined),
               ...(input.review === undefined
                 ? undefined

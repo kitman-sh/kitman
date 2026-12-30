@@ -4,7 +4,7 @@ import * as Struct from 'effect/Struct'
 import { BuildPlatform } from './build-platform'
 import { CalverFormat } from './calver'
 import { CheckStall } from './check-stall'
-import { HarnessWayIn, RunnerExecutionBackend } from './execution-backend'
+import { HarnessWayIn, RunnerExecutionBackend, RunSandbox } from './execution-backend'
 import { Id, Timestamp } from './common'
 import { RepoBindingProvider } from './repo-binding'
 import { HarnessHoldReasons, LoopStepOutput, StepBrief } from './loop'
@@ -223,6 +223,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   subscriptionsBlocked: Schema.optionalKey(Schema.Literal(true)),
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
+  /** The sandbox its Run was started in, over what the Runner's settings say. */
+  runSandbox: Schema.optionalKey(RunSandbox),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
   secrets: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   /** For each of `secrets`, whose it is and where its reference may be swapped for its value. */
@@ -893,6 +895,8 @@ export const VerificationWorkUnit = Schema.Struct({
   repoBinding: WorkUnitRepoBinding,
   /** The platform the repository's project needs, once Kitman knows it. */
   projectPlatform: Schema.optionalKey(ProjectPlatform),
+  /** The sandbox its Run was started in, over what the Runner's settings say; left out for work that does not cover. */
+  runSandbox: Schema.optionalKey(RunSandbox),
   /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
   deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
   /** Kitman knows the repository blocks subscription logins. */
@@ -981,9 +985,11 @@ export const WorkUnitClaimInput = Schema.Struct({
   withoutPrograms: Schema.optionalKey(Schema.Boolean),
   /** `true` to be offered no agent Step the Runner would run in an Environment, as while it can start none. */
   withoutAgents: Schema.optionalKey(Schema.Boolean),
+  /** `true` to be offered no work of a Run started in `vm`, as while the Runner can start no Environment. */
+  withoutVmRuns: Schema.optionalKey(Schema.Boolean),
   /**
    * Verify Steps whose checks run on in an Environment of this Runner, and agent Steps it has one paused for: a claim
-   * `withoutChecks` or `withoutAgents` is offered them too.
+   * `withoutChecks`, `withoutAgents` or `withoutVmRuns` is offered them too.
    */
   carriesOn: Schema.optionalKey(Schema.Array(Id).check(Schema.isMaxLength(MaxCarriedOnWorkUnits))),
   /** The memory the Runner has for one more Environment; no limit when left out, as while it runs none. */
@@ -999,7 +1005,7 @@ export const WorkUnitHeartbeatInput = Schema.Struct({
   ),
   /** An agent Step's Harness started under this lease. */
   harnessStarted: Schema.optionalKey(Schema.Literal(true)),
-  /** With `harnessStarted`: what the Harness runs in. */
+  /** What an agent Step's Harness runs in, with `harnessStarted`, or what a verification's checks do. */
   ranIn: Schema.optionalKey(RunnerExecutionBackend),
   /** With `ranIn` `vm`: what signed the Harness in. */
   wayIn: Schema.optionalKey(HarnessWayIn),
