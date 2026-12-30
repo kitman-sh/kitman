@@ -40,6 +40,8 @@ import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as HttpClient from 'effect/http/HttpClient'
+import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Predicate from 'effect/Predicate'
@@ -48,6 +50,12 @@ import { ConfirmedFeedbackFiler } from '../confirmed-feedback-filer'
 import { KitmanDb, KitmanDbLive } from '../db'
 import { deployedLoop } from '../deployed-loop.test-support'
 import { reconcileFeedbackFixes } from '../feedback-fixes'
+import {
+  FeedbackForwarder,
+  FeedbackForwarderLive,
+  FeedbackIntakeClient,
+  httpFeedbackIntakeClient
+} from '../feedback-forwarding'
 import { type ProgramLease, ProgramRunStore, ProgramRunStoreLive } from '../program-run.store'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -692,6 +700,72 @@ contract('A Kitman fault as a Mission blocker, on Postgres', () => {
         runsBefore
       )
       expect(yield* run(unpark)).toEqual({ unparked: [], withoutPickup: [] })
+    })
+  )
+
+  it.live('asks a person once, with the failure, when no intake takes the Feedback its blocker waits on', () =>
+    Effect.gen(function* () {
+      const m = yield* drivenMission('undeliverable')
+      const { runId, filed } = yield* filedFault(m)
+
+      const { feedbackId } = yield* run(
+        m.store.sendKitmanBug(m.lease, {
+          step: 'send',
+          missionId: m.missionId,
+          blockerTaskId: filed.blockerTaskId,
+          runIds: [runId]
+        })
+      )
+
+      const [sent] = yield* run(m.feedbackSent)
+      const failure = 'Feedback is not configured on this control plane'
+
+      /** Answers as an intake that is off, and the Feedback other tests left pending with a passing 503. */
+      const intakeOff = HttpClient.make(request =>
+        Effect.sync(() => {
+          const ours =
+            request.body._tag === 'Uint8Array' &&
+            new TextDecoder().decode(request.body.body).includes(sent?.submissionId ?? feedbackId)
+
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json(ours ? { error: { code: 'feedback_not_configured', message: failure } } : {}, { status: 503 })
+          )
+        })
+      )
+
+      const forwarder = FeedbackForwarderLive.pipe(
+        Layer.provide(
+          Layer.succeed(FeedbackIntakeClient)(httpFeedbackIntakeClient('https://intake.example.test', intakeOff))
+        )
+      )
+
+      yield* run(m.db.update(kitmanFeedback).set({ forwardState: 'pending' }).where(eq(kitmanFeedback.id, feedbackId)))
+
+      for (let attempt = 0; attempt < 10; attempt++) {
+        // Due again, and before any Feedback other tests left pending.
+        yield* run(
+          m.db
+            .update(kitmanFeedback)
+            .set({ forwardAfter: null, createdAt: toDate(0) })
+            .where(eq(kitmanFeedback.id, feedbackId))
+        )
+        yield* run(FeedbackForwarder.use(({ forward }) => forward).pipe(Effect.provide(forwarder)))
+      }
+
+      const [undelivered] = yield* run(m.feedbackSent)
+
+      expect(undelivered?.forwardError).toBe(failure)
+
+      const asked = yield* run(
+        m.db
+          .select()
+          .from(questions)
+          .where(and(eq(questions.workspaceId, m.workspaceId), eq(questions.status, 'open')))
+      )
+
+      expect(asked, 'open Questions about the undeliverable Feedback').toHaveLength(1)
+      expect(encodeJsonStringSync(asked)).toContain(failure)
     })
   )
 
