@@ -51,6 +51,8 @@ import { linked } from '../change-request-tasks'
 import { actsForOf } from '../cited-proposals'
 import { attachedWork } from '../runner-eligibility'
 import { runContextIn } from '../run-context'
+import { branchToSync, isBranchSync, settlesBranch, syncsBranch } from '../branch-sync-records'
+import { keptBranchChain } from '../kept-branches'
 import { declares, landsEpic, reverts, withDelivery } from '../delivery-target'
 import { branchDeliversInto, missionTargetBranch, taskBranchLayers } from '../target-branch'
 import { withPlanReviewed } from '../plan-reviewed'
@@ -846,6 +848,7 @@ const sharedBranch = (tx: Transaction, repoBindingId: string, branch: string, pa
           eq(runs.repoBindingId, repoBindingId),
           eq(runs.branch, branch),
           inArray(runs.status, [...activeStatuses]),
+          sql`NOT ${isBranchSync}`,
           parentRunId === undefined ? undefined : ne(runs.id, parentRunId)
         )
       )
@@ -1187,10 +1190,32 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     )
 
     const writes = repoBinding !== undefined && manifest.checkout === 'write'
-    const branches = writes ? delivery.branches : undefined
 
+    const syncing =
+      writes && repoBinding !== undefined && syncsBranch(bundle.manifest)
+        ? yield* branchToSync(tx, repoBinding.id, input.input)
+        : undefined
+
+    const branches = !writes
+      ? undefined
+      : syncing === undefined
+        ? delivery.branches
+        : { branch: syncing.branch, base: undefined, shared: true }
+
+    // One that settles a kept branch starts from it as it is, whoever worked there before.
+    const settling = settlesBranch(bundle.manifest)
+
+    const givenBranch =
+      writes && continued === undefined && syncing === undefined && !settling ? baseBranchOf(input.input) : undefined
+
+    const givenKept =
+      givenBranch !== undefined &&
+      repoBinding !== undefined &&
+      (yield* keptBranchChain(tx, repoBinding, givenBranch.baseBranch)).length > 0
+
+    // A kept branch is what work starts from and merges into, also where a Run such as Land epic had it as its own.
     const workBranch =
-      writes && repoBinding !== undefined && continued === undefined
+      givenBranch !== undefined && repoBinding !== undefined && !givenKept
         ? yield* workBranchOf(tx, input.input, repoBinding.id, {
             base: branches?.base !== undefined ? { branch: branches.base, layer: 'epic' } : layered,
             defaultBranch: repoBinding.defaultTargetBranch
@@ -1200,7 +1225,12 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     // A Run on a ChangeRequest's branch starts from, and merges into, that ChangeRequest's target; one reading a
     // ChangeRequest compares its checks with that target; a sub-task's Build under epic delivery, its epic branch.
     // One given an earlier Run's branch starts from its head and merges into the target that Run had.
-    const ownBase = workBranch === undefined ? baseBranchOf(input.input) : undefined
+    const ownBase =
+      syncing !== undefined
+        ? { baseBranch: syncing.baseBranch }
+        : workBranch === undefined
+          ? baseBranchOf(input.input)
+          : undefined
 
     const base: RunBase =
       continued !== undefined
@@ -1234,22 +1264,24 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         isChild: input.parent !== undefined,
         startsFromWork: named !== undefined || continuation !== undefined || workBranch !== undefined
       },
-      delivery.input
+      syncing === undefined ? delivery.input : toldWhatToSync(delivery.input, syncing)
     )
 
     const ownBranch =
       continued?.continuing.branch ??
       (branches === undefined || repoBinding === undefined
         ? yield* branchFor(tx, runId, input.taskId)
-        : branches.shared
-          ? yield* sharedBranch(tx, repoBinding.id, branches.branch, input.parent?.runId)
-          : yield* freeBranch(tx, repoBinding.id, branches.branch))
+        : syncing !== undefined
+          ? syncing.branch
+          : branches.shared
+            ? yield* sharedBranch(tx, repoBinding.id, branches.branch, input.parent?.runId)
+            : yield* freeBranch(tx, repoBinding.id, branches.branch))
 
     const context = yield* runContextIn(tx, {
       workspaceId: input.workspaceId,
       teamId: input.teamId,
       taskId: input.taskId,
-      missionId: input.missionId,
+      missionId: input.missionId ?? syncing?.missionId,
       visionId: input.visionId,
       input: input.input,
       requestedByUserId: input.requestedByUserId,
@@ -1308,7 +1340,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
             continued !== undefined || workBranch === undefined
               ? delivered
               : startingFrom(delivered, workBranch.target, branches?.base ?? layered?.branch),
-            isTargetLayer(base.layer) &&
+            (isTargetLayer(base.layer) || givenKept) &&
               manifest.checkout !== 'none' &&
               base.baseBranch !== repoBinding?.defaultTargetBranch
               ? base.baseBranch
@@ -1526,6 +1558,7 @@ const continueOn = (tx: Transaction, open: typeof changeRequests.$inferSelect, p
       .where(
         and(
           eq(runs.branch, open.sourceBranch),
+          sql`NOT ${isBranchSync}`,
           open.repoBindingId === null ? undefined : eq(runs.repoBindingId, open.repoBindingId)
         )
       )
@@ -1540,6 +1573,7 @@ const continueOn = (tx: Transaction, open: typeof changeRequests.$inferSelect, p
           eq(runs.branch, open.sourceBranch),
           open.repoBindingId === null ? undefined : eq(runs.repoBindingId, open.repoBindingId),
           inArray(runs.status, [...activeStatuses]),
+          sql`NOT ${isBranchSync}`,
           parentRunId === undefined ? undefined : ne(runs.id, parentRunId)
         )
       )
@@ -1712,19 +1746,40 @@ type RunBase = { readonly baseBranch: string | undefined; readonly layer: BaseBr
 const shipsHotfix = (input: JsonValue | undefined) =>
   RuntimeType.isJsonObject(input) && input.deliveryTarget === 'default_branch'
 
-/** Kitman sets `targetBranch`, `deliversInto` and `missionBranchUnused`; a caller's own never stands. */
+/** Kitman says what a syncing Run takes into which branch, and whose Mission it is; a caller's own never stands. */
+const toldWhatToSync = (
+  input: JsonValue | undefined,
+  syncing: Effect.Success<ReturnType<typeof branchToSync>>
+): JsonValue => ({
+  ...(RuntimeType.isJsonObject(input) ? input : undefined),
+  branch: syncing.branch,
+  base: syncing.baseBranch,
+  syncsBranch: true,
+  ...(syncing.leadId === undefined ? undefined : { lead: syncing.leadId })
+})
+
+/**
+ * Kitman sets `targetBranch`, `deliversInto`, `missionBranchUnused` and `syncsBranch`; a caller's own never stands.
+ */
 const withoutKitmanBranches = (input: JsonValue | undefined) => {
   if (!RuntimeType.isJsonObject(input)) return input
 
-  const { targetBranch: _target, deliversInto: _into, missionBranchUnused: _unused, ...rest } = input
+  const {
+    targetBranch: _target,
+    deliversInto: _into,
+    missionBranchUnused: _unused,
+    syncsBranch: _syncs,
+    ...rest
+  } = input
 
   return rest
 }
 
 /**
  * A Run that starts from its Task's, Milestone's or Project's target branch is told it, so Kitman makes the branch
- * before its first Step; one given a Milestone's or Project's branch as `branch`, or as the `source` it lands, is told
- * where that branch delivers. One planned for a Mission is told its target branch when another layer's took its place.
+ * before its first Step, and so is one that writes and is given a kept branch as `branch`; one given a Milestone's or
+ * Project's branch as `branch`, or as the `source` it lands, is told where that branch delivers. One planned for a
+ * Mission is told its target branch when another layer's took its place.
  */
 const withTargetBranch = (
   input: JsonValue | undefined,
@@ -1751,6 +1806,7 @@ const earliestRunOn = (tx: Transaction, repoBindingId: string, branch: string) =
         and(
           eq(runs.repoBindingId, repoBindingId),
           eq(runs.branch, branch),
+          sql`NOT ${isBranchSync}`,
           // A Run admitted before `context_json` holds `continuing` in its Input.
           sql`coalesce(${runs.contextJson}, ${runs.inputJson})->'continuing' IS NULL`
         )

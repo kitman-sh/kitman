@@ -7,6 +7,7 @@ import {
 } from '@kitman/tasks/application'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import { syncBranchesAnewIn } from './branch-sync-records'
 import { KitmanDb } from './db'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
@@ -166,6 +167,9 @@ export const visionEventsOn = (
         record(visionChangedOf(visionStatusChangedEvent, changed)),
         followPmSubjectIn(tx, { kind: 'vision', id: changed.visionId }, changed).pipe(
           Effect.provideService(Notifications, notifications),
+          Effect.andThen(
+            changed.to === 'active' ? syncBranchesAnewIn(tx, { kind: 'vision', id: changed.visionId }) : Effect.void
+          ),
           Effect.orDie
         )
       ),

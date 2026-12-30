@@ -248,6 +248,7 @@ export const runnerSeconds = new Map([
   ['apps/cli/src/runner-start.environments.test.ts', 91],
   ['packages/agent-runtime/src/verification-executor.postgres.test.ts', 90],
   ['packages/agent-runtime/src/herdr-core-agent-backend.test.ts', 86],
+  ['apps/cli/src/runner-removal.test.ts', 86],
   ['packages/agent-runtime/src/command-repositories.test.ts', 71],
   ['apps/cli/src/runner-start.deploys-and-pressure.test.ts', 66],
   ['packages/agent-runtime/src/verification-executor.runs.test.ts', 66],

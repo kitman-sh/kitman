@@ -1,6 +1,6 @@
 import { getProcessTelemetry, layerProcessTelemetryExport } from '@kitman/core'
 import { kitmanConfig } from '@kitman/core/config-provider'
-import { ReleaseRecords, type ScheduleHost } from '@kitman/application'
+import { BranchSyncs, ReleaseRecords, type ScheduleHost } from '@kitman/application'
 import * as BunRuntime from '@effect/platform-bun/BunRuntime'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Cause from 'effect/Cause'
@@ -79,6 +79,7 @@ type ApiRuntimeServices =
   | RunService
   | DeliveryOperationService
   | ScheduleHost
+  | BranchSyncs
   | ReleaseRecords
   | RepoBindingService
   | ForgeTokens
@@ -162,6 +163,15 @@ const serve = Effect.gen(function* () {
     ),
     Effect.repeat(Schedule.spaced('60 seconds')),
     Effect.provideService(CurrentWork, 'reading what Releases contain'),
+    Effect.forkScoped
+  )
+
+  yield* (yield* BranchSyncs).syncDue.pipe(
+    Effect.catchCause(cause =>
+      Effect.logError('branch_sync.sweep_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
+    ),
+    Effect.repeat(Schedule.spaced('60 seconds')),
+    Effect.provideService(CurrentWork, 'syncing integration branches'),
     Effect.forkScoped
   )
 
