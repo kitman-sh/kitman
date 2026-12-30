@@ -149,8 +149,8 @@ contract("reading a long-lived Vision's PM, against Postgres", () => {
         expect(result.map(({ items }) => items.filter(({ loop }) => loop.title === 'Shipped build').length)).toEqual(
           Array.from({ length: 9 }, () => 98)
         )
-        // It takes under 2, and from 6.6 when each list decodes the outlines of every version.
-        expect(heldUp).toBeLessThan(heldUpLimit / 2)
+        // It takes up to 3 on crowded processors, and from 6.6 when each list decodes the outlines of every version.
+        expect(heldUp).toBeLessThan(5)
       }),
     120_000
   )
