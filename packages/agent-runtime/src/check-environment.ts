@@ -384,7 +384,7 @@ const commonDirOf = (clone: string) =>
   })
 
 /** The Git LFS objects of the commits the checks are at that the Runner's clone holds, and where it has them. */
-const lfsObjectsHeld = ({ clone, commits }: CheckRepository) =>
+export const lfsObjectsHeld = ({ clone, commits }: CheckRepository) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -408,7 +408,7 @@ type LfsObjects = Effect.Success<ReturnType<typeof lfsObjectsHeld>>
  * A bare repository in `directory` with nothing but what the checks need of `clone`: no tag, stash or branch that may be
  * another Run's.
  */
-const packRepository = (
+export const packRepository = (
   { clone, commits, branches }: CheckRepository,
   lfsObjects: LfsObjects,
   directory: string,
@@ -471,7 +471,7 @@ const resetHard = `GIT_LFS_SKIP_SMUDGE=1 git reset --quiet --hard "$revision"
 if [ -d .git/lfs ]; then git lfs checkout >/dev/null; fi`
 
 /** Adds what the repository $1 has to $2, which gets its refs. */
-const addRepository = `set -e
+export const addRepository = `set -e
 cp -alf "$1/objects/." "$2/objects/"
 if [ -d "$1/lfs" ]; then
   mkdir -p "$2/lfs"
@@ -494,7 +494,7 @@ git clean -ffdq`
  * replaces an object's file and never writes in it. One a snapshot has is moved to that commit, and keeps what git
  * ignores there; its index saves reading each file that stays the same.
  */
-const checkOut = `set -e
+export const checkOut = `set -e
 revision=$3 prepared=
 if [ -d "$2/.git" ]; then
   prepared=yes
@@ -515,7 +515,7 @@ ${resetHard}
 if [ -n "$prepared" ]; then git clean -ffdq; fi`
 
 /** The most of a change that is brought back. */
-const largestPatch = 100 * 1024 * 1024
+export const largestPatch = 100 * 1024 * 1024
 
 /**
  * Git over the files of the checkout $1 with the repository $3 and an index in $4, which nothing a command does to its
@@ -541,7 +541,7 @@ untracked >"$change/before"`
  * command staged for it, if any, and is gone when its directory is. `git add` would move one to the commit checked out
  * in it.
  */
-const writeChange = `set -e
+export const writeChange = `set -e
 ${changeGit}
 GIT_DIR=$checkout/.git git ls-files -z --stage >"$change/staged" 2>/dev/null || cp "$change/entries" "$change/staged"
 submodules() { LC_ALL=C grep -az '^160000 [0-9a-f]* 0' || :; }

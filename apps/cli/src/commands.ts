@@ -324,6 +324,7 @@ import { environmentsRow, unclaimedEnvironmentsRow } from './runner-environments
 import { sizeRows } from './runner-sizes'
 import type { EgressLook, KvmDevice } from '@kitman/agent-runtime/kvm-host'
 import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environment-disk'
+import { environmentLostIn } from '@kitman/agent-runtime/environment/step-environment'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
 import type { KitWorkUnit, ProgramSandbox } from '@kitman/agent-runtime/program-process'
 import type { LocalVerificationQueueServer } from '@kitman/agent-runtime/local-verification-queue'
@@ -5369,7 +5370,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         path: worktree,
                         ...(work.repoBinding?.pathPrefix === undefined
                           ? undefined
-                          : { pathPrefix: work.repoBinding.pathPrefix })
+                          : { pathPrefix: work.repoBinding.pathPrefix }),
+                        ...(work.repoBinding === undefined ? undefined : { repoBindingId: work.repoBinding.id })
                       },
                       launch: {
                         ...agentLaunch(work.brief, work.stepCredential),
@@ -5413,14 +5415,14 @@ function startCanonicalHerdrRunnerCommand(input: {
                       }
                     })
                     .pipe(
-                      Effect.map(outcome =>
-                        agentStepRunOutcome(outcome, {
+                      Effect.flatMap(outcome =>
+                        agentStepRan(outcome, {
                           sandbox: sandboxOf(work),
                           lacksLoginSecret: lacksLoginSecret(work.brief.harness, work.secrets)
                         })
                       ),
                       // A refusal holds no Harness: it says nothing about whether the Harness can run.
-                      Effect.catch(refusal =>
+                      Effect.catchTag('AgentBackendRefusal', refusal =>
                         Effect.succeed({
                           status: 'failed' as const,
                           summary: refusal.summary,
@@ -10657,6 +10659,14 @@ export function agentStepRunOutcome(
       }
   }
 }
+
+/** `agentStepRunOutcome`, or the failure that has a Step given back whose attempt lost its Environment. */
+export const agentStepRan = (...[outcome, step]: Parameters<typeof agentStepRunOutcome>) =>
+  Effect.suspend(() => {
+    const lost = environmentLostIn(outcome)
+
+    return lost === undefined ? Effect.succeed(agentStepRunOutcome(outcome, step)) : Effect.fail(lost)
+  })
 
 const failedToStart = (reason: string | undefined) =>
   reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'
