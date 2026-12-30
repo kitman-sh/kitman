@@ -173,6 +173,19 @@ describe('a GitLab token a person enters', () => {
     })
   )
 
+  it.effect('is refused for an agent when it may do anything else there, which the refusal names', () =>
+    Effect.gen(function* () {
+      for (const more of ['push_code', 'create_merge_request', 'approve_merge_request', 'read_work_item'])
+        expect(yield* refusal(newer, 'agent', fineGrained([inProject([...agentPermissions, more])]))).toContain(
+          `may do more than an agent may (${more})`
+        )
+
+      expect(
+        yield* refusal(newer, 'agent', fineGrained([inProject(agentPermissions), inProject(['push_code'])]))
+      ).toContain('(push_code)')
+    })
+  )
+
   it.effect('is refused when it may not say what it may do, naming the permission for that', () =>
     Effect.gen(function* () {
       const self = itself(
