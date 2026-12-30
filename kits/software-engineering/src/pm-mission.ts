@@ -1931,7 +1931,13 @@ export default defineLoop({
               reason: `Nothing to do: ${settledWords(standing)}`
             })
 
-          const question = yield* askAboutFailedRelease(key, missionId, failedRelease, event.occurredAt)
+          const question = yield* askAboutFailedRelease(
+            key,
+            missionId,
+            failedRelease,
+            event.occurredAt,
+            standing.deployedBy
+          )
 
           if (question !== undefined) askedReleases.set(question.questionId, question)
         })

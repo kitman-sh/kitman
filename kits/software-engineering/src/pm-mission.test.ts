@@ -3467,7 +3467,16 @@ describe('pm-mission and a failed Release', () => {
 
   it.each([
     [{ needed: false, why: 'before_version' }, 'it failed before this PM moved'],
-    [{ needed: false, why: 'superseded', byRunId: 'r-2' }, 'a later Run r-2 took its work on']
+    [{ needed: false, why: 'superseded', byRunId: 'r-2' }, 'a later Run r-2 took its work on'],
+    [
+      {
+        needed: false,
+        why: 'superseded',
+        byRunId: 'r-2',
+        deployedBy: { runId: 'r-2', tag: 'v1.3.0', target: 'production' }
+      },
+      'a later Release Run r-2 (v1.3.0) already deployed this merge to production'
+    ]
   ])('asks nobody about a failed Release that needs nothing now: %j', async (standing, words) => {
     const recorded = releaseFailed()
     const key = String(recorded.sequence)
@@ -3483,6 +3492,55 @@ describe('pm-mission and a failed Release', () => {
       kind: 'not_needed',
       reason: expect.stringContaining(words)
     })
+  })
+
+  it('names a later Release and its tag in the release-failed Question and recommends leaving it to the lead', async () => {
+    const deployedBy = { runId: 'r-2', tag: 'v1.3.0', target: 'production' }
+    const { ran, key } = await failing(releaseFailed(), undefined, { ...failedRun, deployedBy })
+
+    expect(workLaunchesOf(ran.agentLaunches)[0]?.prompt).toContain(
+      'A later Release Run r-2 (v1.3.0) already deployed this merge to production.'
+    )
+    expect(ran.openedQuestions).toHaveLength(1)
+    expect(ran.openedQuestions[0]?.request.prompt).toContain(
+      'A later Release Run r-2 (v1.3.0) already deployed this merge to production.'
+    )
+    expect(ran.openedQuestions[0]?.request).toMatchObject({
+      recommended: handleIt,
+      recommendationReason: expect.stringContaining('r-2 (v1.3.0)'),
+      pm: { kind: 'irreversible', recommendation: handleIt, missionId }
+    })
+    expect(actions(ran.journal.activities).filter(action => action.kind === 'asked')).toEqual([
+      {
+        kind: 'asked',
+        subject: { type: 'release', id: 'r-1' },
+        reason: expect.stringContaining(`Asked the lead, recommending "${handleIt}"`)
+      }
+    ])
+    expect(ran.steps.map(step => step.name)).toContain(`release_result:${key}`)
+  })
+
+  it('falls back to standing.deployedBy when runResult does not include it', async () => {
+    const recorded = releaseFailed()
+    const key = String(recorded.sequence)
+
+    const ran = await run({
+      recordedEvents: [recorded, completed()],
+      outputs: { [`judgeRelease:${key}`]: judged },
+      hostSteps: {
+        [`release_standing:${key}`]: {
+          needed: true,
+          deployedBy: { runId: 'r-3', tag: 'v1.4.0', target: 'staging' }
+        },
+        [`release_result:${key}`]: failedRun
+      }
+    })
+
+    expect(ran.openedQuestions).toHaveLength(1)
+    expect(ran.openedQuestions[0]?.request.prompt).toContain(
+      'A later Release Run r-3 (v1.4.0) already deployed this merge to staging.'
+    )
+    expect(ran.openedQuestions[0]?.request.recommended).toBe(handleIt)
   })
 
   it.each([

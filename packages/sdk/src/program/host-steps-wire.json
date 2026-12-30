@@ -2713,6 +2713,9 @@
             "minLength": 1,
             "maxLength": 100,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$"
+          },
+          "revision": {
+            "type": "string"
           }
         },
         "required": ["target"],
@@ -2743,6 +2746,22 @@
               }
             },
             "required": ["tag", "since"],
+            "additionalProperties": true
+          },
+          "deployedBy": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "tag": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              }
+            },
+            "required": ["tag", "target"],
             "additionalProperties": true
           },
           "order": {
@@ -4210,6 +4229,22 @@
           "publishedHidden": {
             "type": "boolean",
             "enum": [true]
+          },
+          "deployedBy": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "tag": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              }
+            },
+            "required": ["tag", "target"],
+            "additionalProperties": true
           },
           "output": {},
           "outputTooLarge": {
@@ -6784,6 +6819,22 @@
           },
           "byRunId": {
             "type": "string"
+          },
+          "deployedBy": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "tag": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              }
+            },
+            "required": ["tag", "target"],
+            "additionalProperties": true
           }
         },
         "required": ["needed"],
