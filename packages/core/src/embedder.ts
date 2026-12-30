@@ -1,7 +1,7 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
 import { digestSha256 } from './crypto'
-import { EmbedderSpaceKey, RunnerEmbedderRoute } from './runner'
+import { EmbedderSpaceKey, MaxEmbedderDimensions, RunnerEmbedderRoute } from './runner'
 
 /** Canonical `Embedder space` identifier: sha256 of canonical `(model, revision, dimensions)`. */
 export function embedderSpaceKey(space: {
@@ -38,7 +38,7 @@ export const WorkspaceEmbedderSpace = Schema.Struct({
   spaceKey: EmbedderSpaceKey,
   model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
-  dimensions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  dimensions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MaxEmbedderDimensions)),
   firstSeenAt: Timestamp,
   lastSeenAt: Timestamp,
   runnerCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -56,7 +56,7 @@ export const WorkspaceEmbedderSelection = Schema.Struct({
   spaceKey: EmbedderSpaceKey,
   model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
-  dimensions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  dimensions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MaxEmbedderDimensions)),
   state: EmbedderState,
   onlineRunnerCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   runnerStatus: WorkspaceEmbedderRunnerStatus,

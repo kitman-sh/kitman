@@ -4017,6 +4017,12 @@ describe('CLI commands', () => {
           { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: onlineKey } },
           { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: null } }
         ])
+
+        const unknownFlag = yield* Effect.exit(run(['embedder', 'show', '--bogus'], fetch))
+        expect(Exit.isFailure(unknownFlag)).toBe(true)
+
+        const repeatedFlag = yield* Effect.exit(run(['embedder', 'show', '--json', '--json'], fetch))
+        expect(Exit.isFailure(repeatedFlag)).toBe(true)
       })
     )
   )

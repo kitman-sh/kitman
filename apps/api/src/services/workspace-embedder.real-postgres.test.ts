@@ -136,6 +136,10 @@ const seedSpace = (input: {
   readonly routeHost: string
   readonly lastHeartbeatAt: Date
   readonly status?: 'available' | 'unavailable'
+  readonly scopeKind?: 'workspace' | 'personal'
+  readonly ownerUserId?: string | null
+  readonly runnerStatus?: 'active' | 'disabled'
+  readonly replicaStatus?: 'active' | 'stopped' | 'disabled'
 }) =>
   runInCloud(
     Effect.gen(function* () {
@@ -171,10 +175,11 @@ const seedSpace = (input: {
         workspaceId: runnerWorkspaceId,
         agentIdentityId,
         name: input.runnerName,
-        scopeKind: 'workspace',
+        scopeKind: input.scopeKind ?? 'workspace',
+        ownerUserId: input.ownerUserId ?? null,
         teamAccessMode: 'all',
         capabilitiesJson: defaultRunnerCapabilities(),
-        status: 'active',
+        status: input.runnerStatus ?? 'active',
         createdAt: now,
         updatedAt: now
       })
@@ -192,7 +197,7 @@ const seedSpace = (input: {
         runnerId: input.runnerId,
         workspaceId: runnerWorkspaceId,
         name: `${input.replicaId}-name`,
-        status: 'active',
+        status: input.replicaStatus ?? 'active',
         lastHeartbeatAt: input.lastHeartbeatAt,
         createdAt: now,
         updatedAt: now
@@ -394,7 +399,9 @@ contract('workspace embedder selection (real Postgres)', () => {
           dimensions: 384,
           routeKind: 'network',
           routeHost: 'embed.internal',
-          lastHeartbeatAt: staleHeartbeat
+          lastHeartbeatAt: staleHeartbeat,
+          scopeKind: 'personal',
+          ownerUserId: ownerId
         })
 
         const foreignOnlySpaceKey = yield* seedSpace({
@@ -548,6 +555,96 @@ contract('workspace embedder selection (real Postgres)', () => {
 
         // AC7: no outbound HTTP request was made from the API process.
         expect(outboundCalls).toBe(0)
+      })
+  )
+
+  it.live(
+    'reports no_runner_online when the only fresh reporter is a disabled runner, stopped replica, or departed attached owner',
+    () =>
+      Effect.gen(function* () {
+        const now = yield* currentDate
+        const departedOwnerId = `${id}-departed-owner`
+
+        yield* runInCloud(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            yield* db.insert(users).values({
+              id: departedOwnerId,
+              name: 'Departed Owner',
+              email: `${departedOwnerId}@example.test`,
+              emailVerified: true,
+              createdAt: now,
+              updatedAt: now
+            })
+
+            yield* db.insert(members).values({
+              id: createId(),
+              organizationId: otherWorkspace,
+              userId: departedOwnerId,
+              role: 'owner',
+              createdAt: now
+            })
+          })
+        )
+
+        const disabledRunnerSpaceKey = yield* seedSpace({
+          workspaceId: cloudWorkspace,
+          runnerId: `${id}-runner-disabled`,
+          runnerName: 'disabled-runner',
+          replicaId: `${id}-rep-disabled-runner`,
+          model: 'disabled-runner-model',
+          revision: 'v1',
+          dimensions: 384,
+          routeKind: 'runner_host',
+          routeHost: '127.0.0.1',
+          lastHeartbeatAt: now,
+          runnerStatus: 'disabled'
+        })
+
+        const stoppedReplicaSpaceKey = yield* seedSpace({
+          workspaceId: cloudWorkspace,
+          runnerId: `${id}-runner-stopped-rep`,
+          runnerName: 'stopped-replica-runner',
+          replicaId: `${id}-rep-stopped`,
+          model: 'stopped-replica-model',
+          revision: 'v1',
+          dimensions: 384,
+          routeKind: 'runner_host',
+          routeHost: '127.0.0.1',
+          lastHeartbeatAt: now,
+          replicaStatus: 'stopped'
+        })
+
+        const departedOwnerSpaceKey = yield* seedSpace({
+          workspaceId: cloudWorkspace,
+          runnerOwnerWorkspaceId: otherWorkspace,
+          runnerId: `${id}-runner-departed`,
+          runnerName: 'departed-owner-runner',
+          replicaId: `${id}-rep-departed`,
+          model: 'departed-owner-model',
+          revision: 'v1',
+          dimensions: 384,
+          routeKind: 'network',
+          routeHost: 'departed.internal',
+          lastHeartbeatAt: now,
+          scopeKind: 'personal',
+          ownerUserId: departedOwnerId
+        })
+
+        const read = yield* requestEmbedder(cloudApp, ownerId, cloudWorkspace)
+        expect(read.status).toBe(200)
+        const body = yield* decodeEmbedder(read.json)
+
+        for (const spaceKey of [disabledRunnerSpaceKey, stoppedReplicaSpaceKey, departedOwnerSpaceKey]) {
+          expect(body.spaces.find(space => space.spaceKey === spaceKey)).toMatchObject({
+            runnerCount: 0,
+            onlineRunnerCount: 0,
+            runnerStatus: 'no_runner_online',
+            routes: [],
+            runners: []
+          })
+        }
       })
   )
 })

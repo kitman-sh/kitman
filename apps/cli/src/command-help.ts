@@ -541,6 +541,8 @@ const examples: readonly string[] = [
   'kitman feedback send bug "Sync hangs after login" --run 01a24bdb-0dcb-7686-9a3a-1326da9e0995',
   'kitman feedback list',
   'kitman feedback agents off',
+  'kitman embedder show',
+  'kitman embedder set none',
   'kitman mcp',
   'kitman mcp setup --name codex',
   'kitman sync --harness codex',

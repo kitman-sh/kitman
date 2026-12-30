@@ -77,17 +77,21 @@ const submit = async () => {
     const exit = await set({ workspaceId, setting: { spaceKey } })
 
     if (Exit.isFailure(exit)) {
-      saveError.value = failureMessage(exit.cause)
+      if (props.workspaceId === workspaceId) saveError.value = failureMessage(exit.cause)
 
       return
     }
 
     committed.value = { workspaceId, ...exit.value }
-    draft.value = exit.value.state.selected?.spaceKey ?? NoneChoice
-    savedMessage.value =
-      exit.value.state.selected === null
-        ? 'Workspace Embedder set to none.'
-        : `Selected ${exit.value.state.selected.model} (${exit.value.state.selected.revision}).`
+
+    if (props.workspaceId === workspaceId) {
+      draft.value = exit.value.state.selected?.spaceKey ?? NoneChoice
+      savedMessage.value =
+        exit.value.state.selected === null
+          ? 'Workspace Embedder set to none.'
+          : `Selected ${exit.value.state.selected.model} (${exit.value.state.selected.revision}).`
+    }
+
     registry.refresh(workspaceEmbedderAtom(workspaceId))
   } finally {
     saving.value = false

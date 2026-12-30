@@ -46,6 +46,7 @@ import {
 } from '@kitman/application'
 import {
   embedders,
+  members,
   organizations,
   runnerEmbedderReports,
   runnerHarnessHolds,
@@ -58,7 +59,7 @@ import {
 } from '@kitman/db'
 import { TeamCommands } from '@kitman/tasks/application'
 import { UserId } from '@kitman/tasks/domain'
-import { and, asc, eq, gt, inArray, or } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, notInArray, or } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -514,7 +515,12 @@ export const readWorkspaceEmbedderIn = (db: WorkspaceEmbedderReader, workspaceId
     const attachedRows = yield* db
       .select({ runnerId: runnerWorkspaceAttachments.runnerId })
       .from(runnerWorkspaceAttachments)
-      .where(eq(runnerWorkspaceAttachments.workspaceId, workspaceId))
+      .innerJoin(runners, eq(runnerWorkspaceAttachments.runnerId, runners.id))
+      .innerJoin(
+        members,
+        and(eq(members.organizationId, runnerWorkspaceAttachments.workspaceId), eq(members.userId, runners.ownerUserId))
+      )
+      .where(and(eq(runnerWorkspaceAttachments.workspaceId, workspaceId), eq(runners.scopeKind, 'personal')))
 
     const attachedRunnerIds = attachedRows.map(row => row.runnerId)
 
@@ -541,7 +547,14 @@ export const readWorkspaceEmbedderIn = (db: WorkspaceEmbedderReader, workspaceId
             .from(runnerEmbedderReports)
             .innerJoin(runnerReplicas, eq(runnerEmbedderReports.replicaId, runnerReplicas.id))
             .innerJoin(runners, eq(runnerReplicas.runnerId, runners.id))
-            .where(and(runnerFilter, inArray(runnerEmbedderReports.spaceKey, spaceKeys)))
+            .where(
+              and(
+                runnerFilter,
+                eq(runners.status, 'active'),
+                notInArray(runnerReplicas.status, ['stopped', 'disabled']),
+                inArray(runnerEmbedderReports.spaceKey, spaceKeys)
+              )
+            )
 
     const runnersBySpace = new Map<
       string,

@@ -1759,9 +1759,27 @@ function formatWorkspaceEmbedder(result: WorkspaceEmbedder): string {
   return lines.join('\n')
 }
 
+const embedderOptions = new Set(['--workspace', '--api-url', '--json'])
+
 function embedderCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
+
+    if (command.action !== 'show' && command.action !== 'set')
+      return yield* new CliError({
+        message: 'Usage: kitman embedder show | set <space-key>|none [--workspace <id>] [--json]'
+      })
+
+    const options = args.slice(2).filter(arg => arg.startsWith('-'))
+    const unsupported = options.find(option => !embedderOptions.has(option))
+    const repeated = options.find((option, index) => options.indexOf(option) !== index)
+
+    if (unsupported !== undefined)
+      return yield* new CliError({ message: `kitman embedder ${command.action} does not take ${unsupported}` })
+
+    if (repeated !== undefined)
+      return yield* new CliError({ message: `kitman embedder ${command.action} takes ${repeated} once` })
+
     const { workspace, apiUrl: apiUrlFlag, json } = command.flags
 
     if (workspace?.startsWith('-')) return yield* new CliError({ message: '--workspace requires a value' })
@@ -1770,11 +1788,6 @@ function embedderCommand(args: readonly string[]) {
 
     if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
       return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
-
-    if (command.action !== 'show' && command.action !== 'set')
-      return yield* new CliError({
-        message: 'Usage: kitman embedder show | set <space-key>|none [--workspace <id>] [--json]'
-      })
 
     if (command.action === 'show' && command.args.length > 0)
       return yield* new CliError({ message: 'Usage: kitman embedder show [--workspace <id>] [--json]' })
