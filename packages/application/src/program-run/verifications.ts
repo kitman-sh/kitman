@@ -1946,7 +1946,16 @@ export const expireVerificationLease = (tx: Transaction, leased: LeasedVerificat
 const endOutOfMemory = (tx: Transaction, verification: Verification, ran: RanOutOfMemory, now: Date) =>
   Effect.gen(function* () {
     if (verification.commandJson !== null && ran.work.kind !== 'setup')
-      return yield* settleCommand(tx, verification, { status: 'interrupted', reason: 'out_of_memory' }, now)
+      return yield* settleCommand(
+        tx,
+        verification,
+        {
+          status: 'interrupted',
+          reason: 'out_of_memory',
+          ...(ran.images === undefined ? undefined : { images: ran.images })
+        },
+        now
+      )
 
     const outOfMemoryJson = { ...ran, times: (verification.outOfMemoryJson?.times ?? 0) + 1 }
 

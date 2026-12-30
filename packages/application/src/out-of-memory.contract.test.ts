@@ -249,7 +249,12 @@ const place = (runnersGib: Readonly<Record<string, number>>) =>
       )
 
     /** Claims as Runner `name` and reports that `work` ran out of memory there with `memoryGib`. */
-    const runOut = (name: string, memoryGib: number, work: RanOutOfMemory['work'] = { kind: 'check', check: 'test' }) =>
+    const runOut = (
+      name: string,
+      memoryGib: number,
+      work: RanOutOfMemory['work'] = { kind: 'check', check: 'test' },
+      images?: RanOutOfMemory['images']
+    ) =>
       Effect.gen(function* () {
         const claimed = yield* claim(name)
 
@@ -257,7 +262,7 @@ const place = (runnersGib: Readonly<Record<string, number>>) =>
         yield* complete(claimed, {
           status: 'failed',
           failureSummary: 'It ran out of memory',
-          outOfMemory: { work, memoryMib: memoryGib * gib }
+          outOfMemory: { work, memoryMib: memoryGib * gib, ...(images === undefined ? undefined : { images }) }
         })
 
         return claimed
@@ -423,6 +428,23 @@ contract('Out of memory against Postgres', () => {
 
         expect(yield* settled(runId)).toEqual({ status: 'interrupted', reason: 'out_of_memory' })
         expect(yield* claim('large')).toBeUndefined()
+      })
+    )
+  )
+
+  it.live('ends a `build` that ran out interrupted with the images it had pushed', () =>
+    run(
+      Effect.gen(function* () {
+        const { start, runOut } = yield* place({ large: 64 })
+        const { runId } = yield* start({ command: { run: 'build' } })
+
+        const images = [
+          { host: 'registry.example.test', repository: 'acme/app', tag: 'v1', digest: `sha256:${'a'.repeat(64)}` }
+        ]
+
+        yield* runOut('large', 5, { kind: 'command' }, images)
+
+        expect(yield* settled(runId)).toEqual({ status: 'interrupted', reason: 'out_of_memory', images })
       })
     )
   )

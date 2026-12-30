@@ -3506,7 +3506,11 @@ const runApprovedCommand = <E, R>(
       ...(images === undefined ? undefined : { usesEnvironmentDocker: true }),
       ...(images?.push === undefined ? undefined : { dockerConfig: images.push.dockerConfig }),
       onOutput: chunk => sink.writeAll(chunk)
-    })
+    }).pipe(
+      Effect.mapError(error =>
+        error instanceof CheckRanOutOfMemory ? withImages(error, images?.push?.pushed(error.images ?? [])) : error
+      )
+    )
 
     const durationMs = (yield* Clock.currentTimeMillis) - startedAt
 
@@ -3540,6 +3544,9 @@ const runApprovedCommand = <E, R>(
       }
     })
   }).pipe(Effect.scoped)
+
+const withImages = ({ work, memoryMib }: CheckRanOutOfMemory, images: readonly PushedImage[] = []) =>
+  new CheckRanOutOfMemory({ work, memoryMib, ...(images.length === 0 ? undefined : { images }) })
 
 /** Far below what a failure's summary may hold. */
 const alreadyPushedLimit = 3_000
@@ -3655,7 +3662,13 @@ const deliverChange = <R>(
     if (Result.isFailure(pushed)) {
       const { failure } = pushed
 
-      if (failure instanceof CheckEnvironmentLost || failure instanceof CheckRanOutOfMemory) return yield* failure
+      if (failure instanceof CheckEnvironmentLost) return yield* failure
+
+      if (failure instanceof CheckRanOutOfMemory) {
+        const { commanded } = evidence
+
+        return yield* withImages(failure, commanded?.status === 'exited' ? commanded.images : undefined)
+      }
 
       if (failure instanceof WorkflowPushRefused)
         return yield* holdPush(work, worktree, failure, evidence, command.runBase, checkouts, holdRefusedPush)
@@ -5404,11 +5417,11 @@ export const verificationExecutor =
         PrepareFailed: error => Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
         ProjectImageRefused: error =>
           Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),
-        CheckRanOutOfMemory: ({ message, work: ranOut, memoryMib }) =>
+        CheckRanOutOfMemory: ({ message, work: ranOut, memoryMib, images }) =>
           Effect.succeed<WorkUnitOutcome>({
             status: 'failed',
             failureSummary: message,
-            outOfMemory: { work: ranOut, memoryMib }
+            outOfMemory: { work: ranOut, memoryMib, ...(images === undefined ? undefined : { images }) }
           }),
         ServicesUnavailable: error =>
           Effect.succeed<WorkUnitOutcome>({

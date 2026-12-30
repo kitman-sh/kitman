@@ -16,6 +16,7 @@ import { engineFiles } from './environment/engine-files'
 import { reportsHere } from './environment-reports.test-support'
 import { withLfsObject } from './git-lfs.test-support'
 import type { ListedHosts } from './network-host-watch'
+import { awaitDocker } from './project-image'
 
 const image = `registry.example.test/acme/dev@sha256:${'a'.repeat(64)}`
 
@@ -50,14 +51,17 @@ const passedIn = (setup: string | undefined): Options => ({
 const project = Effect.fnUntraced(function* (
   files: Parameters<typeof checkedOrigin>[0],
   projectImage: StandInImage,
-  changed: (engine: EngineValue) => EngineValue = engine => engine
+  changed: (
+    engine: EngineValue,
+    memory: Effect.Success<ReturnType<typeof engineRunningHere>>['memory']
+  ) => EngineValue = engine => engine
 ) {
   const fs = yield* FileSystem.FileSystem
   const repository = yield* checkedOrigin(files)
   const here = yield* engineRunningHere({ projectImage })
   const data = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-images-' })
   const enginesFiles = engineFiles(data, 'runner-1')
-  const sandbox = inVm(changed(here.engine), undefined, { files: enginesFiles })
+  const sandbox = inVm(changed(here.engine, here.memory), undefined, { files: enginesFiles })
 
   return {
     here,
@@ -376,6 +380,23 @@ describe.skipIf(process.platform !== 'linux')("a project's own image", () => {
       })
       expect(here.memory.ran.flatMap(({ name }) => name ?? [])).toEqual([])
       expect((yield* verify([{ name: 'words', command: 'echo docker' }])).status).toBe('completed')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('ends as out of memory when the machine ends its VM for memory while its Docker is waited for', () =>
+    Effect.gen(function* () {
+      const { verify } = yield* project({ main: named, feature: {} }, {}, (engine, memory) => ({
+        ...engine,
+        run: (environment, spec) =>
+          spec.command.includes(awaitDocker)
+            ? Effect.andThen(memory.kill(environment, 'out_of_memory'), engine.run(environment, spec))
+            : engine.run(environment, spec)
+      }))
+
+      expect(yield* verify([{ name: 'containers', command: 'docker compose up' }])).toMatchObject({
+        status: 'failed',
+        outOfMemory: { work: { kind: 'setup' } }
+      })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

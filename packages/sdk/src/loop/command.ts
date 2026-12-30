@@ -23,7 +23,7 @@ export const commandDeferred = (step: string) =>
  * `reason` `out_of_memory`. A name the repository has no command of, or whose file is
  * not in the checkout, is `missing` and runs nothing. One that does not exit within `timeout` (30 minutes by default,
  * 3 hours at most) fails the Step. A `build` with `platforms` runs in an Environment, and its result lists the `images`
- * it pushed.
+ * it pushed, also when it ran out of memory.
  */
 export const command = (
   name: string,

@@ -164,8 +164,8 @@ ran out of memory, which is no failed check:
   offered it. With none, or after the third time, the Step fails with code
   `out_of_memory` and names the check, what it had, and the most any Runner has.
 - A `command` Step is not run again, since it may have had effects outside. It ends
-  `interrupted` with the reason `out_of_memory`. When its setup ran out, the command had
-  not begun, and it is offered again.
+  `interrupted` with the reason `out_of_memory`, and a `build` with the `images` it had
+  pushed. When its setup ran out, the command had not begun, and it is offered again.
 
 A container that hits a limit the project set on it fails its check, as anywhere else.
 

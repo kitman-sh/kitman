@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
+import { PushedImage, pushedImagesMax } from './registry-connection'
 
 const Amount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 
@@ -43,7 +44,12 @@ export type ReportedSize = (typeof ReportedSize)['Type']
 export const reportedSizesMax = 100
 
 /** The part of a Work Unit that ended because its Environment ran out of memory, and the memory that had. */
-export const RanOutOfMemory = Schema.Struct({ work: SizedWork, memoryMib: Amount })
+export const RanOutOfMemory = Schema.Struct({
+  work: SizedWork,
+  memoryMib: Amount,
+  /** What a `build` had pushed by then. */
+  images: Schema.optionalKey(Schema.Array(PushedImage).check(Schema.isMaxLength(pushedImagesMax)))
+})
 
 export type RanOutOfMemory = (typeof RanOutOfMemory)['Type']
 

@@ -6,6 +6,7 @@ import { toIso, wallClockMillis } from '@kitman/core/time'
 import { TestFailure } from '@kitman/core/test-failure'
 import { Compression } from '@kitman/core/compression'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import { agentStepExecutor } from './agent-step-executor'
 import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
@@ -48,12 +49,19 @@ export default defineRepository(${encodeUnknownJsonStringSync(profile)})
 const pushing = { commands: { build: { command: shows, platforms }, other: shows }, sandbox: { registry: 'images' } }
 
 /** A Runner whose checks run on this machine, and its image builds in an Environment. */
-const runner = (given: { readonly access?: RegistryPush; readonly before?: () => Effect.Effect<void> } = {}) =>
+const runner = (
+  given: {
+    readonly access?: RegistryPush
+    readonly before?: () => Effect.Effect<void>
+    readonly runsOutOfMemory?: NonNullable<Parameters<typeof engineRunningHere>[0]>['runsOutOfMemory']
+  } = {}
+) =>
   Effect.gen(function* () {
     const asked: string[] = []
     const allowed: (readonly string[])[] = []
 
     const here = yield* engineRunningHere({
+      ...(given.runsOutOfMemory === undefined ? undefined : { runsOutOfMemory: given.runsOutOfMemory }),
       before: ({ environment }) =>
         Effect.andThen(
           Effect.sync(() => {
@@ -343,6 +351,48 @@ describe.skipIf(process.platform !== 'linux')('a `build` with `platforms`', () =
         status: 'failed',
         failureSummary: `build did not exit within 1s. It had pushed registry.example.test/acme/app:v1@${digest}`
       })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  const image = { repository: 'acme/app', tag: 'v1', digest }
+
+  const pushed = [
+    { host: 'registry.example.test', ...image },
+    { host: 'elsewhere.example.test', ...image }
+  ]
+
+  const ranOut = {
+    status: 'failed',
+    outOfMemory: { work: { kind: 'command' }, images: [{ host: 'registry.example.test', ...image }] }
+  }
+
+  it.live('says what it had pushed when its VM had no memory left', () =>
+    Effect.gen(function* () {
+      const { here, options } = yield* runner({
+        runsOutOfMemory: ({ command }) => command.some(word => word.includes('exit 137'))
+      })
+
+      const build = { command: 'exit 137', platforms }
+      const origin = yield* checkedOrigin({ main: config({ ...pushing, commands: { build } }), feature: {} })
+      yield* here.memory.push('environment-1', pushed)
+
+      expect(yield* verifying(options, commanding(origin, 'build'))).toMatchObject(ranOut)
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('says what it had pushed when the machine ends its VM for memory', () =>
+    Effect.gen(function* () {
+      const { here, options } = yield* runner()
+      const build = { command: 'echo building; sleep 60', platforms }
+      const origin = yield* checkedOrigin({ main: config({ ...pushing, commands: { build } }), feature: {} })
+      yield* here.memory.push('environment-1', pushed)
+      const building = yield* Effect.forkChild(verifying(options, commanding(origin, 'build')))
+
+      while (!here.memory.ran.some(({ command }) => command.includes(build.command))) yield* Effect.sleep('20 millis')
+      yield* here.memory.kill('environment-1', 'out_of_memory')
+
+      expect(yield* Fiber.join(building)).toMatchObject(ranOut)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

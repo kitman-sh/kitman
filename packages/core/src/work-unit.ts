@@ -812,7 +812,9 @@ export const CommandResult = Schema.Union([
   Schema.Struct({ status: Schema.Literal('missing') }),
   Schema.Struct({
     status: Schema.Literal('interrupted'),
-    reason: Schema.optionalKey(Schema.Literal('out_of_memory'))
+    reason: Schema.optionalKey(Schema.Literal('out_of_memory')),
+    /** The images a `build` that ran out of memory had pushed. */
+    images: Schema.optionalKey(Schema.Array(PushedImage).check(Schema.isMaxLength(pushedImagesMax)))
   })
 ])
 

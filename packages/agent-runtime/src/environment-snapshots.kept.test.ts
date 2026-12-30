@@ -13,7 +13,7 @@ import * as TestClock from 'effect/testing/TestClock'
 import { engineRunningHere, inVm, verifying } from './check-engine.test-support'
 import { makeCheckEnvironments } from './check-environments'
 import { checkedOrigin, checkedWork } from './checked-origin.test-support'
-import { EnvironmentImage } from './environment/engine'
+import { type EngineValue, EnvironmentImage } from './environment/engine'
 import { CheckPostgresUnavailable } from './check-postgres-container'
 import { makeEnvironmentSnapshots, snapshotKey, SnapshotNotMade, snapshotRetryTime } from './environment-snapshots'
 import {
@@ -133,6 +133,43 @@ describe.skipIf(process.platform !== 'linux')('The snapshots Environments start 
       yield* built(2)
       expect(yield* fs.exists(broken)).toBe(false)
       expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('are not blamed when the machine ends the VM of one for memory', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const repository = yield* checkedOrigin({ main: installing, feature: {} })
+      const { here, snapshots, verify, built } = yield* runner
+      const work = checkedWork(repository, [installed])
+      yield* verify(work)
+      yield* built(1)
+      const [kept = ''] = here.saved
+
+      const endingAt = (isEnding: (command: readonly string[]) => boolean): EngineValue => ({
+        ...here.engine,
+        run: (environment, spec) =>
+          here.restored.includes(environment) && isEnding(spec.command)
+            ? Effect.andThen(here.memory.kill(environment, 'out_of_memory'), here.engine.run(environment, spec))
+            : here.engine.run(environment, spec)
+      })
+
+      const whileReadied = endingAt(() => true)
+      const whileCheckedOut = endingAt(command => command.some(word => word.endsWith('/checkout-1')))
+
+      for (const engine of [whileReadied, whileCheckedOut, whileReadied, whileCheckedOut])
+        expect(
+          yield* verifying(
+            {
+              sandbox: inVm(engine, undefined, { snapshots }),
+              resolveChecks: ({ checks }) => Effect.succeed({ checks })
+            },
+            work
+          )
+        ).toMatchObject({ status: 'failed', outOfMemory: { work: { kind: 'setup' } } })
+
+      expect(yield* fs.exists(kept)).toBe(true)
+      expect(here.saved).toHaveLength(1)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
