@@ -231,6 +231,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   runBaseRevision: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** A write checkout's target branch, whose head the Runner merges in before the agent starts. */
   mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  /** The Runner drops a merge an agent would have to settle, and starts none. */
+  leavesConflicts: Schema.optionalKey(Schema.Literal(true)),
   /** A merged ChangeRequest's change the Runner applies to a write checkout, or reverts, before any agent starts. */
   applyChange: Schema.optionalKey(ResolvedChange),
   /** Its work is finished and held at its checkpoint, as the forge refused the push: the Runner pushes it and runs no agent. */
@@ -1283,6 +1285,14 @@ export const StepRestart = Schema.Struct({
 
 export type StepRestart = (typeof StepRestart)['Type']
 
+export const UnsettledSync = Schema.Struct({
+  /** The files that conflict; empty when the merge was clean and the repository's `after-merge` command failed. */
+  files: Schema.Array(Schema.String),
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))
+})
+
+export type UnsettledSync = typeof UnsettledSync.Type
+
 export const WorkUnitOutcome = Schema.Struct({
   status: Schema.Union([
     Schema.Literal('completed'),
@@ -1302,6 +1312,8 @@ export const WorkUnitOutcome = Schema.Struct({
   syncedTarget: Schema.optionalKey(Revision),
   /** How a base sync's merge went when it had nothing to settle, which the agent's answer cannot gainsay. */
   cleanSync: Schema.optionalKey(Schema.Literals(['up_to_date', 'merged'])),
+  /** What the Runner dropped a merge for, when the Step leaves conflicts; the branch is as it was. */
+  unsettledSync: Schema.optionalKey(UnsettledSync),
   /** What an `applyChange` Step's Runner did to the branch, which the agent's answer cannot gainsay. */
   appliedChange: Schema.optionalKey(RunnerAppliedChange),
   harnessHold: Schema.optionalKey(HarnessHold),

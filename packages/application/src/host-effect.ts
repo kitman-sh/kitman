@@ -18,9 +18,11 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import { Notifications } from '@kitman/tasks/application'
+import { behindBranchOf } from './branch-sync'
 import { KitmanDb } from './db'
 import { ApplicationError, DeliveryGrantRequired } from './errors'
 import { EventService } from './event.service'
+import type { KeptBranch, LayerBranch } from './kept-branches'
 import { branchFailureRead, failureRead, pipelineOf, type Unrequired } from './failed-pipeline'
 import { kitmanApprovalIngress } from './kitman-approval'
 import { inheritedApprovalEvent, type RevisionHistory } from './approved-revision'
@@ -1148,6 +1150,21 @@ const ensureLayered = (
   })
 
 /**
+ * The kept branches of `chain` whose work its last starts from: none beneath a branch Kitman does not keep, such as a
+ * maintenance line, once that is on the forge.
+ */
+const keptToStartFrom = (writer: RunChangeRequests, chain: readonly LayerBranch[]) =>
+  Effect.gen(function* () {
+    const kept: KeptBranch[] = []
+
+    for (const made of chain.toReversed())
+      if (made.kept) kept.unshift(made)
+      else if ((yield* writer.branchHead({ branch: made.branch })) !== null) break
+
+    return kept
+  })
+
+/**
  * The name a Run's integration branch takes the first time: its usual name unless another Run made a branch of that
  * name, which may hold another base and other work.
  */
@@ -1839,7 +1856,20 @@ export const HostEffectsLive = Layer.effect(
           const made = (branch: string) =>
             ensureLayered(writer, [...(target.madeFirst ?? []), { branch, from: target.targetBranch }])
 
+          /** Holds the Run back until the kept branches the source branch starts from have their bases' recent work. */
+          const upToDate = Effect.gen(function* () {
+            const behind = yield* behindBranchOf(
+              db,
+              writer,
+              { id: target.repository.repoBindingId, workspaceId: target.workspaceId, teamId: target.teamId },
+              yield* keptToStartFrom(writer, target.startsFrom ?? [])
+            ).pipe(Effect.provideService(Notifications, notifications))
+
+            if (behind !== undefined) return yield* new EffectUnconfirmedError(behind, { recordedUnknown: false })
+          })
+
           if (!('held' in target) || target.held === 'recorded') {
+            if (!('held' in target)) yield* upToDate
             const head = yield* made(target.sourceBranch)
 
             return {
@@ -1851,6 +1881,8 @@ export const HostEffectsLive = Layer.effect(
           }
 
           const branch = yield* ownIntegrationBranch(writer, target)
+
+          if ((yield* writer.branchHead({ branch })) === null) yield* upToDate
           const head = yield* made(branch)
 
           const recorded = yield* programs.recordIntegrationBranch(lease, {

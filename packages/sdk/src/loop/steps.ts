@@ -224,6 +224,8 @@ export type AgentWorkLaunch = Launch & {
   readonly timeoutMillis?: number
   /** The branch whose head the Runner merges into the checkout before the agent starts. */
   readonly mergeTarget?: string
+  /** The Runner drops a merge an agent would have to settle, and starts none. */
+  readonly leavesConflicts?: true
   /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: ChangeToApply
   /** The agent may ask nobody: Kitman refuses its every Question with NeedsDecision and fails the Step. */
@@ -682,6 +684,7 @@ export const leavingSteers = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 type AgentWorkSent<Out> = AgentWork<Out> & {
   readonly agent: string
   readonly mergeTarget?: string
+  readonly leavesConflicts?: true
   readonly applyChange?: ChangeToApply
   /** What the agent is asked to submit, when Kitman adds to it before `output` decodes it. */
   readonly answer?: LoopSchema<unknown>
@@ -724,6 +727,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
             ? undefined
             : { timeoutMillis: Duration.toMillis(Duration.fromInputUnsafe(options.timeout)) }),
           ...(options.mergeTarget === undefined ? undefined : { mergeTarget: options.mergeTarget }),
+          ...(options.leavesConflicts === undefined ? undefined : { leavesConflicts: options.leavesConflicts }),
           ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
           ...(questions === undefined ? undefined : { questions }),
           ...(leavesSteers ? { steers: 'leave' as const } : undefined),

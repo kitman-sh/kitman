@@ -1091,6 +1091,50 @@ exec git -c uploadpack.packObjectsHook='${scripts}/pack-objects' upload-pack "$@
     const branchAt = (origin: string) =>
       Effect.map(runCommand('git', ['-C', origin, 'rev-parse', 'refs/heads/kitman/run/run-1']), out => out.trim())
 
+    const leavingStep = (origin: string, branchHead: string) => ({
+      ...mergeStep(origin, branchHead),
+      leavesConflicts: true as const
+    })
+
+    it.effect('drops a conflicted merge that leaves conflicts, starting no agent and pushing nothing', () =>
+      Effect.gen(function* () {
+        const { origin, rootDir, branchHead, main } = yield* movedOn('target\n')
+
+        const left = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          runAgent: () => Effect.die('No agent starts for a merge that leaves conflicts')
+        })(leavingStep(origin, branchHead))
+
+        expect(left).toMatchObject({
+          status: 'completed',
+          revision: branchHead,
+          syncedTarget: main,
+          unsettledSync: {
+            files: ['README.md'],
+            reason: expect.stringContaining('README.md: it holds conflict markers')
+          }
+        })
+        expect(left).not.toHaveProperty('cleanSync')
+        expect(yield* branchAt(origin)).toBe(branchHead)
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('pushes a clean merge that leaves conflicts as any other', () =>
+      Effect.gen(function* () {
+        const { origin, rootDir, branchHead, main } = yield* movedOn('build\n')
+
+        const synced = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          runAgent: () => Effect.die('No agent starts for a clean merge')
+        })(leavingStep(origin, branchHead))
+
+        expect(synced).toMatchObject({ status: 'completed', cleanSync: 'merged', syncedTarget: main })
+        expect(yield* parents(origin, 'refs/heads/kitman/run/run-1')).toEqual([branchHead, main])
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
     /** A Run's branch and `main` change one line of an oxfmt file each, and the agent settles the catch-up's conflict. */
     const oxfmtCatchUp = (
       resolve: (merged: string) => string,
