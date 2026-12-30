@@ -25,8 +25,8 @@ const machine = Effect.gen(function* () {
   const archive = yield* fs.readFile(`${directory}/smolvm.tar.gz`)
   const pinned = { url: 'https://releases.test/smolvm.tar.gz', sha256: digestSha256(archive, 'hex') }
 
-  const install = (fetched: Effect.Effect<void> = Effect.void) =>
-    installEngineVersion(files).pipe(
+  const install = (fetched: Effect.Effect<void> = Effect.void, kept?: string) =>
+    installEngineVersion(files, kept).pipe(
       Effect.provideService(EngineRelease, { version, archives: { x64: pinned, arm64: pinned } }),
       Effect.provideService(
         FetchHttpClient.Fetch,
@@ -36,7 +36,7 @@ const machine = Effect.gen(function* () {
       )
     )
 
-  return { files, install, program: engineProgram(files, version) }
+  return { files, install, kept: `${directory}/smolvm.tar.gz`, program: engineProgram(files, version) }
 })
 
 it.live('keeps the version the first of several installs at once put in place', () =>
@@ -82,5 +82,26 @@ it.live('replaces a directory of the version that holds no program', () =>
     expect(yield* fs.readFileString(program)).toBe('the program')
     expect(yield* fs.readDirectory(`${files.versions}/${version}`)).toEqual(['smolvm'])
     expect(yield* fs.readDirectory(files.versions)).toEqual([version])
+  }).pipe(Effect.provide(BunServices.layer))
+)
+
+it.live.each([
+  { holds: 'the pinned archive', changed: false, downloads: 0 },
+  { holds: 'another archive', changed: true, downloads: 1 }
+])('downloads $downloads times beside a kept file that holds $holds', ({ changed, downloads }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const { install, kept, program } = yield* machine
+
+    if (changed) yield* fs.writeFileString(kept, 'changed')
+    let downloaded = 0
+
+    yield* install(
+      Effect.sync(() => void (downloaded += 1)),
+      kept
+    )
+
+    expect(downloaded).toBe(downloads)
+    expect(yield* fs.readFileString(program)).toBe('the program')
   }).pipe(Effect.provide(BunServices.layer))
 )

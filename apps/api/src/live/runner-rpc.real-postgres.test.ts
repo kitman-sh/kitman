@@ -83,6 +83,7 @@ import {
   runFiles as runFileRows,
   runIntents,
   runnerLogins,
+  runnerLosses,
   runnerReplicas,
   runners,
   runs,
@@ -3181,6 +3182,36 @@ contract('Runner RPC group against Postgres', () => {
             { owner: 'acme', name: 'platform', contents: 'write' }
           ])
           expect(yield* auditedRefusals(mine.runner.runnerId)).toEqual([])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'offers a Step again as the same attempt, and records the loss, once its Runner says its Environment was lost',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('environment-lost', 'write')
+          const { workUnitId, ...lease } = mine.lease
+
+          yield* mine.as(
+            mine.rpc.Release({
+              workUnitId,
+              lease,
+              crashed: { reason: 'its VM ended: killed', environmentLost: true }
+            })
+          )
+
+          const found = yield* inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .select({ id: stepAttempts.id, status: stepAttempts.status, lostOn: runnerLosses.runnerId })
+                .from(stepAttempts)
+                .leftJoin(runnerLosses, eq(runnerLosses.workUnitId, stepAttempts.id))
+                .where(eq(stepAttempts.runId, mine.run.id))
+            )
+          )
+
+          expect(found).toEqual([{ id: workUnitId, status: 'waiting', lostOn: mine.runner.runnerId }])
         }).pipe(Effect.scoped),
       30_000
     )

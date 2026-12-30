@@ -210,6 +210,9 @@ export const runnerReleaseChannelPath = (runnerId: string) => configFile(`runner
 /** The deploys this machine accepts; Kitman can only read what its Runner reports of it. */
 export const acceptedDeploysPath = configFile('accepted-deploys.json')
 
+/** What this machine noted of the Pairing Code it is joining with. */
+export const joiningPath = configFile('joining.json')
+
 /** Present for a Runner that this machine keeps to deploys, whatever role Kitman says it has. */
 export const deployOnlyRunnerPath = (runnerId: string) => configFile(`deploy-only-runners/${runnerId}`)
 
