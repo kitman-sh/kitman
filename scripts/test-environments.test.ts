@@ -206,6 +206,10 @@ describe('the real-VM tests', () => {
     expect(added.flat()).toEqual(expect.arrayContaining(['one-more', 'another']))
     expect(added.flat().toSorted()).toEqual([...realVmJobs.flat(), 'one-more', 'another'].toSorted())
 
+    // They fill the jobs there are before they get one of their own.
+    const room = realVmJobs.reduce((sum, commands) => sum + commandsPerJob - commands.length, 0)
+    expect(added).toHaveLength(realVmJobs.length + (room < 2 ? 1 : 0))
+
     const many = realVmJobsOf([...names, ...Array.from({ length: 30 }, (_, index) => `new-${index}`)])
 
     expect(Math.max(...many.map(commands => commands.length))).toBe(commandsPerJob)
