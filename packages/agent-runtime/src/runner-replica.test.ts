@@ -2260,6 +2260,225 @@ describe('superviseReplica', () => {
       }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
   )
 
+  it.effect(
+    'promotes a compute slot already waiting behind agent checks when WorkAvailable arrives for queued work',
+    () =>
+      Effect.gen(function* () {
+        const permits = computePermits(Effect.succeed(1))
+        const signals = yield* makeReplicaSignals
+        const checking: string[] = []
+        const claimed: string[] = []
+        const ends = new Map<string, Deferred.Deferred<void>>()
+        const queued: VerificationWorkUnit[] = []
+
+        const agentChecks = makeLocalVerificationQueue({
+          permits,
+          scope: yield* Scope.Scope,
+          execute: ({ input }) =>
+            Effect.gen(function* () {
+              const end = yield* Deferred.make<void>()
+              ends.set(input.checkout, end)
+              checking.push(input.checkout)
+              yield* Deferred.await(end)
+
+              return { results: [], skipped: [] }
+            })
+        })
+
+        // Fill the sole permit and queue an agent check before the slot starts waiting without a signal.
+        yield* agentChecks.submit({ checkout: 'step-1', attemptId: 'step-1' }, 'step-1')
+        yield* TestClock.adjust(0)
+        yield* agentChecks.submit({ checkout: 'step-2', attemptId: 'step-2' }, 'step-2')
+        yield* TestClock.adjust(0)
+
+        yield* Effect.forkScoped(
+          superviseReplica({
+            slots: ['compute-1'],
+            pool: 'compute',
+            permits,
+            signals,
+            control: slot => ({
+              ...idleControl([])(slot),
+              claim: (_idempotencyKey, options) =>
+                Effect.sync(() => {
+                  const workUnit = options.pool === 'compute' && options.heldOnly !== true ? queued.shift() : undefined
+
+                  if (workUnit === undefined) return {}
+                  claimed.push(workUnit.id)
+
+                  return { workUnit }
+                })
+            }),
+            executor: { execute: () => Effect.never }
+          })
+        )
+        yield* TestClock.adjust(0)
+
+        // WorkAvailable arrives while the slot is already queued behind step-2.
+        // SAFETY: a partial Verification fixture, as above.
+        queued.push({
+          ...work,
+          id: 'gate/promoted',
+          kind: 'verification',
+          resourceClass: 'compute'
+        } as VerificationWorkUnit)
+        yield* signals.push(WorkAvailable.make({}))
+        yield* TestClock.adjust(0)
+
+        const firstEnd = ends.get('step-1')
+
+        if (firstEnd === undefined) return yield* Effect.die('step-1 never started')
+        yield* Deferred.succeed(firstEnd, undefined)
+        yield* TestClock.adjust(0)
+
+        expect({ claimed, checking }).toEqual({ claimed: ['gate/promoted'], checking: ['step-1'] })
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+  )
+
+  it.effect('claims signalled compute work ahead of waiting agent checks after a prior check completes', () =>
+    Effect.gen(function* () {
+      const permits = computePermits(Effect.succeed(1))
+      const signals = yield* makeReplicaSignals
+      const checking: string[] = []
+      const claimed: string[] = []
+      const firstCheckEnds = yield* Deferred.make<void>()
+      const step1Ends = yield* Deferred.make<void>()
+
+      const queued: VerificationWorkUnit[] = [
+        // SAFETY: a partial Verification fixture, as above.
+        { ...work, id: 'build/first', kind: 'verification', resourceClass: 'compute' } as VerificationWorkUnit
+      ]
+
+      const agentChecks = makeLocalVerificationQueue({
+        permits,
+        scope: yield* Scope.Scope,
+        execute: ({ input }) =>
+          Effect.gen(function* () {
+            checking.push(input.checkout)
+            yield* Deferred.await(input.checkout === 'step-1' ? step1Ends : Deferred.makeUnsafe<void>())
+
+            return { results: [], skipped: [] }
+          })
+      })
+
+      yield* Effect.forkScoped(
+        superviseReplica({
+          slots: ['compute-1'],
+          pool: 'compute',
+          permits,
+          signals,
+          control: slot => ({
+            ...idleControl([])(slot),
+            claim: (_idempotencyKey, options) =>
+              Effect.sync(() => {
+                const workUnit = options.pool === 'compute' && options.heldOnly !== true ? queued.shift() : undefined
+
+                if (workUnit === undefined) return {}
+                claimed.push(workUnit.id)
+
+                return { workUnit }
+              })
+          }),
+          executor: {
+            execute: unit =>
+              unit.id === 'build/first'
+                ? Effect.as(Deferred.await(firstCheckEnds), { status: 'completed' as const })
+                : Effect.never
+          }
+        })
+      )
+      yield* TestClock.adjust(0)
+      expect(claimed).toEqual(['build/first'])
+
+      yield* agentChecks.submit({ checkout: 'step-1', attemptId: 'step-1' }, 'step-1')
+      yield* agentChecks.submit({ checkout: 'step-2', attemptId: 'step-2' }, 'step-2')
+      yield* TestClock.adjust(0)
+
+      // A Release check arrives while build/first holds the only permit and both agent checks wait.
+      // SAFETY: a partial Verification fixture, as above.
+      queued.push({ ...work, id: 'gate/next', kind: 'verification', resourceClass: 'compute' } as VerificationWorkUnit)
+      yield* signals.push(WorkAvailable.make({}))
+      yield* TestClock.adjust(0)
+
+      // step-1 takes the permit released by build/first; the slot waits ahead of step-2 and claims gate/next when step-1 ends.
+      yield* Deferred.succeed(firstCheckEnds, undefined)
+      yield* TestClock.adjust(0)
+      expect(checking).toEqual(['step-1'])
+
+      yield* Deferred.succeed(step1Ends, undefined)
+      yield* TestClock.adjust(0)
+      expect({ claimed, checking }).toEqual({ claimed: ['build/first', 'gate/next'], checking: ['step-1'] })
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+  )
+
+  it.effect(
+    'lets agent checks use every compute permit when no compute work waits, including after an empty WorkAvailable',
+    () =>
+      Effect.gen(function* () {
+        const permits = computePermits(Effect.succeed(4))
+        const signals = yield* makeReplicaSignals
+        const checking: string[] = []
+        const ends = new Map<string, Deferred.Deferred<void>>()
+        let claims = 0
+
+        const agentChecks = makeLocalVerificationQueue({
+          permits,
+          scope: yield* Scope.Scope,
+          execute: ({ input }) =>
+            Effect.gen(function* () {
+              const end = yield* Deferred.make<void>()
+              ends.set(input.checkout, end)
+              checking.push(input.checkout)
+              yield* Deferred.await(end)
+
+              return { results: [], skipped: [] }
+            })
+        })
+
+        yield* Effect.forkScoped(
+          superviseReplica({
+            concurrency: Effect.succeed(computeSlots(4)),
+            permits,
+            signals,
+            control: slot => ({
+              ...idleControl([])(slot),
+              claim: () =>
+                Effect.sync(() => {
+                  claims += 1
+
+                  return {}
+                })
+            }),
+            executor: { execute: () => Effect.die('no compute work was queued') }
+          })
+        )
+        yield* TestClock.adjust('5 seconds')
+
+        for (const attemptId of ['step-1', 'step-2', 'step-3', 'step-4', 'step-5']) {
+          yield* agentChecks.submit({ checkout: attemptId, attemptId }, attemptId)
+          yield* TestClock.adjust(0)
+        }
+
+        expect(checking).toEqual(['step-1', 'step-2', 'step-3', 'step-4'])
+        expect(yield* permits.held).toBe(4)
+
+        // A WorkAvailable for non-compute work checks once on the freed permit and hands it straight back to step-5.
+        const claimsBefore = claims
+        yield* signals.push(WorkAvailable.make({}))
+        yield* TestClock.adjust('1 second')
+
+        const firstEnd = ends.get('step-1')
+
+        if (firstEnd === undefined) return yield* Effect.die('step-1 never started')
+        yield* Deferred.succeed(firstEnd, undefined)
+        yield* TestClock.adjust('1 second')
+
+        expect(claims).toBe(claimsBefore + 1)
+        expect(checking).toEqual(['step-1', 'step-2', 'step-3', 'step-4', 'step-5'])
+        expect(yield* permits.held).toBe(4)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+  )
+
   describe('gives each freed compute permit to whoever has waited longest', () => {
     /**
      * One permit, which `first` holds. `order` says who got it since: a check an agent runs by its name, the replica's
