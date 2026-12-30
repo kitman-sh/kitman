@@ -229,6 +229,7 @@ export const kitmanErrorClasses = [
   'Rejected',
   'RelationExists',
   'RelationToSelf',
+  'ReleaseCommandRefused',
   'ReleasedDeployRefused',
   'ReplayDiverged',
   'RepoMaterializationError',

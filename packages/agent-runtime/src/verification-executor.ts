@@ -42,6 +42,13 @@ import {
   type BuildPlatform,
   buildPlatformVariable,
   deployCommandName,
+  releaseCommandArgs,
+  releaseCommandEnv,
+  releaseCommandName,
+  releasePreviousTagVariable,
+  releaseRevisionVariable,
+  releaseTagVariable,
+  releaseVersionVariable,
   type CommandResult,
   type CommandWork,
   type HeldConstraints,
@@ -260,6 +267,7 @@ import {
   profileRepositories,
   profileSignsOff,
   readRepositoryProfile,
+  releaseCommand,
   repositoryCommand,
   setupCommand,
   withHosts,
@@ -431,9 +439,21 @@ type CheckCall = {
   readonly dockerConfig?: Readonly<Record<string, string>>
   /** Keeps the Runner user's git config, whose credential or `insteadOf` a deploy script clones the repository with. */
   readonly runnerGitConfig?: boolean
+  /** Clears ambient `KITMAN_RELEASE_*` variables from the host process environment before adding the call's own. */
+  readonly clearsReleaseEnv?: boolean
   /** Stops every process the command started once it ends. What a setup starts instead may serve the checks after it. */
   readonly reaped?: boolean
 }
+
+const releaseEnvVariables: ReadonlySet<string> = new Set([
+  releaseTagVariable,
+  releaseVersionVariable,
+  releaseRevisionVariable,
+  releasePreviousTagVariable
+])
+
+const withoutReleaseEnv = (env: Readonly<Record<string, string | undefined>>) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !releaseEnvVariables.has(name)))
 
 /**
  * The half-close encoder on `listenPort`, through `$HTTP_PROXY` to the Runner's decoder on `relayPort`. `encoder` is
@@ -887,6 +907,7 @@ const checkRunner =
     usesEnvironmentDocker = false,
     dockerConfig,
     runnerGitConfig,
+    clearsReleaseEnv,
     reaped = false
   }: CheckCall) =>
     Effect.scoped(
@@ -981,12 +1002,15 @@ const checkRunner =
             systemdScope === undefined ? undefined : { ...systemdScope, unit }
           )
 
+          const effectiveHostEnv =
+            clearsReleaseEnv === true && hostEnv !== undefined ? withoutReleaseEnv(hostEnv) : hostEnv
+
           return yield* asCheck(
             runProcess(argv, {
               cwd,
               extendEnv: false,
               env: {
-                ...hostEnv,
+                ...effectiveHostEnv,
                 ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir)),
                 ...placedDocker,
                 ...env,
@@ -3661,21 +3685,30 @@ const runApprovedCommand = <E, R>(
     yield* ready
     const startedAt = yield* Clock.currentTimeMillis
 
+    const isReleaseCommand = command.run === releaseCommandName
+
     const ran = yield* run(repositories?.hosts ?? [])({
       command: script,
       cwd,
       filesDir,
-      env: {
-        ...prepared.env,
-        ...env,
-        ...(command.platform === undefined ? undefined : { [buildPlatformVariable]: command.platform })
-      },
+      env: isReleaseCommand
+        ? {
+            ...withoutReleaseEnv(prepared.env),
+            ...env,
+            ...(command.release === undefined ? undefined : releaseCommandEnv(command.release))
+          }
+        : {
+            ...prepared.env,
+            ...env,
+            ...(command.platform === undefined ? undefined : { [buildPlatformVariable]: command.platform })
+          },
       // Reaped, as an Environment then gives back the files the command left.
       ...(command.platform === undefined
         ? undefined
         : { fileVariables: { [buildDigestsVariable]: buildDigestsFile }, reaped: true }),
       timeout: Duration.millis(timeoutMillis),
       ...registry,
+      ...(isReleaseCommand ? { clearsReleaseEnv: true } : undefined),
       ...(images === undefined ? undefined : { usesEnvironmentDocker: true }),
       ...(images?.push === undefined ? undefined : { dockerConfig: images.push.dockerConfig }),
       onOutput: chunk => sink.writeAll(chunk)
@@ -4227,6 +4260,74 @@ const buildAtRevision = (
     }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
+/** Why a `release` command could not start from the work unit it was given. */
+class ReleaseCommandRefused extends Data.TaggedError('ReleaseCommandRefused')<{ readonly message: string }> {}
+
+/**
+ * The `release` command as the proved revision itself has it, never from the base branch. It is `kitman.config.ts`-only
+ * (conventional task runners are ignored), pushes no Run branch change, and holds the Run to the constraints and
+ * network of its base branch's Profile.
+ */
+const releaseAtRevision = (
+  work: VerificationWorkUnit,
+  { branch: _branch, ...command }: CommandWork,
+  checkouts: RunCheckouts
+) =>
+  Effect.gen(function* () {
+    const { read, at } = yield* profileAtHeadOf(work, checkouts, work.revision, work.revision)
+    const base = yield* profileAtBaseWhere(work, checkouts)
+    const line = yield* releaseCommand(read)
+
+    const from = {
+      // The commit its Profile was read at, as a branch or tag can move meanwhile.
+      revision: at.revision ?? work.revision,
+      platform: profileAtHead(read, work.revision).platform,
+      constraints: profileAtHead(base.read, base.at.branch),
+      seeds: false
+    }
+
+    if (line === undefined) return { missing: true as const, ...from }
+
+    const release = command.release
+
+    if (release === undefined)
+      return yield* new ReleaseCommandRefused({
+        message: `\`${releaseCommandName}\` requires release metadata with \`tag\` and \`revision\``
+      })
+
+    const resolvedRevision = at.revision ?? work.revision
+
+    if (release.revision.toLowerCase() !== resolvedRevision.toLowerCase())
+      return yield* new ReleaseCommandRefused({
+        message: `\`${releaseCommandName}\` metadata revision ${release.revision} does not match checked-out revision ${resolvedRevision}`
+      })
+
+    const resolved = runnable(
+      {
+        ...command,
+        args: releaseCommandArgs(release),
+        release
+      },
+      line
+    )
+
+    // An unmerged or non-base revision may not choose the hosts it reaches.
+    const network = yield* approvedNetwork(work, checkouts, base.read)
+
+    return {
+      resolved,
+      network,
+      approved: undefined,
+      signOff: false,
+      ...from
+    }
+  }).pipe(
+    Effect.catchTags({
+      RepositoryConfigInvalid: error => Effect.succeed({ failed: error.message }),
+      ReleaseCommandRefused: error => Effect.succeed({ failed: error.message })
+    })
+  )
+
 /**
  * The `deploy` command as the released tag that supplies its script has it. It pushes no change, and holds the Run to no
  * constraints of that tag's Profile, which may be older than the base branch's.
@@ -4527,18 +4628,27 @@ export const verificationExecutor =
 
               if (misplaced !== undefined) return notStartedOutcome({ failed: misplaced })
 
+              if (work.command.run === releaseCommandName && released !== undefined)
+                return notStartedOutcome({
+                  failed: `\`${releaseCommandName}\` does not take \`released\` deploy metadata`
+                })
+
               const declared =
                 released !== undefined
                   ? yield* commandAtRelease(work, work.command, released, checkouts).pipe(
                       Effect.catch(notStarted(work.command.run))
                     )
-                  : buildsFor !== undefined
-                    ? yield* buildAtRevision(work, work.command, buildsFor, checkouts).pipe(
+                  : work.command.run === releaseCommandName
+                    ? yield* releaseAtRevision(work, work.command, checkouts).pipe(
                         Effect.catch(notStarted(work.command.run))
                       )
-                    : yield* commandAtBase(work, work.command, checkouts).pipe(
-                        Effect.catch(notStarted(work.command.run))
-                      )
+                    : buildsFor !== undefined
+                      ? yield* buildAtRevision(work, work.command, buildsFor, checkouts).pipe(
+                          Effect.catch(notStarted(work.command.run))
+                        )
+                      : yield* commandAtBase(work, work.command, checkouts).pipe(
+                          Effect.catch(notStarted(work.command.run))
+                        )
 
               if ('failed' in declared) return notStartedOutcome(declared)
 
@@ -4551,9 +4661,11 @@ export const verificationExecutor =
 
               const images = 'images' in declared ? declared.images : undefined
 
-              // A deploy stays a process of the Runner's user. Credentials for further repositories are swapped as Secrets are.
+              // A deploy or release stays a process of the Runner's user. Credentials for further repositories are swapped as Secrets are.
               const staysOutside =
-                work.command.run === deployCommandName || ('approved' in declared && declared.approved !== undefined)
+                work.command.run === deployCommandName ||
+                work.command.run === releaseCommandName ||
+                ('approved' in declared && declared.approved !== undefined)
 
               const place: ImageBuildPlace = staysOutside
                 ? undefined
@@ -4664,8 +4776,11 @@ export const verificationExecutor =
                     )
 
               const sandbox = opened ?? (yield* runnableSandbox(outsideEnvironment(chosen)))
-              // The API hands a full deploy command only to a Runner its Deploy Target names, or the Run owner's personal one.
-              const deploysAsOwner = input.runsDeployScripts === true && command.run === deployCommandName
+
+              // The API hands a full deploy or release command only to an authorized Runner or the Run owner's personal one.
+              const runsAsOwner =
+                input.runsDeployScripts === true &&
+                (command.run === deployCommandName || command.run === releaseCommandName)
 
               const run = (hosts: readonly string[]) =>
                 hostedRunner({ ...network, hosts: [...network.hosts, ...hosts] }, sandbox, declared.seeds)(head)
@@ -4675,7 +4790,7 @@ export const verificationExecutor =
                 command,
                 head,
                 opened === undefined ? (sandbox === undefined ? 'values' : 'for_proxy') : 'for_egress',
-                deploysAsOwner ? hosts => (call: CheckCall) => run(hosts)({ ...call, runnerGitConfig: true }) : run,
+                runsAsOwner ? hosts => (call: CheckCall) => run(hosts)({ ...call, runnerGitConfig: true }) : run,
                 input.runFiles,
                 revocations,
                 approved === undefined

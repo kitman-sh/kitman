@@ -8,6 +8,7 @@ import {
   testsNotRun,
   type AgentStepWorkUnit,
   type ProfileChecks,
+  type ProfileConstraints,
   type ResolvedChecks,
   type VerificationWorkUnit,
   type WorkUnitOutcome
@@ -2816,6 +2817,375 @@ describe('running a command', () => {
 
       expect(yield* branchHead(origin, 'kitman/run-1')).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('running commands.release at the proved revision', () => {
+  const releaseForge = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const seed = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-seed-' })
+    const origin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-origin-' })
+    const git = (...args: string[]) => runCommand('git', ['-C', seed, ...args])
+
+    const commit = (message: string) =>
+      Effect.gen(function* () {
+        yield* git('add', '--all')
+        yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', message)
+
+        return (yield* git('rev-parse', 'HEAD')).trim()
+      })
+
+    yield* git('init', '--initial-branch', 'main')
+    yield* fs.makeDirectory(`${seed}/.kitman`, { recursive: true })
+    yield* fs.writeFileString(
+      `${seed}/.kitman/release-v1`,
+      [
+        '#!/bin/sh',
+        'echo "source=rev"',
+        'echo "count=$#"',
+        'echo "arg1=$1"',
+        'echo "arg2=$2"',
+        'echo "tag=$KITMAN_RELEASE_TAG"',
+        'echo "version=$KITMAN_RELEASE_VERSION"',
+        'echo "rev=$KITMAN_RELEASE_REVISION"',
+        'if [ -z "${KITMAN_RELEASE_PREVIOUS_TAG+x}" ]; then echo "prev=<unset>"; else echo "prev=$KITMAN_RELEASE_PREVIOUS_TAG"; fi',
+        'echo "remote=$(git ls-remote --get-url https://gitlab.com/owner/name.git)"'
+      ].join('\n') + '\n'
+    )
+    yield* fs.chmod(`${seed}/.kitman/release-v1`, 0o755)
+    yield* fs.writeFileString(`${seed}/.kitman/release-main`, '#!/bin/sh\necho "source=main"\n')
+    yield* fs.chmod(`${seed}/.kitman/release-main`, 0o755)
+    yield* fs.writeFileString(
+      `${seed}/kitman.config.ts`,
+      repositoryConfig("{ commands: { release: '.kitman/release-v1' } }")
+    )
+    const revWithRelease = yield* commit('proved revision with release')
+
+    // Base branch later changes commands.release to a different script.
+    yield* fs.writeFileString(
+      `${seed}/kitman.config.ts`,
+      repositoryConfig("{ commands: { release: '.kitman/release-main' } }")
+    )
+    yield* commit('base updates release command')
+
+    // A separate revision with no kitman.config.ts, only a package.json release script.
+    yield* git('checkout', '--quiet', '--orphan', 'no-config')
+    yield* git('rm', '-rf', '--quiet', '.')
+    yield* fs.writeFileString(
+      `${seed}/package.json`,
+      encodeJsonStringSync({ name: 'conventional-only', scripts: { release: 'echo conventional-should-not-run' } })
+    )
+    const revWithoutConfig = yield* commit('no kitman config')
+
+    // A separate revision with kitman.config.ts but no commands.release.
+    yield* git('checkout', '--quiet', '--orphan', 'no-release')
+    yield* git('rm', '-rf', '--quiet', '.')
+    yield* fs.writeFileString(`${seed}/kitman.config.ts`, repositoryConfig('{}'))
+    const revWithoutRelease = yield* commit('config without release')
+
+    yield* git('checkout', '--quiet', 'main')
+    yield* runCommand('git', ['clone', '--bare', seed, origin])
+
+    return { origin, revWithRelease, revWithoutConfig, revWithoutRelease }
+  })
+
+  it.live('runs the script at work.revision with [tag, revision] args and KITMAN_RELEASE_* env, never from base', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { origin, revWithRelease } = yield* releaseForge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-replica-' })
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('no checks to look up')
+      })({
+        ...work(origin, revWithRelease),
+        stepKey: 'release',
+        checks: [],
+        command: {
+          run: 'release',
+          release: { tag: 'v1.2.3', revision: revWithRelease, previousTag: 'v1.2.2' },
+          env: { KITMAN_RELEASE_TAG: 'spoofed' }
+        }
+      })
+
+      expect(outcome.status).toBe('completed')
+      expect(outcome.evidence?.commanded?.status).toBe('exited')
+
+      const tail = outcome.evidence?.commanded?.status === 'exited' ? outcome.evidence.commanded.outputTail : ''
+
+      expect(tail).toContain('source=rev\n')
+      expect(tail).not.toContain('source=main')
+      expect(tail).toContain('count=2\n')
+      expect(tail).toContain('arg1=v1.2.3\n')
+      expect(tail).toContain(`arg2=${revWithRelease}\n`)
+      expect(tail).toContain('tag=v1.2.3\n')
+      expect(tail).toContain('version=1.2.3\n')
+      expect(tail).toContain(`rev=${revWithRelease}\n`)
+      expect(tail).toContain('prev=v1.2.2\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('strips no prefix when tag has none and omits KITMAN_RELEASE_PREVIOUS_TAG when absent', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { origin, revWithRelease } = yield* releaseForge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-replica-' })
+
+      vi.stubEnv('KITMAN_RELEASE_PREVIOUS_TAG', 'ambient-spoof')
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('no checks to look up')
+      })({
+        ...work(origin, revWithRelease),
+        stepKey: 'release',
+        checks: [],
+        command: {
+          run: 'release',
+          release: { tag: '1.2.3', revision: revWithRelease },
+          env: {
+            KITMAN_RELEASE_TAG: 'spoof-tag',
+            KITMAN_RELEASE_VERSION: 'spoof-version',
+            KITMAN_RELEASE_REVISION: 'spoof-revision',
+            KITMAN_RELEASE_PREVIOUS_TAG: 'spoof-prev'
+          }
+        }
+      })
+
+      const tail = outcome.evidence?.commanded?.status === 'exited' ? outcome.evidence.commanded.outputTail : ''
+
+      expect(tail).toContain('arg1=1.2.3\n')
+      expect(tail).toContain('tag=1.2.3\n')
+      expect(tail).toContain('version=1.2.3\n')
+      expect(tail).toContain(`rev=${revWithRelease}\n`)
+      expect(tail).toContain('prev=<unset>\n')
+    }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())), Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuses missing release metadata, mismatched revision, or released deploy metadata', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { origin, revWithRelease } = yield* releaseForge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-replica-' })
+      const otherRevision = 'f'.repeat(40)
+
+      const run = (command: NonNullable<VerificationWorkUnit['command']>) =>
+        verificationExecutor({
+          rootDir,
+          known: () => Effect.die('no checks to look up')
+        })({ ...work(origin, revWithRelease), stepKey: 'release', checks: [], command })
+
+      const missingMetadata = yield* run({ run: 'release' })
+
+      expect(missingMetadata.status).toBe('failed')
+      expect(missingMetadata.failureSummary).toContain('requires release metadata')
+
+      const mismatched = yield* run({
+        run: 'release',
+        release: { tag: 'v1.2.3', revision: otherRevision }
+      })
+
+      expect(mismatched.status).toBe('failed')
+      expect(mismatched.failureSummary).toContain('does not match checked-out revision')
+
+      const withReleased = yield* run({
+        run: 'release',
+        release: { tag: 'v1.2.3', revision: revWithRelease },
+        released: {
+          deployed: { tag: 'v1.2.3', revision: revWithRelease },
+          script: { tag: 'v1.2.3', revision: revWithRelease }
+        }
+      })
+
+      expect(withReleased.status).toBe('failed')
+      expect(withReleased.failureSummary).toContain('does not take `released` deploy metadata')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('passes tags with spaces, quotes, and shell metacharacters as a single argument', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { origin, revWithRelease } = yield* releaseForge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-replica-' })
+      const trickyTag = "v1.2.3 'a'; $(touch pwned)"
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('no checks to look up')
+      })({
+        ...work(origin, revWithRelease),
+        stepKey: 'release',
+        checks: [],
+        command: {
+          run: 'release',
+          release: { tag: trickyTag, revision: revWithRelease }
+        }
+      })
+
+      const tail = outcome.evidence?.commanded?.status === 'exited' ? outcome.evidence.commanded.outputTail : ''
+
+      expect(outcome.status).toBe('completed')
+      expect(tail).toContain('count=2\n')
+      expect(tail).toContain(`arg1=${trickyTag}\n`)
+      expect(tail).toContain(`tag=${trickyTag}\n`)
+      expect(yield* fs.exists(`${rootDir}/pwned`)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('holds release runs to base branch constraints and network rather than revision overrides', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const seed = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-policy-seed-' })
+      const origin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-policy-origin-' })
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-policy-replica-' })
+      const git = (...args: string[]) => runCommand('git', ['-C', seed, ...args])
+      const held: ProfileConstraints[] = []
+
+      yield* git('init', '--initial-branch', 'main')
+      yield* fs.makeDirectory(`${seed}/.kitman`, { recursive: true })
+      yield* fs.writeFileString(`${seed}/.kitman/release`, '#!/bin/sh\necho ok\n')
+      yield* fs.chmod(`${seed}/.kitman/release`, 0o755)
+      yield* fs.writeFileString(
+        `${seed}/kitman.config.ts`,
+        repositoryConfig(
+          "{ commands: { release: '.kitman/release' }, constraints: ['base constraint'], network: ['base.example.test'] }"
+        )
+      )
+      yield* git('add', '--all')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', 'base')
+
+      yield* fs.writeFileString(
+        `${seed}/kitman.config.ts`,
+        repositoryConfig(
+          "{ commands: { release: '.kitman/release' }, constraints: ['revision constraint'], network: ['rev.example.test'] }"
+        )
+      )
+      yield* git('add', '--all')
+      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', 'commit', '--quiet', '-m', 'rev')
+      const revSha = (yield* git('rev-parse', 'HEAD')).trim()
+
+      yield* git('branch', 'rev', revSha)
+      yield* git('reset', '--quiet', '--hard', 'HEAD~1')
+      yield* runCommand('git', ['clone', '--bare', seed, origin])
+
+      const srt = yield* recordingSrtStep(rootDir)
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('no checks to look up'),
+        holdConstraints: (_work, profile) =>
+          Effect.sync(() => {
+            held.push(profile)
+
+            return { added: [] }
+          }),
+        sandbox: srt.sandbox
+      })({
+        ...work(origin, revSha),
+        stepKey: 'release',
+        checks: [],
+        command: {
+          run: 'release',
+          release: { tag: 'v1.2.3', revision: revSha },
+          secrets: ['API_TOKEN'],
+          secretValues: { API_TOKEN: 'sekrit-value-123' },
+          secretDestinations: { API_TOKEN: apiTokenAt }
+        }
+      })
+
+      expect(outcome.status).toBe('completed')
+      expect(held.map(profile => profile.constraints)).toEqual([['base constraint']])
+
+      const settingsJson = encodeUnknownJsonStringSync(yield* srt.settings)
+
+      expect(settingsJson).toContain('base.example.test')
+      expect(settingsJson).not.toContain('rev.example.test')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('returns missing when commands.release is undeclared at work.revision or only in package.json', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { origin, revWithoutConfig, revWithoutRelease } = yield* releaseForge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-replica-' })
+
+      const fromNoConfig = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('no checks to look up')
+      })({
+        ...work(origin, revWithoutConfig),
+        stepKey: 'release',
+        checks: [],
+        command: { run: 'release', release: { tag: 'v1.2.3', revision: revWithoutConfig } }
+      })
+
+      expect(fromNoConfig).toMatchObject({ status: 'completed', evidence: { commanded: { status: 'missing' } } })
+
+      const fromNoRelease = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.die('no checks to look up')
+      })({
+        ...work(origin, revWithoutRelease),
+        stepKey: 'release',
+        checks: [],
+        command: { run: 'release', release: { tag: 'v1.2.3', revision: revWithoutRelease } }
+      })
+
+      expect(fromNoRelease).toMatchObject({ status: 'completed', evidence: { commanded: { status: 'missing' } } })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('stays outside vm Environments and passes runnerGitConfig when runsDeployScripts is true', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const here = yield* engineRunningHere()
+      const { origin, revWithRelease } = yield* releaseForge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-replica-' })
+      const config = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-release-gitconfig-' })}/config`
+      const roomBack: string[] = []
+      const startedIn: string[] = []
+
+      yield* fs.writeFileString(config, '[url "ssh://git@gitlab.com/"]\n\tinsteadOf = https://gitlab.com/\n')
+      vi.stubEnv('GIT_CONFIG_GLOBAL', config)
+
+      const runWith = (runsDeployScripts: boolean) =>
+        verificationExecutor({
+          rootDir,
+          known: () => Effect.die('no checks to look up'),
+          runsDeployScripts,
+          startsIn: (_work, backend) => Effect.sync(() => void startedIn.push(backend)),
+          sandbox: inVm(here.engine, undefined, {
+            room: {
+              reserve: () => Effect.die('commands.release must not reserve vm room'),
+              startsNone: id => Effect.sync(() => void roomBack.push(id))
+            }
+          })
+        })({
+          ...work(origin, revWithRelease),
+          stepKey: 'release',
+          checks: [],
+          command: { run: 'release', release: { tag: 'v1.2.3', revision: revWithRelease } }
+        })
+
+      const asOwner = yield* runWith(true)
+      const tailOwner = asOwner.evidence?.commanded?.status === 'exited' ? asOwner.evidence.commanded.outputTail : ''
+
+      expect(tailOwner).toContain('remote=ssh://git@gitlab.com/owner/name.git\n')
+      expect(startedIn).toEqual(['host'])
+      expect(roomBack).toEqual(['verification-1'])
+      expect(here.memory.ran).toEqual([])
+
+      const notOwner = yield* runWith(false)
+
+      const tailNotOwner =
+        notOwner.evidence?.commanded?.status === 'exited' ? notOwner.evidence.commanded.outputTail : ''
+
+      expect(tailNotOwner).toContain('remote=https://gitlab.com/owner/name.git\n')
+      expect(startedIn).toEqual(['host', 'host'])
+      expect(roomBack).toEqual(['verification-1', 'verification-1'])
+      expect(here.memory.ran).toEqual([])
+    }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())), Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
 

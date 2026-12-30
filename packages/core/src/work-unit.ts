@@ -14,6 +14,7 @@ import { AgentSandboxNetwork } from './agent-sandbox-policy'
 import { BlockedNetworkHost, NetworkHost } from './network-host'
 import { BlockedPolicies } from './policy'
 import { ProjectPlatform } from './project-platform'
+import { tagVersion } from './release'
 import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
@@ -173,6 +174,18 @@ export const buildPlatformVariable = 'KITMAN_BUILD_PLATFORM'
 
 /** The Repository Command a Deploy runs with the tag and previous tag as its arguments. */
 export const deployCommandName = 'deploy'
+
+/** The Repository Command a Release runs at the proved revision with the tag and revision as its arguments. */
+export const releaseCommandName = 'release'
+
+/** Environment variable names passed to the `release` Repository Command. */
+export const releaseTagVariable = 'KITMAN_RELEASE_TAG'
+
+export const releaseVersionVariable = 'KITMAN_RELEASE_VERSION'
+
+export const releaseRevisionVariable = 'KITMAN_RELEASE_REVISION'
+
+export const releasePreviousTagVariable = 'KITMAN_RELEASE_PREVIOUS_TAG'
 
 /** The Repository Command a base sync runs after a clean merge, with the target commit as its argument. */
 export const afterMergeCommandName = 'after-merge'
@@ -887,9 +900,35 @@ export const CommandLaunched = Schema.Struct({
 })
 
 /**
+ * Metadata for a `release` command: the release tag, the proved revision it runs at and publishes, and the previous
+ * release tag when known.
+ */
+export const ReleaseCommandSpec = Schema.Struct({
+  tag: ReleaseTag,
+  revision: FullCommitSha,
+  previousTag: Schema.optionalKey(ReleaseTag)
+})
+
+export type ReleaseCommandSpec = (typeof ReleaseCommandSpec)['Type']
+
+/** Positional arguments passed to the `release` Repository Command. */
+export const releaseCommandArgs = ({
+  tag,
+  revision
+}: Pick<ReleaseCommandSpec, 'tag' | 'revision'>): readonly [string, string] => [tag, revision]
+
+/** Environment variables passed to the `release` Repository Command; omits `KITMAN_RELEASE_PREVIOUS_TAG` when absent. */
+export const releaseCommandEnv = ({ tag, revision, previousTag }: ReleaseCommandSpec) => ({
+  [releaseTagVariable]: tag,
+  [releaseVersionVariable]: tagVersion(tag).version,
+  [releaseRevisionVariable]: revision,
+  ...(previousTag === undefined ? undefined : { [releasePreviousTagVariable]: previousTag })
+})
+
+/**
  * A command as a Runner is given it: its request, its Secrets' values and, for each, where its reference may be swapped
  * for its value. Its command line the Runner reads from the base branch's Repository Profile, and that of one with a
- * `platform` from the Profile at its revision.
+ * `platform` or `release` from the Profile at its revision.
  */
 export const CommandWork = Schema.Struct({
   ...CommandLaunched.fields,
@@ -899,6 +938,8 @@ export const CommandWork = Schema.Struct({
   findsOnly: Schema.optionalKey(Schema.Literal(true)),
   /** The `deploy` command to a target that names Runners comes from here, not the base branch. */
   released: Schema.optionalKey(ReleasedDeploy),
+  /** Metadata for the `release` command: the tag, proved revision, and previous tag when known. */
+  release: Schema.optionalKey(ReleaseCommandSpec),
   deploySecrets: Schema.optionalKey(DeploySecrets)
 })
 

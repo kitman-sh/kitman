@@ -181,7 +181,7 @@ export type RepositoryImageBuild = Exclude<RepositoryCommand, string> & {
   readonly emulate?: boolean
 }
 
-export const reservedCommandNames = ['setup', 'start', 'after-merge', 'deploy'] as const
+export const reservedCommandNames = ['setup', 'start', 'after-merge', 'deploy', 'release'] as const
 
 const namesWithOwnForm: ReadonlySet<string> = new Set([...reservedCommandNames, 'build'])
 
@@ -193,6 +193,7 @@ export const RepositoryCommands = Schema.StructWithRest(
     start: Schema.optionalKey(RepositoryStartCommand),
     'after-merge': Schema.optionalKey(RepositoryCommand),
     deploy: Schema.optionalKey(RepositoryDeployCommand),
+    release: Schema.optionalKey(RepositoryCommand),
     build: Schema.optionalKey(RepositoryBuildCommand)
   }),
   [Schema.Record(CommandName, RepositoryCommand)]
@@ -214,11 +215,14 @@ export const RepositoryAccess = Schema.Struct({
   access: FurtherRepository.fields.access,
   /** The name of the command in `commands`. */
   command: FurtherRepository.fields.command.check(
-    Schema.makeFilter(
-      name =>
+    Schema.makeFilter(name => {
+      if (name === 'release') return 'commands.release does not support further repositories yet; name another command'
+
+      return (
         !sharedCommandNames.has(name) ||
         `Kitman runs ${name} for agent Steps and checks, which get no further repository; name another command`
-    )
+      )
+    })
   )
 })
 
@@ -337,6 +341,7 @@ export interface RepositoryCommandsConfig {
   readonly start?: RepositoryStartCommand
   readonly 'after-merge'?: RepositoryCommand
   readonly deploy?: RepositoryDeployCommand
+  readonly release?: RepositoryCommand
   readonly build?: RepositoryCommand | RepositoryImageBuild
   readonly [name: string]:
     | RepositoryCommand

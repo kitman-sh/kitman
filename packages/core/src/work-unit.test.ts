@@ -3,6 +3,13 @@ import { describe, expect, test } from 'vitest'
 import {
   isTestFilesCommand,
   platformRefusal,
+  releaseCommandArgs,
+  releaseCommandEnv,
+  releaseCommandName,
+  releasePreviousTagVariable,
+  releaseRevisionVariable,
+  releaseTagVariable,
+  releaseVersionVariable,
   testFilesCheck,
   wholeCheck,
   WorkUnit,
@@ -134,5 +141,56 @@ describe('WorkUnit', () => {
     expect(failed({ restart: { reason: 'harness_error' } })).toBe(true)
     expect(failed({ harnessHold: { reason: 'harness_error' } })).toBe(false)
     expect(failed({ harnessHold: { reason: 'harness_error', scope: 'step' } })).toBe(false)
+  })
+
+  test('carries release command metadata and derives positional args and KITMAN_RELEASE_* env', () => {
+    const revision = 'b'.repeat(40)
+
+    expect(releaseCommandName).toBe('release')
+    expect(releaseCommandArgs({ tag: 'v1.2.3', revision })).toEqual(['v1.2.3', revision])
+    expect(releaseCommandEnv({ tag: 'v1.2.3', revision, previousTag: 'v1.2.2' })).toEqual({
+      [releaseTagVariable]: 'v1.2.3',
+      [releaseVersionVariable]: '1.2.3',
+      [releaseRevisionVariable]: revision,
+      [releasePreviousTagVariable]: 'v1.2.2'
+    })
+    expect(releaseCommandEnv({ tag: '1.2.3', revision })).toEqual({
+      [releaseTagVariable]: '1.2.3',
+      [releaseVersionVariable]: '1.2.3',
+      [releaseRevisionVariable]: revision
+    })
+    expect(releaseCommandEnv({ tag: 'pkg@1.2.3', revision })).toEqual({
+      [releaseTagVariable]: 'pkg@1.2.3',
+      [releaseVersionVariable]: '1.2.3',
+      [releaseRevisionVariable]: revision
+    })
+    expect(releaseCommandEnv({ tag: 'app-v1.2.3', revision })).toEqual({
+      [releaseTagVariable]: 'app-v1.2.3',
+      [releaseVersionVariable]: '1.2.3',
+      [releaseRevisionVariable]: revision
+    })
+    expect(releasePreviousTagVariable in releaseCommandEnv({ tag: '1.2.3', revision })).toBe(false)
+
+    expect(
+      guard(WorkUnit)({
+        ...workUnit,
+        checks: [],
+        command: { run: releaseCommandName, release: { tag: 'v1.2.3', revision, previousTag: 'v1.2.2' } }
+      })
+    ).toBe(true)
+    expect(
+      guard(WorkUnit)({
+        ...workUnit,
+        checks: [],
+        command: { run: releaseCommandName, release: { tag: 'v1.2.3' } }
+      })
+    ).toBe(false)
+    expect(
+      guard(WorkUnit)({
+        ...workUnit,
+        checks: [],
+        command: { run: releaseCommandName, release: { tag: 'v1.2.3', revision: 'abc1234' } }
+      })
+    ).toBe(false)
   })
 })
