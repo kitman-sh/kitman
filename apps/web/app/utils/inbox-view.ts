@@ -1,5 +1,6 @@
 import { missionCopy } from '~~/shared/types/mission-copy'
 import type { InboxItem, MyTeamsCard, Notification, Question, Runner } from '@kitman/core'
+import { changeDiscarded } from '@kitman/core/browser'
 import { pmInterruptionOf } from '@kitman/core/pm-interruption'
 import type { InboxChange } from './inbox-atoms'
 import { runStatus, type RunStatusRole } from './run-status'
@@ -318,7 +319,7 @@ const outcomeOfNotification = (notification: Notification): InboxOutcome => {
 
   switch (notification.kind) {
     case 'run_finished':
-      return 'succeeded'
+      return cause === changeDiscarded ? 'failed' : 'succeeded'
     case 'run_failed':
       return cause === 'canceled' ? 'canceled' : 'failed'
     case 'run_progress':

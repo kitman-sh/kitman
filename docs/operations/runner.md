@@ -813,7 +813,8 @@ once, and at least 4, since a first clone or an unreachable forge can keep one b
 take turns at its clone, and each keeps its place while it waits, so enough of them behind a slow first clone hold back
 another repository's until it ends. Neither its slots, CPU pressure nor `exclusive`
 work holds them back, and a Verification's `environment` does not count them as other work. Memory pressure, a
-low disk and an update hold them like the claims of its slots. Kitman leaves them out of the leases it counts against
+low disk and an update hold them like the claims of its slots. A `profileChange` Step, which reads the Repository Profile
+at two revisions, is taken by the same claim, from a Runner that also reports the `profileChange` capability. Kitman leaves both out of the leases it counts against
 `ioConcurrency` and out of the queue throughput that ages other work. A Runner without that capability takes them in its `io`
 slots.
 
@@ -1247,6 +1248,14 @@ each agent that asked; a parked one gets it as it goes on. Hosts that overlap co
 `docs.example.com`, or a host with and without a port. A Run has at most 10 such Questions open; Kitman refuses another
 with `too_many_network_host_questions`. Kitman answers `not_available` for a Step whose Runner did not report that it started in `vm`, and for one that may
 ask nobody.
+
+The answer "This repository" allows the host for the Run and starts an `allow-host` Run as the person who answered, which
+adds the host to `network` in the repository's `kitman.config.ts` and opens a ChangeRequest. Only Kitman starts that Loop.
+When an unsettled `allow-host` Run or an open ChangeRequest of one proposes the same host for the repository, the
+Question links that instead. Its `checked` Step has a Runner read the Repository Profile at the base branch and at the
+change: when the change does more than add the host, the Run deletes its branch, ends `refused` and tells the person what
+else it did. The answer is offered only for a Run on a repository where Kitman opens ChangeRequests, and where the Loop
+resolves.
 
 OpenCode offers these tools through its own Code Mode, so its session records one `execute` call and nothing of what
 the script in it calls until it ends. While that call runs, the Runner's heartbeat says whether the Step waits on a

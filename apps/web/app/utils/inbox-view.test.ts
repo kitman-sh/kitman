@@ -438,6 +438,7 @@ describe('Inbox view', () => {
 
       expect([
         outcomeOf({ kind: 'run_finished' }),
+        outcomeOf({ kind: 'run_finished', payload: { cause: 'discarded' } }),
         outcomeOf({ kind: 'run_failed', payload: { cause: 'failed' } }),
         outcomeOf({ kind: 'run_failed', payload: { cause: 'canceled' } }),
         outcomeOf({ kind: 'question_waiting' }, 'answer'),
@@ -462,6 +463,7 @@ describe('Inbox view', () => {
         outcomeOf({ kind: 'commented' }, 'retry')
       ]).toEqual([
         'succeeded',
+        'failed',
         'failed',
         'canceled',
         'needs_you',

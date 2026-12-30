@@ -544,6 +544,14 @@ export const CloseChangeRequestResult = Schema.Struct({
   head: Schema.optionalKey(Schema.String)
 })
 
+/** Drops the Run's own change: deletes its branch and tells its Delivery Owner `reason`. */
+export const DiscardBranchRequest = Schema.Struct({ reason: Schema.String })
+
+export const DiscardBranchResult = Schema.Struct({
+  /** False when the forge had no such branch. */
+  deleted: Schema.Boolean
+})
+
 /**
  * The pipeline of a ChangeRequest's head, or of a ref such as a release tag on the Run's repository. With `all`, the
  * ref's newest pipeline runs again in full, as a rollback redeploys an earlier tag; otherwise only its failed jobs do.
@@ -1480,6 +1488,15 @@ export const CloseChangeRequestStep = defineStep({
   double: () => Effect.succeed({ closed: true })
 })
 
+export const DiscardBranchStep = defineStep({
+  id: 'discardBranch',
+  kind: 'discard_branch',
+  capability: 'change_request',
+  request: DiscardBranchRequest,
+  result: DiscardBranchResult,
+  double: () => Effect.succeed({ deleted: true })
+})
+
 export const RerunPipelineStep = defineStep({
   id: 'rerunPipeline',
   kind: 'rerun_pipeline',
@@ -2402,6 +2419,7 @@ export const hostSteps = [
   EnqueueChangeRequestStep,
   ApproveChangeRequestStep,
   CloseChangeRequestStep,
+  DiscardBranchStep,
   RerunPipelineStep,
   ReportPipelineStep,
   ReleaseStep,
@@ -2600,6 +2618,12 @@ export const approveChangeRequest = (name: string, request: typeof ApproveChange
  * it once. Closing one already closed or merged succeeds with `closed: false`.
  */
 export const closeChangeRequest = CloseChangeRequestStep.step
+
+/**
+ * Drops the change the Run pushed: deletes the Run's own branch, and tells its Delivery Owner `reason` in place of the
+ * notice that the Run finished. Refused while a ChangeRequest from that branch is open.
+ */
+export const discardBranch = DiscardBranchStep.step
 
 /**
  * Waits for the ChangeRequest's next pipeline Event after `read`, on any head: a push moves the head, and only the new

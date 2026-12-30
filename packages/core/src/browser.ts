@@ -63,7 +63,7 @@ export { noWebSearchLine } from './policy'
 
 export { openNetworkIgnoredLine, privateHostsIgnoredLine, refusedNetworkHostText } from './network-host'
 
-export { writtenFromText } from './notification'
+export { changeDiscarded, writtenFromText } from './notification'
 
 export type {
   TeamSelectorItem,

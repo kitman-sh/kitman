@@ -46,12 +46,15 @@ In a virtual machine, a program that asks for another host over HTTP or HTTPS ge
 
 An agent in a virtual machine can ask for the host itself, and works on while it waits. You get a Question on its Run with the host and its reason:
 
-| Answer         | Who may give it                                               |
-| -------------- | ------------------------------------------------------------- |
-| This Run       | Whoever may answer the Run's Questions                        |
-| This Team      | Of those, a member of the Team, or a Workspace owner or admin |
-| This Workspace | Of those, a Workspace owner or admin                          |
-| Refuse         | Whoever may answer the Run's Questions                        |
+| Answer          | Who may give it                                               |
+| --------------- | ------------------------------------------------------------- |
+| This Run        | Whoever may answer the Run's Questions                        |
+| This repository | Whoever may answer the Run's Questions                        |
+| This Team       | Of those, a member of the Team, or a Workspace owner or admin |
+| This Workspace  | Of those, a Workspace owner or admin                          |
+| Refuse          | Whoever may answer the Run's Questions                        |
+
+**This repository** opens the host for this Run at once, and starts a small Loop, [Allow a host](/docs/loops/allow-host), that adds it to `network` in the repository's `kitman.config.ts` and opens a pull request. Later Runs may reach the host once a person merges it. If a pull request for that host is open already, you get a link to it instead. You see this answer only where Kitman can open a pull request.
 
 Only a person can answer, in a full-auto Team too. The host opens within seconds, and Kitman tells the agent. A host you refuse isn't asked for again in that Run.
 

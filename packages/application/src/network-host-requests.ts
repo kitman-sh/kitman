@@ -12,7 +12,7 @@ import { and, eq, isNotNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { lockEventWaits } from './event-waits'
-import { networkHostAnswers, refuseHost, thisRun } from './network-host-questions'
+import { networkHostAnswersIn, refuseHost, thisRun } from './network-host-questions'
 import { blockingLevelOf, effectiveNetworkHosts } from './network-host.store'
 import type { Transaction } from './program-journal'
 import { announceQuestionWithPmTurnIn } from './program-run/questions'
@@ -33,7 +33,8 @@ const askIn = (tx: Transaction, run: RunRow, attempt: Asker, { host, reason }: N
     const id = createId()
     const deferredName = `network-host/${id}`
     const requestedBy = run.triggerJson.metadata.requestedByUserId
-    const answers = networkHostAnswers(run)
+    const answers = yield* networkHostAnswersIn(tx, run)
+    const said = reason.trim().replace(/\s+/gu, ' ')
 
     const [stored] = yield* tx
       .insert(questions)
@@ -47,9 +48,10 @@ const askIn = (tx: Transaction, run: RunRow, attempt: Asker, { host, reason }: N
         deferredName,
         networkHost: host,
         networkHostStepAttemptIdsJson: [attempt.id],
+        networkHostReason: said,
         prompt: [
           `Step "${attempt.stepKey}" asks to reach ${host}, which its Environment may not. The agent works on meanwhile.`,
-          `Its reason: ${reason.trim().replace(/\s+/gu, ' ')}`,
+          `Its reason: ${said}`,
           'If its address is private, no answer here opens it: list it as private in the kitman.config.ts of the repository.'
         ].join('\n\n'),
         options: answers.map(({ answer }) => answer),

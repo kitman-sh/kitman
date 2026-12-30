@@ -285,6 +285,16 @@ const answered = computed(() => {
               <QuestionsPromptMarkdown :text="question.prompt" />
               <QuestionsSplitProposal v-if="question.split" :split="question.split" />
               <p v-if="answered !== undefined"><strong>Answered:</strong> {{ answered }}</p>
+              <p v-if="question.networkHostProposal" data-network-host-proposal>
+                Proposed for this repository by
+                <NuxtLink
+                  v-if="question.networkHostProposal.changeRequest"
+                  class="text-link hover:underline"
+                  :to="question.networkHostProposal.changeRequest.url"
+                  external
+                >an open ChangeRequest</NuxtLink>
+                <NuxtLink v-else class="text-link hover:underline" :to="`/runs/${encodeURIComponent(question.networkHostProposal.runId)}`">this Run</NuxtLink>.
+              </p>
             </template>
           </div>
         </div>

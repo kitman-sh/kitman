@@ -35,6 +35,7 @@ import {
   VersionsSpec,
   VerifyTier,
   CompareSpec,
+  ProfileChangeSpec,
   TrainSpec,
   CommandSpec,
   ProfileChecks,
@@ -652,6 +653,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       versions: Schema.optionalKey(VersionsSpec),
       /** Compares two revisions' histories, in place of checks. */
       compare: Schema.optionalKey(CompareSpec),
+      /** Reads how the Repository Profile differs between two revisions, in place of checks. */
+      profileChange: Schema.optionalKey(ProfileChangeSpec),
       /** Heads to merge onto the target and push as one train branch, in place of checks. */
       train: Schema.optionalKey(TrainSpec),
       /** One of the repository's commands to run, in place of checks. */

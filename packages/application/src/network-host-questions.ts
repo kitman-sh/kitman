@@ -1,4 +1,4 @@
-import type { NetworkHostScope } from '@kitman/core'
+import type { NetworkHostProposal, NetworkHostScope } from '@kitman/core'
 import { members, type questions, runs } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -9,6 +9,7 @@ import {
   effectiveNetworkHosts,
   requireNetworkHostsChangeable
 } from './network-host.store'
+import { proposeNetworkHostIn, proposesNetworkHostsIn } from './network-host-proposals'
 import type { Transaction } from './program-journal'
 import { requireRunResponder } from './run-responder'
 import { steerAnswer } from './steering'
@@ -20,9 +21,13 @@ type NetworkHostLevel = {
   readonly description: string
   /** Whose hosts the answer adds to; undefined where the Run has no such level. */
   readonly scopeOf: (run: RunRow) => NetworkHostScope | undefined
+  /** It also proposes the host for the Run's repository, so it is offered only where that can be. */
+  readonly proposes?: true
 }
 
 export const thisRun = 'This Run'
+
+const thisRepository = 'This repository'
 
 export const refuseHost = 'Refuse'
 
@@ -31,6 +36,13 @@ const levels: readonly NetworkHostLevel[] = [
     answer: thisRun,
     description: 'Until it settles, for it and its Child Runs.',
     scopeOf: run => ({ runId: run.id })
+  },
+  {
+    answer: thisRepository,
+    description:
+      'For this Run at once. For later Runs, a ChangeRequest adds it to `network` in kitman.config.ts, and it counts once a person merges that.',
+    scopeOf: run => ({ runId: run.id }),
+    proposes: true
   },
   {
     answer: 'This Team',
@@ -47,12 +59,13 @@ const levels: readonly NetworkHostLevel[] = [
 ]
 
 /** The answers a Question about a host of the Run offers, each with what it does. */
-export const networkHostAnswers = (run: RunRow) => [
-  ...levels.flatMap(({ answer, description, scopeOf }) =>
-    scopeOf(run) === undefined ? [] : [{ answer, description }]
-  ),
-  { answer: refuseHost, description: 'The agent goes on without it, and cannot ask for it again in this Run.' }
-]
+export const networkHostAnswersIn = (tx: Transaction, run: RunRow) =>
+  Effect.map(proposesNetworkHostsIn(tx, run), proposable => [
+    ...levels.flatMap(({ answer, description, scopeOf, proposes }) =>
+      scopeOf(run) === undefined || (proposes === true && !proposable) ? [] : [{ answer, description }]
+    ),
+    { answer: refuseHost, description: 'The agent goes on without it, and cannot ask for it again in this Run.' }
+  ])
 
 /** The person who answers, with their role in the Workspace. */
 const responderIn = (tx: Transaction, workspaceId: string, person: string) =>
@@ -69,14 +82,20 @@ const responderIn = (tx: Transaction, workspaceId: string, person: string) =>
     return { actorType: 'human' as const, actorId: person, userId: person, workspaceRole: membership.role }
   })
 
+const allowedFor = (answer: string) =>
+  answer === thisRepository
+    ? 'this Run, and a ChangeRequest proposes it for this repository, so do not add it to kitman.config.ts yourself'
+    : answer.replace('This', 'this')
+
 const toldAgent = (host: string, answer: string) =>
   answer === refuseHost
     ? `A person refused ${host} for this Run. Go on without it, and do not ask for it again.`
-    : `A person allowed ${host} for ${answer.replace('This', 'this')}. Your next connections to it go through, within a few seconds, unless its address is private: only the kitman.config.ts of the repository opens such a host.`
+    : `A person allowed ${host} for ${allowedFor(answer)}. Your next connections to it go through, within a few seconds, unless its address is private: only the kitman.config.ts of the repository opens such a host.`
 
 /**
  * Does what a person's answer to a Question about a host says, on its locked Run: adds the host at the level it names,
- * if that person may, and tells each agent that asked.
+ * if that person may, proposes it for the repository where the answer says so, and tells each agent that asked. Gives
+ * what proposes it.
  */
 export const allowThroughQuestionIn = (
   tx: Transaction,
@@ -97,8 +116,11 @@ export const allowThroughQuestionIn = (
     const actor = yield* responderIn(tx, workspaceId, answer.answeredByUserId)
     yield* requireRunResponder(tx, { workspaceId, runId, actor }, 'network hosts')
 
+    let proposal: NetworkHostProposal | undefined
+
     if (answer.value !== refuseHost) {
-      const scope = levels.find(level => level.answer === answer.value)?.scopeOf(run)
+      const chosen = levels.find(level => level.answer === answer.value)
+      const scope = chosen?.scopeOf(run)
 
       if (scope === undefined)
         return yield* new ApplicationError('answer_not_offered', `${answer.value} is no level of this Run`)
@@ -116,9 +138,17 @@ export const allowThroughQuestionIn = (
         )
 
       yield* addNetworkHostIn(tx, change, now)
+
+      if (chosen?.proposes === true)
+        proposal = yield* proposeNetworkHostIn(tx, {
+          run,
+          host,
+          reason: question.networkHostReason ?? '',
+          approver: actor.userId
+        })
     }
 
-    if (run.status !== 'running') return
+    if (run.status !== 'running') return proposal
 
     yield* steerAnswer(tx, {
       runId,
@@ -128,4 +158,6 @@ export const allowThroughQuestionIn = (
       idempotencyKey: `network-host:${question.id}`,
       now
     })
+
+    return proposal
   })

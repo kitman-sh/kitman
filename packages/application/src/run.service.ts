@@ -340,6 +340,7 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
           split: row.splitJson
         }),
     ...(row.deployFilesQuestionJson === null ? undefined : { deployFiles: row.deployFilesQuestionJson }),
+    ...(row.networkHostProposalJson === null ? undefined : { networkHostProposal: row.networkHostProposalJson }),
     ...(row.humanOnly ? { humanOnly: true } : undefined),
     ...(row.refusedOperation === null ? undefined : { refusedOperation: row.refusedOperation }),
     responderPolicy: row.responderPolicyJson,

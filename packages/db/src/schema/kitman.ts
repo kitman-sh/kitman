@@ -81,6 +81,7 @@ import type {
   Question,
   RepoBindingCredentialRef,
   RepoBindingProvider,
+  NetworkHostProposal,
   NotificationKind,
   NotificationPayload,
   PairingProgress,
@@ -2915,6 +2916,10 @@ export const questions = pgTable(
     networkHost: text('network_host'),
     /** The attempts that asked for `network_host`, which work on meanwhile and are each told the answer. */
     networkHostStepAttemptIdsJson: jsonb('network_host_step_attempt_ids_json').$type<readonly string[]>(),
+    /** Why the agent asked for `network_host`, which a ChangeRequest that adds it says. */
+    networkHostReason: text('network_host_reason'),
+    /** What proposes `network_host` for the repository since its answer, which that answer started or found. */
+    networkHostProposalJson: jsonb('network_host_proposal_json').$type<NetworkHostProposal>(),
     pmMissionId: text('pm_mission_id'),
     /** The target date of `pmMissionId` a PM's deadline Question is about; with `freeText` a later date answers it too. */
     pmTargetDate: date('pm_target_date', { mode: 'string' }),

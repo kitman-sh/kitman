@@ -2091,6 +2091,7 @@ export const RunnerServiceLive = Layer.effect(
           deploys,
           readsVersions,
           compares,
+          readsProfileChanges,
           runsCommands,
           readsProfiles
         } = yield* claimantOf(runnerRow, undefined)
@@ -2104,6 +2105,7 @@ export const RunnerServiceLive = Layer.effect(
           deploys &&
           readsVersions &&
           compares &&
+          readsProfileChanges &&
           runsCommands &&
           readsProfiles
         )
@@ -2118,6 +2120,7 @@ export const RunnerServiceLive = Layer.effect(
           deploys,
           readsVersions,
           compares,
+          readsProfileChanges,
           runsCommands,
           readsProfiles,
           now
@@ -2860,6 +2863,7 @@ export const RunnerServiceLive = Layer.effect(
             }),
         ...(verification.versionsJson === null ? undefined : { versions: verification.versionsJson }),
         ...(verification.compareJson === null ? undefined : { compare: verification.compareJson }),
+        ...(verification.profileChangeJson === null ? undefined : { profileChange: verification.profileChangeJson }),
         ...(verification.trainJson === null ? undefined : { train: verification.trainJson }),
         ...(verification.heldWorkJson === null ? undefined : { heldWork: verification.heldWorkJson }),
         resourceClass: unit.resourceClass
@@ -3193,7 +3197,10 @@ export const RunnerServiceLive = Layer.effect(
           },
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
-          /** Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart. */
+          /**
+           * Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart, and
+           * a `profileChange` with it.
+           */
           slotsResolve: runner.capabilities.resolve === true && runner.capabilities.resolveBesideSlots !== true,
           deploys: runner.capabilities.deploy === true,
           deploysBesideSlots: runner.capabilities.unnamedDeployBesideSlots === true,
@@ -3201,6 +3208,9 @@ export const RunnerServiceLive = Layer.effect(
             runner.capabilities.deployFromRelease === true && runner.capabilities.deploySecrets === true,
           readsVersions: runner.capabilities.versions === true,
           compares: runner.capabilities.compare === true,
+          readsProfileChanges: runner.capabilities.profileChange === true,
+          slotsReadProfileChanges:
+            runner.capabilities.profileChange === true && runner.capabilities.resolveBesideSlots !== true,
           runsCommands: runner.capabilities.command === true,
           readsProfiles: runner.capabilities.profile === true,
           inEnvironments: environmentWorkOf({
@@ -5324,6 +5334,8 @@ export const RunnerServiceLive = Layer.effect(
             deploysToNamedTargets,
             readsVersions,
             compares,
+            readsProfileChanges: canReadProfileChanges,
+            slotsReadProfileChanges,
             runsCommands,
             readsProfiles,
             inEnvironments
@@ -5340,6 +5352,7 @@ export const RunnerServiceLive = Layer.effect(
           if (unnamedDeployOnly && !deploysBesideSlots) return {}
 
           const resolves = resolveOnly ? canResolve : slotsResolve
+          const readsProfileChanges = resolveOnly ? canReadProfileChanges : slotsReadProfileChanges
 
           if (programs !== undefined) {
             const claimant = {
@@ -5443,6 +5456,7 @@ export const RunnerServiceLive = Layer.effect(
                 deploysBesideSlots,
                 readsVersions,
                 compares,
+                readsProfileChanges,
                 runsCommands,
                 readsProfiles
               })
@@ -5466,6 +5480,7 @@ export const RunnerServiceLive = Layer.effect(
               deploysBesideSlots,
               readsVersions,
               compares,
+              readsProfileChanges,
               runsCommands,
               readsProfiles
             }
@@ -5554,6 +5569,7 @@ export const RunnerServiceLive = Layer.effect(
                   deploysBesideSlots,
                   readsVersions,
                   compares,
+                  slotsReadProfileChanges,
                   runsCommands,
                   readsProfiles
                 }) => ({
@@ -5565,6 +5581,7 @@ export const RunnerServiceLive = Layer.effect(
                   deploysBesideSlots,
                   readsVersions,
                   compares,
+                  readsProfileChanges: slotsReadProfileChanges,
                   runsCommands,
                   readsProfiles,
                   runnerId: runner.id

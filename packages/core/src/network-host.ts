@@ -198,6 +198,14 @@ export const NetworkHostRequest = Schema.Struct({
 
 export type NetworkHostRequest = (typeof NetworkHostRequest)['Type']
 
+/** What proposes a host for a repository: the Run that adds it to `kitman.config.ts`, and its ChangeRequest once open. */
+export const NetworkHostProposal = Schema.Struct({
+  runId: Id,
+  changeRequest: Schema.optionalKey(Schema.Struct({ id: Id, url: Schema.String }))
+})
+
+export type NetworkHostProposal = (typeof NetworkHostProposal)['Type']
+
 /** What an agent's ask for a host comes to, told at once. */
 export const NetworkHostRequested = Schema.Union([
   Schema.Struct({

@@ -549,6 +549,13 @@ export const ForgeWritesLive = Layer.effect(
             describe: ({ number }) => Effect.map(client.changeRequest(number), request => request?.body ?? ''),
             rerunAt: ({ ref, all }) => (all === true ? client.runAgainAt(ref) : client.rerunAt(ref)),
             branchHead: ({ branch }) => forge.readBranch(branch),
+            deleteBranch: ({ branch }) =>
+              Effect.gen(function* () {
+                if ((yield* forge.readBranch(branch)) === null) return false
+                yield* client.deleteBranch(branch)
+
+                return true
+              }),
             parents: ({ revision }) => client.commitParents(revision),
             contains: ({ revision, ancestor }) =>
               revision.toLowerCase() === ancestor.toLowerCase()
