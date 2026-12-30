@@ -1,4 +1,5 @@
 import * as BunHttpServer from '@effect/platform-bun/BunHttpServer'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -71,8 +72,8 @@ const eventsOf = (id: number, call: ClaudeCall | undefined) => {
 
 /**
  * A server on this machine that speaks Anthropic's Messages API and has Claude Code make `calls`, one a turn, and then
- * end its turn. `before` runs before the call of its number is given. `outputs` has what each call so far came to, and
- * `reported` the tokens of every message it gave an agent.
+ * end its turn. `before` runs before the call of its number is given. `outputs` has what each call so far came to,
+ * `conversation` all the agent last sent, and `reported` the tokens of every message it gave an agent.
  */
 export const fakeClaudeModel = Effect.fnUntraced(function* (
   calls: readonly ClaudeCall[],
@@ -98,6 +99,7 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
   } = {}
 ) {
   let outputs: readonly string[] = []
+  let conversation = ''
   let answered = 0
   const reported = { input: 0, output: 0, cached: 0 }
 
@@ -137,6 +139,8 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
 
     if (helper === undefined && results.length > outputs.length) outputs = results
 
+    if (tools.length > 0 && helper === undefined) conversation = encodeUnknownJsonStringSync(messages)
+
     if (isAgent && helper === undefined) yield* before(at)
 
     answered += 1
@@ -163,5 +167,10 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
 
   if (!('port' in address)) return yield* Effect.die('The model server has no port')
 
-  return { port: address.port, outputs: () => outputs, reported: () => ({ ...reported }) }
+  return {
+    port: address.port,
+    outputs: () => outputs,
+    conversation: () => conversation,
+    reported: () => ({ ...reported })
+  }
 })

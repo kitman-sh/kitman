@@ -43,7 +43,13 @@ import { engineFiles } from './environment/engine-files'
 import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
 import type { StepEnvironments } from './environment/step-environment'
 import { harnessAdapter } from './harness-adapters'
-import { herdrCoreAgentBackendLayer, paneSettleMs, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
+import {
+  herdrCoreAgentBackendLayer,
+  isAtWork,
+  paneSettleMs,
+  promptAsked,
+  withMiseTrust
+} from './herdr-core-agent-backend'
 import { StepProcesses, stepProcessEnvironment, stepProcessesLayer } from './step-processes'
 import {
   verifyQueueProxiedVariable,
@@ -4516,4 +4522,16 @@ describe('the wrapper that trusts the workspace’s mise config', () => {
       expect(yield* trustedWith(undefined)).toBe('/runner/runs/a')
     })
   )
+})
+
+describe('an agent whose Runner restarted', () => {
+  it.each([
+    { name: 'works on its first turn', state: 'live', status: { state: 'working' }, turn: 0, is: true },
+    { name: 'waits after a turn', state: 'live', status: { state: 'idle' }, turn: 1, is: true },
+    { name: 'was not given its brief yet', state: 'live', status: { state: 'idle' }, turn: 0, is: false },
+    { name: 'has not said anything yet', state: 'live', status: null, turn: 0, is: false },
+    { name: 'has ended', state: 'exited', status: { state: 'idle' }, turn: 1, is: false }
+  ] as const)('is at work in its terminal: $is, when it $name', ({ is, ...terminal }) => {
+    expect(isAtWork(terminal)).toBe(is)
+  })
 })

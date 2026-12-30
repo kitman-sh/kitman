@@ -6,12 +6,19 @@ import type { EngineValue } from './engine'
 import type { EngineFiles } from './engine-files'
 import { copySessions } from './step-sessions'
 
-/** What the attempt that carries on in a parked Environment cannot see there itself. */
+/** What the attempt that carries on in a kept Environment cannot see there itself. */
 const ParkedNote = Schema.Struct({
   /** The Harness's session, which the next attempt resumes. */
   sessionId: Schema.String,
   /** The commit the Step's workspace was checked out at, and the files the agent began with; none without a repository. */
-  checkout: Schema.optionalKey(Schema.Struct({ revision: Schema.String, tree: Schema.String })),
+  checkout: Schema.optionalKey(
+    Schema.Struct({
+      revision: Schema.String,
+      tree: Schema.String,
+      /** The merge target's commit that was merged into it before the agent began. */
+      merged: Schema.optionalKey(Schema.String)
+    })
+  ),
   /** The home directory of its user. */
   home: Schema.String,
   /** The Harness's and `kitman`'s programs, and what they need, which the Environment keeps at their versions. */
@@ -38,17 +45,18 @@ export const noteForParking = ({ engine, environments }: Kept, environment: stri
   })
 
 /**
- * Resumes the Environment an attempt's Step was parked in, which stays parked until the attempt's agent starts in it.
- * Undefined when it is gone, so the Step starts over.
+ * Gives the Environment an attempt's Step was left in: resumed where it was parked, which it stays until the attempt's
+ * agent starts in it, and as it is where its agent works on. Undefined when it is gone, so the Step starts over.
  */
 export const parkedStep = (
   { engine, environments, files }: Kept & { readonly files: EngineFiles },
   attemptId: string
 ) =>
   Effect.gen(function* () {
-    const environment = yield* environments.resumed(attemptId)
+    const resumed = yield* environments.resumed(attemptId)
 
-    if (environment === undefined) return undefined
+    if (resumed === undefined) return undefined
+    const { id: environment, isWorking } = resumed
 
     const discard = (reason: string) =>
       Effect.andThen(
@@ -76,6 +84,8 @@ export const parkedStep = (
     return {
       ...note,
       environment,
+      /** Whether its agent was left at work in it, rather than stopped to wait on a person. */
+      isWorking,
       /** Copies the Harness's sessions to `home` of this machine. */
       copySessions: (home: string) => lost(copySessions({ files, environment, guestHome: note.home, home })),
       /** Deletes it, so that the Step starts over. */

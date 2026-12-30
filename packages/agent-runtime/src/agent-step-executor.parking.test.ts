@@ -1,6 +1,9 @@
-import type { AgentStepWorkUnit } from '@kitman/core'
+import type { AgentStepWorkUnit, TranscriptAppendEntry } from '@kitman/core'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import { describe, expect, it } from '@effect/vitest'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import type { AgentStepRun, CheckpointTree, PlacedSession, StepCheckpoints, StepSession } from './agent-step-executor'
 import {
@@ -90,6 +93,7 @@ const treeAt = (origin: string, revision = 'HEAD') =>
 /** The Environment a Step was parked in, with its session, for the checkout `from` of another machine. */
 const kept = (checkout: ParkedStep['checkout'], discarded: string[]): ParkedStep => ({
   environment: 'environment-1',
+  isWorking: false,
   sessionId: 'session-1',
   ...(checkout === undefined ? undefined : { checkout }),
   home: '/root',
@@ -317,6 +321,124 @@ describe.concurrent('a Step in an Environment that waits on a person', () => {
 
       expect(error).toBe(unread)
       expect(discarded).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+})
+
+describe.concurrent('a Step whose agent its Runner left at work in an Environment', () => {
+  const atWork = (checkout: ParkedStep['checkout'], discarded: string[]): ParkedStep => ({
+    ...kept(checkout, discarded),
+    isWorking: true
+  })
+
+  it.live('goes on in the same session, with what people sent it, though the shared branch it began from moved', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      yield* committed(origin, 'work', { 'WORK.md': 'of an earlier Step\n' })
+      const revision = (yield* runCommand('git', ['-C', origin, 'rev-parse', 'work'])).trim()
+      const checkout = { revision, tree: yield* treeAt(origin, 'work') }
+      const discarded: string[] = []
+      const shared = { branch: 'work', baseRevision: 'main', runBaseRevision: 'origin/work', steers: ['Keep the name'] }
+
+      yield* runCommand('git', ['-C', origin, 'update-ref', 'refs/heads/work', 'main'])
+
+      const { session, files } = yield* answered(origin, atWork(checkout, discarded), shared)
+
+      expect(discarded).toEqual([])
+      expect(session).toMatchObject({
+        id: 'session-1',
+        parkedIn: { environment: 'environment-1' },
+        steers: ['Keep the name']
+      })
+      expect(files).toContain('WORK.md')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('starts over from its base in a new Environment once its own cannot be used', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      const revision = (yield* runCommand('git', ['-C', origin, 'rev-parse', 'HEAD'])).trim()
+      const discarded: string[] = []
+      let isGone = false
+
+      const { outcome, session } = yield* answered(origin, {
+        ...atWork({ revision, tree: yield* treeAt(origin) }, discarded),
+        get isWorking() {
+          return !isGone
+        },
+        copySessions: () => Effect.sync(() => void (isGone = true))
+      })
+
+      expect(outcome).toMatchObject({ status: 'completed' })
+      expect(discarded.length).toBeGreaterThan(0)
+      expect(session?.id).not.toBe('session-1')
+      expect(session).not.toHaveProperty('parkedIn')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('has each entry of its Transcript once, with what the agent did while no Runner was there', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      const places = yield* directories
+      const revision = (yield* runCommand('git', ['-C', origin, 'rev-parse', 'HEAD'])).trim()
+      const entries: TranscriptAppendEntry[] = []
+      let isLeft = true
+
+      const says = (text: string) =>
+        `${encodeJsonStringSync({ type: 'assistant', message: { content: [{ type: 'text', text }] } })}\n`
+
+      const attempt = (
+        overrides: Partial<AgentStepWorkUnit>,
+        parkedStep: ParkedStep | undefined,
+        runAgent: AgentStepRun
+      ) =>
+        agentStepExecutor({
+          ...places,
+          sandbox: 'vm',
+          parkedStep: () => Effect.succeed(parkedStep),
+          leftAtWork: () => isLeft,
+          heartbeat: () => Effect.succeed(submitted),
+          transcripts: (_work, appended) => Effect.sync(() => void entries.push(...appended)),
+          runAgent
+        })(claudeWork(origin, overrides))
+
+      const given = yield* Deferred.make<PlacedSession>()
+
+      const running = yield* Effect.forkChild(
+        attempt({}, undefined, (_work, _worktree, session, _steered, _refused, launched) =>
+          Effect.gen(function* () {
+            yield* writeSession(`${session.configDir}/home`, session.id, says('before'))
+            yield* launched ?? Effect.void
+            yield* Deferred.succeed(given, session)
+
+            return yield* Effect.never
+          }).pipe(Effect.orDie)
+        )
+      )
+
+      const { id } = yield* Deferred.await(given)
+      yield* Fiber.interrupt(running)
+
+      const texts = () => entries.flatMap(({ event }) => (event.kind === 'message' ? [event.text] : []))
+      expect(texts()).toEqual(['before'])
+      isLeft = false
+
+      yield* attempt(
+        { transcriptSequence: Math.max(...entries.map(({ sequence }) => sequence)) },
+        {
+          ...atWork({ revision, tree: yield* treeAt(origin) }, []),
+          sessionId: id,
+          copySessions: home => Effect.orDie(writeSession(home, id, `${says('before')}${says('alone')}`))
+        },
+        () => Effect.succeed({ status: 'finished' as const })
+      )
+
+      expect(texts()).toEqual(['before', 'alone'])
+      expect(entries.map(({ sequence }) => sequence)).toEqual(entries.map((_, index) => index + 1))
+      expect(entries.flatMap(({ event }) => (event.kind === 'lifecycle' ? [event.state] : []))).toEqual([
+        'started',
+        'finished'
+      ])
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 })

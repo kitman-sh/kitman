@@ -32,18 +32,17 @@ import { downloads } from './engine-downloads.test-support'
 import {
   dockerObstacle,
   EngineFilesUnderTest,
-  images,
   kitmanImage,
   Machines,
   realEngineTests
 } from './environments.test-support'
 import { type ClaudeCall, fakeClaudeModel } from './fake-claude-model.test-support'
 import { compiledKitman, keptDownloads } from './harnesses.test-support'
+import { loopbackAddress, modelHost, onHttpsPort } from './model-host.test-support'
 import { RunnerEgressProblem } from './runner-egress'
 import { OpenRunnerEngine } from './runner-engine'
 import { fakeKitman, idleRunnerRpc, srtHost, storeRunnerCredentialAt, withSettings } from './runner-start.test-support'
 import { OpenHerdrCore } from './runner-startup'
-import { pullImage } from './shared-images.test-support'
 import { cliTest, withFetch } from './test-support'
 import { freePort } from './user-unit'
 
@@ -51,41 +50,9 @@ const noFiles = Effect.fail(new RunnerRpcError({ code: 'refused', message: 'no f
 
 const runnerId = 'runner-1'
 
-const modelHost = 'api.anthropic.com'
-
 const key = 'sk-ant-api03-planted-key-of-the-runner'
 
 const token = 'planted-token-of-the-team-91c4'
-
-/** Forwards `address`:443 to `port` of this machine; Docker's root may listen there, and this process may not. */
-const onHttpsPort = (address: string, port: number) =>
-  Effect.gen(function* () {
-    const name = `kitman-test-https-${SecureRandom.uuidV4Unsafe().slice(0, 8)}`
-    yield* pullImage(images.alpine)
-    yield* Effect.acquireRelease(
-      runCommand('docker', [
-        'run',
-        '--detach',
-        '--rm',
-        '--network',
-        'host',
-        '--name',
-        name,
-        images.alpine,
-        'nc',
-        '-lk',
-        '-s',
-        address,
-        '-p',
-        '443',
-        '-e',
-        'nc',
-        '127.0.0.1',
-        String(port)
-      ]),
-      () => Effect.ignore(runCommand('docker', ['rm', '--force', name]))
-    )
-  })
 
 /**
  * Has `kitman runner start`, set to `vm` and with `ANTHROPIC_API_KEY`, claim one Claude Code Step from a Kitman that is
@@ -117,7 +84,7 @@ const claimedStep = Effect.fnUntraced(function* (
     fencingToken: work.lease.fencingToken
   })
 
-  const stepKitman = fakeStepKitman(stepCredential)
+  const stepKitman = fakeStepKitman(() => stepCredential)
   const tokens: (string | undefined)[] = []
 
   const kitmanPort = yield* Effect.flatMap(
@@ -150,8 +117,7 @@ const claimedStep = Effect.fnUntraced(function* (
 
         const egressFiles = egressFilesIn(`${dataDir}/egress`)
         yield* fs.makeDirectory(egressFiles.directory, { recursive: true })
-        // Not this machine's usual one, where something else may listen on 443.
-        const modelAddress = `127.${[...SecureRandom.randomBytesUnsafe(3)].map(byte => 1 + (byte % 254)).join('.')}`
+        const modelAddress = yield* loopbackAddress
 
         yield* startEgress({
           files: egressFiles,

@@ -29,7 +29,8 @@ import {
   unclaimedEnvironmentsOf,
   type StepQuestion,
   TranscriptStoreLive,
-  WorkspaceStorage
+  WorkspaceStorage,
+  sendSteer
 } from '@kitman/application'
 import { newTestKey } from '@kitman/application/secret-keyring-fixture'
 import {
@@ -58,7 +59,10 @@ import {
   runCommand,
   verificationExecutor
 } from '@kitman/agent-runtime'
-import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
+import { makeCheckEnvironments } from '@kitman/agent-runtime/check-environments'
+import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
+import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
   agents,
@@ -119,6 +123,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core/errors'
 import * as Cause from 'effect/Cause'
 import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Context from 'effect/Context'
 import * as Duration from 'effect/Duration'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
@@ -6981,6 +6986,201 @@ contract('Runner RPC group against Postgres', () => {
         expect(resumed.resumeNotes).toEqual([
           'Your last question to the person: Which identity provider?\n\nThe answer, which your `ask` call may not have returned: Okta'
         ])
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    'gives a Step left at work back to its Runner as it was, with the steers sent while that was away',
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-left-at-work`)
+
+        const { stepAttemptId } = yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            yield* (yield* Db)
+              .update(runners)
+              .set({ capabilitiesJson: { ...capabilities, harnesses: ['pi'], defaultHarness: 'pi' } })
+              .where(eq(runners.id, mine.runner.runnerId))
+
+            const started = yield* store.startAgentStep(mine.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Build it',
+              outputSchema: { type: 'object' }
+            })
+
+            yield* store.suspend(mine.lease)
+
+            return started
+          })
+        )
+
+        const claim = (key: string, carriesOn?: readonly string[]) =>
+          mine.as(
+            mine.rpc.Claim({
+              runnerReplicaId: mine.runner.replicaId,
+              capacitySlot: 'slot-2',
+              pool: 'io',
+              idempotencyKey: `${id}-left-at-work-${key}`,
+              leaseDurationSeconds: 60,
+              ...(carriesOn === undefined ? undefined : { carriesOn })
+            })
+          )
+
+        const { workUnit: first } = yield* claim('first')
+
+        if (first?.kind !== 'agent_step') return yield* new TestFailure({ message: 'expected the agent Step' })
+        yield* mine.as(
+          mine.rpc.Heartbeat({ workUnitId: first.id, lease: first.lease, harnessStarted: true, ranIn: 'vm' })
+        )
+        yield* mine.as(mine.rpc.Release({ workUnitId: first.id, lease: first.lease, left: true }))
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db.transaction(tx =>
+              Effect.gen(function* () {
+                yield* sendSteer(tx, {
+                  runId: mine.run.id,
+                  text: 'Keep the old name',
+                  sender: { actorType: 'human', actorId: 'user-1' },
+                  idempotencyKey: `${id}-left-at-work-steer`,
+                  now: yield* currentDate
+                })
+              })
+            )
+          )
+        )
+
+        expect((yield* claim('unsaid')).workUnit).toBeUndefined()
+
+        const { workUnit: again } = yield* claim('again', [stepAttemptId])
+
+        if (again?.kind !== 'agent_step') return yield* new TestFailure({ message: 'expected the agent Step' })
+        expect(again.id).toBe(first.id)
+        expect(again.lease.leaseId).not.toBe(first.lease.leaseId)
+        expect(again.steers).toEqual(['Keep the old name'])
+      }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    "resumes a Step on another Runner from its checkpoint after 11 minutes without its own, which then deletes the Step's Environment",
+    () =>
+      Effect.gen(function* () {
+        const own = yield* claimedRun(`${id}-away`)
+        const other = yield* inRuntime(ownRunner('away-other', 'workspace'))
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const store = yield* ProgramRunStore
+            const { workspaceId } = own.runner
+
+            const replicas = yield* db
+              .delete(runnerReplicas)
+              .where(eq(runnerReplicas.runnerId, other.runnerId))
+              .returning()
+
+            yield* db.update(runners).set({ workspaceId }).where(eq(runners.id, other.runnerId))
+            yield* db.insert(runnerReplicas).values(replicas.map(replica => ({ ...replica, workspaceId })))
+            yield* db
+              .update(runners)
+              .set({ capabilitiesJson: { ...capabilities, harnesses: ['pi'], defaultHarness: 'pi' } })
+              .where(eq(runners.workspaceId, workspaceId))
+            yield* store.startAgentStep(own.lease, {
+              step: 'build',
+              deferredName: 'agent_work/build',
+              role: 'implementer',
+              agentId: 'agent-implementer',
+              prompt: 'Build it',
+              outputSchema: { type: 'object' }
+            })
+            yield* store.suspend(own.lease)
+          })
+        )
+
+        const otherRpc = yield* rpcClient
+
+        const asOther = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          RpcClient.withHeaders(effect, {
+            authorization: `Bearer agent:${other.agentId}`,
+            'x-kitman-runner-id': other.runnerId,
+            ...protocol
+          })
+
+        const claim = (replica: string, key: string) => ({
+          runnerReplicaId: replica,
+          capacitySlot: 'slot-2',
+          pool: 'io' as const,
+          idempotencyKey: `${id}-away-${key}`,
+          leaseDurationSeconds: 60,
+          carriesOn: []
+        })
+
+        const { workUnit: first } = yield* own.as(own.rpc.Claim(claim(own.runner.replicaId, 'first')))
+
+        if (first?.kind !== 'agent_step') return yield* new TestFailure({ message: 'expected the agent Step' })
+
+        const revision = 'a'.repeat(40)
+        yield* own.as(
+          own.rpc.Heartbeat({ workUnitId: first.id, lease: first.lease, harnessStarted: true, ranIn: 'vm' })
+        )
+        yield* own.as(
+          own.rpc.SaveCheckpoint({
+            lease: { workUnitId: first.id, ...first.lease },
+            checkpoint: { ref: 'refs/kitman/checkpoints/build', revision }
+          })
+        )
+
+        const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
+
+        const { id: environment } = yield* engine.create({
+          runnerId: own.runner.runnerId,
+          work: { kind: 'agent', runId: own.run.id, workUnitId: first.id, repoBindingId: undefined },
+          image: EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`),
+          cpus: 1,
+          memory: GiB.make(2)
+        })
+
+        yield* engine.start(environment)
+
+        const environments = makeCheckEnvironments({ engine, runnerId: own.runner.runnerId, noteKey: 'note-key' })
+        const sweep = environments.sweep(workUnitIds => own.as(own.rpc.WorkUnitHolds({ workUnitIds })))
+
+        const awayFor = (minutes: number) =>
+          inRuntime(
+            Effect.flatMap(Db, db =>
+              db
+                .update(workUnits)
+                .set({
+                  lastHeartbeatAt: toDate(wallClockMillis() - minutes * 60_000),
+                  leaseExpiresAt: toDate(wallClockMillis() - (minutes - 1) * 60_000)
+                })
+                .where(eq(workUnits.id, first.id))
+            )
+          )
+
+        yield* awayFor(9)
+        expect((yield* asOther(otherRpc.Claim(claim(other.replicaId, 'early')))).workUnit).toBeUndefined()
+        yield* sweep
+        expect(yield* engine.list({})).toMatchObject([{ id: environment, state: 'running' }])
+
+        yield* awayFor(11)
+
+        const { workUnit: retry } = yield* asOther(otherRpc.Claim(claim(other.replicaId, 'late')))
+
+        if (retry?.kind !== 'agent_step') return yield* new TestFailure({ message: 'expected the Step again' })
+        expect(retry).toMatchObject({ runId: own.run.id, stepKey: 'build', attempt: 2 })
+        expect(
+          yield* asOther(otherRpc.ResumeCheckpoint({ lease: { workUnitId: retry.id, ...retry.lease } }))
+        ).toMatchObject({ ref: 'refs/kitman/checkpoints/build', revision })
+
+        yield* sweep
+        expect(yield* engine.list({})).toEqual([])
       }).pipe(Effect.scoped),
     30_000
   )
