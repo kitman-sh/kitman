@@ -54928,6 +54928,9 @@ true
 "questionOpen": {
 "type": "boolean"
 },
+"budgetSpent": {
+"type": "boolean"
+},
 "revokedSecrets": {
 "type": "array",
 "items": {

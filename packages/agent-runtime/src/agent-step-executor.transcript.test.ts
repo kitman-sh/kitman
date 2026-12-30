@@ -10,7 +10,7 @@ import * as Scope from 'effect/Scope'
 import { agentStepExecutor, askCall, services, work } from './agent-step-executor.test-support'
 import { attemptThatSaid, idleInError, piReply } from './agent-step-executor.transcript.test-support'
 
-describe('agent Step Transcript', () => {
+describe.concurrent('agent Step Transcript', () => {
   it.effect('relays the session between its start and its end, with each steer as it is delivered', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

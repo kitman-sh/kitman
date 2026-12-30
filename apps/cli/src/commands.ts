@@ -3623,6 +3623,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       agentStepExecutor,
       agentStepSandboxPolicy,
       agentStepExecutionLimit,
+      agentStepOutOfTime,
       assertHerdrRunnerCapability,
       dockerContainerRunnerIn,
       HerdrCore,
@@ -5367,6 +5368,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                         Effect.map(state => state.settled || state.outputSubmitted === true)
                       ),
                       ...agentStepExecutionLimit(work, now),
+                      outOfTime: heartbeatOf(work).pipe(Effect.map(agentStepOutOfTime)),
                       steering: {
                         ...signals.steers(work.id),
                         report: (note, delivered) =>

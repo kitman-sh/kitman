@@ -1995,7 +1995,7 @@ const sections = [
 "| `branch` | The branch to gate and tag, which the Run starts from; the repository's default branch when left out. |",
 "| `land` | Delivers the Run's base branch with the Land Loop after approval and tags the merge: `true` into the branch it delivers into, or the branch named. |",
 "| `deploy` | Deploys the release with the Deploy Loop as a Child Run; `false` ends it published, holding no deploy claim. |",
-"| `deployTarget` | The Deploy Target the release deploys to, `production` when left out; one Release deploys to it at a time. The targets a promotion passes on the way are held only while each deploys. |",
+"| `deployTarget` | The Deploy Target the release deploys to, `production` when left out, or as far as the delivery grant reaches when only that allows the deploy; one Release deploys to it at a time. The targets a promotion passes on the way are held only while each deploys. |",
 "| `scheme` | The Version Scheme by name: `auto` (the Mission's planned version when it has one, else semver from tags), `semver-tags`, `mission-version` (the Mission's planned version), `calver`, or one a Kit provides as a Layer; `auto` when left out. Semver from tags stands behind any that gives no version. |",
 "| `bump` | How far the version moves, over what the Bump Policy says. |",
 "| `prerelease` | Makes the version a prerelease with this identifier, such as `rc`, `beta` or `next`. |",

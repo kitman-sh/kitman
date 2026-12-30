@@ -31,6 +31,18 @@ const releaseQuestions: readonly ReleaseQuestion[] = [
     act: 'a release',
     granted: 'tag'
   },
+  {
+    loop: 'release',
+    name: /(^|\/)publish(#\d+)?\/grant-fallback:.+$/,
+    decidedBy: 'person',
+    act: 'a tag no delivery grant covers'
+  },
+  {
+    loop: 'release',
+    name: /^grant-deploy-target$/,
+    decidedBy: 'person',
+    act: 'where to deploy when the delivery grant does not say'
+  },
   { loop: 'release', name: /(^|\/)approve(#\d+)?\/reject-why$/, decidedBy: 'free', act: 'why a release was rejected' },
   { loop: 'release', name: /(^|\/)approve(#\d+)?\/edit(:\d+)?$/, decidedBy: 'free', act: 'an edit of the notes' },
   {
@@ -53,6 +65,12 @@ const releaseQuestions: readonly ReleaseQuestion[] = [
     name: /(^|\/)recover(#\d+)?\/ask:\d+$/,
     decidedBy: 'settings',
     act: 'what follows a failed deploy'
+  },
+  {
+    loop: 'deploy',
+    name: /(^|\/)run(#\d+)?\/grant-fallback:.+$/,
+    decidedBy: 'person',
+    act: 'a deploy no delivery grant covers'
   },
   { loop: 'deploy', name: /(^|\/)take-away$/, decidedBy: 'person', act: 'a deploy that takes live work away' }
 ]
