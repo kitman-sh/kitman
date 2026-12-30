@@ -20,6 +20,7 @@ import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
   agents,
+  changeRequests,
   kitVersions,
   kits,
   members,
@@ -27,6 +28,7 @@ import {
   missions,
   organizations,
   questions,
+  releaseDrainMerges,
   releases,
   policyBlocks,
   repoBindings,
@@ -58,7 +60,7 @@ import {
 import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { TasksLive } from '@kitman/tasks/infrastructure'
+import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq, getTableName, inArray, isNotNull, sql } from 'drizzle-orm'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -85,6 +87,7 @@ import {
 import { recordDeployNeedsSshAgent, unusableDeploySshAgents } from './deploy-ssh-agents'
 import { recordProjectPlatform } from './project-platform'
 import { recordSubscriptionsBlocked } from './subscription-policy'
+import { releaseDrained } from './release-drained'
 import { runDisplays } from './run-displays'
 import { runHeaderOf } from './run-header'
 import { listRuns } from './run-list'
@@ -227,6 +230,7 @@ const openRun = (
     readonly teamId?: string
     readonly kitVersionId?: string
     readonly role?: 'release'
+    readonly loopId?: string
     readonly projectPlatform?: ProjectPlatform
     /** `user-1` when left out, and nobody when null. */
     readonly requestedByUserId?: string | null
@@ -242,7 +246,7 @@ const openRun = (
       id: runId,
       workspaceId: space.id,
       teamId: options.teamId ?? space.teamId,
-      loopId: loop,
+      loopId: options.loopId ?? loop,
       resourceVersion: 1,
       claimable: false,
       status: options.status ?? 'running',
@@ -4384,6 +4388,85 @@ contract('Claiming the oldest Run first', () => {
       for (let claimed = 0; claimed < 6; claimed++) claims.push((yield* run(runner(space).claim()))?.runId)
 
       expect(claims).toEqual([release, deploy, merging, build, waitingConductor, newBuild])
+    })
+  )
+
+  it.live('starts a drain Release without waiting for a merged Conductor to queue behind overdue Builds', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const now = toDate(wallClockMillis())
+      const changeRequestId = `${space.id}-merged`
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db
+            .insert(teamDeliverySettings)
+            .values({ teamId: space.teamId, workspaceId: space.id, releaseTrigger: 'drain' })
+          yield* db.insert(changeRequests).values({
+            id: changeRequestId,
+            workspaceId: space.id,
+            teamId: space.teamId,
+            repoBindingId: space.repoBindingId,
+            provider: 'gitlab',
+            host: 'gitlab.com',
+            owner: space.id,
+            repositoryName: 'platform',
+            providerRepositoryId: `${space.id}/platform`,
+            url: `https://gitlab.com/${space.id}/platform/-/merge_requests/1`,
+            externalId: '1',
+            title: 'Merged',
+            sourceBranch: 'feature',
+            targetBranch: 'main',
+            status: 'merged',
+            mergeRevision: 'd'.repeat(40),
+            mergedAt: now,
+            lastObservedAt: now,
+            createdByActorType: 'agent',
+            createdByActorId: 'run:build',
+            createdAt: now,
+            updatedAt: now
+          })
+          yield* db.insert(releaseDrainMerges).values({
+            changeRequestId,
+            repoBindingId: space.repoBindingId,
+            dueAt: toDate(now.getTime() + 2 * 3_600_000),
+            createdAt: now
+          })
+        })
+      )
+
+      const builds = [yield* run(stepping(space, hoursAgo(4))), yield* run(stepping(space, hoursAgo(3)))]
+
+      // It let go of the merge turn once it had merged, so it holds none.
+      const conductor = yield* run(openRun(space, hoursAgo(5), { loopId: 'conductor', input: { changeRequestId } }))
+      yield* run(orchestrate(space, conductor))
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.forEach([...builds, conductor], (runId, index) =>
+            db
+              .update(workUnits)
+              .set({ overdueSince: toDate(now.getTime() - (30 - index) * 60_000) })
+              .where(eq(workUnits.runId, runId))
+          )
+        )
+      )
+
+      // One slot frees, and the Conductor ends if it gets it.
+      const claimed = yield* run(runner(space).claim())
+
+      expect([...builds, conductor]).toContain(claimed?.runId)
+
+      if (claimed?.runId === conductor)
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, conductor)))
+        )
+
+      const started = yield* run(releaseDrained(now).pipe(Effect.provide(NotificationsPgLive)))
+
+      expect(started, 'Releases started before the ceiling').toBe(1)
     })
   )
 
