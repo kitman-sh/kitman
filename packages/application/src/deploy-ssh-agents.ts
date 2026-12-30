@@ -94,6 +94,8 @@ export const unusableDeploySshAgents = (
       resourceClass: 'compute',
       requestedByUserId,
       verificationPlatform: binding.projectPlatform,
+      buildPlatform: null,
+      emulatesBuild: false,
       namedDeploy: yield* runnersNamed(tx, binding, target),
       outOfMemory: null
     })

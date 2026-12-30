@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest'
+import type { DockerBuildSupport } from './docker-build-probe'
 import {
   assertHerdrRunnerCapability,
   herdrRunnerCapabilities,
@@ -124,6 +125,18 @@ describe('herdr Runner capabilities', () => {
     expect(capabilities.deliveryTools).toEqual([expect.objectContaining({ kind: 'glab', authenticated: usable })])
     expect(capabilities.repoBindings).toEqual([expect.objectContaining({ authenticated: usable, canPush: usable })])
     expect(herdrRunnerCapabilities(input).repoBindings).toEqual([expect.objectContaining({ authenticated: usable })])
+  })
+
+  test('report the architecture Docker builds on, or why it does not, and neither before that was tried', () => {
+    const found = (dockerBuild?: DockerBuildSupport) => {
+      const reported = herdrRunnerCapabilities({ harnesses: pi, ...(dockerBuild && { dockerBuild }) })
+
+      return { dockerBuild: reported.dockerBuild, dockerBuildUnavailable: reported.dockerBuildUnavailable }
+    }
+
+    expect(found({ architecture: 'arm64' })).toEqual({ dockerBuild: { architecture: 'arm64' } })
+    expect(found({ unavailable: 'no Docker' })).toEqual({ dockerBuildUnavailable: 'no Docker' })
+    expect(found()).toEqual({})
   })
 
   test('advertise host execution and no SandboxBackend', () => {

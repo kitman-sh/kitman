@@ -1,3 +1,4 @@
+import type { BuildArchitecture } from './build-platform'
 import type { ProviderSignIn } from './runner-eligibility'
 import { toDate, toIso } from './time'
 import { projectPlatformNames, type ProjectPlatform } from './project-platform'
@@ -303,6 +304,8 @@ export type RunnerLack =
   | { readonly kind: 'agent_steps' }
   /** The platform the project needs. */
   | { readonly kind: 'platform'; readonly platform: ProjectPlatform }
+  /** It reports no Docker builds on any of the `architectures` that may build the platform a `build` is for. */
+  | { readonly kind: 'docker_build'; readonly architectures: readonly BuildArchitecture[] }
   /**
    * None of the choices the Step may launch on, for want of `harnesses`, of the sign-ins `signIns` or of a provider in
    * the name of `models`; with none of them, it launches on the default Harness.
@@ -400,6 +403,8 @@ const lackWords = (runner: LackingRunner) => {
       return 'takes no agent Steps'
     case 'platform':
       return `runs no ${projectPlatformNames[runner.lack.platform]} projects`
+    case 'docker_build':
+      return `does not build Docker images on ${runner.lack.architectures.join(' or ')}`
     case 'harness':
       return harnessLackWords(runner.lack)
     case 'sandbox':

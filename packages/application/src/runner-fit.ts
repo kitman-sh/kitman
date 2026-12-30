@@ -2,6 +2,9 @@ import {
   type AgentChoice,
   type ChoiceLack,
   type RunnerUpdateDrainReport,
+  architecturesBuilding,
+  type BuildArchitecture,
+  type BuildPlatform,
   choiceLack,
   claimCapabilities,
   defaultRunnerSettings,
@@ -354,6 +357,8 @@ export type WorkNeed = {
         readonly personalOf?: string | null
         readonly named?: NamedDeploy
         readonly unnamedDeploy?: true
+        /** The architectures of the Runners that may build the platform a `build` is for. */
+        readonly buildsOn?: readonly BuildArchitecture[]
       }
   )
 
@@ -394,6 +399,8 @@ export const verificationNeedColumns = {
   versions: sql<boolean>`${runVerifications.versionsJson} IS NOT NULL`,
   compare: sql<boolean>`${runVerifications.compareJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
+  buildPlatform: sql<BuildPlatform | null>`${runVerifications.commandJson}->>'platform'`,
+  emulatesBuild: sql<boolean>`${runVerifications.commandJson}->>'emulate' IS NOT DISTINCT FROM 'true'`,
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
   heldWork: sql<boolean>`${runVerifications.heldWorkJson} IS NOT NULL`,
   profileOnly: onlyReadsProfile,
@@ -413,6 +420,8 @@ type VerificationNeeds = {
   readonly versions: boolean
   readonly compare: boolean
   readonly command: boolean
+  readonly buildPlatform: BuildPlatform | null
+  readonly emulatesBuild: boolean
   readonly profile: boolean
   readonly heldWork: boolean
   readonly profileOnly: boolean
@@ -461,6 +470,9 @@ export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { 
   ...((verification.deploy || verification.deployCommand) && verification.namedDeploy === null
     ? { unnamedDeploy: true }
     : undefined),
+  ...(verification.buildPlatform === null
+    ? undefined
+    : { buildsOn: architecturesBuilding(verification.buildPlatform, verification.emulatesBuild) }),
   ...(verification.namedDeploy !== null
     ? { named: verification.namedDeploy }
     : verification.deployScriptFound && (verification.deploy || verification.command)
@@ -536,12 +548,18 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
         : { kind: 'sandbox', sandbox: need.sandbox }
     }
 
-    case 'verification':
+    case 'verification': {
       if (missing !== undefined) return { kind: 'capability', capability: missing }
+
+      const architecture = capabilities.dockerBuild?.architecture
+
+      if (need.buildsOn !== undefined && (architecture === undefined || !need.buildsOn.includes(architecture)))
+        return { kind: 'docker_build', architectures: need.buildsOn }
 
       return need.ranOutAtMib === undefined || givesMoreThan(environmentMemoryOf(runner), need.ranOutAtMib)
         ? undefined
         : { kind: 'memory', ranOutAtMib: need.ranOutAtMib }
+    }
   }
 }
 

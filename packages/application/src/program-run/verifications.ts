@@ -8,6 +8,9 @@ import {
   type RepositoryCheck,
   type SelectedCheck,
   type VerifyTier,
+  type BuildArchitecture,
+  platformRefusal,
+  platformsBuiltOn,
   type ProjectPlatform,
   projectPlatformsOf,
   windowsRunRefusal,
@@ -83,6 +86,7 @@ import {
   max,
   ne,
   not,
+  notInArray,
   or,
   sql,
   type SQL,
@@ -286,6 +290,8 @@ export interface VerificationsStore {
       readonly pushesFinishedWork?: boolean
       /** The platforms whose projects the Runner runs; Linux alone when it reports none. */
       readonly projectPlatforms?: readonly ProjectPlatform[]
+      /** The architecture the Runner reports Docker builds on; it is offered no `build` for a platform when left out. */
+      readonly buildArchitecture?: BuildArchitecture
       /** Offered only a `resolveRevisions` Step, however many leases its replica holds. */
       readonly resolveOnly?: boolean
       /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
@@ -586,6 +592,23 @@ const lostCommand = and(
   isVerification(and(isNotNull(runVerifications.commandJson), isNull(runVerifications.heldWorkJson)))
 )
 
+const platformBuilt = sql`${runVerifications.commandJson}->>'platform'`
+
+/** A `build` for a platform that a Runner of `architecture` may not build, or one that reports no Docker builds. */
+const buildsElsewhere = (architecture: BuildArchitecture | undefined) =>
+  and(
+    isNotNull(platformBuilt),
+    ...(architecture === undefined
+      ? []
+      : [
+          notInArray(platformBuilt, [...platformsBuiltOn(architecture, false)]),
+          or(
+            sql`${runVerifications.commandJson}->>'emulate' IS DISTINCT FROM 'true'`,
+            notInArray(platformBuilt, [...platformsBuiltOn(architecture, true)])
+          )
+        ])
+  )
+
 const deployLost = (now: Date) => lte(workUnits.leaseExpiresAt, deployLostBefore(now))
 
 const isDeployCommandJson = (verification: Pick<Verification, 'commandJson'>) =>
@@ -626,6 +649,7 @@ export const offeredVerification = (
       readonly isolates?: boolean | undefined
       readonly pushesFinishedWork?: boolean | undefined
       readonly projectPlatforms?: readonly ProjectPlatform[] | undefined
+      readonly buildArchitecture?: BuildArchitecture | undefined
     },
   now: Date
 ) => {
@@ -655,6 +679,8 @@ export const offeredVerification = (
     input.compares === true ? undefined : not(isVerification(isNotNull(runVerifications.compareJson))),
     // A Runner from before commands would run it as a verification with no checks, and report no command.
     input.runsCommands === true ? undefined : not(isVerification(isNotNull(runVerifications.commandJson))),
+    // Any Runner's claim ends a lost one, which would otherwise wait for another Runner of its architecture.
+    or(lostCommand, not(isVerification(buildsElsewhere(input.buildArchitecture)))),
     // A Runner from before Repository Profiles would run these without the base's Profile: it would pass a verify that
     // Kitman has yet to select checks for, and deploy with an undeclared `.kitman/deploy`.
     input.readsProfiles === true ? undefined : not(isVerification(readsBaseProfile)),
@@ -839,6 +865,9 @@ export const verificationsStore = ({
           if (launch.command !== undefined) {
             const verificationId = createId()
             const { command } = launch
+            const misplaced = platformRefusal(command)
+
+            if (misplaced !== undefined) return yield* new ApplicationError('step_refused', misplaced)
 
             const manifest = yield* runManifest(tx, run)
             const declared = declaredSecrets(manifest)
@@ -858,9 +887,13 @@ export const verificationsStore = ({
                 `Step "${launch.step}" passes a Secret's value in its env or args; name the Secret in its secrets instead`
               )
 
-            // Only a command at the Run's head in a Loop that writes its checkout changes the Run's branch.
+            // Only a command at the Run's head in a Loop that writes its checkout changes the Run's branch, and no build
+            // for one platform does.
             const branch =
-              launch.revision === undefined && run.branch !== null && manifestOf(manifest ?? {}).checkout === 'write'
+              launch.revision === undefined &&
+              command.platform === undefined &&
+              run.branch !== null &&
+              manifestOf(manifest ?? {}).checkout === 'write'
                 ? run.branch
                 : undefined
 
@@ -885,7 +918,7 @@ export const verificationsStore = ({
               step: launch.step,
               deferredName: launch.deferredName,
               revision,
-              // Its Runner reads the command from the base branch's Repository Profile.
+              // Its Runner reads the command from the Repository Profile, a build for one platform at `revision`.
               checksJson: [],
               commandJson:
                 branch === undefined

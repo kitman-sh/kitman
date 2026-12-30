@@ -8,11 +8,20 @@ import {
   syncWork
 } from '@kitman/agent-runtime/checked-origin.test-support'
 import { runCommand } from '@kitman/agent-runtime/command'
-import { EngineRefused, type EngineValue, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
+import { probeDockerBuild } from '@kitman/agent-runtime/docker-build-probe'
+import {
+  type CommandExit,
+  Engine,
+  EngineRefused,
+  type EngineValue,
+  EnvironmentImage,
+  GiB
+} from '@kitman/agent-runtime/environment/engine'
 import { engineFiles } from '@kitman/agent-runtime/environment/engine-files'
 import { EngineRelease } from '@kitman/agent-runtime/environment/engine-release'
 import { EnvironmentImageRelease } from '@kitman/agent-runtime/environment/environment-image'
 import { KitmanProgram } from '@kitman/agent-runtime/environment/harnesses'
+import { makeInMemoryEngine } from '@kitman/agent-runtime/environment/in-memory-engine.test-support'
 import type { KvmAccess } from '@kitman/agent-runtime/kvm-host'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { programEngine } from '@kitman/agent-runtime/program-environments.test-support'
@@ -21,6 +30,7 @@ import { verificationExecutor } from '@kitman/agent-runtime/verification-executo
 import {
   type ReportedEnvironmentEnd,
   type ReportedUnclaimedEnvironment,
+  RunnerCapabilities,
   type RunnerProblemReport,
   type WorkUnit
 } from '@kitman/core'
@@ -33,8 +43,17 @@ import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
-import { type OpenRunnerRpc, RunnerHostPressureReader, RunnerKvmDevice, RunnerMachineSizeReader } from './commands'
+import {
+  type OpenRunnerRpc,
+  runEffect,
+  RunnerDockerBuildProbe,
+  RunnerHostPressureReader,
+  RunnerKvmDevice,
+  RunnerMachineSizeReader
+} from './commands'
 import { NetworkHostsChanged, RunnerRpcError } from '@kitman/live/rpc/runner'
+import { writeAuthStore } from './auth'
+import { writeUserConfig } from './config'
 import { RunnerEgressProblem } from './runner-egress'
 import { OpenRunnerEngine } from './runner-engine'
 import { ServiceManager } from './init'
@@ -42,6 +61,7 @@ import {
   apiUrl,
   fakeKitman,
   idleRunnerRpc,
+  personalRunner,
   storeRunnerCredential,
   withSettings,
   createRunnerStartWork,
@@ -50,7 +70,7 @@ import {
   fakeRunnerRpc,
   idleHost
 } from './runner-start.test-support'
-import { cliTest, fakeServiceManager, makeDir, writeText } from './test-support'
+import { cliTest, fakeFetch, fakeServiceManager, logged, makeDir, withFetch, writeText } from './test-support'
 
 const environmentImage = EnvironmentImage.make(`registry.test/environment@sha256:${'0'.repeat(64)}`)
 
@@ -985,5 +1005,176 @@ export default defineRepository({
         })
       ),
     30_000
+  )
+})
+
+describe('a Runner with an Engine, as it starts', () => {
+  const Reports = Schema.Struct({ capabilities: RunnerCapabilities })
+
+  /** One whose test build ends with `docker`, set to run its checks in srt. */
+  const starting = (
+    docker: CommandExit,
+    options: {
+      readonly image?: string
+      readonly kvm?: () => KvmAccess
+      readonly egress?: () => RunnerProblemReport | undefined
+      readonly claimed?: Effect.Effect<void>
+    } = {}
+  ) =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine({
+        run: ({ print }) => Effect.as(print('Cannot connect to the Docker daemon'), docker)
+      })
+
+      const engine = yield* Effect.provide(Effect.service(Engine), memory.layer)
+      const kitman = fakeKitman(withSettings(() => ({ checkSandbox: 'srt' })))
+      yield* storeRunnerCredential
+      const rpc = yield* fakeRunnerRpc(undefined)
+
+      const runner = yield* Effect.forkChild(
+        start(kitman.fetch, () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: () => (options.claimed === undefined ? Effect.never : Effect.as(options.claimed, {}))
+          }))
+        ).pipe(
+          onCore(makeFakeHerdrCore()),
+          Effect.provideService(RunnerHostPressureReader, idleHost),
+          Effect.provideService(OpenRunnerEngine, () => Effect.succeed(engine)),
+          Effect.provideService(RunnerEgressProblem, () => Effect.sync(() => options.egress?.())),
+          Effect.provideService(EnvironmentImageRelease, options.image ?? environmentImage),
+          Effect.provideService(RunnerDockerBuildProbe, probeDockerBuild),
+          Effect.provideService(
+            RunnerKvmDevice,
+            Effect.succeed({ open: Effect.sync((): KvmAccess => options.kvm?.() ?? { kind: 'open' }) })
+          )
+        )
+      )
+
+      const latest = () => {
+        const reports = kitman.calls.flatMap(({ route, body }) =>
+          route === 'POST /v1/runners/runner-1/heartbeat' && Schema.is(Reports)(body) ? [body.capabilities] : []
+        )
+
+        return reports.at(-1)
+      }
+
+      const until = (reached: (reported: RunnerCapabilities | undefined) => boolean) =>
+        Effect.gen(function* () {
+          for (let seconds = 0; seconds < 120; seconds += 1) {
+            if (reached(latest())) return
+            yield* settle
+            yield* TestClock.adjust('1 second')
+          }
+
+          return yield* Effect.die('it did not report that within two minutes')
+        })
+
+      return { engine, runner, latest, until }
+    })
+
+  /** What it reports of Docker builds, and what doctor then says of it. */
+  const reporting = (...given: Parameters<typeof starting>) =>
+    Effect.gen(function* () {
+      const { engine, runner, latest, until } = yield* starting(...given)
+
+      yield* until(reported => reported?.dockerBuild !== undefined || reported?.dockerBuildUnavailable !== undefined)
+      yield* Fiber.interrupt(runner)
+      const capabilities = latest()
+
+      if (capabilities === undefined) return yield* Effect.die('it reported nothing')
+      yield* writeAuthStore({ sessions: { [apiUrl]: { accessToken: 'token' } } })
+      yield* writeUserConfig({ apiUrl, activeWorkspaceId: 'ws-1' })
+
+      yield* runEffect(['runner', 'doctor', '--runner', 'runner-1', '--api-url', apiUrl]).pipe(
+        withFetch(
+          fakeFetch(input =>
+            new URL(input.toString()).pathname === '/v1/workspaces/ws-1/runners'
+              ? Response.json({ items: [{ ...personalRunner, capabilities }] })
+              : new Response(null, { status: 404 })
+          )
+        )
+      )
+
+      return { capabilities, doctor: yield* logged, left: yield* engine.list({}) }
+    })
+
+  it.effect('reports the architecture Docker builds on in an Environment', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const { capabilities, doctor, left } = yield* reporting({ exitCode: 0 })
+
+        expect(capabilities.dockerBuild).toEqual({ architecture: process.arch === 'arm64' ? 'arm64' : 'amd64' })
+        expect(capabilities.dockerBuildUnavailable).toBeUndefined()
+        expect(doctor).not.toContain('gets no `build`')
+        expect(left).toEqual([])
+      })
+    )
+  )
+
+  it.effect('reports no Docker builds when the test build fails, with the reason in doctor', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const { capabilities, doctor, left } = yield* reporting({ exitCode: 1 })
+
+        expect(capabilities).not.toHaveProperty('dockerBuild')
+        expect(doctor).toMatch(
+          /laptop \(runner-1\): gets no `build` for a platform: .* exit code 1: Cannot connect to the Docker daemon/u
+        )
+        expect(left).toEqual([])
+      })
+    )
+  )
+
+  it.effect('reports none, and why, without an Environment image or KVM', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const unpinned = yield* reporting({ exitCode: 0 }, { image: 'registry.test/environment:latest' })
+        const noKvm = yield* reporting({ exitCode: 0 }, { kvm: () => ({ kind: 'missing' }) })
+
+        expect(unpinned.capabilities).not.toHaveProperty('dockerBuild')
+        expect(unpinned.doctor).toMatch(/gets no `build` for a platform: .*without a sha256 digest/u)
+        expect(noKvm.capabilities).not.toHaveProperty('dockerBuild')
+        expect(noKvm.doctor).toMatch(/gets no `build` for a platform: This machine has no KVM device/u)
+      })
+    )
+  )
+
+  it.effect('reports none while it could start no build, whatever its sandbox, and claims again once it can', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        let kvm: KvmAccess = { kind: 'open' }
+        let egress: RunnerProblemReport | undefined
+        let claims = 0
+
+        const { latest, runner, until } = yield* starting(
+          { exitCode: 0 },
+          { kvm: () => kvm, egress: () => egress, claimed: Effect.sync(() => void (claims += 1)) }
+        )
+
+        const builds = (reported: RunnerCapabilities | undefined) => reported?.dockerBuild !== undefined
+        const withheld = (reported: RunnerCapabilities | undefined) => reported?.dockerBuildUnavailable !== undefined
+
+        yield* until(builds)
+
+        kvm = { kind: 'missing' }
+        yield* until(withheld)
+        expect(latest()).not.toHaveProperty('dockerBuild')
+        expect(latest()?.dockerBuildUnavailable).toMatch(/no KVM device/u)
+
+        kvm = { kind: 'open' }
+        egress = { code: 'egress_down', message: 'Egress does not run.', fix: 'Restart it.' }
+        yield* until(reported => reported?.dockerBuildUnavailable === 'Egress does not run.')
+
+        egress = undefined
+        yield* settle
+        const before = claims
+        yield* until(builds)
+        // On the same second as the heartbeat: no other claim is due for a while.
+        yield* settle
+        expect(claims).toBeGreaterThan(before)
+        yield* Fiber.interrupt(runner)
+      })
+    )
   )
 })

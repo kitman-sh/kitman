@@ -32,6 +32,8 @@ export * from './checks-under-way'
 
 export * from './check-stall'
 
+export * from './docker-build-probe'
+
 export * from './check-environment'
 
 export * from './check-environments'

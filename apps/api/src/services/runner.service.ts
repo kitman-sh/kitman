@@ -3127,7 +3127,10 @@ export const RunnerServiceLive = Layer.effect(
             appliesChanges: runner.capabilities.applyChange === true,
             pushesFinishedWork: runner.capabilities.finishedWork === true,
             isolates: runner.capabilities.isolate === true,
-            projectPlatforms: projectPlatformsOf(runner.capabilities)
+            projectPlatforms: projectPlatformsOf(runner.capabilities),
+            ...(runner.capabilities.dockerBuild === undefined
+              ? undefined
+              : { buildArchitecture: runner.capabilities.dockerBuild.architecture })
           },
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
@@ -5247,6 +5250,9 @@ export const RunnerServiceLive = Layer.effect(
                 isolates: capabilities.isolates,
                 pushesFinishedWork: capabilities.pushesFinishedWork,
                 projectPlatforms: capabilities.projectPlatforms,
+                ...(capabilities.buildArchitecture === undefined
+                  ? undefined
+                  : { buildArchitecture: capabilities.buildArchitecture }),
                 measures,
                 resolves,
                 deploys,
