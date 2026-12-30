@@ -34,8 +34,10 @@ import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError, DeliveryGrantRequired } from '../errors'
 import {
   authorizeDeliveryActIn,
+  type CommandReleaseOutcome,
   type DeliveryAuthorization,
   needsShippedCommitsIn,
+  settleCommandReleaseTagActIn,
   settleEnqueuedMergeIn,
   settleGrantActIn,
   type ShippedCommits
@@ -138,6 +140,7 @@ export type RunReleaseTarget = Omit<
   'sourceBranch' | 'targetBranch' | 'openedByRunId' | 'supersedes'
 > & {
   readonly baseBranch: string
+  readonly defaultTargetBranch?: string
 }
 
 export type HostEffectTarget = {
@@ -424,6 +427,12 @@ export interface ForgeEffectsStore {
     readonly revision?: string | undefined
     readonly detail?: string | undefined
   }) => Effect.Effect<void, Error>
+  /** Settles a `commands.release` tag act and revokes the authorizing grant on integrity violations. */
+  readonly settleCommandReleaseTagAct: (settled: {
+    readonly runId: string
+    readonly stepKey: string
+    readonly outcome: CommandReleaseOutcome
+  }) => Effect.Effect<{ readonly settled: boolean; readonly revoked: boolean }, Error>
   /** Records how a merge a delivery grant allowed ended, whoever holds the Run's lease by then. */
   readonly settleMerge: (settled: {
     readonly runId: string
@@ -1035,7 +1044,8 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           runId: run.id,
           rootRunId: yield* rootRunOf(tx, run),
           repository: repository.target,
-          baseBranch: run.baseBranch ?? repository.row.defaultTargetBranch
+          baseBranch: run.baseBranch ?? repository.row.defaultTargetBranch,
+          defaultTargetBranch: repository.row.defaultTargetBranch
         }
       })
     ),
@@ -1485,6 +1495,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
       )
       .pipe(Effect.flatMap(Effect.fromResult)),
   settleTag: settled => db.transaction(tx => settleGrantActIn(tx, { act: 'tag', ...settled })),
+  settleCommandReleaseTagAct: settled => db.transaction(tx => settleCommandReleaseTagActIn(tx, settled)),
   recordReleased: (lease, release) =>
     db
       .transaction(tx =>

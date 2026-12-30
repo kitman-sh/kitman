@@ -11,7 +11,7 @@ import {
   type RunChangeRequests
 } from '@kitman/application'
 import { canonicalSha256 } from '@kitman/core'
-import { integrations } from '@kitman/db'
+import { integrations, repoBindings } from '@kitman/db'
 import { and, eq } from 'drizzle-orm'
 import type { BranchRules } from 'forges'
 import type * as Duration from 'effect/Duration'
@@ -725,7 +725,7 @@ export const ForgeWritesLive = Layer.effect(
             )
         })),
       releases: repository =>
-        Effect.map(connect(repository), ({ adapterVersion, forge, accountScopeDigest }) => ({
+        Effect.map(connect(repository), ({ adapterVersion, client, forge, accountScopeDigest }) => ({
           adapterVersion,
           accountScopeDigest,
           publish: input =>
@@ -744,7 +744,22 @@ export const ForgeWritesLive = Layer.effect(
             }),
           find: input => forge.findRelease(input),
           tagged: input => forge.readTagged(input),
-          listTags: () => forge.listTags()
+          listTags: () => forge.listTags(),
+          releaseCommand: ({ revision }) =>
+            Effect.flatMap(
+              db
+                .select({ pathPrefix: repoBindings.pathPrefix })
+                .from(repoBindings)
+                .where(eq(repoBindings.id, repository.repoBindingId))
+                .limit(1),
+              ([binding]) =>
+                releaseCommandAt(client, {
+                  revision,
+                  ...(binding?.pathPrefix === null || binding?.pathPrefix === undefined
+                    ? undefined
+                    : { pathPrefix: binding.pathPrefix })
+                })
+            )
         }))
     })
   })

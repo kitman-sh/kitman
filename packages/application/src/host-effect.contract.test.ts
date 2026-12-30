@@ -649,7 +649,8 @@ const forge = () => {
     listTags: () =>
       Effect.sync(() =>
         Object.fromEntries([...tags.entries(), ...released.map(entry => [entry.tag, entry.revision] as const)])
-      )
+      ),
+    releaseCommand: () => Effect.succeed({ status: 'none' as const })
   }
 
   return {

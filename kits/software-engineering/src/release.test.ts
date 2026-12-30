@@ -318,7 +318,6 @@ describe('release', () => {
           'deploy-target',
           'ready#2/target',
           'publish/prepare',
-          'publish/release',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -917,7 +916,6 @@ describe('release', () => {
           'deploy-target',
           'ready#2/target',
           'publish/prepare',
-          'publish/release',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -1032,7 +1030,7 @@ describe('release', () => {
         })
         expect(run.childLaunches).toEqual([])
         expect(run.waits).toEqual([])
-        expect(run.commandLaunches.filter(launch => launch.run === 'deploy')).toEqual([])
+        expect(run.commandLaunches).toEqual([])
         expect(run.steps.map(step => step.name)).not.toContain('deploy-target')
         expect(stored.map(artifact => artifact.title)).toEqual(['Release 1.4.0', 'v1.4.0 published, not deployed'])
       })
@@ -4536,7 +4534,6 @@ describe('a fork of Release', () => {
           'deploy-target',
           'ready#2/target',
           'publish/prepare',
-          'publish/release',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -4938,7 +4935,6 @@ describe('release in two halves', () => {
           'deploy-target',
           'ready#2/target',
           'publish/prepare',
-          'publish/release',
           'publish/tag',
           'repository:let-go',
           'deploy/deploy',
@@ -5077,6 +5073,19 @@ describe('commands.release inside publish', () => {
     })
   }
 
+  it('falls through unchanged with zero command launches when commands.release is none', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, prepared, verified, released } = yield* runWithCommand({ prepare: { status: 'none' } })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: proved })
+        expect(prepared).toEqual([{ tag: 'v1.4.0', revision: proved }])
+        expect(run.commandLaunches).toEqual([])
+        expect(verified).toEqual([])
+        expect(released).toHaveLength(1)
+      })
+    ))
+
   it('falls through unchanged to release host effect when commands.release is missing', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -5094,6 +5103,65 @@ describe('commands.release inside publish', () => {
             release: { tag: 'v1.4.0', revision: proved, previousTag: 'v1.3.2' }
           }
         ])
+      })
+    ))
+
+  it('refreshes prepareCommandRelease snapshot after grant-fallback approval before launching release:2', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const h = host()
+
+        const prepareCalls: string[] = []
+
+        const verifyRequests: Array<{
+          readonly preRunBranchHead: string | null
+          readonly commandStep?: string | undefined
+        }> = []
+
+        const freshHead = 'e'.repeat(40)
+
+        const run = yield* releaseRun({
+          input: {},
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve', 'publish/grant-fallback:v1.4.0': 'Approve' },
+          verifications: { 'gate/verify': { revision: proved, tree: 't1', passed: true, checks: [] } },
+          commands: {
+            'publish/release': scriptedFailure('grant required', 'DeliveryGrantRequired'),
+            'publish/release:2': exited(0)
+          },
+          activities: {
+            ...h.activities,
+            release: {
+              ...h.activities.release,
+              prepareCommand: (_request, step) =>
+                Effect.sync(() => {
+                  prepareCalls.push(step)
+
+                  return {
+                    status: 'ready' as const,
+                    branch: 'main',
+                    preRunBranchHead: prepareCalls.length === 1 ? branchHead : freshHead,
+                    preRunTags: prepareCalls.length === 1 ? { 'v1.3.2': branchHead } : { 'v1.3.2': freshHead }
+                  }
+                }),
+              verifyCommand: request =>
+                Effect.sync(() => {
+                  verifyRequests.push({
+                    preRunBranchHead: request.preRunBranchHead,
+                    commandStep: request.commandStep
+                  })
+
+                  return { status: 'published' as const, tag: 'v1.4.0', revision: proved }
+                })
+            }
+          }
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: proved })
+        expect(prepareCalls).toEqual(['publish/prepare', 'publish/prepare:2'])
+        expect(run.commandLaunches.map(launch => launch.step)).toEqual(['publish/release', 'publish/release:2'])
+        expect(verifyRequests).toEqual([{ preRunBranchHead: freshHead, commandStep: 'publish/release:2' }])
+        expect(h.released).toEqual([])
       })
     ))
 
@@ -5178,7 +5246,8 @@ describe('commands.release inside publish', () => {
             branch: 'main',
             preRunBranchHead: branchHead,
             preRunTags: { 'v1.3.2': branchHead },
-            commandStatus: 'succeeded'
+            commandStatus: 'succeeded',
+            commandStep: 'publish/release'
           })
         ])
         expect(released).toEqual([])
@@ -5307,10 +5376,10 @@ describe('commands.release inside publish', () => {
     )
   )
 
-  it('ignores unrelated new tag (verified published) and deploys', () =>
+  it('ignores unrelated new tag (verified published) and deploys, omitting empty url from report', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const { run, released } = yield* runWithCommand({
+        const { run, released, stored } = yield* runWithCommand({
           command: exited(0),
           verify: { status: 'published', tag: 'v1.4.0', revision: proved }
         })
@@ -5318,6 +5387,9 @@ describe('commands.release inside publish', () => {
         expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0', revision: proved })
         expect(released).toEqual([])
         expect(run.childLaunches).toHaveLength(1)
+        const report = stored.find(artifact => artifact.kind === 'release_report')
+
+        expect(report?.data).not.toHaveProperty('url')
       })
     ))
 

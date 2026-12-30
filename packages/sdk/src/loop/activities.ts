@@ -788,6 +788,7 @@ export type PrepareCommandReleaseRequest = typeof PrepareCommandReleaseRequest.T
 
 /** Result of the pre-run forge snapshot before running `commands.release`. */
 export const PrepareCommandReleaseResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literal('none') }),
   Schema.Struct({
     status: Schema.Literal('ready'),
     branch: Schema.String,
@@ -818,6 +819,7 @@ export const VerifyCommandReleaseRequest = Schema.Struct({
   preRunBranchHead: Schema.NullOr(Schema.String),
   preRunTags: Schema.Record(Schema.String, Schema.String),
   commandStatus: CommandReleaseStatus,
+  commandStep: Schema.optional(Schema.String),
   title: Schema.String,
   notes: Schema.String,
   prerelease: Schema.optional(Schema.Boolean),
@@ -1781,7 +1783,7 @@ export const PrepareCommandReleaseStep = defineStep({
   capability: 'publish_release',
   request: PrepareCommandReleaseRequest,
   result: PrepareCommandReleaseResult,
-  double: () => Effect.succeed({ status: 'ready' as const, branch: 'main', preRunBranchHead: null, preRunTags: {} })
+  double: () => Effect.succeed({ status: 'none' as const })
 })
 
 export const VerifyCommandReleaseStep = defineStep({

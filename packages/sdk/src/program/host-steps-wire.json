@@ -8097,6 +8097,17 @@
             "properties": {
               "status": {
                 "type": "string",
+                "enum": ["none"]
+              }
+            },
+            "required": ["status"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
                 "enum": ["ready"]
               },
               "branch": {
@@ -8201,6 +8212,16 @@
           "commandStatus": {
             "type": "string",
             "enum": ["succeeded", "failed", "interrupted"]
+          },
+          "commandStep": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "title": {
             "type": "string"

@@ -1236,66 +1236,97 @@ export const publish = step('publish', {
         ...(branch === undefined ? undefined : { branch })
       })
 
-      if (prepared.status === 'taken')
-        return yield* new TagTaken({ tag, reason: prepared.reason, releasedByOther: prepared.releasedByOther })
-
-      if (prepared.status === 'unverifiable')
-        return yield* new StepFailed({
-          step: 'publish/prepare',
-          code: 'unverifiable',
-          reason: `${prepared.reason}: ${prepared.detail}`
-        })
-
-      const releaseSpec: ReleaseCommandSpec = {
-        tag,
-        revision,
-        ...(previousTag !== undefined && previousTag !== null ? { previousTag } : undefined)
-      }
-
-      const runCommand = (name: string) =>
-        command(name, {
-          run: releaseCommandName,
-          revision,
-          release: releaseSpec
-        })
-
       let agreed = false
 
-      const commanded = yield* runCommand('release').pipe(
-        Effect.catchIf(isGrantRefusal, refused =>
-          Effect.gen(function* () {
-            agreed = true
-            yield* tagAgreed(tag, revision, refused)
+      if (prepared.status !== 'none') {
+        if (prepared.status === 'taken')
+          return yield* new TagTaken({ tag, reason: prepared.reason, releasedByOther: prepared.releasedByOther })
 
-            return yield* runCommand('release:2')
+        if (prepared.status === 'unverifiable')
+          return yield* new StepFailed({
+            step: 'publish/prepare',
+            code: 'unverifiable',
+            reason: `${prepared.reason}: ${prepared.detail}`
           })
-        )
-      )
 
-      if (commanded.status !== 'missing') {
-        const commandStatus =
-          commanded.status === 'interrupted' ? 'interrupted' : commanded.exitCode === 0 ? 'succeeded' : 'failed'
-
-        const verified = yield* verifyCommandRelease('verify', {
+        const releaseSpec: ReleaseCommandSpec = {
           tag,
           revision,
-          branch: prepared.branch,
-          preRunBranchHead: prepared.preRunBranchHead,
-          preRunTags: prepared.preRunTags,
-          commandStatus,
-          title,
-          notes: text,
-          ...(prerelease === true ? { prerelease: true } : undefined),
-          ...(previousTag === undefined ? undefined : { previousTag }),
-          ...(squashed === true ? { squashed: true } : undefined)
-        })
+          ...(previousTag !== undefined && previousTag !== null ? { previousTag } : undefined)
+        }
 
-        if (verified.status === 'published')
-          return new Published({ tag: verified.tag, revision: verified.revision, url: verified.url ?? '' })
+        const runCommand = (name: string) =>
+          command(name, {
+            run: releaseCommandName,
+            revision,
+            release: releaseSpec
+          })
 
-        const reason = verified.status === 'unverifiable' ? `${verified.reason}: ${verified.detail}` : verified.reason
+        let snapshot = prepared
+        let commandStep = 'release'
 
-        return yield* new StepFailed({ step: 'publish/verify', code: verified.status, reason })
+        const commanded = yield* runCommand('release').pipe(
+          Effect.catchIf(isGrantRefusal, refused =>
+            Effect.gen(function* () {
+              agreed = true
+              yield* tagAgreed(tag, revision, refused)
+
+              const refreshed = yield* prepareCommandRelease('prepare:2', {
+                tag,
+                revision,
+                ...(branch === undefined ? undefined : { branch })
+              })
+
+              if (refreshed.status === 'none') return { status: 'missing' as const }
+
+              if (refreshed.status === 'taken')
+                return yield* new TagTaken({
+                  tag,
+                  reason: refreshed.reason,
+                  releasedByOther: refreshed.releasedByOther
+                })
+
+              if (refreshed.status === 'unverifiable')
+                return yield* new StepFailed({
+                  step: 'publish/prepare:2',
+                  code: 'unverifiable',
+                  reason: `${refreshed.reason}: ${refreshed.detail}`
+                })
+
+              snapshot = refreshed
+              commandStep = 'release:2'
+
+              return yield* runCommand('release:2')
+            })
+          )
+        )
+
+        if (commanded.status !== 'missing') {
+          const commandStatus =
+            commanded.status === 'interrupted' ? 'interrupted' : commanded.exitCode === 0 ? 'succeeded' : 'failed'
+
+          const verified = yield* verifyCommandRelease('verify', {
+            tag,
+            revision,
+            branch: snapshot.branch,
+            preRunBranchHead: snapshot.preRunBranchHead,
+            preRunTags: snapshot.preRunTags,
+            commandStatus,
+            commandStep: `publish/${commandStep}`,
+            title,
+            notes: text,
+            ...(prerelease === true ? { prerelease: true } : undefined),
+            ...(previousTag === undefined ? undefined : { previousTag }),
+            ...(squashed === true ? { squashed: true } : undefined)
+          })
+
+          if (verified.status === 'published')
+            return new Published({ tag: verified.tag, revision: verified.revision, url: verified.url ?? '' })
+
+          const reason = verified.status === 'unverifiable' ? `${verified.reason}: ${verified.detail}` : verified.reason
+
+          return yield* new StepFailed({ step: 'publish/verify', code: verified.status, reason })
+        }
       }
 
       const tagged = (name: string) =>
@@ -1701,7 +1732,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
                 tag,
                 status,
                 revision: published.revision,
-                ...(published.url === undefined ? undefined : { url: published.url }),
+                ...(published.url === undefined || published.url === '' ? undefined : { url: published.url }),
                 detail,
                 ...(squashed === true ? { squashed } : undefined)
               }

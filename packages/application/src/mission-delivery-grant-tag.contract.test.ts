@@ -227,7 +227,8 @@ const forge = (seen: Effect.Effect<void, Error>) => {
     listTags: () =>
       Effect.sync(() =>
         Object.fromEntries([...byHand.entries(), ...published.map(entry => [entry.tag, entry.revision] as const)])
-      )
+      ),
+    releaseCommand: () => Effect.succeed({ status: 'none' as const })
   }
 
   return {
