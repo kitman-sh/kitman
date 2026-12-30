@@ -1005,13 +1005,14 @@ export const agentStepsStore = ({
             handoff,
             // Steers are for the agents doing the Run's work; a judge, a base sync or a side job reads only its brief.
             steering:
-              judge ||
-              isBaseSync(attempt) ||
-              isChangeApply(attempt) ||
-              launch.steers === 'leave' ||
-              launch.finishedWork === true
+              judge || launch.finishedWork === true
                 ? []
-                : yield* takeQueuedSteers(tx, attempt.runId, { stepAttemptId: attempt.id, leaseId: unit.leaseId }),
+                : yield* takeQueuedSteers(
+                    tx,
+                    attempt.runId,
+                    { stepAttemptId: attempt.id, leaseId: unit.leaseId },
+                    { leaves: isBaseSync(attempt) || isChangeApply(attempt) || launch.steers === 'leave' }
+                  ),
             ...(asked === undefined
               ? undefined
               : {

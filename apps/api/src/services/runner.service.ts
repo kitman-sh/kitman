@@ -174,7 +174,9 @@ import {
   type RunnerUpdateDrain,
   withPolicyBlock,
   type WorkUnitHold,
-  type WorkUnitNetworkHosts
+  type WorkUnitNetworkHosts,
+  type NetworkHostRequest,
+  type NetworkHostRequested
 } from '@kitman/core'
 import {
   auditEvents,
@@ -1015,6 +1017,11 @@ export interface RunnerServiceValue {
     credential: string,
     question: StepQuestion
   ) => Effect.Effect<Question, Error>
+  readonly requestNetworkHostFromStep?: (
+    stepAttemptId: string,
+    credential: string,
+    request: NetworkHostRequest
+  ) => Effect.Effect<NetworkHostRequested, Error>
   /** Records on the StepAttempt an operation the Kitman API refused it with a 403. */
   readonly recordStepRefusal?: (
     stepAttemptId: string,
@@ -6424,6 +6431,18 @@ export const RunnerServiceLive = Layer.effect(
             credential,
             secret: yield* stepCredentialSecret,
             ...question
+          })
+        }),
+      requestNetworkHostFromStep: (stepAttemptId, credential, request) =>
+        Effect.gen(function* () {
+          if (runs.requestNetworkHost === undefined)
+            return yield* new InternalError({ message: 'Network hosts are not available' })
+
+          return yield* runs.requestNetworkHost({
+            attemptId: stepAttemptId,
+            credential,
+            secret: yield* stepCredentialSecret,
+            ...request
           })
         }),
       recordStepRefusal: (stepAttemptId, credential, operation) =>
