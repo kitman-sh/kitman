@@ -3,7 +3,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
-import { egressService } from './engine-service.test-support'
+import { egressService } from './egress-service.test-support'
 import { ownHerdrCore } from './own-herdr-core.test-support'
 
 const stdinClosed = Effect.callback<void>(resume => {

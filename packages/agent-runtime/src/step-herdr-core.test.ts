@@ -3,17 +3,26 @@ import { afterEach, describe, expect, it, vi } from '@effect/vitest'
 import { runnerAgentSandboxPolicy, type RunnerStepAttempt } from '@kitman/core'
 import { toIso } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
 import * as Schema from 'effect/Schema'
+import { TestClock } from 'effect/testing'
 import { AgentBackend, type AgentBackendRequest } from './agent-backend'
 import { runCommand } from './command'
 import { processAlive } from './detached-process.test-support'
 import { optionalEnv } from './env'
 import { herdrCoreAgentBackendLayer } from './herdr-core-agent-backend'
 import { HerdrCore, herdrCoreLayer } from './herdr-core-connection'
-import { stepHerdrCoreEnvironment, stepHerdrCores } from './step-herdr-core'
+import {
+  herdrCoreServerShutdown,
+  serveUnitFromCgroup,
+  shutdownMarkersFromAfter,
+  stepHerdrCoreEnvironment,
+  stepHerdrCores,
+  stopUnreferencedShutdownMarkers
+} from './step-herdr-core'
 import {
   makeStepProcesses,
   stepProcessEnvironment,
@@ -72,13 +81,23 @@ const removeSessionState = (session: string) =>
     yield* fs.remove(yield* sessionState(session), { recursive: true, force: true })
   }).pipe(Effect.ignore)
 
+const stopSessionWithMarker = (session: string) =>
+  Effect.gen(function* () {
+    const env = { HC_SESSION: session, HC_SOCKET: '' }
+    const shutdown = yield* herdrCoreServerShutdown(env, session)
+
+    yield* Effect.ignore(runCommand('herdr-core', ['server', 'stop'], { env })).pipe(
+      Effect.ensuring(
+        shutdown === undefined
+          ? Effect.void
+          : stopUnreferencedShutdownMarkers(shutdown.markers, { waitForServeUnit: shutdown.serveUnit })
+      )
+    )
+  })
+
 /** Ends what a failed test leaves in `session`. */
 const stopsSession = (session: string) =>
-  Effect.addFinalizer(() =>
-    Effect.ignore(runCommand('herdr-core', ['server', 'stop'], { env: { HC_SESSION: session, HC_SOCKET: '' } })).pipe(
-      Effect.andThen(removeSessionState(session))
-    )
-  )
+  Effect.addFinalizer(() => stopSessionWithMarker(session).pipe(Effect.andThen(removeSessionState(session))))
 
 /** Ends a script that would otherwise reach the person's own herdr-core. */
 const requiresOwnSession = 'case "$HC_SESSION" in kitman-step-*) ;; *) exit 1 ;; esac'
@@ -200,7 +219,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
         yield* fs.chmod(`${dir}/pi`, 0o755)
 
         yield* Effect.addFinalizer(() =>
-          Effect.ignore(runnerCore(['server', 'stop'])).pipe(Effect.andThen(removeSessionState(runnerSession)))
+          stopSessionWithMarker(runnerSession).pipe(Effect.andThen(removeSessionState(runnerSession)))
         )
 
         const session = stepHerdrCoreEnvironment(runnerId, id).HC_SESSION
@@ -440,5 +459,73 @@ describe('a herdr-core Kitman cannot stop', () => {
     Effect.gen(function* () {
       expect(yield* logged()).toEqual([])
     })
+  )
+})
+
+describe('herdr-core shutdown marker cleanup', () => {
+  it('extracts hc-serve units and hc-shutdown markers', () => {
+    expect(
+      serveUnitFromCgroup('0::/user.slice/user-1000.slice/user@1000.service/app.slice/hc-serve-ab12.service')
+    ).toBe('hc-serve-ab12.service')
+    expect(serveUnitFromCgroup('0::/user.slice/other.service')).toBeUndefined()
+    expect(
+      shutdownMarkersFromAfter(
+        'basic.target hc-shutdown-1111aaaa.service hc-shutdown-1111aaaa.service hc-shutdown-2222bbbb.service'
+      )
+    ).toEqual(['hc-shutdown-1111aaaa.service', 'hc-shutdown-2222bbbb.service'])
+  })
+
+  it.live('stops only unreferenced hc-shutdown markers and never touches live or non-marker units', () =>
+    Effect.gen(function* () {
+      const stopped: string[] = []
+
+      yield* stopUnreferencedShutdownMarkers(
+        [
+          'hc-shutdown-dead1.service',
+          'hc-shutdown-live1.service',
+          'hc-serve-live1.service',
+          'hc-shutdown-dead1.service'
+        ],
+        {
+          referenced: Effect.succeed(new Set(['hc-shutdown-live1.service'])),
+          stopUnit: unit => Effect.sync(() => void stopped.push(unit))
+        }
+      )
+
+      expect(stopped).toEqual(['hc-shutdown-dead1.service'])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('stops nothing when active hc-serve units cannot be listed', () =>
+    Effect.gen(function* () {
+      const stopped: string[] = []
+
+      yield* stopUnreferencedShutdownMarkers(['hc-shutdown-dead1.service'], {
+        referenced: Effect.undefined,
+        stopUnit: unit => Effect.sync(() => void stopped.push(unit))
+      })
+
+      expect(stopped).toEqual([])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.effect('stops nothing when its hc-serve unit is still running', () =>
+    Effect.gen(function* () {
+      const stopped: string[] = []
+
+      const fiber = yield* Effect.forkChild(
+        stopUnreferencedShutdownMarkers(['hc-shutdown-dead1.service'], {
+          waitForServeUnit: 'hc-serve-still.service',
+          serveRunning: () => Effect.succeed(true),
+          referenced: Effect.succeed(new Set()),
+          stopUnit: unit => Effect.sync(() => void stopped.push(unit))
+        })
+      )
+
+      for (let tick = 0; tick < 105; tick += 1) yield* TestClock.adjust('100 millis')
+      yield* Fiber.join(fiber)
+
+      expect(stopped).toEqual([])
+    }).pipe(Effect.provide(BunServices.layer))
   )
 })

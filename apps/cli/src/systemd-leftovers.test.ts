@@ -13,7 +13,7 @@ import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
-import { systemctl } from './engine-service.test-support'
+import { systemctl } from './egress-service.test-support'
 
 const canRun =
   unixSocketsAllowed &&
@@ -127,6 +127,40 @@ describe.skipIf(!canRun)('the systemd units of Steps and tests', () => {
         )
 
         expect(left).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(stepProcessesLayer.pipe(Layer.provideMerge(BunServices.layer)))),
+    300_000
+  )
+
+  it.live(
+    'keeps the shutdown marker and slice of a test process and Step that still run',
+    () =>
+      Effect.gen(function* () {
+        const ending = yield* Effect.all([
+          step,
+          testProcess('a killed test process', handle => handle.kill({ killSignal: 'SIGKILL' }))
+        ])
+
+        const surviving = yield* Effect.all([
+          step,
+          testProcess('a running test process', handle => handle.kill({ killSignal: 'SIGKILL' }))
+        ])
+
+        const endedUnits = ending.flatMap(each => each.units)
+        const survivingUnits = surviving.flatMap(each => each.units)
+
+        expect(yield* Effect.filter([...endedUnits, ...survivingUnits], isLoaded)).toEqual([
+          ...endedUnits,
+          ...survivingUnits
+        ])
+
+        yield* Effect.forEach(ending, ({ end }) => end)
+
+        const left = yield* Effect.filter(endedUnits, isLoaded).pipe(
+          Effect.repeat({ schedule: Schedule.spaced('1 second'), times: 60, until: found => found.length === 0 })
+        )
+
+        expect(left).toEqual([])
+        expect(yield* Effect.filter(survivingUnits, isLoaded)).toEqual(survivingUnits)
       }).pipe(Effect.scoped, Effect.provide(stepProcessesLayer.pipe(Layer.provideMerge(BunServices.layer)))),
     300_000
   )
