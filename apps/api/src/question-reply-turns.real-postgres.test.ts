@@ -339,6 +339,7 @@ const stepApi = (claimed: ClaimedAgentStep) =>
 
     return {
       ask: (ask: StepDecisionAsk) => post('/questions', ask),
+      withdraw: (questionId: string) => post(`/questions/${questionId}/withdraw`, {}),
       reply: (
         questionId: string,
         reply: Omit<AskerReplyCreate, 'idempotencyKey'> & { readonly idempotencyKey?: string }
@@ -656,6 +657,86 @@ contract('agent mid-Step reply turns', () => {
       expect((yield* readWorkUnit(stepAttemptId))?.leaseId).toBeNull()
       expect(yield* claimStep(['opencode'])).toBeUndefined()
       expect(yield* claimStep(['claude'])).toBeUndefined()
+    })
+  )
+
+  it.live('clears askerWriting and emits ended when an open Question is withdrawn mid-reply-turn', () =>
+    Effect.gen(function* () {
+      const { runId, claimed } = yield* startedStep('claude')
+      const api = yield* stepApi(claimed)
+      const asked = yield* api.ask(decisionAsk)
+      const questionId = responseId(asked.body)
+      const { events, unsubscribe } = yield* subscribe({ ref: 'question', id: questionId })
+
+      try {
+        yield* inApp(ProgramRunStore.use(store => store.releaseAgentStep(stepLeaseOf(claimed))))
+        yield* asAda.replyToQuestion(runId, questionId, say('Actually wait'))
+
+        const turn = yield* claimStep(['claude'])
+
+        if (turn === undefined) return yield* Effect.die('expected reply turn')
+        yield* until(() => writingStates(events).includes('started'))
+        expect((yield* readQuestion(questionId))?.askerWriting).toBe(true)
+
+        const withdrawn = yield* (yield* stepApi(turn)).withdraw(questionId)
+
+        expect(withdrawn.status).toBe(200)
+        yield* until(() => writingStates(events).length >= 2)
+        expect(writingStates(events)).toEqual(['started', 'ended'])
+
+        const row = yield* readQuestion(questionId)
+
+        expect(row).toMatchObject({
+          status: 'no_longer_needed',
+          closedBecause: 'withdrawn',
+          askerWriting: false,
+          replyTurnLeaseId: null,
+          replyTurnSequence: null,
+          replyTurnReplied: false
+        })
+      } finally {
+        yield* Effect.promise(() => Promise.resolve(unsubscribe()))
+      }
+    })
+  )
+
+  it.live('clears askerWriting and emits ended when closeOpenQuestionsIn runs mid-reply-turn', () =>
+    Effect.gen(function* () {
+      const { runId, claimed } = yield* startedStep('claude')
+      const api = yield* stepApi(claimed)
+      const asked = yield* api.ask(decisionAsk)
+      const questionId = responseId(asked.body)
+      const { events, unsubscribe } = yield* subscribe({ ref: 'question', id: questionId })
+
+      try {
+        yield* inApp(ProgramRunStore.use(store => store.releaseAgentStep(stepLeaseOf(claimed))))
+        yield* asAda.replyToQuestion(runId, questionId, say('Still needed?'))
+
+        const turn = yield* claimStep(['claude'])
+
+        if (turn === undefined) return yield* Effect.die('expected reply turn')
+        yield* until(() => writingStates(events).includes('started'))
+        expect((yield* readQuestion(questionId))?.askerWriting).toBe(true)
+
+        // Closing/stopping the Run ends its open Questions via closeOpenQuestionsIn -> closeQuestionsIn.
+        yield* inApp(ProgramRunStore.use(store => store.stop(runId, 'stopped mid-reply', ada)))
+
+        yield* until(() => writingStates(events).length >= 2)
+        expect(writingStates(events)).toEqual(['started', 'ended'])
+
+        const row = yield* readQuestion(questionId)
+
+        expect(row).toMatchObject({
+          status: 'no_longer_needed',
+          closedBecause: 'run_ended',
+          askerWriting: false,
+          replyTurnLeaseId: null,
+          replyTurnSequence: null,
+          replyTurnReplied: false
+        })
+      } finally {
+        yield* Effect.promise(() => Promise.resolve(unsubscribe()))
+      }
     })
   )
 })

@@ -512,17 +512,20 @@ export const runBaseRevisionIn = (
     return run.headRevision ?? (run.baseBranch === null ? defaultHead : `origin/${run.baseBranch}`)
   })
 
+/** Whether the Question row `questions` has a person reply not yet finished by a reply turn. */
+const hasUnhandledPersonReply = sql<boolean>`EXISTS (
+  SELECT 1 FROM ${questionMessages}
+  WHERE ${questionMessages.questionId} = ${questions.id}
+    AND ${questionMessages.userId} IS NOT NULL
+    AND ${questionMessages.sequence} > ${questions.replyHandledSequence}
+)`
+
 /** Whether the open Question `questions` has a person's reply queued for a session-kept Harness to answer. */
 export const hasPendingReply = sql<boolean>`(
   ${questions.refusedPush} IS NULL
   AND ${stepAttempts.startedAt} IS NOT NULL
   AND ${inArray(sql`${stepAttempts.launchJson}->>'harness'`, [...SessionKeptHarnessIds])}
-  AND EXISTS (
-    SELECT 1 FROM ${questionMessages}
-    WHERE ${questionMessages.questionId} = ${questions.id}
-      AND ${questionMessages.userId} IS NOT NULL
-      AND ${questionMessages.sequence} > ${questions.replyHandledSequence}
-  )
+  AND ${hasUnhandledPersonReply}
 )`
 
 /** The open Question a Step is parked on: it waits for the person, holding no slot, unless a reply is queued. */
@@ -1192,12 +1195,7 @@ export const agentStepsStore = ({
                       eq(questions.stepAttemptId, candidate.attempt.id),
                       eq(questions.status, 'open'),
                       sql`${questions.refusedPush} IS NULL`,
-                      sql`EXISTS (
-                        SELECT 1 FROM ${questionMessages}
-                        WHERE ${questionMessages.questionId} = ${questions.id}
-                          AND ${questionMessages.userId} IS NOT NULL
-                          AND ${questionMessages.sequence} > ${questions.replyHandledSequence}
-                      )`
+                      hasUnhandledPersonReply
                     )
                   )
                   .limit(1)).length > 0 &&
