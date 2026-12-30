@@ -2789,7 +2789,10 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
-  const lostItsEnvironment = { reason: 'The Environment was lost: its VM ended: killed' }
+  const lostItsEnvironment = {
+    reason: 'The Environment was lost: its VM ended: killed',
+    environmentLost: true
+  } as const
 
   it.live('goes on with the same attempt on another Runner, from its checkpoint, once its Environment was lost', () =>
     Effect.gen(function* () {
@@ -2870,6 +2873,31 @@ contract('ProgramRunStore journal against Postgres', () => {
           failure: `${lostEnvironment}, on 3 different Runners, so the Step may be what stops them. The last time: ${lostItsEnvironment.reason}`
         }
       ])
+    })
+  )
+
+  it.live('offers a Step whose Environment never opened again, however often, with no loss recorded', () =>
+    Effect.gen(function* () {
+      let claimed = yield* run(claimedBuild)
+
+      const {
+        run: { id: runId },
+        attempt
+      } = claimed
+
+      for (let release = 0; release < lossesLimit; release += 1) {
+        yield* run(
+          withStore(store =>
+            store.releaseAgentStep(stepLease(claimed), undefined, undefined, { reason: 'The Engine is away' })
+          )
+        )
+        claimed = yield* run(claimStepOf(runId))
+      }
+
+      expect(claimed.attempt).toMatchObject({ id: attempt.id, attempt: 1 })
+      expect(
+        yield* run(withDb(db => db.select().from(runnerLosses).where(eq(runnerLosses.workUnitId, attempt.id))))
+      ).toEqual([])
     })
   )
 

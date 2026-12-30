@@ -332,6 +332,7 @@ import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environm
 import { claudeKeyVariable } from '@kitman/agent-runtime/env'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
 import { environmentLostIn, type StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
+import type { CheckEnvironmentLost } from '@kitman/agent-runtime/environment-shell'
 import { reservedSecretRefusal } from '@kitman/agent-runtime/reserved-secrets'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
 import type { KitWorkUnit, ProgramSandbox } from '@kitman/agent-runtime/program-process'
@@ -5893,11 +5894,11 @@ function startCanonicalHerdrRunnerCommand(input: {
               }
             })
 
-          const givenBackWithoutEnvironment = ({ message }: Error) =>
-            Effect.logError('runner_check_environment_lost', message).pipe(
+          const givenBackWithoutEnvironment = (lost: CheckEnvironmentLost) =>
+            Effect.logError('runner_check_environment_lost', lost.message).pipe(
               // When Egress is why, no claim takes such work again before it is back.
               Effect.andThen(refreshVmProblem),
-              Effect.as({ status: 'deferred' as const, crashed: { reason: message.slice(0, 500) } })
+              Effect.as(deferredWithoutEnvironment(lost))
             )
 
           const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
@@ -10844,6 +10845,12 @@ export const agentStepRan = (...[outcome, step]: Parameters<typeof agentStepRunO
 
 const failedToStart = (reason: string | undefined) =>
   reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'
+
+/** Gives work back whose Environment did not open or was lost; only one an agent worked in counts as lost to its Step. */
+export const deferredWithoutEnvironment = ({ message, opened }: CheckEnvironmentLost) => ({
+  status: 'deferred' as const,
+  crashed: { reason: message.slice(0, 500), ...(opened === true ? { environmentLost: true as const } : undefined) }
+})
 
 /** Gives back a verification whose repository could not be fetched as never started, so Kitman offers it again. */
 export const deferredUnfetchedVerification = (unreachable: { readonly message: string }) => ({

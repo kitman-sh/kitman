@@ -15,7 +15,7 @@ Lease expiry cannot tell a Runner that stopped from a Step whose own work stops 
 - An expired agent Step or verification lease is a lost Runner, not the Step's own failure, so it uses none of the Step's attempts. The Step is offered again from its checkpoint, inside a Mission or not.
 - Each lost lease is recorded in `runner_losses` with the Runner and the Step's deferred.
 - A Step lost on 3 different Runners fails, saying it may be what stops them, and so does one lost 20 times on any Runners, as on a lone Runner it keeps taking down. Either is reported like any failure of the Step.
-- An agent Step's lost Environment counts as a lost Runner does: it uses none of the attempts, is recorded in `runner_losses` and has the same limits. The Runner is there to give the Step back, so the same attempt goes on from its checkpoint, on any Runner that can run it. An Output submitted from the lost workspace is dropped, as the checkpoint may lack what it speaks of.
+- An agent Step's lost Environment counts as a lost Runner does: it uses none of the attempts, is recorded in `runner_losses` and has the same limits. The Runner is there to give the Step back, so the same attempt goes on from its checkpoint, on any Runner that can run it. An Output submitted from the lost workspace is dropped, as the checkpoint may lack what it speaks of. An Environment that never opened for the agent, as while the Engine is away, is no loss: it says nothing about the Step.
 - A Runner that loses a second lease in a UTC day tells its people once that day: a personal Runner's owner, or a shared Runner's Workspace owners and admins. That is one notice naming the Runner, not one per Run.
 
 ## Consequences

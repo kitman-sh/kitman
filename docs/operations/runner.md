@@ -738,11 +738,15 @@ the machine needs none.
 - About once a minute, and as it is parked or fails, the Runner saves a checkpoint out of the Environment: what the agent
   changed in the checkout, and the Harness's session. Nothing else in the Environment is saved: not running processes, nor
   what git ignores. The agent's files are only copied, never run on the machine. A new link that may lead out of the
-  checkout is left out, as are special files such as a FIFO. A change of over 100 MiB is not saved.
+  checkout, also through another link, is left out, and what the repository had in its place is kept. Special files such
+  as a FIFO are left out too. A change of over 100 MiB is not saved.
+- A Step that merges or applies a change starts over from the Runner's merge or apply, with a new session: its checkpoint
+  cannot hold a merge that is open.
 - When the Environment is lost, the Step is given back and goes on as the same attempt from its last checkpoint, in a new
   Environment, on any Runner that can run it. A lost Runner's Step does so as a new attempt. Neither uses one of the
   Step's attempts, but a Step lost on 3 different Runners, or 20 times, fails. An Output that was submitted before the
-  loss and not delivered has to be submitted again.
+  loss and not delivered has to be submitted again. A Step whose Environment did not open, as while the Engine is away, is
+  given back too, but that counts as no loss.
 - An Agent with `network: 'open'` gets no open network in `vm`. Its Step reaches what any other does, and the first such
   Step of a Run says so in its Transcript.
 - A Step reports what it ran in as its Harness starts. The Run's graph has it as the agent's `sandbox`.

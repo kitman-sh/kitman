@@ -354,14 +354,41 @@ export const checkoutTree = (worktree: string) =>
     )
   )
 
-/** Whether a link at `path` of a checkout, which is at `root` for whoever made the link, may lead out of it. */
-const leadsOut = (root: string, path: string, target: string) => {
-  const isAbsolute = target.startsWith('/')
-  const names = isAbsolute ? [] : `${root}/${path}`.split('/').filter(Boolean).slice(0, -1)
-  let isBelow = false
+const partsOf = (path: string) => path.split('/').filter(part => part !== '' && part !== '.')
 
-  for (const name of target.split('/').filter(part => part !== '' && part !== '.')) {
-    // What it names before a `..` may be a link itself, whose parent is anywhere.
+/** As many links as Linux follows for one path. */
+const linksFollowed = 40
+
+/**
+ * Whether the link at `path` of a checkout may lead out of it, through the others in `links` too, which has the target
+ * of each by its path. The checkout is at `root` for whoever made the links.
+ */
+const leadsOut = (root: string, path: string, links: ReadonlyMap<string, string>) => {
+  const top = partsOf(root)
+  const names = [...top, ...partsOf(path)]
+  /** The names still to follow, the next one last. */
+  const ahead: string[] = []
+  let isBelow = false
+  const isInside = () => top.every((name, at) => names[at] === name)
+  const target = () => (isInside() ? links.get(names.slice(top.length).join('/')) : undefined)
+
+  for (let followed = 0, to = target(); ; to = target()) {
+    if (to !== undefined) {
+      followed += 1
+
+      if (followed > linksFollowed) return false
+
+      if (to.startsWith('/')) names.length = 0
+      else names.pop()
+      ahead.push(...partsOf(to).toReversed())
+      isBelow = false
+    }
+
+    const name = ahead.pop()
+
+    if (name === undefined) return !isInside()
+
+    // What it names before a `..` may be a link git ignores, whose parent is anywhere.
     if (name === '..' && isBelow) return true
 
     if (name === '..') names.pop()
@@ -370,8 +397,6 @@ const leadsOut = (root: string, path: string, target: string) => {
       names.push(name)
     }
   }
-
-  return !`/${names.join('/')}/`.startsWith(`${root}/`)
 }
 
 /** What `git cat-file --batch` printed for `count` blobs, in order. */
@@ -390,8 +415,8 @@ const batchedBlobs = (output: string, count: number) => {
 }
 
 /**
- * `tree` with each link that leads out of the checkout, and that `base` does not have, as `base` has its path. The
- * checkout is at `root` for whoever made the links.
+ * `tree` with each link that leads out of the checkout, and that `base` does not have, as `base` has its path, also when
+ * that is a directory. The checkout is at `root` for whoever made the links.
  */
 export const withoutLinksOut = (worktree: string, root: string, base: string, tree: string) =>
   withScratchIndex(worktree, 'empty', (scratch, index) =>
@@ -401,31 +426,65 @@ export const withoutLinksOut = (worktree: string, root: string, base: string, tr
       const git = (command: GitCommand, args: readonly string[], input?: string) =>
         gitBytes(at, worktree, index, command, args, input)
 
-      const links = rawChanges(
-        yield* git('diff', ['-z', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', base, tree])
-      ).filter(({ to }) => to === symbolicLink)
+      /** What each of `links` leads to, by its path. */
+      const targetsOf = (links: readonly { readonly id: string; readonly path: string }[]) =>
+        Effect.map(git('cat-file', ['--batch'], links.map(({ id }) => `${id}\n`).join('')), output => {
+          const targets = batchedBlobs(output, links.length)
 
-      if (links.length === 0) return tree
+          return new Map(links.map(({ path }, link) => [path, targets[link] ?? '']))
+        })
 
-      const targets = batchedBlobs(
-        yield* git('cat-file', ['--batch'], links.map(({ id }) => `${id}\n`).join('')),
-        links.length
-      )
+      const linksIn = (tree: string) =>
+        Effect.map(git('ls-tree', ['-r', '-z', tree]), output =>
+          nulSeparated(output).flatMap(entry => {
+            const named = entry.indexOf('\t')
+            const [mode, , id = ''] = entry.slice(0, named).split(' ')
 
-      const out = links.filter(({ path }, link) => leadsOut(root, path, targets[link] ?? ''))
-
-      if (out.length === 0) return tree
-
-      yield* scratch('read-tree', tree)
-      yield* git(
-        'update-index',
-        ['-z', '--index-info'],
-        nulEnded(
-          out.map(({ from, blob, none, path }) => (blob === none ? `0 ${none}\t${path}` : `${from} ${blob}\t${path}`))
+            return mode === symbolicLink ? [{ id, path: entry.slice(named + 1) }] : []
+          })
         )
-      )
 
-      return (yield* scratch('write-tree')).trim()
+      const without = (tree: string, through: 'itself' | 'every link') =>
+        Effect.gen(function* () {
+          const changes = rawChanges(
+            yield* git('diff', ['-z', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', base, tree])
+          )
+
+          const added = changes.filter(({ to }) => to === symbolicLink)
+
+          if (added.length === 0) return tree
+
+          const targets = yield* targetsOf(through === 'itself' ? added : yield* linksIn(tree))
+
+          const out = added.filter(({ path }) =>
+            leadsOut(root, path, through === 'itself' ? new Map([[path, targets.get(path) ?? '']]) : targets)
+          )
+
+          if (out.length === 0) return tree
+
+          const outPaths = new Set(out.map(({ path }) => path))
+
+          const isAtOrBelowOut = (path: string) =>
+            path.split('/').some((_name, at, names) => outPaths.has(names.slice(0, at + 1).join('/')))
+
+          const had = changes.filter(({ blob, none, path }) => blob !== none && isAtOrBelowOut(path))
+
+          yield* scratch('read-tree', tree)
+          // Each link goes first, as it is in the way of a directory that `base` has there.
+          yield* git(
+            'update-index',
+            ['-z', '--index-info'],
+            nulEnded([
+              ...out.map(({ none, path }) => `0 ${none}\t${path}`),
+              ...had.map(({ from, blob, path }) => `${from} ${blob}\t${path}`)
+            ])
+          )
+
+          return (yield* scratch('write-tree')).trim()
+        })
+
+      // A link to a path that `base` gives back leads there, not where the link that was in its place did.
+      return yield* without(yield* without(tree, 'itself'), 'every link')
     })
   )
 

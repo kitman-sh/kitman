@@ -100212,6 +100212,12 @@ true
 "finished"
 ],
 "additionalProperties": false
+},
+"environmentLost": {
+"type": "boolean",
+"enum": [
+true
+]
 }
 },
 "required": [

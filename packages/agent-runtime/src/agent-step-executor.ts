@@ -2880,7 +2880,8 @@ const stepAttempt =
               : { home }
 
       // A conversation without the workspace it left would tell the agent its work is there when it is not.
-      const storedSession = saved !== undefined && !isRestored && parkedIn === undefined ? undefined : point?.session
+      const storedSession =
+        point?.ref !== undefined && !isRestored && parkedIn === undefined ? undefined : point?.session
 
       const transcript =
         parkedIn?.transcript ??

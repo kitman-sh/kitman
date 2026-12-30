@@ -31,8 +31,8 @@ export type RunnerLoss = {
 }
 
 /**
- * Records that a Runner stopped responding in a Step, or gave it back unrun or without its Environment, and why the Step should end, when its
- * losses say so: `lead` says how it was lost.
+ * Records that a Runner stopped responding in a Step, or gave it back unrun or without its Environment, and why the Step
+ * should end, when its losses say so: `lead` says how it was lost.
  */
 export const recordLoss = (tx: Transaction, loss: RunnerLoss, now: Date, lead = failedRunner) =>
   Effect.gen(function* () {

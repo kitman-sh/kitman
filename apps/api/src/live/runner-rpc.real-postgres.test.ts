@@ -3192,7 +3192,13 @@ contract('Runner RPC group against Postgres', () => {
           const mine = yield* heldStep('environment-lost', 'write')
           const { workUnitId, ...lease } = mine.lease
 
-          yield* mine.as(mine.rpc.Release({ workUnitId, lease, crashed: { reason: 'its VM ended: killed' } }))
+          yield* mine.as(
+            mine.rpc.Release({
+              workUnitId,
+              lease,
+              crashed: { reason: 'its VM ended: killed', environmentLost: true }
+            })
+          )
 
           const found = yield* inRuntime(
             Effect.flatMap(Db, db =>

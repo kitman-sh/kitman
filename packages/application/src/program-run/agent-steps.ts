@@ -280,8 +280,9 @@ export interface AgentStepsStore {
     Error
   >
   /**
-   * Gives a parked Step back, adding what its Harness spent so far to the attempt. One that `crashed` lost its
-   * Environment: the same attempt goes on from its last checkpoint, unless its losses say that the Step should end.
+   * Gives a Step back that was parked or could not go on, adding what its Harness spent so far to the attempt. When
+   * `crashed` says that its Environment was lost, the same attempt goes on from its last checkpoint, unless its losses
+   * say that the Step should end.
    */
   readonly releaseAgentStep: (
     lease: ProgramLease,
@@ -1114,7 +1115,7 @@ export const agentStepsStore = ({
             const now = yield* currentDate
 
             if (attempt?.status === 'waiting') {
-              if (crashed !== undefined) {
+              if (crashed?.environmentLost === true) {
                 const unit = yield* requireLease(tx, lease, 'agent_step')
                 const failure = yield* environmentLost(tx, { attempt, unit }, now)
 

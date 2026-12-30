@@ -1,8 +1,17 @@
 import { describe, expect, it } from '@effect/vitest'
+import type { AgentStepWorkUnit } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import type { AgentStepRun, CheckpointTree, PlacedSession } from './agent-step-executor'
-import { agentStepExecutor, forge, kitman, services, submitted, work } from './agent-step-executor.test-support'
+import {
+  agentStepExecutor,
+  committed,
+  forge,
+  kitman,
+  services,
+  submitted,
+  work
+} from './agent-step-executor.test-support'
 import { checkoutTree } from './checkout-git'
 import { runCommand } from './command'
 import type { ParkedStep } from './environment/parked-step'
@@ -31,8 +40,8 @@ const treeWith = (worktree: string, files: Readonly<Record<string, string>>): Ch
     return tree
   })
 
-const claudeWork = (origin: string, attempt = 1) =>
-  work(origin, { brief: { ...work(origin).brief, harness: 'claude' }, attempt })
+const claudeWork = (origin: string, attempt = 1, overrides: Partial<AgentStepWorkUnit> = {}) =>
+  work(origin, { brief: { ...work(origin).brief, harness: 'claude' }, attempt, ...overrides })
 
 const writeSession = (session: PlacedSession, text: string) =>
   Effect.gen(function* () {
@@ -46,17 +55,17 @@ const inVm = Effect.fnUntraced(function* (
   origin: string,
   checkpoints: Effect.Success<typeof kitman>['checkpoints'],
   runAgent: AgentStepRun,
-  { attempt = 1, parked }: { readonly attempt?: number; readonly parked?: ParkedStep } = {}
+  { attempt = 1, overrides }: { readonly attempt?: number; readonly overrides?: Partial<AgentStepWorkUnit> } = {}
 ) {
   return yield* agentStepExecutor({
     ...(yield* directories),
     sandbox: 'vm',
     checkpoints,
     checkpointEvery: '1 hour',
-    parkedStep: () => Effect.succeed(parked),
+    parkedStep: () => Effect.undefined,
     heartbeat: () => Effect.succeed({ settled: false }),
     runAgent
-  })(claudeWork(origin, attempt))
+  })(claudeWork(origin, attempt, overrides))
 })
 
 const files = (origin: string, revision = '') =>
@@ -144,6 +153,52 @@ describe.concurrent('checkpoints of a Step in an Environment', () => {
       expect(second).toMatchObject({ id: first?.id, workspaceRestored: true })
       expect(second?.transcript).toContain(`/projects/${stepCheckout.replaceAll(/[^a-zA-Z0-9]/gu, '-')}/`)
       expect(found).toEqual(['work\n', 'half done\n'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('have a merge Step start over from the merge, without the conversation of what it had settled', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved } = yield* kitman
+      yield* committed(origin, 'work', { 'README.md': 'work\n' })
+      yield* committed(origin, 'main', { 'README.md': 'main\n' })
+      const merging = { baseRevision: 'origin/work', mergeTarget: 'main' }
+
+      yield* inVm(
+        origin,
+        checkpoints,
+        (_work, worktree, session) =>
+          Effect.gen(function* () {
+            yield* writeSession(session, 'I settled README.md\n')
+            yield* session.checkpointsRead?.(treeWith(worktree, { 'settled.txt': 'both\n' })) ?? Effect.void
+
+            return { status: 'failed' as const, summary: 'It stopped' }
+          }).pipe(Effect.provide(services), Effect.orDie),
+        { overrides: merging }
+      )
+
+      expect(saved.at(-1)).toMatchObject({ ref: expect.any(String), session: { harness: 'claude' } })
+
+      let next: PlacedSession | undefined
+      let readme = ''
+
+      yield* inVm(
+        origin,
+        checkpoints,
+        (_work, worktree, session) =>
+          Effect.gen(function* () {
+            next = session
+            readme = yield* fs.readFileString(`${worktree}/README.md`)
+
+            return { status: 'failed' as const, summary: 'It stopped' }
+          }).pipe(Effect.orDie),
+        { attempt: 2, overrides: merging }
+      )
+
+      expect(readme).toContain('<<<<<<< ')
+      expect(next).toMatchObject({ workspaceRestored: false, notes: [expect.stringContaining('it conflicts')] })
+      expect(next).not.toHaveProperty('transcript')
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 

@@ -390,6 +390,51 @@ describe('the tree of a checkout without the links that lead out of it', () => {
     )
   )
 
+  it.live('follows a new link through the links the repository has', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, worktree, inClone } = yield* checkout
+
+        const linked = (links: Readonly<Record<string, string>>) =>
+          Effect.forEach(Object.entries(links), ([path, target]) => fs.symlink(target, `${worktree}/${path}`))
+
+        yield* linked({ vendor: '/etc', 'dir/up': '..', loop: 'loop' })
+        const base = yield* checkoutTree(worktree)
+
+        yield* linked({
+          'through-vendor': 'vendor/passwd',
+          'through-two': 'dir/up/vendor/passwd',
+          'through-new': 'through-vendor',
+          'through-up': 'dir/up/a.txt',
+          'through-loop': 'loop/a.txt'
+        })
+
+        const tree = yield* withoutLinksOut(worktree, '/guest', base, yield* checkoutTree(worktree))
+        const added = yield* inClone('diff', '--name-status', '--no-renames', base, tree)
+
+        expect(added.trim().split('\n')).toEqual(['A\tthrough-loop', 'A\tthrough-up'])
+      })
+    )
+  )
+
+  it.live('keeps the directory that such a link took the place of', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, worktree } = yield* checkout
+        yield* fs.makeDirectory(`${worktree}/docs/deep`, { recursive: true })
+        yield* fs.writeFileString(`${worktree}/docs/a.md`, 'a\n')
+        yield* fs.writeFileString(`${worktree}/docs/deep/b.md`, 'b\n')
+        yield* fs.writeFileString(`${worktree}/docs-beside.md`, 'beside\n')
+        const base = yield* checkoutTree(worktree)
+
+        yield* fs.remove(`${worktree}/docs`, { recursive: true })
+        yield* fs.symlink('/data/docs', `${worktree}/docs`)
+
+        expect(yield* withoutLinksOut(worktree, '/guest', base, yield* checkoutTree(worktree))).toBe(base)
+      })
+    )
+  )
+
   it.live('is the tree itself when no link leads out', () =>
     run(
       Effect.gen(function* () {
