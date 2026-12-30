@@ -11,6 +11,7 @@ import {
   StillMissing
 } from './blockers'
 import build from './build'
+import compareSetups, { CompareSetupsRefused } from './compare-setups'
 import deploy, {
   claimed,
   Cleared,
@@ -306,6 +307,7 @@ export const loops = {
   'allow-host': allowHost,
   backport,
   build,
+  'compare-setups': compareSetups,
   deploy,
   errand,
   'file-tasks': fileTasks,
@@ -694,6 +696,8 @@ export {
   allowHost,
   backport,
   build,
+  compareSetups,
+  CompareSetupsRefused,
   deploy,
   errand,
   fileTasks,

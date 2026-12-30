@@ -57,6 +57,7 @@ export const kitmanErrorClasses = [
   'CodexAppServerFailed',
   'CommandFailed',
   'CommandRepositoryRefused',
+  'CompareSetupsRefused',
   'CompressionError',
   'ConfigLockHeld',
   'Conflict',
