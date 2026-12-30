@@ -276,7 +276,7 @@ const ProposalServiceAppLive = ProposalServiceLive.pipe(
 )
 
 const DecisionServiceAppLive = DecisionServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(InfraLive, ProposalServiceAppLive))
+  Layer.provide(Layer.mergeAll(InfraLive, ProposalServiceAppLive, WorkspaceAccessAppLive))
 )
 
 const TaskServiceAppLive = TaskServiceLive.pipe(Layer.provide(Layer.merge(InfraLive, TasksAppLive)))

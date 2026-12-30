@@ -2,6 +2,7 @@ import * as Schema from 'effect/Schema'
 import type { JsonValue } from './runtime-type'
 import * as RuntimeType from './runtime-type'
 import { ActorType, Id, Timestamp } from './common'
+import { DecisionScopeType } from './decision'
 import { isDate } from './schema'
 
 export const ProposalStatuses = [
@@ -226,9 +227,7 @@ export const ProposalPayload = Schema.Struct({
 export const ProposalTargetRef = Schema.Struct({
   type: ProposalTargetType,
   id: Schema.optionalKey(Id),
-  scopeType: Schema.optionalKey(
-    Schema.Union([Schema.Literal('workspace'), Schema.Literal('team'), Schema.Literal('task'), Schema.Literal('kit')])
-  ),
+  scopeType: Schema.optionalKey(DecisionScopeType),
   scopeId: Schema.optionalKey(Id)
 })
 

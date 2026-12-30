@@ -294,7 +294,7 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
       '  kitman proposal show <proposal>',
       '  kitman proposal approve <proposal> [<revision>]   (a mission Proposal needs the revision you reviewed, and creates its Mission)',
       '  kitman proposal reject <proposal> <revision>',
-      '  kitman decision list [--team <team>] [--status <status>] [--limit <n>]',
+      '  kitman decision list [--team <team>|--mission <mission>|--vision <vision>] [--status <status>] [--limit <n>] [--cursor <cursor>]',
       '  kitman decision show <decision>'
     ]
   ],

@@ -23,12 +23,16 @@ type DecisionRouteContext = {
 
 const parseDecisionRouteContext = createAuthenticatedRouteContextParser<DecisionRouteContext>()
 
-const DecisionList = Schema.Struct({ items: Schema.Array(Decision) })
+const DecisionList = Schema.Struct({
+  items: Schema.Array(Decision),
+  nextCursor: Schema.optionalKey(Schema.String)
+})
 
 const DecisionQuery = Schema.Struct({
   status: Schema.optionalKey(DecisionStatus),
   limit: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))),
-  offset: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(0)))
+  offset: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(0))),
+  cursor: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
 })
 
 function hideForbiddenDecisionAccess<A, R>(effect: Effect.Effect<A, Error, R>) {
@@ -68,6 +72,52 @@ export const DecisionRoutes = new Elysia({ tags: ['Decisions'] })
     }
   )
   .get(
+    '/missions/:missionId/decisions',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseDecisionRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const decisionService = yield* DecisionService
+          const mission = yield* decisionService.requireMissionVisible(actor, params.missionId)
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* decisionService.list('mission', mission.id, query)) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ missionId: Schema.String })),
+      transform: rawQuery,
+      query: standard(DecisionQuery),
+      response: { 200: standardResponse(DecisionList) }
+    }
+  )
+  .get(
+    '/visions/:visionId/decisions',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseDecisionRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const decisionService = yield* DecisionService
+          const vision = yield* decisionService.requireVisionVisible(actor, params.visionId)
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* decisionService.list('vision', vision.id, query)) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ visionId: Schema.String })),
+      transform: rawQuery,
+      query: standard(DecisionQuery),
+      response: { 200: standardResponse(DecisionList) }
+    }
+  )
+  .get(
     '/decisions/:decisionId',
     ({ params, ...context }) => {
       const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
@@ -84,6 +134,18 @@ export const DecisionRoutes = new Elysia({ tags: ['Decisions'] })
             const team = yield* teamService.get(decision.scopeId)
             yield* hideForbiddenDecisionAccess(
               requireTeamContentAccessForActor(workspaceAccess, actor, teamContent(team))
+            )
+          } else if (decision.scopeType === 'mission') {
+            yield* Effect.catchIf(
+              decisionService.requireMissionVisible(actor, decision.scopeId),
+              error => error instanceof NotFoundError,
+              () => Effect.fail(new NotFoundError('Decision not found'))
+            )
+          } else if (decision.scopeType === 'vision') {
+            yield* Effect.catchIf(
+              decisionService.requireVisionVisible(actor, decision.scopeId),
+              error => error instanceof NotFoundError,
+              () => Effect.fail(new NotFoundError('Decision not found'))
             )
           } else {
             yield* hideForbiddenDecisionAccess(workspaceAccess.requireWorkspaceMember(actor, decision.workspaceId))

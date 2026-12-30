@@ -934,7 +934,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (arg === missionNoun.flag) flags.project = value
       else flags.when = value
-    } else if (group === 'memory' && (arg === '--vision' || arg === missionNoun.flag)) {
+    } else if ((group === 'memory' || group === 'decision') && (arg === '--vision' || arg === missionNoun.flag)) {
       const value = args[++index]
 
       if (!value) throw new Error(`${arg} requires a value`)
@@ -7219,14 +7219,35 @@ function decisionCommand(args: readonly string[]) {
     const client = yield* clientFor(apiUrl, session)
 
     if (command.action === 'list') {
-      const teamId = command.flags.team ?? (yield* activeTeamId(command.flags))
+      const selected = [command.flags.team, command.flags.mission, command.flags.vision].filter(
+        value => value !== undefined
+      )
 
-      const response = yield* client.listDecisions('team', teamId, {
+      if (selected.length > 1)
+        return yield* new CliError({
+          message: `decision list takes at most one of --team, ${missionNoun.flag}, or --vision`
+        })
+
+      const [scopeType, scopeId] =
+        command.flags.mission !== undefined
+          ? (['mission', command.flags.mission] as const)
+          : command.flags.vision !== undefined
+            ? (['vision', command.flags.vision] as const)
+            : (['team', command.flags.team ?? (yield* activeTeamId(command.flags))] as const)
+
+      const response = yield* client.listDecisions(scopeType, scopeId, {
         status: command.flags.status === undefined ? 'active' : validateDecisionStatus(command.flags.status),
-        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit })
+        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit }),
+        ...(command.flags.cursor === undefined ? undefined : { cursor: command.flags.cursor })
       })
 
-      return yield* printRows(response.items.map(decisionRow), command.flags.json)
+      if (command.flags.json) return yield* printJson(response)
+
+      yield* printRows(response.items.map(decisionRow), false)
+
+      if (response.nextCursor !== undefined) yield* Console.log(`Older Decisions: --cursor ${response.nextCursor}`)
+
+      return
     }
 
     if (command.action === 'show') {

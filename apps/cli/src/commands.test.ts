@@ -2510,6 +2510,96 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('decision list accepts --mission, --vision, --cursor, and prints the full response with --json', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const decisionRecord = {
+          id: 'decision-1',
+          workspaceId: 'ws-2',
+          scopeType: 'mission',
+          scopeId: 'mission-1',
+          title: 'Merge it?',
+          status: 'active',
+          decision: 'Merge it',
+          rationale: 'Matches policy.',
+          alternatives: [],
+          consequences: [],
+          questionId: 'question-1',
+          choice: { optionId: 'merge', label: 'Merge it' },
+          chosenBy: { person: 'user-1' },
+          writeBacks: [],
+          approvedByActorType: 'human',
+          approvedByActorId: 'user-1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const method = init?.method ?? 'GET'
+          requests.push(`${method} ${url.pathname}${url.search}`)
+
+          if (url.pathname === '/v1/missions/mission-1/decisions')
+            return Response.json({ items: [decisionRecord], nextCursor: 'cur-2' })
+
+          if (url.pathname === '/v1/visions/vision-1/decisions')
+            return Response.json({ items: [{ ...decisionRecord, scopeType: 'vision', scopeId: 'vision-1' }] })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          [
+            'decision',
+            'list',
+            '--mission',
+            'mission-1',
+            '--cursor',
+            'cur-1',
+            '--json',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
+        yield* run(
+          ['decision', 'list', '--vision', 'vision-1', '--json', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+
+        expect(
+          yield* Effect.flip(
+            run(
+              [
+                'decision',
+                'list',
+                '--mission',
+                'mission-1',
+                '--vision',
+                'vision-1',
+                '--api-url',
+                'https://api.kitman.test'
+              ],
+              fetch
+            )
+          )
+        ).toMatchObject({ message: 'decision list takes at most one of --team, --mission, or --vision' })
+
+        expect(requests).toEqual([
+          'GET /v1/missions/mission-1/decisions?status=active&cursor=cur-1',
+          'GET /v1/visions/vision-1/decisions?status=active'
+        ])
+        expect(yield* logged).toContain('"nextCursor": "cur-2"')
+        expect(yield* logged).toContain('"chosenBy"')
+      })
+    )
+  )
+
   it.live('memory list and propose take the kind of Memory', () =>
     cliTest(() =>
       Effect.gen(function* () {
