@@ -306,6 +306,7 @@ describe('release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'grant-order:ready',
           'ready/target',
           'notes/draft',
           'approve/ask',
@@ -902,6 +903,7 @@ describe('release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'grant-order:ready',
           'ready/target',
           'notes/draft',
           'approve/ask',
@@ -1242,13 +1244,213 @@ describe('release', () => {
       expect(claimed).toEqual(['deploy:production'])
     })
 
-    it("asks and lands nothing while the default target's SSH agent is unusable, as an approval would deploy there", async () => {
-      const { activities } = host()
+    it('checks only the granted target before drafting, ignoring an unusable default target agent', async () => {
+      const { activities, released } = host()
 
-      const { run, released } = await underGrant(
+      const { run, claimed, names } = await underGrant(
         {},
         {
           ...landing,
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.succeed({
+                  target,
+                  order: ['staging', 'production'],
+                  missionDeliveryGrant: deploysTo('staging'),
+                  ...(target === 'production'
+                    ? { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
+                    : undefined)
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'deployed', revision: 'merge-1' })
+      expect(claimed).toEqual(['deploy:staging'])
+      expect(run.childLaunches.filter(launch => launch.loop === 'deploy').map(launch => launch.input)).toEqual([
+        { tag: 'v1.4.0', target: 'staging', promote: false, previous: 'v1.3.2' }
+      ])
+      expect(names.filter(name => name === 'grant-order:ready')).toHaveLength(1)
+      expect(names.filter(name => name === 'grant-order')).toHaveLength(1)
+      expect(names.indexOf('grant-order:ready')).toBeLessThan(names.indexOf('ready/target'))
+      expect(names.indexOf('grant-order')).toBeGreaterThan(names.indexOf('land/land'))
+      expect(released).toHaveLength(1)
+    })
+
+    it('stops before drafting when the granted target itself has an unusable SSH agent', async () => {
+      const { activities, released } = host()
+
+      const { run, names } = await underGrant(
+        {},
+        {
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.succeed({
+                  target,
+                  order: ['staging', 'production'],
+                  missionDeliveryGrant: deploysTo('staging'),
+                  ...(target === 'staging'
+                    ? { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
+                    : undefined)
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({
+        status: 'deploy_not_ready',
+        reason: expect.stringContaining('The deploy to staging needs')
+      })
+      expect(names.at(-1)).toBe('ready/target')
+      expect(run.questions).toEqual([])
+      expect(released).toEqual([])
+    })
+
+    it('checks only the promoted targets the grant reaches, ignoring an unusable later target agent', async () => {
+      const { activities } = host()
+      const asked: string[] = []
+
+      const { run } = await underGrant(
+        {},
+        {
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.sync(() => {
+                  asked.push(target)
+
+                  return {
+                    target,
+                    order: ['dev', 'staging', 'production'],
+                    missionDeliveryGrant: deploysTo('dev', 'staging'),
+                    ...(target === 'production'
+                      ? { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
+                      : undefined)
+                  }
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'deployed' })
+      // grant-order:ready reads defaultTarget, then ready checks staging and dev (and again post-approval), never failing on production.
+      expect(asked).toEqual(['production', 'staging', 'dev', 'production', 'staging', 'dev'])
+    })
+
+    it('respects `deployPromote: false` when checking a multi-target grant before drafting', async () => {
+      const { activities } = host()
+      const asked: string[] = []
+
+      const { run } = await underGrant(
+        {},
+        {
+          input: { deployPromote: false },
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.sync(() => {
+                  asked.push(target)
+
+                  return {
+                    target,
+                    order: ['dev', 'staging', 'production'],
+                    missionDeliveryGrant: deploysTo('dev', 'staging'),
+                    ...(target === 'dev'
+                      ? { unusableSshAgents: [{ runner: 'dev-runner', state: 'empty' as const }] }
+                      : undefined)
+                  }
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({ status: 'deployed' })
+      expect(run.childLaunches[0]?.input).toMatchObject({ target: 'staging', promote: false })
+      expect(asked).toEqual(['production', 'staging', 'production', 'staging'])
+    })
+
+    it('skips the pre-draft SSH-agent check when the delivery grant has ceiling `tag`', async () => {
+      const { activities, released } = host()
+
+      const { run, names } = await underGrant(
+        {},
+        {
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.succeed({
+                  target,
+                  order: ['staging', 'production'],
+                  missionDeliveryGrant: upToTag,
+                  unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }]
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({
+        status: 'published',
+        reason: "v1.4.0 published; the Mission's delivery grant covers no deploy, so it was not deployed"
+      })
+      expect(names).toContain('grant-order:ready')
+      expect(names).not.toContain('ready/target')
+      expect(names).not.toContain('ready#2/target')
+      expect(released).toHaveLength(1)
+    })
+
+    it('skips the pre-draft SSH-agent check when `deriveGrantDeployPlan` asks a person', async () => {
+      const { activities, released } = host()
+
+      const { run, names } = await underGrant(
+        {},
+        {
+          answers: { 'grant-deploy-target': 'Publish without deploying' },
+          activities: {
+            ...activities,
+            deploy: {
+              target: ({ target }: { readonly target: string }) =>
+                Effect.succeed({
+                  target,
+                  order: ['staging', 'production'],
+                  missionDeliveryGrant: deploysTo('production'),
+                  ...(target === 'production'
+                    ? { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
+                    : undefined)
+                })
+            }
+          }
+        }
+      )
+
+      expect(value(run.result)).toMatchObject({
+        status: 'published',
+        reason: 'v1.4.0 published; a person chose to publish it without deploying'
+      })
+      expect(names).toContain('grant-order:ready')
+      expect(names).not.toContain('ready/target')
+      expect(run.questions.map(({ step }) => step)).toContain('grant-deploy-target')
+      expect(released).toHaveLength(1)
+    })
+
+    it('still checks the explicit `deployTarget` before drafting, ignoring the delivery grant', async () => {
+      const { activities, released } = host()
+
+      const { run, names } = await underGrant(
+        {},
+        {
+          input: { deployTarget: 'production' },
           activities: {
             ...activities,
             deploy: {
@@ -1270,29 +1472,37 @@ describe('release', () => {
         status: 'deploy_not_ready',
         reason: expect.stringContaining('The deploy to production needs')
       })
-      expect(run.questions).toEqual([])
-      expect(run.childLaunches).toEqual([])
+      expect(names).not.toContain('grant-order:ready')
+      expect(names.at(-1)).toBe('ready/target')
       expect(released).toEqual([])
     })
 
     it("looks at the SSH agents of the grant's targets right before it tags", async () => {
       const { activities } = host()
+      let approved = false
 
       const { run, names } = await underGrant(
         {},
         {
           activities: {
             ...activities,
+            artifact: {
+              run: request => {
+                approved = true
+
+                return activities.artifact.run(request)
+              }
+            },
             deploy: {
               target: ({ target }: { readonly target: string }) =>
-                Effect.succeed({
+                Effect.sync(() => ({
                   target,
                   order: ['staging', 'production'],
                   missionDeliveryGrant: deploysTo('staging'),
-                  ...(target === 'staging'
+                  ...(approved && target === 'staging'
                     ? { unusableSshAgents: [{ runner: 'ops', state: 'empty' as const }] }
                     : undefined)
-                })
+                }))
             }
           }
         }
@@ -1515,6 +1725,7 @@ describe('release', () => {
         'repository',
         'cut/version',
         'cut/contents',
+        'grant-order:ready',
         'ready/target'
       ])
       expect(released).toEqual([])
@@ -1528,7 +1739,7 @@ describe('release', () => {
           input: {},
           outputs: { 'notes/draft': drafted },
           answers: { 'approve/ask': 'Approve' },
-          activities: { ...activities, deploy: targets([{}, empty]).deploy }
+          activities: { ...activities, deploy: targets([{}, {}, {}, empty]).deploy }
         })
       )
 
@@ -1546,13 +1757,19 @@ describe('release', () => {
     it('reads each target a promotion passes on its way, and none after', async () => {
       const { released, activities } = host()
       const order = ['dev', 'staging', 'production', 'later']
-      const read = targets([{ order }, {}, { unusableSshAgents: [{ runner: 'stage', state: 'unreachable' }] }])
+
+      const read = targets([
+        { order },
+        { order },
+        {},
+        { unusableSshAgents: [{ runner: 'stage', state: 'unreachable' }] }
+      ])
 
       const run = await Effect.runPromise(
         releaseRun({ input: { deployPromote: true }, activities: { ...activities, deploy: read.deploy } })
       )
 
-      expect(read.asked).toEqual(['production', 'dev', 'staging'])
+      expect(read.asked).toEqual(['production', 'production', 'dev', 'staging'])
       expect(value(run.result)).toMatchObject({
         status: 'deploy_not_ready',
         reason: expect.stringContaining('the SSH agent of Runner stage does not answer')
@@ -1563,11 +1780,16 @@ describe('release', () => {
     it("reads the targets the Deploy Loop's own Input Default has it promote through", async () => {
       const { released, activities } = host()
       const order = ['staging', 'production']
-      const read = targets([{ order, promotes: true }, { unusableSshAgents: [{ runner: 'stage', state: 'empty' }] }])
+
+      const read = targets([
+        { order, promotes: true },
+        { order, promotes: true },
+        { unusableSshAgents: [{ runner: 'stage', state: 'empty' }] }
+      ])
 
       const run = await Effect.runPromise(releaseRun({ input: {}, activities: { ...activities, deploy: read.deploy } }))
 
-      expect(read.asked).toEqual(['production', 'staging'])
+      expect(read.asked).toEqual(['production', 'production', 'staging'])
       expect(value(run.result)).toMatchObject({
         status: 'deploy_not_ready',
         reason: expect.stringContaining('the SSH agent of Runner stage holds no keys')
@@ -1589,7 +1811,7 @@ describe('release', () => {
       )
 
       expect(value(run.result)).toMatchObject({ status: 'deployed' })
-      expect(read.asked).toEqual(['production', 'production', 'production'])
+      expect(read.asked).toEqual(['production', 'production', 'production', 'production'])
       expect(released).toHaveLength(1)
     })
 
@@ -4299,6 +4521,7 @@ describe('a fork of Release', () => {
           'repository',
           'cut/version',
           'cut/contents',
+          'grant-order:ready',
           'ready/target',
           'approve/ask',
           'release-notes',
@@ -4699,6 +4922,7 @@ describe('release in two halves', () => {
         expect(run.steps.map(step => step.name)).toEqual([
           'gate/verify',
           'repository',
+          'grant-order:ready',
           'ready/target',
           'release-notes',
           'grant-order',
@@ -4729,9 +4953,10 @@ describe('release in two halves', () => {
         })
 
         expect(value(run.result)).toMatchObject({ status: 'deployed', tag: 'v1.4.0' })
-        expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 6)).toEqual([
           'gate/verify',
           'repository',
+          'grant-order:ready',
           'ready/target',
           'approve/ask',
           'release-notes'
