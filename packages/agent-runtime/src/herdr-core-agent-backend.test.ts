@@ -606,10 +606,12 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
-  it.live('tells the agent once that the kernel ended commands of its for memory', () =>
+  it.live('tells the agent that the kernel ended commands of its for memory, once for those that end together', () =>
     Effect.gen(function* () {
       const core = fakeCore({ holdsTurn: true })
       const ended = [0, 1, 3]
+      let lastAt = 0
+      let endedLater = false
       const logged: unknown[] = []
 
       const stepProcesses = Layer.succeed(
@@ -623,28 +625,48 @@ describe('herdr-core Agent Backend', () => {
           attemptRunning: () => Effect.succeed(false),
           watchCommands: () => () => Effect.succeed(false),
           watchMemory: () =>
-            Effect.succeed({ limitBytes: 6.4 * 1024 ** 3, ended: Effect.sync(() => ended.shift() ?? 0) }),
+            Effect.succeed({
+              limitBytes: 6.4 * 1024 ** 3,
+              ended: Effect.map(Clock.currentTimeMillis, now => {
+                const together = ended.shift()
+
+                if (together !== undefined) {
+                  lastAt = now
+
+                  return together
+                }
+
+                if (endedLater || now - lastAt < 1_500) return 0
+                endedLater = true
+
+                return 2
+              })
+            }),
           problems: Effect.succeed([])
         })
       )
 
       const attempt = yield* Effect.forkChild(
         AgentBackend.use(backend =>
-          Effect.result(backend.execute(request({ settled: Effect.sync(() => ended.length === 0 && told()) })))
+          Effect.result(backend.execute(request({ settled: Effect.sync(() => endedLater && told()) })))
         ).pipe(
           Effect.map(Result.merge),
-          Effect.provide(backendLayer(core, undefined, undefined, stepProcesses)),
+          Effect.provide(backendLayer(core, undefined, undefined, stepProcesses, { memoryBurstMs: 1_000 })),
           capturingLogs(logged)
         )
       )
 
-      const told = () => sentTexts(core).length > 1
+      const told = () => sentTexts(core).length > 2
 
-      yield* core.answered('terminal.send', 2)
+      yield* core.answered('terminal.send', 3)
       yield* core.report('t1', 'done')
 
       expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
-      expect(sentTexts(core)).toEqual([start, expect.stringContaining('6.4 GiB together')])
+      expect(sentTexts(core)).toEqual([
+        start,
+        expect.stringContaining('6.4 GiB together'),
+        expect.stringContaining('6.4 GiB together')
+      ])
       expect(logged).toContainEqual(['agent_command_out_of_memory', expect.objectContaining({ ended: 3 })])
     })
   )

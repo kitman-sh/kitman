@@ -168,8 +168,6 @@ const idleReminders = 2
 const idleReminder =
   'Your turn ended without an Output, so this Step is not finished. If your work is done, submit your Output now with the Kitman MCP tool submit_output. If you are waiting for a background command, wait for it within this turn, then submit. The Step fails if you stay idle without submitting.'
 
-const memoryNoteSpacingMs = 60_000
-
 const memoryNote = (limitBytes: number) =>
   `The operating system ended at least one command you started, for lack of memory: such a command ends with exit code 137 or "Killed". What a Step runs may take ${(limitBytes / 1024 ** 3).toFixed(1)} GiB together on this machine. Your Step goes on. Run it so that it needs less memory, or say in your Output what could not be run.`
 
@@ -688,6 +686,7 @@ type AttemptOptions = {
   readonly idleGraceMs: number
   readonly outputPollMs: number
   readonly memoryPollMs: number
+  readonly memoryBurstMs: number
   /** The Harness's home, where Claude Code keeps its folder trust and Pi the login a Step copies. */
   readonly home: string
   readonly srtCommand?: SrtCommand
@@ -1731,26 +1730,24 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       if (watched !== undefined)
         yield* Effect.forkScoped(
           Effect.gen(function* () {
-            let untold = 0
-            let toldAt = Number.NEGATIVE_INFINITY
+            let lastEndedAt = Number.NEGATIVE_INFINITY
 
             while (true) {
               yield* Effect.sleep(options.memoryPollMs)
               const ended = yield* watched.ended
-              const now = yield* Clock.currentTimeMillis
 
-              if (ended > 0)
-                yield* Effect.logWarning('agent_command_out_of_memory', {
-                  attempt: attempt.id,
-                  ended,
-                  limitBytes: watched.limitBytes
-                })
-              untold += ended
+              if (ended === 0) continue
+              yield* Effect.logWarning('agent_command_out_of_memory', {
+                attempt: attempt.id,
+                ended,
+                limitBytes: watched.limitBytes
+              })
+              const now = yield* Clock.currentTimeMillis
+              const goesOn = now - lastEndedAt < options.memoryBurstMs
+              lastEndedAt = now
 
               // One note for the many that a command with many processes can lose, and none once the work is done.
-              if (untold === 0 || now - toldAt < memoryNoteSpacingMs || (yield* outputSubmitted)) continue
-              untold = 0
-              toldAt = now
+              if (goesOn || (yield* outputSubmitted)) continue
               yield* Effect.ignore(call(connection => connection.send(address, memoryNote(watched.limitBytes)), 'fail'))
             }
           })
@@ -1884,6 +1881,8 @@ export const herdrCoreAgentBackendLayer = (options: {
   readonly outputPollMs?: number
   /** How often what the kernel ended of a Step for memory is looked for (default 2s). */
   readonly memoryPollMs?: number
+  /** How soon after the last another process ended for memory is no news to the agent (default 10s). */
+  readonly memoryBurstMs?: number
   /** The Harness's home (default the Runner's). */
   readonly home?: string
   /** What this host enforces, from `probeSandboxHost`. */
@@ -1937,6 +1936,7 @@ export const herdrCoreAgentBackendLayer = (options: {
         idleGraceMs: options.idleGraceMs ?? 60_000,
         outputPollMs: options.outputPollMs ?? 10_000,
         memoryPollMs: options.memoryPollMs ?? 2_000,
+        memoryBurstMs: options.memoryBurstMs ?? 10_000,
         home: options.home ?? homedir(),
         ...(options.srtCommand === undefined ? undefined : { srtCommand: options.srtCommand }),
         ...(options.srtStepCommand === undefined ? undefined : { srtStepCommand: options.srtStepCommand }),
