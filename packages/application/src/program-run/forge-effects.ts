@@ -362,7 +362,8 @@ export interface ForgeEffectsStore {
   ) => Effect.Effect<void, Error>
   /**
    * Checks the lease and `merge_change_request`, and that a merge in a Mission needs no delivery grant, was approved by
-   * a person, or has a live grant, whose act it records as started. Fails with `DeliveryGrantRequired` otherwise.
+   * a person, or has a live grant and brings that Mission's work alone, whose act it records as started. Fails with
+   * `DeliveryGrantRequired` otherwise.
    */
   readonly authorizeMerge: (
     lease: ProgramLease,

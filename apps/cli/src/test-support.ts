@@ -26,6 +26,7 @@ import * as TestConsole from 'effect/testing/TestConsole'
 import {
   RunnerDiskSpaceMeter,
   RunnerHostPressureReader,
+  RunnerDockerBuildProbe,
   RunnerDockerDaemon,
   RunnerKvmDevice,
   RunnerMachine,
@@ -61,6 +62,7 @@ export function cliTest<A, E>(
         RunnerDiskSpaceMeter,
         Effect.succeed(() => Effect.succeed([]))
       ),
+      Effect.provideService(RunnerDockerBuildProbe, () => Effect.never),
       Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed({ kind: 'open' }) })),
       Effect.provideService(RunnerHostPressureReader, () => ({
         memory: {

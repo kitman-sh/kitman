@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import type { ApprovedCheck, ResourcePool } from '@kitman/core'
+import type { ApprovedCheck, BuildArchitecture, ResourcePool } from '@kitman/core'
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import {
   checkTests,
@@ -5128,7 +5128,8 @@ contract('Evidence against Postgres', () => {
       runsCommands = true,
       personalOwnerUserId?: string,
       readsProfiles = true,
-      pushesFinishedWork = true
+      pushesFinishedWork = true,
+      buildArchitecture?: BuildArchitecture
     ) =>
       Effect.gen(function* () {
         const claim = Effect.flatMap(ProgramRunStore, store =>
@@ -5147,7 +5148,8 @@ contract('Evidence against Postgres', () => {
             readsVersions: true,
             runsCommands,
             readsProfiles,
-            pushesFinishedWork
+            pushesFinishedWork,
+            ...(buildArchitecture === undefined ? undefined : { buildArchitecture })
           })
         )
 
@@ -5200,6 +5202,136 @@ contract('Evidence against Postgres', () => {
         expect(yield* settledAs(admitted.id, 'command/unapproved')).toEqual(Exit.succeed({ status: 'missing' }))
       })
     )
+
+    describe('for one platform', () => {
+      const buildFor = (step: string, command: Pick<CommandSpec, 'platform' | 'emulate'>) =>
+        Effect.gen(function* () {
+          const { run: admitted, lease } = yield* commander()
+          yield* startCommand(lease, step, { run: 'build', ...command })
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+          return admitted.id
+        })
+
+      const claimedOn = (runId: string, architecture?: BuildArchitecture) =>
+        claimCommand(runId, true, undefined, true, true, architecture)
+
+      const offeredOn = (runId: string, buildArchitecture: BuildArchitecture | undefined) =>
+        Effect.map(
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select({ id: workUnits.id })
+                .from(workUnits)
+                .where(
+                  and(
+                    eq(workUnits.runId, runId),
+                    offeredVerification(
+                      db,
+                      {
+                        workspaceId,
+                        teamIds: [teamId],
+                        runnerId,
+                        runsCommands: true,
+                        readsProfiles: true,
+                        buildArchitecture
+                      },
+                      toDate(wallClockMillis())
+                    )
+                  )
+                )
+            )
+          ),
+          rows => rows.length === 1
+        )
+
+      it.live('is offered only to a Runner of its architecture, and with `emulate` to one that may emulate it', () =>
+        Effect.gen(function* () {
+          const offered = (step: string, command: Pick<CommandSpec, 'platform' | 'emulate'>) =>
+            Effect.gen(function* () {
+              const runId = yield* buildFor(step, command)
+
+              return yield* Effect.filter([undefined, 'amd64', 'arm64'] as const, architecture =>
+                offeredOn(runId, architecture)
+              )
+            })
+
+          expect(yield* offered('arm64', { platform: 'linux/arm64' })).toEqual(['arm64'])
+          expect(yield* offered('arm64-emulated', { platform: 'linux/arm64', emulate: true })).toEqual([
+            'amd64',
+            'arm64'
+          ])
+          expect(yield* offered('amd64', { platform: 'linux/amd64' })).toEqual(['amd64'])
+          // Emulating amd64 on arm64 was never tried.
+          expect(yield* offered('amd64-emulated', { platform: 'linux/amd64', emulate: true })).toEqual(['amd64'])
+          expect(yield* offered('no-platform', {})).toEqual([undefined, 'amd64', 'arm64'])
+        })
+      )
+
+      it.live('is refused on the server for any other command, storing none', () =>
+        Effect.gen(function* () {
+          const { run: admitted, lease } = yield* commander()
+
+          for (const name of ['test', 'deploy'])
+            expect(
+              yield* failure(
+                Effect.flatMap(ProgramRunStore, store =>
+                  store.startVerification(lease, {
+                    step: name,
+                    deferredName: `command/${name}`,
+                    command: { run: name, platform: 'linux/arm64' }
+                  })
+                )
+              )
+            ).toBe('step_refused')
+
+          const stored = yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select({ id: runVerifications.id })
+                .from(runVerifications)
+                .where(eq(runVerifications.runId, admitted.id))
+            )
+          )
+
+          expect(stored).toEqual([])
+        })
+      )
+
+      it.live('is claimed by a Runner of its architecture, with its platform, and passed over by the others', () =>
+        Effect.gen(function* () {
+          const runId = yield* buildFor('claimed', { platform: 'linux/arm64' })
+
+          expect(yield* claimedOn(runId)).toBeUndefined()
+          expect(yield* claimedOn(runId, 'amd64')).toBeUndefined()
+
+          const claimed = yield* claimedOn(runId, 'arm64')
+
+          expect(claimed?.verification.commandJson).toEqual({ run: 'build', platform: 'linux/arm64' })
+        })
+      )
+
+      it.live('ends interrupted once its Runner stopped, though no other of its architecture is left', () =>
+        Effect.gen(function* () {
+          const runId = yield* buildFor('cut-off', { platform: 'linux/arm64' })
+          const claimed = yield* claimedOn(runId, 'arm64')
+
+          if (claimed === undefined) return yield* Effect.die('the build was not offered')
+
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .update(workUnits)
+                .set({ leaseExpiresAt: toDate(wallClockMillis() - 120_000) })
+                .where(eq(workUnits.id, claimed.verification.id))
+            )
+          )
+
+          expect(yield* claimedOn(runId, 'amd64')).toBeUndefined()
+          expect(yield* settledAs(runId, 'command/cut-off')).toEqual(Exit.succeed({ status: 'interrupted' }))
+        })
+      )
+    })
 
     it.live(
       "lets any Runner find the deploy command missing, and offers one it found only to the Run owner's personal Runner",

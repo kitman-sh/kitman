@@ -365,8 +365,8 @@ export const profileRepositories = (read: Option.Option<ReadRepository>, name: s
   (configProfile(read)?.profile.repositories ?? []).filter(entry => entry.command === name)
 
 /**
- * What the `build` command of a `kitman.config.ts` pushes images with: the name of a Registry Connection, if any. None
- * for a `build` without `platforms`, which is a command as any other.
+ * What the `build` command of a `kitman.config.ts` builds for, and pushes images with: the name of a Registry
+ * Connection, if any. None for a `build` without `platforms`, which is a command as any other.
  */
 export const profileImageBuild = (read: Option.Option<ReadRepository>) => {
   const { commands, sandbox } = configProfile(read)?.profile ?? {}
@@ -374,7 +374,7 @@ export const profileImageBuild = (read: Option.Option<ReadRepository>) => {
 
   return build === undefined || Predicate.isString(build) || !('platforms' in build) || build.platforms === undefined
     ? undefined
-    : { connection: sandbox?.registry }
+    : { connection: sandbox?.registry, platforms: build.platforms, emulates: build.emulate === true }
 }
 
 /** The private hosts of its repository that work may reach, where it runs in an Environment. */

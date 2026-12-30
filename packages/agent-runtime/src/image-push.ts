@@ -50,9 +50,15 @@ export type ApprovedImageBuild = MergedUse & {
 
 /**
  * The `build` as the default branch has it, for a Run whose base branch pushes images with `connection`: a Run can be
- * given any branch as its base, and only a merge changes the default one. Fails unless that pushes with it too.
+ * given any branch as its base, and only a merge changes the default one. Fails unless that pushes with it too. A build
+ * for one platform runs `lineAtRevision` instead, which `requireMerged` then holds to merged code.
  */
-export const approvedImageBuild = (source: ProfileSource, checkouts: RunCheckouts, connection: string) =>
+export const approvedImageBuild = (
+  source: ProfileSource,
+  checkouts: RunCheckouts,
+  connection: string,
+  lineAtRevision?: RepositoryCommandLine
+) =>
   Effect.gen(function* () {
     const branch = source.repoBinding.defaultTargetBranch
     const { read } = yield* profileAtHeadOf(source, checkouts, branch, headRef(branch))
@@ -66,7 +72,7 @@ export const approvedImageBuild = (source: ProfileSource, checkouts: RunCheckout
 
     return {
       connection,
-      line,
+      line: lineAtRevision ?? line,
       network: profileNetwork(config.profile),
       uses: `the Registry Connection ${connection}`,
       branch

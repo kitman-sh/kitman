@@ -1080,6 +1080,13 @@
                 "type": "integer",
                 "minimum": 1000,
                 "maximum": 10800000
+              },
+              "platform": {
+                "type": "string",
+                "enum": ["linux/amd64", "linux/arm64"]
+              },
+              "emulate": {
+                "type": "boolean"
               }
             },
             "required": ["run"],
