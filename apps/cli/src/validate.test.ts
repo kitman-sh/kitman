@@ -167,16 +167,19 @@ describe('kitman validate', () => {
     )
   )
 
-  it.live('prints a web search block with the config it comes from', () =>
+  it.live('prints each policy it blocks with the config that does', () =>
     cliTest(root =>
       Effect.gen(function* () {
         yield* files(root, {
-          'kitman.config.ts': repositoryConfig("{ extends: ['./shared'] }"),
+          'kitman.config.ts': repositoryConfig("{ extends: ['./shared'], sandbox: { subscriptions: 'blocked' } }"),
           'shared/kitman.config.ts': repositoryConfig("{ sandbox: { webSearch: 'blocked' } }")
         })
         yield* validate([root])
 
-        expect(yield* logged).toContain('Web search: blocked  from shared/kitman.config.ts')
+        const output = yield* logged
+
+        expect(output).toContain('Web search: blocked  from shared/kitman.config.ts')
+        expect(output).toContain('Subscription logins: blocked  from kitman.config.ts')
       })
     )
   )

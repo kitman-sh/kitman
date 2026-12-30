@@ -135,6 +135,7 @@ const repoBindingRow = (
   deployTargetsJson: [],
   deployTargetRunnersJson: {},
   deployNeedsSshAgent: false,
+  subscriptionsBlocked: null,
   projectPlatform: null,
   createdAt: toDate(0),
   updatedAt: toDate(0),

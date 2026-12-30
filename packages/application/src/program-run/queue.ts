@@ -7,6 +7,7 @@ import {
   projectNeeds,
   type AgentChoice,
   type BuildPlatform,
+  type PolicyLevel,
   type ProjectPlatform,
   type RunSandbox,
   type RunWaiting,
@@ -160,6 +161,7 @@ const workNeed = (
     readonly appliesChange: boolean
     readonly finishedWork: boolean
     readonly onSubscription: boolean
+    readonly subscriptionsBlockedBy: PolicyLevel | null
     readonly secrets: readonly string[]
     readonly inRepository: boolean
     readonly openNetwork: boolean

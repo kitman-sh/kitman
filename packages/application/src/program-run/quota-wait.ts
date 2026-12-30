@@ -12,6 +12,7 @@ import {
   type RunnerHarnessHold,
   type SkippedChoice,
   projectNeeds,
+  type PolicyLevel,
   type ProjectPlatform,
   type RunSandbox,
   type StepNeeds
@@ -22,6 +23,7 @@ import { and, eq, gt, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
 import { runPlatform, worksInProject } from '../project-platform'
+import { readSubscriptionsBlockedBy } from '../subscription-policy'
 import { agentStepCapabilities, agentStepRunSandbox, claimantsOf, onlineRunnersOf, type WorkNeed } from '../runner-fit'
 import { runRequester } from './shared'
 
@@ -63,38 +65,50 @@ export const placedStepChoices = (
   })
 }
 
-/** What a launch needs of its Harness, for whoever requested its Run: a Judgement's runs with no tools but Kitman's. */
+/** What of its Run decides how a Step may sign in. */
+interface StepRun {
+  readonly requestedByUserId: string | null
+  /** The level that blocks subscription logins for the Step, null for none. */
+  readonly subscriptionsBlockedBy: PolicyLevel | null
+}
+
+/**
+ * What a launch needs of its Harness, for whoever requested its Run and the level that blocks subscription logins for
+ * it: a Judgement's runs with no tools but Kitman's.
+ */
 export const stepNeeds = (
   launch: Pick<ProgramStepLaunch, 'untrustedEvidence' | 'sandbox' | 'finishedWork' | 'secrets'>,
   projectPlatform: ProjectPlatform | null,
-  run: { readonly sandbox: RunSandbox | null; readonly requestedByUserId: string | null }
+  run: StepRun & { readonly sandbox: RunSandbox | null }
 ): StepNeeds => ({
   ...(launch.untrustedEvidence === undefined ? undefined : JudgementNeeds),
   ...projectNeeds(projectPlatform),
   ...(launch.finishedWork !== true && run.sandbox !== null ? { sandbox: run.sandbox } : undefined),
-  ...launchLoginNeeds(launch, run.requestedByUserId)
+  ...launchLoginNeeds(launch, run)
 })
 
 const launchLoginNeeds = (
   launch: Pick<ProgramStepLaunch, 'sandbox' | 'finishedWork' | 'secrets'>,
-  requestedByUserId: string | null
+  { requestedByUserId, subscriptionsBlockedBy }: StepRun
 ) =>
   loginNeeds({
     requestedByUserId,
+    subscriptionsBlockedBy,
     secrets: launch.secrets ?? [],
     finishedWork: launch.finishedWork === true,
     sandbox: launch.sandbox ?? null
   })
 
 /** What a Step that may launch on `choices` needs of its Runner. */
-export const launchNeed = (step: {
-  readonly launch: Pick<ProgramStepLaunch, 'sandbox' | 'applyChange' | 'finishedWork' | 'secrets'>
-  readonly choices: readonly AgentChoice[]
-  readonly repoBindingId: string | null
-  readonly projectPlatform: ProjectPlatform | null
-  readonly runSandbox: RunSandbox | null
-  readonly requestedByUserId: string | null
-}): Extract<WorkNeed, { readonly kind: 'agent_step' }> => {
+export const launchNeed = (
+  step: StepRun & {
+    readonly launch: Pick<ProgramStepLaunch, 'sandbox' | 'applyChange' | 'finishedWork' | 'secrets'>
+    readonly choices: readonly AgentChoice[]
+    readonly repoBindingId: string | null
+    readonly projectPlatform: ProjectPlatform | null
+    readonly runSandbox: RunSandbox | null
+  }
+): Extract<WorkNeed, { readonly kind: 'agent_step' }> => {
   const { launch, choices, projectPlatform, runSandbox } = step
   const sandbox = launch.sandbox ?? null
   const appliesChange = launch.applyChange !== undefined
@@ -108,12 +122,13 @@ export const launchNeed = (step: {
     capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository: step.repoBindingId !== null }),
     ...agentStepRunSandbox({
       finishedWork,
-      onSubscription: launch.secrets?.includes(claudeSubscriptionVariable) === true,
+      onSubscription:
+        step.subscriptionsBlockedBy === null && launch.secrets?.includes(claudeSubscriptionVariable) === true,
       sandbox,
       stepPlatform: projectPlatform,
       runSandbox
     }),
-    ...launchLoginNeeds(launch, step.requestedByUserId)
+    ...launchLoginNeeds(launch, step)
   }
 }
 
@@ -239,7 +254,8 @@ export const launchableAt = (
     if (run === undefined) return undefined
 
     const projectPlatform = worksInProject(step) ? run.projectPlatform : null
-    const needs = stepNeeds(step.launch, projectPlatform, run)
+    const subscriptionsBlockedBy = yield* readSubscriptionsBlockedBy(tx, step)
+    const needs = stepNeeds(step.launch, projectPlatform, { ...run, subscriptionsBlockedBy })
     const choices = choicesThatCanRun(openChoices(step.launch), needs)
 
     if (choices.length === 0) return undefined
@@ -269,7 +285,8 @@ export const launchableAt = (
           repoBindingId: step.repoBindingId,
           projectPlatform,
           runSandbox: run.sandbox,
-          requestedByUserId: run.requestedByUserId
+          requestedByUserId: run.requestedByUserId,
+          subscriptionsBlockedBy
         })
       )
 

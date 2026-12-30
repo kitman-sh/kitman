@@ -162,6 +162,9 @@ const repositoryLines = (
     ...(profile.sandbox?.webSearch === undefined
       ? []
       : [`Web search: ${profile.sandbox.webSearch}${from(sources.sandbox.webSearch)}`]),
+    ...(profile.sandbox?.subscriptions === undefined
+      ? []
+      : [`Subscription logins: ${profile.sandbox.subscriptions}${from(sources.sandbox.subscriptions)}`]),
     ...section(
       'Sandbox services:',
       (profile.sandbox?.services ?? []).map(

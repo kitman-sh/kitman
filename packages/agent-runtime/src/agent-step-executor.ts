@@ -3,6 +3,7 @@ import {
   loopSafeTextMaxLength,
   networkHostsOverlap,
   platformNotRun,
+  PolicyName,
   redactCredentials,
   withPolicyBlock,
   afterMergeCommandName,
@@ -122,7 +123,6 @@ import {
   approvedNetwork,
   configProfile,
   noRepositoryNetwork,
-  profileAtBase,
   profileAtBaseWhere,
   profileAtHead,
   remoteBranch,
@@ -1761,21 +1761,34 @@ const hasNoWebSearch = (adapter: HarnessAdapter | undefined): adapter is Harness
 /**
  * What the Run's repository blocks for a Step with no checkout of it, from the same Profile, read with the Runner's own
  * access. The Step needs nothing else of the repository, so one that cannot be read withholds what it could block
- * rather than fail the Step. A Step already blocked above the repository, or with no tools, has nothing to learn from it.
+ * rather than fail the Step; whether it blocks subscription logins Kitman knew at the claim. A Step already blocked above
+ * the repository, or with no tools, has nothing to learn from it.
  */
 const policiesOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit) =>
   Effect.gen(function* () {
     const { repoBinding } = work
-    const level = work.policies?.webSearch?.level
 
-    if (repoBinding === undefined || work.brief.toolless === true || level === 'workspace' || level === 'team')
-      return { work }
+    const blockedAbove = PolicyName.literals.every(policy => {
+      const level = work.policies?.[policy]?.level
 
-    const config = configProfile(
-      yield* profileAtBase({ runId: work.runId, id: work.id, baseline: work.baseline, repoBinding }, checkouts)
+      return level === 'workspace' || level === 'team'
+    })
+
+    if (repoBinding === undefined || work.brief.toolless === true || blockedAbove) return { work }
+
+    const { read, at } = yield* profileAtBaseWhere(
+      { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding },
+      checkouts
     )
 
-    return { work: config === undefined ? work : withProfilePolicies(work, config.profile) }
+    const config = configProfile(read)
+    const { platform: _platform, ...known } = profileAtHead(read, at.branch)
+
+    return {
+      work: config === undefined ? work : withProfilePolicies(work, config.profile),
+      // A Step in no project is held to none of its constraints.
+      constraints: { ...known, constraints: [] }
+    }
   }).pipe(
     Effect.catch(error =>
       Effect.as(Effect.logWarning('runner_repository_policy_unread', redactCredentials(error.message)), {
@@ -1788,11 +1801,16 @@ const policiesOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit) =>
 
 /**
  * Holds the Run to the constraints a Runner read in its Repository Profile, naming those it was not held to yet, which
- * the agent's brief predates, and tells Kitman a platform or a deploy's need of an SSH agent it did not know; a Run
- * Kitman could not hold to them, or of a platform the Runner does not run, fails the Work Unit.
+ * the agent's brief predates, and tells Kitman a platform, a deploy's need of an SSH agent or a block of subscription
+ * logins it did not know; a Run Kitman could not hold to them, or of a platform the Runner does not run, fails the Work
+ * Unit.
  */
 export const holdProfileConstraints = <
-  W extends { readonly projectPlatform?: ProjectPlatform; readonly deployNeedsSshAgent?: true }
+  W extends {
+    readonly projectPlatform?: ProjectPlatform
+    readonly deployNeedsSshAgent?: true
+    readonly subscriptionsBlocked?: true
+  }
 >(
   runner: {
     readonly holdConstraints?: (work: W, profile: ProfileConstraints) => Effect.Effect<HeldConstraints, Error>
@@ -1807,7 +1825,11 @@ export const holdProfileConstraints = <
     const { platform } = profile
     const { holdConstraints: hold, projectPlatforms: runs = ['linux', 'macos'] } = runner
     const constrains = profile.constraints.length > 0
-    const known = platform === work.projectPlatform && profile.deployNeedsSshAgent === work.deployNeedsSshAgent
+
+    const known =
+      platform === work.projectPlatform &&
+      profile.deployNeedsSshAgent === work.deployNeedsSshAgent &&
+      (profile.subscriptionsBlocked ?? false) === (work.subscriptionsBlocked ?? false)
 
     const { added } =
       hold === undefined || (!constrains && known)

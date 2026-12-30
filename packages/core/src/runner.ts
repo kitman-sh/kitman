@@ -453,6 +453,11 @@ export const RunnerCapabilities = Schema.Struct({
   harnessProviders: Schema.optionalKey(HarnessProviders),
   /** What it can sign each Harness in with in `vm`, whether or not its agents run there now. */
   harnessWaysInVm: Schema.optionalKey(HarnessWaysIn),
+  /**
+   * The Harnesses an API key signs in where its agents run outside `vm`, each with the providers it has keys for, none
+   * where the Harness has a single one. A Runner from before it said so is taken to have no key.
+   */
+  harnessKeys: Schema.optionalKey(HarnessProviders),
   /** The Harness an Agent that names none launches on. */
   defaultHarness: Schema.optionalKey(RuntimeImplementationId),
   harnessUnavailable: Schema.optionalKey(Schema.Array(RunnerHarnessUnavailable).check(Schema.isMaxLength(10))),
