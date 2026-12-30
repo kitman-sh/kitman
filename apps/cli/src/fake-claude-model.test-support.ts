@@ -80,7 +80,9 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
     before = () => Effect.void,
     address: hostname = '127.0.0.1',
     since,
-    helpers = {}
+    helpers = {},
+    key,
+    tls
   }: {
     readonly before?: (call: number) => Effect.Effect<void>
     /** The address of this machine it listens on. */
@@ -89,6 +91,10 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
     readonly since?: string
     /** The calls of each helper agent, by the prompt it is started with. */
     readonly helpers?: Readonly<Record<string, readonly ClaudeCall[]>>
+    /** The API key it asks for, as its maker does; it takes any request when left out. */
+    readonly key?: string
+    /** The certificate it serves HTTPS with. */
+    readonly tls?: { readonly cert: string; readonly key: string }
   } = {}
 ) {
   let outputs: readonly string[] = []
@@ -96,9 +102,16 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
   const reported = { input: 0, output: 0, cached: 0 }
 
   const answer = Effect.gen(function* () {
-    const { url } = yield* HttpServerRequest.HttpServerRequest
+    const { url, headers } = yield* HttpServerRequest.HttpServerRequest
 
     if (!/^\/v1\/messages(?:\?|$)/u.test(url)) return HttpServerResponse.empty({ status: 404 })
+
+    if (key !== undefined && headers['x-api-key'] !== key)
+      return HttpServerResponse.jsonUnsafe(
+        { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } },
+        { status: 401 }
+      )
+
     const { messages, tools = [] } = yield* HttpServerRequest.schemaBodyJson(MessagesRequest)
 
     const start =
@@ -141,7 +154,10 @@ export const fakeClaudeModel = Effect.fnUntraced(function* (
     })
   }).pipe(Effect.catch(error => Effect.succeed(HttpServerResponse.text(String(error), { status: 400 }))))
 
-  const services = yield* Layer.build(BunHttpServer.layer({ port: 0, hostname }))
+  const services = yield* Layer.build(
+    BunHttpServer.layer({ port: 0, hostname, ...(tls === undefined ? undefined : { tls }) })
+  )
+
   const { address, serve } = Context.get(services, HttpServer.HttpServer)
   yield* serve(answer).pipe(Effect.provide(services))
 

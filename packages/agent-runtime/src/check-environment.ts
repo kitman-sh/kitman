@@ -65,6 +65,7 @@ import type { EngineFiles } from './environment/engine-files'
 import { defaultEnvironmentImage } from './environment/environment-image'
 import { certificateSecret } from './environment/environment-builds'
 import { environmentBundle } from './environment/environment-trust'
+import { followSecrets, policyRetries } from './environment/follow-secrets'
 import { setupCommandName, sizedWork } from './environment/reported-size'
 import { RunningPostgres, type Snapshot, type SnapshotContent } from './environment-snapshots'
 import { type HelperScript, helperScriptPath } from './helper-scripts'
@@ -702,9 +703,6 @@ const pastOutput = 2 ** 40
 /** How long a snapshot's Postgres may take to answer before a new one is started instead. */
 const sparePostgresTime = '10 seconds'
 
-/** Until an Environment's network is changed, a host just blocked is still reached. */
-const networkRetries = Schedule.min([Schedule.exponential('200 millis'), Schedule.spaced('10 seconds')])
-
 /** Go's words for a connection that Egress closed, by the host it was for. */
 const refusedConnection = /"https?:\/\/([^/"\s:]+)[^"\s]*": (?:read tcp \S+: read: connection reset by peer|EOF)/gu
 
@@ -1064,7 +1062,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           Effect.tapError(({ message }) =>
             Effect.logWarning('check_environment_network_not_changed', { environment, reason: message })
           ),
-          Effect.retry({ while: ({ _tag }) => _tag !== 'EnvironmentLost', schedule: networkRetries })
+          Effect.retry({ while: ({ _tag }) => _tag !== 'EnvironmentLost', schedule: policyRetries })
         )
       ).pipe(Effect.ignore)
     }
@@ -1079,32 +1077,6 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
           Effect.tap(() => Effect.sync(() => (mayHoldSecrets = isHolding)))
         )
       })
-
-    /** Gives Egress, which has `applied`, each change of `secrets`, trying the newest again until it is taken. */
-    const followSecrets = (
-      environment: string,
-      secrets: SubscriptionRef.SubscriptionRef<EnvironmentSecrets>,
-      applied: EnvironmentSecrets
-    ) => {
-      let held = applied
-
-      const applyNewest = Effect.gen(function* () {
-        const newest = yield* SubscriptionRef.get(secrets)
-
-        if (newest === held) return
-        yield* engine.setSecrets(environment, newest)
-        held = newest
-      })
-
-      return Stream.runForEach(SubscriptionRef.changes(secrets), () =>
-        applyNewest.pipe(
-          Effect.tapError(({ message }) =>
-            Effect.logWarning('check_environment_secrets_not_changed', { environment, reason: message })
-          ),
-          Effect.retry({ while: ({ _tag }) => _tag !== 'EnvironmentLost', schedule: networkRetries })
-        )
-      ).pipe(Effect.ignore)
-    }
 
     /** What Egress refused of a script that began at `since` because of a Secret, by `until` if that is over. */
     const refusedSince = (environment: string, since: number, until = Infinity) =>
@@ -1810,7 +1782,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             secrets === undefined || startedAt === undefined || started.ended
               ? followed
               : Effect.gen(function* () {
-                  yield* Effect.forkScoped(followSecrets(environment, secrets, given))
+                  yield* Effect.forkScoped(followSecrets(engine, environment, { secrets, applied: given }))
                   yield* Effect.forkScoped(stopOnceNotInHeader(startedAt))
 
                   return yield* followed

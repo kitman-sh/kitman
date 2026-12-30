@@ -1,12 +1,13 @@
 import type { PinnedHarnessId } from '@kitman/core'
 import { NetworkHost } from '@kitman/core'
-import type { AgentSandboxNetwork } from '@kitman/core'
+import type { AgentSandboxPolicy } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
 import { secretPlaceholder, secretReference } from '@kitman/core/secret'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import type * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
+import * as SubscriptionRef from 'effect/SubscriptionRef'
 import type { ChildProcessSpawner } from 'effect/process'
 import { type AgentStepLaunch, AgentStepFailure, attemptTempDirectory } from '../agent-step-attempt'
 import { certificateVariables } from '../certificate-trust'
@@ -14,6 +15,7 @@ import type { OfferedSnapshots, RunnerCertificate } from '../check-environment'
 import type { CheckEnvironments } from '../check-environments'
 import { forgetCheckouts } from '../checkout-git'
 import { dockerHome } from '../docker-sandbox'
+import type { EnvironmentSecrets } from '../egress/policy'
 import { CheckEnvironmentLost, endedBy, environmentRoot, environmentShell, lost } from '../environment-shell'
 import type { Snapshot } from '../environment-snapshots'
 import type { HarnessLaunch } from '../harness-adapters'
@@ -25,6 +27,7 @@ import type { EngineFiles } from './engine-files'
 import { environmentExec } from './environment-exec'
 import { defaultEnvironmentImage } from './environment-image'
 import { environmentBundle } from './environment-trust'
+import { followSecrets } from './follow-secrets'
 import { type EnvironmentHarnesses, HarnessArchiveChanged, HarnessUnavailable } from './harnesses'
 import { herdrCoreProgram } from './herdr-core-program'
 import { noteForParking, type ParkedStep } from './parked-step'
@@ -64,8 +67,12 @@ export const stepEnvironmentSize = (budget: Pick<ContainerResourceBudget, 'nanoC
 const isNetworkHost = Schema.is(NetworkHost)
 
 /** Egress takes no host that is none, such as a name without a dot, and refuses what is blocked by itself. */
-const environmentNetwork = (hosts: readonly string[], blockedHosts: readonly string[]): EnvironmentNetwork => ({
+const environmentNetwork = (
+  hosts: readonly string[],
+  { privateHosts = [], blockedHosts }: Pick<AgentSandboxPolicy, 'privateHosts' | 'blockedHosts'>
+): EnvironmentNetwork => ({
   allowed: hosts.filter(isNetworkHost),
+  ...(privateHosts.length === 0 ? undefined : { privateHosts }),
   blocked: blockedHosts.flatMap(host => (isNetworkHost(host) ? [{ host, level: 'workspace' as const }] : []))
 })
 
@@ -89,17 +96,11 @@ export const environmentLostIn = (outcome: { readonly status: string; readonly r
     : undefined
 
 /** What cannot run in an Environment yet, by name. */
-const refusal = ({ brief, apiUrl, secrets = {} }: AgentStepLaunch) => {
+const refusal = ({ brief, apiUrl }: AgentStepLaunch) => {
   if (brief.harness !== 'claude')
     return new AgentStepFailure({
       reason: 'harness_unsupported_in_sandbox',
       summary: `${brief.harness} cannot run in vm yet; only Claude Code can. Run this Step with Claude Code, or in another sandbox.`
-    })
-
-  if (Object.keys(secrets).length > 0)
-    return new AgentStepFailure({
-      reason: 'secrets_unsupported_in_sandbox',
-      summary: 'A Step with Secrets cannot run in vm yet. Run it in another sandbox.'
     })
 
   if (!apiUrl.startsWith('https://'))
@@ -158,10 +159,10 @@ export const openStepEnvironment = (
     readonly worktree: string
     /** The Step's config directory on this machine, whose home directory the Transcript is read from. */
     readonly configDir: string
-    readonly network: AgentSandboxNetwork
-    readonly blockedHosts: readonly string[]
-    /** Directories of the Runner that its other sandboxes share with the Step, and an Environment does not have. */
-    readonly sharedPaths: readonly string[]
+    /** Its `writablePaths` are directories the Runner's other sandboxes share with the Step; an Environment has none. */
+    readonly policy: Pick<AgentSandboxPolicy, 'network' | 'privateHosts' | 'blockedHosts' | 'writablePaths'>
+    /** What Egress swaps in the Step's requests, by reference, which `launch` holds in the place of each value. */
+    readonly secrets: SubscriptionRef.SubscriptionRef<EnvironmentSecrets>
     readonly launch: AgentStepLaunch
   }
 ) =>
@@ -174,8 +175,19 @@ export const openStepEnvironment = (
     const shell = environmentShell(engine)
     const { own, bringDirectory, executed, egressStart, unlessEgressStoppedSince } = shell
     const egressAtStart = yield* egressStart
-    const hosts = step.network === 'open' ? [] : step.network.hosts
-    const network = environmentNetwork(hosts, step.blockedHosts)
+    const hosts = step.policy.network === 'open' ? [] : step.policy.network.hosts
+    const network = environmentNetwork(hosts, step.policy)
+
+    const credential = secretReference(runnerSecretOwner, `step-${step.attemptId}`)
+    const kitmanHost = new URL(step.launch.apiUrl)
+
+    const withCredential = (secrets: EnvironmentSecrets): EnvironmentSecrets => ({
+      ...secrets,
+      [credential]: { value: step.launch.stepCredential, hosts: [kitmanHost.host] }
+    })
+
+    const applied = yield* SubscriptionRef.get(step.secrets)
+    const giveSecrets = (environment: string) => lost(engine.setSecrets(environment, withCredential(applied)))
 
     const herdrCore = `${guestPrograms}/herdr-core` as const
 
@@ -286,6 +298,8 @@ export const openStepEnvironment = (
     const keptIn = (parked: ParkedStep) =>
       Effect.gen(function* () {
         yield* environments.takeUp(step.attemptId, parked.environment)
+        // Before it reaches any host again: a Secret of the earlier attempt may have been revoked.
+        yield* giveSecrets(parked.environment)
         yield* lost(engine.setNetwork(parked.environment, network))
 
         return {
@@ -296,7 +310,10 @@ export const openStepEnvironment = (
 
     const { session } = step.launch
     const parkedIn = session?.parkedIn
-    const { environment, checkout, harness, kitman, env } = yield* parkedIn === undefined ? made : keptIn(parkedIn)
+
+    const { environment, checkout, harness, kitman, env } = yield* parkedIn === undefined
+      ? Effect.tap(made, ({ environment }) => giveSecrets(environment))
+      : keptIn(parkedIn)
 
     const [guestHome = '', guestPath = ''] = (yield* own(environment, prepare, environmentRoot)).split('\n')
 
@@ -315,13 +332,8 @@ export const openStepEnvironment = (
     // The core has to outlive each connection to it, so none of them may be what starts it.
     yield* own(environment, '"$1" ls --json >/dev/null 2>&1', herdrCore)
 
-    const credential = secretReference(runnerSecretOwner, `step-${step.attemptId}`)
-    const kitmanHost = new URL(step.launch.apiUrl)
-
-    yield* lost(
-      engine.setSecrets(environment, {
-        [credential]: { value: step.launch.stepCredential, hosts: [kitmanHost.host] }
-      })
+    yield* Effect.forkScoped(
+      followSecrets(engine, environment, { secrets: step.secrets, applied, given: withCredential })
     )
 
     /** What every program of the Step needs in an Environment, over what the Step sets. */
@@ -410,7 +422,9 @@ export const openStepEnvironment = (
       setHosts: (allowed: readonly string[]) =>
         allowed.every(host => hosts.includes(host))
           ? Effect.void
-          : lost(engine.setNetwork(environment, environmentNetwork(allowed, step.blockedHosts))),
+          : lost(engine.setNetwork(environment, environmentNetwork(allowed, step.policy))),
+      /** What Egress refused of the Step because of a Secret, or its Kitman credential. */
+      secretRefusals: engine.secretRefusals(environment),
       /** Whether `command` runs in the Environment. */
       runs: (command: string) =>
         executed(environment, {
@@ -446,7 +460,9 @@ export const openStepEnvironment = (
       }).pipe(Effect.mapError(attemptFailure)),
       /** The variables of the Harness's terminal, from those of the Step. */
       variables: (variables: Readonly<Record<string, string>>) => ({
-        ...Object.fromEntries(Object.entries(variables).filter(([, value]) => !underAny(step.sharedPaths, value))),
+        ...Object.fromEntries(
+          Object.entries(variables).filter(([, value]) => !underAny(step.policy.writablePaths, value))
+        ),
         ...ownVariables
       }),
       /** For a Step that failed: fails when the Environment's VM has ended, or Egress stopped since it was made. */

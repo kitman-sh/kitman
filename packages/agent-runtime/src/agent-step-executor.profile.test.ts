@@ -260,6 +260,36 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
       }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live.each([
+    { sandbox: 'vm', network: 'open', said: [{ kind: 'open_network_ignored', sandbox: 'vm' }] },
+    { sandbox: 'vm', network: { hosts: ['docs.example'] }, said: [] },
+    { sandbox: 'docker', network: 'open', said: [] }
+  ] as const)('says on the Run that $sandbox gives $network no open network', ({ sandbox, network, said }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const recorded: AgentEvent[] = []
+      yield* committed(origin, 'main', { 'README.md': 'demo' })
+
+      yield* agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        sandbox,
+        transcripts: (_work, entries) =>
+          Effect.sync(
+            () =>
+              void recorded.push(
+                ...entries.flatMap(({ event }) => (event.kind === 'open_network_ignored' ? [event] : []))
+              )
+          ),
+        runAgent: () => Effect.succeed({ status: 'finished' as const })
+      })(work(origin, { network }))
+
+      expect(recorded).toEqual(said)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   it.live(
     "starts the Step again, its agent not started, when the forge stays down as it reads the base branch's file",
     () =>

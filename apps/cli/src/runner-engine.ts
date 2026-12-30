@@ -27,7 +27,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import type * as Path from 'effect/Path'
-import type { ReportedSize } from '@kitman/core'
+import type { PinnedHarnessId, ReportedSize } from '@kitman/core'
 import { CliError } from './errors'
 import { runnerServiceFile, runnerServiceState, ServiceManager } from './init'
 import {
@@ -193,6 +193,26 @@ export const runnerEnvironments = (runnerId: string) =>
     return { files, ...booted }
   })
 
+/** The Harnesses of a Runner's Environments, and this `kitman`, put on this machine once an Environment needs them. */
+export const runnerHarnesses = (
+  engine: EngineValue,
+  files: EngineFiles,
+  previous: Effect.Effect<readonly PinnedHarnessId[]>
+) => {
+  const make = makeHarnesses({ directory: files.harnesses, previous }).pipe(
+    Effect.provideService(EngineService, engine)
+  )
+
+  let made: Effect.Success<typeof make> | undefined
+
+  return (harnesses: readonly PinnedHarnessId[]) =>
+    Effect.gen(function* () {
+      made ??= yield* make
+
+      return yield* made.forEnvironment(harnesses)
+    })
+}
+
 /** The Environments of the Loop programs of Runner `runnerId`, a shared one, with this `kitman` in them. */
 export const runnerProgramEnvironments = (input: {
   readonly runnerId: string
@@ -202,25 +222,13 @@ export const runnerProgramEnvironments = (input: {
 }) => {
   const { engine, environments, files, runnerId } = input
 
-  const makeKitmans = makeHarnesses({ directory: files.harnesses, previous: Effect.succeed([]) }).pipe(
-    Effect.provideService(EngineService, engine)
-  )
-
-  let kitmans: Effect.Success<typeof makeKitmans> | undefined
-
-  const kitman = Effect.gen(function* () {
-    kitmans ??= yield* makeKitmans
-
-    return yield* kitmans.forEnvironment([])
-  })
-
   return makeProgramEnvironments({
     engine,
     runnerId,
     environments,
     files,
     image: defaultEnvironmentImage(files),
-    kitman
+    kitman: runnerHarnesses(engine, files, Effect.succeed([]))([])
   })
 }
 

@@ -1,3 +1,4 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import { Engine, EnvironmentImage, GiB } from '@kitman/agent-runtime/environment/engine'
 import { type PausableEngine, pausableEngine } from '@kitman/agent-runtime/environment/engine-pause'
@@ -8,6 +9,7 @@ import { TestFailure } from '@kitman/core/test-failure'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
+import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
@@ -27,99 +29,148 @@ describe('an update of the services that waits', () => {
     memory: GiB.make(1)
   } as const
 
-  const waiting = (home: string) =>
-    Effect.gen(function* () {
-      const memory = makeInMemoryEngine()
-      const engine = pausableEngine(Context.get(yield* Layer.build(memory.layer), Engine))
-      const taken: string[] = []
-      let downloads: 'fail' | 'work' = 'work'
-      let vmsRun = true
+  /**
+   * An updater that waits for nothing but the test clock: it keeps since when it waits in memory, as nothing says when
+   * a real file is written.
+   */
+  const waiting = Effect.gen(function* () {
+    const memory = makeInMemoryEngine()
+    const files = new Map<string, string>()
+    const absent = FileSystem.makeNoop({})
 
-      const update: ServiceUpdate = {
-        service: 'Engine',
-        version: '2.0.0',
-        cutOff: false,
-        unusable: false,
-        prepare: Effect.suspend(() =>
-          downloads === 'work' ? Effect.void : Effect.fail(new TestFailure({ message: 'no network' }))
-        ),
-        take: Effect.sync(() => void taken.push('Engine'))
-      }
+    const kept = FileSystem.makeNoop({
+      readFileString: path =>
+        Effect.suspend(() => {
+          const text = files.get(path)
 
-      return {
-        engine: engine.engine,
-        memory,
-        taken,
-        update,
-        setDownloads: (next: typeof downloads) => void (downloads = next),
-        endVms: () => void (vmsRun = false),
-        updater: (maySwitch?: () => boolean) =>
-          servicesUpdater({
-            runnerId,
-            engine,
-            vmsRun: Effect.sync(() => vmsRun),
-            waitFile: `${home}/waits`,
-            ...(maySwitch === undefined ? undefined : { maySwitch })
-          })
-      }
+          return text === undefined ? absent.readFileString(path) : Effect.succeed(text)
+        }),
+      writeFileString: (path, text) => Effect.sync(() => void files.set(path, text)),
+      remove: path => Effect.sync(() => void files.delete(path))
     })
 
-  /** Has the test clock move, and what waited for it go on, files and all. */
-  const pass = (duration: Parameters<typeof TestClock.adjust>[0]) =>
-    Effect.gen(function* () {
-      yield* TestClock.withLive(Effect.sleep('30 millis'))
-      yield* TestClock.adjust(duration)
-      yield* TestClock.withLive(Effect.sleep('30 millis'))
-    })
+    const engine = pausableEngine(Context.get(yield* Layer.build(memory.layer), Engine))
+    const taken: string[] = []
+    let downloads: 'fail' | 'work' = 'work'
+    let vmsRun = true
+
+    const update: ServiceUpdate = {
+      service: 'Engine',
+      version: '2.0.0',
+      cutOff: false,
+      unusable: false,
+      prepare: Effect.suspend(() =>
+        downloads === 'work' ? Effect.void : Effect.fail(new TestFailure({ message: 'no network' }))
+      ),
+      take: Effect.sync(() => void taken.push('Engine'))
+    }
+
+    return {
+      engine: engine.engine,
+      pausable: engine,
+      memory,
+      taken,
+      update,
+      setDownloads: (next: typeof downloads) => void (downloads = next),
+      endVms: () => void (vmsRun = false),
+      updater: (maySwitch?: () => boolean) => {
+        const updater = servicesUpdater({
+          runnerId,
+          engine,
+          vmsRun: Effect.sync(() => vmsRun),
+          waitFile: '/waits',
+          ...(maySwitch === undefined ? undefined : { maySwitch })
+        })
+
+        return {
+          ...updater,
+          update: (updates: readonly ServiceUpdate[], switched: Effect.Effect<void>) =>
+            updater
+              .update(updates, switched)
+              .pipe(Effect.provideService(FileSystem.FileSystem, kept), Effect.provide(BunServices.layer))
+        }
+      }
+    }
+  })
 
   it.effect(
     'has the Runner claim as before for 24 hours, then nothing that needs an Environment until it is made',
     () =>
-      cliTest(home =>
-        Effect.gen(function* () {
-          const { engine, taken, update, updater: open } = yield* waiting(home)
-          const { id } = yield* engine.create(spec)
-          const first = open()
-          const updating = yield* Effect.forkChild(first.update([update], Effect.void))
-          yield* pass('23 hours')
+      Effect.gen(function* () {
+        const { engine, taken, update, updater: open } = yield* waiting
+        const { id } = yield* engine.create(spec)
+        const first = open()
+        const updating = yield* Effect.forkChild(first.update([update], Effect.void))
+        yield* TestClock.adjust('23 hours')
 
-          expect(first.claiming()).toBe(true)
-          expect(first.report()).toEqual({
-            engine: '2.0.0',
-            since: '1970-01-01T00:00:00.000Z',
-            claimsUntil: '1970-01-02T00:00:00.000Z',
-            runIds: ['run-1']
+        expect(first.claiming()).toBe(true)
+        expect(first.report()).toEqual({
+          engine: '2.0.0',
+          since: '1970-01-01T00:00:00.000Z',
+          claimsUntil: '1970-01-02T00:00:00.000Z',
+          runIds: ['run-1']
+        })
+
+        // A restart of the Runner does not make it wait anew.
+        yield* Fiber.interrupt(updating)
+        const second = open()
+        let claimingWhenSwitched: boolean | undefined
+
+        const again = yield* Effect.forkChild(
+          second.update(
+            [update],
+            Effect.sync(() => void (claimingWhenSwitched = second.claiming()))
+          )
+        )
+
+        yield* TestClock.adjust('59 minutes')
+        expect(second.claiming()).toBe(true)
+        yield* TestClock.adjust('2 minutes')
+        expect(second.claiming()).toBe(false)
+        yield* TestClock.adjust('100 hours')
+        expect(second.claiming()).toBe(false)
+        expect(taken).toEqual([])
+
+        yield* engine.remove(id)
+        yield* TestClock.adjust('1 second')
+        yield* Fiber.join(again)
+
+        expect(taken).toEqual(['Engine'])
+        expect(second.claiming()).toBe(true)
+        expect(claimingWhenSwitched).toBe(true)
+      })
+  )
+
+  it.live('waits on since the same moment after a restart of the Runner, from its file', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const { engine, pausable, update } = yield* waiting
+        yield* engine.create(spec)
+
+        const sinceOfNew = Effect.gen(function* () {
+          const updater = servicesUpdater({
+            runnerId,
+            engine: pausable,
+            vmsRun: Effect.succeed(true),
+            waitFile: `${home}/waits`
           })
 
-          // A restart of the Runner does not make it wait anew.
+          const updating = yield* Effect.forkChild(updater.update([update], Effect.void))
+
+          while (updater.report() === undefined) yield* Effect.sleep('1 millis')
+
+          const since = updater.report()?.since
           yield* Fiber.interrupt(updating)
-          const second = open()
-          let claimingWhenSwitched: boolean | undefined
+          yield* Effect.sleep('2 millis')
 
-          const again = yield* Effect.forkChild(
-            second.update(
-              [update],
-              Effect.sync(() => void (claimingWhenSwitched = second.claiming()))
-            )
-          )
-
-          yield* pass('59 minutes')
-          expect(second.claiming()).toBe(true)
-          yield* pass('2 minutes')
-          expect(second.claiming()).toBe(false)
-          yield* pass('100 hours')
-          expect(second.claiming()).toBe(false)
-          expect(taken).toEqual([])
-
-          yield* engine.remove(id)
-          yield* pass('1 second')
-          yield* Fiber.join(again)
-
-          expect(taken).toEqual(['Engine'])
-          expect(second.claiming()).toBe(true)
-          expect(claimingWhenSwitched).toBe(true)
+          return since
         })
-      )
+
+        expect([yield* sinceOfNew, yield* sinceOfNew]).toEqual(
+          Array(2).fill(yield* (yield* FileSystem.FileSystem).readFileString(`${home}/waits`))
+        )
+      })
+    )
   )
 
   it.effect('leaves the Runner its spare while other Environments run, until it stops claiming to switch', () =>
@@ -135,9 +186,17 @@ describe('an update of the services that waits', () => {
         const { programs } = yield* process
 
         if (pausable === undefined) return yield* Effect.die('no Engine')
-        const { update } = yield* waiting(home)
+        const { update } = yield* waiting
         const kinds = Effect.map(engine.list({}), found => found.map(({ work }) => work.kind))
         const whenTaken: (readonly string[])[] = []
+
+        /** Moves the clock, with a moment for the Engine's real processes and files on either side. */
+        const pass = (duration: Parameters<typeof TestClock.adjust>[0]) =>
+          Effect.gen(function* () {
+            yield* TestClock.withLive(Effect.sleep('30 millis'))
+            yield* TestClock.adjust(duration)
+            yield* TestClock.withLive(Effect.sleep('30 millis'))
+          })
 
         /** Moves the clock until the Engine lists `expected`. */
         const lists = (...expected: readonly string[]) =>
@@ -190,143 +249,133 @@ describe('an update of the services that waits', () => {
   )
 
   it.effect.each([false, true])('waits for another worker of its Runner to finish, cut off: %s', cutOff =>
-    cliTest(home =>
-      Effect.gen(function* () {
-        const { taken, update, updater: open } = yield* waiting(home)
-        let alone = false
-        const updating = yield* Effect.forkChild(open(() => alone).update([{ ...update, cutOff }], Effect.void))
-        yield* pass('1 minute')
+    Effect.gen(function* () {
+      const { taken, update, updater: open } = yield* waiting
+      let alone = false
+      const updating = yield* Effect.forkChild(open(() => alone).update([{ ...update, cutOff }], Effect.void))
+      yield* TestClock.adjust('1 minute')
 
-        expect(taken).toEqual([])
+      expect(taken).toEqual([])
 
-        alone = true
-        yield* pass('1 minute')
-        yield* Fiber.join(updating)
+      alone = true
+      yield* TestClock.adjust('1 minute')
+      yield* Fiber.join(updating)
 
-        expect(taken).toEqual(['Engine'])
-      })
-    )
+      expect(taken).toEqual(['Engine'])
+    })
   )
 
   it.effect('is made without an answer of the Engine once no VM runs', () =>
-    cliTest(home =>
-      Effect.gen(function* () {
-        const { memory, taken, update, endVms, updater: open } = yield* waiting(home)
-        yield* memory.stopService
-        const updating = yield* Effect.forkChild(open().update([update], Effect.void))
-        yield* pass('5 minutes')
-        expect(taken).toEqual([])
+    Effect.gen(function* () {
+      const { memory, taken, update, endVms, updater: open } = yield* waiting
+      yield* memory.stopService
+      const updating = yield* Effect.forkChild(open().update([update], Effect.void))
+      yield* TestClock.adjust('5 minutes')
+      expect(taken).toEqual([])
 
-        endVms()
-        yield* pass('2 minutes')
-        yield* Fiber.join(updating)
-        expect(taken).toEqual(['Engine'])
-      })
-    )
+      endVms()
+      yield* TestClock.adjust('2 minutes')
+      yield* Fiber.join(updating)
+      expect(taken).toEqual(['Engine'])
+    })
   )
 
   it.effect('tries a failed download again while another update waits, and then makes both at once', () =>
-    cliTest(home =>
-      Effect.gen(function* () {
-        const { engine, taken, update, setDownloads, updater: open } = yield* waiting(home)
-        const updater = open()
-        const { id } = yield* engine.create(spec)
+    Effect.gen(function* () {
+      const { engine, taken, update, setDownloads, updater: open } = yield* waiting
+      const updater = open()
+      const { id } = yield* engine.create(spec)
 
-        const egress: ServiceUpdate = {
-          ...update,
-          service: 'Egress',
-          version: '0.2.0',
-          prepare: Effect.void,
-          take: Effect.sync(() => void taken.push('Egress'))
-        }
+      const egress: ServiceUpdate = {
+        ...update,
+        service: 'Egress',
+        version: '0.2.0',
+        prepare: Effect.void,
+        take: Effect.sync(() => void taken.push('Egress'))
+      }
 
-        let switched = 0
-        setDownloads('fail')
+      let switched = 0
+      setDownloads('fail')
 
-        const updating = yield* Effect.forkChild(
-          updater.update(
-            [egress, update],
-            Effect.sync(() => void (switched += 1))
-          )
+      const updating = yield* Effect.forkChild(
+        updater.update(
+          [egress, update],
+          Effect.sync(() => void (switched += 1))
         )
+      )
 
-        yield* pass('1 minute')
+      yield* TestClock.adjust('1 minute')
 
-        expect(updater.report()).toMatchObject({ egress: '0.2.0' })
-        expect(updater.report()).not.toHaveProperty('engine')
-        expect(updater.problems()).toHaveLength(1)
+      expect(updater.report()).toMatchObject({ egress: '0.2.0' })
+      expect(updater.report()).not.toHaveProperty('engine')
+      expect(updater.problems()).toHaveLength(1)
 
-        setDownloads('work')
-        yield* pass('10 minutes')
+      setDownloads('work')
+      yield* TestClock.adjust('10 minutes')
 
-        expect(updater.report()).toMatchObject({
-          egress: '0.2.0',
-          engine: '2.0.0',
-          since: '1970-01-01T00:00:00.000Z',
-          runIds: ['run-1']
-        })
-        expect(updater.problems()).toEqual([])
-        expect(taken).toEqual([])
-
-        yield* engine.remove(id)
-        yield* pass('2 seconds')
-        yield* Fiber.join(updating)
-
-        expect(taken).toEqual(['Egress', 'Engine'])
-        expect(switched).toBe(1)
+      expect(updater.report()).toMatchObject({
+        egress: '0.2.0',
+        engine: '2.0.0',
+        since: '1970-01-01T00:00:00.000Z',
+        runIds: ['run-1']
       })
-    )
+      expect(updater.problems()).toEqual([])
+      expect(taken).toEqual([])
+
+      yield* engine.remove(id)
+      yield* TestClock.adjust('2 seconds')
+      yield* Fiber.join(updating)
+
+      expect(taken).toEqual(['Egress', 'Engine'])
+      expect(switched).toBe(1)
+    })
   )
 
   it.effect('waits on while the Engine does not say whether an Environment runs', () =>
-    cliTest(home =>
-      Effect.gen(function* () {
-        const { memory, taken, update, updater: open } = yield* waiting(home)
-        yield* memory.stopService
-        const updating = yield* Effect.forkChild(open().update([update], Effect.void))
-        yield* pass('5 minutes')
-        expect(taken).toEqual([])
+    Effect.gen(function* () {
+      const { memory, taken, update, updater: open } = yield* waiting
+      yield* memory.stopService
+      const updating = yield* Effect.forkChild(open().update([update], Effect.void))
+      yield* TestClock.adjust('5 minutes')
+      expect(taken).toEqual([])
 
-        yield* memory.startService
-        yield* pass('1 minute')
-        yield* Fiber.join(updating)
-        expect(taken).toEqual(['Engine'])
-      })
-    )
+      yield* memory.startService
+      yield* TestClock.adjust('1 minute')
+      yield* Fiber.join(updating)
+      expect(taken).toEqual(['Engine'])
+    })
   )
 
   it.effect('reports a download that fails, goes on without it, and tries it again', () =>
-    cliTest(home =>
-      Effect.gen(function* () {
-        const { taken, update, setDownloads, updater: open } = yield* waiting(home)
-        const updater = open()
-        setDownloads('fail')
+    Effect.gen(function* () {
+      const { taken, update, setDownloads, updater: open } = yield* waiting
+      const updater = open()
+      setDownloads('fail')
 
-        const egress: ServiceUpdate = {
-          ...update,
-          service: 'Egress',
-          version: '0.2.0',
-          prepare: Effect.void,
-          take: Effect.sync(() => void taken.push('Egress'))
-        }
+      const egress: ServiceUpdate = {
+        ...update,
+        service: 'Egress',
+        version: '0.2.0',
+        prepare: Effect.void,
+        take: Effect.sync(() => void taken.push('Egress'))
+      }
 
-        const updating = yield* Effect.forkChild(updater.update([egress, update], Effect.void))
-        yield* pass('1 minute')
+      const updating = yield* Effect.forkChild(updater.update([egress, update], Effect.void))
+      yield* TestClock.adjust('1 minute')
 
-        expect(taken).toEqual(['Egress'])
-        expect(updater.claiming()).toBe(true)
-        expect(updater.problems()).toMatchObject([
-          { code: 'update_failed', message: 'Updating the Engine to 2.0.0 failed at the download step: no network' }
-        ])
+      expect(taken).toEqual(['Egress'])
+      expect(updater.claiming()).toBe(true)
+      expect(updater.problems()).toMatchObject([
+        { code: 'update_failed', message: 'Updating the Engine to 2.0.0 failed at the download step: no network' }
+      ])
 
-        setDownloads('work')
-        yield* pass('10 minutes')
-        yield* Fiber.join(updating)
+      setDownloads('work')
+      yield* TestClock.adjust('10 minutes')
+      yield* Fiber.join(updating)
 
-        expect(taken).toEqual(['Egress', 'Engine'])
-        expect(updater.problems()).toEqual([])
-      })
-    )
+      expect(taken).toEqual(['Egress', 'Engine'])
+      expect(updater.problems()).toEqual([])
+    })
   )
 
   it('is one update_failed with what else failed to update, since Kitman keeps one of each code', () => {

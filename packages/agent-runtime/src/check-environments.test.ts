@@ -448,7 +448,7 @@ describe("a Runner's check Environments", () => {
     }).pipe(Effect.scoped)
   )
 
-  it.effect('name the work whose checks run on and that no attempt follows', () =>
+  it.effect('name the work whose checks run on, or whose agent Step is parked, and that no attempt follows', () =>
     Effect.gen(function* () {
       const { engine, make, environments } = yield* left
       const running = (...given: Parameters<typeof make>) => Effect.tap(make(...given), engine.start)
@@ -460,7 +460,14 @@ describe("a Runner's check Environments", () => {
       yield* running('of-another', 'runner-2')
       yield* environments.using({ workUnitId: 'followed', kind: 'check' }, running('followed'))
 
-      expect(yield* environments.left).toEqual(['left'])
+      const agent = { workUnitId: 'parked', kind: 'agent' } as const
+
+      yield* environments
+        .using(agent, running('parked', 'runner-1', 'agent'))
+        .pipe(Effect.tap(environments.park), Effect.scoped)
+      yield* environments.using({ workUnitId: 'an-agent', kind: 'agent' }, running('an-agent', 'runner-1', 'agent'))
+
+      expect(yield* environments.left).toEqual(['left', 'parked'])
     }).pipe(Effect.scoped)
   )
 

@@ -151,6 +151,7 @@ const workNeed = (
     readonly sandbox: string | null
     readonly appliesChange: boolean
     readonly finishedWork: boolean
+    readonly onSubscription: boolean
     readonly inRepository: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean

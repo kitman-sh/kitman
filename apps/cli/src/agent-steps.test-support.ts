@@ -46,7 +46,7 @@ export type AgentSandbox = 'srt' | 'vm'
 const carriesOn = 'Kitman paused this Step while it waited for an answer from a person.'
 
 /** Kitman's API for one StepAttempt, which takes only its `credential`. Nobody answers its Questions. */
-const fakeKitman = (credential: string) => {
+export const fakeStepKitman = (credential: string) => {
   const outputs: string[] = []
   let isAsked = false
 
@@ -165,7 +165,7 @@ export const agentStepsOn = Effect.gen(function* () {
       fencingToken: work.lease.fencingToken
     })
 
-    const kitman = fakeKitman(stepCredential)
+    const kitman = fakeStepKitman(stepCredential)
     const inVm = backend === 'vm'
     // srt has programs reach 127.0.0.1 themselves, inside the sandbox, and any other address through its proxy.
     const address = inVm ? '127.0.0.1' : '127.0.0.2'
@@ -209,12 +209,17 @@ export const agentStepsOn = Effect.gen(function* () {
       hosts: [...(work.hosts ?? []), modelHost]
     }
 
-    const policy = agentStepSandboxPolicy(given, apiUrl, {
-      workRoot,
-      bundleCache: `${directory}/bundles`,
-      kitmanConfigDir: `${directory}/config`,
-      authStore: `${directory}/config/auth.json`
-    })
+    const policy = agentStepSandboxPolicy(
+      given,
+      apiUrl,
+      {
+        workRoot,
+        bundleCache: `${directory}/bundles`,
+        kitmanConfigDir: `${directory}/config`,
+        authStore: `${directory}/config/auth.json`
+      },
+      backend
+    )
 
     const entries: TranscriptAppendEntry[] = []
     const settled = Effect.sync(() => kitman.outputs.length > 0)
@@ -363,6 +368,13 @@ export const agentWork = (
     ...overrides
   }
 }
+
+/** Prints which of the files, variables and command lines of an Environment hold `text`, which this never does itself. */
+export const holding = (text: string) => `export LC_ALL=C
+part='${text.slice(0, 5)}''${text.slice(5)}'
+grep -rlsF --exclude-dir=proc --exclude-dir=sys --devices=skip -e "$part" / | sed 's/^/file /'
+grep -la -e '[${text.slice(0, 1)}]${text.slice(1)}' /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null |
+  sed 's|/proc/[0-9]*/|process |' | sort -u`
 
 export const runsInShell = (command: string): ClaudeCall => ({ tool: 'Bash', input: { command, description: 'Run' } })
 

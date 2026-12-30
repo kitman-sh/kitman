@@ -41,6 +41,41 @@ describe('herdr Runner capabilities', () => {
     ).toEqual([])
   })
 
+  test('offer Claude Code in vm wherever the machine has it, and other Harnesses as its other sandbox runs them', () => {
+    const detected = {
+      harnesses: ['codex' as const, 'pi' as const],
+      unavailable: [{ harness: 'claude', missing: ['`claude` is not installed'] }]
+    }
+
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'srt', agentsInVm: true })).toMatchObject({
+      harnesses: ['claude', 'pi'],
+      harnessUnavailable: [{ harness: 'codex', missing: [expect.stringContaining('srt')] }]
+    })
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'srt' }).harnesses).toEqual(['pi'])
+  })
+
+  test('offer Claude Code alone in vm on a machine that has no other sandbox', () => {
+    const detected = { harnesses: ['pi' as const, 'claude' as const], unavailable: [] }
+
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'vm', agentsInVm: true })).toMatchObject({
+      harnesses: ['claude'],
+      harnessUnavailable: [{ harness: 'pi', missing: [expect.stringContaining('cannot run in vm yet')] }]
+    })
+  })
+
+  test('offer no Harness while a machine that has no other sandbox starts no VMs', () => {
+    const detected = { harnesses: ['pi' as const, 'claude' as const], unavailable: [] }
+
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'vm', agentsInVm: false })).toMatchObject({
+      harnesses: [],
+      harnessUnavailable: [
+        { harness: 'pi', missing: [expect.stringContaining('cannot run in vm yet')] },
+        { harness: 'claude', missing: [expect.stringContaining('cannot run in vm now')] }
+      ],
+      runs: { stepKinds: [] }
+    })
+  })
+
   test('report the platforms whose projects the Runner runs', () => {
     expect(herdrRunnerCapabilities({ harnesses: pi, projectPlatforms: ['macos', 'linux'] }).projectPlatforms).toEqual([
       'macos',

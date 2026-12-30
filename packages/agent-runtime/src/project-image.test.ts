@@ -9,7 +9,7 @@ import * as Queue from 'effect/Queue'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
 import { engineRunningHere, inVm, type StandInImage, verifying } from './check-engine.test-support'
 import { makeCheckEnvironments } from './check-environments'
-import { checkedOrigin, checkedWork } from './checked-origin.test-support'
+import { checkedOrigin, checkedWork, checkedWorkId } from './checked-origin.test-support'
 import { runCommand } from './command'
 import { type EngineValue, EngineRefused, type EnvironmentNetwork, type ImageProblem } from './environment/engine'
 import { engineFiles } from './environment/engine-files'
@@ -461,7 +461,7 @@ describe.skipIf(process.platform !== 'linux')("a project's own image", () => {
           Effect.repeat({ while: () => timesRun() === before }),
           Effect.raceFirst(Effect.andThen(Fiber.join(running), Effect.die('the check never ran')))
         )
-        yield* environments.leave('verification-1')
+        yield* environments.leave(checkedWorkId)
         yield* Fiber.interrupt(running)
 
         const [left] = yield* here.engine.list({ kind: 'check' })

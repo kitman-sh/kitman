@@ -42,7 +42,8 @@ import {
   attemptTempDirectory,
   writeHarnessFiles
 } from './agent-step-attempt'
-import { claudeSubscriptionVariable, optionalEnv } from './env'
+import type { EnvironmentSecretRefusal } from './egress/secret-refusals'
+import { claudeKeyVariable, claudeSubscriptionVariable, optionalEnv } from './env'
 import { type HarnessAdapter, providerKeyHosts, referencedLoginSecrets, sandboxedLaunch } from './harness-adapters'
 import { prepareDockerHome } from './docker-home'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
@@ -90,9 +91,10 @@ import {
 } from './local-verification-queue'
 import { environmentLostOutcome, openStepEnvironment, type StepEnvironments } from './environment/step-environment'
 import { tempDirectoryScoped } from './temp-directory'
-import { parseSecretRefusals, secretRefusalLog, type SecretRegistry } from './secret-proxy'
+import { parseSecretRefusals, type SecretRefusal, secretRefusalLog, type SecretRegistry } from './secret-proxy'
 import {
   carriesLogin,
+  environmentSecretRegistry,
   requireSecretHosts,
   requireSecretsInHeaders,
   stepSecretDirectory,
@@ -697,39 +699,21 @@ type AttemptOptions = {
 }
 
 /**
- * Records each request the Step's proxy refused, without a value and once for each reference, host and reason, and
- * revokes the Step's Secrets that Kitman says were deleted or replaced, while the attempt's scope lasts. The log is read
- * once more as the scope closes, before the registry's directory goes.
+ * Records each request that was refused because of a Secret, without a value and once for each reference, host and
+ * reason, and revokes the Step's Secrets that Kitman says were deleted or replaced, while the attempt's scope lasts.
+ * What was refused is read once more as the scope closes.
  */
-const watchSecretRegistry = (registry: StepSecretRegistry, request: AgentBackendRequest, revocationMs: number) =>
+const watchSecrets = <R>(
+  refusals: Effect.Effect<readonly SecretRefusal[], never, R>,
+  { revoke }: { readonly revoke: (names: readonly string[]) => Effect.Effect<readonly string[], Error> },
+  request: AgentBackendRequest,
+  revocationMs: number
+) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const log = secretRefusalLog(registry.file)
     const recorded = new Set<string>()
-    let read = 0
 
-    const unread = Effect.gen(function* () {
-      const size = Number((yield* fs.stat(log)).size)
-
-      if (size <= read) return Option.none<Uint8Array>()
-
-      return yield* Effect.scoped(
-        Effect.flatMap(fs.open(log), file =>
-          Effect.andThen(file.seek(BigInt(read), 'start'), file.readAlloc(size - read))
-        )
-      )
-    }).pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()))
-
-    const refusals = Effect.gen(function* () {
-      const bytes = yield* unread
-
-      if (Option.isNone(bytes)) return
-      // A line cut short by a write still under way is read next time.
-      const complete = bytes.value.lastIndexOf(0x0a) + 1
-
-      read += complete
-
-      for (const refusal of parseSecretRefusals(new TextDecoder().decode(bytes.value.subarray(0, complete)))) {
+    const record = Effect.gen(function* () {
+      for (const refusal of yield* refusals) {
         const key = `${refusal.reference ?? ''}\n${refusal.host}\n${refusal.reason}`
 
         if (recorded.has(key)) continue
@@ -745,8 +729,8 @@ const watchSecretRegistry = (registry: StepSecretRegistry, request: AgentBackend
       }
     })
 
-    yield* Effect.addFinalizer(() => refusals)
-    yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep('1 second'), refusals)))
+    yield* Effect.addFinalizer(() => record)
+    yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep('1 second'), record)))
 
     if (request.revokedSecrets === undefined) return
     const revokedSecrets = request.revokedSecrets
@@ -755,7 +739,7 @@ const watchSecretRegistry = (registry: StepSecretRegistry, request: AgentBackend
       Effect.forever(
         Effect.sleep(revocationMs).pipe(
           Effect.andThen(revokedSecrets),
-          Effect.flatMap(registry.revoke),
+          Effect.flatMap(revoke),
           Effect.tap(revoked =>
             revoked.length === 0 ? Effect.void : Effect.logWarning('secret_references_revoked', revoked.join(', '))
           ),
@@ -764,6 +748,43 @@ const watchSecretRegistry = (registry: StepSecretRegistry, request: AgentBackend
       )
     )
   })
+
+/** The refusals the Step's own proxy logs, each read once, before the registry's directory goes. */
+const loggedRefusals = (registry: StepSecretRegistry) =>
+  Effect.map(FileSystem.FileSystem, fs => {
+    const log = secretRefusalLog(registry.file)
+    let read = 0
+
+    const unread = Effect.gen(function* () {
+      const size = Number((yield* fs.stat(log)).size)
+
+      if (size <= read) return Option.none<Uint8Array>()
+
+      return yield* Effect.scoped(
+        Effect.flatMap(fs.open(log), file =>
+          Effect.andThen(file.seek(BigInt(read), 'start'), file.readAlloc(size - read))
+        )
+      )
+    }).pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()))
+
+    return Effect.gen(function* () {
+      const bytes = yield* unread
+
+      if (Option.isNone(bytes)) return []
+      // A line cut short by a write still under way is read next time.
+      const complete = bytes.value.lastIndexOf(0x0a) + 1
+
+      read += complete
+
+      return parseSecretRefusals(new TextDecoder().decode(bytes.value.subarray(0, complete)))
+    })
+  })
+
+const refusedByEgress = ({ reference, host, port, detail }: EnvironmentSecretRefusal): SecretRefusal => ({
+  reference,
+  host: host === undefined ? `an unnamed host at port ${port}` : port === 443 ? host : `${host}:${port}`,
+  reason: detail
+})
 
 /**
  * What signs `adapter` in from the Runner's environment: its provider `keys`, and its owner's subscription token where
@@ -783,7 +804,30 @@ const runnerLogin = (adapter: HarnessAdapter, secrets: Readonly<Record<string, s
     }
   })
 
-const openedEnvironment = (request: AgentBackendRequest, environments: StepEnvironments | undefined) =>
+/** What Egress swaps for a Step in an Environment: its own Secrets, and the Runner's key unless one of them is a key. */
+const environmentSecrets = (
+  secrets: Readonly<Record<string, string>>,
+  { references, registry }: ReturnType<typeof secretReferences>
+) =>
+  Effect.gen(function* () {
+    const key = claudeKeyVariable in secrets ? undefined : yield* optionalEnv(claudeKeyVariable)
+    const reference = secretReference(runnerSecretOwner, claudeKeyVariable)
+
+    const held = yield* environmentSecretRegistry(
+      key === undefined
+        ? registry
+        : { ...registry, [reference]: { value: key, hosts: providerKeyHosts.get(claudeKeyVariable) ?? [] } },
+      references
+    )
+
+    return { ...held, login: key === undefined ? {} : { [claudeKeyVariable]: reference } }
+  })
+
+const openedEnvironment = (
+  request: AgentBackendRequest,
+  environments: StepEnvironments | undefined,
+  referenced: ReturnType<typeof secretReferences>
+) =>
   Effect.gen(function* () {
     if (environments === undefined)
       return yield* new AgentStepFailure({ reason: 'sandbox_unavailable', summary: '`vm` is not available.' })
@@ -795,6 +839,9 @@ const openedEnvironment = (request: AgentBackendRequest, environments: StepEnvir
       request.launch.session?.configDir ??
       (yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-harness-' }).pipe(Effect.orDie))
 
+    const secrets = yield* environmentSecrets(request.launch.secrets ?? {}, referenced)
+    const openedAt = yield* Clock.currentTimeMillis
+
     const environment = yield* openStepEnvironment(environments, {
       runnerId: request.runnerId,
       attemptId: attempt.id,
@@ -802,13 +849,23 @@ const openedEnvironment = (request: AgentBackendRequest, environments: StepEnvir
       repoBindingId: request.workspace.repoBindingId,
       worktree: request.workspace.path,
       configDir: hostConfigDir,
-      network: policy.network,
-      blockedHosts: policy.blockedHosts,
-      sharedPaths: policy.writablePaths,
-      launch: request.launch
+      policy,
+      secrets: secrets.held,
+      launch: { ...request.launch, secrets: referenced.references }
     })
 
-    return { ...environment, hostConfigDir }
+    return {
+      ...environment,
+      hostConfigDir,
+      /** The Runner's key for Claude Code, as the reference it is swapped for. */
+      login: secrets.login,
+      registry: secrets,
+      /** One that was parked had its earlier refusals recorded by the attempt that they were of. */
+      refusals: environment.secretRefusals.pipe(
+        Effect.map(refusals => refusals.filter(({ lastAt }) => lastAt >= openedAt).map(refusedByEgress)),
+        Effect.orElseSucceed(() => [])
+      )
+    }
   })
 
 const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
@@ -855,8 +912,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       )
 
     const opened =
-      request.sandbox.backend === 'vm'
-        ? yield* Effect.result(openedEnvironment(request, options.environments))
+      request.sandbox.backend === 'vm' && referenced !== undefined
+        ? yield* Effect.result(openedEnvironment(request, options.environments, referenced))
         : Result.succeed(undefined)
 
     if (Result.isFailure(opened))
@@ -911,7 +968,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       adapter,
       workspace,
       configDir,
-      environment: { ...agent.secrets, ...launch.env, ...mcp.env },
+      environment: { ...environment?.login, ...agent.secrets, ...launch.env, ...mcp.env },
       hosts: [
         ...kitMcpHosts(kitSetup),
         ...(yield* carriedProviderHosts(launch)),
@@ -1257,7 +1314,13 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
                   }
                 })
           }),
-          registry === undefined ? Effect.void : watchSecretRegistry(registry, request, options.secretRevocationMs)
+          environment !== undefined
+            ? watchSecrets(environment.refusals, environment.registry, request, options.secretRevocationMs)
+            : registry === undefined
+              ? Effect.void
+              : Effect.flatMap(loggedRefusals(registry), refusals =>
+                  watchSecrets(refusals, registry, request, options.secretRevocationMs)
+                )
         ).pipe(Effect.andThen(environment?.bringConfig ?? Effect.void))
       )
     )

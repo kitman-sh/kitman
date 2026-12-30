@@ -7,10 +7,12 @@ import {
   type BuildPlatform,
   choiceLack,
   claimCapabilities,
+  claudeSubscriptionVariable,
   defaultRunnerSettings,
   deployCommandName,
   environmentWorkOf,
   harnessesThatCanRun,
+  harnessRunsInVm,
   projectNeeds,
   projectPlatformsOf,
   runnerOwnershipFromStorage,
@@ -368,6 +370,7 @@ export const poolOf = (need: WorkNeed): ResourcePool => need.pool ?? 'io'
 export const agentStepNeedColumns = {
   appliesChange: sql<boolean>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
   finishedWork: sql<boolean>`${stepAttempts.launchJson}->'finishedWork' IS NOT NULL`,
+  onSubscription: sql<boolean>`coalesce(${stepAttempts.launchJson}->'secrets' ? ${claudeSubscriptionVariable}, false)`,
   inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`,
   stepPlatform
 }
@@ -383,11 +386,20 @@ export const agentStepCapabilities = (step: {
   ...(step.inRepository ? (['profile'] as const) : [])
 ]
 
-/** As the claim's offer has it: `applyChange` runs no agent, and an Agent that requires a sandbox runs there. */
+/**
+ * As the claim's offer has it: `applyChange` and finished work run no agent, an Agent that requires a sandbox runs there,
+ * and a subscription login keeps a Step out. Which Runners run it in one depends on the choice they launch, as
+ * `startsEnvironment` reads.
+ */
 export const agentStepEnvironment = (step: {
   readonly appliesChange: boolean
+  readonly finishedWork: boolean
+  readonly onSubscription: boolean
   readonly sandbox: string | null
-}): Pick<WorkNeed, 'environment'> => (step.appliesChange || step.sandbox !== null ? {} : { environment: 'agents' })
+}): Pick<WorkNeed, 'environment'> =>
+  step.appliesChange || step.finishedWork || step.onSubscription || step.sandbox !== null
+    ? {}
+    : { environment: 'agents' }
 
 /** What `verificationNeed` reads of a verification, joined with its Work Unit and Run. */
 export const verificationNeedColumns = {
@@ -673,12 +685,24 @@ export const heldBackByHostPressure = (
   if (pressured.length > 0) return pressured
 
   const short = taking.flatMap(runner =>
-    need.environment !== undefined && runner.inEnvironments?.includes(need.environment) === true
-      ? underPressure(runner, ({ code }) => code === 'memory_short')
-      : []
+    startsEnvironment(runner, need) ? underPressure(runner, ({ code }) => code === 'memory_short') : []
   )
 
   return short.length === taking.length ? short : []
+}
+
+/** Whether the Runner would start an Environment for work that needs `need`. */
+const startsEnvironment = ({ inEnvironments, capabilities }: OnlineRunner, need: WorkNeed) => {
+  if (need.environment === undefined || inEnvironments?.includes(need.environment) !== true) return false
+
+  if (need.kind !== 'agent_step') return true
+  const { harnesses, defaultHarness } = capabilities
+
+  const launched = need.choices
+    .map(({ harness }) => harness ?? defaultHarness)
+    .find(harness => harness !== undefined && (harness === defaultHarness || harnesses.includes(harness)))
+
+  return launched !== undefined && harnessRunsInVm(launched)
 }
 
 const underPressure = (runner: OnlineRunner, holds: (report: HostPressureReport) => boolean) => {

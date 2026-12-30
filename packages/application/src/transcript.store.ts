@@ -33,7 +33,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
 import { ApplicationNotFoundError } from './errors'
-import { stepNode } from './program-journal'
+import { stepNode, type Transaction } from './program-journal'
 import { SecretStore } from './secret.store'
 
 export interface TranscriptStoreValue {
@@ -75,6 +75,29 @@ const searchedText = sql<string>`coalesce(${transcriptEntries.eventJson}->>'text
 
 const searchedEvent = (event: AgentEvent) =>
   'text' in event ? event.text : event.kind === 'tool_result' ? event.output : ''
+
+const isOpenNetworkIgnored = ({ event }: TranscriptAppendEntry) => event.kind === 'open_network_ignored'
+
+/** `entries` without the `open_network_ignored` of a Run that has one: each of its Steps' Runners sends its own. */
+const unsaid = (tx: Transaction, runId: string, entries: readonly TranscriptAppendEntry[]) =>
+  Effect.gen(function* () {
+    const first = entries.find(isOpenNetworkIgnored)
+
+    if (first === undefined) return entries
+
+    // Two Steps of the Run may start at once.
+    yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`open_network_ignored:${runId}`}, 0))`)
+
+    const said = yield* tx
+      .select({ sequence: transcriptEntries.sequence })
+      .from(transcriptEntries)
+      .where(
+        and(eq(transcriptEntries.runId, runId), sql`${transcriptEntries.eventJson}->>'kind' = 'open_network_ignored'`)
+      )
+      .limit(1)
+
+    return entries.filter(entry => !isOpenNetworkIgnored(entry) || (said.length === 0 && entry === first))
+  })
 
 export const TranscriptStoreLive = Layer.effect(
   TranscriptStore,
@@ -209,10 +232,14 @@ export const TranscriptStoreLive = Layer.effect(
 
           yield* db.transaction(tx =>
             Effect.gen(function* () {
+              const entries = yield* unsaid(tx, attempt.runId, input.entries)
+
+              if (entries.length === 0) return
+
               const stored = yield* tx
                 .insert(transcriptEntries)
                 .values(
-                  input.entries.map(entry => ({
+                  entries.map(entry => ({
                     stepAttemptId: attempt.id,
                     sequence: entry.sequence,
                     runId: attempt.runId,

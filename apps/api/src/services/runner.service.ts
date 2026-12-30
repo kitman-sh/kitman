@@ -2745,7 +2745,8 @@ export const RunnerServiceLive = Layer.effect(
           ...(claimed.launch.applyChange === undefined || attempt.checkout !== 'write'
             ? undefined
             : { applyChange: claimed.launch.applyChange }),
-          ...(claimed.launch.finishedWork === true ? { finishedWork: true as const } : undefined)
+          ...(claimed.launch.finishedWork === true ? { finishedWork: true as const } : undefined),
+          ...(claimed.launch.ranIn === undefined ? undefined : { ranIn: claimed.launch.ranIn })
         } satisfies AgentStepWorkUnit
       })
 
@@ -5172,6 +5173,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(unnamedDeployOnly ? { unnamedDeployOnly } : undefined),
               ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
               ...(input.withoutPrograms === true ? { withoutPrograms: true } : undefined),
+              ...(input.withoutAgents === true ? { withoutAgents: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
               ...environments,
               ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),
@@ -5391,7 +5393,13 @@ export const RunnerServiceLive = Layer.effect(
                 return { settled: true, outputSubmitted: false, outputMerged: false, questionOpen: false }
 
               const state = yield* withNetworkRevision(
-                yield* programs.heartbeatAgentStep(lease, input.leaseDurationSeconds, input.harnessStarted === true)
+                yield* programs.heartbeatAgentStep(
+                  lease,
+                  input.leaseDurationSeconds,
+                  input.harnessStarted === true
+                    ? { ...(input.ranIn === undefined ? undefined : { ranIn: input.ranIn }) }
+                    : undefined
+                )
               )
 
               if (

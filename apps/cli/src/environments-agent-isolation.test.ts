@@ -7,17 +7,10 @@ import * as Exit from 'effect/Exit'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the machine's own
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
-import { agentStepsOn, agentWork, runsInShell, submitsOutput } from './agent-steps.test-support'
+import { agentStepsOn, agentWork, holding, runsInShell, submitsOutput } from './agent-steps.test-support'
 import { dockerObstacle, realEngineTests } from './environments.test-support'
 
 const completed = Exit.succeed(expect.objectContaining({ status: 'completed' }))
-
-/** Prints which of the files, variables and command lines of an Environment hold `text`, which this never does itself. */
-const holding = (text: string) => `export LC_ALL=C
-part='${text.slice(0, 5)}''${text.slice(5)}'
-grep -rlsF --exclude-dir=proc --exclude-dir=sys --devices=skip -e "$part" / | sed 's/^/file /'
-grep -la -e '[${text.slice(0, 1)}]${text.slice(1)}' /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null |
-  sed 's|/proc/[0-9]*/|process |' | sort -u`
 
 realEngineTests(it => {
   it.effect(

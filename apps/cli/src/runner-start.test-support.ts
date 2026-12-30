@@ -102,16 +102,18 @@ export const fakeKitman = (answer: (route: string, nth: number) => Response | un
   return { calls, fetch }
 }
 
-export const storeRunnerCredential = Effect.gen(function* () {
+export const storeRunnerCredentialAt = Effect.fnUntraced(function* (kitman: string) {
   const keyPair = yield* generateAgentKeyPair
 
-  yield* storeAgentCredential(apiUrl, 'herdr-runner:runner-1', {
+  yield* storeAgentCredential(kitman, 'herdr-runner:runner-1', {
     agentId: 'agent-1',
     hostId: 'host-1',
     privateKeyJwk: keyPair.privateKeyJwk,
     publicKeyJwk: keyPair.publicKeyJwk
   })
 })
+
+export const storeRunnerCredential = storeRunnerCredentialAt(apiUrl)
 
 type HostProbe = (command: string, args: readonly string[]) => Effect.Effect<boolean>
 

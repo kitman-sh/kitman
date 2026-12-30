@@ -6962,6 +6962,10 @@ contract('Runner RPC group against Postgres', () => {
         if (first?.kind !== 'agent_step') return yield* new TestFailure({ message: 'expected the agent Step' })
         expect(first.id).toBe(stepAttemptId)
         expect(first.resumeNotes).toBeUndefined()
+        expect(first.ranIn).toBeUndefined()
+        yield* mine.as(
+          mine.rpc.Heartbeat({ workUnitId: first.id, lease: first.lease, harnessStarted: true, ranIn: 'vm' })
+        )
 
         const questionId = `${id}-resume-notes-question`
 
@@ -6997,6 +7001,7 @@ contract('Runner RPC group against Postgres', () => {
 
         if (resumed?.kind !== 'agent_step') return yield* new TestFailure({ message: 'expected the agent Step' })
         expect(resumed.id).toBe(stepAttemptId)
+        expect(resumed.ranIn).toBe('vm')
         expect(resumed.resumeNotes).toEqual([
           'Your last question to the person: Which identity provider?\n\nThe answer, which your `ask` call may not have returned: Okta'
         ])
