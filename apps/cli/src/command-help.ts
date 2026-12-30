@@ -418,6 +418,8 @@ const examples: readonly string[] = [
   'kitman cr approve 128 --summary "Looks good"',
   'kitman cr request-changes 128 --summary "The migration drops a column still read by the API"',
   'kitman cr merge-through 128',
+  `kitman finding list --run ${run}`,
+  'kitman finding list --change-request 128',
   'kitman loop list',
   'kitman loop show build',
   'kitman loop starts --limit 20',
