@@ -438,7 +438,7 @@ describe('kitman verify list', () => {
       Effect.gen(function* () {
         const repo = yield* checkout(`${root}/repo`, {
           Makefile: 'test:\n\ttrue\n',
-          'sub/package.json': '{"scripts":{"start":"serve"}}'
+          'sub/package.json': '{"scripts":{"setup":"true"}}'
         })
 
         yield* kitmanIn(`${repo}/sub`, ['verify', 'list', '--json'])
@@ -446,7 +446,7 @@ describe('kitman verify list', () => {
         expect(decodeJsonStringSync(yield* logged)).toEqual({
           checks: [{ name: 'test', command: 'make test', source: 'Makefile' }],
           conventionalCommands: [
-            { name: 'start', command: 'npm run start', workingDirectory: 'sub', source: 'sub/package.json' }
+            { name: 'setup', command: 'npm run setup', workingDirectory: 'sub', source: 'sub/package.json' }
           ]
         })
       })

@@ -616,7 +616,7 @@ describe.skipIf(process.platform !== 'linux')('a `build` for one platform', () =
 
       const broken = yield* checkedOrigin({
         main: says('base', unpushed),
-        feature: config({ commands: { start: 'x' } })
+        feature: config({ commands: { setup: '' } })
       })
 
       const platform = 'linux/amd64'
