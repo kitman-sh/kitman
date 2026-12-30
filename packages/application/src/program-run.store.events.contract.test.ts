@@ -62,6 +62,7 @@ import { readableRun } from '@kitman/db/team-reader'
 import { seededStateId, seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Effect from 'effect/Effect'
+import * as Schedule from 'effect/Schedule'
 import { KitmanDb } from './db'
 import { PmNotAllowed, TaskId, UserId, WorkflowStateId } from '@kitman/tasks/domain'
 import { TaskCommands } from '@kitman/tasks/application'
@@ -135,6 +136,37 @@ contract('ProgramRunStore journal against Postgres', () => {
       data: { taskId, teamId: taskTeamId, fromStateId: `state-${version - 1}`, toStateId: `state-${version}` },
       deduplicationScope: 'task_event',
       at: toDate(wallClockMillis())
+    })
+
+  /** Has the wait of `runId` that lasts to `until` be past it now, however long the steps before took. */
+  const reachUntil = (runId: string, until: Date) =>
+    Effect.gen(function* () {
+      const reached = yield* run(
+        withDb(db =>
+          db
+            .update(runEventWaits)
+            .set({ timeoutAt: toDate(wallClockMillis() - 1) })
+            .where(and(eq(runEventWaits.runId, runId), eq(runEventWaits.timeoutAt, until)))
+            .returning({ deferredName: runEventWaits.deferredName })
+        )
+      )
+
+      expect(reached).toHaveLength(1)
+    })
+
+  /** What the journal of `runId` holds once the waits past their time are settled, here or by a test beside this one. */
+  const expiredOf = (runId: string) =>
+    Effect.gen(function* () {
+      yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => expireEventWaits(tx, toDate(wallClockMillis())))))
+
+      return yield* run(withStore(store => store.journal(runId))).pipe(
+        Effect.map(({ deferreds }) => deferreds),
+        Effect.repeat({
+          until: deferreds => Object.keys(deferreds).length > 0,
+          schedule: Schedule.spaced('20 millis')
+        }),
+        Effect.timeout('5 seconds')
+      )
     })
 
   describe('reading recorded Events after a cursor', () => {
@@ -275,19 +307,18 @@ contract('ProgramRunStore journal against Postgres', () => {
         const lease = leaseOf(yield* run(claimRun(admitted.id)))
         const cursor = yield* run(latest(lease))
         const now = wallClockMillis()
+        const until = toDate(now + 600_000)
 
         expect(
           yield* run(readAfter(lease, cursor, { wait: { deferredName: 'next_events/late', until: toDate(now - 1) } }))
         ).toEqual({ events: [], cursor })
         expect(
-          yield* run(
-            readAfter(lease, cursor, { wait: { deferredName: 'next_events/events', until: toDate(now + 50) } })
-          )
+          yield* run(readAfter(lease, cursor, { wait: { deferredName: 'next_events/events', until } }))
         ).toMatchObject({ waiting: true })
 
-        yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => expireEventWaits(tx, toDate(now + 1_000)))))
+        yield* reachUntil(admitted.id, until)
 
-        expect((yield* run(withStore(store => store.journal(admitted.id)))).deferreds).toEqual({
+        expect(yield* expiredOf(admitted.id)).toEqual({
           'next_events/events': journalFailure(JournalWaitTimedOut.make({ step: 'events', event: nextEventsWait }))
         })
       })
@@ -474,22 +505,17 @@ contract('ProgramRunStore journal against Postgres', () => {
         const lease = leaseOf(yield* run(claimRun(admitted.id)))
         const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86640))
         const cursor = yield* run(latest(lease))
-        const until = toDate(wallClockMillis() + 200)
+        const until = toDate(wallClockMillis() + 600_000)
 
         expect(
           yield* run(readAfter(lease, cursor, { wait: { deferredName: 'next_events/events', until } }))
         ).toMatchObject({ waiting: true })
 
-        yield* Effect.sleep('300 millis')
+        yield* reachUntil(admitted.id, until)
         yield* run(record(stateChanged(taskId, `${id}-team`, 1)))
 
-        expect(yield* run(deferredsOf(admitted.id))).toEqual({})
-
-        yield* run(
-          Effect.flatMap(KitmanDb, db => db.transaction(tx => expireEventWaits(tx, toDate(wallClockMillis()))))
-        )
-
-        expect(yield* run(deferredsOf(admitted.id))).toEqual({
+        // A wait settles once, so this one would have the Event had it woken it.
+        expect(yield* expiredOf(admitted.id)).toEqual({
           'next_events/events': journalFailure(JournalWaitTimedOut.make({ step: 'events', event: nextEventsWait }))
         })
       })
