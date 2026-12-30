@@ -1,6 +1,7 @@
 import {
   claudeSubscriptionVariable,
   HarnessesInVm,
+  HarnessKeyVariables,
   harnessesThatCanRun,
   harnessRunsInVm,
   JudgementNeeds,
@@ -23,6 +24,9 @@ import {
   type HarnessHold,
   type HarnessHoldReason,
   type HarnessProviders,
+  type HarnessSupply,
+  type HarnessWayIn,
+  type VmLogins,
   type PassOverReason,
   type ProgramCrash,
   type RefusedPush,
@@ -120,6 +124,8 @@ import {
   inPool,
   awaitsItsRunner,
   lapsedLease,
+  requestedBy,
+  requesterOf,
   type TeamReach
 } from './shared'
 import { manifestOf } from './admission'
@@ -240,6 +246,8 @@ export interface AgentStepsStore {
       readonly harnessesInSrt?: readonly string[]
       /** The providers its Harnesses are signed in to; a choice whose provider is missing is skipped. */
       readonly harnessProviders?: HarnessProviders
+      /** What signs its Harnesses in to `vm`, set where its agents run there: a subscription serves only its owner's Runs. */
+      readonly vmLogins?: VmLogins | undefined
       /** Models opted out on this Runner; choices naming them are skipped. */
       readonly disabledModels?: readonly string[]
       /** SandboxBackends the Runner advertises; a Step whose Agent requires another is left for one that has it. */
@@ -268,8 +276,8 @@ export interface AgentStepsStore {
   readonly heartbeatAgentStep: (
     lease: ProgramLease,
     leaseDurationSeconds?: number,
-    /** The Runner saw the Step's Harness start under this lease, `ranIn` what it says. */
-    harnessStarted?: { readonly ranIn?: RunnerExecutionBackend }
+    /** The Runner saw the Step's Harness start under this lease, `ranIn` and `wayIn` what it says. */
+    harnessStarted?: { readonly ranIn?: RunnerExecutionBackend; readonly wayIn?: HarnessWayIn }
   ) => Effect.Effect<
     {
       readonly settled: boolean
@@ -377,6 +385,7 @@ type StepClaimant = TeamReach &
     readonly defaultHarness?: string | undefined
     readonly harnessesInSrt?: readonly string[] | undefined
     readonly harnessProviders?: HarnessProviders | undefined
+    readonly vmLogins?: VmLogins | undefined
     readonly disabledModels?: readonly string[] | undefined
     readonly sandboxBackends: readonly string[]
     /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
@@ -516,6 +525,47 @@ const lostItHere = ({ runnerId, carriesOn }: AwaitedClaim) =>
     ? sql`false`
     : and(eq(workUnits.leaseOwnerId, runnerId), notInArray(workUnits.id, [...carriesOn]))
 
+/**
+ * The Step would launch on a Harness that only a subscription it may not use signs in to, as `choiceLack` has it;
+ * undefined for a Runner without one. Reads `launch`, `step_attempts` and `work_units`.
+ */
+const refusedSubscription = (q: Pick<Transaction, 'select'>, input: StepClaimant, forcedIntoSrt: SQL) => {
+  const ownerUserId = input.vmLogins?.ownerUserId
+
+  const refusedTo = (requestedByUserId: string | null) =>
+    [...(harnessesThatCanRun(input, { login: { requestedByUserId, secrets: [] } }).signIns ?? [])].flatMap(
+      ([harness, signIn]) => (signIn === 'refused' ? [harness] : [])
+    )
+
+  const refused = refusedTo(null)
+
+  if (refused.length === 0) return undefined
+  const refusedToOwner = refusedTo(ownerUserId ?? null)
+
+  const onHarness = refused.map(harness => {
+    const keys = sql.join(
+      (HarnessKeyVariables.get(harness) ?? []).map(name => sql`${name}`),
+      sql`, `
+    )
+
+    return and(
+      sql`launch.harness = ${harness}`,
+      sql`NOT coalesce(${stepAttempts.launchJson}->'secrets' ?| ARRAY[${keys}]::text[], false)`,
+      ownerUserId === undefined || refusedToOwner.includes(harness)
+        ? undefined
+        : not(requestedBy(q, workUnits.runId, ownerUserId))
+    )
+  })
+
+  return and(
+    sql`${stepAttempts.launchJson}->>'sandbox' IS NULL`,
+    sql`NOT ${agentStepNeedColumns.finishedWork}`,
+    sql`NOT ${agentStepNeedColumns.onSubscription}`,
+    sql`(${forcedIntoSrt}) IS NOT TRUE`,
+    or(...onHarness)
+  )
+}
+
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
   const toolless = sql`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`
   const toollessRunner = harnessesThatCanRun(input, JudgementNeeds)
@@ -531,6 +581,8 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     )
 
   const forcedIntoSrt = platforms.includes('macos') ? inProject(sql`${stepPlatform} = 'macos'`) : sql`false`
+
+  const refused = refusedSubscription(q, input, forcedIntoSrt)
 
   // A released attempt resumes on what it launched; one whose Runner was lost is retried, and chooses again.
   const launchableChoices = sql`
@@ -580,6 +632,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
               )
             )`
       }
+      ${refused === undefined ? sql`` : sql`AND NOT (${refused})`}
       AND NOT EXISTS (
         SELECT 1
         FROM ${runnerHarnessHolds}
@@ -919,8 +972,12 @@ export const agentStepsStore = ({
           const placed = choosing ? placedStepChoices(launchJson) : []
           const projectPlatform = yield* projectPlatformOf(tx, candidate.attempt)
 
-          const runnable =
-            launchJson === null ? input : harnessesThatCanRun(input, stepNeeds(launchJson, projectPlatform))
+          const requestedByUserId = yield* requesterOf(tx, candidate.attempt.runId)
+
+          const runnable: HarnessSupply =
+            launchJson === null
+              ? input
+              : harnessesThatCanRun(input, stepNeeds(launchJson, projectPlatform, requestedByUserId))
 
           const offer = choosing
             ? offeredChoice(
@@ -954,9 +1011,16 @@ export const agentStepsStore = ({
               const [attempt] = yield* tx
                 .update(stepAttempts)
                 .set({
-                  ...(launchJson === null || offer === undefined
+                  ...(launchJson === null
                     ? undefined
-                    : { launchJson: launchedOn(launchJson, offer, placed, runnable.defaultHarness) }),
+                    : {
+                        launchJson: signedInAs(
+                          offer === undefined
+                            ? launchJson
+                            : launchedOn(launchJson, offer, placed, runnable.defaultHarness),
+                          runnable.signIns
+                        )
+                      }),
                   startedAt: candidate.attempt.startedAt ?? now,
                   // The budget is for running: a Step queued behind older Runs has spent none of it.
                   ...(candidate.attempt.deadlineAt !== null || budgetMillis === undefined
@@ -1083,7 +1147,8 @@ export const agentStepsStore = ({
 
         const ran = sql`${encodeJsonStringSync({
           harnessRan: true,
-          ...(harnessStarted.ranIn === undefined ? undefined : { ranIn: harnessStarted.ranIn })
+          ...(harnessStarted.ranIn === undefined ? undefined : { ranIn: harnessStarted.ranIn }),
+          ...(harnessStarted.wayIn === undefined ? undefined : { wayIn: harnessStarted.wayIn })
         })}::jsonb`
 
         yield* db
@@ -1622,6 +1687,7 @@ const withChoice = (launch: ProgramStepLaunch, choice: AgentChoice) => {
     ranModel: _ranModel,
     harnessRan: _harnessRan,
     ranIn: _ranIn,
+    wayIn: _wayIn,
     ...kept
   } = launch
 
@@ -1643,6 +1709,16 @@ const launchedOn = (
     launchedChoice: place,
     ...(first === undefined ? undefined : { firstPassedOver: first })
   }
+}
+
+/** `launch` with how its Harness signs in to this Runner's `vm`, whatever an earlier lease of the attempt used. */
+const signedInAs = (
+  { wayIn: _earlier, ...launch }: ProgramStepLaunch,
+  signIns: HarnessSupply['signIns']
+): ProgramStepLaunch => {
+  const signIn = launch.harness === undefined ? undefined : signIns?.get(launch.harness)
+
+  return signIn === undefined || signIn === 'refused' ? launch : { ...launch, wayIn: signIn }
 }
 
 /** A new attempt's launch: its first choice until a Runner claims it, with only the Step's slow starts still counted. */

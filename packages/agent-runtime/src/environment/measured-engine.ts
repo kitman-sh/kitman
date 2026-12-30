@@ -6,7 +6,15 @@ import * as Option from 'effect/Option'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
-import { CommandEvent, Engine, type EngineValue, type Environment, type EnvironmentUsage } from './engine'
+import {
+  type Command,
+  CommandEvent,
+  type CommandExit,
+  Engine,
+  type EngineValue,
+  type Environment,
+  type EnvironmentUsage
+} from './engine'
 import { keepIn, readKept } from '../kept-file'
 import { type Sighting, SizeRecord, SizeReports, sizesFrom } from './environment-sizes'
 
@@ -159,10 +167,16 @@ const measure = (engine: EngineValue, options: { readonly runnerId: string; read
       })
     }
 
-    const end = (id: string, command: string) =>
+    const ended = ({ environment, id }: Command, { outOfMemory }: CommandExit) =>
       Effect.gen(function* () {
-        yield* boundary(id)
-        sizes.end(id, command, yield* Clock.currentTimeMillis)
+        const isMeasured = sizes.measures(environment, id)
+
+        if (!isMeasured && outOfMemory === undefined) return
+        yield* boundary(environment)
+
+        if (outOfMemory === true) sizes.ranOutOfMemory(environment, id)
+
+        if (isMeasured) sizes.end(environment, id, yield* Clock.currentTimeMillis)
         yield* save
       })
 
@@ -201,13 +215,14 @@ const measure = (engine: EngineValue, options: { readonly runnerId: string; read
       follow: (command, from) =>
         engine
           .follow(command, from)
-          .pipe(
-            Stream.tap(event =>
-              CommandEvent.$is('Exited')(event) && sizes.measures(command.environment, command.id)
-                ? end(command.environment, command.id)
-                : Effect.void
-            )
-          ),
+          .pipe(Stream.tap(event => (CommandEvent.$is('Exited')(event) ? ended(command, event.exit) : Effect.void))),
+      lossOf: id =>
+        Effect.tap(engine.lossOf(id), loss => {
+          if (loss !== 'out_of_memory') return Effect.void
+          sizes.ranOutOfMemory(id)
+
+          return save
+        }),
       assign: (id, work) => Effect.andThen(boundary(id), engine.assign(id, work)),
       start: id =>
         Effect.gen(function* () {

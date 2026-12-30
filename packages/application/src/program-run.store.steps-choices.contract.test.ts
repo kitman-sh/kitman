@@ -1359,6 +1359,16 @@ contract('ProgramRunStore journal against Postgres', () => {
             yield* run(withStore(store => store.heartbeatAgentStep(stepLease(claimed), undefined, { ranIn })))
             expect((yield* shownBuild()).node?.agent).toMatchObject({ harness: 'claude', sandbox: ranIn })
           }
+
+          const says = (ranIn: 'srt' | 'vm') =>
+            run(
+              withStore(store => store.heartbeatAgentStep(stepLease(claimed), undefined, { ranIn, wayIn: 'api_key' }))
+            )
+
+          yield* says('vm')
+          expect((yield* shownBuild()).node?.agent).toMatchObject({ wayIn: 'api_key' })
+          yield* says('srt')
+          expect((yield* shownBuild()).node?.agent).not.toHaveProperty('wayIn')
         })
       )
 

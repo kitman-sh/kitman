@@ -8,6 +8,9 @@ const mib = 1024 * 1024
 
 const nanoCpusPerCore = 1_000_000_000
 
+/** The rest is for the system, the Runner and what else the machine does. */
+const usableMemoryShare = 0.8
+
 /** Parses a cgroup v2 `memory.max` value in bytes, or undefined for `max`, missing, or non-positive values. */
 export const memoryLimitBytes = (memoryMax: string | undefined) => {
   if (memoryMax === undefined) return undefined
@@ -89,6 +92,23 @@ export type ContainerResourceBudget = {
   readonly memoryBytes: number
 }
 
+const limitsWithin = (memoryMaxBytes: number) => {
+  const memoryHighBytes = Math.max(384 * mib, Math.floor(memoryMaxBytes * 0.85))
+
+  return {
+    memoryHighBytes,
+    memoryMaxBytes,
+    nodeMaxOldSpaceMb: Math.max(512, Math.floor((memoryHighBytes * 0.75) / mib)),
+    containerMemoryBytes: memoryMaxBytes
+  }
+}
+
+/** `budget` with other memory, and every limit that follows from that. */
+export const budgetWithMemory = (budget: VerificationBudget, memoryMaxBytes: number): VerificationBudget => ({
+  ...budget,
+  ...limitsWithin(memoryMaxBytes)
+})
+
 /**
  * Derives a per-verification CPU, RAM, and worker budget from host cores, host RAM, and the Runner's compute concurrency.
  * Reserves ~15% CPU headroom on multi-core hosts and ~20% RAM headroom for the OS, Runner, and agents.
@@ -107,20 +127,15 @@ export const verificationBudget = (input: {
   const cpuQuotaPercent = Math.max(100, Math.round(cpuCores * 100))
   const workers = Math.max(1, Math.min(Math.floor(cores), Math.floor(cpuCores)))
 
-  const usableMemoryBytes = Math.floor(totalMemoryBytes * 0.8)
+  const usableMemoryBytes = Math.floor(totalMemoryBytes * usableMemoryShare)
   const memoryMaxBytes = Math.max(512 * mib, Math.min(totalMemoryBytes, Math.floor(usableMemoryBytes / cap)))
-  const memoryHighBytes = Math.max(384 * mib, Math.floor(memoryMaxBytes * 0.85))
-  const nodeMaxOldSpaceMb = Math.max(512, Math.floor((memoryHighBytes * 0.75) / mib))
 
   return {
     cpuCores,
     cpuQuotaPercent,
     workers,
-    memoryHighBytes,
-    memoryMaxBytes,
-    nodeMaxOldSpaceMb,
     containerNanoCpus: Math.max(nanoCpusPerCore, Math.round(cpuCores * nanoCpusPerCore)),
-    containerMemoryBytes: memoryMaxBytes
+    ...limitsWithin(memoryMaxBytes)
   }
 }
 
@@ -141,6 +156,27 @@ export const stepContainerBudget = (input: {
     cpuShares: cpuShares('io'),
     memoryBytes: budget.containerMemoryBytes
   }
+}
+
+/** The memory the processes of one agent Step may take together, in bytes. */
+export type StepMemoryLimit = {
+  /** `MemoryMax`: past it the kernel ends the largest of them. */
+  readonly memoryMaxBytes: number
+  /** `MemorySwapMax`: little, as a process that takes all it gets would go on into swap and slow the machine down. */
+  readonly swapMaxBytes: number
+}
+
+const gib = 1024 * mib
+
+/**
+ * Half of the memory the Runner may use, whatever its concurrency: it stops one runaway command before the machine runs
+ * out, even beside a second, and is no share of what each Step should take, which ordinary work would pass.
+ */
+export const stepMemoryLimit = (totalMemoryBytes = effectiveMemoryBytes()): StepMemoryLimit => {
+  const usable = Math.floor(totalMemoryBytes * usableMemoryShare)
+  const memoryMaxBytes = Math.max(Math.floor(usable / 2), Math.min(usable, 2 * gib))
+
+  return { memoryMaxBytes, swapMaxBytes: Math.floor(memoryMaxBytes / 8) }
 }
 
 /**

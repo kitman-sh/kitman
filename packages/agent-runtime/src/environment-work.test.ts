@@ -391,6 +391,20 @@ describe.skipIf(process.platform !== 'linux')('a command Step in an Environment'
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('ends as out of memory, not failed, when its VM had no memory left, and pushes nothing', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere({ runsOutOfMemory: ({ command }) => command.includes('exit 137') })
+      const { repository, work } = yield* commanding('exit 137')
+
+      expect(yield* verifying(here.engine, work)).toMatchObject({
+        status: 'failed',
+        outOfMemory: { work: { kind: 'command' } }
+      })
+      expect(yield* repository.branches).toEqual(['feature', 'main', 'other'])
+      expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live(
     'makes none for a deploy, or one the repository does not have, and one that names Secrets holds references there',
     () =>
@@ -488,6 +502,31 @@ describe.skipIf(process.platform !== 'linux')('a measure in an Environment', () 
       )
       expect(kinds).toEqual(['measure'])
       expect(yield* here.engine.list({})).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('ends as out of memory when a sample fails once its VM had no memory left', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere({
+        runsOutOfMemory: ({ command }) => command.some(word => word.includes('exit 137'))
+      })
+
+      const outcome = yield* verifying(here.engine, {
+        ...checkedWork(yield* checkedOrigin({ main: {}, feature: {} }), []),
+        measure: {
+          base: 'origin/main',
+          plan: {
+            command: 'exit 137',
+            warmup: 0,
+            metrics: [{ name: 'wall_ms', direction: 'lower', role: 'primary' }]
+          },
+          samples: 1,
+          calibrate: false
+        }
+      })
+
+      expect(outcome).toMatchObject({ status: 'failed', outOfMemory: { work: { kind: 'measure' } } })
+      expect(outcome.evidence).toBeUndefined()
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
