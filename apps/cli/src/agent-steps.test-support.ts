@@ -18,6 +18,7 @@ import type { StepEnvironments } from '@kitman/agent-runtime/environment/step-en
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
 import type { StepSteering } from '@kitman/agent-runtime/agent-step-attempt'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
+import { stepEnvironmentBudget } from '@kitman/agent-runtime/environment-memory'
 import { herdrCoreAgentBackendLayer } from '@kitman/agent-runtime/herdr-core-agent-backend'
 import { herdrCoreLayer } from '@kitman/agent-runtime/herdr-core-connection'
 import { agentStepSandboxPolicy, runnerStepAttemptFromAgentStep } from '@kitman/agent-runtime/herdr-executor'
@@ -139,7 +140,13 @@ export const agentStepsOn = Effect.gen(function* () {
     environments,
     certificate: Effect.map(runnerAuthority(`${directory}/authority`), ({ certificate }) => certificate),
     harnesses,
-    budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 1024 ** 3 }),
+    budget: expectedMemoryMib =>
+      Effect.succeed(
+        stepEnvironmentBudget(
+          { nanoCpus: 2e9, memoryBytes: 1024 ** 3 },
+          { expectedMemoryMib, machineMemoryBytes: 32 * 1024 ** 3 }
+        )
+      ),
     image,
     ...overrides
   })
@@ -167,6 +174,7 @@ export const agentStepsOn = Effect.gen(function* () {
       forgeAccess,
       renewForgeEvery,
       checkpoints,
+      expectedMemoryMib,
       until = Effect.never
     }: {
       readonly in?: AgentSandbox
@@ -185,6 +193,7 @@ export const agentStepsOn = Effect.gen(function* () {
       readonly executionTimeoutMs?: number
       /** Where the Step's checkpoints go, each second; it has none when left out. */
       readonly checkpoints?: StepCheckpoints
+      readonly expectedMemoryMib?: number
       /** Has the Runner cancel the Step once it ends. */
       readonly until?: Effect.Effect<void>
       /** Kitman's answers for credentials to the repository's forge. */
@@ -291,7 +300,7 @@ export const agentStepsOn = Effect.gen(function* () {
             ...(outputSubmitted && answersMerged ? { outputMerged: true } : undefined)
           })),
         transcripts: (_work, appended) => Effect.sync(() => void entries.push(...appended)),
-        runAgent: (step, worktree, stepSession, steered, _refused, launched) =>
+        runAgent: (step, worktree, stepSession, steered, _refused, launched, recordOutOfMemory) =>
           execute({
             runnerId: step.lease.leaseOwnerId,
             sharedRunner: false,
@@ -326,6 +335,8 @@ export const agentStepsOn = Effect.gen(function* () {
               }
             },
             launched,
+            expectedMemoryMib,
+            recordOutOfMemory,
             ...(executionTimeoutMs === undefined ? undefined : { executionTimeoutMs }),
             ...(steering === undefined
               ? undefined

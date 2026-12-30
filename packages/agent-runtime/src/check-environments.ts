@@ -54,7 +54,8 @@ const lossIn = (exit: Exit.Exit<unknown, unknown>) =>
 
 const ranOutOfMemory = (exit: Exit.Exit<unknown, unknown>) =>
   Exit.isFailure(exit) &&
-  exit.cause.reasons.some(reason => Cause.isFailReason(reason) && reason.error instanceof CheckRanOutOfMemory)
+  (lossIn(exit)?.outOfMemoryMib !== undefined ||
+    exit.cause.reasons.some(reason => Cause.isFailReason(reason) && reason.error instanceof CheckRanOutOfMemory))
 
 type Use = {
   /** Left out for an Environment that serves none. */

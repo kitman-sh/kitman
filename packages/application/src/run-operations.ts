@@ -1188,7 +1188,7 @@ const resumeRunIn = (
 
     if (resumed === undefined) return yield* new ApplicationNotFoundError('Run not found')
     yield* buildResumedIn(tx, resumed, now)
-    yield* insertOrchestration(tx, resumed, now)
+    yield* insertOrchestration(tx, resumed, now, { retried: true })
     yield* resolveRun(runId, ['run_failed'])
     yield* notifyIfNoRunner(tx, resumed, now)
 

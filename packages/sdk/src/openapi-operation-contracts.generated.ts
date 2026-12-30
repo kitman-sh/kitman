@@ -96691,6 +96691,32 @@ null
 "kind": {
 "type": "string",
 "enum": [
+"command_out_of_memory"
+]
+},
+"command": {
+"type": "string",
+"minLength": 1,
+"maxLength": 1000
+},
+"memoryMib": {
+"type": "number",
+"minimum": 0
+}
+},
+"required": [
+"kind",
+"command",
+"memoryMib"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
 "network_host_refused"
 ]
 },
@@ -103679,6 +103705,97 @@ true
 "enum": [
 true
 ]
+},
+"outOfMemory": {
+"type": "object",
+"properties": {
+"work": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"check"
+]
+},
+"check": {
+"type": "string"
+}
+},
+"required": [
+"kind",
+"check"
+],
+"additionalProperties": false
+},
+{
+"type": "object",
+"properties": {
+"kind": {
+"type": "string",
+"enum": [
+"agent",
+"setup",
+"measure",
+"command",
+"after_merge",
+"program",
+"preparation"
+]
+}
+},
+"required": [
+"kind"
+],
+"additionalProperties": false
+}
+]
+},
+"memoryMib": {
+"type": "number",
+"minimum": 0
+},
+"images": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"pattern": "^[a-z0-9.:-]+$",
+"maxLength": 260
+},
+"repository": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*(?:\\\\/[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*)*$",
+"maxLength": 255
+},
+"tag": {
+"type": "string",
+"pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"
+},
+"digest": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+}
+},
+"required": [
+"host",
+"repository",
+"digest"
+],
+"additionalProperties": false
+},
+"maxItems": 200
+}
+},
+"required": [
+"work",
+"memoryMib"
+],
+"additionalProperties": false
 }
 },
 "required": [

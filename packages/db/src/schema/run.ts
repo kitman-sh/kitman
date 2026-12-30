@@ -203,6 +203,11 @@ export const workUnits = pgTable(
     wakeAt: timestamp('wake_at'),
     /** The index in `StoredClaimRanks`. */
     claimRank: integer('claim_rank').default(0).notNull(),
+    /**
+     * How often an agent Step or a program ran out of memory, and with how much last; null while it never did. A Run's
+     * resumed program keeps the raised memory with `times` reset to 0, so it still requires a Runner that gives more.
+     */
+    outOfMemoryJson: jsonb('out_of_memory_json').$type<RanOutOfMemory & { readonly times: number }>(),
     /** When it was recorded past its overdue bound while queued: it keeps its place among overdue work from then. */
     overdueSince: timestamp('overdue_since'),
     /** When the Run at the top of this Run's tree was created: a claim serves the oldest first. */

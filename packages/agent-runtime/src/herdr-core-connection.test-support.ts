@@ -6,8 +6,10 @@ import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Queue from 'effect/Queue'
+import * as Sink from 'effect/Sink'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { HERDR_CORE_GENERATION, herdrCoreTransportLayer, type HerdrCoreTransport } from './herdr-core-connection'
 
 type FakeTerminal = {
@@ -411,8 +413,48 @@ export const makeFakeHerdrCore = (program: FakeProgram = {}) => {
       Effect.orDie
     )
 
+  /** `real`, but for each `herdr-core connect` in an Environment, which reaches this core. */
+  const reachedThrough = (real: ChildProcessSpawner.ChildProcessSpawner['Service']) =>
+    ChildProcessSpawner.make(command => {
+      if (!ChildProcess.isStandardCommand(command) || command.args.at(-1) !== 'connect') return real.spawn(command)
+
+      return Effect.gen(function* () {
+        const pipe = yield* Effect.orDie(transport)
+        const { stdin } = command.options
+
+        if (Stream.isStream(stdin))
+          yield* stdin.pipe(
+            Stream.decodeText,
+            Stream.splitLines,
+            Stream.runForEach(pipe.write),
+            Effect.ignore,
+            Effect.forkScoped
+          )
+
+        const stdout = pipe.lines.pipe(
+          Stream.map(line => `${line}\n`),
+          Stream.encodeText
+        )
+
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.never,
+          isRunning: Effect.succeed(true),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout,
+          stderr: Stream.empty,
+          all: stdout,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void)
+        })
+      })
+    })
+
   return {
     layer: herdrCoreTransportLayer(transport),
+    reachedThrough,
     /** Every request the core received, in order. */
     calls,
     /** Once the core has answered `count` requests of `method`. */

@@ -44,6 +44,12 @@ export const AgentEvent = Schema.Union([
     host: Schema.String.check(Schema.isMaxLength(300)),
     reason: Schema.String.check(Schema.isMaxLength(500))
   }),
+  /** A command of the agent was ended because its Environment, which has `memoryMib`, ran out of memory. */
+  Schema.Struct({
+    kind: Schema.Literal('command_out_of_memory'),
+    command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
+    memoryMib: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+  }),
   /** Egress refused connections to `host`; one entry stands for all of them. */
   Schema.Struct({
     kind: Schema.Literal('network_host_refused'),

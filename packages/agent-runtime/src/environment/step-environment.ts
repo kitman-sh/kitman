@@ -2,6 +2,7 @@ import type { PinnedHarnessId } from '@kitman/core'
 import { NetworkHost } from '@kitman/core'
 import type { AgentSandboxPolicy } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
+import { inGib } from '@kitman/core/run-queue'
 import { secretPlaceholder, secretReference } from '@kitman/core/secret'
 import * as Effect from 'effect/Effect'
 import type * as Exit from 'effect/Exit'
@@ -44,6 +45,7 @@ import { environmentBundle } from './environment-trust'
 import { followSecrets, policyRetries } from './follow-secrets'
 import { type EnvironmentHarnesses, HarnessArchiveChanged, HarnessUnavailable } from './harnesses'
 import { herdrCoreProgram } from './herdr-core-program'
+import { type EndedForMemory, memoryWatch } from './memory-watch'
 import { noteForParking, type ParkedStep } from './parked-step'
 import { stepCheckout, stepCheckoutIn } from './step-checkout'
 import { followSessions, sessions } from './step-sessions'
@@ -60,8 +62,10 @@ export type StepEnvironments = {
   readonly harnesses: (
     harnesses: readonly PinnedHarnessId[]
   ) => Effect.Effect<EnvironmentHarnesses, Error, HostServices>
-  /** What one agent Step may use, from `stepContainerBudget`. */
-  readonly budget: Effect.Effect<Pick<ContainerResourceBudget, 'nanoCpus' | 'memoryBytes'>>
+  /** What one agent Step may use that is expected to need `expectedMemoryMib`, from `stepEnvironmentBudget`. */
+  readonly budget: (
+    expectedMemoryMib: number | undefined
+  ) => Effect.Effect<Pick<ContainerResourceBudget, 'nanoCpus' | 'memoryBytes'>>
   /** Kitman's own by default. */
   readonly image?: EnvironmentImage
   /** The snapshots of a repository that a Step may start from; none are made for it. */
@@ -132,18 +136,31 @@ const lossPrefix = 'environment_lost: '
 const unopenedPrefix = 'environment_not_opened: '
 
 /** How the backend reports an attempt that got no Environment or lost it, which says nothing about the Step. */
-export const environmentLostOutcome = ({ reason, opened }: CheckEnvironmentLost) =>
-  ({ status: 'unreported', reason: `${opened === true ? lossPrefix : unopenedPrefix}${reason}` }) as const
+export const environmentLostOutcome = ({ reason, opened, outOfMemoryMib }: CheckEnvironmentLost) =>
+  ({
+    status: 'unreported',
+    reason: `${opened === true ? lossPrefix : unopenedPrefix}${reason}`,
+    ...(outOfMemoryMib === undefined ? undefined : { outOfMemoryMib })
+  }) as const
 
 /** The loss that `environmentLostOutcome` reported, for the Runner to give the Step back. */
-export const environmentLostIn = ({ status, reason }: { readonly status: string; readonly reason?: string }) => {
+export const environmentLostIn = ({
+  status,
+  reason,
+  outOfMemoryMib
+}: {
+  readonly status: string
+  readonly reason?: string
+  readonly outOfMemoryMib?: number
+}) => {
   if (status !== 'unreported' || reason === undefined) return undefined
+  const ranOut = outOfMemoryMib === undefined ? undefined : { outOfMemoryMib }
 
   if (reason.startsWith(lossPrefix))
-    return new CheckEnvironmentLost({ reason: reason.slice(lossPrefix.length), opened: true })
+    return new CheckEnvironmentLost({ reason: reason.slice(lossPrefix.length), opened: true, ...ranOut })
 
   return reason.startsWith(unopenedPrefix)
-    ? new CheckEnvironmentLost({ reason: reason.slice(unopenedPrefix.length) })
+    ? new CheckEnvironmentLost({ reason: reason.slice(unopenedPrefix.length), ...ranOut })
     : undefined
 }
 
@@ -237,6 +254,8 @@ export const openStepEnvironment = (
     readonly policy: Pick<AgentSandboxPolicy, 'network' | 'privateHosts' | 'blockedHosts' | 'writablePaths'>
     /** What Egress swaps in the Step's requests, by reference, which `launch` holds in the place of each value. */
     readonly secrets: SubscriptionRef.SubscriptionRef<EnvironmentSecrets>
+    /** What Kitman expects the Step to need. One that was parked keeps the memory it has. */
+    readonly expectedMemoryMib?: number | undefined
     readonly launch: AgentStepLaunch
   }
 ) =>
@@ -311,7 +330,7 @@ export const openStepEnvironment = (
 
       const like = {
         image: image ?? (yield* lost(defaultEnvironmentImage(files))),
-        ...stepEnvironmentSize(yield* budget)
+        ...stepEnvironmentSize(yield* budget(step.expectedMemoryMib))
       }
 
       const using = <E, R>(made: Effect.Effect<{ readonly id: string }, E, R>) =>
@@ -446,17 +465,30 @@ export const openStepEnvironment = (
       ? Effect.tap(made, ({ environment }) => giveSecrets(environment))
       : keptIn(parkedIn)
 
+    const memoryMib =
+      (yield* lost(engine.list({ runnerId: step.runnerId, kind: 'agent', workUnitId: step.attemptId }))).find(
+        ({ id }) => id === environment
+      )?.memoryMib ?? stepEnvironmentSize(yield* budget(step.expectedMemoryMib)).memory * 1024
+
     /** For what is done once it is open. One still kept for the Step, whose agent did not start in it, is not lost. */
     const onceOpened = <A, E, R>(done: Effect.Effect<A, E, R>) =>
-      Effect.mapError(done, error =>
-        error instanceof CheckEnvironmentLost && !environments.isKept(environment)
-          ? new CheckEnvironmentLost({
-              reason: error.reason,
-              ...(error.engineAway === undefined ? undefined : { engineAway: error.engineAway }),
-              ...(error.engineRefused === undefined ? undefined : { engineRefused: error.engineRefused }),
-              opened: true
-            })
-          : error
+      Effect.tapError(done, error =>
+        Effect.gen(function* () {
+          if (!(error instanceof CheckEnvironmentLost)) return
+
+          const isVmOutOfMemory =
+            error.engineAway !== true && (yield* environments.vmLoss(environment)) === 'out_of_memory'
+
+          const outOfMemoryMib = isVmOutOfMemory ? memoryMib : error.outOfMemoryMib
+
+          return yield* new CheckEnvironmentLost({
+            reason: error.reason,
+            ...(error.engineAway === undefined ? undefined : { engineAway: error.engineAway }),
+            ...(error.engineRefused === undefined ? undefined : { engineRefused: error.engineRefused }),
+            ...(outOfMemoryMib === undefined ? undefined : { outOfMemoryMib }),
+            ...(environments.isKept(environment) ? undefined : { opened: true })
+          })
+        })
       )
 
     const [guestHome = '', guestPath = ''] = (yield* own(environment, prepare, environmentRoot)).split('\n')
@@ -506,6 +538,8 @@ export const openStepEnvironment = (
         env,
         ...(parkedPostgres === undefined ? undefined : { postgres: parkedPostgres })
       })
+
+    const watch = yield* memoryWatch(shell, environment)
 
     // The core has to outlive each connection to it, so none of them may be what starts it.
     yield* own(environment, '"$1" ls --json >/dev/null 2>&1', herdrCore)
@@ -691,15 +725,32 @@ export const openStepEnvironment = (
         ),
         ...ownVariables
       }),
-      /** For a Step that failed: fails when the Environment's VM has ended, or Egress stopped since it was made. */
-      requireRunning: lost(engine.lossOf(environment)).pipe(
-        Effect.flatMap(loss =>
-          loss === undefined
-            ? Effect.asVoid(unlessEgressStoppedSince(egressAtStart, { exitCode: undefined }))
-            : new CheckEnvironmentLost({ reason: `its VM ended: ${loss}` })
+      /** The memory of its VM. */
+      memoryMib,
+      /** Hands on each process that the VM's kernel ends for memory, until it is interrupted. */
+      followEndedForMemory: watch.follow,
+      /** Until each process the VM's kernel ended for memory so far was handed on to `followEndedForMemory`. */
+      endedForMemoryHandedOn: Effect.ignore(watch.ended),
+      /**
+       * For a Step that failed: fails when the kernel ended its Harness for memory, the Environment's VM has ended, or
+       * Egress stopped since it was made.
+       */
+      requireRunning: (isHarness: (ended: EndedForMemory) => boolean) =>
+        lost(engine.lossOf(environment)).pipe(
+          Effect.flatMap(loss =>
+            loss === undefined ? Effect.void : new CheckEnvironmentLost({ reason: `its VM ended: ${loss}` })
+          ),
+          Effect.andThen(watch.ended),
+          Effect.flatMap(ended =>
+            ended.some(isHarness)
+              ? new CheckEnvironmentLost({
+                  reason: `its Harness ran out of memory with ${inGib(memoryMib)}`,
+                  outOfMemoryMib: memoryMib
+                })
+              : Effect.asVoid(unlessEgressStoppedSince(egressAtStart, { exitCode: undefined }))
+          ),
+          onceOpened
         ),
-        onceOpened
-      ),
       /** Brings what the agent wrote and changed to this machine, once; nothing of the Step may run in it any more. */
       finish: Effect.uninterruptible(
         Effect.andThen(

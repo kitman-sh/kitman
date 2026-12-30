@@ -5328,6 +5328,20 @@ describe('deferredWithoutEnvironment', () => {
       crashed: { reason: 'The work lost its Environment: its VM ended', ...says }
     })
   })
+
+  test('says with how much memory a Step ran out', () => {
+    const lost = new CheckEnvironmentLost({ reason: 'its Harness was ended', opened: true, outOfMemoryMib: 8192 })
+    const reported = Effect.runSync(Effect.flip(agentStepRan(environmentLostOutcome(lost), inVm)))
+
+    expect(deferredWithoutEnvironment(reported)).toEqual({
+      status: 'deferred',
+      crashed: {
+        reason: 'The work lost its Environment: its Harness was ended',
+        environmentLost: true,
+        outOfMemory: { work: { kind: 'agent' }, memoryMib: 8192 }
+      }
+    })
+  })
 })
 
 describe('agentStepRunOutcome', () => {

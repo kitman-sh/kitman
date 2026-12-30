@@ -134,6 +134,7 @@ import {
   maxRunFileTextBytes,
   inputSourceWords,
   loopInputFields,
+  commandOutOfMemoryLine,
   loginRemovedLine,
   noWebSearchLine,
   openNetworkIgnoredLine,
@@ -3849,6 +3850,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       cpuShares,
       verificationBudget,
       environmentBudget,
+      stepEnvironmentBudget,
       mostEnvironmentMemoryMib,
       readBytes,
       runnerSlicePlacement,
@@ -4553,6 +4555,9 @@ function startCanonicalHerdrRunnerCommand(input: {
       })
     }
 
+    /** Whether it starts Environments for any work, by its settings or for a Run a person started in `vm`. */
+    const worksInEnvironments = () => agentsInVms() || checksNow().sandbox === 'vm' || programsInVms() || startsVmRuns()
+
     /** Where it can run the agents and checks of a Run whatever its settings say; on the host only where they say so. */
     const runSandboxesNow = () => {
       const { sandbox: checks } = checksNow(true)
@@ -4727,7 +4732,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
       return {
         ...advertised,
-        ...(!deploysOnly && (checksNow().sandbox === 'vm' || startsVmRuns())
+        ...(!deploysOnly && worksInEnvironments()
           ? { environmentMemoryMib: mostEnvironmentMemoryMib(hostResources().totalMemoryBytes) }
           : undefined),
         ...(embedders === undefined ? undefined : { embedders }),
@@ -4928,7 +4933,13 @@ function startCanonicalHerdrRunnerCommand(input: {
               environments.files,
               Effect.sync(() => live.settings.previousHarnesses)
             ),
-            budget: Effect.sync(stepBudget),
+            budget: expectedMemoryMib =>
+              Effect.sync(() =>
+                stepEnvironmentBudget(stepBudget(), {
+                  expectedMemoryMib,
+                  machineMemoryBytes: hostResources().totalMemoryBytes
+                })
+              ),
             ...(environments.image === undefined ? undefined : { image: environments.image }),
             snapshots: owner =>
               environmentSnapshots === undefined ? undefined : stepOfferedSnapshots(environmentSnapshots, owner),
@@ -5755,13 +5766,21 @@ function startCanonicalHerdrRunnerCommand(input: {
               : { status: 'failed' as const, failureSummary: refusal, harnessStarted: false as const }
           }
 
-          const programSandbox = (): ProgramSandbox | undefined =>
+          const programSandbox = (work: KitWorkUnit): ProgramSandbox | undefined =>
             programEnvironments !== undefined && programsInVms()
-              ? { runner: runnerState, backend: 'vm', environments: programEnvironments }
+              ? {
+                  runner: runnerState,
+                  backend: 'vm',
+                  environments: programEnvironments,
+                  memoryMib: Math.min(
+                    expectedMemoryMib.get(work.lease.leaseId) ?? 0,
+                    mostEnvironmentMemoryMib(hostResources().totalMemoryBytes)
+                  )
+                }
               : sharedSandbox
 
           const runKitProgram = (work: KitWorkUnit) => {
-            const sandbox = programSandbox()
+            const sandbox = programSandbox(work)
 
             const execution = programProcessExecutor({
               bundles,
@@ -5864,9 +5883,14 @@ function startCanonicalHerdrRunnerCommand(input: {
                 currentVerificationBudget(),
                 verificationSystemdScope,
                 workProcesses,
-                networkHosts.follow
+                networkHosts.follow,
+                {
+                  expectedMemoryMib: repoBindingId =>
+                    room?.expectedMemoryMib({ kind: 'after_merge' }, repoBindingId) ?? Effect.undefined,
+                  machineMemoryBytes: hostResources().totalMemoryBytes
+                }
               )(work, repositoryNetwork, worktree, command, args, setup),
-            runAgent: (work, worktree, session, steered, refused, launched) =>
+            runAgent: (work, worktree, session, steered, refused, launched, outOfMemory) =>
               Effect.flatMap(
                 Effect.andThen(
                   openWorkspacePackageCache(layout.cache, work.workspaceId).pipe(
@@ -5900,6 +5924,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         ...(work.wayIn === undefined ? undefined : { wayIn: work.wayIn })
                       },
                       recordRefusal: refused,
+                      recordOutOfMemory: outOfMemory,
+                      expectedMemoryMib: expectedMemoryMib.get(work.lease.leaseId),
                       launched,
                       revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
                       ...(work.projectPlatform === undefined ? undefined : { projectPlatform: work.projectPlatform }),
@@ -6068,9 +6094,6 @@ function startCanonicalHerdrRunnerCommand(input: {
           /** Only work for the slots starts in an Environment as it is claimed. */
           const mayStartEnvironment = ({ resolveOnly, deployOnly, unnamedDeployOnly }: ClaimOptions) =>
             resolveOnly !== true && deployOnly !== true && unnamedDeployOnly !== true
-
-          const worksInEnvironments = () =>
-            agentsInVms() || checksNow().sandbox === 'vm' || programsInVms() || startsVmRuns()
 
           if (programEnvironments !== undefined && room !== undefined)
             yield* Effect.forkScoped(
@@ -8145,6 +8168,8 @@ const transcriptEventLine = (event: AgentEvent) => {
       return `${event.kind}: ${event.text}`
     case 'secret_refused':
       return `refused ${event.reference ?? 'a tunnel'} for ${event.host}: ${event.reason}`
+    case 'command_out_of_memory':
+      return commandOutOfMemoryLine(event)
     case 'network_host_refused':
       return refusedNetworkHostText(event)
     case 'no_web_search':
@@ -11292,9 +11317,16 @@ const failedToStart = (reason: string | undefined) =>
   reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'
 
 /** Gives work back whose Environment did not open or was lost; only one an agent worked in counts as lost to its Step. */
-export const deferredWithoutEnvironment = ({ message, opened }: CheckEnvironmentLost) => ({
+export const deferredWithoutEnvironment = ({ message, opened, outOfMemoryMib }: CheckEnvironmentLost) => ({
   status: 'deferred' as const,
-  crashed: { reason: message.slice(0, 500), ...(opened === true ? { environmentLost: true as const } : undefined) }
+  crashed: {
+    reason: message.slice(0, 500),
+    // Also for a Step that ran out of memory: a Kitman that knows no `outOfMemory` goes on with it as with a lost one.
+    ...(opened === true ? { environmentLost: true as const } : undefined),
+    ...(outOfMemoryMib === undefined
+      ? undefined
+      : { outOfMemory: { work: { kind: 'agent' as const }, memoryMib: outOfMemoryMib } })
+  }
 })
 
 /** Gives back a verification whose repository could not be fetched as never started, so Kitman offers it again. */

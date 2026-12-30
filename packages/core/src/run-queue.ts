@@ -454,6 +454,15 @@ const runSandboxLackWords = ({
 /** An amount of memory as people read it. */
 export const inGib = (memoryMib: number) => `${Number((memoryMib / 1024).toFixed(1))} GiB`
 
+/** What a Transcript says of a command of the agent that its Environment had no memory for. */
+export const commandOutOfMemoryLine = ({
+  command,
+  memoryMib
+}: {
+  readonly command: string
+  readonly memoryMib: number
+}) => `The Environment ran out of its ${inGib(memoryMib)} of memory, which ended a command of the agent: ${command}`
+
 const lackWords = (runner: LackingRunner) => {
   switch (runner.lack.kind) {
     case 'capability':

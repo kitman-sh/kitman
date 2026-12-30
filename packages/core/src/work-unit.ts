@@ -1267,7 +1267,9 @@ export const ProgramCrash = Schema.Struct({
   /** The check that stalled, when one did. */
   stalled: Schema.optionalKey(StalledCheck),
   /** The agent Step's Environment was open and then lost, with the agent's work in it. Left out for one that never opened. */
-  environmentLost: Schema.optionalKey(Schema.Literal(true))
+  environmentLost: Schema.optionalKey(Schema.Literal(true)),
+  /** The program or the agent Step's Harness ended as its Environment ran out of memory: it goes on with more. */
+  outOfMemory: Schema.optionalKey(RanOutOfMemory)
 })
 
 export type ProgramCrash = typeof ProgramCrash.Type

@@ -592,6 +592,9 @@ describe('An Environment that starts without a claim', () => {
       }
     })
 
+  const mergingOf = (workUnitId: string, memoryGib: number) =>
+    ({ kind: 'after_merge', workUnitId, repoBindingId: 'repo-1', memoryMib: memoryGib * 1024 }) as const
+
   it.effect('waits as a preparation while a claim is held back, and starts after it', () =>
     inScope(
       Effect.gen(function* () {
@@ -632,6 +635,134 @@ describe('An Environment that starts without a claim', () => {
 
         yield* merging.end
         expect(yield* claimed()).toBeUndefined()
+      })
+    )
+  )
+
+  it.effect("counts what an Environment of a claim is given beyond the claim's room, and waits until that fits", () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, claimed } = yield* machine
+        yield* claimed({ workUnit: unit('merged'), expected: sized(6144) })
+        const merged = { kind: 'after_merge', workUnitId: 'merged', repoBindingId: 'repo-1' } as const
+
+        const within = yield* reserving(room, { ...merged, memoryMib: 4096 })
+        expect(within.started()).toBe(true)
+        expect(yield* claimed()).toBe(Math.floor((20 - 3.2 - 6) * 1024))
+        yield* within.end
+
+        const doubled = yield* reserving(room, { ...merged, memoryMib: 12 * 1024 })
+        expect(doubled.started()).toBe(true)
+        expect(yield* claimed()).toBe(Math.floor((20 - 3.2 - 12) * 1024))
+        yield* doubled.end
+
+        yield* claimed({ workUnit: unit('other'), expected: sized(1024) })
+        const beyond = yield* reserving(room, { ...merged, memoryMib: 18 * 1024 })
+        expect(beyond.started()).toBe(false)
+
+        yield* room.finished('lease-other')
+        yield* settled
+        expect(beyond.started()).toBe(true)
+        yield* beyond.end
+      })
+    )
+  )
+
+  it.effect("starts beyond its claim's room, whatever is free, when only its own work runs", () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, claimed, run } = yield* machine
+        yield* claimed({ workUnit: unit('merged'), expected: sized(6144) })
+        run('agent', { kind: 'agent', runId: 'run-1', workUnitId: 'merged', repoBindingId: 'repo-1' }, 6144)
+
+        const alone = yield* reserving(room, mergingOf('merged', 28))
+        expect(alone.started()).toBe(true)
+        expect(yield* claimed()).toBe(0)
+      })
+    )
+  )
+
+  it.effect('starts one after the other when all that hold room wait for more', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, claimed, host } = yield* machine
+        host.availableBytes = 14 * gib
+        yield* claimed({ workUnit: unit('first'), expected: sized(4096) })
+        yield* claimed({ workUnit: unit('second'), expected: sized(4096) })
+
+        const first = yield* reserving(room, mergingOf('first', 12))
+        expect(first.started()).toBe(false)
+        const second = yield* reserving(room, mergingOf('second', 12))
+        yield* TestClock.adjust('10 seconds')
+        yield* settled
+        expect([first.started(), second.started()].filter(Boolean)).toHaveLength(1)
+
+        const [running, waiting, lease] = first.started()
+          ? [first, second, 'lease-first']
+          : [second, first, 'lease-second']
+
+        yield* TestClock.adjust('30 seconds')
+        yield* settled
+        expect(waiting.started()).toBe(false)
+
+        yield* running.end
+        yield* room.finished(lease)
+        yield* settled
+        expect(waiting.started()).toBe(true)
+      })
+    )
+  )
+
+  it.effect('does not let unclaimed work bypass memory when all running work waits for more', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, claimed, run, environments, host } = yield* machine
+        host.totalBytes = 16 * gib
+        host.availableBytes = 4 * gib
+        host.expectedMib = 12 * 1024
+        yield* claimed({ workUnit: unit('first'), expected: sized(4096) })
+        run('agent-1', { kind: 'agent', runId: 'run-1', workUnitId: 'first', repoBindingId: 'repo-1' }, 4096)
+        run('left', checks('left'), 4096)
+
+        // `first` waits for a larger after-merge while `left` still runs.
+        const firstMerge = yield* reserving(room, mergingOf('first', 12))
+        expect(firstMerge.started()).toBe(false)
+
+        // `left` exits before `first`'s recheck: now only waiting `first` runs, with 2 GiB free after reserve.
+        environments.delete('left')
+
+        // Unclaimed work (preparation, after_merge, command without a claim) must NOT bypass the limit.
+        const prep = yield* reserving(room, preparation)
+        const unclaimedMerge = yield* reserving(room, mergingOf('unclaimed', 12))
+
+        const unclaimedCommand = yield* reserving(room, {
+          kind: 'command',
+          workUnitId: 'unclaimed-cmd',
+          repoBindingId: 'repo-1',
+          memoryMib: 12 * 1024
+        })
+
+        expect([prep.started(), unclaimedMerge.started(), unclaimedCommand.started()]).toEqual([false, false, false])
+
+        // Even once `first`'s own after-merge rechecks (or unclaimed work retries), unclaimed work stays blocked.
+        yield* TestClock.adjust('10 seconds')
+        yield* settled
+        expect(firstMerge.started()).toBe(true)
+        expect([prep.started(), unclaimedMerge.started(), unclaimedCommand.started()]).toEqual([false, false, false])
+      })
+    )
+  )
+
+  it.effect('waits for another preparation of its repository that runs', () =>
+    inScope(
+      Effect.gen(function* () {
+        const { room, host } = yield* machine
+        host.expectedMib = 12 * 1024
+        const running = yield* reserving(room, preparation)
+        const waiting = yield* reserving(room, preparation)
+        yield* TestClock.adjust('10 seconds')
+        yield* settled
+        expect([running.started(), waiting.started()]).toEqual([true, false])
       })
     )
   )

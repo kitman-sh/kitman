@@ -52,6 +52,8 @@ describe('the loss of an Environment', () => {
   it('is read back from the outcome that reports it, and from no other', () => {
     const lost = new CheckEnvironmentLost({ reason: 'its VM ended: crashed', opened: true })
     const unopened = new CheckEnvironmentLost({ reason: 'the Engine is away' })
+    const ranOut = new CheckEnvironmentLost({ reason: 'its VM ended', opened: true, outOfMemoryMib: 2048 })
+    expect(environmentLostIn(environmentLostOutcome(ranOut))).toEqual(ranOut)
 
     expect(environmentLostIn(environmentLostOutcome(lost))).toEqual(lost)
     expect(environmentLostIn(environmentLostOutcome(unopened))).toEqual(unopened)
@@ -99,7 +101,7 @@ describe('an Environment for a Step', () => {
             environments,
             certificate: Effect.succeed('certificate of runner-1'),
             harnesses,
-            budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
+            budget: () => Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
             image: kitmanTestImage,
             ...(login === undefined ? undefined : { login }),
             ...(snapshots === undefined ? undefined : { snapshots })
@@ -514,9 +516,9 @@ describe('an Environment for a Step', () => {
       const { requireRunning, started } = yield* open(parkedIn)
       yield* Effect.andThen(memory.stopEgress, memory.startEgress)
 
-      expect(yield* Effect.flip(requireRunning)).not.toHaveProperty('opened')
+      expect(yield* Effect.flip(requireRunning(() => false))).not.toHaveProperty('opened')
       yield* started
-      expect(yield* Effect.flip(requireRunning)).toMatchObject({ opened: true })
+      expect(yield* Effect.flip(requireRunning(() => false))).toMatchObject({ opened: true })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -662,11 +664,13 @@ describe('an Environment for a Step', () => {
         worktree: yield* temporaryDirectory
       }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } })))
 
-      yield* requireRunning
+      yield* requireRunning(() => false)
       const [environment] = yield* engine.list({ runnerId: 'runner-1' })
       yield* lose === 'vm' ? memory.kill(environment?.id ?? '') : Effect.andThen(memory.stopEgress, memory.startEgress)
 
-      expect(yield* Effect.flip(requireRunning)).toEqual(new CheckEnvironmentLost({ reason, opened: true }))
+      expect(yield* Effect.flip(requireRunning(() => false))).toEqual(
+        new CheckEnvironmentLost({ reason, opened: true })
+      )
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

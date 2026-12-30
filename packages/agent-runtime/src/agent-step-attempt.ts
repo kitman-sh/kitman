@@ -140,7 +140,9 @@ export type HerdrLoopStepExecutionResult =
   | { readonly status: 'settled' }
   | { readonly status: 'blocked'; readonly summary: string }
   | { readonly status: 'failed'; readonly summary: string; readonly reason?: string }
-  | { readonly status: 'canceled' | 'unreported'; readonly reason: string }
+  | { readonly status: 'canceled'; readonly reason: string }
+  /** `outOfMemoryMib` is the memory its Environment had, when it was lost for want of more. */
+  | { readonly status: 'unreported'; readonly reason: string; readonly outOfMemoryMib?: number }
 
 export const failed = (reason: string, summary: string) => ({ status: 'failed', reason, summary }) as const
 
