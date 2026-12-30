@@ -741,15 +741,23 @@ the machine needs none.
 #### An agent's access to its forge
 
 An agent in `vm` reads its Step's repository on GitHub or GitLab, and comments there, with `git` and `gh` or `glab`.
-Kitman alone pushes, and opens, edits, approves and merges: the forge itself refuses the agent that with a 403. The Step's
-brief says so in one line.
+Kitman alone pushes, and opens, edits, approves and merges: GitHub itself refuses the agent that with a 403, and at GitLab
+Egress does. The Step's brief says so in one line.
+
+GitLab runs a line of a comment that starts with a slash, such as `/approve` or `/merge`, as a quick action with the rights
+of the token's user, whatever the token itself may do. So the GitLab reference works only to read, to fetch with `git`, and to
+comment on an issue or merge request with `glab issue note`, `glab mr note create --resolvable=false` or `glab api`. The
+comment is sent as JSON with a `body` and nothing else, up to 1 MiB, and no line of it starts with a slash, not even in a code
+block. Egress answers any other request that carries the reference with a 403 that says why, and sends nothing on. An Egress
+from before it could do this takes no such reference: that Step is given back until the Runner has
+[switched it](#updates-of-the-engine-and-egress).
 
 - The Runner asks Kitman for a token of that one repository: on GitHub with contents, pull requests, checks and actions to
   read and issues to write; on GitLab with `read_project`, `download_code`, `read_merge_request` and `create_work_item`.
   A project image needs `gh` or `glab` of its own; the default one has both.
 - The Environment holds [a reference](#secrets-in-an-environment), in `GH_TOKEN` or `GITLAB_TOKEN` and in git's
-  configuration for that repository. The Runner asks for the token again every 4 minutes and puts a new one behind the
-  same reference. The reference ends with the Environment. A Secret of the Step's own named `GH_TOKEN` or
+  configuration for that repository. The Runner asks for the token again as the Environment opens and then every 4 minutes, and
+  puts a new one behind the same reference. The reference ends with the Environment. A Secret of the Step's own named `GH_TOKEN` or
   `GITLAB_TOKEN` takes the place of the variable, not of git's configuration.
 - There is none on a GitLab older than 19.2, on one that refuses to make the token until a person
   [enters it](forge-apps.md#where-kitman-cannot-make-a-token), on GitHub connected with an access token, or for a GitHub

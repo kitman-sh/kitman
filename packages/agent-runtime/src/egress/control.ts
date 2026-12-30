@@ -51,7 +51,9 @@ const EgressVersion = Schema.Struct({
   /** Left out by one from before a policy held Secrets, which would take them and swap none. */
   swapsSecrets: Schema.optionalKey(Schema.Boolean),
   /** Left out by one from before a reference could be for one image repository, which would swap it anywhere at its host. */
-  bindsToRepositories: Schema.optionalKey(Schema.Boolean)
+  bindsToRepositories: Schema.optionalKey(Schema.Boolean),
+  /** Left out by one from before it held a reference to a `use`, which would swap it in any request to its host. */
+  holdsToUse: Schema.optionalKey(Schema.Boolean)
 })
 
 export type EgressVersion = typeof EgressVersion.Type
@@ -136,12 +138,15 @@ export const egressControl = (socket: string) => {
       const held = Object.values(secrets)
 
       if (held.length === 0) return
-      const { swapsSecrets, bindsToRepositories } = yield* version
+      const { swapsSecrets, bindsToRepositories, holdsToUse } = yield* version
 
       if (swapsSecrets !== true) return yield* olderThan('swapped Secrets', 'names a Secret')
 
       if (bindsToRepositories !== true && held.some(({ repository }) => repository !== undefined))
         return yield* olderThan('held a reference to one image repository', 'pushes images')
+
+      if (holdsToUse !== true && held.some(({ use }) => use !== undefined))
+        return yield* olderThan('held an agent to what it may do at GitLab', 'gives an agent access to GitLab')
     })
 
   return {
@@ -228,6 +233,7 @@ const answer = (
           control: controlVersion,
           swapsSecrets: true,
           bindsToRepositories: true,
+          holdsToUse: true,
           ...(kitman === undefined ? undefined : { kitman })
         })
       }

@@ -159,7 +159,9 @@ kitman repo token remove <owner/name> --purpose push
 
 On 19.2 or newer, `--purpose agent` takes a fine-grained token with Project: Read, Code: Download, Merge Request: Read
 and Work Item: Create, for [agents in virtual machines](runner.md#an-agents-access-to-its-forge). An older GitLab can
-limit no token to that, so agents there have no access to it.
+limit no token to that, so agents there have no access to it. Kitman refuses a token for agents with any other permission in
+the project. It asks GitLab again each time an agent needs the token, so one entered before Kitman refused those gives agents
+no access either.
 
 Give every fine-grained token the user permission **Personal Access Token: Read** too: GitLab lets a token without it
 say nothing of itself. From 19.2 until 19.5 GitLab tells only a token's own user what it may do, so make the token as

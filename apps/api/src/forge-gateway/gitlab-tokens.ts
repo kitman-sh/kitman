@@ -241,7 +241,7 @@ const botProject = ({ username, bot }: (typeof TokenUser)['Type']) =>
 
 /**
  * Asks GitLab what a token a person entered may do, and answers with when it ends. Refuses one that has ended, that
- * reaches another project than `repository`, or that lacks a permission `purpose` needs.
+ * reaches another project than `repository`, that lacks a permission `purpose` needs, or that lets an agent do more.
  */
 export const checkEnteredToken = (
   { connection, entered }: { readonly connection: ForgeProvider; readonly entered: ForgeProvider },
@@ -327,6 +327,14 @@ export const checkEnteredToken = (
     if (missing.length > 0)
       return yield* new BadRequestError(
         `This token lacks ${missing.map(permission => gitlabPermissionLabels[permission]).join(', ')}. A token for ${purpose} needs it on ${fullName}`
+      )
+
+    const needed = new Set<string>(needs.permissions)
+    const more = [...held].filter(permission => !needed.has(permission))
+
+    if (purpose === 'agent' && more.length > 0)
+      return yield* new BadRequestError(
+        `This token may do more than an agent may (${more.join(', ')}). Make one with only ${needs.permissions.map(permission => gitlabPermissionLabels[permission]).join(', ')}`
       )
 
     return { expiresAt }

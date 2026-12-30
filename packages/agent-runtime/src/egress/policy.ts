@@ -2,7 +2,7 @@ import { BlockedNetworkHost, NetworkHost, PrivateNetworkHost } from '@kitman/cor
 import * as Schema from 'effect/Schema'
 import { canonicalHost, egressAllowed, egressBlocked } from '../egress-proxy'
 import { Work } from '../environment/environment-sizes'
-import type { SecretRegistry } from '../secret-proxy'
+import { type SecretRegistry, SecretUse } from '../secret-proxy'
 import type { RefusalReason } from './refusal'
 
 /** smolvm's `mediationMachineId`, new at each start and resume of a VM. */
@@ -20,7 +20,9 @@ export const EnvironmentSecrets = Schema.Record(
     value: Schema.optionalKey(Schema.String),
     hosts: Schema.Array(Schema.String),
     /** The one image repository of a registry it is swapped for. */
-    repository: Schema.optionalKey(Schema.String)
+    repository: Schema.optionalKey(Schema.String),
+    /** What it is held to at its hosts, where its value may do more. */
+    use: Schema.optionalKey(SecretUse)
   })
 )
 

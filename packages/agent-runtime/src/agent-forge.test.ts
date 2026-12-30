@@ -142,11 +142,25 @@ describe('how an agent in an Environment reaches its forge', () => {
 
       const { hosts } = access?.entry ?? {}
 
-      yield* TestClock.adjust('5 minutes')
+      yield* TestClock.adjust('0 seconds')
       expect(held).toEqual([[reference, { value: 'second', hosts }]])
-      yield* TestClock.adjust('15 minutes')
+      yield* TestClock.adjust('4 minutes')
+      expect(held).toHaveLength(1)
+      yield* TestClock.adjust('90 seconds')
       expect(held.map(([, { value }]) => value)).toEqual(['second', 'third'])
       yield* Fiber.interrupt(renewing)
+    })
+  )
+
+  it.effect('holds the reference of GitLab, and of no other forge, to what an agent may do there', () =>
+    Effect.gen(function* () {
+      const atGitlab = yield* agentForge(gitlab, Effect.succeed(token('the-value')))
+      const atGithub = yield* agentForge(binding, Effect.succeed(token('the-value')))
+
+      expect(atGitlab.access?.entry).toHaveProperty('use', 'gitlab_agent')
+      expect(atGitlab.note).toContain('no line may start with a slash')
+      expect(atGithub.access?.entry).not.toHaveProperty('use')
+      expect(atGithub.note).not.toContain('slash')
     })
   )
 

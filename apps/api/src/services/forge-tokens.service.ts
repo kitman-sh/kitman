@@ -11,7 +11,7 @@ import * as Redacted from 'effect/Redacted'
 import * as Result from 'effect/Result'
 import { gitlabProjectTokens, tokenExpiry, tokenExpiryMargin } from '../forge-gateway/gitlab-tokens'
 import { forgeProvider } from '../forge-gateway/provider'
-import { HttpError, InternalError } from '../http-error'
+import { BadRequestError, HttpError, InternalError } from '../http-error'
 import { Db } from '../infra/db'
 import { CredentialEncryptionService } from './credential-encryption.service'
 import { ForgeConnectionService, forgeConnectionSettings } from './forge-connection.service'
@@ -36,10 +36,10 @@ export type ForgeTokenRequest = {
 
 interface ForgeTokensValue {
   /**
-   * The token a Runner's git transfers of the binding's repository use, or its agent. For GitLab: the one a person
-   * entered for that project and purpose, else one a GitLab of 19.2 or newer makes, else the request fails, naming the
-   * command that enters one. An older GitLab's own connection token goes to a Runner only in the 30 days after its people were told,
-   * and never for a `narrowOnly` request or an agent.
+   * The token for a Runner's git transfers of the binding's repository, or for its agents there. For GitLab: the one a
+   * person entered for that project and purpose, else one a GitLab of 19.2 or newer makes, else the request fails,
+   * naming the command that enters one. An older GitLab's own connection token goes to a Runner only in the 30 days
+   * after its people were told, and never for a `narrowOnly` request or an agent.
    * GitLab emails its user about each token made and each revoked, always, so a Runner's transfers share one Kitman made
    * until it expires, at the next midnight UTC.
    */
@@ -266,7 +266,22 @@ export const ForgeTokensLive = Layer.effect(
 
     const forGitlabRunner = (connection: ConnectionRow, binding: RepoBindingRow, request: ForgeTokenRequest) =>
       Effect.gen(function* () {
-        const entered = request.purpose === undefined ? undefined : yield* repoTokens.entered(binding, request.purpose)
+        const entered =
+          request.purpose === undefined
+            ? undefined
+            : yield* repoTokens
+                .entered(binding, request.purpose)
+                .pipe(
+                  Effect.mapError(error =>
+                    error instanceof BadRequestError
+                      ? new HttpError(
+                          error.status,
+                          'forge_token_missing',
+                          `${error.message}. ${enterInstead(binding, request.purpose)}`
+                        )
+                      : error
+                  )
+                )
 
         if (entered?.token !== undefined) return Redacted.value(entered.token)
         const shared = yield* kept(db, connection, binding, request)

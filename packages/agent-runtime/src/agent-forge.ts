@@ -17,7 +17,10 @@ export type AgentForgeAccess = {
   readonly entry: SecretRegistryEntry
   /** Has `git` and the forge's own command use the reference. */
   readonly env: Readonly<Record<string, string>>
-  /** Gives `hold` each new value before the last one ends; one that cannot be renewed is kept, since the forge ends it. */
+  /**
+   * Gives `hold` a new value at once, since the first may be near its end by the time work starts, and then before each
+   * ends. One that cannot be renewed is kept, since the forge ends it.
+   */
   readonly renewing: (
     hold: (reference: string, entry: SecretRegistryEntry) => Effect.Effect<void>,
     every?: Duration.Input
@@ -33,13 +36,17 @@ export type AgentForge = {
 /** Shorter than what is left of the shortest-lived token a forge may answer with. */
 const renewEvery: Duration.Input = '4 minutes'
 
-/** The host of GitHub.com's or GitLab.com's own, which their commands use unless told of another. */
+const renewAgainAfter: Duration.Input = '30 seconds'
+
+/** What `gh` and `glab` reach unless told of another host. */
 const publicHosts: ReadonlySet<string> = new Set(['github.com', 'gitlab.com'])
 
 const forges = {
   github: {
     command: 'gh',
     change: 'pull requests',
+    commenting: '',
+    bound: {},
     hosts: (host: string) => (host === 'github.com' ? [host, 'api.github.com'] : [host]),
     env: (host: string, reference: string) => ({
       GH_TOKEN: reference,
@@ -49,6 +56,8 @@ const forges = {
   gitlab: {
     command: 'glab',
     change: 'merge requests',
+    commenting: ' (`glab issue note`, or `glab mr note create --resolvable=false`; no line may start with a slash)',
+    bound: { use: 'gitlab_agent' },
     hosts: (host: string) => [host],
     env: (host: string, reference: string) => ({
       GITLAB_TOKEN: reference,
@@ -133,22 +142,34 @@ export const agentForge = (repoBinding: RepoBinding, ask: Effect.Effect<GitCrede
     if ('note' in answered) return answered
 
     const reference = secretReference('forge', provider)
-    const entryOf = ({ password }: GitCredential) => ({ value: password, hosts: forge.hosts(host) })
+
+    const entryOf = ({ password }: GitCredential) => ({
+      value: password,
+      hosts: forge.hosts(host),
+      ...forge.bound
+    })
 
     return {
-      note: `You may read ${repository} at ${host} and comment there with \`git\` and \`${forge.command}\`; only Kitman pushes, and opens, edits, approves and merges its ${forge.change}.`,
+      note: `You may read ${repository} at ${host} and comment there with \`git\` and, where it is installed, \`${forge.command}\`${forge.commenting}; only Kitman pushes, and opens, edits, approves and merges its ${forge.change}.`,
       access: {
         reference,
         entry: entryOf(answered),
         env: { ...forge.env(host, reference), ...gitConfig(repoBinding, answered.username, reference) },
         renewing: (hold, every = renewEvery) =>
-          Effect.sleep(every).pipe(
-            Effect.andThen(ask),
+          ask.pipe(
             Effect.catchDefect(cause => Effect.fail(asError(cause))),
-            Effect.flatMap(renewed => (renewed === undefined ? Effect.void : hold(reference, entryOf(renewed)))),
-            Effect.catch(error =>
-              Effect.logWarning('agent_forge_access_not_renewed', redactCredentials(error.message))
+            Effect.flatMap(renewed =>
+              renewed === undefined
+                ? Effect.succeed(renewAgainAfter)
+                : Effect.as(hold(reference, entryOf(renewed)), every)
             ),
+            Effect.catch(error =>
+              Effect.as(
+                Effect.logWarning('agent_forge_access_not_renewed', redactCredentials(error.message)),
+                renewAgainAfter
+              )
+            ),
+            Effect.flatMap(Effect.sleep),
             Effect.forever
           )
       }

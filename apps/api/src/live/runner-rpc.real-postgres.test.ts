@@ -4923,6 +4923,17 @@ contract('Runner RPC group against Postgres', () => {
             permissions: ['read_project', 'download_code', 'read_merge_request', 'create_work_item']
           })
           expect(yield* ask).toEqual({ username: 'oauth2', password: 'entered-for-agent' })
+
+          // As one entered before Kitman refused those that may do more.
+          gitlab.personsTokens.set('entered-for-agent', {
+            scope: 'granular',
+            permissions: ['read_project', 'download_code', 'read_merge_request', 'create_work_item', 'push_code']
+          })
+
+          const refused = yield* refusalOf(ask)
+          expect(refused).toMatchObject({ code: 'forge_token_missing', status: 400 })
+          expect(refused.message).toContain('may do more than an agent may (push_code)')
+          expect(refused.message).toContain('kitman repo token set acme/platform --purpose agent')
         }).pipe(Effect.scoped),
       30_000
     )

@@ -97,7 +97,7 @@ const startedEgress = (given: Partial<EgressOptions> = {}) =>
       policy,
       control,
       /** The answer to one request with `headers` that a VM sends to `api.example` over TLS. */
-      send: (port: number, headers: string, from: string = vm, path = '/', method = 'GET') =>
+      send: (port: number, headers: string, from: string = vm, path = '/', method = 'GET', body = '') =>
         Effect.scoped(
           Effect.gen(function* () {
             const socket = yield* programConnection(egress.port, to(port, from), {
@@ -107,7 +107,7 @@ const startedEgress = (given: Partial<EgressOptions> = {}) =>
 
             return yield* answerTo(
               socket,
-              `${method} ${path} HTTP/1.1\r\nHost: api.example\r\n${headers}\r\nConnection: close\r\n\r\n`
+              `${method} ${path} HTTP/1.1\r\nHost: api.example\r\n${headers}\r\nConnection: close\r\n\r\n${body}`
             )
           })
         ),
@@ -463,6 +463,70 @@ describe.skipIf(!unixSocketsAllowed)("Egress with an Environment's Secrets", () 
       expect(refused).toBeInstanceOf(EgressPolicyRefused)
       expect(yield* control.policy(vm)).toBeUndefined()
       yield* before.setPolicy(vm, policy(hosts, { [reference]: { value: planted, hosts } }))
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live("sends a GitLab agent's plain comment as it was written, and nothing of one with a quick action", () =>
+    Effect.gen(function* () {
+      const { port, received } = yield* echo(true)
+      const { control, policy, send } = yield* startedEgress()
+      const hosts = ['api.example']
+      yield* control.setPolicy(vm, policy(hosts, { [reference]: { value: planted, hosts, use: 'gitlab_agent' } }))
+      const notes = '/api/v4/projects/acme%2Fplatform/merge_requests/7/notes'
+
+      const commenting = (framing: string, body: string) =>
+        send(
+          port,
+          `Private-Token: ${reference}\r\nContent-Type: application/json\r\n${framing}`,
+          vm,
+          notes,
+          'POST',
+          body
+        )
+
+      const sized = (body: string) => commenting(`Content-Length: ${body.length}`, body)
+
+      const chunked = (...chunks: readonly string[]) =>
+        commenting(
+          'Transfer-Encoding: chunked',
+          [...chunks, ''].map(chunk => `${chunk.length.toString(16)}\r\n${chunk}\r\n`).join('')
+        )
+
+      expect(yield* sized('{"body":"Fine."}')).toMatch(/^HTTP\/1\.1 200 /u)
+      expect(received.join('')).toContain(planted)
+      expect(received.join('')).toContain('{"body":"Fine."}')
+      received.length = 0
+
+      for (const refused of [yield* sized('{"body":"/approve"}'), yield* chunked('{"body":"Fine.\\n', '/merge"}')]) {
+        expect(refused).toMatch(/^HTTP\/1\.1 403 /u)
+        expect(refused).toContain('quick action')
+      }
+
+      expect(yield* sized(`{"body":"${'a'.repeat(1024 * 1024)}"}`)).toMatch(/^HTTP\/1\.1 403 /u)
+      expect(yield* send(port, bearer, vm, '/api/v4/projects/1/merge_requests/7/merge', 'PUT')).toMatch(
+        /^HTTP\/1\.1 403 /u
+      )
+      expect(received.join('')).toBe('')
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live("gives a GitLab agent's reference to no Egress from before it held one to a use", () =>
+    Effect.gen(function* () {
+      const { control, files, policy } = yield* startedEgress()
+      const hosts = ['api.example']
+      const socket = `${files.directory}/before.sock`
+      yield* controlSocketOfVersion({ socket, egress: files.socket, control: 2, swapsSecrets: true })
+
+      const refused = yield* Effect.flip(
+        egressControl(socket).setPolicy(
+          vm,
+          policy(hosts, { [reference]: { value: planted, hosts, use: 'gitlab_agent' } })
+        )
+      )
+
+      expect(refused).toBeInstanceOf(EgressPolicyRefused)
+      expect(refused.message).toContain('GitLab')
+      expect(yield* control.policy(vm)).toBeUndefined()
     }).pipe(Effect.provide(BunServices.layer))
   )
 
