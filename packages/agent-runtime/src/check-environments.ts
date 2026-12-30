@@ -314,11 +314,11 @@ export const makeCheckEnvironments = ({
       Effect.uninterruptibleMask(restore =>
         Effect.gen(function* () {
           leaving.delete(workUnitId)
-          leftAtWork.delete(workUnitId)
 
           const found = yield* Effect.map(
             restore(engine.list({ runnerId, kind: 'agent', workUnitId })).pipe(Effect.mapError(endedBy)),
             listed => {
+              leftAtWork.delete(workUnitId)
               const unused = listed.filter(isUnused)
               const environment = unused.find(isParked) ?? unused.find(mayWork)
 
