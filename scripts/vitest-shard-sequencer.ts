@@ -57,6 +57,7 @@ export const FILE_DURATION_SECONDS = {
   'apps/cli/src/runner-start.updates.test.ts': 28.7,
   'packages/application/src/mission-delivery-grant-deploy.contract.test.ts': 26.9,
   'apps/mcp/src/code-mode.test.ts': 26.8,
+  'apps/api/src/row-subject.real-postgres.test.ts': 26.6,
   'packages/agent-runtime/src/herdr-core-agent-backend.test.ts': 26.4,
   'packages/application/src/verification.store.contract.test.ts': 26.1,
   'packages/agent-runtime/src/capture-executor.test.ts': 25.7,

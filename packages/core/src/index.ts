@@ -80,6 +80,8 @@ export * from './row-subject'
 
 export * from './runner-status'
 
+export * from './mission-status'
+
 export * from './release-status'
 
 export * from './runner-environment'

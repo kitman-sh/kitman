@@ -29,11 +29,11 @@ const roles = {
   },
   mission: {
     planned: 'stopped',
-    'on-track': 'success',
+    'on-track': 'live',
     'at-risk': 'warning',
     'off-track': 'error',
     'no-update': 'stopped',
-    'ready-to-complete': 'attention',
+    'ready-to-complete': 'success',
     empty: 'stopped',
     paused: 'stopped',
     canceled: 'stopped',
