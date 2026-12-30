@@ -17,7 +17,8 @@ const measureFromRow = (row: typeof visionMeasures.$inferSelect) => {
     id: MeasureId.make(row.id),
     visionId: VisionId.make(row.visionId),
     name: row.name,
-    ...(source === 'recorded' ? { unit: row.unit, direction: row.direction } : catalogMeasures[source]),
+    unit: source === 'recorded' ? row.unit : catalogMeasures[source].unit,
+    direction: source === 'recorded' ? row.direction : catalogMeasures[source].direction,
     target: row.target,
     ...(row.baseline === null ? undefined : { baseline: row.baseline }),
     source,
@@ -236,7 +237,12 @@ export const makeMeasureRepository = Effect.gen(function* () {
         : Effect.gen(function* () {
             const ids = [...measureIds]
 
-            const [latest, charted] = yield* Effect.all([
+            // Counted first, so a value recorded meanwhile never reads as hidden.
+            const [counted, latest, charted] = yield* Effect.all([
+              db
+                .select({ id: visionMeasures.id, valueCount: visionMeasures.valueCount })
+                .from(visionMeasures)
+                .where(inArray(visionMeasures.id, ids)),
               db
                 .selectDistinctOn([visionMeasureValues.measureId])
                 .from(visionMeasureValues)
@@ -265,11 +271,21 @@ export const makeMeasureRepository = Effect.gen(function* () {
               else kept.push(plainValue(valueFromRow(row)))
             }
 
-            return new Map(
-              latest.map((row): [MeasureId, MeasureHistory] => {
-                const measureId = MeasureId.make(row.measureId)
+            const newest = new Map(latest.map(row => [row.measureId, plainValue(valueFromRow(row))]))
 
-                return [measureId, { latest: plainValue(valueFromRow(row)), values: values.get(measureId) ?? [] }]
+            return new Map(
+              counted.map(({ id, valueCount }): [MeasureId, MeasureHistory] => {
+                const measureId = MeasureId.make(id)
+                const value = newest.get(id)
+
+                return [
+                  measureId,
+                  {
+                    ...(value === undefined ? undefined : { latest: value }),
+                    values: values.get(measureId) ?? [],
+                    hasValues: valueCount > 0
+                  }
+                ]
               })
             )
           }).pipe(Effect.orDie)
