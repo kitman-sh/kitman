@@ -30,7 +30,7 @@ import { EnvironmentFailure, SkippedRerun } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
 import { DecisionBody, DraftedAnswer, DraftedOption, PmQuestionKinds } from './decision-question'
-import { PmAnswerKind, Precedent } from './decision'
+import { PmAnswerKind, PmLevel, Precedent } from './decision'
 import { RunProjectedStatus, RunsAhead, UnseenWork } from './projected-status'
 import { RunDisplayStates, type RunDisplayState } from './run-display-state'
 import { DeployFilesQuestion } from './deploy-review'
@@ -1384,6 +1384,8 @@ export {
   MissionPrecedentParts,
   PmAnswerKind,
   PmAnswerKinds,
+  PmLevel,
+  PmLevels,
   Precedent,
   type MissionPrecedentPart as MissionPrecedentPartType
 } from './decision'
@@ -1423,9 +1425,29 @@ export const PmTurnPassed = Schema.Struct({
   lapsedAt: Schema.optionalKey(Timestamp)
 })
 
+/** Who holds a Question's PM turn while it is open, or `'ended'` once every PM turn on it ended. */
+export const PmTurnState = Schema.Union([
+  Schema.Struct({
+    level: PmLevel,
+    state: Schema.Literal('open')
+  }),
+  Schema.Literal('ended')
+])
+
+/** One PM's hand-on record on a Question, showing why it handed it on. */
+export const PmHandedOn = Schema.Struct({
+  level: PmLevel,
+  kind: Schema.Literals(PmQuestionKinds),
+  reason: QuestionText
+})
+
 export type PmQuestion = (typeof PmQuestion)['Type']
 
 export type PmTurnPassed = (typeof PmTurnPassed)['Type']
+
+export type PmTurnState = (typeof PmTurnState)['Type']
+
+export type PmHandedOn = (typeof PmHandedOn)['Type']
 
 export const Question = Schema.Struct({
   id: Id,
@@ -1471,8 +1493,10 @@ export const Question = Schema.Struct({
   pm: Schema.optionalKey(PmQuestion),
   /** A PM's agent asked it from a Step of the PM's own Run. */
   askedByPm: Schema.optionalKey(AskedByPm),
-  /** `open` while its Mission's PM has the first turn on it, and nobody has been told; `ended` once that turn ended. */
-  pmTurn: Schema.optionalKey(Schema.Literals(['open', 'ended'])),
+  /** `{ level, state: 'open' }` while a Mission or Vision PM has the turn on it, and nobody has been told; `'ended'` once ended. */
+  pmTurn: Schema.optionalKey(PmTurnState),
+  /** Hand-on records from each PM that handed the Question on, oldest first. */
+  handedOn: Schema.optionalKey(Schema.Array(PmHandedOn)),
   pmAnswer: Schema.optionalKey(PmAnswer),
   /** Set when the PM's turn ended unanswered (passed, lapsed, or stopped), handing the Question to a person. */
   pmPassed: Schema.optionalKey(PmTurnPassed),

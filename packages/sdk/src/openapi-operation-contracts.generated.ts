@@ -4863,11 +4863,72 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -6648,11 +6709,72 @@ true
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -82695,11 +82817,72 @@ false
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -97024,11 +97207,72 @@ true
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -116355,11 +116599,72 @@ null
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -159663,11 +159968,72 @@ true
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -163059,11 +163425,72 @@ true
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -166455,11 +166882,72 @@ true
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -169851,11 +170339,72 @@ true
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -173096,11 +173645,72 @@ true
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -177626,11 +178236,72 @@ true
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -179405,11 +180076,72 @@ true
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",
@@ -208405,11 +209137,72 @@ true
 "additionalProperties": false
 },
 "pmTurn": {
+"anyOf": [
+{
+"type": "object",
+"properties": {
+"level": {
 "type": "string",
 "enum": [
-"open",
+"mission",
+"vision"
+]
+},
+"state": {
+"type": "string",
+"enum": [
+"open"
+]
+}
+},
+"required": [
+"level",
+"state"
+],
+"additionalProperties": false
+},
+{
+"type": "string",
+"enum": [
 "ended"
 ]
+}
+]
+},
+"handedOn": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"level": {
+"type": "string",
+"enum": [
+"mission",
+"vision"
+]
+},
+"kind": {
+"type": "string",
+"enum": [
+"mission_scope",
+"irreversible",
+"person_approval",
+"deadline",
+"taste",
+"direction"
+]
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"level",
+"kind",
+"reason"
+],
+"additionalProperties": false
+}
 },
 "pmAnswer": {
 "type": "object",

@@ -6745,6 +6745,68 @@
               "additionalProperties": true
             }
           },
+          "vision": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "name"],
+            "additionalProperties": true
+          },
+          "visionDecisions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "decision": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "title", "decision"],
+              "additionalProperties": true
+            }
+          },
+          "handedOn": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "level": {
+                  "type": "string",
+                  "enum": ["mission", "vision"]
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": ["mission_scope", "irreversible", "person_approval", "deadline", "taste", "direction"]
+                },
+                "recommendation": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": ["level", "kind", "recommendation", "reason"],
+              "additionalProperties": true
+            }
+          },
           "tasteMemories": {
             "type": "array",
             "items": {

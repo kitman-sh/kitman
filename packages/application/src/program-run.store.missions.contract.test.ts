@@ -1060,7 +1060,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 const other = yield* run(drivenMission())
                 const { work, question } = yield* run(workQuestion(driven.missionId))
 
-                expect(question.pmTurn).toBe('open')
+                expect(question.pmTurn).toEqual({ level: 'mission', state: 'open' })
                 expect((yield* run(questionRow(question.id)))?.pmTurnRunId).toBe(driven.child.id)
                 expect(yield* waiting(work.id)).toEqual([])
 
@@ -1203,7 +1203,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                   })
                 )
 
-                expect(question.pmTurn).toBe('open')
+                expect(question.pmTurn).toEqual({ level: 'mission', state: 'open' })
 
                 const read = yield* run(
                   withStore(store => store.pmQuestionGrounds(driven.childLease, { questionId: question.id }))
@@ -1353,7 +1353,7 @@ contract('ProgramRunStore journal against Postgres', () => {
               const waited = yield* waitingThroughRelease(versions)
               const { question } = yield* run(workQuestion(waited.missionId))
 
-              expect(question.pmTurn).toBe('open')
+              expect(question.pmTurn).toEqual({ level: 'mission', state: 'open' })
 
               const turnHolder = (yield* run(questionRow(question.id)))?.pmTurnRunId ?? ''
               const turn = yield* run(claimRun(turnHolder))
@@ -1917,7 +1917,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                   )
                 )
 
-                expect(asked.pmTurn).toBe('open')
+                expect(asked.pmTurn).toEqual({ level: 'mission', state: 'open' })
               })
           )
 
@@ -2228,7 +2228,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                   run(withStore(store => store.putQuestion(lease, { ...scopeQuestion, deferredName: 'ask/scope' })))
                 )
 
-                expect(asked.pmTurn).toBe('open')
+                expect(asked.pmTurn).toEqual({ level: 'mission', state: 'open' })
               })
           )
 
@@ -2272,7 +2272,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                   run(withStore(store => store.putQuestion(lease, { ...scopeQuestion, deferredName: 'ask/scope' })))
                 )
 
-                expect(asked.pmTurn).toBe('open')
+                expect(asked.pmTurn).toEqual({ level: 'mission', state: 'open' })
                 const { deferreds } = yield* run(withStore(store => store.journal(driven.child.id)))
 
                 // Woken by the Question's run.question_asked.
@@ -2286,7 +2286,7 @@ contract('ProgramRunStore journal against Postgres', () => {
               Effect.gen(function* () {
                 yield* run(seedSubjects)
                 yield* run(seedPeople)
-                const driven = yield* run(drivenMission())
+                const driven = yield* run(drivenMission(undefined, { leasePm: true }))
                 const build = yield* run(admitWith({ missionId: driven.missionId }))
                 const buildLease = leaseOf(yield* run(claimRun(build.id)))
 
@@ -2327,7 +2327,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                   )
                 )
 
-                expect(question.pmTurn).toBe('open')
+                expect(question.pmTurn).toEqual({ level: 'mission', state: 'open' })
                 expect(
                   yield* failure(
                     withStore(store =>
@@ -2355,7 +2355,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 expect(read.events.map(event => event.data.questionId)).toEqual([question.id])
 
-                const handed = yield* run(
+                const handedToVision = yield* run(
                   withStore(store =>
                     store.handOn(turn, {
                       questionId: question.id,
@@ -2366,7 +2366,52 @@ contract('ProgramRunStore journal against Postgres', () => {
                   )
                 )
 
-                expect(handed).toMatchObject({ status: 'open', pmTurn: 'ended' })
+                expect(handedToVision).toMatchObject({
+                  status: 'open',
+                  pmTurn: { level: 'vision', state: 'open' },
+                  handedOn: [
+                    {
+                      level: 'mission',
+                      kind: 'person_approval',
+                      reason: 'What still stands needs a person to settle it.'
+                    }
+                  ]
+                })
+                expect(yield* waiting(build.id)).toEqual([])
+
+                const visionTurn = driven.pmRunLease
+
+                expect(visionTurn).toBeDefined()
+
+                if (visionTurn === undefined) return
+
+                const handed = yield* run(
+                  withStore(store =>
+                    store.handOn(visionTurn, {
+                      questionId: question.id,
+                      kind: 'person_approval',
+                      recommendation: 'Taken over',
+                      reason: 'Only a person may approve this.'
+                    })
+                  )
+                )
+
+                expect(handed).toMatchObject({
+                  status: 'open',
+                  pmTurn: 'ended',
+                  handedOn: [
+                    {
+                      level: 'mission',
+                      kind: 'person_approval',
+                      reason: 'What still stands needs a person to settle it.'
+                    },
+                    {
+                      level: 'vision',
+                      kind: 'person_approval',
+                      reason: 'Only a person may approve this.'
+                    }
+                  ]
+                })
                 expect(yield* waiting(build.id)).toHaveLength(1)
               })
           )
@@ -2503,7 +2548,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 const shown = yield* run(workQuestion(driven.missionId))
 
-                expect(shown.question.pmTurn).toBe('open')
+                expect(shown.question.pmTurn).toEqual({ level: 'mission', state: 'open' })
               })
           )
 
@@ -2998,6 +3043,11 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 const handed = yield* run(workQuestion(driven.missionId))
 
+                // No Vision PM on: hand-on goes straight to the person.
+                yield* run(
+                  withDb(db => db.update(visions).set({ pmRunId: null }).where(eq(visions.id, driven.visionId)))
+                )
+
                 const handedOn = yield* run(
                   withStore(store =>
                     store.handOn(lease, {
@@ -3073,6 +3123,17 @@ contract('ProgramRunStore journal against Postgres', () => {
                       kind: 'mission_scope',
                       recommendation: 'Narrow',
                       reason: 'Two weeks saved.'
+                    })
+                  )
+                )
+
+                yield* run(
+                  withStore(store =>
+                    store.handOn(pmRunLease, {
+                      questionId: handed.question.id,
+                      kind: 'mission_scope',
+                      recommendation: 'Narrow',
+                      reason: 'Needs a person to change scope.'
                     })
                   )
                 )
@@ -3169,7 +3230,7 @@ contract('ProgramRunStore journal against Postgres', () => {
               Effect.gen(function* () {
                 yield* run(seedSubjects)
                 yield* run(seedPeople)
-                const driven = yield* run(drivenMission())
+                const driven = yield* run(drivenMission(undefined, { leasePm: true }))
                 const work = yield* run(admitWith({ missionId: driven.missionId }))
                 const nested = yield* run(admitWith({}))
 
@@ -3181,15 +3242,32 @@ contract('ProgramRunStore journal against Postgres', () => {
                   withStore(store => store.putQuestion(nestedLease, { ...scopeQuestion, deferredName: 'ask/scope' }))
                 )
 
-                expect(asked.pmTurn).toBe('open')
+                expect(asked.pmTurn).toEqual({ level: 'mission', state: 'open' })
 
-                const handedOn = yield* run(
+                yield* run(
                   withStore(store =>
                     store.handOn(driven.childLease, {
                       questionId: asked.id,
                       kind: 'mission_scope',
                       recommendation: 'Narrow',
                       reason: 'Two weeks saved.'
+                    })
+                  )
+                )
+
+                const visionTurn = driven.pmRunLease
+
+                expect(visionTurn).toBeDefined()
+
+                if (visionTurn === undefined) return
+
+                const handedOn = yield* run(
+                  withStore(store =>
+                    store.handOn(visionTurn, {
+                      questionId: asked.id,
+                      kind: 'mission_scope',
+                      recommendation: 'Narrow',
+                      reason: 'Scope change goes to lead.'
                     })
                   )
                 )
@@ -3208,7 +3286,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 const driven = yield* run(drivenMission())
                 const { work, question } = yield* run(workQuestion(driven.missionId))
 
-                expect(question.pmTurn).toBe('open')
+                expect(question.pmTurn).toEqual({ level: 'mission', state: 'open' })
                 expect(yield* waiting(work.id)).toEqual([])
 
                 yield* run(readAfter(driven.childLease, 0, { types: [runQuestionAskedEvent] }))
@@ -3259,7 +3337,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 const driven = yield* run(drivenMission())
                 const { work, question } = yield* run(workQuestion(driven.missionId))
 
-                expect(question.pmTurn).toBe('open')
+                expect(question.pmTurn).toEqual({ level: 'mission', state: 'open' })
 
                 // The PM is busy on another decision longer than a turn's limit, and has not read the Question's Event.
                 const busyUntil = toDate(Date.parse(question.createdAt) + pmTurnLimitMillis + 5 * 60_000)
@@ -3357,7 +3435,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                   )
                 )
 
-                expect(asked.pmTurn).toBe('open')
+                expect(asked.pmTurn).toEqual({ level: 'mission', state: 'open' })
                 expect(yield* run(questionRow(asked.id))).toMatchObject({
                   pmTurn: 'open',
                   pmTurnRunId: driven.child.id,
@@ -3732,7 +3810,10 @@ contract('ProgramRunStore journal against Postgres', () => {
                 expect(yield* submitInvalid()).toMatchObject({ status: 'rejected' })
                 const parked = yield* submitInvalid()
 
-                expect(parked).toMatchObject({ status: 'parked', question: { pmTurn: 'open' } })
+                expect(parked).toMatchObject({
+                  status: 'parked',
+                  question: { pmTurn: { level: 'mission', state: 'open' } }
+                })
 
                 if (parked.status !== 'parked') return
 
@@ -3859,7 +3940,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                   )
                 )
 
-                expect(stepAsked.pmTurn).toBe('open')
+                expect(stepAsked.pmTurn).toEqual({ level: 'mission', state: 'open' })
               })
           )
         })

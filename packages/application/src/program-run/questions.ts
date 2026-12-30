@@ -11,6 +11,7 @@ import {
   type DecisionDeclaration,
   type EarlierAnswer,
   type PmAnswerKind,
+  type PmLevel,
   type Precedent,
   journalSuccess,
   kindsAPersonSettles,
@@ -40,7 +41,7 @@ import {
   visions,
   workUnits
 } from '@kitman/db'
-import { teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
+import { readableVision, teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
 import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -86,6 +87,7 @@ import { recordDecisionForQuestionIn } from './question-decisions'
 import {
   acceptedTasteMemoriesIn,
   activeMissionDecisionsIn,
+  activeVisionDecisionsIn,
   baseBranchGuidesIn,
   checkPmAnswerIn,
   missionPrecedentPartsIn,
@@ -266,6 +268,23 @@ export type PmQuestionGrounds = {
     readonly title: string
     readonly decision: string
     readonly kind?: string
+  }[]
+  readonly vision?: {
+    readonly id: string
+    readonly name: string
+    readonly description?: string
+  }
+  readonly visionDecisions?: readonly {
+    readonly id: string
+    readonly title: string
+    readonly decision: string
+    readonly kind?: string
+  }[]
+  readonly handedOn?: readonly {
+    readonly level: PmLevel
+    readonly kind: NonNullable<Question['pm']>['kind']
+    readonly recommendation: string
+    readonly reason: string
   }[]
   readonly tasteMemories?: readonly {
     readonly id: string
@@ -465,10 +484,16 @@ export const announceQuestionWithPmTurnIn = (
 
     const turnHolder = pm === undefined ? undefined : yield* pmTurnHolderIn(tx, run, stored, pm)
 
-    const asked = turnHolder === undefined ? stored : { ...stored, pmTurn: 'open' as const, pmTurnRunId: turnHolder }
+    const asked =
+      turnHolder === undefined
+        ? stored
+        : { ...stored, pmTurn: 'open' as const, pmTurnLevel: 'mission' as const, pmTurnRunId: turnHolder }
 
     if (turnHolder !== undefined)
-      yield* tx.update(questions).set({ pmTurn: 'open', pmTurnRunId: turnHolder }).where(eq(questions.id, stored.id))
+      yield* tx
+        .update(questions)
+        .set({ pmTurn: 'open', pmTurnLevel: 'mission', pmTurnRunId: turnHolder })
+        .where(eq(questions.id, stored.id))
 
     // While the PM has the first turn, nobody is told: the turn's end tells them.
     if (asked.pmTurn !== 'open')
@@ -517,13 +542,8 @@ const requirePmTurnIn = (tx: Transaction, lease: ProgramLease, questionId: strin
     const callerFirst = askingParent?.parentRunId === named.callerRunId
     const callerLeased = callerFirst ? yield* requireRunLease(tx, lease) : undefined
     const [asking] = yield* lockAsking
-    const { run: caller } = callerLeased ?? (yield* requireRunLease(tx, lease))
-    const questionQuery = tx.select().from(questions).where(eq(questions.id, questionId)).limit(1)
-    const [question] = yield* lock ? questionQuery.for('update') : questionQuery
-
-    if (asking === undefined || question === undefined) return yield* new ApplicationNotFoundError('Question not found')
-
-    const { missionId } = yield* runSubjectsIn(tx, asking)
+    const subjects = asking === undefined ? undefined : yield* runSubjectsIn(tx, asking)
+    const missionId = subjects?.missionId
 
     const [mission] =
       missionId === undefined
@@ -535,12 +555,37 @@ const requirePmTurnIn = (tx: Transaction, lease: ProgramLease, questionId: strin
             .where(eq(missions.id, missionId))
             .limit(1)
 
-    const pmRuns = mission === undefined ? [] : [mission.pmChildRunId, mission.visionPmRunId ?? mission.pmRunId]
+    // Lock the Vision PM Run FOR SHARE before its pm-mission Child Run, matching announceQuestionWithPmTurnIn.
+    const visionPmRunId = mission?.visionPmRunId ?? null
+
+    const [visionPmRun] =
+      visionPmRunId === null
+        ? []
+        : yield* lock && !callerFirst && visionPmRunId !== named.callerRunId
+            ? tx.select().from(runs).where(eq(runs.id, visionPmRunId)).limit(1).for('share')
+            : tx.select().from(runs).where(eq(runs.id, visionPmRunId)).limit(1)
+
+    const { run: caller } = callerLeased ?? (yield* requireRunLease(tx, lease))
+    const questionQuery = tx.select().from(questions).where(eq(questions.id, questionId)).limit(1)
+    const [question] = yield* lock ? questionQuery.for('update') : questionQuery
+
+    if (asking === undefined || question === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+    const pmRuns =
+      question.pmTurnLevel === 'vision'
+        ? mission?.visionPmRunId != null && question.pmTurnRunId === mission.visionPmRunId
+          ? [mission.visionPmRunId]
+          : []
+        : mission === undefined
+          ? []
+          : [mission.pmChildRunId, mission.visionPmRunId ?? mission.pmRunId]
 
     if (!pmRuns.includes(caller.id))
       return yield* new ApplicationError(
         'not_the_pm',
-        "Only the PM of the Mission this Question's Run works for may decide it, and this Run is not it"
+        question.pmTurnLevel === 'vision'
+          ? "Only the Vision's PM may decide this Question on its turn, and this Run is not it"
+          : "Only the PM of the Mission this Question's Run works for may decide it, and this Run is not it"
       )
 
     if (question.status !== 'open')
@@ -558,7 +603,7 @@ const requirePmTurnIn = (tx: Transaction, lease: ProgramLease, questionId: strin
         `${pmTurnEndedBecause(question)}, so it is a person's to answer`
       )
 
-    return { caller, asking, question, missionId }
+    return { caller, asking, question, missionId, subjects, visionPmRun }
   })
 
 /** Why the PM no longer has, or never had, its turn on a Question. */
@@ -1114,9 +1159,70 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
               'A PM hands a Question on with the answer it recommends: set its recommendation'
             )
 
-          const { caller, asking, question, missionId } = yield* requirePmTurnIn(tx, lease, questionId)
-          const addressee = yield* pmQuestionRecipientIn(tx, asking, missionId === undefined ? {} : { missionId })
+          // Handing on to the Vision PM records run.question_asked, which takes the Event waits lock.
+          yield* lockLeasedEventWaits(tx, lease.workUnitId)
+
+          const { caller, asking, question, missionId, subjects, visionPmRun } = yield* requirePmTurnIn(
+            tx,
+            lease,
+            questionId
+          )
+
+          const level: PmLevel = question.pmTurnLevel === 'vision' ? 'vision' : 'mission'
+
+          const handedOnJson = [
+            ...(question.handedOnJson ?? []),
+            { level, kind, recommendation, reason, runId: caller.id }
+          ]
+
+          const toVision =
+            level === 'mission' &&
+            subjects?.visionId !== undefined &&
+            runningRun(visionPmRun) &&
+            (yield* pmReadsQuestionIn(tx, visionPmRun, asking, question.id, subjects))
+              ? visionPmRun
+              : undefined
+
           const now = yield* currentDate
+
+          if (toVision !== undefined) {
+            const [handedOn] = yield* tx
+              .update(questions)
+              .set({
+                pmTurn: 'open',
+                pmTurnLevel: 'vision',
+                pmTurnRunId: toVision.id,
+                pmTurnReadAt: null,
+                pmTurnEndedAt: null,
+                pmTurnLapsedAt: null,
+                pmKind: kind,
+                pmRecommendation: recommendation,
+                pmReason: reason,
+                // A kind only a person settles never settles itself, as when it opens with one.
+                ...(kindsAPersonSettles.includes(kind) && question.unansweredAt !== null
+                  ? unansweredColumns({ waits: true })
+                  : undefined),
+                handedOnByRunId: caller.id,
+                handedOnJson,
+                updatedAt: now
+              })
+              .where(and(eq(questions.id, questionId), eq(questions.status, 'open'), eq(questions.pmTurn, 'open')))
+              .returning()
+
+            if (handedOn === undefined) return yield* new ApplicationNotFoundError('Question not found')
+
+            yield* runQuestionAskedIn(tx, asking, {
+              id: handedOn.id,
+              name: handedOn.stepKey,
+              humanOnly: handedOn.humanOnly,
+              at: now,
+              handedOnTo: 'vision'
+            })
+
+            return questionFromRow(handedOn)
+          }
+
+          const addressee = yield* pmQuestionRecipientIn(tx, asking, missionId === undefined ? {} : { missionId })
 
           const [handedOn] = yield* tx
             .update(questions)
@@ -1130,6 +1236,7 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
                 ? unansweredColumns({ waits: true })
                 : undefined),
               handedOnByRunId: caller.id,
+              handedOnJson,
               responderPolicyJson: {
                 ...question.responderPolicyJson,
                 eligibleMemberIds: [
@@ -1304,8 +1411,56 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
           ? yield* activeMissionDecisionsIn(tx, mission.workspaceId, mission.id, person)
           : []
 
+        const visionId = parts?.visionId ?? null
+
+        const [vision] =
+          visionId !== null && readerInfo.member
+            ? yield* tx
+                .select({
+                  id: visions.id,
+                  name: visions.name,
+                  description: visions.description
+                })
+                .from(visions)
+                .where(
+                  and(
+                    eq(visions.id, visionId),
+                    eq(visions.workspaceId, mission.workspaceId),
+                    readableVision(visions.id, person)
+                  )
+                )
+                .limit(1)
+            : []
+
+        const visionDecisions =
+          vision !== undefined && readerInfo.member
+            ? yield* activeVisionDecisionsIn(tx, mission.workspaceId, vision.id, person)
+            : []
+
+        const handedOn =
+          question.handedOnJson !== null && question.handedOnJson.length > 0
+            ? question.handedOnJson.map(({ level, kind, recommendation, reason }) => ({
+                level,
+                kind,
+                recommendation: redactCredentials(recommendation),
+                reason: redactCredentials(reason)
+              }))
+            : question.handedOnByRunId !== null &&
+                question.pmKind !== null &&
+                question.pmRecommendation !== null &&
+                question.pmReason !== null
+              ? [
+                  {
+                    level: 'mission' as const,
+                    kind: question.pmKind,
+                    recommendation: redactCredentials(question.pmRecommendation),
+                    reason: redactCredentials(question.pmReason)
+                  }
+                ]
+              : []
+
         const tasteMemories = readerInfo.member
-          ? yield* acceptedTasteMemoriesIn(tx, mission.workspaceId, mission.id, parts?.visionId ?? null, person)
+          ? yield* acceptedTasteMemoriesIn(tx, mission.workspaceId, mission.id, visionId, person)
           : []
 
         const repoIds = yield* missionRepoBindingIdsIn(tx, {
@@ -1368,6 +1523,19 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
             ...(mission.targetBranch === null ? undefined : { targetBranch: mission.targetBranch })
           },
           ...(missionDecisions.length === 0 ? undefined : { decisions: missionDecisions }),
+          ...(vision === undefined
+            ? undefined
+            : {
+                vision: {
+                  id: vision.id,
+                  name: vision.name,
+                  ...(vision.description === null || vision.description.trim().length === 0
+                    ? undefined
+                    : { description: vision.description })
+                }
+              }),
+          ...(visionDecisions.length === 0 ? undefined : { visionDecisions }),
+          ...(handedOn.length === 0 ? undefined : { handedOn }),
           ...(tasteMemories.length === 0 ? undefined : { tasteMemories }),
           ...(guides.length === 0 ? undefined : { guides }),
           deliverySettings: yield* deliverySettingsIn(tx, asking, mission.id),

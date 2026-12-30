@@ -12,7 +12,7 @@ import type {
   UnansweredRule
 } from '@kitman/core/decision-question'
 import type { DecisionRef } from '@kitman/core/decision-ref'
-import type { PmAnswerKind } from '@kitman/core/decision'
+import type { PmAnswerKind, PmLevel } from '@kitman/core/decision'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { ClaimTurn } from '@kitman/core/run-queue'
 import { sql } from 'drizzle-orm'
@@ -3004,9 +3004,11 @@ export const questions = pgTable(
     pmRecommendation: text('pm_recommendation'),
     pmReason: text('pm_reason'),
     askedByRunId: text('asked_by_run_id'),
-    /** `open` while the Mission's PM has the first turn on it, held by `pmTurnRunId`; `ended` once that turn ended. */
-    pmTurn: text('pm_turn').$type<NonNullable<Question['pmTurn']>>(),
-    /** The pm-mission Child Run whose turn it is or was. */
+    /** `open` while a Mission or Vision PM has the turn on it, held by `pmTurnRunId` at `pmTurnLevel`; `ended` once that turn ended. */
+    pmTurn: text('pm_turn').$type<'open' | 'ended'>(),
+    /** Which PM level (`mission` or `vision`) holds the open turn; null when ended or not set (legacy open rows mean `mission`). */
+    pmTurnLevel: text('pm_turn_level').$type<PmLevel>(),
+    /** The pm-mission Child Run or Vision PM Run whose turn it is or was. */
     pmTurnRunId: text('pm_turn_run_id'),
     /** When the PM first read its `run.question_asked`, which starts its turn's limit. */
     pmTurnReadAt: timestamp('pm_turn_read_at'),
@@ -3023,8 +3025,18 @@ export const questions = pgTable(
       readonly kind: PmAnswerKind
       readonly precedent: Precedent
     }>(),
-    /** The PM Run that handed it on to a person. */
+    /** The PM Run that last handed it on. */
     handedOnByRunId: text('handed_on_by_run_id'),
+    /** Every PM hand-on on this Question, oldest first. */
+    handedOnJson: jsonb('handed_on_json').$type<
+      readonly {
+        readonly level: PmLevel
+        readonly kind: PmQuestionKind
+        readonly recommendation: string
+        readonly reason: string
+        readonly runId: string
+      }[]
+    >(),
     /** The rating of a PM's Question by the person it was put to: whether it was theirs to decide. */
     pmRatedMine: boolean('pm_rated_mine'),
     /** Answering it approves, or requests changes on, this ChangeRequest as the person who answers. */

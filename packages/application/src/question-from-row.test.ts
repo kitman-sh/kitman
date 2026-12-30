@@ -49,12 +49,14 @@ const row: typeof questions.$inferSelect = {
   pmAnswerJson: null,
   askedByRunId: null,
   pmTurn: null,
+  pmTurnLevel: null,
   pmTurnRunId: null,
   pmTurnReadAt: null,
   pmTurnLapsedAt: null,
   pmTurnEndedAt: null,
   answeredByRunId: null,
   handedOnByRunId: null,
+  handedOnJson: null,
   pmRatedMine: null,
   approvesChangeRequestId: null,
   approvesHeadCommitSha: null,
@@ -203,6 +205,49 @@ test('exposes pmPassed when the PM turn ended unanswered, with lapsedAt when lap
     questionFromRow({ ...row, pmTurn: 'ended', status: 'no_longer_needed', closedBecause: 'run_ended' }).pmPassed
   ).toBeUndefined()
   expect(questionFromRow({ ...row, pmTurn: 'open' }).pmPassed).toBeUndefined()
+  expect(questionFromRow({ ...row, pmTurn: 'open' }).pmTurn).toEqual({ level: 'mission', state: 'open' })
+  expect(questionFromRow({ ...row, pmTurn: 'open', pmTurnLevel: 'vision' }).pmTurn).toEqual({
+    level: 'vision',
+    state: 'open'
+  })
+  expect(
+    questionFromRow({
+      ...row,
+      pmTurn: 'ended',
+      handedOnByRunId: 'vision-pm-1',
+      handedOnJson: [
+        {
+          level: 'mission',
+          kind: 'direction',
+          recommendation: 'Option A',
+          reason: 'Changes direction token=abc123.',
+          runId: 'pm-child-1'
+        },
+        {
+          level: 'vision',
+          kind: 'direction',
+          recommendation: 'Option A',
+          reason: 'Direction is always a person decision.',
+          runId: 'vision-pm-1'
+        }
+      ]
+    }).handedOn
+  ).toEqual([
+    { level: 'mission', kind: 'direction', reason: 'Changes direction [REDACTED:credential]' },
+    { level: 'vision', kind: 'direction', reason: 'Direction is always a person decision.' }
+  ])
+  expect(
+    questionFromRow({
+      ...row,
+      pmTurn: 'ended',
+      pmTurnLapsedAt: lapsedAt,
+      handedOnByRunId: 'pm-child-1',
+      pmReason: null
+    }).pmPassed
+  ).toEqual({
+    reason: 'The PM did not decide it within 15 minutes of reading it',
+    lapsedAt: lapsedAt.toISOString()
+  })
 })
 
 test('reads a decision-schema Question as its decision, masking credentials in its text, with none of the old contract', () => {

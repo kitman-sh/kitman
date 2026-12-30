@@ -12,6 +12,7 @@ import {
   members,
   missionMembers,
   missions,
+  notifications,
   organizations,
   pmRuns,
   questions,
@@ -27,7 +28,7 @@ import { scratchDatabaseUrl } from '@kitman/db/migration-test-support'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTeam } from '@kitman/db/test-tasks'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -203,7 +204,14 @@ const drivenMission = Effect.gen(function* () {
   )
   yield* inDb(db => db.update(missions).set({ pmChildRunId: child.runId }).where(eq(missions.id, missionId)))
 
-  return { missionId, pmRunId: child.runId, pmLease: child.lease }
+  return {
+    visionId,
+    missionId,
+    visionPmRunId: pm.runId,
+    visionPmLease: pm.lease,
+    pmRunId: child.runId,
+    pmLease: child.lease
+  }
 })
 
 const mergeDecision = (overrides: Partial<DecisionDeclaration> = {}): DecisionDeclaration => ({
@@ -356,7 +364,7 @@ contract('Mission Decision recording on Postgres', () => {
     })
   )
 
-  it.live("records a Mission PM's answer with answeredByRunId, reason, kind, and precedent, and no level", () =>
+  it.live("records a Mission PM's answer with answeredByRunId, level 'mission', reason, kind, and precedent", () =>
     Effect.gen(function* () {
       const { missionId, pmRunId, pmLease } = yield* drivenMission
       yield* inDb(db =>
@@ -366,7 +374,7 @@ contract('Mission Decision recording on Postgres', () => {
       const asked = yield* ask(lease, 'Merge this change?', mergeDecision())
       const precedent = { mission: { missionId, part: 'promise' as const } }
 
-      expect(asked.pmTurn).toBe('open')
+      expect(asked.pmTurn).toEqual({ level: 'mission', state: 'open' })
 
       yield* inApp(
         ProgramRunStore.use(store =>
@@ -391,12 +399,206 @@ contract('Mission Decision recording on Postgres', () => {
         rationale: 'Wait for staging verification.',
         questionId: asked.id,
         choiceJson: { optionId: 'hold', label: 'Hold it' },
-        chosenByJson: { pm: { runId: pmRunId } },
+        chosenByJson: { pm: { runId: pmRunId, level: 'mission' } },
         kind: 'routine',
         precedentJson: precedent,
         writeBacksJson: []
       })
-      expect(rows[0]?.chosenByJson).toEqual({ pm: { runId: pmRunId } })
+      expect(rows[0]?.chosenByJson).toEqual({ pm: { runId: pmRunId, level: 'mission' } })
+    })
+  )
+
+  it.live(
+    "opens the Vision PM's turn on Mission PM hand-on, tells no person, and records the Vision PM's answer on the Vision with level 'vision'",
+    () =>
+      Effect.gen(function* () {
+        const { visionId, missionId, visionPmRunId, visionPmLease, pmLease } = yield* drivenMission
+        const visionDecisionId = `${id}-vision-decision-${createId()}`
+        const visionQuestionId = `${id}-vision-q-${createId()}`
+
+        yield* inDb(db =>
+          db.insert(decisions).values({
+            id: visionDecisionId,
+            workspaceId,
+            scopeType: 'vision',
+            scopeId: visionId,
+            title: 'Calm tone',
+            status: 'active',
+            decision: 'Keep copy concise and calm.',
+            rationale: 'Set by Vision owner.',
+            questionId: visionQuestionId,
+            approvedByActorType: 'human',
+            approvedByActorId: ada
+          })
+        )
+
+        const { lease, runId } = yield* asking({ missionId })
+
+        const asked = yield* ask(lease, 'Use concise copy?', {
+          options: [
+            { id: 'concise', label: 'Concise', consequence: 'Matches calm tone.' },
+            { id: 'verbose', label: 'Verbose', consequence: 'Adds explanation.' }
+          ],
+          recommendation: { option: 'concise', why: 'Shorter is easier to scan.' },
+          kind: 'taste'
+        })
+
+        const handedOn = yield* inApp(
+          ProgramRunStore.use(store =>
+            store.handOn(pmLease, {
+              questionId: asked.id,
+              kind: 'taste',
+              recommendation: 'concise',
+              reason: 'No Mission-level precedent covers this copy.'
+            })
+          )
+        )
+
+        expect(handedOn.pmTurn).toEqual({ level: 'vision', state: 'open' })
+        expect(handedOn.handedOn).toEqual([
+          { level: 'mission', kind: 'taste', reason: 'No Mission-level precedent covers this copy.' }
+        ])
+
+        const missionNotices = yield* inDb(db =>
+          db
+            .select({ id: notifications.id })
+            .from(notifications)
+            .where(and(eq(notifications.subjectId, runId), eq(notifications.kind, 'question_waiting')))
+        )
+
+        expect(missionNotices).toEqual([])
+
+        // Mission PM can no longer answer or read grounds once the turn passed to the Vision PM.
+        const refusedMission = yield* inApp(
+          Effect.flip(
+            ProgramRunStore.use(store =>
+              store.pmAnswer(pmLease, {
+                questionId: asked.id,
+                value: 'concise',
+                reason: 'Trying after hand-on.',
+                kind: 'taste',
+                precedent: { decision: visionDecisionId }
+              })
+            )
+          )
+        )
+
+        expect(refusedMission).toMatchObject({ code: 'not_the_pm' })
+
+        // Vision PM receives Vision Decisions and Mission PM's recommendation/reason in grounds.
+        const grounds = yield* inApp(
+          ProgramRunStore.use(store => store.pmQuestionGrounds(visionPmLease, { questionId: asked.id }))
+        )
+
+        expect(grounds.vision?.id).toBe(visionId)
+        expect(grounds.visionDecisions?.map(d => d.id)).toContain(visionDecisionId)
+        expect(grounds.handedOn).toEqual([
+          {
+            level: 'mission',
+            kind: 'taste',
+            recommendation: 'concise',
+            reason: 'No Mission-level precedent covers this copy.'
+          }
+        ])
+
+        // Vision PM reads the run.question_asked event, starting its turn clock.
+        const eventsRead = yield* inApp(
+          ProgramRunStore.use(store =>
+            store.readEvents(visionPmLease, { step: 'vision-events', types: ['run.question_asked'], after: 0 })
+          )
+        )
+
+        expect(eventsRead.events.some(e => e.data.questionId === asked.id && e.data.handedOnTo === 'vision')).toBe(true)
+
+        const [afterRead] = yield* inDb(db => db.select().from(questions).where(eq(questions.id, asked.id)))
+
+        expect(afterRead?.pmTurnReadAt).toBeInstanceOf(Date)
+
+        // Vision PM answers citing the Vision Decision.
+        const answered = yield* inApp(
+          ProgramRunStore.use(store =>
+            store.pmAnswer(visionPmLease, {
+              questionId: asked.id,
+              value: 'concise',
+              reason: 'Matches the Vision decision on calm tone.',
+              kind: 'taste',
+              precedent: { decision: visionDecisionId }
+            })
+          )
+        )
+
+        expect(answered.pmTurn).toBe('ended')
+
+        const rows = yield* decisionsForQuestion(asked.id)
+
+        expect(rows).toHaveLength(1)
+        expect(rows[0]).toMatchObject({
+          scopeType: 'vision',
+          scopeId: visionId,
+          title: 'Use concise copy?',
+          decision: 'Concise',
+          rationale: 'Matches the Vision decision on calm tone.',
+          questionId: asked.id,
+          choiceJson: { optionId: 'concise', label: 'Concise' },
+          chosenByJson: { pm: { runId: visionPmRunId, level: 'vision' } },
+          kind: 'taste',
+          precedentJson: { decision: visionDecisionId },
+          writeBacksJson: []
+        })
+      })
+  )
+
+  it.live('sends a Mission PM hand-on straight to the person when the Mission has no Vision PM', () =>
+    Effect.gen(function* () {
+      const missionId = `${id}-solo-mission-${createId()}`
+
+      yield* inDb(db =>
+        db.insert(missions).values({ id: missionId, workspaceId, name: 'Solo', status: 'active', leadId: ada })
+      )
+
+      const pm = yield* asking()
+      const child = yield* asking({ missionId })
+
+      yield* inDb(db =>
+        db.insert(pmRuns).values({ runId: pm.runId, workspaceId, missionId, startedBy: ada, idempotencyKey: pm.runId })
+      )
+      yield* inDb(db =>
+        db
+          .update(runs)
+          .set({ parentRunId: pm.runId, parentDeferredName: 'call/pm-mission' })
+          .where(eq(runs.id, child.runId))
+      )
+      yield* inDb(db =>
+        db.update(missions).set({ pmRunId: pm.runId, pmChildRunId: child.runId }).where(eq(missions.id, missionId))
+      )
+
+      const { lease, runId } = yield* asking({ missionId })
+      const asked = yield* ask(lease, 'Change the plan?', mergeDecision())
+
+      const handedOn = yield* inApp(
+        ProgramRunStore.use(store =>
+          store.handOn(child.lease, {
+            questionId: asked.id,
+            kind: 'direction',
+            recommendation: 'hold',
+            reason: 'Changes the long-term direction.'
+          })
+        )
+      )
+
+      expect(handedOn.pmTurn).toBe('ended')
+      expect(handedOn.handedOn).toEqual([
+        { level: 'mission', kind: 'direction', reason: 'Changes the long-term direction.' }
+      ])
+
+      const notices = yield* inDb(db =>
+        db
+          .select({ id: notifications.id })
+          .from(notifications)
+          .where(and(eq(notifications.subjectId, runId), eq(notifications.kind, 'question_waiting')))
+      )
+
+      expect(notices).toHaveLength(1)
     })
   )
 

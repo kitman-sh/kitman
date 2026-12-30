@@ -279,6 +279,48 @@ export const activeMissionDecisionsIn = (
     }))
   })
 
+/** Active Decisions on a Vision visible to the PM Run's Delivery Owner, oldest first. */
+export const activeVisionDecisionsIn = (
+  tx: Transaction,
+  workspaceId: string,
+  visionId: string,
+  reader: TeamReaderValue
+) =>
+  Effect.gen(function* () {
+    const [vision] = yield* tx
+      .select({ id: sql<string>`id` })
+      .from(sql`visions`)
+      .where(and(sql`id = ${visionId}`, sql`workspace_id = ${workspaceId}`, readableVision(sql`id`, reader)))
+      .limit(1)
+
+    if (vision === undefined) return []
+
+    const rows = yield* tx
+      .select({
+        id: decisions.id,
+        title: decisions.title,
+        decision: decisions.decision,
+        kind: decisions.kind
+      })
+      .from(decisions)
+      .where(
+        and(
+          eq(decisions.workspaceId, workspaceId),
+          eq(decisions.scopeType, 'vision'),
+          eq(decisions.scopeId, visionId),
+          eq(decisions.status, 'active')
+        )
+      )
+      .orderBy(asc(decisions.createdAt), asc(decisions.id))
+
+    return rows.map(row => ({
+      id: row.id,
+      title: row.title,
+      decision: row.decision,
+      ...(row.kind === null ? undefined : { kind: row.kind })
+    }))
+  })
+
 /** Accepted Taste Memories relevant to a Mission and visible to the PM Run's Delivery Owner, oldest first. */
 export const acceptedTasteMemoriesIn = (
   tx: Transaction,

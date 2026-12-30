@@ -2901,4 +2901,94 @@ describe('pm steered while it waits on Events', () => {
     expect(ran.steps.filter(step => step.kind === 'pm_answer').map(step => step.name)).toEqual(['decide:question-1'])
     expect(actionKinds(ran.journal.activities)).toContain('steered vision-1')
   })
+
+  it('wakes on a Mission PM hand-on, reads Vision Decisions and prior reason, and hands a direction question on to a person with both reasons', async () => {
+    const missionReason = 'This changes the long-term product direction beyond the Mission.'
+    const visionReason = 'Direction decisions always go to a person.'
+
+    const handedOnEvent = event('run.question_asked', {
+      runId: 'work-run-1',
+      loop: 'build',
+      questionId: 'q-direction-1',
+      name: 'ask/direction',
+      humanOnly: false,
+      missionId: 'active-1',
+      visionId,
+      handedOnTo: 'vision'
+    })
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...listed(mission('active-1', 'active', { visionId })),
+        [`grounds:q-direction-1:${handedOnEvent.sequence}`]: {
+          question: {
+            id: 'q-direction-1',
+            prompt: 'Should we pivot the product from teams to solo builders?',
+            options: ['Pivot', 'Stay the course'],
+            recommended: 'Stay the course',
+            recommendationReason: 'Current Promise targets teams.'
+          },
+          run: { id: 'work-run-1', loop: 'build', steps: [] },
+          mission: { id: 'active-1', name: 'Builds that finish', promise: 'Help teams ship safely.' },
+          vision: { id: visionId, name: 'Calm delivery', description: 'Reliable software delivery for teams.' },
+          visionDecisions: [
+            {
+              id: 'vd-1',
+              title: 'Focus on teams',
+              decision: 'Serve engineering teams first.',
+              kind: 'direction'
+            }
+          ],
+          handedOn: [
+            {
+              level: 'mission',
+              kind: 'direction',
+              recommendation: 'Stay the course',
+              reason: missionReason
+            }
+          ]
+        }
+      },
+      recordedEvents: [handedOnEvent, visionStatus('active', 'canceled')],
+      outputs: {
+        [`answer:q-direction-1:${handedOnEvent.sequence}`]: {
+          decision: {
+            _tag: 'HandOn',
+            kind: 'direction',
+            recommendation: 'Stay the course',
+            reason: visionReason
+          }
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+
+    const [launch] = workLaunchesOf(ran.agentLaunches)
+
+    expect(launch?.prompt).toContain('## Vision')
+    expect(launch?.prompt).toContain('Calm delivery')
+    expect(launch?.prompt).toContain('## Vision Decisions')
+    expect(launch?.prompt).toContain('vd-1')
+    expect(launch?.prompt).toContain('## Handed On')
+    expect(launch?.prompt).toContain(missionReason)
+    expect(launch?.prompt).toContain('Stay the course')
+
+    const handOnSteps = ran.steps.filter(step => step.kind === 'hand_on')
+
+    expect(handOnSteps.map(step => step.name)).toEqual([`decide:q-direction-1:${handedOnEvent.sequence}`])
+
+    const handedActions = workActionsOf(ran.journal.activities).filter(({ entry }) => entry.kind === 'handed_on')
+
+    expect(handedActions).toHaveLength(1)
+    expect(handedActions[0]?.entry.reason).toBe(visionReason)
+    expect(handedActions[0]?.entry.fact).toMatchObject({
+      kind: 'handed_on',
+      to: 'person',
+      questionId: 'q-direction-1',
+      decision: 'direction',
+      recommendation: 'Stay the course'
+    })
+  })
 })
