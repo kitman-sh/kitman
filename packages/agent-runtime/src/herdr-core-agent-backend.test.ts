@@ -1487,6 +1487,11 @@ describe('herdr-core Agent Backend', () => {
       reason: 'sandbox_network_unsupported'
     },
     {
+      name: 'an Agent in `vm` on a Runner that has no Environments for agents',
+      request: request({ sandbox: { backend: 'vm', policy: srtPolicy({ hosts: [] }) } }),
+      reason: 'sandbox_unavailable'
+    },
+    {
       name: 'an unadvertised SandboxBackend',
       request: request({ sandbox: { backend: 'docker', policy: runnerAgentSandboxPolicy() } }),
       reason: 'sandbox_unavailable'
