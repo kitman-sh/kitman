@@ -9,7 +9,7 @@ import * as Option from 'effect/Option'
 import { runScript, ScriptError } from './script'
 import { changedFiles, exitAs, git, isDocOnlyChange, mergeBase, repositoryAt, vitestFilesOf } from './test-affected'
 import { affectsEveryTest, distances, importsIn, packageOf, readsIn } from './test-distance'
-import { weightOf } from './vitest-shard-sequencer'
+import { shardWeightOf } from './vitest-shard-sequencer'
 
 /** How many shards the merge queue runs every test on, as `ci.yml` has it. */
 export const wholeRunShards = 14
@@ -21,8 +21,11 @@ export const wholeRunShards = 14
  */
 export const maxShards = 4
 
-/** The recorded seconds of tests one shard takes: what each has when every test runs on `wholeRunShards`. */
-export const shardSeconds = 430
+/**
+ * The worker seconds of tests one shard takes, by `shardWeightOf`: what each has when every test runs on
+ * `wholeRunShards`. That is 77 seconds on GitHub's median host, and 107 on one 1.4 times slower.
+ */
+export const shardSeconds = 370
 
 /**
  * Tests that read files of the whole repository through what they import or start, where neither an import nor `readsIn`
@@ -107,7 +110,7 @@ export const choosePullRequestTests = (options: {
       (one, other) =>
         distance(one) - distance(other) ||
         elsewhere(one) - elsewhere(other) ||
-        weightOf(one, weights) - weightOf(other, weights)
+        shardWeightOf(one, weights) - shardWeightOf(other, weights)
     )
 
   const run: string[] = []
@@ -115,7 +118,7 @@ export const choosePullRequestTests = (options: {
   let seconds = 0
 
   for (const file of affected) {
-    const weight = weightOf(file, weights)
+    const weight = shardWeightOf(file, weights)
 
     if (distance(file) > 0 && seconds + weight > maxShards * shardSeconds) left.push(file)
     else {
