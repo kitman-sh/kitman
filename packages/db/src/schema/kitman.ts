@@ -44,6 +44,7 @@ import type {
   ChangeRequestStatus,
   ContextPackBudget,
   ContextPackIndexEntry,
+  EmbedderState,
   ContextPackLaunchBrief,
   ContextPackRelevanceSummary,
   ContextPackRetrievalRef,
@@ -1865,6 +1866,45 @@ export const workspaceEmbedderSpaces = pgTable(
   },
   table => [primaryKey({ columns: [table.workspaceId, table.spaceKey] })]
 )
+
+/**
+ * One Embedder instance selected for a Workspace's vector space.
+ * State transitions (`backfilling | active | retired`) are driven by activation; this table records rows and state.
+ */
+export const embedders = pgTable(
+  'embedders',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    spaceKey: text('space_key').notNull(),
+    model: text('model').notNull(),
+    revision: text('revision').notNull(),
+    dimensions: integer('dimensions').notNull(),
+    state: text('state').$type<EmbedderState>().notNull(),
+    createdBy: text('created_by').notNull(),
+    ...timestamps
+  },
+  table => [
+    index('embedders_workspace_id_idx').on(table.workspaceId),
+    index('embedders_workspace_space_key_idx').on(table.workspaceId, table.spaceKey),
+    check('embedders_state_check', sql`${table.state} IN ('backfilling', 'active', 'retired')`),
+    check('embedders_dimensions_check', sql`${table.dimensions} BETWEEN 1 AND 4000`)
+  ]
+)
+
+/**
+ * The Embedder currently selected by a Workspace. No row or a null `embedder_id` means `none`.
+ */
+export const workspaceEmbedderSelection = pgTable('workspace_embedder_selection', {
+  workspaceId: text('workspace_id')
+    .primaryKey()
+    .references(() => organizations.id, { onDelete: 'cascade' }),
+  embedderId: text('embedder_id').references(() => embedders.id, { onDelete: 'set null' }),
+  savedBy: text('saved_by').notNull(),
+  savedAt: timestamp('saved_at').notNull()
+})
 
 /** A (harness, model) a Runner cannot run until `until`; `model` is `''` for the Harness's own. */
 export const runnerHarnessHolds = pgTable(

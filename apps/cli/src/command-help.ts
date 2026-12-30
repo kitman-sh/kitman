@@ -2,7 +2,7 @@ import { missionNoun } from './mission-noun'
 
 /** What `kitman --help` prints. */
 export const Usage = [
-  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|deploy|validate|verify|secret|registry|policy|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
+  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|embedder|deploy|validate|verify|secret|registry|policy|claim|team|repo|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
   '',
   'Set up, in a repository (run it again to repair what is missing):',
   '  kitman init [--yes] [--api-url <url>]',
@@ -216,6 +216,8 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
       '  kitman feedback send bug|idea "<text>" [--run <run>...]   (shows exactly what is sent, and sends it once you confirm)',
       "  kitman feedback list [--limit <n>] [--cursor <cursor>]   (this Workspace's Kitman Feedback, newest first: its status and how Kitman resolved it)",
       "  kitman feedback agents [on|off]   (whether the Workspace's agents send Kitman Feedback bugs; an owner or admin sets it)",
+      '  kitman embedder show [--json]   (the selected Runner-reported Embedder space or none, and the Workspace catalogue with Runner counts and routes)',
+      '  kitman embedder set <space-key>|none [--json]   (select a catalogued Embedder space or none; only Workspace owners and admins change it)',
       '  kitman team list',
       '  kitman team use <team> [--local]'
     ]

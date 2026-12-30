@@ -9,16 +9,23 @@ import {
   createId,
   CuratedModelCatalogue,
   DefaultKitmanHosting,
+  DefaultRunnerHeartbeatStaleAfterSeconds,
   ImageUrl,
   type AgentFeedbackBugs,
   type KitmanHosting,
   providerAcceptance,
+  type RunnerEmbedderRoute,
   type RunnerHarnessHold,
   type RunnerHarnessHoldEntry,
   resolveAgentFeedback,
   type Workspace,
   type WorkspaceAgentFeedback,
   type WorkspaceAgentFeedbackSet,
+  type WorkspaceEmbedder,
+  type WorkspaceEmbedderRunner,
+  type WorkspaceEmbedderRunnerStatus,
+  type WorkspaceEmbedderSet,
+  type WorkspaceEmbedderSpace,
   type WorkspaceFeedbackPolicy,
   type WorkspaceCreate,
   type WorkspaceDelete,
@@ -37,10 +44,21 @@ import {
   workspaceNotificationPreferences,
   workspaceReleaseChannel
 } from '@kitman/application'
-import { organizations, runnerHarnessHolds, workspaceFeedbackSettings } from '@kitman/db'
+import {
+  embedders,
+  organizations,
+  runnerEmbedderReports,
+  runnerHarnessHolds,
+  runnerReplicas,
+  runners,
+  runnerWorkspaceAttachments,
+  workspaceEmbedderSelection,
+  workspaceEmbedderSpaces,
+  workspaceFeedbackSettings
+} from '@kitman/db'
 import { TeamCommands } from '@kitman/tasks/application'
 import { UserId } from '@kitman/tasks/domain'
-import { and, eq, gt, inArray } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, or } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -48,9 +66,10 @@ import * as Schema from 'effect/Schema'
 import { BetterAuthService } from '../auth/auth'
 import { organizationCall } from '../auth/organization'
 import { taskActor, type ActorContext } from '../auth/actor-context'
-import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, toApiError } from '../http-error'
+import { BadRequestError, ConflictError, ForbiddenError, HttpError, NotFoundError, toApiError } from '../http-error'
 import { AppConfig } from '../infra/config'
 import { Db, isUniqueConstraintError, type DbValue } from '../infra/db'
+import { recordAuditEvent, type AuditActorAttribution } from './audit.service'
 import {
   humanUserIdForSelfJoin,
   requireWorkspaceOwnerOrAdminForActor,
@@ -79,6 +98,12 @@ interface WorkspaceServiceValue {
     workspaceId: string,
     input: WorkspaceAgentFeedbackSet
   ) => Effect.Effect<WorkspaceAgentFeedback, Error>
+  readonly embedder?: (actor: ActorContext, workspaceId: string) => Effect.Effect<WorkspaceEmbedder, Error>
+  readonly setEmbedder?: (
+    actor: ActorContext,
+    workspaceId: string,
+    input: WorkspaceEmbedderSet
+  ) => Effect.Effect<WorkspaceEmbedder, Error>
   readonly delete: (
     actor: ActorContext,
     workspaceIdOrSlug: string,
@@ -449,6 +474,328 @@ export function setAgentFeedbackForActor(
   })
 }
 
+const embedderHeartbeatLive = (lastHeartbeatAt: Date | null, now: Date) =>
+  lastHeartbeatAt !== null &&
+  now.getTime() - lastHeartbeatAt.getTime() <= DefaultRunnerHeartbeatStaleAfterSeconds * 1000
+
+const embedderRouteKey = (route: RunnerEmbedderRoute) => `${route.kind}:${route.host}`
+
+const sortEmbedderRoutes = (routes: Iterable<RunnerEmbedderRoute>): RunnerEmbedderRoute[] => {
+  const unique = new Map<string, RunnerEmbedderRoute>()
+
+  for (const route of routes) unique.set(embedderRouteKey(route), route)
+
+  return [...unique.values()].sort((left, right) => embedderRouteKey(left).localeCompare(embedderRouteKey(right)))
+}
+
+const embedderAuditActor = (actor: ActorContext): AuditActorAttribution => ({
+  actorType: actor.actorType,
+  actorId: actor.actorId,
+  ...(actor.actorType === 'delegated_agent' ? { delegatedByUserId: actor.delegatedByUserId } : undefined)
+})
+
+const runnerStatusOf = (onlineRunnerCount: number): WorkspaceEmbedderRunnerStatus =>
+  onlineRunnerCount > 0 ? 'online' : 'no_runner_online'
+
+type WorkspaceEmbedderReader = Pick<DbValue, 'select'>
+
+export const readWorkspaceEmbedderIn = (db: WorkspaceEmbedderReader, workspaceId: string, now: Date) =>
+  Effect.gen(function* () {
+    const catalogueRows = yield* db
+      .select()
+      .from(workspaceEmbedderSpaces)
+      .where(eq(workspaceEmbedderSpaces.workspaceId, workspaceId))
+      .orderBy(
+        asc(workspaceEmbedderSpaces.model),
+        asc(workspaceEmbedderSpaces.revision),
+        asc(workspaceEmbedderSpaces.dimensions)
+      )
+
+    const attachedRows = yield* db
+      .select({ runnerId: runnerWorkspaceAttachments.runnerId })
+      .from(runnerWorkspaceAttachments)
+      .where(eq(runnerWorkspaceAttachments.workspaceId, workspaceId))
+
+    const attachedRunnerIds = attachedRows.map(row => row.runnerId)
+
+    const runnerFilter =
+      attachedRunnerIds.length === 0
+        ? eq(runners.workspaceId, workspaceId)
+        : or(eq(runners.workspaceId, workspaceId), inArray(runners.id, attachedRunnerIds))
+
+    const spaceKeys = catalogueRows.map(row => row.spaceKey)
+
+    const reportRows =
+      spaceKeys.length === 0
+        ? []
+        : yield* db
+            .select({
+              spaceKey: runnerEmbedderReports.spaceKey,
+              routeKind: runnerEmbedderReports.routeKind,
+              routeHost: runnerEmbedderReports.routeHost,
+              status: runnerEmbedderReports.status,
+              lastHeartbeatAt: runnerReplicas.lastHeartbeatAt,
+              runnerId: runners.id,
+              runnerName: runners.name
+            })
+            .from(runnerEmbedderReports)
+            .innerJoin(runnerReplicas, eq(runnerEmbedderReports.replicaId, runnerReplicas.id))
+            .innerJoin(runners, eq(runnerReplicas.runnerId, runners.id))
+            .where(and(runnerFilter, inArray(runnerEmbedderReports.spaceKey, spaceKeys)))
+
+    const runnersBySpace = new Map<
+      string,
+      Map<
+        string,
+        { readonly runnerId: string; readonly runnerName: string; online: boolean; routes: RunnerEmbedderRoute[] }
+      >
+    >()
+
+    for (const row of reportRows) {
+      let byRunner = runnersBySpace.get(row.spaceKey)
+
+      if (byRunner === undefined) {
+        byRunner = new Map()
+        runnersBySpace.set(row.spaceKey, byRunner)
+      }
+
+      const live = row.status === 'available' && embedderHeartbeatLive(row.lastHeartbeatAt, now)
+      const route: RunnerEmbedderRoute = { kind: row.routeKind, host: row.routeHost }
+      const existing = byRunner.get(row.runnerId)
+
+      if (existing === undefined) {
+        byRunner.set(row.runnerId, {
+          runnerId: row.runnerId,
+          runnerName: row.runnerName,
+          online: live,
+          routes: [route]
+        })
+      } else {
+        existing.online = existing.online || live
+        existing.routes.push(route)
+      }
+    }
+
+    const spaces: WorkspaceEmbedderSpace[] = catalogueRows.map(row => {
+      const spaceRunners: WorkspaceEmbedderRunner[] = [...(runnersBySpace.get(row.spaceKey)?.values() ?? [])]
+        .map(runner => ({
+          runnerId: runner.runnerId,
+          runnerName: runner.runnerName,
+          online: runner.online,
+          routes: sortEmbedderRoutes(runner.routes)
+        }))
+        .sort(
+          (left, right) =>
+            left.runnerName.localeCompare(right.runnerName) || left.runnerId.localeCompare(right.runnerId)
+        )
+
+      const onlineRunnerCount = spaceRunners.filter(runner => runner.online).length
+
+      return {
+        spaceKey: row.spaceKey,
+        model: row.model,
+        revision: row.revision,
+        dimensions: row.dimensions,
+        firstSeenAt: row.firstSeenAt.toISOString(),
+        lastSeenAt: row.lastSeenAt.toISOString(),
+        runnerCount: spaceRunners.length,
+        onlineRunnerCount,
+        runnerStatus: runnerStatusOf(onlineRunnerCount),
+        routes: sortEmbedderRoutes(spaceRunners.flatMap(runner => runner.routes)),
+        runners: spaceRunners
+      }
+    })
+
+    const selectionRows = yield* db
+      .select({
+        embedderId: workspaceEmbedderSelection.embedderId,
+        savedBy: workspaceEmbedderSelection.savedBy,
+        savedAt: workspaceEmbedderSelection.savedAt,
+        spaceKey: embedders.spaceKey,
+        model: embedders.model,
+        revision: embedders.revision,
+        dimensions: embedders.dimensions,
+        state: embedders.state
+      })
+      .from(workspaceEmbedderSelection)
+      .leftJoin(embedders, eq(workspaceEmbedderSelection.embedderId, embedders.id))
+      .where(eq(workspaceEmbedderSelection.workspaceId, workspaceId))
+      .limit(1)
+
+    const selection = selectionRows[0]
+
+    if (
+      selection === undefined ||
+      selection.embedderId === null ||
+      selection.spaceKey === null ||
+      selection.model === null ||
+      selection.revision === null ||
+      selection.dimensions === null ||
+      selection.state === null
+    )
+      return { selected: null, spaces } satisfies WorkspaceEmbedder
+
+    const onlineRunnerCount = spaces.find(space => space.spaceKey === selection.spaceKey)?.onlineRunnerCount ?? 0
+
+    return {
+      selected: {
+        embedderId: selection.embedderId,
+        spaceKey: selection.spaceKey,
+        model: selection.model,
+        revision: selection.revision,
+        dimensions: selection.dimensions,
+        state: selection.state,
+        onlineRunnerCount,
+        runnerStatus: runnerStatusOf(onlineRunnerCount),
+        savedBy: selection.savedBy,
+        savedAt: selection.savedAt.toISOString()
+      },
+      spaces
+    } satisfies WorkspaceEmbedder
+  }).pipe(Effect.mapError(toError))
+
+type WorkspaceEmbedderDeps = Pick<WorkspaceAccessServiceValue, 'requireWorkspaceMember'> & {
+  readonly db: DbValue
+}
+
+export function embedderForActor(deps: WorkspaceEmbedderDeps, actor: ActorContext, workspaceId: string) {
+  return Effect.gen(function* () {
+    yield* deps.requireWorkspaceMember(actor, workspaceId)
+    const now = yield* currentDate
+
+    return yield* readWorkspaceEmbedderIn(deps.db, workspaceId, now)
+  })
+}
+
+export function setEmbedderForActor(
+  deps: WorkspaceEmbedderDeps,
+  actor: ActorContext,
+  workspaceId: string,
+  input: WorkspaceEmbedderSet
+) {
+  return Effect.gen(function* () {
+    yield* requireWorkspaceOwnerOrAdminForActor(deps, actor, workspaceId)
+    const now = yield* currentDate
+
+    yield* deps.db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const [org] = yield* tx
+            .select({ id: organizations.id })
+            .from(organizations)
+            .where(eq(organizations.id, workspaceId))
+            .for('no key update')
+
+          if (org === undefined) return yield* new NotFoundError('Workspace not found')
+
+          const [current] = yield* tx
+            .select({
+              embedderId: workspaceEmbedderSelection.embedderId,
+              spaceKey: embedders.spaceKey
+            })
+            .from(workspaceEmbedderSelection)
+            .leftJoin(embedders, eq(workspaceEmbedderSelection.embedderId, embedders.id))
+            .where(eq(workspaceEmbedderSelection.workspaceId, workspaceId))
+            .limit(1)
+
+          if (input.spaceKey === null) {
+            if (current === undefined || current.embedderId === null) return
+
+            yield* tx
+              .update(workspaceEmbedderSelection)
+              .set({ embedderId: null, savedBy: actor.actorId, savedAt: now })
+              .where(eq(workspaceEmbedderSelection.workspaceId, workspaceId))
+
+            yield* recordAuditEvent(tx, {
+              actor: embedderAuditActor(actor),
+              workspaceId,
+              action: 'workspace_embedder_changed',
+              entityType: 'workspace_embedder',
+              entityId: workspaceId,
+              metadata: {
+                previousEmbedderId: current.embedderId,
+                previousSpaceKey: current.spaceKey,
+                embedderId: null,
+                spaceKey: null
+              }
+            })
+
+            return
+          }
+
+          const [space] = yield* tx
+            .select()
+            .from(workspaceEmbedderSpaces)
+            .where(
+              and(
+                eq(workspaceEmbedderSpaces.workspaceId, workspaceId),
+                eq(workspaceEmbedderSpaces.spaceKey, input.spaceKey)
+              )
+            )
+            .limit(1)
+
+          if (space === undefined)
+            return yield* new HttpError(
+              400,
+              'embedder_space_not_in_catalogue',
+              'That Embedder space is not in this Workspace catalogue'
+            )
+
+          if (current?.embedderId !== undefined && current.embedderId !== null && current.spaceKey === input.spaceKey)
+            return
+
+          const embedderId = createId()
+
+          yield* tx.insert(embedders).values({
+            id: embedderId,
+            workspaceId,
+            spaceKey: space.spaceKey,
+            model: space.model,
+            revision: space.revision,
+            dimensions: space.dimensions,
+            state: 'backfilling',
+            createdBy: actor.actorId,
+            createdAt: now,
+            updatedAt: now
+          })
+
+          yield* tx
+            .insert(workspaceEmbedderSelection)
+            .values({
+              workspaceId,
+              embedderId,
+              savedBy: actor.actorId,
+              savedAt: now
+            })
+            .onConflictDoUpdate({
+              target: workspaceEmbedderSelection.workspaceId,
+              set: { embedderId, savedBy: actor.actorId, savedAt: now }
+            })
+
+          yield* recordAuditEvent(tx, {
+            actor: embedderAuditActor(actor),
+            workspaceId,
+            action: 'workspace_embedder_changed',
+            entityType: 'workspace_embedder',
+            entityId: workspaceId,
+            metadata: {
+              previousEmbedderId: current?.embedderId ?? null,
+              previousSpaceKey: current?.spaceKey ?? null,
+              embedderId,
+              spaceKey: space.spaceKey,
+              model: space.model,
+              revision: space.revision,
+              dimensions: space.dimensions
+            }
+          })
+        })
+      )
+      .pipe(Effect.mapError(toApiError))
+
+    return yield* readWorkspaceEmbedderIn(deps.db, workspaceId, now)
+  })
+}
+
 type DeleteWorkspaceDeps = WorkspaceLookupDeps & {
   readonly erase: (workspaceId: string, actor: ActorContext) => Effect.Effect<{ readonly caseId: string }, Error>
 }
@@ -736,6 +1083,10 @@ export const WorkspaceServiceLive = Layer.effect(
       agentFeedback: (actor, workspaceId) => agentFeedbackForActor(agentFeedback, actor, workspaceId),
       setAgentFeedback: (actor, workspaceId, input) =>
         setAgentFeedbackForActor(agentFeedback, actor, workspaceId, input),
+      embedder: (actor, workspaceId) =>
+        embedderForActor({ requireWorkspaceMember: access.requireWorkspaceMember, db }, actor, workspaceId),
+      setEmbedder: (actor, workspaceId, input) =>
+        setEmbedderForActor({ requireWorkspaceMember: access.requireWorkspaceMember, db }, actor, workspaceId, input),
       setActive: (actor, workspaceId, headers) =>
         setActiveWorkspaceForActor(
           {

@@ -12,6 +12,7 @@ import {
 } from '@kitman/core'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import { agentCredentialForApi, readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
 import {
@@ -3881,6 +3882,141 @@ describe('CLI commands', () => {
         expect(output).toContain('Dimensions 4096 exceed the HNSW halfvec limit of 4000')
         expect(output).not.toContain('apiKey')
         expect(output).not.toContain('sk-')
+      })
+    )
+  )
+
+  it.live('embedder show and set read, select an online or offline space, and clear to none', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const onlineKey = 'a'.repeat(64)
+        const offlineKey = 'b'.repeat(64)
+        const calls: { readonly route: string; readonly body?: unknown }[] = []
+
+        const spaces = [
+          {
+            spaceKey: onlineKey,
+            model: 'nomic-embed-text',
+            revision: 'sha256:online',
+            dimensions: 768,
+            firstSeenAt: '2026-12-30T10:00:00.000Z',
+            lastSeenAt: '2026-12-30T12:00:00.000Z',
+            runnerCount: 1,
+            onlineRunnerCount: 1,
+            runnerStatus: 'online',
+            routes: [{ kind: 'runner_host', host: '127.0.0.1' }],
+            runners: [
+              {
+                runnerId: 'runner-1',
+                runnerName: 'alpha',
+                online: true,
+                routes: [{ kind: 'runner_host', host: '127.0.0.1' }]
+              }
+            ]
+          },
+          {
+            spaceKey: offlineKey,
+            model: 'bge-small-en',
+            revision: 'v1.5',
+            dimensions: 384,
+            firstSeenAt: '2026-12-30T09:00:00.000Z',
+            lastSeenAt: '2026-12-30T09:30:00.000Z',
+            runnerCount: 1,
+            onlineRunnerCount: 0,
+            runnerStatus: 'no_runner_online',
+            routes: [{ kind: 'network', host: 'embed.example.com' }],
+            runners: [
+              {
+                runnerId: 'runner-2',
+                runnerName: 'beta',
+                online: false,
+                routes: [{ kind: 'network', host: 'embed.example.com' }]
+              }
+            ]
+          }
+        ]
+
+        const decodeBody = Schema.decodeUnknownOption(
+          Schema.fromJsonString(Schema.Struct({ spaceKey: Schema.NullOr(Schema.String) }))
+        )
+
+        const decodeOutput = Schema.decodeUnknownEffect(
+          Schema.fromJsonString(Schema.Struct({ selected: Schema.NullOr(Schema.Struct({ spaceKey: Schema.String })) }))
+        )
+
+        let selected: {
+          readonly embedderId: string
+          readonly spaceKey: string
+          readonly model: string
+          readonly revision: string
+          readonly dimensions: number
+          readonly state: 'backfilling'
+          readonly onlineRunnerCount: number
+          readonly runnerStatus: string
+          readonly savedBy: string
+          readonly savedAt: string
+        } | null = null
+
+        const fetch = fakeFetch((input, init) => {
+          const pathname = new URL(input.toString()).pathname
+          const method = init?.method ?? 'GET'
+          const rawBody = init?.body
+          const parsedBody = RuntimeType.isString(rawBody) ? Option.getOrUndefined(decodeBody(rawBody)) : undefined
+          calls.push({
+            route: `${method} ${pathname}`,
+            ...(parsedBody === undefined ? undefined : { body: parsedBody })
+          })
+
+          if (pathname === '/v1/workspaces/ws-2/embedder') {
+            if (method === 'PUT' && parsedBody !== undefined) {
+              const requested = parsedBody.spaceKey
+              const match = requested === null ? undefined : spaces.find(space => space.spaceKey === requested)
+
+              selected =
+                match === undefined
+                  ? null
+                  : {
+                      embedderId: `emb-${match.model}`,
+                      spaceKey: match.spaceKey,
+                      model: match.model,
+                      revision: match.revision,
+                      dimensions: match.dimensions,
+                      state: 'backfilling',
+                      onlineRunnerCount: match.onlineRunnerCount,
+                      runnerStatus: match.runnerStatus,
+                      savedBy: 'user-1',
+                      savedAt: '2026-12-30T12:05:00.000Z'
+                    }
+            }
+
+            return Response.json({ selected, spaces })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['embedder', 'show', '--api-url', 'https://api.kitman.test'], fetch)
+        expect((yield* loggedLines).join('\n')).toContain('Selected: none')
+
+        yield* run(['embedder', 'set', offlineKey, '--api-url', 'https://api.kitman.test'], fetch)
+        const afterOffline = (yield* loggedLines).join('\n')
+        expect(afterOffline).toContain('Selected: bge-small-en')
+        expect(afterOffline).toContain('no Runner online')
+
+        yield* run(['embedder', 'set', onlineKey, '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        const afterOnlineJson = (yield* loggedLines).at(-1) ?? ''
+        expect((yield* decodeOutput(afterOnlineJson)).selected?.spaceKey).toBe(onlineKey)
+
+        yield* run(['embedder', 'set', 'none', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(calls).toEqual([
+          { route: 'GET /v1/workspaces/ws-2/embedder' },
+          { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: offlineKey } },
+          { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: onlineKey } },
+          { route: 'PUT /v1/workspaces/ws-2/embedder', body: { spaceKey: null } }
+        ])
       })
     )
   )

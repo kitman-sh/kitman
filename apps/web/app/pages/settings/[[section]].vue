@@ -1094,6 +1094,13 @@ async function submitAction() {
                 :can-change="workspaceAdmin"
               />
             </template>
+            <template v-if="section.id === 'finding-related-work'">
+              <SettingsFindingRelatedWork
+                v-if="selectedWorkspaceId"
+                :workspace-id="selectedWorkspaceId"
+                :can-change="workspaceAdmin"
+              />
+            </template>
             <template v-if="section.id === 'boundaries'">
               <SettingsAgentBoundaries
                 v-if="selectedWorkspaceId && !routeTeam.pending.value"

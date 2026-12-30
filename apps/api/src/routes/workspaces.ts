@@ -8,6 +8,8 @@ import {
   WorkspaceCreate,
   WorkspaceDelete,
   WorkspaceDeleteResult,
+  WorkspaceEmbedder,
+  WorkspaceEmbedderSet,
   WorkspaceList,
   WorkspaceModelRouting,
   WorkspaceModelRoutingQuery,
@@ -434,6 +436,51 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
       body: standard(WorkspaceAgentFeedbackSet),
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       response: { 200: standardResponse(WorkspaceAgentFeedback) }
+    }
+  )
+  .get(
+    '/:workspaceId/embedder',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.embedder === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder setting is unavailable' })
+
+          return yield* service.embedder(actor, params.workspaceId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceEmbedder) }
+    }
+  )
+  .put(
+    '/:workspaceId/embedder',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.setEmbedder === undefined)
+            return yield* new InternalError({ message: 'Workspace Embedder setting is unavailable' })
+
+          return yield* service.setEmbedder(actor, params.workspaceId, body)
+        })
+      )
+    },
+    {
+      body: standard(WorkspaceEmbedderSet),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceEmbedder) }
     }
   )
   .delete(

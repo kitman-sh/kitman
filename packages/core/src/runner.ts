@@ -457,7 +457,7 @@ export const RunnerEmbedderStatus = Schema.Literals(['available', 'unavailable']
 
 export type RunnerEmbedderStatus = (typeof RunnerEmbedderStatus)['Type']
 
-const EmbedderSpaceKey = Schema.String.check(Schema.isPattern(new RegExp('^[a-f0-9]{64}$', 'u')))
+export const EmbedderSpaceKey = Schema.String.check(Schema.isPattern(new RegExp('^[a-f0-9]{64}$', 'u')))
 
 const EmbedderReason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
 
