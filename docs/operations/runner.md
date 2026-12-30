@@ -614,6 +614,8 @@ needs no network, and deletes that Environment. Its next heartbeat reports what 
   or Egress is gone, the disk of its Environments is full, or an update holds back new Environments, the Runner reports
   no `dockerBuild` and why, so new builds wait for it or go to another Runner. It reports it again once that has passed.
 - A Runner without an Engine reports neither.
+- The build writes the digests it pushed to the file `KITMAN_BUILD_DIGESTS` names. The Runner reads it when the command
+  exits 0, and fails the Step, saying why, when it is missing, over 256 KiB, or no JSON object from image name to digest.
 
 #### Access to KVM
 
@@ -983,9 +985,10 @@ one of `compute` work 500, so a build an agent starts by itself yields to checks
 proportion. Checks in `srt` run in the Runner's own cgroup, at systemd's default of 100. An idle CPU is held back from
 neither.
 
-A `resolveRevisions` Step, such as the `pin` a Review starts with, only reads which commits revisions name, so it holds
-none of these slots. A Runner that reports the `resolveBesideSlots` capability keeps one more claim open per process, as
-capacity slot `resolve-1`, `resolve-2` and so on, with `resolveOnly: true`: Kitman offers that claim only these Steps,
+A `resolveRevisions` Step, such as the `pin` a Review starts with, only reads which commits revisions name, and a
+`releaseBuild` Step only a tag and the `kitman.config.ts` at it, so they hold none of these slots. Only a Runner that
+reports the `releaseBuild` capability gets the second. A Runner that reports the `resolveBesideSlots`
+capability keeps one more claim open per process, as capacity slot `resolve-1`, `resolve-2` and so on, with `resolveOnly: true`: Kitman offers that claim only these Steps,
 however many leases the replica holds, and offers its slots none. The process runs up to its `ioConcurrency` of them at
 once, and at least 4, since a first clone or an unreachable forge can keep one busy for minutes. Those of one repository
 take turns at its clone, and each keeps its place while it waits, so enough of them behind a slow first clone hold back

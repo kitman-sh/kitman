@@ -9,8 +9,8 @@ import type { HeldBack } from './verification-executor'
 type Verified = Pick<VerificationWorkUnit, 'id' | 'resourceClass'>
 
 /**
- * A Work Unit's kind as its Runner process counts it: a `resolveRevisions` or `profileChange` Step runs no check, so it
- * is no Verification.
+ * A Work Unit's kind as its Runner process counts it: a `resolveRevisions`, `profileChange` or `releaseBuild` Step runs
+ * no check, so it is no Verification.
  */
 export type RunningKind = WorkUnit['kind'] | 'resolve'
 
@@ -18,8 +18,10 @@ export const runningKindOf = (work: {
   readonly kind: WorkUnit['kind']
   readonly resolve?: unknown
   readonly profileChange?: unknown
+  readonly releaseBuild?: unknown
 }): RunningKind =>
-  work.kind === 'verification' && (work.resolve !== undefined || work.profileChange !== undefined)
+  work.kind === 'verification' &&
+  (work.resolve !== undefined || work.profileChange !== undefined || work.releaseBuild !== undefined)
     ? 'resolve'
     : work.kind
 
@@ -76,7 +78,7 @@ const loadNow = (
 
 /**
  * Adds to a verification's evidence how busy its Runner was when it started and finished: the machine's load and the
- * Work Units its process ran beside it, save `resolveRevisions` Steps, so a failure there can be told from the code's.
+ * Work Units its process ran beside it, save `resolveRevisions` and `releaseBuild` Steps, so a failure there can be told from the code's.
  */
 export const withVerificationEnvironment =
   (

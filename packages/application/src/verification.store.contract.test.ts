@@ -2283,7 +2283,8 @@ contract('Evidence against Postgres', () => {
         checks: { checks: ['test'] },
         resolve: { resolve: { revisions: ['main'] } },
         versions: { versions: {} },
-        compare: { compare: revisions }
+        compare: { compare: revisions },
+        releaseBuild: { releaseBuild: { tag: 'v1.2.0' } }
       } as const
 
       for (const [work, request] of Object.entries(asked)) {
@@ -5288,10 +5289,26 @@ contract('Evidence against Postgres', () => {
     )
 
     describe('for one platform', () => {
+      const withRelease = (lease: ProgramLease, step: string, command: CommandSpec) =>
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step,
+            deferredName: `command/${step}`,
+            revision: 'c'.repeat(40),
+            command
+          })
+        )
+
       const buildFor = (step: string, command: Pick<CommandSpec, 'platform' | 'emulate'>) =>
         Effect.gen(function* () {
           const { run: admitted, lease } = yield* commander()
-          yield* startCommand(lease, step, { run: 'build', ...command })
+          yield* run(
+            withRelease(lease, step, {
+              run: 'build',
+              ...command,
+              ...(command.platform === undefined ? undefined : { tag: 'v1.2.0' })
+            })
+          )
           yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
 
           return admitted.id
@@ -5363,7 +5380,7 @@ contract('Evidence against Postgres', () => {
                   store.startVerification(lease, {
                     step: name,
                     deferredName: `command/${name}`,
-                    command: { run: name, platform: 'linux/arm64' }
+                    command: { run: name, platform: 'linux/arm64', tag: 'v1.2.0' }
                   })
                 )
               )
@@ -5391,7 +5408,11 @@ contract('Evidence against Postgres', () => {
 
           const claimed = yield* claimedOn(runId, 'arm64')
 
-          expect(claimed?.verification.commandJson).toEqual({ run: 'build', platform: 'linux/arm64' })
+          expect(claimed?.verification.commandJson).toEqual({
+            run: 'build',
+            platform: 'linux/arm64',
+            tag: 'v1.2.0'
+          })
         })
       )
 

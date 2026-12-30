@@ -240,20 +240,33 @@ A Loop's `command` Step that names a `build` with `platforms` runs it in an Envi
 
 ### Building for one platform
 
-A `command` Step builds for one of the `platforms` when it names it in `platform`:
+A `command` Step builds a release tag's images for one of the `platforms` when it names the two in `tag` and `platform`:
 
 ```ts
 export const buildForArm64 = (tag: string) =>
   Effect.gen(function* () {
-    const built = yield* command('build-arm64', { run: 'build', args: [tag], revision: tag, platform: 'linux/arm64' })
+    const { digests, platforms, release } = yield* releaseBuild('before', { tag })
+    const revision = release?.commit
 
-    return built.status === 'exited' ? built.images : undefined
+    if (revision === undefined || !platforms.includes('linux/arm64') || digests['linux/arm64'] !== undefined)
+      return digests
+
+    const built = yield* command('build-arm64', { run: 'build', args: [tag], revision, tag, platform: 'linux/arm64' })
+
+    if (built.status !== 'exited' || built.exitCode !== 0)
+      return yield* new StepFailed({ step: 'build-arm64', reason: `The build ended ${built.status}` })
+
+    return (yield* releaseBuild('after', { tag })).digests
   })
 ```
 
 - Only a Runner that builds for that CPU architecture gets it: `linux/arm64` one on an arm64 machine, `linux/amd64` one on an x86_64 machine. Each Runner with Environments finds out as it starts whether Docker builds an image in one, and `kitman runner doctor` shows its architecture as `dockerBuild`, or why it gets no such build. While no online Runner has the architecture, the Run waits and says which one is missing.
+- The Step names the `tag` and, as `revision`, the commit of its Release. Kitman refuses it before any Runner gets it when it has no Release of the tag, or when that Release's commit is another one or not known yet.
 - The command reads its platform in `KITMAN_BUILD_PLATFORM`, as in `docker buildx build --platform "$KITMAN_BUILD_PLATFORM"`.
+- The command pushes each image by digest, and writes the digests to the file `KITMAN_BUILD_DIGESTS` names: a JSON object from image name to digest, as in [the script below](#the-digests-of-a-build). A command that exits 0 and leaves no such file, or one Kitman cannot read, fails the Step, which says what is wrong with it.
 - The command and its `platforms` come from the `kitman.config.ts` at the Step's `revision`, not from the base branch, so an older tag builds as it did then. A `platform` that file does not list fails the Step by name, and any command but `build` is refused one. The Run's constraints are still the base branch's, and the hosts it may reach are those the base branch lists, or the default branch for a build that pushes.
+- Kitman keeps the digests on the tag's Release, for that platform, with the Run that built them. Two tags on one commit, such as `1.4.0-rc.1` and `1.4.0`, are built apart and keep their own. Kitman never overwrites the digests a platform has: a second build of it succeeds and changes nothing there.
+- `releaseBuild` reads the platforms in the tag's own `kitman.config.ts`, the commit the tag names now, its Release, and the digests kept there. When that config does not evaluate, such as one written for an earlier SDK, `configError` says why and `platforms` is empty.
 - The build pushes no change to the Run's branch.
 - A build whose Runner stops ends `interrupted`, as any command does.
 
@@ -266,6 +279,20 @@ docker run --rm --privileged tonistiigi/binfmt --install arm64
 ```
 
 An emulated build is slow. Kitman's own images needed 8 GB of memory and more than 20 GB of disk.
+
+### The digests of a build
+
+Docker's default builder does not push by digest, so a build for one platform makes one that does:
+
+```sh
+docker buildx create --name digests --driver docker-container --use
+docker buildx build --platform "$KITMAN_BUILD_PLATFORM" --metadata-file built.json \
+  --output type=image,name=registry.example.com/acme/app,push-by-digest=true,name-canonical=true,push=true .
+digest=$(sed -n 's/.*"containerimage.digest": "\([^"]*\)".*/\1/p' built.json)
+printf '{"app":"%s"}' "$digest" >"$KITMAN_BUILD_DIGESTS"
+```
+
+The file is at most 256 KiB. The names are your own: a build of several images gives each one.
 
 ### Pushing the images
 

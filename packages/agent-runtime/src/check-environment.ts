@@ -252,6 +252,8 @@ export type EnvironmentCall = {
   readonly reaped: boolean
   /** The directory on this machine that gets the files it leaves in `KITMAN_RUN_FILES_DIR`. */
   readonly filesDir: string
+  /** Names of files there, each by the variable that has its path. */
+  readonly fileVariables?: Readonly<Record<string, string>> | undefined
   readonly timeout: Duration.Input
   readonly onOutput?: OutputSink | undefined
   readonly stall?: StallBound | undefined
@@ -260,6 +262,12 @@ export type EnvironmentCall = {
   /** The files of a Docker configuration directory that this script alone uses, by their path in it. */
   readonly dockerConfig?: Readonly<Record<string, string>> | undefined
 }
+
+/** What tells a script where it leaves its files, with a path of its own for each of `names`. */
+export const runFileVariables = (directory: string, names: Readonly<Record<string, string>> = {}) => ({
+  ...Object.fromEntries(Object.entries(names).map(([variable, name]) => [variable, `${directory}/${name}`])),
+  KITMAN_RUN_FILES_DIR: directory
+})
 
 const root = environmentRoot
 
@@ -1732,7 +1740,7 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                 ...(isTrusting ? certificateVariables(environmentBundle) : undefined),
                 ...call.env,
                 ...(call.dockerConfig === undefined ? undefined : { DOCKER_CONFIG: dockerConfigPath }),
-                KITMAN_RUN_FILES_DIR: `${scratchPath(place.number)}/files`,
+                ...runFileVariables(`${scratchPath(place.number)}/files`, call.fileVariables),
                 TMPDIR: `${scratchPath(place.number)}/tmp`
               }
             })

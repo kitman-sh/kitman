@@ -1768,6 +1768,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     claim_end: [],
     deploy: ['runDeploy'],
     profile: ['pipelineStatus'],
+    release_build: ['releaseBuild'],
     resolve: ['resolveRevisions'],
     compare: ['compare'],
     profile_change: ['profileChange'],

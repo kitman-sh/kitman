@@ -291,6 +291,7 @@ export type RunnerCapability =
   | 'deployFromRelease'
   | 'deploySecrets'
   | 'measure'
+  | 'releaseBuild'
   | 'resolve'
   | 'versions'
   | 'command'
@@ -362,6 +363,7 @@ const capabilityWords: Record<RunnerCapability, string> = {
   deployFromRelease: 'deploys from a released tag',
   deploySecrets: 'deploys with the Secrets of their target',
   measure: 'measures',
+  releaseBuild: 'release build reads',
   resolve: 'revision resolves',
   versions: 'version reads',
   command: 'commands',

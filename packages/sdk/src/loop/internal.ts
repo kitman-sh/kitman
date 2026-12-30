@@ -32,6 +32,7 @@ export {
   type OtherEvent,
   type QuestionLaunch,
   type ProfileLaunch,
+  type ReleaseBuildLaunch,
   type ResolveLaunch,
   ScriptedToLose,
   type StoppedLaunch,
@@ -71,6 +72,8 @@ export { commandDeferred } from './command'
 export { compareDeferred } from './compare'
 
 export { profileChangeDeferred } from './profile-change'
+
+export { releaseBuildDeferred } from './release-build'
 
 export { trainDeferred } from './train'
 

@@ -2,6 +2,7 @@ import { guard } from './schema'
 import { describe, expect, test } from 'vitest'
 import {
   isTestFilesCommand,
+  platformRefusal,
   testFilesCheck,
   wholeCheck,
   WorkUnit,
@@ -69,6 +70,22 @@ describe('testFilesCheck', () => {
     expect(command.length).toBeLessThanOrEqual(2_000)
     expect(isTestFilesCommand(long, command)).toBe(true)
     expect(isTestFilesCommand(wholeCheck({ ...check, fullCommand: check.command }), command)).toBe(false)
+  })
+})
+
+describe('platformRefusal', () => {
+  test('takes a platform and a tag together, and for `build` alone', () => {
+    expect(platformRefusal({ run: 'smoke' })).toBeUndefined()
+    expect(platformRefusal({ run: 'build', platform: 'linux/arm64', tag: 'v1' })).toBeUndefined()
+    expect(platformRefusal({ run: 'smoke', platform: 'linux/arm64', tag: 'v1' })).toBe(
+      'Only the `build` command takes a `platform`, and this Step runs `smoke`'
+    )
+    expect(platformRefusal({ run: 'build', platform: 'linux/arm64' })).toBe(
+      'A `platform` needs the `tag` whose images it builds beside it'
+    )
+    expect(platformRefusal({ run: 'build', tag: 'v1' })).toBe(
+      'A `tag` needs the `platform` it builds images for beside it'
+    )
   })
 })
 

@@ -35,6 +35,7 @@ import {
   type VersionsSpec,
   type CompareSpec,
   type ProfileChangeSpec,
+  type ReleaseBuildSpec,
   type TrainSpec,
   type CommandSpec,
   type CommandResult,
@@ -121,6 +122,7 @@ import {
   namedDeployClaimLock,
   servesDeployRepository
 } from '../named-deploys'
+import { keepBuildDigests, releaseBuildOf, releaseBuildRefusal, taggedBuildOf } from '../release-builds'
 import { deployedTag, releasedDeployOf } from '../released-deploys'
 import { workspaceAdminsOf } from '../runner-people'
 import { anyRunnerOnline, personalDeployRunnerOnline } from '../run-displays'
@@ -230,8 +232,8 @@ export interface VerificationsStore {
       /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
       readonly reuseProof?: boolean
       /**
-       * `compute` when left out. A profile read, resolve, versions, compare, profile change or train only does git work, so it is `io`
-       * whatever this says, and never waits behind checks.
+       * `compute` when left out. A profile read, resolve, versions, compare, profile change, release build read or train
+       * only does git work, so it is `io` whatever this says, and never waits behind checks.
        */
       readonly resourceClass?: ResourceClass
       /** Benchmarks the revision against `base`, the Run's base branch head when left out, in place of checks. */
@@ -248,6 +250,8 @@ export interface VerificationsStore {
       readonly compare?: CompareSpec
       /** Reads how the Repository Profile differs between two revisions, in place of checks. */
       readonly profileChange?: ProfileChangeSpec
+      /** Reads what this release tag builds, for Kitman to add its Release and the digests kept there, in place of checks. */
+      readonly releaseBuild?: ReleaseBuildSpec
       /** Merges these heads onto their target and pushes them as one train branch, in place of checks. */
       readonly train?: TrainSpec
       /**
@@ -301,6 +305,8 @@ export interface VerificationsStore {
       readonly compares?: boolean
       /** The Runner reports it reads a profile change, and this claim may take one; otherwise it is offered none. */
       readonly readsProfileChanges?: boolean
+      /** The Runner reports it reads what a release tag builds, and this claim may take one; otherwise it is offered none. */
+      readonly readsReleaseBuilds?: boolean
       /** The Runner reports it runs Repository Commands; otherwise it is offered no command. */
       readonly runsCommands?: boolean
       /** The Runner reports it reads the Repository Profile; otherwise it is offered no command or Profile-selected verify. */
@@ -313,7 +319,7 @@ export interface VerificationsStore {
       readonly projectPlatforms?: readonly ProjectPlatform[]
       /** The architecture the Runner reports Docker builds on; it is offered no `build` for a platform when left out. */
       readonly buildArchitecture?: BuildArchitecture
-      /** Offered only a `resolveRevisions` or `profileChange` Step, however many leases its replica holds. */
+      /** Offered only a `resolveRevisions`, `profileChange` or `releaseBuild` Step, however many leases its replica holds. */
       readonly resolveOnly?: boolean
       /** Offered only a deploy to a target that names the Runner, however many leases its replica holds. */
       readonly deployOnly?: boolean
@@ -588,6 +594,7 @@ const needsNoEnvironment = or(
   isNotNull(runVerifications.versionsJson),
   isNotNull(runVerifications.compareJson),
   isNotNull(runVerifications.profileChangeJson),
+  isNotNull(runVerifications.releaseBuildJson),
   isNotNull(runVerifications.trainJson)
 )
 
@@ -601,6 +608,7 @@ const runsInEnvironment = (verification: Verification) =>
   verification.versionsJson === null &&
   verification.compareJson === null &&
   verification.profileChangeJson === null &&
+  verification.releaseBuildJson === null &&
   verification.trainJson === null
 
 /** The sandbox a Run was started in, for a verification it covers: a Docker build runs where its Runner builds images. */
@@ -682,6 +690,7 @@ export const offeredVerification = (
       readonly readsVersions?: boolean | undefined
       readonly compares?: boolean | undefined
       readonly readsProfileChanges?: boolean | undefined
+      readonly readsReleaseBuilds?: boolean | undefined
       readonly runsCommands?: boolean | undefined
       readonly readsProfiles?: boolean | undefined
       readonly isolates?: boolean | undefined
@@ -748,6 +757,8 @@ export const offeredVerification = (
     input.compares === true ? undefined : not(isVerification(isNotNull(runVerifications.compareJson))),
     // A Runner from before profile changes would run it as a verification with no checks, and report no change.
     input.readsProfileChanges === true ? undefined : not(isVerification(isNotNull(runVerifications.profileChangeJson))),
+    // A Runner from before release builds would run it as a verification with no checks, and report nothing of its tag.
+    input.readsReleaseBuilds === true ? undefined : not(isVerification(isNotNull(runVerifications.releaseBuildJson))),
     // A Runner from before commands would run it as a verification with no checks, and report no command.
     input.runsCommands === true ? undefined : not(isVerification(isNotNull(runVerifications.commandJson))),
     // Any Runner's claim ends a lost one, which would otherwise wait for another Runner of its architecture.
@@ -829,6 +840,7 @@ const workBesideProfile = [
   'versions',
   'compare',
   'profileChange',
+  'releaseBuild',
   'train',
   'command'
 ] as const satisfies readonly (keyof VerificationLaunch)[]
@@ -943,6 +955,15 @@ export const verificationsStore = ({
 
             if (misplaced !== undefined) return yield* new ApplicationError('step_refused', misplaced)
 
+            const build = taggedBuildOf(command)
+
+            const unreleased =
+              build === undefined
+                ? undefined
+                : yield* releaseBuildRefusal(tx, { repoBindingId, tag: build.tag, revision })
+
+            if (unreleased !== undefined) return yield* new ApplicationError('step_refused', unreleased)
+
             const manifest = yield* runManifest(tx, run)
             const declared = declaredSecrets(manifest)
             const undeclared = (command.secrets ?? []).filter(name => !declared.includes(name))
@@ -1011,6 +1032,7 @@ export const verificationsStore = ({
             launch.versions !== undefined ||
             launch.compare !== undefined ||
             launch.profileChange !== undefined ||
+            launch.releaseBuild !== undefined ||
             launch.train !== undefined
           ) {
             const verificationId = createId()
@@ -1040,6 +1062,7 @@ export const verificationsStore = ({
               ...(launch.versions === undefined ? undefined : { versionsJson: launch.versions }),
               ...(launch.compare === undefined ? undefined : { compareJson: launch.compare }),
               ...(launch.profileChange === undefined ? undefined : { profileChangeJson: launch.profileChange }),
+              ...(launch.releaseBuild === undefined ? undefined : { releaseBuildJson: launch.releaseBuild }),
               ...(launch.train === undefined ? undefined : { trainJson: launch.train })
             })
             yield* launchedDeploy(tx, verificationId, noticed)
@@ -1739,6 +1762,17 @@ export const verificationsStore = ({
             )
           }
 
+          const build = taggedBuildOf(verification.commandJson)
+
+          if (build !== undefined && result.status === 'exited' && result.exitCode === 0) {
+            const { buildDigests } = outcome.evidence
+
+            if (buildDigests === undefined)
+              return yield* new ApplicationError('evidence_missing', 'A build came back without the digests it pushed')
+
+            yield* keepBuildDigests(tx, verification, { ...build, digests: buildDigests }, now)
+          }
+
           return yield* settleCommand(tx, verification, result, now, true)
         }
 
@@ -1801,6 +1835,30 @@ export const verificationsStore = ({
             journalSuccess(profileChange),
             now
           )
+        }
+
+        if (verification.releaseBuildJson !== null) {
+          const { tagBuild } = outcome.evidence
+
+          if (tagBuild === undefined)
+            return yield* new ApplicationError(
+              'evidence_missing',
+              'A release build read came back without what the tag builds'
+            )
+
+          const read = yield* releaseBuildOf(
+            tx,
+            verification.repoBindingId,
+            verification.releaseBuildJson.tag,
+            tagBuild
+          )
+
+          yield* tx
+            .update(runVerifications)
+            .set({ status: 'completed', resultJson: read, completedAt: now, updatedAt: now })
+            .where(eq(runVerifications.id, verification.id))
+
+          return yield* settleDeferred(tx, verification.runId, verification.deferredName, journalSuccess(read), now)
         }
 
         if (verification.trainJson !== null) {

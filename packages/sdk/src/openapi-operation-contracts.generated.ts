@@ -12087,6 +12087,20 @@ true
 ],
 "additionalProperties": false
 },
+"releaseBuild": {
+"type": "object",
+"properties": {
+"tag": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
+}
+},
+"required": [
+"tag"
+],
+"additionalProperties": false
+},
 "train": {
 "type": "object",
 "properties": {
@@ -12168,6 +12182,11 @@ true
 },
 "emulate": {
 "type": "boolean"
+},
+"tag": {
+"type": "string",
+"minLength": 1,
+"maxLength": 240
 },
 "branch": {
 "type": "string",
@@ -13371,6 +13390,49 @@ true
 "additionalProperties": false
 }
 ]
+},
+"buildDigests": {
+"type": "object",
+"additionalProperties": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+},
+"propertyNames": {
+"type": "string",
+"pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+"maxLength": 520
+},
+"minProperties": 1,
+"maxProperties": 100
+},
+"tagBuild": {
+"type": "object",
+"properties": {
+"platforms": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"linux/amd64",
+"linux/arm64"
+]
+}
+},
+"configError": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+},
+"tagCommit": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+}
+},
+"required": [
+"platforms",
+"tagCommit"
+],
+"additionalProperties": false
 },
 "pushed": {
 "type": "string",
@@ -17359,6 +17421,49 @@ true
 "additionalProperties": false
 }
 ]
+},
+"buildDigests": {
+"type": "object",
+"additionalProperties": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+},
+"propertyNames": {
+"type": "string",
+"pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+"maxLength": 520
+},
+"minProperties": 1,
+"maxProperties": 100
+},
+"tagBuild": {
+"type": "object",
+"properties": {
+"platforms": {
+"type": "array",
+"items": {
+"type": "string",
+"enum": [
+"linux/amd64",
+"linux/arm64"
+]
+}
+},
+"configError": {
+"type": "string",
+"minLength": 1,
+"maxLength": 4000
+},
+"tagCommit": {
+"type": "string",
+"pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+}
+},
+"required": [
+"platforms",
+"tagCommit"
+],
+"additionalProperties": false
 },
 "pushed": {
 "type": "string",
@@ -42753,6 +42858,9 @@ false
 "profileChange": {
 "type": "boolean"
 },
+"releaseBuild": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -53292,6 +53400,9 @@ null
 "profileChange": {
 "type": "boolean"
 },
+"releaseBuild": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -54747,6 +54858,9 @@ null
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -59974,6 +60088,9 @@ true
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -71557,6 +71674,9 @@ true
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -93108,6 +93228,9 @@ false
 "profileChange": {
 "type": "boolean"
 },
+"releaseBuild": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -98832,6 +98955,9 @@ false
 "profileChange": {
 "type": "boolean"
 },
+"releaseBuild": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -99839,6 +99965,9 @@ false
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -107548,6 +107677,9 @@ true
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -118124,6 +118256,9 @@ null
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {
@@ -147862,6 +147997,9 @@ true
 "profileChange": {
 "type": "boolean"
 },
+"releaseBuild": {
+"type": "boolean"
+},
 "command": {
 "type": "boolean"
 },
@@ -149723,6 +149861,9 @@ null
 "type": "boolean"
 },
 "profileChange": {
+"type": "boolean"
+},
+"releaseBuild": {
 "type": "boolean"
 },
 "command": {

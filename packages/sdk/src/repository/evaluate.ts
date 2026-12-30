@@ -31,6 +31,8 @@ export { RepositoryConfigInvalid } from './errors'
 
 export { repositoryKeyPath, type RepositoryProfileSources, type ResolvedRepositoryConfig } from './extends'
 
+export { ExtendsFetchTries } from './extends'
+
 export { EvaluationTime, repositorySdkModule } from './sandbox'
 
 export { networkEntryKey, profilePlatform, repositoryAccessKey, type RepositoryNetworkEntry } from './schema'
