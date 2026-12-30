@@ -4295,6 +4295,23 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 ],
 "additionalProperties": false
 },
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -4878,6 +4895,23 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "scriptTag",
 "files",
 "adminsReadIt"
+],
+"additionalProperties": false
+},
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
 ],
 "additionalProperties": false
 },
@@ -60381,6 +60415,11 @@ null
 "minLength": 1,
 "maxLength": 500
 },
+"requestedHost": {
+"type": "string",
+"minLength": 1,
+"maxLength": 500
+},
 "runId": {
 "type": "string",
 "minLength": 1
@@ -67215,6 +67254,23 @@ false
 "scriptTag",
 "files",
 "adminsReadIt"
+],
+"additionalProperties": false
+},
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
 ],
 "additionalProperties": false
 },
@@ -76850,6 +76906,23 @@ false
 "scriptTag",
 "files",
 "adminsReadIt"
+],
+"additionalProperties": false
+},
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
 ],
 "additionalProperties": false
 },
@@ -92932,6 +93005,23 @@ null
 "scriptTag",
 "files",
 "adminsReadIt"
+],
+"additionalProperties": false
+},
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
 ],
 "additionalProperties": false
 },
@@ -124180,6 +124270,23 @@ false
 ],
 "additionalProperties": false
 },
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -126016,6 +126123,23 @@ false
 "scriptTag",
 "files",
 "adminsReadIt"
+],
+"additionalProperties": false
+},
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
 ],
 "additionalProperties": false
 },
@@ -127858,6 +127982,23 @@ false
 ],
 "additionalProperties": false
 },
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -129697,6 +129838,23 @@ false
 ],
 "additionalProperties": false
 },
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -131304,6 +131462,23 @@ false
 "scriptTag",
 "files",
 "adminsReadIt"
+],
+"additionalProperties": false
+},
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
 ],
 "additionalProperties": false
 },
@@ -134086,6 +134261,23 @@ false
 ],
 "additionalProperties": false
 },
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
+],
+"additionalProperties": false
+},
 "humanOnly": {
 "type": "boolean"
 },
@@ -134640,6 +134832,23 @@ false
 "scriptTag",
 "files",
 "adminsReadIt"
+],
+"additionalProperties": false
+},
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
 ],
 "additionalProperties": false
 },
@@ -153738,6 +153947,23 @@ false
 "scriptTag",
 "files",
 "adminsReadIt"
+],
+"additionalProperties": false
+},
+"networkHost": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"maxLength": 260,
+"pattern": "^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+|\\\\*\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+},
+"reason": {
+"type": "string"
+}
+},
+"required": [
+"host"
 ],
 "additionalProperties": false
 },

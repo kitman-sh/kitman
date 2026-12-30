@@ -18,6 +18,7 @@ const row: typeof questions.$inferSelect = {
   approvesDeployId: null,
   refusedPush: null,
   networkHost: null,
+  networkHostReason: null,
   networkHostStepAttemptIdsJson: null,
   heldVerificationId: null,
   approvesDeployFilesJson: null,
@@ -83,6 +84,17 @@ test('gives the recommendation and option descriptions, masking credentials in t
   expect(question.optionDescriptions?.['Replace it']).toContain('Rotate')
   expect(question.optionDescriptions?.['Replace it']).not.toContain('glpat-abcdefghijklmnop')
   expect(question.informationOnly).toBeUndefined()
+})
+
+test('gives the host an agent asked for with its reason, masking credentials in it, and without one it never stored', () => {
+  const asked = { ...row, networkHost: 'docs.example.com' }
+
+  expect(questionFromRow({ ...asked, networkHostReason: 'Its docs need token=abc123 to read.' }).networkHost).toEqual({
+    host: 'docs.example.com',
+    reason: expect.not.stringContaining('abc123')
+  })
+  expect(questionFromRow(asked).networkHost).toEqual({ host: 'docs.example.com' })
+  expect(questionFromRow(row).networkHost).toBeUndefined()
 })
 
 test('leaves a Question that names a secret reference readable', () => {

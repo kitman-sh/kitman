@@ -198,6 +198,38 @@ export const NetworkHostRequest = Schema.Struct({
 
 export type NetworkHostRequest = (typeof NetworkHostRequest)['Type']
 
+/** How far a person's answer to an agent's ask for a host reaches, the smallest first. */
+export const networkHostReaches = [
+  { level: 'run', answer: 'This Run', touches: 'Until it settles, for it and its Child Runs.' },
+  {
+    level: 'team',
+    answer: 'This Team',
+    touches: "For all the Team's agent Steps and checks, until someone removes it.",
+    takes: 'Takes a member of the Team, or a Workspace owner or admin.'
+  },
+  {
+    level: 'workspace',
+    answer: 'This Workspace',
+    touches: "For all the Workspace's agent Steps and checks, until someone removes it.",
+    takes: 'Takes a Workspace owner or admin.'
+  }
+] as const satisfies readonly {
+  readonly level: 'run' | 'team' | 'workspace'
+  readonly answer: string
+  readonly touches: string
+  /** Who may give it, of those who may answer the Run's Questions; all of them when left out. */
+  readonly takes?: string
+}[]
+
+export type NetworkHostReach = (typeof networkHostReaches)[number]
+
+export const refuseNetworkHost = 'Refuse'
+
+/** The host a Question asks a person to allow, with the reason of the agent that asked, in its own words. */
+export const NetworkHostQuestion = Schema.Struct({ host: NetworkHost, reason: Schema.optionalKey(Schema.String) })
+
+export type NetworkHostQuestion = (typeof NetworkHostQuestion)['Type']
+
 /** What an agent's ask for a host comes to, told at once. */
 export const NetworkHostRequested = Schema.Union([
   Schema.Struct({
