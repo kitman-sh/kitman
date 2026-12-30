@@ -1,5 +1,5 @@
 import type { ReadQuestion, ReviewQueueItem } from '@kitman/core'
-import { planReviewDecision } from '@kitman/core/plan-review'
+import { planReviewNotes } from '@kitman/core/plan-review'
 import { Answer } from '@kitman/core/question-answer'
 import { LiveEventTypes } from '@kitman/core/browser'
 import { describe, expect, test } from 'vitest'
@@ -110,13 +110,19 @@ describe('reviewActions', () => {
         question: question({
           stepKey,
           freeText: false,
-          answerSchema: planReviewDecision(2),
-          recommended: '{"approve":true}'
+          answerSchema: planReviewNotes(2),
+          decision: {
+            options: [
+              { id: 'approve', label: 'Approve', action: 'Approve plan', consequence: 'Approves this revision.' },
+              { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes.' }
+            ],
+            recommendation: { option: 'approve', why: 'Looks good.' }
+          }
         })
       })
 
       expect(reviewActions(revision)).toEqual({
-        approve: { label: 'Approve plan', enabled: true, answer: '{"approve":true}' },
+        approve: { label: 'Approve plan', enabled: true, answer: 'approve' },
         changes: { label: 'Request changes', enabled: false, reason: 'Comment on the plan on its Run page' },
         open: { to: '/runs/run-1?tab=plan', external: false }
       })

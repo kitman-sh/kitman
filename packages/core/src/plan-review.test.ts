@@ -1,32 +1,42 @@
 import { describe, expect, test } from 'vitest'
-import { answerProblem } from './question-answer'
+import * as Schema from 'effect/Schema'
+import { answerProblem, answerValue } from './question-answer'
+import * as planReviewModule from './plan-review'
 import {
-  PlanApproval,
+  PlanReview,
   PlanReviewAnswerLimit,
-  planDecisionAnswer,
-  planReviewDecision,
   planQuotePlace,
   planReviewAnswer,
+  planReviewNotes,
+  planReviewNotesAnswer,
   PlanReviewQuoteLimit,
   planReviewSummary,
-  readPlanDecision,
   readPlanReview,
-  type PlanReview
+  type PlanReviewNotes
 } from './plan-review'
 
-const sentReview = (answer: string): PlanReview => {
-  const decision = readPlanDecision(answer)
+const LegacyReviewAnswer = Schema.Struct({ planReview: PlanReview })
 
-  if (decision === undefined || 'approve' in decision) throw new Error(`not a review: ${answer}`)
+const decodeLegacyReview = Schema.decodeUnknownSync(Schema.fromJsonString(LegacyReviewAnswer))
 
-  return decision.planReview
-}
+const sentReview = (answer: string): PlanReview => decodeLegacyReview(answer).planReview
+
+const decodeNotes = (answer: string, revision: number): PlanReviewNotes | undefined =>
+  // SAFETY: `answerValue` gives only a value the notes schema takes, which `PlanReviewNotes` types.
+  answerValue(planReviewNotes(revision), answer)?.value as PlanReviewNotes | undefined
 
 const markdown = '# Single sign-on\n\nAdmins **sign in** with SSO.\n\n- [ ] Admins sign out\n\n### api: Build api'
 
 const placed = { id: 'c1', quote: 'Admins', body: 'Members too.', start: 14, end: 20, from: 18, to: 24, line: 3 }
 
 describe('plan review answers', () => {
+  test('readPlanDecision is removed from plan-review exports', () => {
+    expect('readPlanDecision' in planReviewModule).toBe(false)
+    expect('planReviewDecision' in planReviewModule).toBe(false)
+    expect('PlanApproval' in planReviewModule).toBe(false)
+    expect('planDecisionAnswer' in planReviewModule).toBe(false)
+  })
+
   test('a review read back from its answer takes each quote and line from the revision it answers', () => {
     const answer = planReviewAnswer({ revision: 2, comments: [placed] })
 
@@ -46,34 +56,39 @@ describe('plan review answers', () => {
     })
   })
 
-  test('words, an approval in words and a review with no comments are not decisions', () => {
-    for (const words of ['Split the web ticket in two', 'approve', 'lgtm', 'Approve plan'])
-      expect(readPlanDecision(words)).toBeUndefined()
+  test("the review Question's notes schema takes request_changes notes for its own revision and refuses words or empty notes", () => {
+    const schema = planReviewNotes(1)
 
-    expect(readPlanDecision(planReviewAnswer({ revision: 2, comments: [] }))).toBeUndefined()
-  })
+    const notesAnswer = JSON.stringify({
+      decision: 'request_changes',
+      revision: 1,
+      notes: [{ ticket: 'api', note: 'Members too.' }]
+    })
 
-  test("the review Question's schema takes one decision about its own revision and refuses words, naming what it takes", () => {
-    const schema = planReviewDecision(1)
-    const review = { revision: 1, comments: [{ id: 'c1', body: 'Members too.' }] }
-
-    expect(answerProblem(schema, planDecisionAnswer(PlanApproval))).toBeUndefined()
-    expect(answerProblem(schema, planReviewAnswer({ revision: 1, comments: [placed] }))).toBeUndefined()
-    expect(answerProblem(schema, planReviewAnswer({ revision: 1, comments: [] }))).toBeDefined()
-    expect(answerProblem(schema, planReviewAnswer({ revision: 2, comments: [placed] }))).toBeDefined()
-    expect(answerProblem(schema, JSON.stringify({ approve: true, planReview: review }))).toBeDefined()
-    expect(answerProblem(schema, JSON.stringify({ approve: true, unattended: true }))).toBeDefined()
-    expect(answerProblem(schema, '{"approve":false}')).toBeDefined()
-    expect(answerProblem(schema, 'lgtm')).toContain('It accepts {"approve":true} to approve the plan')
-    expect(readPlanDecision(planDecisionAnswer(PlanApproval), 1)).toEqual({ approve: true })
-    expect(readPlanDecision(planReviewAnswer(review), 2)).toBeUndefined()
+    expect(answerProblem(schema, notesAnswer)).toBeUndefined()
+    expect(decodeNotes(notesAnswer, 1)).toEqual({
+      decision: 'request_changes',
+      revision: 1,
+      notes: [{ ticket: 'api', note: 'Members too.' }]
+    })
+    expect(answerProblem(schema, planReviewNotesAnswer({ revision: 1, comments: [placed] }))).toBeUndefined()
+    expect(answerProblem(schema, JSON.stringify({ decision: 'request_changes', revision: 1, notes: [] }))).toBeDefined()
+    expect(answerProblem(schema, planReviewNotesAnswer({ revision: 2, comments: [placed] }))).toBeDefined()
+    expect(answerProblem(schema, '{"approve":true}')).toBeDefined()
+    expect(answerProblem(schema, 'approve')).toBeDefined()
+    expect(answerProblem(schema, 'lgtm')).toContain('It accepts {"decision":"request_changes"')
+    expect(decodeNotes(planReviewNotesAnswer({ revision: 1, comments: [placed] }), 2)).toBeUndefined()
   })
 
   test('a decision reads in words where a Run shows the answer, and other answers as themselves', () => {
+    expect(planReviewSummary('approve')).toBe('Approved the plan')
+    expect(planReviewSummary(planReviewNotesAnswer({ revision: 2, comments: [placed] }))).toBe(
+      'Requested changes to revision 2: 1 note'
+    )
     expect(planReviewSummary(planReviewAnswer({ revision: 2, comments: [placed] }))).toBe(
       'Requested changes to revision 2: 1 comment'
     )
-    expect(planReviewSummary(planDecisionAnswer(PlanApproval))).toBe('Approved the plan')
+    expect(planReviewSummary('{"approve":true}')).toBe('Approved the plan')
     expect(planReviewSummary('Add a web ticket')).toBeUndefined()
   })
 
@@ -95,6 +110,7 @@ describe('plan review answers', () => {
       to: 1500
     }))
 
+    expect(planReviewNotesAnswer({ revision: 1, comments }).length).toBeLessThan(PlanReviewAnswerLimit)
     expect(planReviewAnswer({ revision: 1, comments }).length).toBeLessThan(PlanReviewAnswerLimit)
   })
 })

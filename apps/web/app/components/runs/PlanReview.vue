@@ -4,6 +4,7 @@ import type { ReadQuestion, RunArtifact } from '@kitman/core'
 import {
   planQuotePlace,
   planReviewAnswer,
+  planReviewNotesAnswer,
   PlanReviewComment,
   type PlanReview
 } from '@kitman/core/plan-review'
@@ -110,7 +111,9 @@ const review = computed<PlanReview>(() => ({
   comments: [...drafts.value, ...(overall.value.trim() === '' ? [] : [{ id: 'overall', body: overall.value.trim() }])]
 }))
 
-const fits = computed(() => reviewFits(review.value))
+const fits = computed(() =>
+  reviewFits(review.value, state.value.kind === 'reviewing' ? state.value.question : undefined)
+)
 
 const doc = useTemplateRef<HTMLElement>('doc')
 
@@ -231,7 +234,16 @@ async function answer(value: string) {
   }
 }
 
-const requestChanges = () => (review.value.comments.length === 0 || !fits.value ? undefined : answer(planReviewAnswer(review.value)))
+const requestChanges = () => {
+  if (state.value.kind !== 'reviewing' || review.value.comments.length === 0 || !fits.value) return
+
+  const encoded =
+    state.value.question.decision !== undefined
+      ? planReviewNotesAnswer(review.value)
+      : planReviewAnswer(review.value)
+
+  return answer(encoded)
+}
 
 const approve = () => (state.value.kind === 'reviewing' ? answer(planApprovalAnswer(state.value.question)) : undefined)
 

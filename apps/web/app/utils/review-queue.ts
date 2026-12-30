@@ -82,12 +82,15 @@ const questionActions = (item: ReviewQueueItem): Pick<ReviewActions, 'approve' |
   const view = questionView(item.question)
   const recommended = view.preselected ?? view.suggestion
 
-  const refines = item.kind === 'plan' && view.options.some(option => option.answer === refine)
+  const refineOption =
+    item.kind === 'plan'
+      ? view.options.find(option => option.answer === 'refine' || option.answer === refine)
+      : undefined
 
   const reviewsPlan =
     item.kind === 'plan' &&
     reviewedRevision(item.question.stepKey) !== undefined &&
-    item.question.answerSchema !== undefined
+    (item.question.decision !== undefined || item.question.answerSchema !== undefined)
 
   return {
     approve:
@@ -104,13 +107,14 @@ const questionActions = (item: ReviewQueueItem): Pick<ReviewActions, 'approve' |
             enabled: true,
             answer: recommended
           },
-    changes: refines
-      ? { label: refine, enabled: true, answer: refine }
-      : reviewsPlan
-        ? { label: 'Request changes', enabled: false, reason: 'Comment on the plan on its Run page' }
-        : view.freeText
-          ? { label: view.accepts === undefined ? 'Answer in your own words' : 'Answer in JSON', enabled: true }
-          : { label: 'Request changes', enabled: false, reason: 'This Question takes only its options' }
+    changes:
+      refineOption !== undefined
+        ? { label: refine, enabled: true, answer: refineOption.answer }
+        : reviewsPlan
+          ? { label: 'Request changes', enabled: false, reason: 'Comment on the plan on its Run page' }
+          : view.freeText
+            ? { label: view.accepts === undefined ? 'Answer in your own words' : 'Answer in JSON', enabled: true }
+            : { label: 'Request changes', enabled: false, reason: 'This Question takes only its options' }
   }
 }
 

@@ -610,16 +610,15 @@ export { Answer, type AnswerOf, type AnswerSchemaOf } from '@kitman/core/questio
 
 export {
   PlanAddressed,
-  PlanApproval,
   PlanDeclined,
   PlanReview,
   PlanReviewComment,
-  planReviewDecision,
-  type PlanReviewDecision,
-  planDecisionAnswer,
+  type PlanReviewNote,
+  planReviewNotes,
+  type PlanReviewNotes,
+  planReviewNotesAnswer,
   planQuotePlace,
   planReviewAnswer,
-  readPlanDecision,
   readPlanReview
 } from '@kitman/core/plan-review'
 

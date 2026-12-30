@@ -1,5 +1,6 @@
 import {
   agent,
+  Answer,
   artifact,
   ask,
   askingNobody,
@@ -23,9 +24,9 @@ import {
   leftForPickup,
   mergeChangeRequest,
   PlanAddressed,
-  PlanApproval,
   PlanDeclined,
-  planReviewDecision,
+  planReviewNotes,
+  type PlanReviewNotes,
   type PlanReview,
   readPlanReview,
   runArtifact,
@@ -45,6 +46,7 @@ import { Activity, DurableDeferred } from 'effect/workflow'
 import { reviewer } from './agents'
 import build from './build'
 import { isNothingToDo } from './build-schemas'
+import { decisionTable } from './decision-table'
 import {
   DeclinedConcern,
   firstConcerns,
@@ -218,21 +220,82 @@ const Output = Schema.Struct({
   })
 })
 
-const menu = ['Implement now', 'File as Tasks', 'Refine', 'Finish'] as const
+type Choice = 'implement_now' | 'file_as_tasks' | 'refine' | 'finish'
 
-type Choice = (typeof menu)[number]
+const menuChoices: readonly {
+  readonly id: Choice
+  readonly label: string
+  readonly consequence: string
+  readonly action?: string
+}[] = [
+  {
+    id: 'implement_now',
+    label: 'Implement now',
+    action: 'Implement now',
+    consequence: 'Builds the tickets in dependency order and delivers them.'
+  },
+  {
+    id: 'file_as_tasks',
+    label: 'File as Tasks',
+    action: 'File as Tasks',
+    consequence: 'Makes a Task of each ticket, to build later.'
+  },
+  {
+    id: 'refine',
+    label: 'Refine',
+    consequence: 'You say what to change and the planner rewrites it.'
+  },
+  {
+    id: 'finish',
+    label: 'Finish',
+    action: 'Finish',
+    consequence: 'Ends the Run with the plan as it is.'
+  }
+]
 
 /** Menu rounds before the plan is filed as Tasks for a person to pick up. */
 const maxRounds = 6
 
-const menuDescriptions: Record<Choice, string> = {
-  'Implement now': 'Builds the tickets in dependency order and delivers them.',
-  'File as Tasks': 'Makes a Task of each ticket, to build later.',
-  Refine: 'You say what to change and the planner rewrites it.',
-  Finish: 'Ends the Run with the plan as it is.'
-}
+const RefineWords = Answer.describe(
+  Answer.struct({ words: Answer.string({ minLength: 1 }) }),
+  '{"words":"<what should change in the plan>"}'
+)
 
-const onFailure = ['Retry with a steer', 'Skip it and its dependents', 'Stop here'] as const
+const SteerWords = Answer.describe(
+  Answer.struct({ words: Answer.string({ minLength: 1 }) }),
+  '{"words":"<what the retry should do differently>"}'
+)
+
+const notesToReview = (request: PlanReviewNotes): PlanReview => ({
+  revision: request.revision,
+  comments: request.notes.map((entry, index) => ({
+    id: entry.id ?? `n${index + 1}`,
+    body: entry.ticket === undefined ? entry.note : `[${entry.ticket}] ${entry.note}`,
+    ...(entry.quote === undefined ? undefined : { quote: entry.quote }),
+    ...(entry.line === undefined ? undefined : { line: entry.line }),
+    ...(entry.start === undefined ? undefined : { start: entry.start }),
+    ...(entry.end === undefined ? undefined : { end: entry.end }),
+    ...(entry.from === undefined ? undefined : { from: entry.from }),
+    ...(entry.to === undefined ? undefined : { to: entry.to })
+  }))
+})
+
+const ticketsTable = (tickets: readonly PlanTicket[]) =>
+  decisionTable(
+    ['key', 'title', 'domain', 'blockers'],
+    tickets.map(ticket => [
+      ticket.key,
+      ticket.title,
+      ticket.domain ?? '—',
+      ticket.blockedBy.length === 0 ? '—' : ticket.blockedBy.join(', ')
+    ])
+  )
+
+const concernsTable = (disputed: readonly DisputedConcern[]) =>
+  decisionTable(
+    ['Ticket', 'Concern', 'Criterion', 'Declined'],
+    disputed.map(entry => [entry.ticket ?? 'Whole plan', entry.concern, entry.criterion ?? '—', entry.declined ?? '—'])
+  )
 
 const ticketRules = [
   'Each ticket is one Build: a vertical slice an agent can implement, review and deliver as one ChangeRequest. Give it a short unique key, and list in blockedBy the keys of the tickets whose code it needs; tickets never block each other in a cycle. Set repoBindingId only when it changes another repository than the plan, keep one repository per ticket, and no cycle across repositories. Set outcome to the kind of change: feature, bug, refactor, docs, migration, investigation or performance.',
@@ -534,9 +597,11 @@ export const planReviewed = step('planReviewed', {
         disputed.flatMap(entry => (entry.criterion === undefined ? [] : [entry.ticket ?? '']))
       ).size
 
-      const { answer: decision, by } = yield* ask('review', {
-        prompt: [
-          `Review revision ${revision} of the plan "${plan.title}": approve it, or request changes by commenting on what should change.`,
+      const isHumanOnly = otherPromises > 0 || disputed.length > 0
+
+      const decision = yield* ask('review', {
+        question: [
+          `Review revision ${revision} of the plan "${plan.title}": approve it, or request changes by noting what should change.`,
           ...(disputed.length === 0
             ? []
             : [
@@ -549,21 +614,51 @@ export const planReviewed = step('planReviewed', {
                 `The plan reviewer holds that ${otherPromises} ticket(s) have an acceptance criterion of another promise, so nobody's silence approves this revision.`
               ])
         ].join(' '),
-        answer: planReviewDecision(revision),
-        recommended: PlanApproval,
-        recommendationReason: 'Approve it once the plan reads right; until then the Run waits for you.',
-        ...(otherPromises > 0 || disputed.length > 0
-          ? { default: null }
+        body: [ticketsTable(plan.tickets), ...(disputed.length === 0 ? [] : [concernsTable(disputed)])],
+        options: [
+          {
+            id: 'approve',
+            label: 'Approve',
+            action: 'Approve plan',
+            consequence: 'Approves this revision and moves on to build or file its tickets.'
+          },
+          {
+            id: 'request_changes',
+            label: 'Request changes',
+            consequence: 'Sends your notes back to the planner to write the next revision and review it again.'
+          }
+        ],
+        answer: planReviewNotes(revision),
+        recommendation: {
+          option: 'approve',
+          why: 'Approve it once the plan reads right; until then the Run waits for you.'
+        },
+        ...(isHumanOnly
+          ? { humanOnly: true, unanswered: { waits: true } }
           : {
-              ...(implement ? { default: PlanApproval, timeout: '1 hour' } : { default: null }),
-              unattendedAuto: PlanApproval
+              unanswered: implement ? { applies: 'approve', on: '1 hour' } : { waits: true },
+              unattendedAuto: 'approve'
             })
       })
 
-      if ('approve' in decision)
-        return new PlanApproved({ revision, reviewed: disputed.length === 0 || by === 'person' })
+      if (decision === 'approve') return new PlanApproved({ revision, reviewed: true })
 
-      const review = readPlanReview(decision.planReview, documentText(plan, disputed))
+      const request =
+        decision === 'request_changes'
+          ? yield* ask('review-notes', {
+              question: `What should change in revision ${revision} of "${plan.title}"?`,
+              body: [ticketsTable(plan.tickets), ...(disputed.length === 0 ? [] : [concernsTable(disputed)])],
+              answer: planReviewNotes(revision),
+              recommendation: {
+                informationOnly: true,
+                why: 'You chose to request changes, so only you know which tickets or sections to revise.'
+              },
+              humanOnly: true,
+              unanswered: { waits: true }
+            })
+          : decision
+
+      const review = readPlanReview(notesToReview(request), documentText(plan, disputed))
 
       const revised = yield* planner('revise-plan', {
         prompt: revisePrompt(documentText(plan, disputed), review),
@@ -612,32 +707,33 @@ export const chosen = step('chosen', {
   success: Schema.Union([ImplementNow, FileAsTasks, Refine, Finish]),
   run: ({ title, filed: isFiled, implement, disputed = false }) =>
     Effect.gen(function* () {
-      const options = menu.filter(option => !(option === 'File as Tasks' && isFiled))
+      const options = menuChoices.filter(option => !(option.id === 'file_as_tasks' && isFiled))
 
-      const fallback: Choice = implement && !disputed ? 'Implement now' : isFiled ? 'Finish' : 'File as Tasks'
+      const fallback: Choice = implement && !disputed ? 'implement_now' : isFiled ? 'finish' : 'file_as_tasks'
 
       const answer = yield* ask('next', {
-        prompt: `What next for the plan "${title}"?`,
-        options: options.map(option => ({ value: option, description: menuDescriptions[option] })),
-        recommended: fallback,
-        recommendationReason:
-          fallback === 'Implement now'
-            ? 'You asked for the plan to be implemented.'
-            : fallback === 'Finish'
-              ? 'The plan is filed as Tasks, so nothing is lost by finishing.'
-              : 'Filing keeps the plan as Tasks a person or a Build can pick up later.',
-        default: fallback,
-        timeout: '1 hour'
+        question: `What next for the plan "${title}"?`,
+        options,
+        recommendation: {
+          option: fallback,
+          why:
+            fallback === 'implement_now'
+              ? 'You asked for the plan to be implemented.'
+              : fallback === 'finish'
+                ? 'The plan is filed as Tasks, so nothing is lost by finishing.'
+                : 'Filing keeps the plan as Tasks a person or a Build can pick up later.'
+        },
+        unanswered: { applies: fallback, on: '1 hour' }
       })
 
       switch (answer) {
-        case 'Implement now':
+        case 'implement_now':
           return new ImplementNow({})
-        case 'File as Tasks':
+        case 'file_as_tasks':
           return new FileAsTasks({})
-        case 'Refine':
+        case 'refine':
           return new Refine({})
-        case 'Finish':
+        case 'finish':
           return new Finish({})
       }
     })
@@ -646,28 +742,43 @@ export const chosen = step('chosen', {
 export const refined = step('refined', {
   payload: { draft: Drafted },
   success: Drafted,
-  run: ({ draft: { plan, revision, disputed, asked } }) =>
+  run: ({ draft }) =>
     Effect.gen(function* () {
-      const words = yield* ask('refine', {
-        prompt: 'What should change in the plan?',
-        freeText: true,
-        informationOnly: true,
-        recommendationReason: 'You chose to refine it, so only you know what should change.'
+      const { plan, revision, disputed, asked } = draft
+
+      const answer = yield* ask('refine', {
+        question: 'What should change in the plan?',
+        body: [ticketsTable(plan.tickets), ...(disputed.length === 0 ? [] : [concernsTable(disputed)])],
+        options: [
+          {
+            id: 'keep_plan',
+            label: 'Keep plan as is',
+            consequence: 'Leaves the current revision unchanged and returns to the menu.'
+          }
+        ],
+        answer: RefineWords,
+        recommendation: {
+          option: 'keep_plan',
+          why: 'You chose to refine it, so only you know what should change.'
+        },
+        unanswered: { waits: true }
       })
 
+      if (answer === 'keep_plan') return draft
+
       const changed = yield* planner('refine-plan', {
-        prompt: refinePrompt(documentText(plan, disputed), words.text),
+        prompt: refinePrompt(documentText(plan, disputed), answer.words),
         output: Plan
       })
 
-      const askedNow = [...asked, words.text]
+      const askedNow = [...asked, answer.words]
       const after = yield* checked({ plan: changed }, askedNow)
 
       yield* storePlan(after, revision + 1)
       yield* artifact('changes', {
         kind: 'plan_changes',
         title: `Revision ${revision + 1} of ${after.plan.title}`,
-        text: changelog(plan, after.plan, words.text)
+        text: changelog(plan, after.plan, answer.words)
       })
 
       return new Drafted({
@@ -859,23 +970,44 @@ export const buildTried = step('buildTried', {
 
       if (notRun.length > 0) {
         const unverified = yield* ask('unverified', {
-          prompt: `Verify never ran some tests of the ChangeRequest for ${ticket.key} (${built.changeRequest.url}):\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge it once they pass by hand, or skip it and the tickets it blocks?`,
-          options: [
-            { value: 'Skip', description: 'Leaves it and the tickets it blocks unmerged.' },
-            { value: 'Merge', description: 'Merges it into the integration branch, for when the tests pass by hand.' }
+          question: `Verify never ran some tests of the ChangeRequest for ${ticket.key} (${built.changeRequest.url}). Merge it once they pass by hand, or skip it and the tickets it blocks?`,
+          body: [
+            decisionTable(
+              ['Not run'],
+              notRun.map(item => [item])
+            )
           ],
-          recommended: 'Skip',
-          recommendationReason: 'Nobody has seen these tests pass, so merging would land them as if they had.',
-          default: 'Skip',
-          timeout: '1 day'
+          options: [
+            {
+              id: 'skip',
+              label: 'Skip',
+              action: 'Skip ticket',
+              consequence: 'Leaves it and the tickets it blocks unmerged.'
+            },
+            {
+              id: 'merge',
+              label: 'Merge',
+              action: 'Merge unverified',
+              consequence: 'Merges it into the integration branch, for when the tests pass by hand.'
+            }
+          ],
+          recommendation: {
+            option: 'skip',
+            why: 'Nobody has seen these tests pass, so merging would land them as if they had.'
+          },
+          unanswered: { applies: 'skip', on: '1 day' }
         })
 
-        if (unverified === 'Skip')
-          return new Skipped({
-            repoBindingId: head.repoBindingId,
-            changeRequest: built.changeRequest,
-            reason: 'Verify never ran some of its tests'
-          })
+        switch (unverified) {
+          case 'skip':
+            return new Skipped({
+              repoBindingId: head.repoBindingId,
+              changeRequest: built.changeRequest,
+              reason: 'Verify never ran some of its tests'
+            })
+          case 'merge':
+            break
+        }
       }
 
       return new Built({
@@ -891,11 +1023,18 @@ export class MergeAgain extends Schema.TaggedClass<MergeAgain>()('MergeAgain', {
 export class Rebuild extends Schema.TaggedClass<Rebuild>()('Rebuild', {}) {}
 
 const rebuild = {
-  value: 'Rebuild on the integration branch',
-  description: 'Builds the ticket again from the branch as it is now.'
+  id: 'rebuild',
+  label: 'Rebuild on the integration branch',
+  action: 'Rebuild',
+  consequence: 'Builds the ticket again from the branch as it is now.'
 } as const
 
-const skip = { value: 'Skip', description: 'Leaves it and the tickets it blocks undelivered.' } as const
+const skip = {
+  id: 'skip',
+  label: 'Skip',
+  action: 'Skip ticket',
+  consequence: 'Leaves it and the tickets it blocks undelivered.'
+} as const
 
 /** Conductor ended without merging it, or could not start. */
 export class NotCaughtUp extends Schema.TaggedClass<NotCaughtUp>()('NotCaughtUp', { reason: Schema.String }) {}
@@ -1075,26 +1214,43 @@ export const mergeTried = step('mergeTried', {
 
       if (merged.status === 'conflict' && merged.reason === 'not_ready') {
         const settled = yield* ask('conflict', {
-          prompt: `${request} cannot merge into ${head.branch} yet: the forge holds it back, as for approvals, unresolved discussions, a draft or a pipeline that must pass first. Merge it again once that is settled, rebuild ${ticketKey} on the integration branch as it is now, or skip it and the tickets it blocks?`,
+          question: `${request} cannot merge into ${head.branch} yet: the forge holds it back, as for approvals, unresolved discussions, a draft or a pipeline that must pass first. Merge it again once that is settled, rebuild ${ticketKey} on the integration branch as it is now, or skip it and the tickets it blocks?`,
+          body: [
+            decisionTable(
+              ['Field', 'Value'],
+              [
+                ['Ticket', ticketKey],
+                ['Target branch', head.branch],
+                ['ChangeRequest', open.url],
+                ['Reason', 'Held back by the forge']
+              ]
+            )
+          ],
           options: [
             {
-              value: 'Merge again',
-              description: 'Tries the merge again, for once whatever holds it back is settled.'
+              id: 'merge_again',
+              label: 'Merge again',
+              action: 'Merge again',
+              consequence: 'Tries the merge again, for once whatever holds it back is settled.'
             },
             rebuild,
             skip
           ],
-          recommended: 'Merge again',
-          recommendationReason:
-            'Nothing conflicts, so a rebuild meets the same hold, and skipping also drops every ticket it blocks.',
-          ...(held < heldRetries ? { default: 'Merge again', timeout: '1 hour' } : { default: null })
+          recommendation: {
+            option: 'merge_again',
+            why: 'Nothing conflicts, so a rebuild meets the same hold, and skipping also drops every ticket it blocks.'
+          },
+          unanswered: held < heldRetries ? { applies: 'merge_again', on: '1 hour' } : { waits: true }
         })
 
-        if (settled === 'Merge again') return new MergeAgain({})
-
-        if (settled === 'Rebuild on the integration branch') return new Rebuild({})
-
-        return new Failed({ ...delivery, reason: `The forge held it back from ${head.branch}` })
+        switch (settled) {
+          case 'merge_again':
+            return new MergeAgain({})
+          case 'rebuild':
+            return new Rebuild({})
+          case 'skip':
+            return new Failed({ ...delivery, reason: `The forge held it back from ${head.branch}` })
+        }
       }
 
       const behind = merged.status === 'conflict' && merged.reason === 'behind'
@@ -1113,20 +1269,35 @@ export const mergeTried = step('mergeTried', {
             : `is behind ${head.branch} and could not be caught up: ${caughtUp.reason}`
 
       const conflicting = yield* ask('conflict', {
-        prompt: `${request} ${refusal}. Rebuild ${ticketKey} on the integration branch as it is now, or skip it and the tickets it blocks?`,
+        question: `${request} ${refusal}. Rebuild ${ticketKey} on the integration branch as it is now, or skip it and the tickets it blocks?`,
+        body: [
+          decisionTable(
+            ['Field', 'Value'],
+            [
+              ['Ticket', ticketKey],
+              ['Target branch', head.branch],
+              ['ChangeRequest', open.url],
+              ['Reason', refusal]
+            ]
+          )
+        ],
         options: [rebuild, skip],
-        recommended: 'Rebuild on the integration branch',
-        recommendationReason:
-          'A rebuild on the current branch usually resolves a conflict, and skipping also drops every ticket it blocks.',
-        ...(rebuilt ? { default: null } : { default: 'Rebuild on the integration branch', timeout: '1 hour' })
+        recommendation: {
+          option: 'rebuild',
+          why: 'A rebuild on the current branch usually resolves a conflict, and skipping also drops every ticket it blocks.'
+        },
+        unanswered: rebuilt ? { waits: true } : { applies: 'rebuild', on: '1 hour' }
       })
 
-      if (conflicting === 'Rebuild on the integration branch') return new Rebuild({})
-
-      return new Failed({
-        ...delivery,
-        reason: `${behind ? 'It stayed behind' : 'It conflicted with'} ${head.branch}`
-      })
+      switch (conflicting) {
+        case 'rebuild':
+          return new Rebuild({})
+        case 'skip':
+          return new Failed({
+            ...delivery,
+            reason: `${behind ? 'It stayed behind' : 'It conflicted with'} ${head.branch}`
+          })
+      }
     })
 })
 
@@ -1204,29 +1375,74 @@ export class RetryFailed extends Schema.TaggedClass<RetryFailed>()('RetryFailed'
 /** A person's answer to a failed Build: retry it with a steer, skip it and its dependents, or stop. */
 const answered = (ticketKey: string, reason: string) =>
   Effect.gen(function* () {
+    const failureBody = [
+      decisionTable(
+        ['Field', 'Value'],
+        [
+          ['Ticket', ticketKey],
+          ['Failure', reason]
+        ]
+      )
+    ]
+
     const choice = yield* ask('failed', {
-      prompt: `The Build of ${ticketKey} failed: ${reason}. Retry it with a steer, skip it and the tickets it blocks, or stop here?`,
-      options: onFailure,
-      recommended: 'Retry with a steer',
-      recommendationReason:
-        'The reason it failed is above, so a steer can aim the retry at it; skipping also drops the tickets it blocks.',
-      default: 'Skip it and its dependents',
-      timeout: '1 hour'
+      question: `The Build of ${ticketKey} failed: ${reason}. Retry it with a steer, skip it and the tickets it blocks, or stop here?`,
+      body: failureBody,
+      options: [
+        {
+          id: 'retry_with_steer',
+          label: 'Retry with a steer',
+          action: 'Retry with steer',
+          consequence: 'Asks what to do differently and starts a new Build for this ticket.'
+        },
+        {
+          id: 'skip_and_dependents',
+          label: 'Skip it and its dependents',
+          action: 'Skip ticket',
+          consequence: 'Marks this ticket failed and skips every ticket it blocks.'
+        },
+        {
+          id: 'stop_here',
+          label: 'Stop here',
+          action: 'Stop plan',
+          consequence: 'Starts no more tickets and delivers what already merged.'
+        }
+      ],
+      recommendation: {
+        option: 'retry_with_steer',
+        why: 'The reason it failed is above, so a steer can aim the retry at it; skipping also drops the tickets it blocks.'
+      },
+      unanswered: { applies: 'skip_and_dependents', on: '1 hour' }
     })
 
-    if (choice === 'Skip it and its dependents') return new SkipIt({})
+    switch (choice) {
+      case 'skip_and_dependents':
+        return new SkipIt({})
+      case 'stop_here':
+        return new StopHere({})
+      case 'retry_with_steer': {
+        const words = yield* ask('steer', {
+          question: `What should the retry of ${ticketKey} do differently?`,
+          body: failureBody,
+          options: [
+            {
+              id: 'address_failure',
+              label: 'Address the failure',
+              action: 'Retry on failure',
+              consequence: 'Retries the Build pointing it directly at the failure reason above.'
+            }
+          ],
+          answer: SteerWords,
+          recommendation: {
+            option: 'address_failure',
+            why: 'Pointing the retry at the reason it failed is the least a steer should do.'
+          },
+          unanswered: { waits: true }
+        })
 
-    if (choice === 'Stop here') return new StopHere({})
-
-    const words = yield* ask('steer', {
-      prompt: `What should the retry of ${ticketKey} do differently?`,
-      freeText: true,
-      recommended: `Address the failure: ${reason}`,
-      recommendationReason: 'Pointing the retry at the reason it failed is the least a steer should do.',
-      default: null
-    })
-
-    return new Steer({ words: words.text })
+        return new Steer({ words: words === 'address_failure' ? `Address the failure: ${reason}` : words.words })
+      }
+    }
   })
 
 const settledRetry = (name: string, failed: typeof FailedBuild.Type) =>
@@ -1481,17 +1697,40 @@ export const branchRepaired = step('branchRepaired', {
 
       if (tried >= branchRepairs) {
         const next = yield* ask('broken', {
-          prompt: `${reason}, and ${tried} repairs did not mend it. Repair it again, or stop here?`,
-          options: [
-            { value: 'Repair it again', description: 'Builds another fix on the integration branch as it is now.' },
-            { value: 'Stop here', description: 'Builds no more tickets and delivers what merged, checks failing.' }
+          question: `${reason}, and ${tried} repairs did not mend it. Repair it again, or stop here?`,
+          body: [
+            decisionTable(
+              ['Check', 'Command', 'Failed tests'],
+              checks.map(check => [check.name, check.command, check.failedTests.slice(0, 20).join('; ') || '—'])
+            )
           ],
-          recommended: 'Repair it again',
-          recommendationReason: 'Every ticket still to come builds on this branch, and so on what is broken in it.',
-          default: null
+          options: [
+            {
+              id: 'repair_again',
+              label: 'Repair it again',
+              action: 'Repair again',
+              consequence: 'Builds another fix on the integration branch as it is now.'
+            },
+            {
+              id: 'stop_here',
+              label: 'Stop here',
+              action: 'Stop plan',
+              consequence: 'Builds no more tickets and delivers what merged, checks failing.'
+            }
+          ],
+          recommendation: {
+            option: 'repair_again',
+            why: 'Every ticket still to come builds on this branch, and so on what is broken in it.'
+          },
+          unanswered: { waits: true }
         })
 
-        if (next === 'Stop here') return new BranchBroken({ reason })
+        switch (next) {
+          case 'stop_here':
+            return new BranchBroken({ reason })
+          case 'repair_again':
+            break
+        }
       }
 
       // A repair that failed leaves the branch as it was, which its next check finds failing again.
@@ -2414,9 +2653,13 @@ export default defineLoop({
             asTasks = yield* filedAndHeld(held, draft, missionId, planReviewed)
             break
 
-          case 'Refine':
-            ;({ draft, reviewed: planReviewed } = yield* approvedDraft(yield* refined({ draft }), implement))
+          case 'Refine': {
+            const after = yield* refined({ draft })
+
+            if (after.revision !== draft.revision)
+              ({ draft, reviewed: planReviewed } = yield* approvedDraft(after, implement))
             break
+          }
 
           case 'Finish':
             yield* heldLeftForPickup(held, missionId)
