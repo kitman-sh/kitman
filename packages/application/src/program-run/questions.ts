@@ -2,7 +2,8 @@ import {
   answerProblem,
   createId,
   decodeAnswerSchema,
-  isLoopSafeText,
+  questionOptionsProblem,
+  questionTextProblem,
   type AnswerSchema,
   type AnswerSchemaJson,
   type EarlierAnswer,
@@ -645,8 +646,11 @@ const declaredAnswerProblem = (
   for (const [what, answer] of declared) {
     if (answer === undefined) continue
 
-    if (what !== 'recommended answer' && !isLoopSafeText(answer))
-      return `The ${what} is not text a Question's answer can be: too long, or holding a credential`
+    if (what !== 'recommended answer') {
+      const problem = questionTextProblem(answer, what)
+
+      if (problem !== undefined) return `The ${what} is refused: ${problem}`
+    }
 
     const problem = answerProblem(schema, answer)
 
@@ -715,6 +719,10 @@ export const questionsStore = ({ db, noticed, feedbackFiler, ...context }: Store
               'auto_not_offered',
               `The full-auto answer "${offeredAuto}" is not one of the options: ${question.options?.join(', ')}`
             )
+
+          const optionsRefusal = question.options === undefined ? undefined : questionOptionsProblem(question.options)
+
+          if (optionsRefusal !== undefined) return yield* declarationRefused(optionsRefusal)
 
           const answerSchema = yield* declaredSchema(question)
 
@@ -1445,6 +1453,10 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer, feedbackF
           takesTargetDate(question) ? `; or a new target date after ${question.pmTargetDate}, as YYYY-MM-DD` : ''
         }`
       )
+
+    const unsafe = questionTextProblem(answer.value, 'answer')
+
+    if (unsafe !== undefined) return yield* new ApplicationError('answer_not_accepted', `Answer refused: ${unsafe}`)
 
     const undecoded =
       question.answerSchemaJson === null ? undefined : answerProblem(question.answerSchemaJson, answer.value)

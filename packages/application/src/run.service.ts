@@ -14,6 +14,7 @@ import {
   type QuestionAdvice,
   type QuestionRecommendation,
   questionAdvice,
+  questionOptionsProblem,
   recommendationProblem,
   recommendedDefault,
   runFileReferences,
@@ -992,6 +993,11 @@ export const RunServiceLive = Layer.effect(
 
           if (refused !== undefined)
             return yield* new ApplicationError('question_needs_recommendation', `Question not asked. ${refused}`)
+
+          const optionsRefusal = input.options === undefined ? undefined : questionOptionsProblem(input.options)
+
+          if (optionsRefusal !== undefined)
+            return yield* new ApplicationError('question_declaration_invalid', `Question not asked. ${optionsRefusal}`)
 
           const splitRefusal =
             input.split === undefined ? undefined : splitEntriesProblem(input.split, input.options, input.freeText)

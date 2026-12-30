@@ -231,6 +231,27 @@ describe('StepAttempt questions route', () => {
       expect({ status, body: decodeJsonStringSync(body) }).toEqual({ status: 200, body: answered })
     })
   )
+
+  it.effect('does not refuse an already-stored answer or default when the agent reads its Question', () =>
+    Effect.gen(function* () {
+      const legacy = 'https://example.com/callback?token=legacy123'
+
+      const answered: Question = {
+        ...asked,
+        status: 'answered',
+        default: legacy,
+        answer: { value: legacy, answeredAt: '2026-12-01T00:01:00.000Z', idempotencyKey: 'answer-legacy' }
+      }
+
+      const { status, body } = yield* send(
+        `questions/${asked.id}`,
+        { method: 'GET' },
+        { stepQuestion: () => Effect.succeed(answered) }
+      )
+
+      expect({ status, body: decodeJsonStringSync(body) }).toEqual({ status: 200, body: answered })
+    })
+  )
 })
 
 describe('StepAttempt network hosts route', () => {
