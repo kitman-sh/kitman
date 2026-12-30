@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from '@effect/vitest'
 // The CLI loads it on first use, which would run while the test clock moves.
 import { dockerStepContainers } from '@kitman/agent-runtime'
+import { processAlive, startDetachedGrandchild, stopProcess } from '@kitman/agent-runtime/detached-process.test-support'
 import {
   HerdrCore,
   HerdrCoreIncompatible,
@@ -20,7 +21,15 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
 import { readAuthStore, writeAuthStore } from './auth'
-import { OpenRunnerRpc, RunnerDockerDaemon, RunnerStepContainers, runEffect, SandboxHostProbe } from './commands'
+import {
+  OpenRunnerRpc,
+  RunnerDockerDaemon,
+  RunnerMachine,
+  type RunnerMachineValue,
+  RunnerStepContainers,
+  runEffect,
+  SandboxHostProbe
+} from './commands'
 import { CliError } from './errors'
 import { generateAgentKeyPair } from './mcp-auth'
 import {
@@ -47,6 +56,7 @@ import {
   failureMessage,
   loggedErrors,
   makeDir,
+  plainMachine,
   readText,
   unconnectable,
   withFetch,
@@ -521,6 +531,54 @@ describe('kitman runner start on herdr-core', () => {
         expect(core.calls.filter(call => call.params.terminal === own?.address).map(call => call.method)).toContain(
           'terminal.rm'
         )
+      })
+    )
+  )
+
+  it.live("leaves a process that another test's Runner of the same id started on this machine", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const pid = yield* startDetachedGrandchild({ KITMAN_STEP_RUNNER: 'runner-1', KITMAN_STEP_ATTEMPT: 'attempt-1' })
+        yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(pid)))
+        yield* storeRunnerCredential
+
+        const problem = yield* failureMessage(start(fakeKitman().fetch).pipe(onCore(makeFakeHerdrCore())))
+
+        expect(problem).toContain('open the Runner RPC')
+        expect(processAlive(pid)).toBe(true)
+      })
+    )
+  )
+
+  it.live('stops the processes its own Runner id left on the machine at startup', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const left = new Map([
+          [101, 'runner-1'],
+          [102, 'runner-2']
+        ])
+
+        const machine: RunnerMachineValue = {
+          ...plainMachine,
+          processTable: {
+            ...plainMachine.processTable,
+            marked: ({ value }) =>
+              Effect.sync(() => [...left].flatMap(([pid, id]) => (id === value ? [{ pid, command: 'sleep' }] : []))),
+            signal: pid => Effect.sync(() => void left.delete(pid)),
+            alive: pid => Effect.sync(() => left.has(pid))
+          }
+        }
+
+        yield* storeRunnerCredential
+
+        yield* failureMessage(
+          start(fakeKitman().fetch).pipe(
+            onCore(makeFakeHerdrCore()),
+            Effect.provideService(RunnerMachine, Effect.succeed(machine))
+          )
+        )
+
+        expect([...left.values()]).toEqual(['runner-2'])
       })
     )
   )

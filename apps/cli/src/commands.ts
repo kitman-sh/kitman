@@ -176,6 +176,7 @@ import type {
   RunnerReplicaControl,
   RunningWork,
   StepContainers,
+  ProcessTable,
   StepScopes,
   WorkProcesses
 } from '@kitman/agent-runtime'
@@ -3307,6 +3308,8 @@ export type RunnerMachineValue = {
   readonly scopes: StepScopes | undefined
   readonly dockerRoot: string | undefined
   readonly applyPriority: typeof applyRunnerPriority
+  /** Where the Runner finds, and stops, the processes its Steps and checks left. */
+  readonly processTable: ProcessTable
 }
 
 /** Asks this machine's systemd and Docker, which can each take seconds to answer; tests substitute a machine. */
@@ -3319,7 +3322,8 @@ export const RunnerMachine = Context.Reference<
         {
           scopes: runtime.systemdScopes,
           dockerRoot: runtime.dockerRootDirectory,
-          applyPriority: Effect.succeed(runtime.applyRunnerPriority)
+          applyPriority: Effect.succeed(runtime.applyRunnerPriority),
+          processTable: runtime.systemProcessTable
         },
         { concurrency: 'unbounded' }
       )
@@ -3738,7 +3742,6 @@ function startCanonicalHerdrRunnerCommand(input: {
       WorkAvailable,
       StepProcesses,
       stepProcessesUncontained,
-      systemProcessTable,
       rpcCommandRepositories,
       rpcRegistryPush,
       rpcForgeAccess,
@@ -4131,7 +4134,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const hostDocker = stepContainers.checkEnvironment
 
-    const stepProcessesBase = makeStepProcesses(yield* systemProcessTable, {
+    const stepProcessesBase = makeStepProcesses(machine.processTable, {
       scopes,
       containers: stepContainers,
       herdrCores: yield* stepHerdrCores
