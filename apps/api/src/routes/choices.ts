@@ -1,4 +1,4 @@
-import { KitmanDb, readChoiceExplanation } from '@kitman/application'
+import { buildChoiceExplanation, KitmanDb, readChoiceExplanationRow } from '@kitman/application'
 import { ChoiceExplainResponse } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
 import * as Effect from 'effect/Effect'
@@ -29,13 +29,13 @@ export const ChoiceRoutes = new Elysia({ prefix: '/choices', tags: ['Choices'] }
     return run(
       Effect.gen(function* () {
         const reader = teamReaderOf(actor)
-        const found = yield* KitmanDb.use(db => readChoiceExplanation(db, reader, params.attemptId))
+        const row = yield* KitmanDb.use(db => readChoiceExplanationRow(db, reader, params.attemptId))
 
-        if (found === undefined) return yield* notFound()
+        if (row === undefined) return yield* notFound()
 
         yield* requireTeamContentAccessForActor(yield* WorkspaceAccessService, actor, {
-          workspaceId: found.workspaceId,
-          teamId: found.teamId
+          workspaceId: row.workspaceId,
+          teamId: row.teamId
         }).pipe(
           Effect.catchIf(
             error => error instanceof ForbiddenError,
@@ -43,7 +43,7 @@ export const ChoiceRoutes = new Elysia({ prefix: '/choices', tags: ['Choices'] }
           )
         )
 
-        return found.response
+        return yield* buildChoiceExplanation(row)
       })
     )
   },

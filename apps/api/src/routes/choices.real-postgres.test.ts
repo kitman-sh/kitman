@@ -4,7 +4,18 @@ import { KitmanDb } from '@kitman/application'
 import { createId, ChoiceExplainResponse, type ChoiceRecord } from '@kitman/core'
 import * as Schema from 'effect/Schema'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { members, organizations, runs, stepAttempts, teamMembers, teams } from '@kitman/db'
+import {
+  members,
+  missionMembers,
+  missions,
+  organizations,
+  runs,
+  stepAttempts,
+  teamMembers,
+  teams,
+  visionMembers,
+  visions
+} from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
@@ -160,10 +171,18 @@ contract('choices.explain against Postgres', () => {
 
         const openRunId = `${id}-open-run`
         const privateRunId = `${id}-private-run`
+        const privateMissionId = `${id}-private-mission`
+        const privateVisionId = `${id}-private-vision`
+        const privateMissionRunId = `${id}-private-mission-run`
+        const privateVisionRunId = `${id}-private-vision-run`
         const recordedAttemptId = `${id}-recorded`
         const legacyAttemptId = `${id}-legacy`
+        const nullLaunchLegacyAttemptId = `${id}-null-launch-legacy`
+        const malformedAttemptId = `${id}-malformed`
         const matchingModelAttemptId = `${id}-matching-model`
         const privateAttemptId = `${id}-private-attempt`
+        const privateMissionAttemptId = `${id}-private-mission-attempt`
+        const privateVisionAttemptId = `${id}-private-vision-attempt`
 
         yield* inApp(
           Effect.gen(function* () {
@@ -221,7 +240,44 @@ contract('choices.explain against Postgres', () => {
               .insert(teamMembers)
               .values([{ id: `${id}-tm-insider`, teamId: privateTeamId, userId: insider.userId, createdAt: now }])
 
-            const runFixture = (runId: string, teamId: string, eventId: string) => ({
+            yield* db.insert(missions).values([
+              {
+                id: privateMissionId,
+                workspaceId,
+                name: 'Private Mission',
+                status: 'active',
+                visibility: 'private',
+                createdAt: now,
+                updatedAt: now
+              }
+            ])
+
+            yield* db
+              .insert(missionMembers)
+              .values([{ missionId: privateMissionId, userId: insider.userId, createdAt: now }])
+
+            yield* db.insert(visions).values([
+              {
+                id: privateVisionId,
+                workspaceId,
+                name: 'Private Vision',
+                status: 'active',
+                visibility: 'private',
+                createdAt: now,
+                updatedAt: now
+              }
+            ])
+
+            yield* db
+              .insert(visionMembers)
+              .values([{ visionId: privateVisionId, userId: insider.userId, createdAt: now }])
+
+            const runFixture = (
+              runId: string,
+              teamId: string,
+              eventId: string,
+              contextJson?: { readonly mission?: { readonly id: string }; readonly vision?: { readonly id: string } }
+            ) => ({
               id: runId,
               workspaceId,
               teamId,
@@ -235,6 +291,8 @@ contract('choices.explain against Postgres', () => {
               } as never,
               // SAFETY: minimal empty state satisfies read-path visibility tests.
               stateJson: { stepStates: [], resultMetadata: {} } as never,
+              // SAFETY: minimal Run Context carries only the Mission/Vision ids read by readableRun.
+              ...(contextJson === undefined ? undefined : { contextJson: contextJson as never }),
               resourceVersion: 1,
               claimable: false
             })
@@ -251,7 +309,8 @@ contract('choices.explain against Postgres', () => {
               readonly harness: string
               readonly model: string
               readonly ranModel?: string
-              readonly choiceRecordJson: ChoiceRecord | null
+              readonly omitLaunchJson?: boolean
+              readonly choiceRecordJson: ChoiceRecord | { readonly version: 99; readonly invalid: true } | null
             }) => ({
               id: fields.id,
               workspaceId,
@@ -267,22 +326,29 @@ contract('choices.explain against Postgres', () => {
               // SAFETY: minimal execution environment satisfies step_attempts NOT NULL jsonb object check.
               executionJson: { agent: { id: fields.agentId }, metadata: { role: fields.role } } as never,
               // SAFETY: minimal launch payload holds only the fields read by choices.explain.
-              launchJson: {
-                role: fields.role,
-                agentId: fields.agentId,
-                harness: fields.harness,
-                model: fields.model,
-                ...(fields.ranModel === undefined ? undefined : { ranModel: fields.ranModel })
-              } as never,
-              choiceRecordJson: fields.choiceRecordJson
+              launchJson: fields.omitLaunchJson
+                ? null
+                : ({
+                    role: fields.role,
+                    agentId: fields.agentId,
+                    harness: fields.harness,
+                    model: fields.model,
+                    ...(fields.ranModel === undefined ? undefined : { ranModel: fields.ranModel })
+                  } as never),
+              // SAFETY: malformed fixture intentionally stores an invalid payload to verify authz precedes decoding.
+              choiceRecordJson: fields.choiceRecordJson as never
             })
 
-            yield* db
-              .insert(runs)
-              .values([
-                runFixture(openRunId, openTeamId, `${id}-open-evt`),
-                runFixture(privateRunId, privateTeamId, `${id}-priv-evt`)
-              ])
+            yield* db.insert(runs).values([
+              runFixture(openRunId, openTeamId, `${id}-open-evt`),
+              runFixture(privateRunId, privateTeamId, `${id}-priv-evt`),
+              runFixture(privateMissionRunId, openTeamId, `${id}-priv-mission-evt`, {
+                mission: { id: privateMissionId }
+              }),
+              runFixture(privateVisionRunId, openTeamId, `${id}-priv-vision-evt`, {
+                vision: { id: privateVisionId }
+              })
+            ])
 
             yield* db.insert(stepAttempts).values([
               attemptFixture({
@@ -327,9 +393,62 @@ contract('choices.explain against Postgres', () => {
                 choiceRecordJson: null
               }),
               attemptFixture({
+                id: nullLaunchLegacyAttemptId,
+                teamId: openTeamId,
+                runId: openRunId,
+                stepKey: 'implement',
+                sequence: 2,
+                attempt: 2,
+                agentId: 'legacy-exec-agent',
+                role: 'implementer',
+                harness: 'claude',
+                model: 'sonnet',
+                omitLaunchJson: true,
+                choiceRecordJson: null
+              }),
+              attemptFixture({
+                id: malformedAttemptId,
+                teamId: openTeamId,
+                runId: openRunId,
+                stepKey: 'malformed-review',
+                sequence: 3,
+                attempt: 1,
+                agentId: 'code-reviewer',
+                role: 'reviewer',
+                harness: 'claude',
+                model: 'opus',
+                choiceRecordJson: { version: 99, invalid: true }
+              }),
+              attemptFixture({
                 id: privateAttemptId,
                 teamId: privateTeamId,
                 runId: privateRunId,
+                stepKey: 'review',
+                sequence: 1,
+                attempt: 1,
+                agentId: 'code-reviewer',
+                role: 'reviewer',
+                harness: 'claude',
+                model: 'opus',
+                choiceRecordJson: recordedChoice
+              }),
+              attemptFixture({
+                id: privateMissionAttemptId,
+                teamId: openTeamId,
+                runId: privateMissionRunId,
+                stepKey: 'review',
+                sequence: 1,
+                attempt: 1,
+                agentId: 'code-reviewer',
+                role: 'reviewer',
+                harness: 'claude',
+                model: 'opus',
+                choiceRecordJson: recordedChoice
+              }),
+              attemptFixture({
+                id: privateVisionAttemptId,
+                teamId: openTeamId,
+                runId: privateVisionRunId,
                 stepKey: 'review',
                 sequence: 1,
                 attempt: 1,
@@ -395,11 +514,36 @@ contract('choices.explain against Postgres', () => {
         })
         expect(legacy.body?.explanation.sections.map(section => section.kind)).toEqual(['no_record'])
 
+        // AC1: legacy attempt with null launchJson falls back to executionJson.agent.id
+        const nullLaunchLegacy = yield* explain(nullLaunchLegacyAttemptId, outsider.cookie)
+
+        expect(nullLaunchLegacy.status).toBe(200)
+        expect(nullLaunchLegacy.body).toMatchObject({
+          attemptId: nullLaunchLegacyAttemptId,
+          runId: openRunId,
+          stepKey: 'implement',
+          agentId: 'legacy-exec-agent',
+          record: null
+        })
+        expect(nullLaunchLegacy.body?.explanation.sections.map(section => section.kind)).toEqual(['no_record'])
+
         // AC1: private Team member sees it; non-member and cross-workspace caller get 404
         expect((yield* explain(privateAttemptId, insider.cookie)).status).toBe(200)
         expect((yield* explain(privateAttemptId, outsider.cookie)).status).toBe(404)
         expect((yield* explain(recordedAttemptId, stranger.cookie)).status).toBe(404)
         expect((yield* explain(`${id}-missing`, insider.cookie)).status).toBe(404)
+
+        // Malformed choice_record_json: cross-workspace caller gets 404 before decoding (never 500)
+        expect((yield* explain(malformedAttemptId, stranger.cookie)).status).toBe(404)
+        expect((yield* explain(malformedAttemptId, outsider.cookie)).status).toBe(500)
+
+        // ADR-0076: Run with no Task obeys private Mission and Vision visibility even in a workspace-visible Team
+        expect((yield* explain(privateMissionAttemptId, insider.cookie)).status).toBe(200)
+        expect((yield* explain(privateMissionAttemptId, outsider.cookie)).status).toBe(404)
+        expect((yield* explain(privateMissionAttemptId, stranger.cookie)).status).toBe(404)
+        expect((yield* explain(privateVisionAttemptId, insider.cookie)).status).toBe(200)
+        expect((yield* explain(privateVisionAttemptId, outsider.cookie)).status).toBe(404)
+        expect((yield* explain(privateVisionAttemptId, stranger.cookie)).status).toBe(404)
       }),
     60_000
   )

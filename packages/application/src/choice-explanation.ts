@@ -8,57 +8,62 @@ import type { KitmanDb } from './db'
 
 const decodeChoiceRecord = Schema.decodeUnknownEffect(ChoiceRecord)
 
-export interface ChoiceExplanationRow {
+export interface ChoiceExplanationRawRow {
+  readonly attemptId: string
+  readonly runId: string
   readonly workspaceId: string
   readonly teamId: string | null
-  readonly response: ChoiceExplainResponse
+  readonly stepKey: string
+  readonly choiceRecordJson: unknown
+  readonly agentId: string | null
+  readonly ranModel: string | null
 }
 
 /**
- * Loads a StepAttempt's Choice Record and reported model under ADR-0076 Run visibility
- * and projects them into ordered explanation sections. Returns `undefined` if the
- * attempt does not exist or its Run is unreadable to `reader`.
+ * Loads the raw StepAttempt fields for a Choice Explanation under ADR-0076 Run visibility
+ * without decoding `choice_record_json`, so callers can authorize `{ workspaceId, teamId }`
+ * before validating stored JSON. Returns `undefined` if the attempt does not exist or its
+ * Run is unreadable to `reader`.
  */
-export const readChoiceExplanation = (
+export const readChoiceExplanationRow = (
   db: KitmanDb['Service'],
   reader: TeamReaderValue | undefined,
   attemptId: string
-): Effect.Effect<ChoiceExplanationRow | undefined, Error> =>
+): Effect.Effect<ChoiceExplanationRawRow | undefined, Error> =>
+  db
+    .select({
+      attemptId: stepAttempts.id,
+      runId: stepAttempts.runId,
+      workspaceId: stepAttempts.workspaceId,
+      teamId: stepAttempts.teamId,
+      stepKey: stepAttempts.stepKey,
+      choiceRecordJson: stepAttempts.choiceRecordJson,
+      agentId: sql<
+        string | null
+      >`coalesce(${stepAttempts.launchJson}->>'agentId', ${stepAttempts.executionJson}->'agent'->>'id')`,
+      ranModel: sql<string | null>`${stepAttempts.launchJson}->>'ranModel'`
+    })
+    .from(stepAttempts)
+    .innerJoin(runs, eq(runs.id, stepAttempts.runId))
+    .where(and(eq(stepAttempts.id, attemptId), readableRun(reader)))
+    .limit(1)
+    .pipe(Effect.map(([row]) => row))
+
+/** Decodes a raw row's Choice Record and projects it into ordered explanation sections. */
+export const buildChoiceExplanation = (
+  row: ChoiceExplanationRawRow
+): Effect.Effect<ChoiceExplainResponse, Schema.SchemaError> =>
   Effect.gen(function* () {
-    const [row] = yield* db
-      .select({
-        attemptId: stepAttempts.id,
-        runId: stepAttempts.runId,
-        workspaceId: stepAttempts.workspaceId,
-        teamId: stepAttempts.teamId,
-        stepKey: stepAttempts.stepKey,
-        choiceRecordJson: stepAttempts.choiceRecordJson,
-        launchAgentId: sql<string | null>`${stepAttempts.launchJson}->>'agentId'`,
-        ranModel: sql<string | null>`${stepAttempts.launchJson}->>'ranModel'`
-      })
-      .from(stepAttempts)
-      .innerJoin(runs, eq(runs.id, stepAttempts.runId))
-      .where(and(eq(stepAttempts.id, attemptId), readableRun(reader)))
-      .limit(1)
-
-    if (row === undefined) return undefined
-
     const record = row.choiceRecordJson === null ? null : yield* decodeChoiceRecord(row.choiceRecordJson)
     const reportedModel = row.ranModel ?? undefined
 
-    const response: ChoiceExplainResponse = {
+    return {
       attemptId: row.attemptId,
       runId: row.runId,
       stepKey: row.stepKey,
-      agentId: record?.agent.id ?? row.launchAgentId ?? '',
+      agentId: record?.agent.id ?? row.agentId ?? '',
       record,
       ...(reportedModel === undefined ? undefined : { reportedModel }),
       explanation: explainChoiceRecord({ record, reportedModel })
-    }
-
-    return {
-      workspaceId: row.workspaceId,
-      teamId: row.teamId,
-      response
     }
   })

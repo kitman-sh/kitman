@@ -247,7 +247,7 @@ describe('explainChoiceRecord', () => {
     })
   })
 
-  test('omits Reported model when it matches chosen model and omits skipped when none were skipped', () => {
+  test('omits Launched model id and Reported model when they match chosen model and omits skipped when none were skipped', () => {
     const record: ChoiceRecord = {
       version: 1,
       agent: baseRecord.agent,
@@ -260,7 +260,7 @@ describe('explainChoiceRecord', () => {
       ],
       claim: {
         chosenIndex: 0,
-        chosen: { harness: 'claude', model: 'opus' },
+        chosen: { harness: 'claude', model: 'opus', launchedModelId: 'opus' },
         skipped: [],
         runnerId: 'runner-1',
         claimedAt: '2026-12-30T19:00:00.000Z'
