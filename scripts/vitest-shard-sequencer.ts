@@ -22,6 +22,7 @@ export const FILE_DURATION_SECONDS = {
   'apps/cli/src/services-update.lifecycle.test.ts': 52.9,
   'apps/cli/src/runner-start.herdr-core.test.ts': 50.4,
   'packages/agent-runtime/src/verification-executor.runs.test.ts': 50.1,
+  'apps/cli/src/runner-pod.test.ts': 49.1,
   'packages/agent-runtime/src/check-environment.lifecycle.test.ts': 45.7,
   'apps/cli/src/runner-start.environments.test.ts': 45.6,
   'packages/application/src/pm-moved-read.contract.test.ts': 45.1,
