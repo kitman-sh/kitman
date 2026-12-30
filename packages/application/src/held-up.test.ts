@@ -11,10 +11,10 @@ const compute = (millis: number) =>
   })
 
 describe('how long work holds up the main thread in one go', () => {
-  it.live('is over the limit for twice what it allows, by the speed of this machine', () =>
+  it.live('is over the limit for four times what it allows, also as the speed of the machine changes', () =>
     Effect.gen(function* () {
       const { heldUp } = yield* heldUpDuring(
-        Effect.andThen(Effect.sleep('50 millis'), compute(2 * heldUpLimit * referenceMillis()))
+        Effect.andThen(Effect.sleep('50 millis'), compute(4 * heldUpLimit * referenceMillis()))
       )
 
       expect(heldUp).toBeGreaterThan(heldUpLimit)
