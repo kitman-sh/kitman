@@ -2893,6 +2893,9 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "released_tasks"
 ]
 },
+"counts": {
+"type": "string"
+},
 "window": {
 "anyOf": [
 {
@@ -2980,6 +2983,19 @@ export const generatedOpenApiSchemas: { readonly [schemaId: string]: { readonly 
 "recorder"
 ],
 "additionalProperties": true
+},
+"noValue": {
+"type": "string",
+"enum": [
+"unrecorded",
+"no_change",
+"awaiting_schedule",
+"overdue",
+"hidden"
+]
+},
+"overdueReason": {
+"type": "string"
 },
 "values": {
 "type": "array",
@@ -29908,6 +29924,9 @@ true
 "released_tasks"
 ]
 },
+"counts": {
+"type": "string"
+},
 "window": {
 "anyOf": [
 {
@@ -29995,6 +30014,19 @@ true
 "recorder"
 ],
 "additionalProperties": true
+},
+"noValue": {
+"type": "string",
+"enum": [
+"unrecorded",
+"no_change",
+"awaiting_schedule",
+"overdue",
+"hidden"
+]
+},
+"overdueReason": {
+"type": "string"
 },
 "values": {
 "type": "array",
@@ -82765,6 +82797,9 @@ true
 "released_tasks"
 ]
 },
+"counts": {
+"type": "string"
+},
 "window": {
 "anyOf": [
 {
@@ -82852,6 +82887,19 @@ true
 "recorder"
 ],
 "additionalProperties": true
+},
+"noValue": {
+"type": "string",
+"enum": [
+"unrecorded",
+"no_change",
+"awaiting_schedule",
+"overdue",
+"hidden"
+]
+},
+"overdueReason": {
+"type": "string"
 },
 "values": {
 "type": "array",
@@ -94487,6 +94535,9 @@ null
 "released_tasks"
 ]
 },
+"counts": {
+"type": "string"
+},
 "window": {
 "anyOf": [
 {
@@ -94574,6 +94625,19 @@ null
 "recorder"
 ],
 "additionalProperties": true
+},
+"noValue": {
+"type": "string",
+"enum": [
+"unrecorded",
+"no_change",
+"awaiting_schedule",
+"overdue",
+"hidden"
+]
+},
+"overdueReason": {
+"type": "string"
 },
 "values": {
 "type": "array",
@@ -151061,6 +151125,9 @@ null
 "released_tasks"
 ]
 },
+"counts": {
+"type": "string"
+},
 "window": {
 "anyOf": [
 {
@@ -151148,6 +151215,19 @@ null
 "recorder"
 ],
 "additionalProperties": true
+},
+"noValue": {
+"type": "string",
+"enum": [
+"unrecorded",
+"no_change",
+"awaiting_schedule",
+"overdue",
+"hidden"
+]
+},
+"overdueReason": {
+"type": "string"
 },
 "values": {
 "type": "array",
