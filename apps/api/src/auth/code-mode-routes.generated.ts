@@ -48,6 +48,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/change-requests/{}": {"operation":"changeRequests.get","readOnly":true},
   "GET /v1/change-requests/{}/readiness": {"operation":"changeRequests.getReadiness","readOnly":true},
   "GET /v1/change-requests/{}/review-comments": {"operation":"changeRequests.reviewComments","readOnly":true},
+  "GET /v1/choices/{}/explain": {"operation":"choices.explain","readOnly":true},
   "GET /v1/context-packs/{}": {"operation":"contextPacks.getSnapshot","readOnly":true},
   "GET /v1/decisions/{}": {"operation":"decisions.get","readOnly":true},
   "GET /v1/findings": {"operation":"findings.list","readOnly":true},

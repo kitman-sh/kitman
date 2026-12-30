@@ -1,0 +1,316 @@
+import { describe, expect, test } from '@effect/vitest'
+import * as Schema from 'effect/Schema'
+import { ChoiceRecord } from './choice-record'
+import { choiceSourceWords, explainChoiceRecord } from './choice-explanation'
+
+const baseRecord: ChoiceRecord = {
+  version: 1,
+  agent: {
+    id: 'code-reviewer',
+    kit: '@kitman-sh/software-engineering',
+    kitVersion: '1.2.3',
+    extendsChain: ['code-reviewer', 'reviewer']
+  },
+  candidates: [
+    {
+      harness: 'codex',
+      model: 'gpt-6.3-astra',
+      effort: 'high',
+      source: {
+        kind: 'kit_agent',
+        kit: '@kitman-sh/software-engineering',
+        agent: 'code-reviewer',
+        fields: { harness: 'reviewer', model: 'code-reviewer', effort: 'reviewer' }
+      }
+    },
+    {
+      harness: 'claude',
+      model: 'sonnet',
+      source: {
+        kind: 'kit_fallback',
+        kit: '@kitman-sh/software-engineering',
+        agent: 'reviewer',
+        index: 0
+      }
+    },
+    {
+      harness: 'claude',
+      model: 'opus',
+      source: {
+        kind: 'model_routing',
+        source: 'workspace-override',
+        role: 'reviewer',
+        domain: 'backend',
+        posture: 'best'
+      }
+    },
+    {
+      harness: 'antigravity',
+      model: 'gemini-4-neon',
+      source: { kind: 'run_override' }
+    },
+    {
+      harness: 'pi',
+      model: 'custom-model',
+      source: { kind: 'unknown' }
+    }
+  ],
+  claim: {
+    chosenIndex: 1,
+    chosen: {
+      harness: 'claude',
+      model: 'sonnet',
+      effort: 'medium',
+      effortIgnored: true,
+      launchedModelId: 'claude-sonnet-5-5'
+    },
+    skipped: [
+      {
+        harness: 'codex',
+        model: 'gpt-6.3-astra',
+        effort: 'high',
+        reason: 'out_of_quota',
+        until: '2026-12-30T21:00:00.000Z'
+      },
+      {
+        reason: 'not_on_runner'
+      }
+    ],
+    runnerId: 'runner-1',
+    claimedAt: '2026-12-30T19:00:00.000Z'
+  }
+}
+
+describe('choiceSourceWords', () => {
+  test('renders every known ChoiceSource variant in clear human words', () => {
+    expect(
+      choiceSourceWords({
+        kind: 'kit_agent',
+        kit: 'my-kit',
+        agent: 'builder',
+        fields: { harness: 'base', model: 'builder' }
+      })
+    ).toBe('Kit my-kit, agent builder (harness from base, model from builder)')
+
+    expect(
+      choiceSourceWords({
+        kind: 'kit_agent',
+        kit: 'my-kit',
+        agent: 'builder',
+        fields: {}
+      })
+    ).toBe('Kit my-kit, agent builder')
+
+    expect(
+      choiceSourceWords({
+        kind: 'kit_fallback',
+        kit: 'my-kit',
+        agent: 'builder',
+        index: 1
+      })
+    ).toBe('Kit my-kit, fallback #2 of agent builder')
+
+    expect(
+      choiceSourceWords({
+        kind: 'model_routing',
+        source: 'auto',
+        role: 'implementer',
+        domain: 'frontend',
+        posture: 'balanced'
+      })
+    ).toBe('Model routing (automatic routing): role implementer, domain frontend, posture balanced')
+
+    expect(
+      choiceSourceWords({
+        kind: 'model_routing',
+        source: 'step-override',
+        role: 'planner',
+        domain: 'general',
+        posture: 'best'
+      })
+    ).toBe('Model routing (step override): role planner, domain general, posture best')
+
+    expect(
+      choiceSourceWords({
+        kind: 'model_routing',
+        source: 'workspace-override',
+        role: 'reviewer',
+        domain: 'backend',
+        posture: 'budget'
+      })
+    ).toBe('Model routing (Workspace override): role reviewer, domain backend, posture budget')
+
+    expect(
+      choiceSourceWords({
+        kind: 'model_routing',
+        source: 'kit-pin',
+        role: 'writer',
+        domain: 'design',
+        posture: 'best'
+      })
+    ).toBe('Model routing (Kit pin): role writer, domain design, posture best')
+
+    expect(
+      choiceSourceWords({
+        kind: 'model_routing',
+        source: 'default',
+        role: 'general',
+        domain: 'general',
+        posture: 'balanced'
+      })
+    ).toBe('Model routing (default routing): role general, domain general, posture balanced')
+
+    expect(choiceSourceWords({ kind: 'run_override' })).toBe('Run override')
+    expect(choiceSourceWords({ kind: 'unknown' })).toBe('Unknown source')
+  })
+})
+
+describe('explainChoiceRecord', () => {
+  test('returns a no_record section for attempts before Choice Records', () => {
+    expect(explainChoiceRecord({ record: null })).toEqual({
+      sections: [
+        {
+          kind: 'no_record',
+          title: 'No Choice Record',
+          items: [{ label: 'This attempt ran before Choice Records were recorded.' }]
+        }
+      ]
+    })
+
+    expect(explainChoiceRecord({ record: null, reportedModel: 'claude-sonnet-5-5' }).sections).toEqual([
+      {
+        kind: 'no_record',
+        title: 'No Choice Record',
+        items: [
+          { label: 'This attempt ran before Choice Records were recorded.' },
+          { label: 'Reported model', detail: 'claude-sonnet-5-5' }
+        ]
+      }
+    ])
+  })
+
+  test('returns launched, candidates and skipped sections with launchedModelId and reportedModel', () => {
+    const explanation = explainChoiceRecord({
+      record: baseRecord,
+      reportedModel: 'claude-sonnet-5-5-20261201'
+    })
+
+    expect(explanation.sections.map(section => section.kind)).toEqual(['launched', 'candidates', 'skipped'])
+
+    expect(explanation.sections[0]).toEqual({
+      kind: 'launched',
+      title: 'Launched',
+      items: [
+        { label: 'claude · sonnet · medium effort', detail: 'effort ignored by this Harness' },
+        { label: 'Launched model id', detail: 'claude-sonnet-5-5' },
+        { label: 'Reported model', detail: 'claude-sonnet-5-5-20261201' }
+      ]
+    })
+
+    expect(explanation.sections[1]?.items).toEqual([
+      {
+        label: '1. codex · gpt-6.3-astra · high effort',
+        detail:
+          'Kit @kitman-sh/software-engineering, agent code-reviewer (harness from reviewer, model from code-reviewer, effort from reviewer)'
+      },
+      {
+        label: '2. claude · sonnet',
+        detail: 'Kit @kitman-sh/software-engineering, fallback #1 of agent reviewer'
+      },
+      {
+        label: '3. claude · opus',
+        detail: 'Model routing (Workspace override): role reviewer, domain backend, posture best'
+      },
+      {
+        label: '4. antigravity · gemini-4-neon',
+        detail: 'Run override'
+      },
+      {
+        label: '5. pi · custom-model',
+        detail: 'Unknown source'
+      }
+    ])
+
+    expect(explanation.sections[2]).toEqual({
+      kind: 'skipped',
+      title: 'Skipped',
+      items: [
+        {
+          label: 'codex · gpt-6.3-astra · high effort',
+          detail: 'out of quota (until 2026-12-30T21:00:00.000Z)'
+        },
+        {
+          label: 'default Harness · default model',
+          detail: 'not on this Runner'
+        }
+      ]
+    })
+  })
+
+  test('omits Reported model when it matches chosen model and omits skipped when none were skipped', () => {
+    const record: ChoiceRecord = {
+      version: 1,
+      agent: baseRecord.agent,
+      candidates: [
+        {
+          harness: 'claude',
+          model: 'opus',
+          source: { kind: 'run_override' }
+        }
+      ],
+      claim: {
+        chosenIndex: 0,
+        chosen: { harness: 'claude', model: 'opus' },
+        skipped: [],
+        runnerId: 'runner-1',
+        claimedAt: '2026-12-30T19:00:00.000Z'
+      }
+    }
+
+    const explanation = explainChoiceRecord({ record, reportedModel: 'opus' })
+
+    expect(explanation.sections.map(section => section.kind)).toEqual(['launched', 'candidates'])
+    expect(explanation.sections[0]?.items).toEqual([{ label: 'claude · opus' }])
+  })
+
+  test('omits launched and skipped for an unclaimed Choice Record', () => {
+    const record: ChoiceRecord = {
+      version: 1,
+      agent: baseRecord.agent,
+      candidates: [
+        {
+          harness: 'claude',
+          model: 'opus',
+          source: { kind: 'run_override' }
+        }
+      ]
+    }
+
+    const explanation = explainChoiceRecord({ record })
+
+    expect(explanation.sections.map(section => section.kind)).toEqual(['candidates'])
+  })
+
+  test('decodes unknown future ChoiceSource kinds and renders them cleanly', () => {
+    const decoded = Schema.decodeUnknownSync(ChoiceRecord)({
+      version: 1,
+      agent: baseRecord.agent,
+      candidates: [
+        {
+          harness: 'future-harness',
+          model: 'future-model',
+          source: { kind: 'experiment_arm', arm: 'b' }
+        }
+      ]
+    })
+
+    const explanation = explainChoiceRecord({ record: decoded })
+
+    expect(explanation.sections[0]?.items).toEqual([
+      {
+        label: '1. future-harness · future-model',
+        detail: 'Unknown source'
+      }
+    ])
+  })
+})
