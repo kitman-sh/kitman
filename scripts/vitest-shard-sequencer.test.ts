@@ -1,14 +1,18 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Vitest itself, not Effect, runs what this file tests
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { Glob } from 'bun'
 import { describe, expect, it } from 'vitest'
 import {
   assignShards,
   compareToRun,
   DEFAULT_FILE_WEIGHT,
   FILE_DURATION_SECONDS,
+  shardWeightOf,
+  sharesProcess,
   sortByWeight,
   tooLongFiles,
   toRelativePosixPath,
+  usesPostgres,
   weightOf
 } from './vitest-shard-sequencer'
 
@@ -48,6 +52,39 @@ describe('vitest-shard-sequencer', () => {
     expect(Object.keys(FILE_DURATION_SECONDS).filter(file => !existsSync(file))).toEqual([])
   })
 
+  it('counts what a file costs a shard: its start, and more for tests that keep Postgres busy', () => {
+    const weights = {
+      'packages/agent-runtime/src/a.test.ts': 12.6,
+      'packages/core/src/a.test.ts': 12.6,
+      'packages/tasks/src/a.contract.test.ts': 12.6
+    }
+
+    expect(shardWeightOf('packages/core/src/new.test.ts', weights)).toBeCloseTo(1.5)
+    expect(shardWeightOf('packages/agent-runtime/src/new.test.ts', weights)).toBeCloseTo(3.4)
+    expect(shardWeightOf('packages/core/src/a.test.ts', weights)).toBeCloseTo(1.5 + 7)
+    expect(shardWeightOf('packages/agent-runtime/src/a.test.ts', weights)).toBeCloseTo(3.4 + 7)
+    expect(shardWeightOf('packages/tasks/src/a.contract.test.ts', weights)).toBeCloseTo(1.5 + 14)
+  })
+
+  it('knows the projects whose files share a process, as their Vitest configs say', () => {
+    const configs = [...new Glob('{apps,packages}/*/vitest.config.ts').scanSync('.')]
+    const sharing = configs.filter(config => readFileSync(config, 'utf8').includes('isolate: false'))
+
+    expect(sharing.length).toBeGreaterThan(0)
+    expect(
+      configs.filter(config => sharesProcess(config.replace('vitest.config.ts', 'src/a.test.ts'))).toSorted()
+    ).toEqual(sharing.toSorted())
+    expect(sharesProcess('apps/web/app/a.nuxt.test.ts')).toBe(false)
+  })
+
+  it('knows by its name each recorded file that starts the test Postgres', () => {
+    const missed = Object.keys(FILE_DURATION_SECONDS).filter(
+      file => /\/test-postgres'/u.test(readFileSync(file, 'utf8')) && !usesPostgres(file)
+    )
+
+    expect(missed).toEqual([])
+  })
+
   it.each([1, 2, 5, 14])('partitions all files into %i disjoint, balanced shards deterministically', count => {
     const known = Object.keys(FILE_DURATION_SECONDS)
     const unknown = Array.from({ length: 60 }, (_, index) => `packages/core/src/unknown-${index}.test.ts`)
@@ -72,7 +109,7 @@ describe('vitest-shard-sequencer', () => {
 
     for (const file of all) expect(seen.has(file)).toBe(true)
 
-    const totals = first.map(shard => shard.reduce((sum, file) => sum + weightOf(file), 0))
+    const totals = first.map(shard => shard.reduce((sum, file) => sum + shardWeightOf(file), 0))
     const min = Math.min(...totals)
     const max = Math.max(...totals)
 

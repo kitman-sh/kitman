@@ -107,6 +107,10 @@ const openBugs: Measure = {
   values: []
 }
 
+const openBugsCounts = 'Open Tasks of type Bug in the Teams of this Vision'
+
+const overdueFallback = 'A value is overdue because Kitman should have recorded one.'
+
 let measures: Measure[] = [weeklyUsers, openBugs]
 
 const missionProposal = (id: string, name: string, rank: number, status: 'proposed' | 'approved' = 'proposed') => ({
@@ -247,6 +251,14 @@ const mountVision = async (vision: Vision = growth) => {
 }
 
 const shownFor = { 404: 'Vision not read', 503: 'Kitman is having trouble right now' } as const
+
+const mountMeasure = async (measure: Measure) => {
+  measures = [measure]
+
+  const wrapper = await mountVision()
+
+  return wrapper.get('ul[aria-label="Measures"] > li')
+}
 
 /** Reads the Vision again and waits until the page shows this answer, not an earlier one. */
 const readAgainAnswering = async (wrapper: Awaited<ReturnType<typeof mountVision>>, status: keyof typeof shownFor) => {
@@ -552,6 +564,62 @@ describe('the Vision routes', () => {
     expect(list.text()).toContain('Kitman records this')
     expect(wrapper.find('input#measure-value-bugs').exists()).toBe(false)
   })
+
+  test('shows what a catalog measure counts beside its value', async () => {
+    const row = await mountMeasure({
+      ...openBugs,
+      unit: 'count',
+      counts: openBugsCounts,
+      latest: {
+        value: 2,
+        at: '2026-12-02T00:00:00.000Z',
+        recordedAt: '2026-12-02T00:00:00.000Z',
+        recorder: { type: 'system', id: 'kitman' }
+      }
+    })
+
+    expect(row.text()).toContain('Latest: 2 count')
+    expect(row.text()).toContain('Target: 0')
+    expect(row.text()).toContain('Lower is better')
+    expect(row.get('[data-measure-counts]').text()).toBe(openBugsCounts)
+    expect(row.get('[data-measure-counts]').classes()).toContain('text-muted')
+    expect(row.find('.text-warning').exists()).toBe(false)
+  })
+
+  test.each([
+    { given: 'its reason', reason: { overdueReason: 'A Bug closed an hour ago.' }, shown: 'A Bug closed an hour ago.' },
+    { given: 'no reason', reason: {}, shown: overdueFallback }
+  ])('warns that a catalog measure is overdue, given $given', async ({ reason, shown }) => {
+    const row = await mountMeasure({ ...openBugs, counts: openBugsCounts, noValue: 'overdue', ...reason })
+
+    expect(row.findAll('.text-warning').map(warning => warning.text())).toEqual(['Latest: overdue', shown])
+    expect(row.get('[data-measure-counts]').text()).toBe(openBugsCounts)
+  })
+
+  test.each([
+    { noValue: 'no_change', shown: 'Latest: no counted change yet' },
+    { noValue: 'awaiting_schedule', shown: 'Latest: awaiting recording schedule' },
+    { noValue: 'hidden', shown: 'Latest: values hidden from some Vision readers' }
+  ] as const)('says why a catalog measure has no value: $noValue', async ({ noValue, shown }) => {
+    const row = await mountMeasure({ ...openBugs, counts: openBugsCounts, noValue })
+
+    expect(row.text()).toContain(shown)
+    expect(row.get('[data-measure-counts]').text()).toBe(openBugsCounts)
+    expect(row.find('.text-warning').exists()).toBe(false)
+  })
+
+  test.each([{ noValue: 'unrecorded' as const }, {}])(
+    'offers to record a value of a recorded measure without one, given %o',
+    async why => {
+      const { latest: _, ...unrecorded } = weeklyUsers
+      const row = await mountMeasure({ ...unrecorded, values: [], ...why })
+
+      expect(row.text()).toContain('Latest: none yet')
+      expect(row.find('input#measure-value-users').exists()).toBe(true)
+      expect(row.find('[data-measure-counts]').exists()).toBe(false)
+      expect(row.find('.text-warning').exists()).toBe(false)
+    }
+  )
 
   test('records a value inline, sending only the value', async () => {
     const wrapper = await mountVision()
