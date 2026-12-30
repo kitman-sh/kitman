@@ -80,11 +80,12 @@ const chooserOf = (input: SettleDecisionInput): Chooser | undefined => {
 
     if (runId === null) return undefined
 
+    const level = input.question.pmTurnLevel === 'vision' ? 'vision' : 'mission'
     const reason = input.answered.pmReason ?? input.question.pmReason
     const rationale = reason !== null && reason.trim().length > 0 ? redactCredentials(reason) : 'Answered by the PM.'
 
     return {
-      chosenBy: { pm: { runId } },
+      chosenBy: { pm: { runId, level } },
       rationale: clip(rationale, 4000),
       approvedByActorType: 'agent',
       approvedByActorId: runId
@@ -125,6 +126,14 @@ export const recordDecisionForQuestionIn = (tx: Transaction, input: SettleDecisi
 
     if (chooser === undefined) return
 
+    const onVision =
+      input.answeredByAgent === input.pmAgent &&
+      input.question.pmTurnLevel === 'vision' &&
+      subjects.visionId !== undefined
+
+    const scopeType = onVision ? 'vision' : 'mission'
+    const scopeId = onVision ? (subjects.visionId ?? subjects.missionId) : subjects.missionId
+
     const choice = choiceOf(input.question, input.value, input.drafted)
     const kind = kindOf(input.question, input.answered)
     const precedent = input.answered.pmAnswerJson?.precedent ?? null
@@ -133,8 +142,8 @@ export const recordDecisionForQuestionIn = (tx: Transaction, input: SettleDecisi
     yield* tx.insert(decisions).values({
       id: createId(),
       workspaceId: input.question.workspaceId,
-      scopeType: 'mission',
-      scopeId: subjects.missionId,
+      scopeType,
+      scopeId,
       title: clip(redactCredentials(input.question.prompt), 240),
       status: 'active',
       decision: choice.label,

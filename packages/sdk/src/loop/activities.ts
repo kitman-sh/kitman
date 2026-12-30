@@ -4,6 +4,7 @@ import {
   MissionPrecedentParts,
   PmAnswerKind,
   PmAnswerKinds,
+  PmLevel,
   Precedent
 } from '@kitman/core/decision'
 import { DraftedAnswer, PmQuestionKind, PmQuestionKinds } from '@kitman/core/decision-question'
@@ -2306,6 +2307,36 @@ export const PmQuestionGrounds = Schema.Struct({
         title: Schema.String,
         decision: Schema.String,
         kind: Schema.optionalKey(Schema.String)
+      })
+    )
+  ),
+  /** The Vision the Mission serves, when a Vision PM decides the Question or it is visible. */
+  vision: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      description: Schema.optionalKey(Schema.String)
+    })
+  ),
+  /** Active Decisions on the Vision visible to the PM Run's Delivery Owner. */
+  visionDecisions: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        title: Schema.String,
+        decision: Schema.String,
+        kind: Schema.optionalKey(Schema.String)
+      })
+    )
+  ),
+  /** Prior PM hand-ons on this Question, oldest first, carrying each PM's recommendation and reason. */
+  handedOn: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        level: PmLevel,
+        kind: PmQuestionKind,
+        recommendation: Schema.String,
+        reason: Schema.String
       })
     )
   ),

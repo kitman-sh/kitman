@@ -610,6 +610,8 @@ export const runQuestionAskedIn = (
     readonly at: Date
     /** The Child Run that got the PM's turn on it only later, once its Mission had a PM again. */
     readonly reopenedFor?: string
+    /** Set when a Mission PM handed the Question on to its Vision PM, opening the Vision PM's turn. */
+    readonly handedOnTo?: 'vision'
   }
 ) =>
   recordFor(tx, run, subjects =>
@@ -618,9 +620,11 @@ export const runQuestionAskedIn = (
         eventType: runQuestionAskedEvent,
         at: question.at,
         occurrence:
-          question.reopenedFor === undefined
-            ? question.id
-            : `${question.id}:${question.reopenedFor}:${question.at.getTime()}`,
+          question.handedOnTo !== undefined
+            ? `${question.id}:${question.handedOnTo}:${question.at.getTime()}`
+            : question.reopenedFor === undefined
+              ? question.id
+              : `${question.id}:${question.reopenedFor}:${question.at.getTime()}`,
         subjects,
         data: {
           runId: run.id,
@@ -629,6 +633,7 @@ export const runQuestionAskedIn = (
           name: question.name,
           humanOnly: question.humanOnly,
           ...(question.reopenedFor === undefined ? undefined : { reopened: true }),
+          ...(question.handedOnTo === undefined ? undefined : { handedOnTo: question.handedOnTo }),
           ...subjects
         }
       })

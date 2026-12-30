@@ -17,11 +17,16 @@ export const pmStoppedReason = (status: string) => `${stoppedReason} (${status})
 export const pmReleasedReason = 'The PM released the Mission'
 
 /** Ends the PM's turn on a Question that is open to it. */
-export const endedPmTurn = (now: Date) => ({ pmTurn: 'ended' as const, pmTurnEndedAt: now })
+export const endedPmTurn = (now: Date) => ({
+  pmTurn: 'ended' as const,
+  pmTurnLevel: null,
+  pmTurnEndedAt: now
+})
 
 /** Ends the PM's turn on each Question an update settles, where one is open. */
 export const endedPmTurnIfOpen = (now: Date) => ({
   pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+  pmTurnLevel: sql`case when ${questions.pmTurn} = 'open' then null else ${questions.pmTurnLevel} end`,
   pmTurnEndedAt: sql`case when ${questions.pmTurn} = 'open' then ${sql.param(now, questions.pmTurnEndedAt)}::timestamp else ${questions.pmTurnEndedAt} end`
 })
 

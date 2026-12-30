@@ -1130,7 +1130,7 @@ contract('Questions in the decision schema, against Postgres', () => {
         const { lease, runId } = yield* asking({ missionId })
         const asked = yield* inApp(ask(lease, holdsIn(1)))
 
-        expect(asked.pmTurn).toBe('open')
+        expect(asked.pmTurn).toEqual({ level: 'mission', state: 'open' })
         // The PM has read it, so its turn also passes its limit by the time the sweep runs.
         yield* inApp(
           ProgramRunStore.use(store =>

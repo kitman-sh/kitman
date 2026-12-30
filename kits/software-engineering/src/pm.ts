@@ -36,7 +36,7 @@ import conductor from './conductor'
 import plan, { newestKeptPlan } from './plan'
 import { pmAnswerOf, pmAsk } from './pm-ask'
 import { hostFailureOf, hostOutages } from './pm-host-outage'
-import pmMission, { type Decided, startReadyGate, steeredTurn } from './pm-mission'
+import pmMission, { type Decided, decideVisionQuestion, startReadyGate, steeredTurn } from './pm-mission'
 import { planProgress } from './pm-plan-progress'
 import { answerProposalReply, proposeMissions } from './pm-proposals'
 import { clipped } from './pm-reason'
@@ -85,6 +85,7 @@ export const pmEventTypes = [
   'vision.mission_accepted',
   'run.failed',
   'run.partial',
+  'run.question_asked',
   questionSettledEvent,
   proposalRepliedEvent,
   runSettledEvent
@@ -1243,6 +1244,15 @@ export default defineLoop({
               }
 
               return
+            }
+
+            // A Question a Mission PM handed on to its Vision PM.
+            case 'run.question_asked': {
+              if (visionId === undefined || data.handedOnTo !== 'vision') return
+
+              if (text(data.visionId) !== undefined && text(data.visionId) !== visionId) return
+
+              return yield* decideVisionQuestion(event, decided)
             }
 
             // Its Child Runs record each failed Run not retried; across the Missions it drives, the PM asks about them.

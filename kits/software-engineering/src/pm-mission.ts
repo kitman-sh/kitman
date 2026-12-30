@@ -877,13 +877,22 @@ const conversationLines = (conversation: NonNullable<PmQuestionGrounds['question
  * and, for a merge or release that is the PM's by the delivery settings or a delivery grant, that leave.
  */
 export const answerPrompt = (grounds: PmQuestionGrounds, name: string, steer?: string) => {
-  const { question, run, task, mission } = grounds
+  const { question, run, task, mission, vision, visionDecisions, handedOn } = grounds
   const delivery = deliveryDecisionOf(grounds, name)
   const decision = delivery?.by === 'pm' ? delivery : undefined
   const mayHandOn = decision?.act !== 'release'
+  const isVisionTurn = handedOn !== undefined && handedOn.some(entry => entry.level === 'mission')
 
   return [
-    `A Run of the Mission ${mission.name} (${mission.id}) asks a Question, and you have the first turn on it. ${mayHandOn ? 'Answer it, or hand it on to a person.' : 'Answer it yourself.'}`,
+    isVisionTurn
+      ? `The Mission PM handed on a Question of the Mission ${mission.name} (${mission.id}) to you as the Vision PM. ${mayHandOn ? 'Answer it, or hand it on to a person.' : 'Answer it yourself.'}`
+      : `A Run of the Mission ${mission.name} (${mission.id}) asks a Question, and you have the first turn on it. ${mayHandOn ? 'Answer it, or hand it on to a person.' : 'Answer it yourself.'}`,
+    ...(vision === undefined
+      ? []
+      : [
+          '## Vision',
+          `${vision.name} (${vision.id})${vision.description === undefined ? '' : `\n\n${vision.description}`}`
+        ]),
     '## Mission',
     [
       mission.problem === undefined ? 'Its Problem is not set.' : `Its Problem: ${mission.problem}`,
@@ -905,6 +914,28 @@ export const answerPrompt = (grounds: PmQuestionGrounds, name: string, steer?: s
               `- ${decision.id}${decision.kind === undefined ? '' : ` (${decision.kind})`}: ${decision.title} — ${decision.decision}`
           )
           .join('\n'),
+    ...(visionDecisions === undefined || visionDecisions.length === 0
+      ? []
+      : [
+          '## Vision Decisions',
+          visionDecisions
+            .map(
+              decision =>
+                `- ${decision.id}${decision.kind === undefined ? '' : ` (${decision.kind})`}: ${decision.title} — ${decision.decision}`
+            )
+            .join('\n')
+        ]),
+    ...(handedOn === undefined || handedOn.length === 0
+      ? []
+      : [
+          '## Handed On',
+          handedOn
+            .map(
+              entry =>
+                `- ${entry.level === 'vision' ? 'Vision PM' : 'Mission PM'} (${entry.kind}), recommending "${entry.recommendation}": ${entry.reason}`
+            )
+            .join('\n')
+        ]),
     '## Taste Memories',
     grounds.tasteMemories === undefined || grounds.tasteMemories.length === 0
       ? 'No accepted Taste Memories are available.'
@@ -1042,19 +1073,41 @@ type AskedQuestion = {
 export const decideWorkQuestion = (event: RecordedEvent, decided: Decided = new Map()) => {
   const questionId = text(event.data.questionId)
 
-  return questionId === undefined
-    ? Effect.void
-    : decideQuestion(
-        {
-          questionId,
-          humanOnly: event.data.humanOnly === true,
-          loop: text(event.data.loop),
-          name: text(event.data.name),
-          at: event.occurredAt,
-          ...(event.data.reopened === true ? { reopenedBy: event.sequence } : undefined)
-        },
-        decided
-      )
+  if (questionId === undefined || event.data.handedOnTo === 'vision') return Effect.void
+
+  return decideQuestion(
+    {
+      questionId,
+      humanOnly: event.data.humanOnly === true,
+      loop: text(event.data.loop),
+      name: text(event.data.name),
+      at: event.occurredAt,
+      ...(event.data.reopened === true ? { reopenedBy: event.sequence } : undefined)
+    },
+    decided
+  )
+}
+
+/**
+ * Decides a work Run's Question that a Mission PM handed on to its Vision PM via `run.question_asked` with
+ * `handedOnTo: 'vision'`.
+ */
+export const decideVisionQuestion = (event: RecordedEvent, decided: Decided = new Map()) => {
+  const questionId = text(event.data.questionId)
+
+  if (questionId === undefined || event.data.handedOnTo !== 'vision') return Effect.void
+
+  return decideQuestion(
+    {
+      questionId,
+      humanOnly: event.data.humanOnly === true,
+      loop: text(event.data.loop),
+      name: text(event.data.name),
+      at: event.occurredAt,
+      reopenedBy: event.sequence
+    },
+    decided
+  )
 }
 
 /**

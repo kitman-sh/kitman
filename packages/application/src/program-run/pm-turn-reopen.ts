@@ -90,6 +90,7 @@ export const reopenPmTurnsIn = (tx: Transaction, pm: RunRow, missionId: string, 
       .update(questions)
       .set({
         pmTurn: 'open',
+        pmTurnLevel: 'mission',
         pmTurnRunId: childRunId,
         pmTurnReadAt: null,
         pmTurnEndedAt: null,

@@ -423,7 +423,25 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
             ...(row.pmRatedMine === null ? undefined : { mine: row.pmRatedMine })
           }
         }),
-    ...(row.pmTurn === null ? undefined : { pmTurn: row.pmTurn }),
+    ...(row.pmTurn === null
+      ? undefined
+      : {
+          pmTurn:
+            row.pmTurn === 'open' ? { level: row.pmTurnLevel ?? 'mission', state: 'open' as const } : ('ended' as const)
+        }),
+    ...(row.handedOnJson !== null && row.handedOnJson.length > 0
+      ? {
+          handedOn: row.handedOnJson.map(({ level, kind, reason }) => ({
+            level,
+            kind,
+            reason: redactCredentials(reason)
+          }))
+        }
+      : row.handedOnByRunId !== null && row.pmKind !== null && row.pmReason !== null
+        ? {
+            handedOn: [{ level: 'mission' as const, kind: row.pmKind, reason: redactCredentials(row.pmReason) }]
+          }
+        : undefined),
     ...(row.pmAnswerJson !== null
       ? {
           pmAnswer: {
@@ -438,7 +456,7 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
         : { pmAnswer: { answeredByRunId: row.answeredByRunId, reason: redactCredentials(row.pmReason) } }),
     ...(row.pmTurn === 'ended' &&
     row.answeredByRunId === null &&
-    row.handedOnByRunId === null &&
+    (row.handedOnByRunId === null || row.pmTurnLapsedAt !== null) &&
     row.askedByRunId === null &&
     (row.pmReason !== null || row.pmTurnLapsedAt !== null)
       ? {
