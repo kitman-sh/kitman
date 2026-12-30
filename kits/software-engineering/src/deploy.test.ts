@@ -950,6 +950,510 @@ describe('deploy', () => {
     })
   })
 
+  describe('building a tag before deploying it', () => {
+    const digest = (char: string) => `sha256:${char.repeat(64)}`
+    const amd64Digest = { api: digest('1') }
+    const arm64Digest = { api: digest('2') }
+    const bothPlatforms = ['linux/amd64', 'linux/arm64'] as const
+    const threeHoursMs = 3 * 60 * 60 * 1000
+
+    it('builds each missing platform at the Release commit before holding the target or deploying, and gives both digests to deploy (AC1)', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const commit = sha('b')
+          const bothDigests = { 'linux/amd64': amd64Digest, 'linux/arm64': arm64Digest }
+
+          const run = yield* deployRun({
+            input: { tag: 'v1.4.0' },
+            hostSteps: runs('v1.3.2'),
+            comparisons: { 'guard/compare': comparison() },
+            releaseBuilds: {
+              'built/release-digests': {
+                platforms: [...bothPlatforms],
+                tagCommit: commit,
+                release: { commit },
+                digests: {}
+              },
+              'built/release-digests:built': {
+                platforms: [...bothPlatforms],
+                tagCommit: commit,
+                release: { commit },
+                digests: bothDigests
+              }
+            },
+            commands: {
+              'built/build:linux/amd64': exited(0, 'pushed amd64'),
+              'built/build:linux/arm64': exited(0, 'pushed arm64'),
+              'run/command': exited(0, 'kitman-deploy: deployed v1.4.0')
+            }
+          })
+
+          expect(value(run.result)).toMatchObject({
+            status: 'deployed',
+            tag: 'v1.4.0',
+            target: 'production',
+            previous: 'v1.3.2'
+          })
+
+          const names = run.steps.map(step => step.name)
+
+          expect(names.indexOf('guard/compare')).toBeLessThan(names.indexOf('built/release-digests'))
+          expect(names.indexOf('built/build:linux/amd64')).toBeLessThan(names.indexOf('claim/target'))
+          expect(names.indexOf('built/build:linux/arm64')).toBeLessThan(names.indexOf('claim/target'))
+          expect(names.indexOf('claim/target')).toBeLessThan(names.indexOf('run/command'))
+
+          expect(run.commandLaunches).toEqual([
+            {
+              step: 'built/build:linux/amd64',
+              run: 'build',
+              args: ['v1.4.0'],
+              revision: commit,
+              tag: 'v1.4.0',
+              platform: 'linux/amd64',
+              timeoutMillis: threeHoursMs
+            },
+            {
+              step: 'built/build:linux/arm64',
+              run: 'build',
+              args: ['v1.4.0'],
+              revision: commit,
+              tag: 'v1.4.0',
+              platform: 'linux/arm64',
+              timeoutMillis: threeHoursMs
+            },
+            {
+              step: 'run/command',
+              run: 'deploy',
+              args: ['v1.4.0', 'v1.3.2'],
+              env: { KITMAN_DEPLOY_TARGET: 'production' },
+              digests: bothDigests,
+              timeoutMillis: threeHoursMs
+            }
+          ])
+        })
+      ))
+
+    it('retries an interrupted platform build up to 3 attempts', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const commit = sha('b')
+          const amd64Only = { 'linux/amd64': amd64Digest }
+
+          const run = yield* deployRun({
+            input: { tag: 'v1.4.0' },
+            releaseBuilds: {
+              'built/release-digests': {
+                platforms: ['linux/amd64'],
+                tagCommit: commit,
+                release: { commit },
+                digests: {}
+              },
+              'built/release-digests:built': {
+                platforms: ['linux/amd64'],
+                tagCommit: commit,
+                release: { commit },
+                digests: amd64Only
+              }
+            },
+            commands: {
+              'built/build:linux/amd64': { status: 'interrupted' },
+              'built/build:linux/amd64:2': { status: 'interrupted' },
+              'built/build:linux/amd64:3': exited(0, 'pushed amd64'),
+              'run/command': exited(0, 'kitman-deploy: deployed v1.4.0')
+            }
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed' })
+          expect(run.commandLaunches.map(launch => launch.step)).toEqual([
+            'built/build:linux/amd64',
+            'built/build:linux/amd64:2',
+            'built/build:linux/amd64:3',
+            'run/command'
+          ])
+
+          const exhausted = yield* deployRun({
+            input: { tag: 'v1.4.0' },
+            releaseBuilds: {
+              'built/release-digests': {
+                platforms: ['linux/amd64'],
+                tagCommit: commit,
+                release: { commit },
+                digests: {}
+              }
+            },
+            commands: {
+              'built/build:linux/amd64': { status: 'interrupted' },
+              'built/build:linux/amd64:2': { status: 'interrupted' },
+              'built/build:linux/amd64:3': { status: 'interrupted' }
+            }
+          })
+
+          expect(value(exhausted.result)).toMatchObject({
+            status: 'not_deployed',
+            reason: expect.stringContaining('linux/amd64')
+          })
+          expect(exhausted.commandLaunches.map(launch => launch.step)).toEqual([
+            'built/build:linux/amd64',
+            'built/build:linux/amd64:2',
+            'built/build:linux/amd64:3'
+          ])
+        })
+      ))
+
+    it('builds once before the first target of a promotion and gives both digests to every target', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const commit = sha('b')
+          const bothDigests = { 'linux/amd64': amd64Digest, 'linux/arm64': arm64Digest }
+
+          const run = yield* deployRun({
+            input: { tag: 'v1.4.0', target: 'production', promote: true },
+            deployTargets: ['staging', 'production'],
+            fullAuto: true,
+            releaseBuilds: {
+              'built/release-digests': {
+                platforms: [...bothPlatforms],
+                tagCommit: commit,
+                release: { commit },
+                digests: {}
+              },
+              'built/release-digests:built': {
+                platforms: [...bothPlatforms],
+                tagCommit: commit,
+                release: { commit },
+                digests: bothDigests
+              }
+            },
+            commands: {
+              'built/build:linux/amd64': exited(0, 'pushed amd64'),
+              'built/build:linux/arm64': exited(0, 'pushed arm64'),
+              'promote[staging]/run/command': exited(0, 'kitman-deploy: deployed staging'),
+              'promote[production]/run/command': exited(0, 'kitman-deploy: deployed production')
+            }
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed', target: 'production' })
+          expect(run.releaseBuildLaunches).toEqual([
+            { step: 'built/release-digests', tag: 'v1.4.0' },
+            { step: 'built/release-digests:built', tag: 'v1.4.0' }
+          ])
+          expect(run.commandLaunches.filter(launch => launch.run === 'build')).toHaveLength(2)
+          expect(run.commandLaunches.filter(launch => launch.run === 'deploy').map(launch => launch.digests)).toEqual([
+            bothDigests,
+            bothDigests
+          ])
+        })
+      ))
+
+    it('ends not_deployed naming the failed platform and its output tail after the other finishes, without deploying or recording (AC2)', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const commit = sha('b')
+          const recorded: unknown[] = []
+
+          const run = yield* deployRun({
+            input: { tag: 'v1.4.0' },
+            hostSteps: runs('v1.3.2'),
+            comparisons: { 'guard/compare': comparison() },
+            releaseBuilds: {
+              'built/release-digests': {
+                platforms: [...bothPlatforms],
+                tagCommit: commit,
+                release: { commit },
+                digests: {}
+              }
+            },
+            commands: {
+              'built/build:linux/amd64': exited(0, 'pushed amd64'),
+              'built/build:linux/arm64': {
+                status: 'exited',
+                exitCode: 1,
+                lastLine: 'error: missing libfoo',
+                outputTail: 'compiling...\nerror: missing libfoo',
+                durationMs: 5000
+              }
+            },
+            activities: { deploy: { record: recording(recorded) } }
+          })
+
+          expect(value(run.result)).toMatchObject({
+            status: 'not_deployed',
+            tag: 'v1.4.0',
+            target: 'production',
+            previous: 'v1.3.2',
+            reason: expect.stringMatching(/linux\/arm64.*error: missing libfoo/su)
+          })
+          expect(run.commandLaunches.map(launch => launch.step)).toEqual([
+            'built/build:linux/amd64',
+            'built/build:linux/arm64'
+          ])
+          expect(run.steps.map(step => step.name)).not.toContain('claim/target')
+          expect(recorded).toEqual([])
+        })
+      ))
+
+    it('starts no build when deploying the same tag again or rolling back to an earlier tag that already has digests (AC3)', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const bothDigests = { 'linux/amd64': amd64Digest, 'linux/arm64': arm64Digest }
+
+          const redeploy = yield* deployRun({
+            input: { tag: 'v1.4.0' },
+            hostSteps: runs('v1.4.0'),
+            releaseBuilds: {
+              'built/release-digests': {
+                platforms: [...bothPlatforms],
+                tagCommit: sha('b'),
+                release: { commit: sha('b') },
+                digests: bothDigests
+              }
+            },
+            commands: { 'run/command': exited(0, 'kitman-deploy: deployed v1.4.0') }
+          })
+
+          expect(value(redeploy.result)).toMatchObject({ status: 'deployed' })
+          expect(redeploy.commandLaunches).toEqual([
+            expect.objectContaining({ step: 'run/command', run: 'deploy', digests: bothDigests })
+          ])
+
+          const rollback = yield* deployRun({
+            input: { tag: 'v1.3.2', rollback: true },
+            hostSteps: runs('v1.4.0'),
+            releaseBuilds: {
+              'built/release-digests': {
+                platforms: [...bothPlatforms],
+                tagCommit: sha('a'),
+                release: { commit: sha('a') },
+                digests: bothDigests
+              }
+            },
+            commands: { 'run/command': exited(0, 'kitman-deploy: deployed v1.3.2') }
+          })
+
+          expect(value(rollback.result)).toMatchObject({ status: 'rolled_back', rollback: true })
+          expect(rollback.commandLaunches).toEqual([
+            expect.objectContaining({ step: 'run/command', run: 'deploy', digests: bothDigests })
+          ])
+        })
+      ))
+
+    it('builds only the missing platform after a previous platform failure (AC4)', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const commit = sha('b')
+          const bothDigests = { 'linux/amd64': amd64Digest, 'linux/arm64': arm64Digest }
+
+          const run = yield* deployRun({
+            input: { tag: 'v1.4.0' },
+            hostSteps: runs('v1.3.2'),
+            comparisons: { 'guard/compare': comparison() },
+            releaseBuilds: {
+              'built/release-digests': {
+                platforms: [...bothPlatforms],
+                tagCommit: commit,
+                release: { commit },
+                digests: { 'linux/amd64': amd64Digest }
+              },
+              'built/release-digests:built': {
+                platforms: [...bothPlatforms],
+                tagCommit: commit,
+                release: { commit },
+                digests: bothDigests
+              }
+            },
+            commands: {
+              'built/build:linux/arm64': exited(0, 'pushed arm64'),
+              'run/command': exited(0, 'kitman-deploy: deployed v1.4.0')
+            }
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'deployed' })
+          expect(run.commandLaunches.map(launch => launch.step)).toEqual(['built/build:linux/arm64', 'run/command'])
+          expect(run.commandLaunches.at(-1)?.digests).toEqual(bothDigests)
+        })
+      ))
+
+    it('deploys a tag without a Release or without a commit as before when build has no platforms (AC5)', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          for (const release of [undefined, {}]) {
+            const run = yield* deployRun({
+              input: { tag: 'v1.4.0' },
+              releaseBuilds: {
+                'built/release-digests': {
+                  platforms: [],
+                  tagCommit: sha('b'),
+                  ...(release === undefined ? undefined : { release }),
+                  digests: {}
+                }
+              },
+              commands: { 'run/command': exited(0, 'kitman-deploy: deployed v1.4.0') }
+            })
+
+            expect(value(run.result)).toMatchObject({ status: 'deployed' })
+            expect(run.commandLaunches).toEqual([expect.objectContaining({ step: 'run/command', run: 'deploy' })])
+            expect(run.commandLaunches[0]).not.toHaveProperty('digests')
+          }
+        })
+      ))
+
+    it('ends not_deployed with distinct reasons for a tag without a Release, a Release without a commit, and a moved tag (AC6)', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const cases = [
+            {
+              read: { platforms: [...bothPlatforms], tagCommit: sha('b'), digests: {} },
+              matches: /no Release.*release the tag/iu
+            },
+            {
+              read: { platforms: [...bothPlatforms], tagCommit: sha('b'), release: {}, digests: {} },
+              matches: /has not given.*deploy again later/iu
+            },
+            {
+              read: {
+                platforms: [...bothPlatforms],
+                tagCommit: sha('c'),
+                release: { commit: sha('b') },
+                digests: {}
+              },
+              matches: /now names.*cut a new tag/iu
+            }
+          ] as const
+
+          for (const { read, matches } of cases) {
+            const recorded: unknown[] = []
+
+            const run = yield* deployRun({
+              input: { tag: 'v1.4.0' },
+              releaseBuilds: { 'built/release-digests': read },
+              activities: { deploy: { record: recording(recorded) } }
+            })
+
+            expect(value(run.result)).toMatchObject({
+              status: 'not_deployed',
+              tag: 'v1.4.0',
+              target: 'production',
+              reason: expect.stringMatching(matches)
+            })
+            expect(run.commandLaunches).toEqual([])
+            expect(run.steps.map(step => step.name)).not.toContain('claim/target')
+            expect(recorded).toEqual([])
+          }
+        })
+      ))
+
+    it('builds each of two tags on the same commit once, keeping each tag own digests (AC7)', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const commit = sha('b')
+
+          for (const [tag, apiDigest] of [
+            ['v1.4.0-rc.1', { api: digest('3') }],
+            ['v1.4.0', { api: digest('4') }]
+          ] as const) {
+            const digests = { 'linux/amd64': apiDigest }
+
+            const run = yield* deployRun({
+              input: { tag },
+              releaseBuilds: {
+                'built/release-digests': {
+                  platforms: ['linux/amd64'],
+                  tagCommit: commit,
+                  release: { commit },
+                  digests: {}
+                },
+                'built/release-digests:built': {
+                  platforms: ['linux/amd64'],
+                  tagCommit: commit,
+                  release: { commit },
+                  digests
+                }
+              },
+              commands: {
+                'built/build:linux/amd64': exited(0, `pushed ${tag}`),
+                'run/command': exited(0, `kitman-deploy: deployed ${tag}`)
+              }
+            })
+
+            expect(value(run.result)).toMatchObject({ status: 'deployed', tag })
+            expect(run.commandLaunches).toEqual([
+              expect.objectContaining({
+                step: 'built/build:linux/amd64',
+                run: 'build',
+                args: [tag],
+                revision: commit,
+                tag,
+                platform: 'linux/amd64'
+              }),
+              expect.objectContaining({ step: 'run/command', run: 'deploy', args: [tag], digests })
+            ])
+          }
+        })
+      ))
+
+    it('rolls back to a tag whose config does not evaluate without building, passing held digests and naming the error (AC8)', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const error = 'defineRepo is not a function'
+          const heldDigests = { 'linux/arm64': arm64Digest }
+          const recorded: unknown[] = []
+
+          const run = yield* deployRun({
+            input: { tag: 'v1.0.0', rollback: true },
+            hostSteps: runs('v1.4.0'),
+            releaseBuilds: {
+              'built/release-digests': {
+                platforms: [],
+                configError: error,
+                tagCommit: sha('a'),
+                release: { commit: sha('a') },
+                digests: heldDigests
+              }
+            },
+            commands: { 'run/command': exited(0, 'kitman-deploy: deployed v1.0.0') },
+            activities: { deploy: { record: recording(recorded) } }
+          })
+
+          expect(value(run.result)).toMatchObject({
+            status: 'rolled_back',
+            rollback: true,
+            reason: `v1.0.0 (images were not checked: ${error})`
+          })
+          expect(run.commandLaunches).toEqual([
+            expect.objectContaining({ step: 'run/command', run: 'deploy', digests: heldDigests })
+          ])
+          expect(recorded).toEqual([
+            expect.objectContaining({
+              target: 'production',
+              tag: 'v1.0.0',
+              status: 'rolled_back',
+              detail: `v1.0.0 (images were not checked: ${error})`
+            })
+          ])
+
+          const empty = yield* deployRun({
+            input: { tag: 'v0.9.0', rollback: true },
+            hostSteps: runs('v1.4.0'),
+            releaseBuilds: {
+              'built/release-digests': {
+                platforms: [],
+                configError: error,
+                tagCommit: sha('9'),
+                digests: {}
+              }
+            },
+            commands: { 'run/command': exited(0, 'kitman-deploy: deployed v0.9.0') }
+          })
+
+          expect(value(empty.result)).toMatchObject({
+            status: 'rolled_back',
+            reason: `v0.9.0 (images were not checked: ${error})`
+          })
+          expect(empty.commandLaunches[0]).not.toHaveProperty('digests')
+        })
+      ))
+  })
+
   describe('promote', () => {
     /** A repository listing `order`, each target running the tag in `runs`, and the Deploys recorded to it. */
     const listing = (order: readonly string[], runs: { readonly [target: string]: string } = {}) => {

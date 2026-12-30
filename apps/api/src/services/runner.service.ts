@@ -3017,8 +3017,12 @@ export const RunnerServiceLive = Layer.effect(
         // It ran already and only its push is left, so it is given none of its Secrets.
         if (verification.heldWorkJson !== null) return spec
 
-        // Only looks for the file, so it is given none of the command's Secrets.
-        if (spec.run === deployCommandName && !claimed.runsDeployScript) return { ...spec, findsOnly: true as const }
+        // Only looks for the file, so it is given none of the command's Secrets or image digests.
+        if (spec.run === deployCommandName && !claimed.runsDeployScript) {
+          const { digests: _digests, ...findsOnly } = spec
+
+          return { ...findsOnly, findsOnly: true as const }
+        }
 
         const names = (spec.secrets ?? []).filter(name => !(name in deploySecrets))
 

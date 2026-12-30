@@ -863,22 +863,29 @@ export const CommandSpec = Schema.Struct({
   /** Also on a Runner that emulates `platform`, which the `build` command must allow too. */
   emulate: Schema.optionalKey(Schema.Boolean),
   /** The release tag it builds for, on whose Release its images' digests are kept. */
-  tag: Schema.optionalKey(ReleaseTag)
+  tag: Schema.optionalKey(ReleaseTag),
+  /** The image digests kept on the Release being deployed, by platform, passed to `deploy` in `KITMAN_BUILD_DIGESTS`. */
+  digests: Schema.optionalKey(PlatformDigests)
 })
 
 /**
- * Why a `command` Step's `platform` and `tag` are refused, if they are: `build` alone lists platforms, and alone may
- * push images, whose digests are kept by both.
+ * Why a `command` Step's `platform`, `tag` and `digests` are refused, if they are: `build` alone lists platforms, and
+ * alone may push images, whose digests are kept by both; `deploy` alone takes the digests of a tag's Release.
  */
 export const platformRefusal = ({
   run,
   platform,
-  tag
+  tag,
+  digests
 }: {
   readonly run: string
   readonly platform?: BuildPlatform
   readonly tag?: string
+  readonly digests?: PlatformDigests
 }) => {
+  if (digests !== undefined && run !== deployCommandName)
+    return `Only the \`${deployCommandName}\` command takes \`digests\`, and this Step runs \`${run}\``
+
   if (platform === undefined)
     return tag === undefined ? undefined : 'A `tag` needs the `platform` it builds images for beside it'
 

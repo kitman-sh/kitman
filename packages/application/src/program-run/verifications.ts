@@ -123,7 +123,13 @@ import {
   namedDeployClaimLock,
   servesDeployRepository
 } from '../named-deploys'
-import { keepBuildDigests, releaseBuildOf, releaseBuildRefusal, taggedBuildOf } from '../release-builds'
+import {
+  keepBuildDigests,
+  releaseBuildOf,
+  releaseBuildRefusal,
+  releaseDigestsRefusal,
+  taggedBuildOf
+} from '../release-builds'
 import { deployedTag, releasedDeployOf } from '../released-deploys'
 import { workspaceAdminsOf } from '../runner-people'
 import { anyRunnerOnline, personalDeployRunnerOnline } from '../run-displays'
@@ -964,6 +970,13 @@ export const verificationsStore = ({
                 : yield* releaseBuildRefusal(tx, { repoBindingId, tag: build.tag, revision })
 
             if (unreleased !== undefined) return yield* new ApplicationError('step_refused', unreleased)
+
+            const wrongDigests =
+              command.digests === undefined
+                ? undefined
+                : yield* releaseDigestsRefusal(tx, { repoBindingId, tag: command.args?.[0], digests: command.digests })
+
+            if (wrongDigests !== undefined) return yield* new ApplicationError('step_refused', wrongDigests)
 
             const manifest = yield* runManifest(tx, run)
             const declared = declaredSecrets(manifest)

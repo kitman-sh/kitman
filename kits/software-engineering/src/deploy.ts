@@ -11,6 +11,8 @@ import {
   type DeployTargetResult,
   recordDeploy,
   RecordDeployRequest,
+  releaseBuild,
+  ReleaseBuild,
   rerunPipeline,
   runContext,
   step,
@@ -175,6 +177,134 @@ export const guard = step('guard', {
     })
 })
 
+const PlatformDigests = ReleaseBuild.fields.digests
+
+type PlatformDigests = typeof PlatformDigests.Type
+
+type BuildPlatform = (typeof ReleaseBuild.Type.platforms)[number]
+
+const hasDigests = (digests: PlatformDigests | undefined): digests is PlatformDigests =>
+  digests !== undefined && Object.keys(digests).length > 0
+
+const withUnchecked = (reason: string, unchecked: string | undefined) =>
+  unchecked === undefined ? reason : `${reason} (images were not checked: ${unchecked})`
+
+export class BuiltImages extends Schema.TaggedClass<BuiltImages>()('BuiltImages', {
+  digests: PlatformDigests,
+  /** The config error when the tag's config did not evaluate, so its images were not checked. */
+  unchecked: Schema.optional(Schema.String)
+}) {}
+
+export class NotBuilt extends Schema.TaggedClass<NotBuilt>()('NotBuilt', { reason: Schema.String }) {}
+
+const maxBuildAttempts = 3
+
+const buildPlatform = (tag: string, revision: string, platform: BuildPlatform) =>
+  Effect.gen(function* () {
+    for (let attempt = 1; attempt <= maxBuildAttempts; attempt++) {
+      const name = attempt === 1 ? `build:${platform}` : `build:${platform}:${attempt}`
+
+      const result = yield* command(name, {
+        run: 'build',
+        args: [tag],
+        revision,
+        tag,
+        platform,
+        timeout: '3 hours'
+      }).pipe(
+        Effect.catchTag('StepFailed', failed => Effect.succeed({ status: 'failed' as const, reason: failed.reason }))
+      )
+
+      if (result.status === 'interrupted') continue
+
+      if (result.status === 'failed') return { platform, ok: false as const, reason: result.reason }
+
+      if (result.status === 'missing')
+        return { platform, ok: false as const, reason: `the repository has no \`build\` command for ${platform}` }
+
+      if (result.exitCode !== 0) {
+        const tail = result.outputTail.trim().slice(-detailLimit)
+
+        return {
+          platform,
+          ok: false as const,
+          reason: `${platform} exited with exit code ${result.exitCode}${tail === '' ? '' : `: ${tail}`}`
+        }
+      }
+
+      return { platform, ok: true as const }
+    }
+
+    return {
+      platform,
+      ok: false as const,
+      reason: `its Runner stopped while building ${platform} on all ${maxBuildAttempts} attempts`
+    }
+  })
+
+/**
+ * Reads what the tag builds at the tag itself, builds any platform whose digests its Release lacks (all at once, up to
+ * three hours and three attempts when interrupted), and returns the digests kept on the Release.
+ */
+export const built = step('built', {
+  payload: { tag: Schema.String },
+  success: Schema.Union([BuiltImages, NotBuilt]),
+  run: ({ tag }) =>
+    Effect.gen(function* () {
+      const read = yield* releaseBuild('release-digests', { tag })
+
+      if (read.configError !== undefined) return new BuiltImages({ digests: read.digests, unchecked: read.configError })
+
+      if (read.platforms.length === 0) return new BuiltImages({ digests: read.digests })
+
+      if (read.release === undefined)
+        return new NotBuilt({
+          reason: `Kitman has no Release of ${tag}, so nothing was built or deployed; release the tag first.`
+        })
+
+      const commit = read.release.commit
+
+      if (commit === undefined)
+        return new NotBuilt({
+          reason: `The forge has not given the commit of ${tag}'s Release yet, so nothing was built or deployed; deploy again later.`
+        })
+
+      if (read.tagCommit.toLowerCase() !== commit.toLowerCase())
+        return new NotBuilt({
+          reason: `${tag} now names ${read.tagCommit}, not its Release's commit ${commit}, so nothing was built or deployed; cut a new tag.`
+        })
+
+      const missing = read.platforms.filter(platform => read.digests[platform] === undefined)
+
+      if (missing.length === 0) return new BuiltImages({ digests: read.digests })
+
+      // Every platform runs to completion so one failure never throws away another's digests.
+      const results = yield* Effect.forEach(missing, platform => buildPlatform(tag, commit, platform), {
+        concurrency: 'unbounded'
+      })
+
+      const failures = results.filter(
+        (result): result is { readonly platform: BuildPlatform; readonly ok: false; readonly reason: string } =>
+          !result.ok
+      )
+
+      if (failures.length > 0)
+        return new NotBuilt({
+          reason: `Image build failed for ${failures.map(({ platform }) => platform).join(', ')}, so ${tag} was not deployed: ${failures.map(({ reason }) => reason).join('; ')}`
+        })
+
+      const after = yield* releaseBuild('release-digests:built', { tag })
+      const stillMissing = read.platforms.filter(platform => after.digests[platform] === undefined)
+
+      if (stillMissing.length > 0)
+        return new NotBuilt({
+          reason: `Image build finished for ${missing.join(', ')}, but ${tag}'s Release still has no digests for ${stillMissing.join(', ')}, so ${tag} was not deployed.`
+        })
+
+      return new BuiltImages({ digests: after.digests })
+    })
+})
+
 /**
  * Holds the Deploy Target until the Run ends, or with `keep: 'caller'` until the Step deploying it ends, so one deploy
  * reaches it at a time and two targets never wait on each other.
@@ -322,9 +452,15 @@ const refusedByPerson = (tag: string, target: string, ungranted: StepFailed) => 
  * Event instead, which it waits for.
  */
 export const ran = step('run', {
-  payload: { tag: Schema.String, previous: Schema.optional(Schema.String), target: Schema.String, ...DeployWait },
+  payload: {
+    tag: Schema.String,
+    previous: Schema.optional(Schema.String),
+    target: Schema.String,
+    digests: Schema.optional(PlatformDigests),
+    ...DeployWait
+  },
   success: Schema.Union([Ran, Refused, Reported]),
-  run: ({ tag, previous, target, ...wait }) =>
+  run: ({ tag, previous, target, digests, ...wait }) =>
     Effect.gen(function* () {
       let launches = 0
 
@@ -335,6 +471,7 @@ export const ran = step('run', {
           run: 'deploy',
           args: previous === undefined ? [tag] : [tag, previous],
           env: { KITMAN_DEPLOY_TARGET: target },
+          ...(hasDigests(digests) ? { digests } : undefined),
           timeout: '3 hours'
         })
       })
@@ -553,16 +690,18 @@ const OneDeploy = Schema.Struct({
   repository: Schema.String,
   /** What the target runs when Kitman has recorded no Deploy to it. */
   previous: Schema.optional(Schema.String),
+  /** Images already built by a promotion before its first target. */
+  images: Schema.optional(BuiltImages),
   ...DeployWait
 })
 
 type OneDeploy = typeof OneDeploy.Type
 
 /**
- * Deploys `tag` to one Deploy Target: guarded, under its claim, then recorded. A promotion's claim is let go when the
- * Step deploying its target ends, so the next promotion Question keeps no deploy to that target waiting.
+ * Deploys `tag` to one Deploy Target: guarded, images built, under its claim, then recorded. A promotion's claim is let
+ * go when the Step deploying its target ends, so the next promotion Question keeps no deploy to that target waiting.
  */
-const deployTo = ({ tag, target, rollback, repository, ...one }: OneDeploy, promoting = false) =>
+const deployTo = ({ tag, target, rollback, repository, images: prebuilt, ...one }: OneDeploy, promoting = false) =>
   Effect.gen(function* () {
     const held = (running: DeployTargetResult['running']) =>
       // Taking work away is what a rollback is for.
@@ -590,6 +729,19 @@ const deployTo = ({ tag, target, rollback, repository, ...one }: OneDeploy, prom
 
     if (cleared._tag === 'Held') return notDeployed(cleared, before?.tag ?? tag)
 
+    const images = prebuilt ?? (yield* built({ tag }))
+
+    if (images._tag === 'NotBuilt')
+      return {
+        status: 'not_deployed',
+        reason: images.reason,
+        tag,
+        target,
+        ...(before === undefined ? undefined : { previous: before.tag })
+      } satisfies DeployOutput
+
+    const { digests, unchecked } = images
+
     yield* claimed({ repoBindingId: repository, target, ...(promoting ? { keep: 'caller' as const } : undefined) })
 
     // A deploy that finished while this one waited for the target is guarded against too.
@@ -605,29 +757,42 @@ const deployTo = ({ tag, target, rollback, repository, ...one }: OneDeploy, prom
 
     const kept = takesAway.length === 0 ? undefined : { takesAway: takenAway(takesAway) }
     const wait = { deployEvent: one.deployEvent, timeoutMinutes: one.timeoutMinutes }
-    const deployed = yield* ran({ tag, ...(previous === undefined ? undefined : { previous }), target, ...wait })
+
+    const deployed = yield* ran({
+      tag,
+      ...(previous === undefined ? undefined : { previous }),
+      target,
+      ...(hasDigests(digests) ? { digests } : undefined),
+      ...wait
+    })
 
     if (deployed._tag === 'Refused')
-      return { status: 'not_deployed', reason: deployed.reason, ...ended } satisfies DeployOutput
+      return {
+        status: 'not_deployed',
+        reason: withUnchecked(deployed.reason, unchecked),
+        ...ended
+      } satisfies DeployOutput
 
     if (deployed._tag === 'Ran') {
       const status = runOutcome[deployed.status]
+      const detail = withUnchecked(deployed.detail, unchecked)
 
       if (deployed.status === 'deployed' || deployed.status === 'export_failed')
-        yield* recorded({ target, tag, status: recordedAs, detail: deployed.detail })
+        yield* recorded({ target, tag, status: recordedAs, detail })
       // With no tag known before it, nothing says what the target runs after the script undid it.
       else if (deployed.status === 'rolled_back') {
-        if (previous !== undefined)
-          yield* recorded({ target, tag: previous, status: 'rolled_back', detail: deployed.detail })
-      } else if (deployed.status !== 'published')
-        yield* recorded({ target, tag, status: deployed.status, detail: deployed.detail })
+        if (previous !== undefined) yield* recorded({ target, tag: previous, status: 'rolled_back', detail })
+      } else if (deployed.status !== 'published') yield* recorded({ target, tag, status: deployed.status, detail })
 
       return {
         status: rollback ? rollbackOutcome[status] : status,
         reason:
           rollback && status === 'rolled_back'
-            ? `${tag} failed to deploy, and ${previous === undefined ? `${target} was left as it was` : `${target} runs ${previous} again`}: ${deployed.detail}`
-            : deployed.detail,
+            ? withUnchecked(
+                `${tag} failed to deploy, and ${previous === undefined ? `${target} was left as it was` : `${target} runs ${previous} again`}: ${deployed.detail}`,
+                unchecked
+              )
+            : detail,
         ...ended,
         ...(rollback ? { rollback } : undefined),
         ...kept
@@ -640,7 +805,10 @@ const deployTo = ({ tag, target, rollback, repository, ...one }: OneDeploy, prom
 
       return {
         status: rollback ? 'rolled_back' : 'deployed',
-        reason: `${tag} deployed to ${target}${deployed.status === 'rolled_back' ? ', as a rollback' : ''}`,
+        reason: withUnchecked(
+          `${tag} deployed to ${target}${deployed.status === 'rolled_back' ? ', as a rollback' : ''}`,
+          unchecked
+        ),
         ...ended,
         ...(rollback ? { rollback } : undefined),
         ...kept
@@ -650,7 +818,7 @@ const deployTo = ({ tag, target, rollback, repository, ...one }: OneDeploy, prom
     if (deployed.status === 'rollback_failed')
       return {
         status: deployed.status,
-        reason: `${tag} failed to deploy to ${target}, and so did its rollback`,
+        reason: withUnchecked(`${tag} failed to deploy to ${target}, and so did its rollback`, unchecked),
         ...ended,
         ...(rollback ? { rollback } : undefined),
         ...kept
@@ -680,7 +848,7 @@ const deployTo = ({ tag, target, rollback, repository, ...one }: OneDeploy, prom
           timed_out: 'timed_out'
         } as const
       )[recovery.status],
-      reason: recovery.reason,
+      reason: withUnchecked(recovery.reason, unchecked),
       ...ended,
       ...(rollback ? { rollback } : undefined),
       ...(recovery.left ? { leftUndeployed: true } : undefined),
@@ -740,6 +908,7 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
 
     const ranOn = path[runsTag - 1]
     let ended: DeployOutput | undefined
+    let images: BuiltImages | undefined
 
     for (const target of pending) {
       const from = ended?.target ?? ranOn
@@ -755,7 +924,22 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
           stoppedBefore: target
         } satisfies DeployOutput
 
-      ended = yield* promotedTo({ ...one, target })
+      if (images === undefined) {
+        const ready = yield* built({ tag })
+
+        if (ready._tag === 'NotBuilt')
+          return {
+            status: 'not_deployed',
+            reason: ready.reason,
+            tag,
+            target,
+            promoted
+          } satisfies DeployOutput
+
+        images = ready
+      }
+
+      ended = yield* promotedTo({ ...one, target, images })
       promoted.push({ target, status: ended.status })
 
       // The target runs the tag, so the promotion goes on.
@@ -787,7 +971,7 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
  */
 export const deployLoop = defineLoop({
   id: 'deploy',
-  version: '1.6.0',
+  version: '1.7.0',
   intent: {
     goal: 'Deploy the released tag it was given to its Deploy Target, or say why the target does not run it.',
     doneWhen: [

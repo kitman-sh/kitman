@@ -421,6 +421,8 @@ type CheckCall = {
   readonly filesDir: string
   /** Names of files in `filesDir`, each by the variable that has its path. */
   readonly fileVariables?: Readonly<Record<string, string>>
+  /** Files to place before the script runs in an Environment, by file name. */
+  readonly inputFiles?: Readonly<Record<string, string>>
   /** Added to the check's environment. */
   readonly env?: Readonly<Record<string, string>>
   readonly timeout?: Duration.Input
@@ -896,6 +898,7 @@ const checkRunner =
     cwd,
     filesDir,
     fileVariables,
+    inputFiles,
     env: added,
     timeout = checkTimeout,
     secretRegistry,
@@ -981,6 +984,7 @@ const checkRunner =
             reaped,
             filesDir,
             fileVariables,
+            inputFiles,
             timeout,
             onOutput,
             stall,
@@ -3665,6 +3669,9 @@ const runApprovedCommand = <E, R>(
         yield* Effect.forkScoped(images.push.renewing(registry.hold))
 
       const output = path.join(yield* tempDirectoryScoped(fs, { prefix: 'kitman-command-output-' }), 'output')
+      const inputDigests = command.digests === undefined ? undefined : encodeUnknownJsonStringSync(command.digests)
+
+      if (inputDigests !== undefined) yield* fs.writeFileString(path.join(filesDir, buildDigestsFile), inputDigests)
 
       return {
         cwd,
@@ -3672,6 +3679,7 @@ const runApprovedCommand = <E, R>(
         output,
         sink: yield* fs.open(output, { flag: 'w' }),
         repositories,
+        inputDigests,
         env: { ...command.env, ...secretEnv, ...repositories?.env },
         registry: registry?.given
       }
@@ -3679,7 +3687,7 @@ const runApprovedCommand = <E, R>(
 
     if ('result' in prepared || 'failed' in prepared) return prepared
 
-    const { cwd, filesDir, output, sink, repositories, registry } = prepared
+    const { cwd, filesDir, output, sink, repositories, inputDigests, registry } = prepared
     const { script, env } = commandScript(command.command, command.args ?? [])
     const timeoutMillis = command.timeoutMillis ?? commandTimeoutMillisDefault
     yield* ready
@@ -3702,10 +3710,15 @@ const runApprovedCommand = <E, R>(
             ...env,
             ...(command.platform === undefined ? undefined : { [buildPlatformVariable]: command.platform })
           },
-      // Reaped, as an Environment then gives back the files the command left.
-      ...(command.platform === undefined
-        ? undefined
-        : { fileVariables: { [buildDigestsVariable]: buildDigestsFile }, reaped: true }),
+      // A build writes its digests here (reaped so an Environment copies them back); a deploy reads its tag's here.
+      ...(command.platform !== undefined
+        ? { fileVariables: { [buildDigestsVariable]: buildDigestsFile }, reaped: true }
+        : inputDigests !== undefined
+          ? {
+              fileVariables: { [buildDigestsVariable]: buildDigestsFile },
+              inputFiles: { [buildDigestsFile]: inputDigests }
+            }
+          : undefined),
       timeout: Duration.millis(timeoutMillis),
       ...registry,
       ...(isReleaseCommand ? { clearsReleaseEnv: true } : undefined),

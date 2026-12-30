@@ -254,6 +254,8 @@ export type EnvironmentCall = {
   readonly filesDir: string
   /** Names of files there, each by the variable that has its path. */
   readonly fileVariables?: Readonly<Record<string, string>> | undefined
+  /** Files to place in the Environment before the script runs, by file name. */
+  readonly inputFiles?: Readonly<Record<string, string>> | undefined
   readonly timeout: Duration.Input
   readonly onOutput?: OutputSink | undefined
   readonly stall?: StallBound | undefined
@@ -600,6 +602,9 @@ exec sh -c "$1"`
 
 /** Where the script that is given one has its Docker configuration. */
 const dockerConfigPath = `${environmentRoot}/docker-config`
+
+/** Where files given to a script before it runs are placed. */
+const inputFilesPath = `${environmentRoot}/input-files`
 
 /** Makes the directory $1 of the files that follow, each as its path and what it holds. */
 const writeFiles = `set -e
@@ -1687,6 +1692,15 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
             if (call.dockerConfig !== undefined)
               yield* own(environment, writeFiles, dockerConfigPath, ...Object.entries(call.dockerConfig).flat())
 
+            if (call.inputFiles !== undefined && Object.keys(call.inputFiles).length > 0) {
+              yield* own(environment, 'rm -rf "$1" && mkdir -p "$1"', inputFilesPath)
+
+              for (const [name, content] of Object.entries(call.inputFiles))
+                yield* lost(
+                  engine.writeFile(environment, `${inputFilesPath}/${name}`, new TextEncoder().encode(content))
+                )
+            }
+
             if (!call.usesDocker) return noted
             yield* dockerReady(environment)
 
@@ -1711,7 +1725,10 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
               call.command,
               directory,
               call.usesDocker,
-              Object.entries(call.inputs).toSorted(([a], [b]) => a.localeCompare(b))
+              Object.entries(call.inputs).toSorted(([a], [b]) => a.localeCompare(b)),
+              ...(call.inputFiles === undefined
+                ? []
+                : [Object.entries(call.inputFiles).toSorted(([a], [b]) => a.localeCompare(b))])
             ),
             Effect.gen(function* () {
               const noted = yield* prepared
@@ -1741,6 +1758,11 @@ export const checkEnvironment = (spec: CheckEnvironmentSpec) =>
                 ...call.env,
                 ...(call.dockerConfig === undefined ? undefined : { DOCKER_CONFIG: dockerConfigPath }),
                 ...runFileVariables(`${scratchPath(place.number)}/files`, call.fileVariables),
+                ...Object.fromEntries(
+                  Object.entries(call.fileVariables ?? {})
+                    .filter(([, name]) => call.inputFiles !== undefined && name in call.inputFiles)
+                    .map(([variable, name]) => [variable, `${inputFilesPath}/${name}`])
+                ),
                 TMPDIR: `${scratchPath(place.number)}/tmp`
               }
             })

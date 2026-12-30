@@ -31,6 +31,7 @@ import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import { stepFailureMessage } from '@kitman/core/program-failure'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
 import { StepTime } from '@kitman/core/step-time'
+import type { PlatformDigests } from '@kitman/core/build-digests'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
 import { LoopCapabilities } from '@kitman/core/kit-declarations'
@@ -329,6 +330,7 @@ export type CommandLaunch = {
   readonly platform?: BuildPlatform
   readonly emulate?: boolean
   readonly tag?: string
+  readonly digests?: PlatformDigests
 }
 
 export type ProfileLaunch = { readonly branch: string }
