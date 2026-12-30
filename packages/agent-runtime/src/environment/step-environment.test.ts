@@ -17,6 +17,7 @@ import { engineFiles } from './engine-files'
 import { HarnessUnavailable } from './harnesses'
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a test double, built once for each test
 import { makeInMemoryEngine } from './in-memory-engine.test-support'
+import { parkedStep } from './parked-step'
 import {
   environmentLostIn,
   environmentLostOutcome,
@@ -53,18 +54,20 @@ describe('an Environment for a Step', () => {
     {
       launch = {},
       harnesses,
-      worktree = '/nowhere/worktree'
+      worktree = '/nowhere/worktree',
+      environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
     }: {
       readonly launch?: Partial<AgentStepLaunch>
       readonly harnesses: StepEnvironments['harnesses']
       readonly worktree?: string
+      readonly environments?: StepEnvironments['environments']
     }
   ) =>
     openStepEnvironment(
       {
         engine,
         files: engineFiles('/nowhere', 'runner-1'),
-        environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+        environments,
         certificate: Effect.succeed('certificate of runner-1'),
         harnesses,
         budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * gibibyte }),
@@ -168,6 +171,56 @@ describe('an Environment for a Step', () => {
 
       expect(error).toBeInstanceOf(AgentStepFailure)
       expect(error).toMatchObject({ reason: 'sandbox_unavailable', summary: expect.stringContaining('git') })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('is kept with its work as the Step is parked, and until the agent of its next attempt started', () =>
+    Effect.gen(function* () {
+      const engine = Context.get(yield* Layer.build(makeInMemoryEngine().layer), Engine)
+      const environments = makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      const worktree = yield* temporaryDirectory
+      const states = Effect.map(engine.list({}), found => found.map(({ state }) => state))
+
+      const attempt = ({ parks, starts }: { readonly parks: boolean; readonly starts: boolean }) =>
+        Effect.gen(function* () {
+          const parkedIn = yield* parkedStep(
+            { engine, environments, files: engineFiles('/nowhere', 'runner-1') },
+            'attempt-1'
+          )
+
+          const { started } = yield* opening(engine, {
+            harnesses: mountedHarnesses,
+            worktree,
+            environments,
+            launch: {
+              session: {
+                id: 'session-1',
+                workspaceRestored: false,
+                parks: Effect.succeed(parks),
+                ...(parkedIn === undefined ? undefined : { parkedIn })
+              }
+            }
+          })
+
+          if (starts) yield* started
+
+          return parkedIn?.sessionId
+        }).pipe(
+          Effect.scoped,
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+        )
+
+      expect(yield* attempt({ parks: true, starts: true })).toBeUndefined()
+      expect(yield* states).toEqual(['paused'])
+
+      expect(yield* attempt({ parks: false, starts: false })).toBe('session-1')
+      expect(yield* states).toEqual(['paused'])
+
+      expect(yield* attempt({ parks: false, starts: true })).toBe('session-1')
+      expect(yield* states).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

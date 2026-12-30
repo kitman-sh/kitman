@@ -114,6 +114,8 @@ const stubEngine = (directory: string) => {
   // This host's own would wait for the writes of everything on it.
   mkdirSync(`${directory}/bin`)
   writeFileSync(`${directory}/bin/sync`, '#!/bin/sh\n', { mode: 0o755 })
+  // This host's clock is not a machine's to set.
+  writeFileSync(`${directory}/bin/date`, '#!/bin/sh\n[ "$1" = -s ] || exec /bin/date "$@"\n', { mode: 0o755 })
   const socket = `${directory}/engine.sock`
   let server: Server | undefined
   let launched = 0
@@ -716,6 +718,10 @@ describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('the Engine
         yield* engine.resume(id)
 
         expect(sent(stub, '/resume')).toEqual({ egressInterceptor: { ...egress.binding, mediated: true } })
+        expect(sent(stub, '/exec')).toMatchObject({
+          command: ['date', '-s', expect.stringMatching(/^@\d+$/u)],
+          user: '0'
+        })
         expect([...egress.policies]).toEqual([['2'.padStart(32, '0'), { ...network, work: spec.work }]])
       }).pipe(inNewProcess)
 

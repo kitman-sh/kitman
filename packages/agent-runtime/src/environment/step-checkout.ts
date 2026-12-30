@@ -191,16 +191,23 @@ export const stepCheckoutIn = (engine: EngineValue, shell: EnvironmentShell, env
       )
     })
 
+  /** What brings back the changes the agent made to the files of `tree`; without a repository it leaves none. */
+  const changedFrom = (tree: string | undefined) => ({
+    tree,
+    bringBack: tree === undefined ? Effect.void : broughtBack(tree)
+  })
+
   return {
     /** `bringBack` brings the agent's changes back. The workspace may not change on this machine until then. */
     bring: (from?: Snapshot) =>
       Effect.gen(function* () {
-        if (yield* isCheckout(worktree)) return { bringBack: broughtBack(yield* broughtRepository(from)) }
+        if (yield* isCheckout(worktree)) return changedFrom(yield* broughtRepository(from))
 
-        // Without a repository a Step has a directory to work in, and leaves nothing behind.
         yield* bringDirectory(environment, worktree, stepCheckout.slice(environmentRoot.length + 1))
 
-        return { bringBack: Effect.void }
-      })
+        return changedFrom(undefined)
+      }),
+    /** For an Environment that has the checkout already, as an earlier attempt left it. */
+    changedFrom
   }
 }
