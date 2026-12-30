@@ -130,6 +130,7 @@ function stepAttemptRow(overrides: Partial<typeof stepAttempts.$inferSelect> = {
     baseRevision: null,
     revision: null,
     launchJson: null,
+    choiceRecordJson: null,
     submittedOutputJson: null,
     status: 'completed',
     // SAFETY: test double; only the members this test exercises are provided.

@@ -32,6 +32,7 @@ import type {
   AgentChoice,
   AgentCapability,
   AgentEffort,
+  ChoiceRecord,
   ActorType,
   AgentLaunchSnapshotContent,
   AgentModelPreference,
@@ -2837,6 +2838,8 @@ export const stepAttempts = pgTable(
     revision: text('revision'),
     /** A program's launch of the Step: agent, harness, prompt and the Output's JSON Schema. */
     launchJson: jsonb('launch_json').$type<ProgramStepLaunch>(),
+    /** Immutable Choice Record receipt for how this attempt's Harness, model, and effort were chosen. */
+    choiceRecordJson: jsonb('choice_record_json').$type<ChoiceRecord>(),
     /** The Output the agent submitted to a program's Step, before the Step settles. */
     submittedOutputJson: jsonb('submitted_output_json').$type<JsonValue>(),
     retryOfAttemptId: text('retry_of_attempt_id'),
@@ -2893,6 +2896,10 @@ export const stepAttempts = pgTable(
     check('step_attempts_input_manifest_object_check', sql`jsonb_typeof(${table.inputManifestJson}) = 'object'`),
     check('step_attempts_execution_object_check', sql`jsonb_typeof(${table.executionJson}) = 'object'`),
     check('step_attempts_review_evidence_array_check', sql`jsonb_typeof(${table.reviewEvidenceJson}) = 'array'`),
+    check(
+      'step_attempts_choice_record_object_check',
+      sql`${table.choiceRecordJson} IS NULL OR jsonb_typeof(${table.choiceRecordJson}) = 'object'`
+    ),
     check(
       'step_attempts_tokens_check',
       sql`(${table.tokensReported} IS TRUE) = (${table.inputTokens} IS NOT NULL AND ${table.outputTokens} IS NOT NULL AND ${table.cachedTokens} IS NOT NULL)`

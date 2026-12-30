@@ -106,6 +106,7 @@ const stepAttemptRow = (
   baseRevision: null,
   revision: null,
   launchJson: null,
+  choiceRecordJson: null,
   submittedOutputJson: null,
   status: 'running',
   // SAFETY: test double; only the members this test exercises are provided.

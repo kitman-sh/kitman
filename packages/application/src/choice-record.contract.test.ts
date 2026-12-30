@@ -1,0 +1,611 @@
+import { expect, it } from '@effect/vitest'
+import { createId, ChoiceRecord, type ChoiceRecordCandidate } from '@kitman/core'
+import { encodeJsonStringSync } from '@kitman/core/json'
+import type { JsonObject } from '@kitman/core/runtime-type'
+import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
+import { kits, kitVersions, runnerHarnessHolds, runs, stepAttempts, workUnits } from '@kitman/db'
+import { JudgeLauncher } from '@kitman/oversight'
+import { Notifications } from '@kitman/tasks/application'
+import { and, asc, eq, sql } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import { judgeLauncherOn } from './oversight'
+import { recordChoiceClaim, updateChoiceCandidates } from './program-run/choice-record'
+import { failedRunner } from './program-run/lost-runners'
+import { contract, createProgramRunHarness, withDb, withStore } from './program-run.store.test-support'
+import { resumeIn } from './run-operations'
+
+const decodeRecord = Schema.decodeUnknownEffect(ChoiceRecord)
+
+const encodeRecordJson = Schema.encodeEffect(Schema.fromJsonString(ChoiceRecord))
+
+contract('Choice Record on StepAttempt against Postgres', () => {
+  const h = createProgramRunHarness('choice-record')
+
+  const { id, workspaceId, teamId, runnerId, replicaA, run, admit, leaseOf, claimRun, claimStepOf, stepLease } = h
+
+  const kitInfoOf = (runId: string) =>
+    run(
+      withDb(db =>
+        db
+          .select({ kitVersionId: runs.kitVersionId, kitName: kits.name })
+          .from(runs)
+          .innerJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
+          .innerJoin(kits, eq(kits.id, kitVersions.kitId))
+          .where(eq(runs.id, runId))
+          .limit(1)
+      ).pipe(Effect.map(([row]) => row))
+    )
+
+  const declareAgents = (runId: string, entries: Readonly<Record<string, JsonObject>>) =>
+    run(
+      withDb(db =>
+        Effect.gen(function* () {
+          const [row] = yield* db.select({ kitVersionId: runs.kitVersionId }).from(runs).where(eq(runs.id, runId))
+
+          if (row?.kitVersionId == null) throw new Error('expected run to pin a kitVersionId')
+
+          yield* db
+            .update(kitVersions)
+            .set({
+              declarationsJson: sql`jsonb_set(${kitVersions.declarationsJson}, '{agents}', coalesce(${kitVersions.declarationsJson} -> 'agents', '{}'::jsonb) || ${encodeJsonStringSync(entries)}::jsonb)`
+            })
+            .where(eq(kitVersions.id, row.kitVersionId))
+
+          return row.kitVersionId
+        })
+      )
+    )
+
+  const attemptOf = (stepAttemptId: string) =>
+    run(
+      withDb(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, stepAttemptId)).limit(1)).pipe(
+        Effect.map(([row]) => row)
+      )
+    )
+
+  const attemptsOfRun = (runId: string, stepKey?: string) =>
+    run(
+      withDb(db =>
+        db
+          .select()
+          .from(stepAttempts)
+          .where(
+            stepKey === undefined
+              ? eq(stepAttempts.runId, runId)
+              : and(eq(stepAttempts.runId, runId), eq(stepAttempts.stepKey, stepKey))
+          )
+          .orderBy(asc(stepAttempts.attempt), asc(stepAttempts.createdAt))
+      )
+    )
+
+  const startStep = (
+    runId: string,
+    agentId: string,
+    options: { readonly step?: string; readonly deferredName?: string; readonly role?: string } = {}
+  ) =>
+    Effect.gen(function* () {
+      const lease = leaseOf(yield* run(claimRun(runId)))
+
+      const launched = yield* run(
+        withStore(store =>
+          store.startAgentStep(lease, {
+            step: options.step ?? 'build',
+            deferredName: options.deferredName ?? 'agent_work/build',
+            role: options.role ?? 'implementer',
+            agentId,
+            prompt: 'Do the work',
+            outputSchema: { type: 'object' }
+          })
+        )
+      )
+
+      yield* run(withStore(store => store.suspend(lease)))
+
+      return launched.stepAttemptId
+    })
+
+  it.live(
+    'AC1: stores candidates in launch order with extends chain, field-setting Agent names, Kit, and fallback indexes',
+    () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const kitInfo = yield* kitInfoOf(admitted.id)
+
+        if (kitInfo?.kitVersionId == null) throw new Error('expected run kit info')
+
+        const parentId = `parent-${createId()}`
+        const childId = `child-${createId()}`
+
+        yield* declareAgents(admitted.id, {
+          [parentId]: {
+            harness: 'claude',
+            effort: 'high',
+            fallbacks: [{ harness: 'codex', model: 'gpt-6.3-astra', effort: 'low' }, { harness: 'pi' }]
+          },
+          [childId]: {
+            extends: parentId,
+            model: 'opus'
+          }
+        })
+
+        const stepAttemptId = yield* startStep(admitted.id, childId)
+        const row = yield* attemptOf(stepAttemptId)
+
+        expect(row?.choiceRecordJson).not.toBeNull()
+        const record = yield* decodeRecord(row?.choiceRecordJson)
+
+        expect(record).toEqual({
+          version: 1,
+          agent: {
+            id: childId,
+            kit: kitInfo.kitName,
+            kitVersion: kitInfo.kitVersionId,
+            extendsChain: [childId, parentId]
+          },
+          candidates: [
+            {
+              harness: 'claude',
+              model: 'opus',
+              effort: 'high',
+              source: {
+                kind: 'kit_agent',
+                kit: kitInfo.kitName,
+                agent: childId,
+                fields: {
+                  harness: parentId,
+                  model: childId,
+                  effort: parentId
+                }
+              }
+            },
+            {
+              harness: 'codex',
+              model: 'gpt-6.3-astra',
+              effort: 'low',
+              source: {
+                kind: 'kit_fallback',
+                kit: kitInfo.kitName,
+                agent: parentId,
+                index: 0
+              }
+            },
+            {
+              harness: 'pi',
+              effort: 'high',
+              source: {
+                kind: 'kit_fallback',
+                kit: kitInfo.kitName,
+                agent: parentId,
+                index: 1
+              }
+            }
+          ]
+        })
+        expect('claim' in record).toBe(false)
+      })
+  )
+
+  it.live(
+    'AC2: claim skipping choice 0 for out_of_quota records chosen as choice 1 and skipped with reason and until',
+    () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const agentId = `agent-${createId()}`
+        const model = `opus-${createId()}`
+
+        yield* declareAgents(admitted.id, {
+          [agentId]: {
+            harness: 'claude',
+            model,
+            effort: 'high',
+            fallbacks: [{ harness: 'codex', model: 'gpt-6.3-astra', effort: 'medium' }]
+          }
+        })
+
+        const stepAttemptId = yield* startStep(admitted.id, agentId)
+        const until = toDate(wallClockMillis() + 3_600_000)
+
+        yield* run(
+          withDb(db =>
+            db.insert(runnerHarnessHolds).values({
+              runnerId,
+              workspaceId,
+              harness: 'claude',
+              model,
+              reason: 'out_of_quota',
+              until
+            })
+          )
+        )
+
+        const claimed = yield* run(claimStepOf(admitted.id, { harnesses: ['claude', 'codex'] })).pipe(
+          Effect.ensuring(
+            run(
+              withDb(db =>
+                db
+                  .delete(runnerHarnessHolds)
+                  .where(and(eq(runnerHarnessHolds.runnerId, runnerId), eq(runnerHarnessHolds.harness, 'claude')))
+              )
+            ).pipe(Effect.orDie)
+          )
+        )
+
+        expect(claimed.attempt.id).toBe(stepAttemptId)
+        const row = yield* attemptOf(stepAttemptId)
+        const record = yield* decodeRecord(row?.choiceRecordJson)
+
+        expect(record.claim).toEqual({
+          chosenIndex: 1,
+          chosen: {
+            harness: 'codex',
+            model: 'gpt-6.3-astra',
+            effort: 'medium'
+          },
+          skipped: [
+            {
+              harness: 'claude',
+              model,
+              effort: 'high',
+              reason: 'out_of_quota',
+              until: until.toISOString()
+            }
+          ],
+          runnerId,
+          claimedAt: expect.any(String)
+        })
+      })
+  )
+
+  it.live('AC3: retry, send-back round, resume retry, and Judgement attempts each get an unclaimed Choice Record', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const agentId = `agent-${createId()}`
+
+      yield* declareAgents(admitted.id, {
+        [agentId]: {
+          harness: 'claude',
+          model: 'opus',
+          effort: 'high',
+          fallbacks: [{ harness: 'pi' }]
+        }
+      })
+
+      const attempt1Id = yield* startStep(admitted.id, agentId, {
+        step: 'build',
+        deferredName: 'agent_work/build#1'
+      })
+
+      const claimed1 = yield* run(claimStepOf(admitted.id, { harnesses: ['claude', 'pi'] }))
+
+      expect(claimed1.attempt.id).toBe(attempt1Id)
+      const attempt1Row = yield* attemptOf(attempt1Id)
+      const attempt1Record = yield* decodeRecord(attempt1Row?.choiceRecordJson)
+
+      expect(attempt1Record.claim?.chosenIndex).toBe(0)
+
+      // Force an expired-lease retry (startNextAttempt in agent-steps.ts).
+      yield* run(
+        withDb(db =>
+          db
+            .update(workUnits)
+            .set({ leaseExpiresAt: toDate(wallClockMillis() - 60_000) })
+            .where(eq(workUnits.id, attempt1Id))
+        )
+      )
+
+      const claimedRetry = yield* run(claimStepOf(admitted.id, { harnesses: ['claude', 'pi'] }))
+
+      expect(claimedRetry.attempt.id).not.toBe(attempt1Id)
+      expect(claimedRetry.attempt.retryOfAttemptId).toBe(attempt1Id)
+      expect(claimedRetry.attempt.failureSummary).toBeNull()
+      expect((yield* attemptOf(attempt1Id))?.failureSummary).toBe(failedRunner)
+
+      const retryRecord = yield* decodeRecord(claimedRetry.attempt.choiceRecordJson)
+
+      expect(retryRecord.candidates).toEqual(attempt1Record.candidates)
+      expect(retryRecord.claim?.runnerId).toBe(runnerId)
+
+      // Check run-operations.ts resumeIn retry path gets an unclaimed fresh record.
+      yield* run(
+        withStore(store =>
+          store.completeAgentStep(stepLease(claimedRetry), {
+            status: 'failed',
+            failureSummary: 'Transient failure'
+          })
+        )
+      )
+      yield* run(withDb(db => db.update(runs).set({ status: 'failed' }).where(eq(runs.id, admitted.id))))
+      yield* run(
+        Effect.gen(function* () {
+          const notifications = yield* Notifications
+
+          yield* withDb(db =>
+            db.transaction(tx => resumeIn(tx, admitted.id).pipe(Effect.provideService(Notifications, notifications)))
+          )
+        })
+      )
+
+      const allBuildAttempts = yield* attemptsOfRun(admitted.id, 'build')
+      const resumeRetry = allBuildAttempts.at(-1)
+
+      expect(resumeRetry?.retryOfAttemptId).toBe(claimedRetry.attempt.id)
+      const resumeRetryRecord = yield* decodeRecord(resumeRetry?.choiceRecordJson)
+
+      expect(resumeRetryRecord.candidates).toEqual(attempt1Record.candidates)
+      expect('claim' in resumeRetryRecord).toBe(false)
+
+      // Resolve round 1's deferred output, then start send-back round 2.
+      const claimedResumeRetry = yield* run(claimStepOf(admitted.id, { harnesses: ['claude', 'pi'] }))
+
+      expect(claimedResumeRetry.attempt.id).toBe(resumeRetry?.id)
+      yield* run(
+        withDb(db =>
+          db
+            .update(stepAttempts)
+            .set({ submittedOutputJson: { ok: true } })
+            .where(eq(stepAttempts.id, claimedResumeRetry.attempt.id))
+        )
+      )
+      yield* run(
+        withStore(store =>
+          store.completeAgentStep(stepLease(claimedResumeRetry), {
+            status: 'completed'
+          })
+        )
+      )
+
+      const round2Id = yield* startStep(admitted.id, agentId, {
+        step: 'build',
+        deferredName: 'agent_work/build#2'
+      })
+
+      const round2Row = yield* attemptOf(round2Id)
+      const round2Record = yield* decodeRecord(round2Row?.choiceRecordJson)
+
+      expect(round2Record.candidates).toEqual(attempt1Record.candidates)
+      expect('claim' in round2Record).toBe(false)
+
+      // Judgement attempt from oversight (platform judge with no Kit declaration).
+      const judgement = yield* run(
+        withDb(db =>
+          db.transaction(tx =>
+            Effect.flatMap(JudgeLauncher, launcher =>
+              Effect.flatMap(launcher.route(admitted.id), route =>
+                route.launch({
+                  judgementId: createId(),
+                  instruction: 'Judge it',
+                  untrustedEvidence: 'evidence',
+                  outputSchema: { type: 'object' }
+                })
+              )
+            ).pipe(Effect.provide(judgeLauncherOn(tx)))
+          )
+        )
+      )
+
+      const judgeRow = yield* attemptOf(judgement.stepAttemptId)
+      const judgeRecord = yield* decodeRecord(judgeRow?.choiceRecordJson)
+
+      expect(judgeRecord.agent).toEqual({
+        id: 'judge',
+        kit: 'platform',
+        kitVersion: 'builtin',
+        extendsChain: ['judge']
+      })
+      expect(judgeRecord.candidates.length).toBeGreaterThan(0)
+      expect(judgeRecord.candidates[0]?.source).toMatchObject({
+        kind: 'model_routing',
+        source: 'auto',
+        role: 'judge'
+      })
+      expect('claim' in judgeRecord).toBe(false)
+    })
+  )
+
+  it.live(
+    'AC4: reclaiming the same attempt keeps its first claim; second claim write or candidates change is refused',
+    () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const agentId = `agent-${createId()}`
+
+        yield* declareAgents(admitted.id, {
+          [agentId]: {
+            harness: 'claude',
+            model: 'opus',
+            effort: 'high',
+            fallbacks: [{ harness: 'pi' }]
+          }
+        })
+
+        const stepAttemptId = yield* startStep(admitted.id, agentId)
+        const claimed = yield* run(claimStepOf(admitted.id, { harnesses: ['claude', 'pi'] }))
+        const firstRecord = yield* decodeRecord((yield* attemptOf(stepAttemptId))?.choiceRecordJson)
+
+        expect(firstRecord.claim).toBeDefined()
+
+        // Reclaim with the same idempotencyKey keeps its existing claim unchanged.
+        const reclaimed = yield* run(
+          withStore(store =>
+            store.claimAgentStep({
+              workspaceId,
+              teamIds: [teamId],
+              runnerId,
+              runnerReplicaId: replicaA,
+              pool: 'io',
+              capacitySlot: claimed.unit.capacitySlot ?? 'slot-1',
+              idempotencyKey: claimed.unit.claimIdempotencyKey ?? 'reclaim',
+              harnesses: ['pi'],
+              sandboxBackends: ['srt'],
+              heldOnly: true
+            })
+          )
+        )
+
+        expect(reclaimed?.attempt.id).toBe(stepAttemptId)
+        expect((yield* decodeRecord(reclaimed?.attempt.choiceRecordJson)).claim).toEqual(firstRecord.claim)
+
+        // A second claim write is refused.
+        const secondClaimErr = yield* run(
+          Effect.flip(
+            withDb(db =>
+              db.transaction(tx =>
+                recordChoiceClaim(tx, {
+                  stepAttemptId,
+                  claim: {
+                    chosenIndex: 1,
+                    chosen: { harness: 'pi', effort: 'high' },
+                    skipped: [],
+                    runnerId: `${id}-other-runner`,
+                    claimedAt: toIso(wallClockMillis())
+                  }
+                })
+              )
+            )
+          )
+        )
+
+        expect(secondClaimErr.message).toMatch(/already been written|immutable/i)
+
+        // Any candidates mutation is refused.
+        const mutatedCandidates: readonly ChoiceRecordCandidate[] = [
+          {
+            harness: 'pi',
+            effort: 'low',
+            source: { kind: 'run_override' }
+          }
+        ]
+
+        const candidatesErr = yield* run(
+          Effect.flip(withDb(db => db.transaction(tx => updateChoiceCandidates(tx, stepAttemptId, mutatedCandidates))))
+        )
+
+        expect(candidatesErr.message).toMatch(/candidates|immutable/i)
+
+        // Verify stored record was untouched.
+        expect(yield* decodeRecord((yield* attemptOf(stepAttemptId))?.choiceRecordJson)).toEqual(firstRecord)
+      })
+  )
+
+  it.live('AC6: reported ranModel stays on the attempt and is never written into the Choice Record', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const agentId = `agent-${createId()}`
+
+      yield* declareAgents(admitted.id, {
+        [agentId]: {
+          harness: 'claude',
+          model: 'opus',
+          effort: 'high'
+        }
+      })
+
+      const stepAttemptId = yield* startStep(admitted.id, agentId)
+      const claimed = yield* run(claimStepOf(admitted.id, { harnesses: ['claude'] }))
+
+      yield* run(
+        withDb(db =>
+          db
+            .update(stepAttempts)
+            .set({ submittedOutputJson: { ok: true } })
+            .where(eq(stepAttempts.id, claimed.attempt.id))
+        )
+      )
+      yield* run(
+        withStore(store =>
+          store.completeAgentStep(stepLease(claimed), {
+            status: 'completed',
+            ranModel: 'claude-opus-5-5-20261201'
+          })
+        )
+      )
+
+      const row = yield* attemptOf(stepAttemptId)
+      const record = yield* decodeRecord(row?.choiceRecordJson)
+
+      expect(row?.launchJson?.ranModel).toBe('claude-opus-5-5-20261201')
+      expect(record.claim?.chosen.model).toBe('opus')
+      expect(yield* encodeRecordJson(record)).not.toContain('claude-opus-5-5-20261201')
+    })
+  )
+
+  it.live('handles agent with no harness, effortIgnored on opencode, and null pre-KIT-799 records', () =>
+    Effect.gen(function* () {
+      const noHarnessAgent = `no-harness-${createId()}`
+      const opencodeAgent = `opencode-${createId()}`
+
+      // 1. Agent with no harness -> candidate has no harness; claim.chosen names Runner's default.
+      const run1 = yield* run(admit())
+
+      yield* declareAgents(run1.id, {
+        [noHarnessAgent]: {
+          model: 'opus'
+        }
+      })
+
+      const noHarnessAttemptId = yield* startStep(run1.id, noHarnessAgent, {
+        step: 'no-harness',
+        deferredName: 'agent_work/no-harness'
+      })
+
+      const noHarnessBefore = yield* decodeRecord((yield* attemptOf(noHarnessAttemptId))?.choiceRecordJson)
+
+      expect('harness' in (noHarnessBefore.candidates[0] ?? {})).toBe(false)
+
+      const claimedNoHarness = yield* run(claimStepOf(run1.id, { harnesses: ['claude'] }))
+
+      expect(claimedNoHarness.attempt.id).toBe(noHarnessAttemptId)
+      expect((yield* decodeRecord(claimedNoHarness.attempt.choiceRecordJson)).claim?.chosen.harness).toBe('claude')
+
+      // 2. Effort on a Harness that ignores it (opencode) -> effortIgnored: true.
+      const run2 = yield* run(admit())
+
+      yield* declareAgents(run2.id, {
+        [opencodeAgent]: {
+          harness: 'opencode',
+          effort: 'high'
+        }
+      })
+
+      const opencodeAttemptId = yield* startStep(run2.id, opencodeAgent, {
+        step: 'opencode-step',
+        deferredName: 'agent_work/opencode-step'
+      })
+
+      const claimedOpencode = yield* run(claimStepOf(run2.id, { harnesses: ['opencode'] }))
+
+      expect(claimedOpencode.attempt.id).toBe(opencodeAttemptId)
+      expect((yield* decodeRecord(claimedOpencode.attempt.choiceRecordJson)).claim?.chosen).toEqual({
+        harness: 'opencode',
+        effort: 'high',
+        effortIgnored: true
+      })
+
+      // 3. Pre-KIT-799 attempt with null record stays null across claim.
+      const run3 = yield* run(admit())
+
+      yield* declareAgents(run3.id, {
+        [noHarnessAgent]: {
+          model: 'opus'
+        }
+      })
+
+      const legacyAttemptId = yield* startStep(run3.id, noHarnessAgent, {
+        step: 'legacy',
+        deferredName: 'agent_work/legacy'
+      })
+
+      yield* run(
+        withDb(db =>
+          db.update(stepAttempts).set({ choiceRecordJson: null }).where(eq(stepAttempts.id, legacyAttemptId))
+        )
+      )
+
+      const claimedLegacy = yield* run(claimStepOf(run3.id, { harnesses: ['claude'] }))
+
+      expect(claimedLegacy.attempt.id).toBe(legacyAttemptId)
+      expect(claimedLegacy.attempt.choiceRecordJson).toBeNull()
+    })
+  )
+})
