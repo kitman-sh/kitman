@@ -254,6 +254,20 @@ const deploysOf = (tx: Transaction, lineage: readonly LineageRow[]) =>
     })
   })
 
+/** The Deploy Targets a Release Run started Deploys to that did not succeed, each once. */
+export const undeployedTargetsOf = (tx: Transaction, releaseRunId: string) =>
+  Effect.gen(function* () {
+    const lineage = yield* lineageOf(tx, releaseRunId)
+
+    const targets = new Map(
+      lineage.map(row => [row.id, stringOf(objectOf(row.input_json).target) ?? defaultDeployTarget])
+    )
+
+    const unsuccessful = (yield* deploysOf(tx, lineage)).filter(deploy => deploy.status !== 'succeeded')
+
+    return [...new Set(unsuccessful.map(deploy => targets.get(deploy.runId) ?? defaultDeployTarget))]
+  })
+
 /**
  * How a Deploy Run ended: publishing a tag it does not deploy, as for a release candidate, succeeded, and holding a
  * deploy back that nobody chose to take changes away with is canceled.

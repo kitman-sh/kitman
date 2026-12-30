@@ -3093,6 +3093,50 @@ describe('pm-mission and a failed Release', () => {
     expect(ran.openedQuestions[0]?.request.options).toEqual(['Retry the Release', handleIt])
   })
 
+  it('gives the agent why the Release and each Deploy that did not succeed ended, and names no tool it lacks', async () => {
+    const recorded = released({
+      runId: 'r-1',
+      outcome: 'published',
+      tag: '1.2.3',
+      failure: 'deploy_failed',
+      deploys: [
+        { runId: 'd-1', deployIds: ['dep-1'], status: 'failed' },
+        { runId: 'd-2', deployIds: ['dep-2'], status: 'succeeded' },
+        { runId: 'd-3', deployIds: [], status: 'failed' }
+      ]
+    })
+
+    const key = String(recorded.sequence)
+
+    const ran = await run({
+      recordedEvents: [recorded, completed()],
+      outputs: { [`judgeRelease:${key}`]: judged },
+      hostSteps: {
+        [`release_result:${key}`]: failedRun,
+        [`deploy_result:${key}:d-1`]: {
+          runId: 'd-1',
+          loop: 'deploy',
+          status: 'completed',
+          output: { status: 'deploy_failed', reason: 'The host refused the connection' }
+        },
+        [`deploy_result:${key}:d-3`]: {
+          runId: 'd-3',
+          loop: 'deploy',
+          status: 'failed',
+          failure: { summary: 'Its Runner stopped', code: 'RunnerStopped' }
+        }
+      }
+    })
+
+    const prompt = workLaunchesOf(ran.agentLaunches)[0]?.prompt
+
+    expect(prompt).toContain('- release Run r-1: failed, ended deploy_failed: Deploy failed')
+    expect(prompt).toContain('- deploy Run d-1: completed, ended deploy_failed: The host refused the connection')
+    expect(prompt).toContain('- deploy Run d-3: failed: Its Runner stopped; RunnerStopped')
+    expect(prompt).not.toContain('d-2:')
+    expect(prompt).not.toContain('Read with the Kitman MCP')
+  })
+
   it('recommends leaving it to the lead when the PM cannot judge it', async () => {
     const recorded = releaseFailed()
 
