@@ -16,6 +16,7 @@ import { optionalEnv } from './env'
 import { herdrCoreAgentBackendLayer } from './herdr-core-agent-backend'
 import { HerdrCore, herdrCoreLayer } from './herdr-core-connection'
 import {
+  activeHerdrCoreShutdownMarkers,
   herdrCoreServerShutdown,
   serveUnitFromCgroup,
   shutdownMarkersFromAfter,
@@ -528,4 +529,93 @@ describe('herdr-core shutdown marker cleanup', () => {
       expect(stopped).toEqual([])
     }).pipe(Effect.provide(BunServices.layer))
   )
+
+  describe.skipIf(process.platform !== 'linux')('with a stubbed systemctl', () => {
+    afterEach(() => vi.unstubAllEnvs())
+
+    const withSystemctlStub = (script: string) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-systemctl-stub-' })
+        const log = `${dir}/calls.log`
+
+        yield* fs.writeFileString(`${dir}/systemctl`, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\n${script}\n`, {
+          mode: 0o755
+        })
+        vi.stubEnv('PATH', dir)
+
+        const readCalls = fs.readFileString(log).pipe(
+          Effect.map(text =>
+            text
+              .trim()
+              .split('\n')
+              .filter(line => line.length > 0)
+          ),
+          Effect.orElseSucceed((): readonly string[] => [])
+        )
+
+        return { dir, readCalls }
+      })
+
+    it.live('fails safe and passes all running/transitional states when listing hc-serve units', () =>
+      Effect.gen(function* () {
+        const { readCalls } = yield* withSystemctlStub(
+          'printf "%s\\n" "hc-serve-ok1.service loaded active running" "hc-serve-with-hyphen.service loaded active running"'
+        )
+
+        expect(yield* activeHerdrCoreShutdownMarkers).toBeUndefined()
+        expect(yield* readCalls).toEqual([
+          '--user list-units --state=active,activating,reloading,deactivating --no-legend --plain --type=service hc-serve-*'
+        ])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('stops nothing when list-units returns an unrecognized hc-serve line', () =>
+      Effect.gen(function* () {
+        const { readCalls } = yield* withSystemctlStub(
+          'printf "%s\\n" "hc-serve-with-hyphen.service loaded active running"'
+        )
+
+        yield* stopUnreferencedShutdownMarkers(['hc-shutdown-dead1.service'])
+
+        expect(yield* readCalls).toEqual([
+          '--user list-units --state=active,activating,reloading,deactivating --no-legend --plain --type=service hc-serve-*'
+        ])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    for (const transitionalState of ['activating', 'reloading'])
+      it.live(`waits while its hc-serve unit reports ${transitionalState}`, () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-systemctl-state-' })
+          const marker = `${dir}/seen`
+
+          const { readCalls } = yield* withSystemctlStub(`case "$2" in
+  show)
+    if [ -f "${marker}" ]; then
+      printf "inactive\\n"
+    else
+      : > "${marker}"
+      printf "${transitionalState}\\n"
+    fi
+    ;;
+  list-units)
+    ;;
+esac`)
+
+          yield* stopUnreferencedShutdownMarkers(['hc-shutdown-dead1.service'], {
+            waitForServeUnit: 'hc-serve-wait1.service'
+          })
+
+          expect(yield* readCalls).toEqual([
+            '--user show hc-serve-wait1.service --property=ActiveState --value',
+            '--user show hc-serve-wait1.service --property=ActiveState --value',
+            '--user list-units --state=active,activating,reloading,deactivating --no-legend --plain --type=service hc-serve-*',
+            '--user stop hc-shutdown-dead1.service'
+          ])
+          expect(yield* fs.exists(marker)).toBe(true)
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      )
+  })
 })

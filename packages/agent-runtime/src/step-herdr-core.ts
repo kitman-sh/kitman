@@ -58,7 +58,7 @@ export const activeHerdrCoreShutdownMarkers =
     : Effect.gen(function* () {
         const listed = yield* systemctlUser(
           'list-units',
-          '--state=active',
+          '--state=active,activating,reloading,deactivating',
           '--no-legend',
           '--plain',
           '--type=service',
@@ -67,8 +67,12 @@ export const activeHerdrCoreShutdownMarkers =
 
         const serveUnits = listed
           .split('\n')
-          .map(line => line.trim().split(/\s+/u)[0] ?? '')
-          .filter(unit => /^hc-serve-\w+\.service$/u.test(unit))
+          .map(line => line.trim())
+          .filter(line => line.length > 0)
+          .map(line => line.split(/\s+/u)[0] ?? '')
+
+        // Fail safe: never silently drop an unexpected line format from systemd.
+        if (serveUnits.some(unit => !/^hc-serve-\w+\.service$/u.test(unit))) return undefined
 
         if (serveUnits.length === 0) return new Set<string>()
         const afters = yield* systemctlUser('show', ...serveUnits, '--property=After', '--value')
@@ -76,9 +80,11 @@ export const activeHerdrCoreShutdownMarkers =
         return new Set(shutdownMarkersFromAfter(afters))
       }).pipe(Effect.orElseSucceed(() => undefined))
 
+const runningServeUnitStates = new Set(['active', 'activating', 'reloading', 'deactivating'])
+
 const serveUnitStillRunning = (serveUnit: string) =>
   systemctlUser('show', serveUnit, '--property=ActiveState', '--value').pipe(
-    Effect.map(state => state.trim() === 'active' || state.trim() === 'deactivating'),
+    Effect.map(state => runningServeUnitStates.has(state.trim())),
     Effect.orElseSucceed(() => true)
   )
 
