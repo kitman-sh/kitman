@@ -1,14 +1,33 @@
 import * as Schema from 'effect/Schema'
 import type { CatalogMeasureKey, MeasureDirection } from './measure'
 
-/** What each catalog measure counts in, and which way is better; a measure with its key takes both. */
+/** Each catalog measure's unit and which way is better, which a measure with its key takes, and what it counts. */
 export const catalogMeasures: Readonly<
-  Record<CatalogMeasureKey, { readonly unit: string; readonly direction: MeasureDirection }>
+  Record<CatalogMeasureKey, { readonly unit: string; readonly direction: MeasureDirection; readonly counts: string }>
 > = {
-  build_finish_rate: { unit: '%', direction: 'up' },
-  task_lead_time: { unit: 'hours', direction: 'down' },
-  open_bugs: { unit: 'count', direction: 'down' },
-  released_tasks: { unit: 'count', direction: 'up' }
+  build_finish_rate: {
+    unit: '%',
+    direction: 'up',
+    counts:
+      "Succeeded vs failed Builds of Tasks in this Vision's visible Missions in window (excluding partial and stopped Builds)."
+  },
+  task_lead_time: {
+    unit: 'hours',
+    direction: 'down',
+    counts:
+      "Median hours from latest pickup move to completion for Tasks in this Vision's visible Missions completed in window."
+  },
+  open_bugs: {
+    unit: 'count',
+    direction: 'down',
+    counts: "Open Bug Tasks in this Vision's visible Missions (ignores window)."
+  },
+  released_tasks: {
+    unit: 'count',
+    direction: 'up',
+    counts:
+      "Tasks in this Vision's visible Missions shipped in a full Release in window (excluding prereleases) once every linked merged ChangeRequest is released."
+  }
 }
 
 export const buildLoopId = 'build'
@@ -174,35 +193,53 @@ export const catalogValue = (
   input: { readonly window: MeasureWindow; readonly lastActivatedAt?: Date | undefined; readonly at: Date }
 ) => compute[key](population, { start: windowStart(input.window, input.lastActivatedAt, input.at), at: input.at })
 
+type OverdueInput = {
+  readonly window: MeasureWindow
+  readonly lastActivatedAt?: Date | undefined
+  readonly addedAt: Date
+  readonly at: Date
+  /** Whether Kitman ever recomputed it, which records a count even of nothing. */
+  readonly recomputed: boolean
+}
+
+const unrecordedTrigger = 'Kitman handled a change or Schedule fire for this measure, but recorded no value.'
+
 /**
- * Whether a change the catalog measure counts has happened since it was added and its window opened, so Kitman should
- * have recorded a value. `recomputed` is whether Kitman ever recomputed it, which records a count even of nothing.
+ * Why Kitman should have recorded a value of a catalog measure that has none, from what it counts since it was added
+ * and its window opened; none when it need not have. It says nothing of what there was when an earlier trigger ran,
+ * which is not known.
  */
-export const catalogValueDue = (
+export const catalogOverdueReason = (
   key: CatalogMeasureKey,
   population: CatalogPopulation,
-  input: {
-    readonly window: MeasureWindow
-    readonly lastActivatedAt?: Date | undefined
-    readonly addedAt: Date
-    readonly at: Date
-    readonly recomputed: boolean
-  }
-) => {
+  input: OverdueInput
+): string | undefined => {
   const opened = windowStart(input.window, input.lastActivatedAt, input.at)
   const start = opened === undefined || input.addedAt > opened ? input.addedAt : opened
   const value = compute[key](population, { start, at: input.at })
 
   switch (key) {
     case 'build_finish_rate':
+      return value === undefined
+        ? undefined
+        : "A finished Build of a Task in this Vision's visible Missions fell in the window, so a value should have been recorded."
     case 'task_lead_time':
-      return value !== undefined
-    case 'open_bugs':
-      return input.recomputed
+      return value === undefined
+        ? undefined
+        : "A Task in this Vision's visible Missions with a pickup move completed in the window, so a value should have been recorded."
     case 'released_tasks':
-      return input.recomputed || value !== 0
+      if (value !== undefined && value > 0)
+        return "A full Release of a Task in this Vision's visible Missions fell in the window, so a value should have been recorded."
+
+      return input.recomputed ? unrecordedTrigger : undefined
+    case 'open_bugs':
+      return input.recomputed ? unrecordedTrigger : undefined
   }
 }
+
+/** Whether Kitman should have recorded a value of a catalog measure that has none. */
+export const catalogValueDue = (key: CatalogMeasureKey, population: CatalogPopulation, input: OverdueInput) =>
+  catalogOverdueReason(key, population, input) !== undefined
 
 export class CatalogMeasureFixed extends Schema.TaggedError<CatalogMeasureFixed>()('CatalogMeasureFixed', {
   measureId: Schema.optionalKey(Schema.String)

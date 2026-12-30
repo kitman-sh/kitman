@@ -1,4 +1,5 @@
 import {
+  holdsRun,
   projectRunStatus,
   reportedUnsettled,
   runDisplay,
@@ -12,6 +13,8 @@ import {
   type RunDisplay,
   type RunProjectedStatus,
   type AgentEffort,
+  type HarnessWayIn,
+  type RunnerExecutionBackend,
   type SkippedChoice,
   type StepFallback,
   type SlotWait,
@@ -158,6 +161,9 @@ export const launchedColumns = {
   ranHarness: sql<string | null>`${stepAttempts.launchJson}->>'harness'`,
   ranModel,
   ranEffort: sql<AgentEffort | null>`${stepAttempts.launchJson}->>'effort'`,
+  ranIn: sql<RunnerExecutionBackend | null>`${stepAttempts.launchJson}->>'ranIn'`,
+  /** Only of `vm`: a claim chooses it before its Runner says what the Harness runs in. */
+  wayIn: sql<HarnessWayIn | null>`CASE WHEN ${stepAttempts.launchJson}->>'ranIn' = 'vm' THEN ${stepAttempts.launchJson}->>'wayIn' END`,
   firstPassedOver: sql<SkippedChoice | null>`${stepAttempts.launchJson}->'firstPassedOver'`,
   unplacedClaim: sql<UnplacedClaim | null>`case when not ${stepAttempts.launchJson} ? 'launchedChoice' then jsonb_strip_nulls(jsonb_build_object('choices', ${stepAttempts.launchJson}->'choices', 'skipped', ${stepAttempts.launchJson}->'skipped', 'failedToStart', ${stepAttempts.launchJson}->'failedToStart', 'cannotServe', ${stepAttempts.launchJson}->'cannotServe')) end`
 }
@@ -409,7 +415,7 @@ const timesBelow = (db: KitmanDb['Service'], runIds: readonly string[]) =>
               .as('closed_at')
         })
         .from(runs)
-        .leftJoin(questions, eq(questions.runId, runs.id))
+        .leftJoin(questions, and(eq(questions.runId, runs.id), isNull(questions.networkHost)))
         .where(inRunsBelow(ids, readableRun(reader)))
         .groupBy(runs.id)
     )
@@ -721,7 +727,8 @@ export const runDisplaysWithSlots = (
         display,
         projectedStatus: projectRunStatus({ ...input, resumable: isResumable(run, refused) }, display, since),
         waitsOnlyForSlot: waitsOnlyForSlot(wait),
-        openQuestions: input.questions.length + input.questionsBelow.length
+        openQuestions: [...input.questions, ...input.questionsBelow.map(({ question }) => question)].filter(holdsRun)
+          .length
       }
     }
   })

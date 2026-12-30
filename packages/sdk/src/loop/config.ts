@@ -31,7 +31,7 @@ export type AgentConfig = {
   readonly tools?: readonly ('web' | 'subagents' | 'artifacts' | 'browser')[]
   /** The skills its Steps list; the Run's other Kit skills are loaded by name. A list replaces, `[]` clears. */
   readonly skills?: readonly string[]
-  /** Hosts its sandboxed Steps may reach beyond the defaults, or `open` for an Agent that browses. */
+  /** Hosts its sandboxed Steps may reach beyond the defaults, or `open` for an Agent that browses; `vm` opens none. */
   readonly network?: { readonly hosts: readonly string[] } | 'open'
   /**
    * Runs its Steps only on Runners that run agents in docker, for services or a team image; those in a macOS project

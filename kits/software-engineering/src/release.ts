@@ -61,6 +61,8 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { DurableClock } from 'effect/workflow'
 import { DeliveryFields, deliveryLayerWords, epicOf } from './delivery'
+import { deriveGrantDeployPlan } from './delivery-grant-plan'
+import { isGrantRefusal } from './delivery-grant-refusal'
 import deployLoop, { defaultTarget, type DeployOutput } from './deploy'
 import landLoop, { LandInput, LandOutput } from './land'
 
@@ -138,7 +140,7 @@ const Input = Schema.Struct({
   }),
   deployTarget: Schema.optional(DeployTargetName).annotate({
     description:
-      'The Deploy Target the release deploys to, `production` when left out; one Release deploys to it at a time. The targets a promotion passes on the way are held only while each deploys.'
+      'The Deploy Target the release deploys to, `production` when left out, or as far as the delivery grant reaches when only that allows the deploy; one Release deploys to it at a time. The targets a promotion passes on the way are held only while each deploys.'
   }),
   deployPromote: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -1156,7 +1158,10 @@ const notReadyWords = (states: readonly DeployTargetResult[]) => {
  * Without `promote`, the Deploy Loop's Input Default says whether it promotes.
  */
 export const deployReady = step('ready', {
-  payload: { target: Schema.String, promote: Schema.optional(Schema.Boolean) },
+  payload: {
+    target: Schema.String,
+    promote: Schema.optional(Schema.Boolean)
+  },
   success: DeployReady,
   error: DeployNotReady,
   run: ({ target, promote }) =>
@@ -1177,7 +1182,30 @@ export const deployReady = step('ready', {
     })
 })
 
-/** Tags `revision` and publishes the release once; its own release of the tag at the same revision counts as done. */
+/** Asks a person about a tag Kitman refused as no delivery grant covers it, failing with `Rejected` unless they approve. */
+const tagAgreed = (tag: string, revision: string, ungranted: StepFailed) =>
+  Effect.gen(function* () {
+    const answer = yield* ask(`grant-fallback:${tag}`, {
+      prompt: `Kitman refused to tag ${revision} as ${tag}: ${ungranted.reason}\n\nPublish ${tag} anyway?`,
+      options: [
+        { value: 'Approve', description: 'Tags and publishes it on your word.' },
+        { value: 'Reject', description: 'Keeps the draft and releases nothing.' }
+      ],
+      recommended: 'Approve',
+      recommendationReason: 'The release is proved and its notes are ready; only the approval is missing.',
+      default: null,
+      humanOnly: true,
+      evidence: { head: revision }
+    })
+
+    if (answer === 'Reject')
+      return yield* new Rejected({ reason: `A person chose not to publish ${tag}: ${ungranted.reason}` })
+  })
+
+/**
+ * Tags `revision` and publishes the release once; its own release of the tag at the same revision counts as done. One the
+ * Mission's delivery grant does not cover asks a person, once, whether to publish it anyway.
+ */
 export const publish = step('publish', {
   payload: {
     tag: Schema.String,
@@ -1194,18 +1222,22 @@ export const publish = step('publish', {
     })
   },
   success: Published,
-  error: TagTaken,
-  run: ({ tag, revision, title, notes: text, prerelease, previousTag, branch, squashed }) =>
-    release('tag', {
-      tag,
-      revision,
-      title,
-      notes: text,
-      ...(prerelease === true ? { prerelease: true } : undefined),
-      ...(previousTag === undefined ? undefined : { previousTag }),
-      ...(branch === undefined ? undefined : { branch }),
-      ...(squashed === true ? { squashed: true } : undefined)
-    }).pipe(
+  error: Schema.Union([TagTaken, Rejected]),
+  run: ({ tag, revision, title, notes: text, prerelease, previousTag, branch, squashed }) => {
+    const tagged = (name: string) =>
+      release(name, {
+        tag,
+        revision,
+        title,
+        notes: text,
+        ...(prerelease === true ? { prerelease: true } : undefined),
+        ...(previousTag === undefined ? undefined : { previousTag }),
+        ...(branch === undefined ? undefined : { branch }),
+        ...(squashed === true ? { squashed: true } : undefined)
+      })
+
+    return tagged('tag').pipe(
+      Effect.catchIf(isGrantRefusal, refused => Effect.andThen(tagAgreed(tag, revision, refused), tagged('tag:2'))),
       Effect.map(released => new Published(released)),
       Effect.catchTag('StepFailed', (failed): Effect.Effect<never, StepFailed | TagTaken> =>
         isTagElsewhere(failed) || isReleasedByOther(failed)
@@ -1213,6 +1245,7 @@ export const publish = step('publish', {
           : Effect.fail(failed)
       )
     )
+  }
 })
 
 /**
@@ -1292,6 +1325,96 @@ export const deployStep = step('deploy', {
     })
 })
 
+/** Whether and where a Release deploys; `byGrant` when its Mission's delivery grant alone settled it. */
+type DeployPlan = { readonly byGrant?: true } & (
+  | { readonly deploy: false; readonly reason: string }
+  | { readonly deploy: true; readonly target: string; readonly promote?: boolean | undefined }
+)
+
+const publishAlone = 'Publish without deploying'
+
+/** Asks a person where to deploy when the grant's targets do not say, offering only those the grant names. */
+const grantedTargetAsked = (granted: readonly string[], order: readonly string[], why: string) =>
+  Effect.gen(function* () {
+    const targets = granted.map(target => ({ value: `Deploy to ${target}`, target }))
+
+    const answer = yield* ask('grant-deploy-target', {
+      prompt: [
+        `Kitman cannot tell where to deploy this release: ${why}.`,
+        `The repository's Deploy Targets, in order: ${order.join(', ') || 'none listed'}.\nThe delivery grant's Deploy Targets: ${granted.join(', ') || 'none'}.`,
+        'Where should it deploy?'
+      ].join('\n\n'),
+      options: [
+        ...targets.map(({ value, target }) => ({
+          value,
+          description: `Deploys to ${target} alone, passing no target before it. Kitman asks you once more if the grant does not cover this deploy.`
+        })),
+        { value: publishAlone, description: 'Tags and publishes it, and deploys it nowhere.' }
+      ],
+      recommended: publishAlone,
+      recommendationReason: 'The published tag can still be deployed later, once it is clear where it should go first.',
+      default: null,
+      humanOnly: true
+    })
+
+    const picked = targets.find(({ value }) => value === answer)
+
+    return picked === undefined
+      ? ({ deploy: false, reason: 'a person chose to publish it without deploying' } satisfies DeployPlan)
+      : ({ deploy: true, target: picked.target, promote: false } satisfies DeployPlan)
+  })
+
+/** The Input says neither whether nor where to deploy. */
+const leavesDeployOpen = (input: Input) => input.deploy === undefined && input.deployTarget === undefined
+
+/** Where the Release deploys when no delivery grant decides it. */
+const ungrantedDeploy = (input: Input) =>
+  ({ deploy: true, target: input.deployTarget ?? defaultTarget, promote: input.deployPromote }) satisfies DeployPlan
+
+/**
+ * Whether and where the Release deploys: what its Input says, else as far as its Mission's delivery grant reaches when
+ * only the grant allows the deploy, else the default target. An approval can take the grant's place, so it is read after.
+ * `deployPromote: false` holds under a grant too: the retry of an unfinished export needs its target deployed again.
+ */
+const resolveDeployPlan = (input: Input) =>
+  Effect.gen(function* () {
+    if (input.deploy === false)
+      return { deploy: false, reason: 'deploy: false, so it was not deployed' } satisfies DeployPlan
+
+    if (!leavesDeployOpen(input)) return ungrantedDeploy(input)
+
+    const { missionDeliveryGrant: grant, order = [] } = yield* deployTarget('grant-order', { target: defaultTarget })
+
+    if (grant === undefined) return ungrantedDeploy(input)
+
+    const plan = deriveGrantDeployPlan(grant, order)
+
+    if (plan.kind === 'ask') return yield* grantedTargetAsked(grant.deployTargets, order, plan.reason)
+
+    return plan.deploy
+      ? ({
+          byGrant: true,
+          deploy: true,
+          target: plan.deployTarget,
+          promote: plan.deployPromote && input.deployPromote !== false
+        } satisfies DeployPlan)
+      : ({
+          byGrant: true,
+          deploy: false,
+          reason: "the Mission's delivery grant covers no deploy, so it was not deployed"
+        } satisfies DeployPlan)
+  })
+
+/** `plan` after the Release was approved again: what the grant settled gives way once it no longer decides. */
+const planApprovedAgain = (name: string, plan: DeployPlan, input: Input) =>
+  Effect.gen(function* () {
+    if (plan.byGrant !== true) return plan
+
+    const { missionDeliveryGrant: grant } = yield* deployTarget(name, { target: defaultTarget })
+
+    return grant === undefined ? ungrantedDeploy(input) : plan
+  })
+
 /** The branch `land` delivers into: `true` is the one the base branch delivers into, else the default branch. */
 const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
   input.land === undefined || input.land === false
@@ -1305,6 +1428,8 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
  * `cut` until `publish` tagged, so no other Release of it cuts or tags meanwhile, whichever `cut` a fork provides.
  * `ready` stops it once it has a version to tag, before anyone is asked, and again right before it tags, while the deploy could not start.
  * With `deployPromote`, `deploy` promotes the tag along the repository's Deploy Targets up to `deployTarget`.
+ * With neither `deploy` nor `deployTarget`, a deploy that only the Mission's delivery grant allows goes as far as the grant
+ * reaches in that order, or where a person says.
  * With `continues`, naming a tag an earlier Release published and failed after, it only deploys that tag.
  *
  * Under a Milestone or Mission release trigger, it releases only when that Milestone's or Mission's completion starts
@@ -1318,7 +1443,7 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
 export const releaseWith = (versioning: ReleaseVersioning = {}) =>
   defineLoop({
     id: 'release',
-    version: '5.11.0',
+    version: '5.12.0',
     intent: {
       goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
       doneWhen: [
@@ -1405,26 +1530,18 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
         }
       }
 
-      const deploys = input.deploy !== false
+      /** A claim a dead Release kept is taken over, since a Release always deploys what is newest. */
+      const claimDeployTarget = (target: string, name = 'deploy-target') =>
+        claim(name, { resource: `deploy:${target}`, takeOverOwnLoop: true, keep: 'run' })
 
-      const claimDeployTarget = claim('deploy-target', {
-        resource: `deploy:${input.deployTarget ?? defaultTarget}`,
-        takeOverOwnLoop: true,
-        keep: 'run'
-      })
+      /** Why the deploy could not start; undefined when it can. */
+      const deployHindrance = (request: typeof deployReady.payloadSchema.Type) =>
+        deployReady(request).pipe(
+          Effect.as(undefined),
+          Effect.catchTag('DeployNotReady', hindered => Effect.succeed(hindered))
+        )
 
-      /** Why the deploy could not start; undefined when it can, or when the Input deploys nothing. */
-      const deployHindrance = deploys
-        ? deployReady({
-            target: input.deployTarget ?? defaultTarget,
-            ...(input.deployPromote === undefined ? undefined : { promote: input.deployPromote })
-          }).pipe(
-            Effect.as(undefined),
-            Effect.catchTag('DeployNotReady', hindered => Effect.succeed(hindered))
-          )
-        : Effect.undefined
-
-      /** Deploys a published tag, unless the Input says not to, and ends as that Deploy ended. */
+      /** Deploys a published tag as planned, and ends as that Deploy ended, or published when it deploys nothing. */
       const deployPublished = (
         published: {
           readonly tag: string
@@ -1434,6 +1551,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           readonly notesArtifactId?: string | undefined
           readonly squashed?: boolean | undefined
         },
+        plan: DeployPlan,
         landed: Partial<Output> = {}
       ) =>
         Effect.gen(function* () {
@@ -1463,8 +1581,8 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
               }
             })
 
-          if (!deploys) {
-            const reason = `${tag} published; deploy: false, so it was not deployed`
+          if (!plan.deploy) {
+            const reason = `${tag} published; ${plan.reason}`
 
             yield* report('published', reason)
 
@@ -1473,8 +1591,8 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
 
           const deployed = yield* deployStep({
             tag,
-            target: input.deployTarget ?? defaultTarget,
-            ...(input.deployPromote === undefined ? undefined : { promote: input.deployPromote }),
+            target: plan.target,
+            ...(plan.promote === undefined ? undefined : { promote: plan.promote }),
             ...(previousTag === undefined ? undefined : { previous: previousTag }),
             ...(input.deployEvent === undefined ? undefined : { deployEvent: input.deployEvent }),
             ...(input.deployTimeoutMinutes === undefined
@@ -1600,9 +1718,11 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
 
         // Its tag is out already: tagging it again would only find it taken, so the Release goes on to deploy it.
         if (input.continues !== undefined) {
-          if (deploys) yield* claimDeployTarget
+          const plan = yield* resolveDeployPlan(input)
 
-          return yield* deployPublished(input.continues)
+          if (plan.deploy) yield* claimDeployTarget(plan.target)
+
+          return yield* deployPublished(input.continues, plan)
         }
 
         const target = landTarget(input, () => context.repository?.defaultBranch)
@@ -1782,7 +1902,13 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           } satisfies Output
         }
 
-        const hindered = yield* deployHindrance
+        const hindered =
+          input.deploy === false
+            ? undefined
+            : yield* deployHindrance({
+                target: input.deployTarget ?? defaultTarget,
+                ...(input.deployPromote === undefined ? undefined : { promote: input.deployPromote })
+              })
 
         if (hindered !== undefined)
           return { status: 'deploy_not_ready', reason: hindered.reason, revision: gated } satisfies Output
@@ -1909,15 +2035,21 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           } else if (squashed) notesRecord = yield* recordNotes('release-notes:merged', drafted)
         }
 
-        // A claim a dead Release kept is taken over, since a Release always deploys what is newest.
-        if (deploys) yield* claimDeployTarget
+        let plan: DeployPlan = yield* resolveDeployPlan(input)
+
+        if (plan.deploy) yield* claimDeployTarget(plan.target)
 
         // An approval or a landing can take days, so the agent is looked at again right before each tag.
         const publishing = () =>
           Effect.gen(function* () {
-            const hinderedSince = yield* deployHindrance
+            if (plan.deploy) {
+              const hinderedSince = yield* deployHindrance({
+                target: plan.target,
+                ...(plan.promote === undefined ? undefined : { promote: plan.promote })
+              })
 
-            if (hinderedSince !== undefined) return hinderedSince
+              if (hinderedSince !== undefined) return hinderedSince
+            }
 
             return yield* publish({
               tag,
@@ -1928,7 +2060,12 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
               ...(recordedPrevious === undefined ? undefined : { previousTag: recordedPrevious }),
               ...(lands === undefined ? undefined : { branch: lands.target }),
               ...(squashed ? { squashed: true } : undefined)
-            }).pipe(Effect.catchTag('TagTaken', taken => Effect.succeed(taken)))
+            }).pipe(
+              Effect.catchTags({
+                TagTaken: taken => Effect.succeed(taken),
+                Rejected: rejected => Effect.succeed(rejected)
+              })
+            )
           })
 
         // The forge holds the tag at another revision, and the Version Scheme gives no other to take.
@@ -2004,6 +2141,20 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
             drafted = redrafted.draft
             notesRecord = yield* recordNotes(`release-notes:${round}`, drafted)
             approved = { tag, previousTag, title: drafted.title, notes: drafted.notes }
+
+            const settled = plan
+            plan = yield* planApprovedAgain(`grant-order:${round}`, settled, input)
+
+            if (plan !== settled) {
+              if (settled.deploy)
+                yield* letGo(`deploy-target:let-go:${round}`, {
+                  status: 'granted',
+                  resource: `deploy:${settled.target}`
+                })
+
+              if (plan.deploy) yield* claimDeployTarget(plan.target, `deploy-target:${round}`)
+            }
+
             released = yield* publishing()
             continue
           }
@@ -2043,6 +2194,16 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
             ...landed
           } satisfies Output
 
+        if (released._tag === 'Rejected')
+          return {
+            status: 'rejected',
+            reason: released.reason,
+            tag,
+            notesArtifactId: notesRecord.artifactId,
+            revision,
+            ...landed
+          } satisfies Output
+
         const published = released
 
         yield* letGo('repository:let-go', { status: 'granted', resource: releaseResource(input, context) })
@@ -2056,6 +2217,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
             squashed,
             ...(previousTag === undefined ? undefined : { previousTag })
           },
+          plan,
           landed
         )
       }).pipe(

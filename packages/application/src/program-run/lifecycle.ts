@@ -84,6 +84,7 @@ import {
 import { maxUnrecordedClaims } from './unrecorded-claims'
 import { settleDeploysOfEndedRunIn } from '../mission-delivery-grant'
 import { endRunIn, readJournal } from './journal'
+import { endedPmTurnIfOpen } from './pm-turn'
 import { cancelOpenQuestionsIn } from './questions'
 import { waitingOf } from './waiting'
 import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
@@ -431,7 +432,8 @@ export const lifecycleStore = ({
 
                 const expected = yield* sizeInEnvironment(tx, input, 'programs', {
                   work: { kind: 'program' },
-                  repoBindingId: null
+                  repoBindingId: null,
+                  runSandbox: null
                 })
 
                 if (held === undefined)
@@ -906,7 +908,7 @@ const stopLaunchesIn = (
       .update(questions)
       .set({
         status: 'cancelled',
-        pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+        ...endedPmTurnIfOpen(now),
         resolvedAt: now,
         updatedAt: now
       })

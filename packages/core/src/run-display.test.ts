@@ -85,6 +85,27 @@ describe('runDisplay', () => {
     ).toEqual({ state: 'needs_you', retried: false, summary: 'Which scope?' })
   })
 
+  test('a Run whose agent asked for a host, its own or a Child Run’s, shows as working', () => {
+    const request = {
+      ...question('Step "build" asks to reach docs.example.com'),
+      networkHost: { host: 'docs.example.com' }
+    }
+
+    expect(
+      runDisplay(
+        input(run('running'), {
+          steps: [step('build', 'running')],
+          questions: [request],
+          questionsBelow: [{ name: 'review', question: request }]
+        })
+      )
+    ).toEqual({ state: 'running', retried: false, summary: 'In build' })
+    expect(runDisplay(input(run('running'), { questions: [request, question('Which scope?')] }))).toMatchObject({
+      state: 'needs_you',
+      summary: 'Which scope?'
+    })
+  })
+
   test('an unsettled Run whose Child Run asks a person needs you, naming the Child Run and its Question', () => {
     const asked = { ...question('Which limit?'), id: 'question-limit', runId: 'child-build' }
 
@@ -434,6 +455,20 @@ describe('runDisplay', () => {
       retried: false,
       summary: `The forge did not answer looked#7/pipeline, asking again at ${firesAt}; In review`
     })
+  })
+
+  test('a Run whose base branch is behind says it waits for its sync, in which Run or why it is not done', () => {
+    const waiting = { kind: 'clock', name: 'kitman:target-branch/unconfirmed/2', firesAt: '2026-12-29T09:16:23.000Z' }
+    const behind = { branch: 'integration/inbox', base: 'master' }
+
+    const summary = (more: { readonly runId: string } | { readonly reason: string }) =>
+      runDisplay(input(run('running'), { waiting: [{ ...waiting, kind: 'clock', behind: { ...behind, ...more } }] }))
+        .summary
+
+    expect(summary({ runId: 'run-7' })).toBe('Waiting until Kitman takes master into integration/inbox, in Run run-7')
+    expect(summary({ reason: 'src/a.ts conflicts' })).toBe(
+      'Waiting until Kitman takes master into integration/inbox: src/a.ts conflicts'
+    )
   })
 
   test('a failed or expired Run is failed, with its failure summary, whether or not a Runner is online', () => {

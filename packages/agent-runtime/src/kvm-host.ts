@@ -29,9 +29,11 @@ const hasNoDriver = ({ reason: { cause } }: PlatformError) =>
   Predicate.hasProperty(cause, 'code') && Predicate.isString(cause.code) && noDriver.includes(cause.code)
 
 const holderOf = (path: string) =>
-  runCommand('stat', ['-c', '%U\n%G\n%a', path], { timeout: '10 seconds' }).pipe(
+  runCommand('stat', ['-c', '%U\n%G\n%a\n%g', path], { timeout: '10 seconds' }).pipe(
     Effect.map((printed): DeviceHolder | undefined => {
-      const [owner, group, mode] = printed.trim().split('\n')
+      const [owner, name, mode, gid] = printed.trim().split('\n')
+      // A container has no name for a group of its host's.
+      const group = name === 'UNKNOWN' ? gid : name
 
       return owner === undefined || group === undefined || mode === undefined
         ? undefined
@@ -154,7 +156,12 @@ export type EgressLook = (within: Duration.Input) => Effect.Effect<RunnerProblem
  * Whether a machine can start VMs, over the life of one process. Joining, `kitman runner doctor` and a Runner's start
  * `check`; each heartbeat only opens the device and looks for Egress.
  */
-export const makeVmHost = (device: KvmDevice, egressProblem: EgressLook) => {
+export const makeVmHost = (
+  device: KvmDevice,
+  egressProblem: EgressLook,
+  /** What gives access to the device, where that is not up to the machine's own user. */
+  accessFix?: string
+) => {
   let hadOpened = false
   let hasEngine = false
   let unstartable: RunnerProblemReport | undefined
@@ -163,7 +170,7 @@ export const makeVmHost = (device: KvmDevice, egressProblem: EgressLook) => {
     const problem = accessProblem(access, hadOpened)
     hadOpened ||= access.kind === 'open'
 
-    return problem
+    return problem === undefined || accessFix === undefined ? problem : { ...problem, fix: accessFix }
   })
 
   const openWhileUdevSettles = Effect.gen(function* () {

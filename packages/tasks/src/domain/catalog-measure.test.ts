@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import * as Schema from 'effect/Schema'
 import {
+  catalogMeasures,
+  catalogOverdueReason,
   catalogValue,
   catalogValueDue,
   MeasureWindow,
@@ -178,6 +180,80 @@ describe('settings', () => {
     expect(fits({ seconds: 2_147_483_647 })).toBe(true)
     expect(fits({ seconds: 2_147_483_648 })).toBe(false)
     expect(fits({ seconds: 0 })).toBe(false)
+  })
+})
+
+describe('what a catalog measure counts', () => {
+  it('is said in the catalog for every measure', () => {
+    expect(Object.fromEntries(Object.entries(catalogMeasures).map(([key, { counts }]) => [key, counts]))).toEqual({
+      build_finish_rate:
+        "Succeeded vs failed Builds of Tasks in this Vision's visible Missions in window (excluding partial and stopped Builds).",
+      task_lead_time:
+        "Median hours from latest pickup move to completion for Tasks in this Vision's visible Missions completed in window.",
+      open_bugs: "Open Bug Tasks in this Vision's visible Missions (ignores window).",
+      released_tasks:
+        "Tasks in this Vision's visible Missions shipped in a full Release in window (excluding prereleases) once every linked merged ChangeRequest is released."
+    })
+  })
+})
+
+describe('why a measure without a value is overdue', () => {
+  const handled = 'Kitman handled a change or Schedule fire for this measure, but recorded no value.'
+  const openBug = { isBug: true, stateCategory: 'started' }
+  const built = { outcome: 'succeeded', endedAt: day(12) } as const
+  const completed = { isBug: false, stateCategory: 'completed', completedAt: day(12), pickedUpAt: day(11) }
+
+  const reason = (
+    key: Parameters<typeof catalogOverdueReason>[0],
+    population: Partial<CatalogPopulation>,
+    recomputed: boolean,
+    addedAt = day(1)
+  ) =>
+    catalogOverdueReason(key, { ...empty, ...population }, { window: 'auto', lastActivatedAt, addedAt, at, recomputed })
+
+  it('names the finished Build in the window, whether or not Kitman recomputed the measure', () => {
+    const text =
+      "A finished Build of a Task in this Vision's visible Missions fell in the window, so a value should have been recorded."
+
+    for (const recomputed of [false, true]) {
+      expect(reason('build_finish_rate', { builds: [built] }, recomputed)).toBe(text)
+      expect(reason('build_finish_rate', {}, recomputed)).toBeUndefined()
+      expect(reason('build_finish_rate', { builds: [built] }, recomputed, day(13))).toBeUndefined()
+      expect(
+        reason('build_finish_rate', { builds: [{ outcome: 'stopped', endedAt: day(12) }] }, recomputed)
+      ).toBeUndefined()
+    }
+  })
+
+  it('names the Task with a pickup move completed in the window', () => {
+    const text =
+      "A Task in this Vision's visible Missions with a pickup move completed in the window, so a value should have been recorded."
+
+    for (const recomputed of [false, true]) {
+      expect(reason('task_lead_time', { tasks: [completed] }, recomputed)).toBe(text)
+      expect(reason('task_lead_time', { tasks: [{ ...completed, pickedUpAt: undefined }] }, recomputed)).toBeUndefined()
+      expect(reason('task_lead_time', { tasks: [completed] }, recomputed, day(13))).toBeUndefined()
+    }
+  })
+
+  it('names the full Release in the window, and only the handled trigger when there is none', () => {
+    const text =
+      "A full Release of a Task in this Vision's visible Missions fell in the window, so a value should have been recorded."
+
+    const releases = [{ releasedAt: day(12) }]
+
+    expect(reason('released_tasks', { releases }, false)).toBe(text)
+    expect(reason('released_tasks', { releases }, true)).toBe(text)
+    expect(reason('released_tasks', {}, true)).toBe(handled)
+    expect(reason('released_tasks', { releases }, true, day(13))).toBe(handled)
+    expect(reason('released_tasks', {}, false)).toBeUndefined()
+  })
+
+  it('names only the handled trigger for open bugs, however many are open now', () => {
+    expect(reason('open_bugs', {}, true)).toBe(handled)
+    expect(reason('open_bugs', { tasks: [openBug] }, true)).toBe(handled)
+    expect(reason('open_bugs', {}, false)).toBeUndefined()
+    expect(reason('open_bugs', { tasks: [openBug] }, false)).toBeUndefined()
   })
 })
 

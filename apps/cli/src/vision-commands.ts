@@ -91,13 +91,29 @@ export const visionNamed = (client: KitmanEffectClient, workspaceId: string, nam
 
 const directionWords = { up: 'higher is better', down: 'lower is better' } as const
 
+const noValueWords = {
+  unrecorded: 'no value yet',
+  no_change: 'no counted change yet',
+  awaiting_schedule: 'awaiting recording schedule',
+  hidden: 'values hidden from some Vision readers'
+} as const
+
+const measureStatus = ({ latest, unit, noValue = 'unrecorded', overdueReason }: Measure) => {
+  if (latest !== undefined) return `${latest.value} ${unit}`.trim()
+
+  return noValue === 'overdue'
+    ? `overdue (${overdueReason ?? 'A value is overdue because Kitman should have recorded one.'})`
+    : noValueWords[noValue]
+}
+
 const measureLine = (measure: Measure) =>
   [
-    `${measure.name}: ${measure.latest === undefined ? 'no value yet' : `${measure.latest.value} ${measure.unit}`.trim()}`,
+    `${measure.name}: ${measureStatus(measure)}`,
     `target ${measure.target}`,
     directionWords[measure.direction],
     ...(measure.baseline === undefined ? [] : [`baseline ${measure.baseline}`]),
     ...(measure.source === 'recorded' ? [] : [`recorded by Kitman (${measure.source})`]),
+    ...(measure.counts === undefined ? [] : [`counts: ${measure.counts}`]),
     `${measure.values.length} value${measure.values.length === 1 ? '' : 's'} since active`
   ].join(', ')
 

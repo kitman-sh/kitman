@@ -279,6 +279,31 @@ describe('install script', () => {
     )
   )
 
+  it.live.each([
+    ['x86_64', 'linux/amd64', ['kp_code', '--vm']],
+    ['aarch64', 'linux/arm64', ['--vm', 'kp_code']]
+  ] as const)('installs kitman alone on a bare %s machine that joins with --vm', ([cpu, platform, args]) =>
+    onMachine(
+      Effect.gen(function* () {
+        const { run, installed, herdrCoreInstalled } = yield* machine({ cpu })
+
+        const result = yield* run(...args)
+
+        expect(result.status).toBe(0)
+        expect(result.calls).toEqual([
+          'uname -s',
+          'uname -m',
+          `curl -fsSL ${releaseUrl}`,
+          `curl -fsSL -o ~/.local/share/kitman/versions/.kitman-1.2.3.download ${releaseUrl}/${platform}`,
+          'sha256sum ~/.local/share/kitman/versions/.kitman-1.2.3.download',
+          `kitman .local/bin/kitman pair ${args.join(' ')} --api-url https://api.kitman.test`
+        ])
+        expect((yield* installed).binary).toBe(servedKitman(platform))
+        expect(yield* herdrCoreInstalled).toBe(false)
+      })
+    )
+  )
+
   it.live('prints the command that enables lingering when it is refused, and still pairs', () =>
     onMachine(
       Effect.gen(function* () {

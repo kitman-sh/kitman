@@ -7,41 +7,88 @@ import type { SrtSettings } from './srt-sandbox'
 import {
   appendSecretRefusals,
   decideSecretRequest,
+  isDecidedByBody,
   readSecretRegistry,
   type SecretRefusal,
-  type SecretRegistry
+  type SecretRegistry,
+  type SecretRequest
 } from './secret-proxy'
+
+const maxReadBody = 1024 * 1024
+
+/** The body of `request`, or undefined where it is longer than Kitman reads. */
+const wholeBody = ({ body }: Request): Promise<Uint8Array | undefined> => {
+  if (body === null) return Promise.resolve(new Uint8Array())
+  const reader = body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+
+  const rest = (): Promise<Uint8Array | undefined> =>
+    reader.read().then(({ done, value }) => {
+      if (done) return Buffer.concat(chunks)
+      size += value.length
+      chunks.push(value)
+
+      if (size <= maxReadBody) return rest()
+      // Not waited for: it ends only once the proxy lets go of its copy too, after this decision.
+      reader.cancel().catch(() => undefined)
+
+      return undefined
+    })
+
+  return rest()
+}
+
+type RequestDecision = Awaited<ReturnType<FilterRequestCallback>>
 
 /** The filter srt asks about each request, which reads the registry only for a request that carries a reference. */
 export const secretRequestFilter =
   (
     readRegistry: () => SecretRegistry | undefined,
-    refused: (refusals: readonly SecretRefusal[]) => void
+    refused: (refusals: readonly SecretRefusal[]) => void,
+    /** Told of each manifest that a registry took, with the digest it answered, if any. */
+    pushed?: (manifest: { readonly repository: string; readonly manifest: string; readonly digest?: string }) => void
   ): FilterRequestCallback =>
   (request, info) => {
     const url = new URL(request.url)
 
-    const decision = decideSecretRequest(
-      {
-        headers: [...request.headers.entries()],
-        host: info?.target?.host ?? url.hostname,
-        port: info?.target?.port ?? (url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port)),
-        target: info?.requestTarget ?? `${url.pathname}${url.search}`,
-        scheme: info?.scheme ?? (url.protocol === 'https:' ? 'https' : 'http')
-      },
-      readRegistry
-    )
+    const asked: SecretRequest = {
+      method: request.method,
+      headers: [...request.headers.entries()],
+      host: info?.target?.host ?? url.hostname,
+      port: info?.target?.port ?? (url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port)),
+      target: info?.requestTarget ?? `${url.pathname}${url.search}`,
+      scheme: info?.scheme ?? (url.protocol === 'https:' ? 'https' : 'http')
+    }
 
-    if (decision.action === 'allow')
-      return Promise.resolve(
-        decision.setHeaders === undefined
-          ? { action: 'allow' }
-          : { action: 'allow', setHeaders: decision.setHeaders.map(([name, value]) => [name, value]) }
-      )
+    const decided = (body?: Uint8Array): RequestDecision => {
+      const decision = decideSecretRequest({ ...asked, ...(body === undefined ? undefined : { body }) }, readRegistry)
 
-    refused(decision.refusals)
+      if (decision.action === 'allow') {
+        const { setHeaders, pushes } = decision
 
-    return Promise.resolve({ action: 'deny', status: 403, mark: 'secret-refused', reason: decision.reason })
+        return {
+          action: 'allow',
+          ...(setHeaders === undefined ? undefined : { setHeaders: setHeaders.map(([name, value]) => [name, value]) }),
+          ...(pushes === undefined || pushed === undefined
+            ? undefined
+            : {
+                onResponse: (status, headers) => {
+                  const [digest] = [headers['docker-content-digest'] ?? []].flat()
+
+                  if (status >= 200 && status < 300)
+                    pushed({ ...pushes, ...(digest === undefined ? undefined : { digest }) })
+                }
+              })
+        }
+      }
+
+      refused(decision.refusals)
+
+      return { action: 'deny', status: 403, mark: 'secret-refused', reason: decision.reason }
+    }
+
+    return isDecidedByBody(asked, readRegistry) ? wholeBody(request).then(decided) : Promise.resolve(decided())
   }
 
 /** The filter over the registry in `registryFile`, beside which it records its refusals. */

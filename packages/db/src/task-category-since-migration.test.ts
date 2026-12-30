@@ -6,7 +6,7 @@ import { testPostgresUrl } from './test-postgres'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
-const migration = await Effect.runPromise(migrationNamed('task_category_since'))
+const migration = await Effect.runPromise(migrationNamed('approval_question_decisions'))
 
 contract('Task category since migration', () => {
   layer(databaseBefore(migration))(it => {

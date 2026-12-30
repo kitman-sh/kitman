@@ -1,7 +1,14 @@
-import type { ProjectPlatform, RunnerExecutionBackend, RunnerSandboxUnavailable, RunnerVmWork } from '@kitman/core'
+import {
+  harnessRunsInVm,
+  type ProjectPlatform,
+  type RunnerExecutionBackend,
+  type RunnerSandboxUnavailable,
+  type RunnerVmWork
+} from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import { claudeSubscriptionVariable } from './env'
 
 /** Whether a command exits 0. */
 export type HostProbe = (command: string, args: readonly string[]) => Effect.Effect<boolean>
@@ -103,14 +110,28 @@ export const alwaysInSrt = (
 ) => platform === 'darwin' && projectPlatform === 'macos'
 
 /** Where an agent Step runs: as its project needs, else as its Agent requires, else as the Runner is set. */
-export const stepSandbox = (
+export const stepSandbox = <Setting extends RunnerExecutionBackend | undefined>(
   work: { readonly projectPlatform?: ProjectPlatform; readonly sandbox?: 'docker' },
-  setting: RunnerExecutionBackend,
+  setting: Setting,
   platform?: NodeJS.Platform
-): RunnerExecutionBackend => (alwaysInSrt(work.projectPlatform, platform) ? 'srt' : (work.sandbox ?? setting))
+): Setting | 'srt' | 'docker' => (alwaysInSrt(work.projectPlatform, platform) ? 'srt' : (work.sandbox ?? setting))
 
-/** The work this kitman can run in VMs. */
-const vmRunnable: readonly RunnerVmWork[] = ['checks']
+/**
+ * What a Runner runs a Step in that requires no sandbox itself: `vm` where its agents run `inVm` and the Step's can,
+ * else its other sandbox, undefined where that is `vm` itself for want of another. A subscription login never leaves its
+ * Runner's hands for Egress, so no Step on one is in `vm`.
+ */
+export const agentSandbox = (
+  {
+    brief,
+    secrets = {}
+  }: { readonly brief: { readonly harness: string }; readonly secrets?: Readonly<Record<string, string>> },
+  { inVm, otherwise }: { readonly inVm: boolean; readonly otherwise: RunnerExecutionBackend }
+): RunnerExecutionBackend | undefined => {
+  if (inVm && harnessRunsInVm(brief.harness) && !(claudeSubscriptionVariable in secrets)) return 'vm'
+
+  return otherwise === 'vm' ? undefined : otherwise
+}
 
 /** Whether this machine starts VMs: `untested` until the Runner's start tries one, `no_engine` with nothing to try it on. */
 export type KvmReadiness = 'ready' | 'broken' | 'no_engine' | 'untested'
@@ -130,20 +151,17 @@ export const vmSupport = (input: {
   readonly kvm: KvmReadiness
   /** Why it has no image to boot, if it has none. */
   readonly imageMissing?: string | undefined
-  readonly runnable?: readonly RunnerVmWork[]
+  /** What one kind of work alone cannot run in VMs without. */
+  readonly lacks?: Partial<Record<RunnerVmWork, readonly string[]>>
 }): VmSupport => {
-  const { work, kvm, imageMissing, runnable = vmRunnable } = input
+  const { work, kvm, imageMissing, lacks = {} } = input
 
   if (work.length === 0) return { runs: [], missing: [] }
-  const unable = work.filter(kind => !runnable.includes(kind))
+  const lackedBy = (kind: RunnerVmWork) => lacks[kind] ?? []
 
   return {
-    runs: kvm === 'ready' && imageMissing === undefined ? work.filter(kind => runnable.includes(kind)) : [],
-    missing: [
-      ...kvmMissing[kvm],
-      ...(imageMissing === undefined ? [] : [imageMissing]),
-      ...(unable.length === 0 ? [] : [`this version of kitman cannot run ${unable.join(' and ')} in VMs yet`])
-    ]
+    runs: kvm === 'ready' && imageMissing === undefined ? work.filter(kind => lackedBy(kind).length === 0) : [],
+    missing: [...kvmMissing[kvm], ...(imageMissing === undefined ? [] : [imageMissing]), ...work.flatMap(lackedBy)]
   }
 }
 

@@ -1,3 +1,4 @@
+import allowHost from './allow-host'
 import { Approved, ApprovalRefused, approved, ChangesWanted, LeftToPerson } from './approved'
 import backport from './backport'
 import {
@@ -165,6 +166,8 @@ import research, { researched, researchReviewed } from './research'
 import hindsight, { found, improved, proposed } from './hindsight'
 import land from './land'
 import landEpic from './land-epic'
+import settleBranch from './settle-branch'
+import syncBranch from './sync-branch'
 import revert from './revert'
 import review, {
   Built as ReviewBuilt,
@@ -230,6 +233,8 @@ import conductor, {
   Passed,
   pushSeen,
   pushShown,
+  queueFailureCleared,
+  queueFailureWeighed,
   queueLanded,
   QueueLooked,
   queueLooked,
@@ -298,6 +303,7 @@ import tidy, { NothingWorthIt, Surveyed, surveyed, Tidied, tidied } from './tidy
 
 /** The Kit's Loops, by id; a fork spreads the one it replaces. */
 export const loops = {
+  'allow-host': allowHost,
   backport,
   build,
   deploy,
@@ -316,6 +322,8 @@ export const loops = {
   hindsight,
   land,
   'land-epic': landEpic,
+  'sync-branch': syncBranch,
+  'settle-branch': settleBranch,
   review,
   revert,
   conductor,
@@ -406,6 +414,8 @@ export const steps = {
   landedInLine,
   mergedOnTurn,
   prefixChecked,
+  queueFailureCleared,
+  queueFailureWeighed,
   queueLanded,
   queueLooked,
   conflictLooked,
@@ -681,6 +691,7 @@ export {
 }
 
 export {
+  allowHost,
   backport,
   build,
   deploy,
@@ -700,6 +711,8 @@ export {
   hindsight,
   land,
   landEpic,
+  syncBranch,
+  settleBranch,
   review,
   revert,
   conductor,

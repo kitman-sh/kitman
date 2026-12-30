@@ -1,7 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- git http-backend is a CGI program a plain HTTP server runs
 import { spawn } from 'node:child_process'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { type AgentStepWorkUnit, type WorkUnitHeartbeatResult } from '@kitman/core'
@@ -209,6 +209,48 @@ export const kitman = Effect.gen(function* () {
   return { checkpoints, saved, sessionUpdate }
 })
 
+/** Answers a git client's request for the bare repository at `path` under `root` through `git http-backend`. */
+export const answerAsGit = (
+  { root, path, query }: { readonly root: string; readonly path: string; readonly query: string },
+  request: IncomingMessage,
+  response: ServerResponse
+) => {
+  const backend = spawn('git', ['http-backend'], {
+    env: {
+      ...process.env,
+      GIT_PROJECT_ROOT: root,
+      GIT_HTTP_EXPORT_ALL: '1',
+      PATH_INFO: path,
+      QUERY_STRING: query,
+      REQUEST_METHOD: request.method ?? 'GET',
+      CONTENT_TYPE: request.headers['content-type'] ?? '',
+      HTTP_CONTENT_ENCODING: request.headers['content-encoding'] ?? '',
+      GIT_PROTOCOL: String(request.headers['git-protocol'] ?? ''),
+      REMOTE_ADDR: '127.0.0.1'
+    }
+  })
+
+  const chunks: Buffer[] = []
+
+  request.pipe(backend.stdin)
+  backend.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
+  backend.on('close', () => {
+    const output = Buffer.concat(chunks)
+    const split = output.indexOf('\r\n\r\n')
+    const headers = output.subarray(0, split).toString().split('\r\n')
+    let status = 200
+
+    for (const header of headers) {
+      const [key = '', ...value] = header.split(':')
+
+      if (key.toLowerCase() === 'status') status = Number.parseInt(value.join(':').trim(), 10)
+      else response.setHeader(key, value.join(':').trim())
+    }
+
+    response.writeHead(status).end(output.subarray(split + 4))
+  })
+}
+
 /**
  * Serves a bare repository over smart HTTP through `git http-backend`, as a forge does, answering with a 502 as a
  * forge's proxy does in an outage: its first upload-pack request, or each request `down` picks by the ref
@@ -240,40 +282,7 @@ export const flakyHttpForge = (origin: string, down?: (advertisements: number) =
           return
         }
 
-        const backend = spawn('git', ['http-backend'], {
-          env: {
-            ...process.env,
-            GIT_PROJECT_ROOT: root,
-            GIT_HTTP_EXPORT_ALL: '1',
-            PATH_INFO: path,
-            QUERY_STRING: query,
-            REQUEST_METHOD: request.method ?? 'GET',
-            CONTENT_TYPE: request.headers['content-type'] ?? '',
-            HTTP_CONTENT_ENCODING: request.headers['content-encoding'] ?? '',
-            GIT_PROTOCOL: String(request.headers['git-protocol'] ?? ''),
-            REMOTE_ADDR: '127.0.0.1'
-          }
-        })
-
-        const chunks: Buffer[] = []
-
-        request.pipe(backend.stdin)
-        backend.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
-        backend.on('close', () => {
-          const output = Buffer.concat(chunks)
-          const split = output.indexOf('\r\n\r\n')
-          const headers = output.subarray(0, split).toString().split('\r\n')
-          let status = 200
-
-          for (const header of headers) {
-            const [key = '', ...value] = header.split(':')
-
-            if (key.toLowerCase() === 'status') status = Number.parseInt(value.join(':').trim(), 10)
-            else response.setHeader(key, value.join(':').trim())
-          }
-
-          response.writeHead(status).end(output.subarray(split + 4))
-        })
+        answerAsGit({ root, path, query }, request, response)
       })
 
       // SAFETY: a server listening on a TCP port has an AddressInfo address.

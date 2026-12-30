@@ -12,7 +12,7 @@ import { type HarnessSpend } from './runner-replica'
 import { agentStepExecutor, services, work } from './agent-step-executor.test-support'
 import { attemptThatSaid, idleInError, piReply } from './agent-step-executor.transcript.test-support'
 
-describe('agent Step Transcript', () => {
+describe.concurrent('agent Step Transcript', () => {
   it.live('reports the tokens the session says the attempt spent', () =>
     Effect.gen(function* () {
       expect(

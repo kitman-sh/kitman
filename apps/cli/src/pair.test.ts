@@ -1,15 +1,19 @@
 import { describe, expect, it } from '@effect/vitest'
-import { decodeJsonStringSync } from '@kitman/core/json'
-import type { JsonObject } from '@kitman/core/runtime-type'
-import * as RuntimeType from '@kitman/core/runtime-type'
+import { processIdentity } from '@kitman/agent-runtime/process-identity'
+import { unixSocketsAllowed } from '@kitman/agent-runtime/unix-sockets.test-support'
+import { digestSha256 } from '@kitman/core/crypto'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Schedule from 'effect/Schedule'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { agentCredentialForApi, readAuthStore, sessionForApi } from './auth'
 import { runEffect } from './commands'
 import { acceptedDeploys, isKeptToDeploys, RootDockerSocket } from './accepted-deploys'
 import { readUserConfig } from './config'
 import { ServiceManager } from './init'
+import { apiUrl, checkPrefix, checksLeft, fakeKitman, nothingLeft, servicesOf, steps } from './pairing.test-support'
 import {
   cliTest,
   exists,
@@ -17,8 +21,8 @@ import {
   fakeFetch,
   fakeServiceManager,
   hostArchitecture,
-  jsonBody,
   logged,
+  loggedErrors,
   makeDir,
   readJsonFile,
   readText,
@@ -27,159 +31,7 @@ import {
   withUnreadable,
   writeText
 } from './test-support'
-
-const apiUrl = 'https://api.kitman.test'
-
-const at = '2026-10-18T00:00:00.000Z'
-
-/** Runner `n` of user-1 in ws-1, registered with `body`. */
-const fakeRunner = (n: number, body: JsonObject) => ({
-  id: `runner-${n}`,
-  workspaceId: 'ws-1',
-  agentIdentityId: `agent-${n}`,
-  credentialHostId: `host-${n}`,
-  ownership: { kind: 'personal', ownerUserId: 'user-1' },
-  teamGrantIds: [],
-  name: body.name ?? null,
-  ...(body.role === undefined ? undefined : { role: body.role }),
-  status: 'active',
-  state: { kind: 'offline' },
-  credentialStatus: 'never_provisioned',
-  capabilities: body.capabilities ?? null,
-  labels: body.labels ?? null,
-  createdAt: at,
-  updatedAt: at
-})
-
-const agentOf = (bearer: string | null) => {
-  const claims = decodeJsonStringSync(Buffer.from(bearer?.split('.')[1] ?? '', 'base64url').toString('utf8'))
-
-  return RuntimeType.isJsonObject(claims) ? claims.sub : undefined
-}
-
-/** A Kitman API whose Pairing Codes each redeem once, as user-1 in ws-1; it records every change. */
-const fakeKitman = (codes: readonly string[], release: ReturnType<typeof runnerRelease> = runnerRelease(apiUrl)) => {
-  const unspent = new Set(codes)
-  const runners = Array<ReturnType<typeof fakeRunner>>()
-  const changes: string[] = []
-  const keys = new Map<string, string>()
-  const revoked = new Set<string>()
-  const failing = { registrations: 0 }
-  const pairedKeys: unknown[] = []
-  let identities = 0
-
-  const fetch = fakeFetch((url, init) => {
-    const method = init?.method ?? 'GET'
-    const { pathname: path } = new URL(url)
-    const body = jsonBody(init) ?? {}
-    const route = `${method} ${path}`
-    const bearer = new Headers(init?.headers).get('authorization')
-
-    if (method !== 'GET') changes.push(route)
-
-    const released = release.answer(path)
-
-    if (released !== undefined) return released
-
-    if (route === 'POST /v1/pairing-codes/redeem') {
-      if (bearer !== null) return new Response('redeeming needs no credential', { status: 400 })
-
-      const code = RuntimeType.isString(body.code) ? body.code : ''
-
-      if (!unspent.delete(code))
-        return Response.json(
-          { error: { code: 'pairing_code_redeemed', message: 'This Pairing Code was already used; mint another' } },
-          { status: 410 }
-        )
-
-      if (code.startsWith('kp_runner')) {
-        if (body.publicKey === undefined) return new Response('a Runner code needs a public key', { status: 400 })
-        pairedKeys.push(body.publicKey)
-
-        return Response.json({
-          runnerId: 'runner-7',
-          workspaceId: 'ws-1',
-          agentIdentityId: 'agent-7',
-          credentialHostId: 'host-7',
-          ...(body.role === undefined ? undefined : { role: body.role })
-        })
-      }
-
-      return Response.json({
-        accessToken: `access-${code}`,
-        refreshToken: `refresh-${code}`,
-        expiresIn: 3600,
-        workspaceId: 'ws-1',
-        userId: 'user-1'
-      })
-    }
-
-    if (bearer === null) return new Response('unauthenticated', { status: 401 })
-
-    if (route === 'GET /v1/me')
-      return Response.json({ actorType: 'human', actorId: 'user-1', userId: 'user-1', credentialType: 'human_oauth' })
-
-    if (route === 'GET /v1/workspaces') return Response.json({ items: [{ id: 'ws-1', name: 'Acme', slug: 'acme' }] })
-
-    if (route === 'GET /v1/workspaces/ws-1/runners') return Response.json({ items: runners })
-
-    const runnerRoute = /^POST \/v1\/runners\/([^/]+)\/(heartbeat|credential)$/u.exec(route)
-
-    if (runnerRoute !== null) {
-      const [, id, action] = runnerRoute
-      const runner = runners.find(candidate => candidate.id === id)
-
-      if (runner === undefined) return Response.json({ error: { code: 'not_found' } }, { status: 404 })
-
-      if (action === 'heartbeat') {
-        const subject = agentOf(bearer)
-
-        return subject === runner.agentIdentityId && keys.has(runner.id) && !revoked.has(runner.agentIdentityId)
-          ? Response.json(runner)
-          : Response.json({ error: { code: 'agent_revoked' } }, { status: 401 })
-      }
-
-      const key = JSON.stringify(body.publicKey)
-      const held = keys.get(runner.id)
-
-      if (held !== undefined && held !== key) {
-        revoked.add(runner.agentIdentityId)
-        identities += 1
-        runner.agentIdentityId = `agent-${identities}`
-        runner.credentialHostId = `host-${identities}`
-      }
-
-      keys.set(runner.id, key)
-
-      return Response.json(runner)
-    }
-
-    if (route === 'POST /v1/workspaces/ws-1/runners') {
-      if (failing.registrations > 0) {
-        failing.registrations -= 1
-
-        return new Response('registration failed', { status: 500 })
-      }
-
-      identities += 1
-
-      const runner = fakeRunner(identities, body)
-
-      runners.push(runner)
-
-      return Response.json({
-        runner,
-        agentCredential: { agentIdentityId: runner.agentIdentityId, hostId: runner.credentialHostId }
-      })
-    }
-
-    if (route === 'GET /v1/workspaces/ws-1/kit-chain') return Response.json({ kits: [], skipped: [] })
-
-    return new Response(`no route for ${route}`, { status: 404 })
-  })
-
-  return { runners, changes, revoked, failing, pairedKeys, fetch }
-}
+import { vmMachine } from './vm-machine.test-support'
 
 const setup = (
   codes: readonly string[],
@@ -876,6 +728,318 @@ describe('kitman pair --deploy', () => {
           ).toContain('at most 200 variables')
           expect(api.changes).toEqual([])
           expect(yield* acceptedDeploys).toEqual([{ ...app, variables: ['NPM_TOKEN'] }])
+        }),
+      env
+    )
+  )
+})
+
+describe.skipIf(!unixSocketsAllowed || process.platform !== 'linux')('kitman pair --vm', () => {
+  it.live('checks the machine, joins it with three services and runs a first check in an Environment', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, services, server, memory, engine, kitman, runner1 } = yield* vmMachine(home)
+
+          yield* kitman(['pair', 'kp_one', '--vm'])
+
+          for (const unit of servicesOf(runner1)) {
+            expect(services.pid(unit)).toBeDefined()
+            expect(services.enabled.has(unit)).toBe(true)
+          }
+
+          expect(steps(api)).toEqual(['checking_machine', 'installing', 'first_check', 'ready'])
+          expect(api.settings.get(runner1)).toEqual({ sandbox: 'vm' })
+          expect(memory.ran.map(({ command }) => command).at(-1)).toEqual(['sh', 'check.sh'])
+          expect(yield* engine.list({})).toEqual([])
+
+          const output = yield* logged
+
+          expect(output).toMatch(/First check: passed in \d+\.\d s/u)
+          expect(output).toContain(`systemctl --user edit kitman-runner-${runner1}.service`)
+          expect(output).toContain('Environment=ANTHROPIC_API_KEY=<your key>')
+          expect(output).toContain('releases.herdr.dev/core/install.sh')
+          expect(yield* checksLeft(home)).toEqual(nothingLeft)
+          // The Runner's Engine came from the archive the check had.
+          expect(server.downloads()).toBe(1)
+          expect(yield* exists(`${home}/.kitman/runner/data/engine-archive.tar.gz`)).toBe(false)
+        }),
+      env
+    )
+  )
+
+  it.live('stops before it registers anything when access to KVM is lost after the first VM', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, services, kitman } = yield* vmMachine(home, { opens: nth => nth <= 2 })
+
+          const message = yield* failureMessage(kitman(['pair', 'kp_one', '--vm']))
+
+          expect(message).toContain('no longer can')
+          expect(message).toContain('/etc/udev/rules.d/99-kitman-kvm.rules')
+          expect(message).toContain('run the same command again')
+          expect(api.reports).toEqual([
+            { step: 'checking_machine' },
+            {
+              step: 'failed',
+              problem: {
+                code: 'no_kvm',
+                message: expect.stringContaining('no longer can'),
+                fix: expect.stringContaining('udev rule')
+              }
+            }
+          ])
+          expect(api.changes).not.toContain('POST /v1/pairing-codes/redeem')
+          expect(api.runners).toEqual([])
+          expect(services.enabled.size).toBe(0)
+          expect(yield* exists(`${home}/.kitman`)).toBe(false)
+          expect(yield* checksLeft(home)).toEqual(nothingLeft)
+        }),
+      env
+    )
+  )
+
+  it.live('downloads nothing on a machine whose KVM device this user may not open', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, server, kitman } = yield* vmMachine(home, { opens: () => false })
+
+          expect(yield* failureMessage(kitman(['pair', 'kp_one', '--vm']))).toContain('may not open /dev/kvm')
+          expect(steps(api)).toEqual(['checking_machine', 'failed'])
+          expect(server.downloads()).toBe(0)
+        }),
+      env
+    )
+  )
+
+  it.live('registers one Runner when it is run again after a failure of KVM, then of the first check', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          let kvm = false
+          let exitCode = 1
+
+          const { api, services, server, kitman, runner1 } = yield* vmMachine(home, {
+            opens: () => kvm,
+            check: () => exitCode
+          })
+
+          const pair = kitman(['pair', 'kp_one', '--vm'])
+
+          expect(yield* failureMessage(pair)).toContain('may not open')
+          kvm = true
+          expect(yield* failureMessage(pair)).toContain('the total is wrong')
+          expect(api.reports.at(-1)).toMatchObject({
+            step: 'failed',
+            problem: { code: 'first_check_failed', message: expect.stringContaining('the total is wrong') }
+          })
+          expect(steps(api).slice(2)).toEqual(['checking_machine', 'installing', 'first_check', 'failed'])
+          exitCode = 0
+          yield* pair
+
+          expect(steps(api).slice(6)).toEqual(['checking_machine', 'installing', 'first_check', 'ready'])
+          expect(api.runners).toHaveLength(1)
+          expect(api.changes.filter(change => change === 'POST /v1/pairing-codes/redeem')).toHaveLength(1)
+          expect(server.downloads()).toBe(1)
+
+          for (const unit of servicesOf(runner1)) expect(services.pid(unit)).toBeDefined()
+        }),
+      env
+    )
+  )
+
+  it.live('joins a machine for a shared Runner with that Runner’s credential alone, again after a failure too', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          let exitCode = 1
+
+          const { api, services, kitman } = yield* vmMachine(home, {
+            codes: ['kp_runner_vm'],
+            check: () => exitCode
+          })
+
+          expect(yield* failureMessage(kitman(['pair', 'kp_runner_vm', '--vm']))).toContain('the total is wrong')
+          exitCode = 0
+          yield* kitman(['pair', 'kp_runner_vm', '--vm'])
+
+          expect(api.settings.get('runner-7')).toEqual({ sandbox: 'vm' })
+          expect(api.runners).toEqual([])
+          expect(sessionForApi(yield* readAuthStore(), apiUrl)).toBeUndefined()
+          expect(steps(api).at(-1)).toBe('ready')
+
+          for (const unit of servicesOf('runner-7')) expect(services.pid(unit)).toBeDefined()
+        }),
+      env
+    )
+  )
+
+  it.live('says how to join a machine whose home directory is too deep for the socket of an Engine', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, services, kitman } = yield* vmMachine(home, { named: 'deep'.repeat(20) })
+
+          expect(yield* failureMessage(kitman(['pair', 'kp_one', '--vm']))).toContain(
+            'Set KITMAN_HOME to a shorter directory'
+          )
+          expect(steps(api)).toEqual(['checking_machine', 'installing', 'failed'])
+          expect(services.enabled.size).toBe(0)
+        }),
+      env
+    )
+  )
+
+  it.live(
+    'says who can set a shared Runner back to vm when a person chose another sandbox before the command ran again',
+    () =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const { api, services, kitman } = yield* vmMachine(home, { codes: ['kp_runner_srt'], check: () => 1 })
+
+            yield* failureMessage(kitman(['pair', 'kp_runner_srt', '--vm']))
+            api.settings.set('runner-7', { sandbox: 'srt' })
+
+            expect(yield* failureMessage(kitman(['pair', 'kp_runner_srt', '--vm']))).toContain(
+              'kitman runner settings runner-7 --sandbox vm'
+            )
+            expect(steps(api).slice(4)).toEqual(['checking_machine', 'installing', 'failed'])
+            expect(services.enabled.has('kitman-runner-runner-7.service')).toBe(true)
+          }),
+        env
+      )
+  )
+
+  it.live('joins also when Kitman takes no reports, and prints how to keep the services after a refused linger', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, services, kitman, runner1 } = yield* vmMachine(home, { refusesLinger: true })
+          api.failing.reports = true
+
+          yield* kitman(['pair', 'kp_one', '--vm'])
+
+          expect(services.pid(`kitman-runner-${runner1}.service`)).toBeDefined()
+          expect(yield* logged).toMatch(/sudo loginctl enable-linger \S+/u)
+          expect(yield* loggedErrors).toContain('Kitman was not told')
+        }),
+      env
+    )
+  )
+
+  it.live('leaves no file or process when the VM does not start, and says why', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, kitman } = yield* vmMachine(home, { start: 'fails' })
+
+          expect(yield* failureMessage(kitman(['pair', 'kp_one', '--vm']))).toContain('the VM did not boot')
+          expect(api.reports.at(-1)).toMatchObject({ step: 'failed', problem: { code: 'no_kvm' } })
+          expect(yield* checksLeft(home)).toEqual(nothingLeft)
+          expect(yield* exists(`${home}/.kitman`)).toBe(false)
+        }),
+      env
+    )
+  )
+
+  it.live('leaves no file or process when it is interrupted while its VM starts', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, kitman } = yield* vmMachine(home, { start: 'never ends' })
+          const pairing = yield* Effect.forkChild(kitman(['pair', 'kp_one', '--vm']))
+
+          // The Engine and its VM.
+          const during = yield* checksLeft(home).pipe(
+            Effect.repeat({ until: ({ processes }) => processes.length >= 2, schedule: Schedule.spaced('50 millis') }),
+            Effect.timeout('20 seconds')
+          )
+
+          yield* Fiber.interrupt(pairing)
+
+          expect(during.directories).toHaveLength(1)
+          expect(yield* checksLeft(home)).toEqual(nothingLeft)
+          expect(api.runners).toEqual([])
+          expect(yield* exists(`${home}/.kitman`)).toBe(false)
+        }),
+      env
+    )
+  )
+
+  it.live('leaves no file or process of an archive with a wrong hash, and unpacks none of it', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, kitman } = yield* vmMachine(home, { changedArchive: true })
+
+          expect(yield* failureMessage(kitman(['pair', 'kp_one', '--vm']))).toContain(
+            'does not match its pinned sha256'
+          )
+          expect(steps(api)).toEqual(['checking_machine', 'failed'])
+          expect(api.runners).toEqual([])
+          expect(yield* checksLeft(home)).toEqual(nothingLeft)
+          expect(yield* exists(`${home}/.kitman`)).toBe(false)
+        }),
+      env
+    )
+  )
+
+  it.live('removes what a command that was killed left, and nothing of one that still runs', () =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { kitman } = yield* vmMachine(home)
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+          const ended = yield* spawner.spawn(ChildProcess.make('true', []))
+          yield* ended.exitCode
+          const left = `${home}/${checkPrefix}${ended.pid}-01234567-left`
+          const identity = (yield* processIdentity(process.pid)) ?? ''
+          const mark = `${process.pid}-${digestSha256(identity, 'hex').slice(0, 8)}`
+          const held = `${checkPrefix}${mark}-held`
+
+          yield* makeDir(left)
+          yield* writeText(`${left}/engine`, '#!/bin/sh\ntrap "" TERM\nwhile :; do sleep 1; done\n', { mode: 0o755 })
+          yield* makeDir(`${home}/${held}`)
+          const running = yield* spawner.spawn(ChildProcess.make(`${left}/engine`, [], { stdin: 'ignore' }))
+
+          yield* kitman(['pair', 'kp_one', '--vm'])
+
+          expect(yield* Effect.exit(running.exitCode)).toBeDefined()
+          expect(yield* checksLeft(home)).toEqual({ directories: [held], processes: [] })
+        }),
+      env
+    )
+  )
+
+  it.live.each([
+    { args: ['--deploy', 'github.com/acme/app', 'production'], says: '--deploy joins a machine that runs none' },
+    { args: ['--credential-file', 'r.json'], says: '--credential-file starts it elsewhere' }
+  ])('refuses $args beside --vm before it spends the code', ({ args, says }) =>
+    cliTest(
+      home =>
+        Effect.gen(function* () {
+          const { api, kitman } = yield* vmMachine(home)
+
+          expect(yield* failureMessage(kitman(['pair', 'kp_one', '--vm', ...args]))).toContain(says)
+          expect(api.changes).toEqual([])
+        }),
+      env
+    )
+  )
+
+  it.live('refuses a Mac before it spends the code', () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const { api, kitman } = setup(['kp_one'], 'darwin')
+
+          expect(yield* failureMessage(kitman(['pair', 'kp_one', '--vm', '--api-url', apiUrl]))).toContain(
+            'needs Linux'
+          )
+          expect(api.changes).toEqual([])
         }),
       env
     )

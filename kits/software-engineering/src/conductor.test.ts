@@ -5,6 +5,7 @@ import {
   defineLoop,
   type ApproveChangeRequestResult,
   scriptedFailure,
+  scriptedOverrun,
   testLoop,
   unansweredQuestionReason,
   type CommentRequest,
@@ -375,8 +376,10 @@ describe('conductor', () => {
     expect(run.agentLaunches).toEqual([])
     expect(run.steps.map(step => step.name)).toEqual([
       'looked/pipeline',
+      'looked/outOfQueue/queue',
       'looked/green/moved:1',
       'looked/green/pipeline:1',
+      'looked#2/outOfQueue/queue',
       'looked#2/answered/threads',
       'looked#2/mergeable-now',
       'looked#2/mergeable',
@@ -414,8 +417,9 @@ describe('conductor', () => {
       reason: 'Stopped after 2 looks without landing it',
       passes: 2
     })
-    expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
+    expect(run.steps.map(step => step.name).slice(0, 6)).toEqual([
       'looked/pipeline',
+      'looked/outOfQueue/queue',
       'looked/green/moved:1',
       'looked/green/pipeline:1',
       'looked#2/continue',
@@ -2710,9 +2714,11 @@ describe('conductor', () => {
     })
     expect(run.steps.map(step => step.name)).toEqual([
       'looked/pipeline',
+      'looked/outOfQueue/queue',
       'looked/green/runner:1',
       'looked/green/report:1',
       'looked/green/pipeline:1',
+      'looked#2/outOfQueue/queue',
       'looked#2/answered/threads',
       'looked#2/mergeable-now',
       'looked#2/mergeable',
@@ -3129,6 +3135,41 @@ describe('conductor', () => {
       "Conductor's ci-fix at h1 fixes test (a.test.ts)",
       "Conductor's ci-fix at h1 ran past its 45 minutes budget. It tried an agent fixing it for 45 minutes, which pushed nothing. Still failing at h1: test (a.test.ts)"
     ])
+  })
+
+  it('tells what a fix past its time budget waited on a person from what its agent worked', async () => {
+    const run = await Effect.runPromise(
+      conductorOn([red('h1')], {
+        outputs: {
+          'ciFixed/ci-fix': scriptedOverrun({ workedMillis: 3 * 60_000, waitedMillis: 42 * 60_000 })
+        }
+      })
+    )
+
+    expect(output(run.result)).toMatchObject({
+      status: 'needs_you',
+      reason:
+        'Step "ciFixed/ci-fix" ran past its 45 minutes budget after an agent fixing it for 3 minutes and waiting on a person for 42 minutes, which pushed nothing; still failing at h1: test (a.test.ts)'
+    })
+    expect(run.notes[1]).toBe(
+      "Conductor's ci-fix at h1 ran past its 45 minutes budget. It tried an agent fixing it for 3 minutes and waiting on a person for 42 minutes, which pushed nothing. Still failing at h1: test (a.test.ts)"
+    )
+  })
+
+  it("tells a fix's waits on other answers on their own, and names no person it never waited on", async () => {
+    const run = await Effect.runPromise(
+      conductorOn([red('h1')], {
+        outputs: {
+          'ciFixed/ci-fix': scriptedOverrun({ workedMillis: 5 * 60_000, waitedMillis: 0, otherWaitMillis: 40 * 60_000 })
+        }
+      })
+    )
+
+    expect(output(run.result)).toMatchObject({
+      status: 'needs_you',
+      reason:
+        'Step "ciFixed/ci-fix" ran past its 45 minutes budget after an agent fixing it for 5 minutes and waiting on other answers for 40 minutes, which pushed nothing; still failing at h1: test (a.test.ts)'
+    })
   })
 
   it('stops as needs you when two fixes push no new commit', async () => {
@@ -3621,7 +3662,11 @@ describe('conductor', () => {
 
       expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
       expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked/caughtUp/level/sync'])
-      expect(run.steps.map(step => step.name).slice(0, 2)).toEqual(['looked/pipeline', 'looked/caughtUp/level/sync'])
+      expect(run.steps.map(step => step.name).slice(0, 3)).toEqual([
+        'looked/pipeline',
+        'looked/outOfQueue/queue',
+        'looked/caughtUp/level/sync'
+      ])
     })
 
     it.each([
@@ -3640,7 +3685,11 @@ describe('conductor', () => {
 
         expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
         expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked/caughtUp/level/sync'])
-        expect(run.steps.map(step => step.name).slice(0, 2)).toEqual(['looked/pipeline', 'looked/caughtUp/level/sync'])
+        expect(run.steps.map(step => step.name).slice(0, 3)).toEqual([
+          'looked/pipeline',
+          'looked/outOfQueue/queue',
+          'looked/caughtUp/level/sync'
+        ])
         expect(run.merges.map(merge => merge.head)).toEqual([after])
       }
     )
@@ -3729,7 +3778,7 @@ describe('conductor', () => {
         const names = run.steps.map(step => step.name)
 
         expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
-        expect(names.slice(0, 2)).toEqual(['looked/pipeline', 'looked/caughtUp/level/sync'])
+        expect(names.slice(0, 3)).toEqual(['looked/pipeline', 'looked/outOfQueue/queue', 'looked/caughtUp/level/sync'])
         expect(waitedOnTheForge(names)).toEqual([])
         expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: after }])
       })
@@ -6748,6 +6797,7 @@ describe('conductor', () => {
         // Read once more after the wait for its approval, in case the target moved meanwhile.
         expect(run.steps.map(step => step.name)).toEqual([
           'looked/pipeline',
+          'looked/outOfQueue/queue',
           'looked/answered/threads',
           'looked/mergeable',
           'looked/approved',
@@ -7112,7 +7162,11 @@ describe('conductor', () => {
       )
 
       expect(output(run.result)).toMatchObject({ status: 'merged', passes: 2 })
-      expect(run.steps.map(step => step.name).slice(0, 2)).toEqual(['looked/pipeline', 'looked/green/moved:1'])
+      expect(run.steps.map(step => step.name).slice(0, 3)).toEqual([
+        'looked/pipeline',
+        'looked/outOfQueue/queue',
+        'looked/green/moved:1'
+      ])
     })
 
     it('fixes only the required failure beside one the target does not require', async () => {

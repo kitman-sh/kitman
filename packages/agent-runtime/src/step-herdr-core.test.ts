@@ -14,7 +14,13 @@ import { optionalEnv } from './env'
 import { herdrCoreAgentBackendLayer } from './herdr-core-agent-backend'
 import { HerdrCore, herdrCoreLayer } from './herdr-core-connection'
 import { stepHerdrCoreEnvironment, stepHerdrCores } from './step-herdr-core'
-import { stepProcessEnvironment, StepProcesses, stepProcessesLayer } from './step-processes'
+import {
+  makeStepProcesses,
+  stepProcessEnvironment,
+  StepProcesses,
+  stepProcessesLayer,
+  systemProcessTable
+} from './step-processes'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 import { runLocalChecks } from './verification-executor'
 
@@ -359,7 +365,13 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const processes = yield* StepProcesses
+
+        // A busy machine may take longer to start herdr-core than an ended Step's processes have. It lasts until they end.
+        const processes = makeStepProcesses(yield* systemProcessTable, {
+          herdrCores: yield* stepHerdrCores,
+          termGraceMs: 30_000
+        })
+
         const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-late-herdr-' })
         const id = `attempt-late-${process.pid}`
         const env = stepProcessEnvironment(runnerId, id)
@@ -381,7 +393,7 @@ describe.skipIf(!herdrCoreRuns)('the herdr-core a Step or check reaches', () => 
         const program = yield* readPid(`${dir}/program.json`)
 
         yield* areGone([left, program])
-      }).pipe(Effect.scoped, Effect.provide(stepProcesses)),
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     60_000
   )
 })

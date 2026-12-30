@@ -1316,6 +1316,20 @@ contract("a tag in a Mission, held to the Mission's delivery grant", () => {
       })
     )
 
+    it.effect.each(['publish', 'publish#2'])(
+      "tags on the retry a person approves after %s was refused, as Release's fallback asks",
+      step =>
+        Effect.gen(function* () {
+          const { missionId, runId, lease } = yield* ungranted
+
+          expectRefused(yield* tagWith(lease, { step: `${step}/tag` }), host.published.length)
+          yield* answered(runId, { step: `${step}/grant-fallback:1.1.0`, head })
+
+          expect(yield* tagWith(lease, { step: `${step}/tag:2` })).toMatchObject({ success: { revision: head } })
+          expect(yield* actsOf(missionId)).toMatchObject([{ outcome: 'refused', stepKey: `${step}/tag` }])
+        })
+    )
+
     it.effect.each<readonly [string, Approval]>([
       ['another tag', { step: 'publish/grant-fallback:1.1.0-rc.1', head }],
       ['a tag this one starts with', { step: 'publish/grant-fallback:1.1', head }],

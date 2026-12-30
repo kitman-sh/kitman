@@ -835,6 +835,12 @@ describe('Runner RPC group', () => {
             answer: { closed: true },
             result: { closed: true }
           },
+          discardBranch: {
+            request: { reason: 'It changed more' },
+            reaches: ['discardBranch', { step: 's', reason: 'It changed more' }],
+            answer: { deleted: true },
+            result: { deleted: true }
+          },
           branchPipeline: {
             request: { branch: 'kitman/train/main', requiredBy: 'main' },
             reaches: ['branchPipeline', { branch: 'kitman/train/main', requiredBy: 'main' }],
@@ -852,8 +858,8 @@ describe('Runner RPC group', () => {
             }
           },
           mergeQueue: {
-            request: { changeRequestId: 'cr-1' },
-            reaches: ['mergeQueue', { changeRequestId: 'cr-1' }],
+            request: { changeRequestId: 'cr-1', logs: true },
+            reaches: ['mergeQueue', { changeRequestId: 'cr-1', logs: true }],
             answer: {
               available: true,
               queued: false,
@@ -872,6 +878,12 @@ describe('Runner RPC group', () => {
             reaches: ['enqueue', { step: 's', changeRequestId: 'cr-1', head: 'abc' }],
             answer: { status: 'queued' },
             result: { status: 'queued' }
+          },
+          dequeueChangeRequest: {
+            request: { changeRequestId: 'cr-1' },
+            reaches: ['dequeue', { step: 's', changeRequestId: 'cr-1' }],
+            answer: { status: 'dequeued' },
+            result: { status: 'dequeued' }
           },
           rerunPipeline: {
             request: { ref: 'main', all: true },

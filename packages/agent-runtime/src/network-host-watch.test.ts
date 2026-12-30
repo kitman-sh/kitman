@@ -12,7 +12,7 @@ import { createServer, type Socket } from 'node:net'
 import { listenForSignals, runCheckouts } from './agent-step-executor'
 import { engineRunningHere } from './check-engine.test-support'
 import { makeCheckEnvironments } from './check-environments'
-import { checkedOrigin, checkedWork } from './checked-origin.test-support'
+import { checkedOrigin, checkedWork, checkedWorkId } from './checked-origin.test-support'
 import { egressControl, EgressUnavailable } from './egress/control'
 import { startEgress } from './egress/egress'
 import { egressFilesIn } from './egress/egress-files'
@@ -101,7 +101,7 @@ const checkUnderWay = Effect.fnUntraced(function* (
   const control = egressControl(files.socket)
   const here = yield* engineRunningHere()
   const networks: EnvironmentNetwork[] = []
-  const work = { kind: 'check', runId: 'run-1', workUnitId: 'verification-1', repoBindingId: 'repo-1' } as const
+  const work = { kind: 'check', runId: 'run-1', workUnitId: checkedWorkId, repoBindingId: 'repo-1' } as const
   let started = 0
   let refusedChanges = 0
 
@@ -156,7 +156,7 @@ const checkUnderWay = Effect.fnUntraced(function* (
   )
 
   const heartbeat = watch.heartbeating(() => Effect.sync(() => ({ settled: false, ...kitman.heartbeat() })))({
-    workUnitId: 'verification-1'
+    workUnitId: checkedWorkId
   })
 
   const repository = yield* checkedOrigin({
@@ -243,7 +243,7 @@ export default defineRepository({ network: ['${options.network.join("', '")}'] }
     applied: (count: number) => until(() => networks.length >= count),
     /** What comes of a connection to `host` that Egress or the service ends. */
     dial: (host: string) => Effect.timeout(connect(host), '5 seconds'),
-    signal: Queue.offer(signalled, NetworkHostsChanged.make({ workUnitId: 'verification-1' })),
+    signal: Queue.offer(signalled, NetworkHostsChanged.make({ workUnitId: checkedWorkId })),
     /** Kitman signals something that is not about the check. */
     signalOther: Queue.offer(signalled, NetworkHostsChanged.make({ workUnitId: 'verification-2' })),
     reconnect: Queue.offer(disconnections, undefined),

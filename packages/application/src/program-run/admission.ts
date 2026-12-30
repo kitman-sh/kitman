@@ -12,10 +12,12 @@ import {
   type Run,
   type RunContext,
   type RunResourceRef,
+  type RunSandbox,
   ReleaseTriggerProjectValue,
   releasesOn,
   SettingLayerProjectValue,
   runActorId,
+  runBranch,
   safeFailureSummary,
   windowsRunRefusal
 } from '@kitman/core'
@@ -44,11 +46,13 @@ import { readableRun, readableTeam, TeamReader, type TeamReaderValue } from '@ki
 import { buildLoopId } from '@kitman/tasks/domain'
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import { callableLoops, declaresReleaseScope, retiredInputFields } from '../callable-loops'
+import { allowHostLoop, callableLoops, declaresReleaseScope, retiredInputFields } from '../callable-loops'
 import { linked } from '../change-request-tasks'
 import { actsForOf } from '../cited-proposals'
 import { attachedWork } from '../runner-eligibility'
 import { runContextIn } from '../run-context'
+import { branchToSync, isBranchSync, settlesBranch, syncsBranch } from '../branch-sync-records'
+import { keptBranchChain } from '../kept-branches'
 import { recordRunDisplays } from '../run-display-record'
 import { declares, landsEpic, reverts, withDelivery } from '../delivery-target'
 import { branchDeliversInto, missionTargetBranch, taskBranchLayers } from '../target-branch'
@@ -58,6 +62,7 @@ import { withTaskOutOfScope } from '../task-out-of-scope'
 import { withTaskSplit } from '../task-split'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { refuseUnreadyGateIn } from '../gate-standing'
+import { isPersonStartedRun } from '../mission-delivery-grant'
 import { notifyIfNoRunner, resolveTakenOn, resolveTask } from '../notifications'
 import { declaredSecrets, devLoop, kitPins, resolveChildLoop, resolveProgramLoop } from '../loop-catalog'
 import { refuseNewRunIn } from '../admission-hold'
@@ -122,6 +127,8 @@ export interface AdmissionStore {
     readonly inputNotTheirs?: boolean
     /** It retries a Run a person started with Release now, for a person. */
     readonly releaseNowByHuman?: boolean
+    /** Where the Run's agents and checks run; refused from anyone but a person. */
+    readonly sandbox?: RunSandbox
   }) => Effect.Effect<Run, Error>
   /** Admits a Child Run whose result resolves `deferredName`; a replay gets back the child it already admitted. */
   readonly admitChild: (
@@ -137,6 +144,8 @@ export interface AdmissionStore {
       readonly purpose?: string
       /** What the child's first agent Step reads as a steer from its parent. */
       readonly steer?: string
+      /** Where the agents and checks of the child and the Runs below it run; its parent's choice when left out. */
+      readonly sandbox?: RunSandbox
       /**
        * The caller named the Loop by id alone, with none of its schemas: admission checks the Input against the Loop's
        * Input schema, and refuses a Loop that needs a capability the parent was not granted.
@@ -250,12 +259,18 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
     db
       .transaction(tx =>
         Effect.gen(function* () {
-          const parent = input.retries === undefined ? undefined : yield* retryParentIn(tx, input.retries)
+          yield* refuseSandboxNotByPerson(input)
 
-          const requested: AdmitInput =
-            input.actor.actorType === 'human' && input.inputNotTheirs !== true
-              ? { ...input, inputGivenBy: input.requestedByUserId }
-              : input
+          const parent = input.retries === undefined ? undefined : yield* retryParentIn(tx, input.retries)
+          const sandbox = input.sandbox ?? (yield* retriedSandbox(tx, input.retries))
+          const byPerson = input.actor.actorType === 'human'
+
+          const requested: AdmitInput = {
+            ...input,
+            ...(sandbox === undefined ? undefined : { sandbox }),
+            ...(byPerson ? { startedByPerson: true } : undefined),
+            ...(byPerson && input.inputNotTheirs !== true ? { inputGivenBy: input.requestedByUserId } : undefined)
+          }
 
           if (parent === undefined) return yield* admitIn(tx, requested)
 
@@ -299,6 +314,7 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
           if (named !== undefined) yield* refuseSecondRun(tx, named, parent)
 
           const taskId = named ?? parent.taskId
+          const sandbox = yield* childSandbox(tx, parent, child.sandbox)
 
           const run = yield* admitIn(tx, {
             workspaceId: parent.workspaceId,
@@ -310,6 +326,7 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
             ...(taskId === null ? undefined : { taskId }),
             ...(child.constraints === undefined ? undefined : { constraints: child.constraints }),
             ...(child.purpose === undefined ? undefined : { purpose: child.purpose }),
+            ...(sandbox === undefined ? undefined : { sandbox }),
             parent: {
               runId: parent.id,
               deferredName: child.deferredName,
@@ -346,6 +363,47 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
       })
     )
 })
+
+/** Refuses a chosen `sandbox` from an agent, even one acting for a person. */
+export const refuseSandboxNotByPerson = (input: {
+  readonly actor: { readonly actorType: ActorType }
+  readonly sandbox?: RunSandbox | undefined
+}) =>
+  input.sandbox === undefined || input.actor.actorType === 'human'
+    ? Effect.void
+    : Effect.fail(new ApplicationError('forbidden', 'Only a person may choose the sandbox a Run works in'))
+
+/** A Run started again keeps the choice of the one it retries. */
+const retriedSandbox = (tx: Transaction, retries: string | undefined) =>
+  Effect.gen(function* () {
+    if (retries === undefined) return undefined
+    const [retried] = yield* tx.select({ sandbox: runs.sandbox }).from(runs).where(eq(runs.id, retries)).limit(1)
+
+    return retried?.sandbox ?? undefined
+  })
+
+/** Where a Child Run works: as its parent does, or as its parent's program chose in a family a person started. */
+const childSandbox = (tx: Transaction, parent: typeof runs.$inferSelect, chosen: RunSandbox | undefined) =>
+  Effect.gen(function* () {
+    if (chosen === undefined || chosen === parent.sandbox) return parent.sandbox ?? undefined
+
+    if (parent.sandbox !== null)
+      return yield* new ApplicationError(
+        'step_refused',
+        `This Run was started in \`${parent.sandbox}\`, so its Child Run cannot work in \`${chosen}\``
+      )
+
+    const topId = (yield* ancestryOf(tx, parent)).at(-1) ?? parent.id
+    const [top] = yield* tx.select().from(runs).where(eq(runs.id, topId)).limit(1)
+
+    if (top === undefined || !isPersonStartedRun(top))
+      return yield* new ApplicationError(
+        'step_refused',
+        `A Loop may choose \`${chosen}\` for a Child Run only in a Run a person started, and none started this one's`
+      )
+
+    return chosen
+  })
 
 /** Steers a Run just admitted, as an agent of the Run that started it. */
 export const steerStarted = (tx: Transaction, runId: string, startedByRunId: string, text: string) =>
@@ -480,8 +538,12 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
   readonly startedBy?: { readonly runId: string; readonly startKey: string; readonly granted: readonly string[] }
   /** The person who chose the Input; absent when an agent, a program or an Event gave it. */
   readonly inputGivenBy?: string
+  /** A person asked for the Run themselves, whoever gave its Input. */
+  readonly startedByPerson?: boolean
   /** A person pressed Release now, which the Event that then starts the Run does not say. */
   readonly releaseNowByHuman?: boolean
+  /** Kitman itself proposes a host a person allowed for a repository, the only start `allow-host` takes. */
+  readonly proposesHost?: true
   /** The Loop as the caller already resolved it in this transaction. */
   readonly resolved?: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
 }
@@ -814,6 +876,7 @@ const sharedBranch = (tx: Transaction, repoBindingId: string, branch: string, pa
           eq(runs.repoBindingId, repoBindingId),
           eq(runs.branch, branch),
           inArray(runs.status, [...activeStatuses]),
+          sql`NOT ${isBranchSync}`,
           parentRunId === undefined ? undefined : ne(runs.id, parentRunId)
         )
       )
@@ -835,13 +898,11 @@ const branchHeldBy = (busy: { readonly id: string; readonly input: JsonValue | n
 
 const branchFor = (tx: Transaction, runId: string, taskId: string | undefined) =>
   Effect.gen(function* () {
-    if (taskId === undefined) return `kitman/run/${runId}`
+    if (taskId === undefined) return runBranch(runId)
 
     const [task] = yield* tx.select({ taskKey: tasks.taskKey }).from(tasks).where(eq(tasks.id, taskId)).limit(1)
 
-    return task?.taskKey === undefined || task.taskKey === null
-      ? `kitman/run/${runId}`
-      : `kitman/${task.taskKey}/${runId}`
+    return task?.taskKey === undefined || task.taskKey === null ? runBranch(runId) : `kitman/${task.taskKey}/${runId}`
   })
 
 /** A dev Run reads Workspace Secrets only when its author could deploy them in a Workspace Kit. */
@@ -915,6 +976,12 @@ export const holdForBlockers = (
  */
 export const admitIn = (tx: Transaction, requested: AdmitInput) =>
   Effect.gen(function* () {
+    if (requested.loop === allowHostLoop && requested.proposesHost !== true)
+      return yield* new ApplicationError(
+        'loop_not_startable',
+        'Only Kitman starts "allow-host", when a person allows a host an agent asked for with "This repository"'
+      )
+
     if (requested.parent === undefined) yield* refuseNewRunIn(tx)
 
     const now = yield* currentDate
@@ -944,6 +1011,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     const requester = {
       requestedByUserId: scoped.requestedByUserId,
       ...(scoped.inputGivenBy === undefined ? undefined : { inputGivenBy: scoped.inputGivenBy }),
+      ...(scoped.startedByPerson === true ? { startedByPerson: true } : undefined),
       ...releaseNow,
       ...(overridden.length === 0
         ? undefined
@@ -1150,10 +1218,32 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     )
 
     const writes = repoBinding !== undefined && manifest.checkout === 'write'
-    const branches = writes ? delivery.branches : undefined
 
+    const syncing =
+      writes && repoBinding !== undefined && syncsBranch(bundle.manifest)
+        ? yield* branchToSync(tx, repoBinding.id, input.input)
+        : undefined
+
+    const branches = !writes
+      ? undefined
+      : syncing === undefined
+        ? delivery.branches
+        : { branch: syncing.branch, base: undefined, shared: true }
+
+    // One that settles a kept branch starts from it as it is, whoever worked there before.
+    const settling = settlesBranch(bundle.manifest)
+
+    const givenBranch =
+      writes && continued === undefined && syncing === undefined && !settling ? baseBranchOf(input.input) : undefined
+
+    const givenKept =
+      givenBranch !== undefined &&
+      repoBinding !== undefined &&
+      (yield* keptBranchChain(tx, repoBinding, givenBranch.baseBranch)).length > 0
+
+    // A kept branch is what work starts from and merges into, also where a Run such as Land epic had it as its own.
     const workBranch =
-      writes && repoBinding !== undefined && continued === undefined
+      givenBranch !== undefined && repoBinding !== undefined && !givenKept
         ? yield* workBranchOf(tx, input.input, repoBinding.id, {
             base: branches?.base !== undefined ? { branch: branches.base, layer: 'epic' } : layered,
             defaultBranch: repoBinding.defaultTargetBranch
@@ -1163,7 +1253,12 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     // A Run on a ChangeRequest's branch starts from, and merges into, that ChangeRequest's target; one reading a
     // ChangeRequest compares its checks with that target; a sub-task's Build under epic delivery, its epic branch.
     // One given an earlier Run's branch starts from its head and merges into the target that Run had.
-    const ownBase = workBranch === undefined ? baseBranchOf(input.input) : undefined
+    const ownBase =
+      syncing !== undefined
+        ? { baseBranch: syncing.baseBranch }
+        : workBranch === undefined
+          ? baseBranchOf(input.input)
+          : undefined
 
     const base: RunBase =
       continued !== undefined
@@ -1197,22 +1292,24 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         isChild: input.parent !== undefined,
         startsFromWork: named !== undefined || continuation !== undefined || workBranch !== undefined
       },
-      delivery.input
+      syncing === undefined ? delivery.input : toldWhatToSync(delivery.input, syncing)
     )
 
     const ownBranch =
       continued?.continuing.branch ??
       (branches === undefined || repoBinding === undefined
         ? yield* branchFor(tx, runId, input.taskId)
-        : branches.shared
-          ? yield* sharedBranch(tx, repoBinding.id, branches.branch, input.parent?.runId)
-          : yield* freeBranch(tx, repoBinding.id, branches.branch))
+        : syncing !== undefined
+          ? syncing.branch
+          : branches.shared
+            ? yield* sharedBranch(tx, repoBinding.id, branches.branch, input.parent?.runId)
+            : yield* freeBranch(tx, repoBinding.id, branches.branch))
 
     const context = yield* runContextIn(tx, {
       workspaceId: input.workspaceId,
       teamId: input.teamId,
       taskId: input.taskId,
-      missionId: input.missionId,
+      missionId: input.missionId ?? syncing?.missionId,
       visionId: input.visionId,
       input: input.input,
       requestedByUserId: input.requestedByUserId,
@@ -1271,7 +1368,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
             continued !== undefined || workBranch === undefined
               ? delivered
               : startingFrom(delivered, workBranch.target, branches?.base ?? layered?.branch),
-            isTargetLayer(base.layer) &&
+            (isTargetLayer(base.layer) || givenKept) &&
               manifest.checkout !== 'none' &&
               base.baseBranch !== repoBinding?.defaultTargetBranch
               ? base.baseBranch
@@ -1295,6 +1392,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         contextJson: context,
         grantedCapabilities: granted,
         ...(input.purpose === undefined ? undefined : { purpose: input.purpose }),
+        ...(input.sandbox === undefined ? undefined : { sandbox: input.sandbox }),
         ...(input.parent === undefined
           ? undefined
           : { parentRunId: input.parent.runId, parentDeferredName: input.parent.deferredName }),
@@ -1490,6 +1588,7 @@ const continueOn = (tx: Transaction, open: typeof changeRequests.$inferSelect, p
       .where(
         and(
           eq(runs.branch, open.sourceBranch),
+          sql`NOT ${isBranchSync}`,
           open.repoBindingId === null ? undefined : eq(runs.repoBindingId, open.repoBindingId)
         )
       )
@@ -1504,6 +1603,7 @@ const continueOn = (tx: Transaction, open: typeof changeRequests.$inferSelect, p
           eq(runs.branch, open.sourceBranch),
           open.repoBindingId === null ? undefined : eq(runs.repoBindingId, open.repoBindingId),
           inArray(runs.status, [...activeStatuses]),
+          sql`NOT ${isBranchSync}`,
           parentRunId === undefined ? undefined : ne(runs.id, parentRunId)
         )
       )
@@ -1676,19 +1776,40 @@ type RunBase = { readonly baseBranch: string | undefined; readonly layer: BaseBr
 const shipsHotfix = (input: JsonValue | undefined) =>
   RuntimeType.isJsonObject(input) && input.deliveryTarget === 'default_branch'
 
-/** Kitman sets `targetBranch`, `deliversInto` and `missionBranchUnused`; a caller's own never stands. */
+/** Kitman says what a syncing Run takes into which branch, and whose Mission it is; a caller's own never stands. */
+const toldWhatToSync = (
+  input: JsonValue | undefined,
+  syncing: Effect.Success<ReturnType<typeof branchToSync>>
+): JsonValue => ({
+  ...(RuntimeType.isJsonObject(input) ? input : undefined),
+  branch: syncing.branch,
+  base: syncing.baseBranch,
+  syncsBranch: true,
+  ...(syncing.leadId === undefined ? undefined : { lead: syncing.leadId })
+})
+
+/**
+ * Kitman sets `targetBranch`, `deliversInto`, `missionBranchUnused` and `syncsBranch`; a caller's own never stands.
+ */
 const withoutKitmanBranches = (input: JsonValue | undefined) => {
   if (!RuntimeType.isJsonObject(input)) return input
 
-  const { targetBranch: _target, deliversInto: _into, missionBranchUnused: _unused, ...rest } = input
+  const {
+    targetBranch: _target,
+    deliversInto: _into,
+    missionBranchUnused: _unused,
+    syncsBranch: _syncs,
+    ...rest
+  } = input
 
   return rest
 }
 
 /**
  * A Run that starts from its Task's, Milestone's or Project's target branch is told it, so Kitman makes the branch
- * before its first Step; one given a Milestone's or Project's branch as `branch`, or as the `source` it lands, is told
- * where that branch delivers. One planned for a Mission is told its target branch when another layer's took its place.
+ * before its first Step, and so is one that writes and is given a kept branch as `branch`; one given a Milestone's or
+ * Project's branch as `branch`, or as the `source` it lands, is told where that branch delivers. One planned for a
+ * Mission is told its target branch when another layer's took its place.
  */
 const withTargetBranch = (
   input: JsonValue | undefined,
@@ -1715,6 +1836,7 @@ const earliestRunOn = (tx: Transaction, repoBindingId: string, branch: string) =
         and(
           eq(runs.repoBindingId, repoBindingId),
           eq(runs.branch, branch),
+          sql`NOT ${isBranchSync}`,
           // A Run admitted before `context_json` holds `continuing` in its Input.
           sql`coalesce(${runs.contextJson}, ${runs.inputJson})->'continuing' IS NULL`
         )
