@@ -43,6 +43,7 @@ import {
   resolveHarnessLaunch
 } from './harness-adapters'
 import { operatorConfigHome, optionalEnv } from './env'
+import { keyCredentials } from './harness-keys'
 import { isKitHarness, materializeKitSetup, type MaterializedKitSetup } from './kit-setup-materializer'
 import {
   openCodeConsoleHosts,
@@ -309,6 +310,7 @@ export const prepareHarness = (input: {
       toolless,
       ...(input.agent.brief.tools === undefined ? undefined : { tools: input.agent.brief.tools }),
       webSearchOff: input.agent.policies?.webSearch !== undefined,
+      keysOnly: input.agent.policies?.subscriptions !== undefined,
       brief: [input.agent.brief.prompt, fitsLine(fitting)].filter(part => part !== undefined).join('\n\n'),
       home: input.home,
       configHome: yield* operatorConfigHome(input.home),
@@ -379,12 +381,16 @@ const withoutClaudeSubscription = (credentials: JsonObject): JsonObject =>
   )
 
 /** The operator's login a Step may have, as its Harness keeps it: OpenCode's through its `binary`, Pi's in `source`. */
-const loginCredentials = (login: Pick<RenewedLogin, 'source' | 'format' | 'binary'>) =>
+const loginCredentials = (login: Pick<RenewedLogin, 'source' | 'format' | 'binary' | 'keysOnly'>) =>
   Effect.map(
     login.format === 'opencode'
       ? Effect.map(readOpenCodeLogin(login.binary, login.source), read => read?.credentials)
       : credentialsIn(login.source),
-    credentials => (credentials === undefined ? undefined : withoutClaudeSubscription(credentials))
+    credentials => {
+      if (credentials === undefined) return undefined
+
+      return login.keysOnly === true ? keyCredentials(credentials) : withoutClaudeSubscription(credentials)
+    }
   )
 
 /** Later than any Step runs, so a Harness never renews a login the Runner renews for it. */

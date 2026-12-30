@@ -19,6 +19,8 @@ export type RenewedLogin = {
   readonly format: LoginFormat
   /** The Harness's own executable, which reads and renews the login on the host; never the launch's wrapper. */
   readonly binary: string
+  /** The Step gets the login's API keys and no account's login. */
+  readonly keysOnly?: boolean
   /** Where each provider's token may go, by its key in the file; a Step held by reference gets no other provider's. */
   readonly hosts: Readonly<Record<string, readonly string[]>>
   /** Names the references a Step holds the tokens under, as `<name>-<provider>`. */
@@ -231,6 +233,8 @@ export type HarnessAdapter = {
     readonly args?: readonly string[]
     readonly configFiles?: Readonly<Record<string, string>>
   }
+  /** What keeps it to the login whose API key Kitman found, while subscription logins are blocked. */
+  readonly keysOnlyArgs?: readonly string[]
   /** Its settings file under the config directory, with the worktree in `trustKey`, which it otherwise asks to trust. */
   readonly settings?: {
     readonly path: string
@@ -431,6 +435,8 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     requiredArgs: ['--no-daemon'],
     // https://learn.chatgpt.com/docs/config-file/config-reference
     webSearchOff: { args: ['-c', 'web_search="disabled"'] },
+    // A login in the OS keyring could be another than the `auth.json` whose key Kitman read.
+    keysOnlyArgs: ['-c', 'cli_auth_credentials_store="file"'],
     mcp: { kind: 'toml_overrides', flag: '-c' },
     brief: { kind: 'developer_instructions' },
     skills: { kind: 'skills_config', root: 'skills' },
@@ -790,6 +796,8 @@ type LaunchInput = {
   readonly tools?: readonly AgentCapability[]
   /** Takes the harness's own web search away, whatever `tools` names. */
   readonly webSearchOff?: boolean
+  /** Subscription logins are blocked: the harness signs in with an API key alone. */
+  readonly keysOnly?: boolean
   /** The Run's Kit setup, rendered for this Harness into the config directory. */
   readonly kitSetup?: MaterializedKitSetup
   /** The Step brief, for a harness that takes it into its system prompt. */
@@ -975,6 +983,7 @@ function sandboxHomeLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLa
         source: `${home}/${sandboxHome.login.source}`,
         format: 'opencode',
         binary: input.adapter.binary,
+        ...(input.keysOnly === true ? { keysOnly: true } : undefined),
         hosts: input.adapter.loginHosts ?? {},
         refreshTokenHosts: input.adapter.loginRefreshHosts ?? {},
         referenceName: `${input.adapter.id}-login`,
@@ -1030,6 +1039,7 @@ function agentDirLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunc
         source: `${operator}/${agentDir.login.file}`,
         format: 'pi',
         binary: input.adapter.binary,
+        ...(input.keysOnly === true ? { keysOnly: true } : undefined),
         hosts: input.adapter.loginHosts ?? {},
         referenceName: `${input.adapter.id}-login`,
         refresh: {
@@ -1212,6 +1222,7 @@ function mcpLaunch(input: LaunchInput, skillsDir: string | undefined): HarnessLa
   const accessArgs = [
     ...(adapter.requiredArgs ?? []),
     ...(input.webSearchOff === true ? (adapter.webSearchOff?.args ?? []) : []),
+    ...(input.keysOnly === true ? (adapter.keysOnlyArgs ?? []) : []),
     ...browser,
     ...adapter.autoPermissionArgs,
     ...(toolless?.args ?? toolArgs)

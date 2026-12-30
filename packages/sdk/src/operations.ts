@@ -1724,7 +1724,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['policies', 'list'],
     tags: ['policies'],
     summary:
-      "Each level that blocks a policy, such as `webSearch`, for the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId): its own block and those above it, highest first. A policy no level blocks is allowed. A repository blocks its own in its kitman.config.ts, which this does not list."
+      "Each level that blocks a policy, `webSearch` or `subscriptions`, for the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId): its own block and those above it, highest first. A policy no level blocks is allowed. A repository blocks its own in its kitman.config.ts, which this does not list."
   },
   {
     name: 'blockPolicy',
@@ -1732,7 +1732,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['policies', 'block'],
     tags: ['policies'],
     summary:
-      "Blocks a policy, such as `webSearch`, for the Runs of the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), from each one's next Step on. No level below can lift it. Only a person may, never an agent; the Workspace's takes an owner or admin, a Run's who may answer its Questions. Audited."
+      "Blocks a policy, `webSearch` or `subscriptions` (logins other than an API key), for the Runs of the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a Run (scope.runId), from each one's next Step on. No level below can lift it. Only a person may, never an agent; the Workspace's takes an owner or admin, a Run's who may answer its Questions. Audited."
   },
   {
     name: 'unblockPolicy',

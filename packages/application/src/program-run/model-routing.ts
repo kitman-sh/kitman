@@ -19,6 +19,7 @@ import {
   type RoutingRole,
   type RunnerHarnessHold,
   type StepRoutingSource,
+  type PolicyLevel,
   type ProjectPlatform,
   type StepNeeds,
   ToollessHarnessIds,
@@ -39,6 +40,7 @@ import { and, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
 import { runPlatform, worksInProject } from '../project-platform'
+import { readSubscriptionsBlockedBy } from '../subscription-policy'
 import { agentStepCapabilities, claimantsOf, onlineRunnersOf, type OnlineRunner, type WorkFor } from '../runner-fit'
 import { ApplicationError } from '../errors'
 import { workspaceModelRouting } from '../workspace-preferences'
@@ -422,12 +424,21 @@ export const canClaimAttemptAtFleetBest = (input: {
   readonly repoBindingId: string | null
   /** The platform that repository's project needs, null while unknown or for a Step that checks nothing out. */
   readonly projectPlatform: ProjectPlatform | null
+  /** The level that blocks subscription logins for the Step; none when left out. */
+  readonly subscriptionsBlockedBy?: PolicyLevel | null
   readonly launch: ProgramStepLaunch
   readonly now: Date
 }): boolean => {
   const choices = placedStepChoices(input.launch).map(({ choice }) => choice)
   const passed = passedOver(input.launch, input.now)
-  const needs = stepNeeds(input.launch, input.projectPlatform, input.work.requestedByUserId)
+
+  const needs = stepNeeds(
+    input.launch,
+    input.projectPlatform,
+    input.work.requestedByUserId,
+    input.subscriptionsBlockedBy ?? null
+  )
+
   const runnerCapabilities = harnessesThatCanRun(input.runner.capabilities, needs)
 
   const eligibleFleet = claimantsOf(input.onlineRunners, input.work, {
@@ -436,6 +447,7 @@ export const canClaimAttemptAtFleetBest = (input: {
     sandbox: input.launch.sandbox ?? null,
     projectPlatform: input.projectPlatform,
     login: needs.login,
+    keyOnly: needs.keyOnly,
     capabilities: agentStepCapabilities({
       appliesChange: input.launch.applyChange !== undefined,
       finishedWork: input.launch.finishedWork === true,
@@ -533,6 +545,7 @@ export const runnerMeetsFleetBestForAttempt = (
       work: run,
       repoBindingId: input.repoBindingId,
       projectPlatform: worksInProject(input) ? run.projectPlatform : null,
+      subscriptionsBlockedBy: yield* readSubscriptionsBlockedBy(tx, input),
       launch: input.launch,
       now: input.now
     })

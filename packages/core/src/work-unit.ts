@@ -219,6 +219,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   projectPlatform: Schema.optionalKey(ProjectPlatform),
   /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
   deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
+  /** Kitman knows the repository blocks subscription logins. */
+  subscriptionsBlocked: Schema.optionalKey(Schema.Literal(true)),
   /** The SandboxBackend the Agent requires. */
   sandbox: Schema.optionalKey(Schema.Literal('docker')),
   /** The values of the Secrets the Step names, for its sandbox's environment. */
@@ -412,7 +414,7 @@ export const ProfileChecks = Schema.Struct({
 
 /**
  * What a Run takes of the Repository Profile a Runner read at its base branch head, from `file`: its standing
- * constraints, its platform and whether its deploy needs an SSH agent.
+ * constraints, its platform, whether its deploy needs an SSH agent and whether it blocks subscription logins.
  */
 export const ProfileConstraints = Schema.Struct({
   file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
@@ -423,7 +425,9 @@ export const ProfileConstraints = Schema.Struct({
   platform: Schema.optionalKey(ProjectPlatform),
   branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
   /** Its `deploy` command needs its Runner's SSH agent. */
-  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true))
+  deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
+  /** Whether it blocks subscription logins; left out by a Runner from before it said so. */
+  subscriptionsBlocked: Schema.optionalKey(Schema.Boolean)
 })
 
 /** The constraints the Run was held to only once its Runner read them. */
@@ -859,6 +863,8 @@ export const VerificationWorkUnit = Schema.Struct({
   projectPlatform: Schema.optionalKey(ProjectPlatform),
   /** Kitman knows the repository's `deploy` command needs its Runner's SSH agent. */
   deployNeedsSshAgent: Schema.optionalKey(Schema.Literal(true)),
+  /** Kitman knows the repository blocks subscription logins. */
+  subscriptionsBlocked: Schema.optionalKey(Schema.Literal(true)),
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   checks: Schema.Array(SelectedCheck).check(Schema.isMaxLength(50)),

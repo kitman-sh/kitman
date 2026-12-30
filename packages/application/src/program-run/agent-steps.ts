@@ -15,6 +15,7 @@ import {
   safeFailureSummary,
   projectPlatformsOf,
   type AgentChoice,
+  type PolicyLevel,
   type ProjectPlatform,
   type RunnerAppliedChange,
   type RunnerExecutionBackend,
@@ -98,6 +99,7 @@ import { failedRunner, lostEnvironment, recordLoss } from './lost-runners'
 import { budgetAtClaim, carriedBudget, spentTime, stopBudgetClockOnPark } from './step-budget'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { platformAmong, runPlatform, stepPlatform, worksInProject } from '../project-platform'
+import { readSubscriptionsBlockedBy } from '../subscription-policy'
 import { claimableRun, existsPerRow, launchesModel, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import { agentStepNeedColumns } from '../runner-fit'
@@ -247,6 +249,7 @@ export interface AgentStepsStore {
       readonly harnessProviders?: HarnessProviders
       /** What signs its Harnesses in to `vm`, set where its agents run there: a subscription serves only its owner's Runs. */
       readonly vmLogins?: VmLogins | undefined
+      readonly harnessKeys?: HarnessProviders | undefined
       /** Models opted out on this Runner; choices naming them are skipped. */
       readonly disabledModels?: readonly string[]
       /** SandboxBackends the Runner advertises; a Step whose Agent requires another is left for one that has it. */
@@ -380,6 +383,7 @@ type StepClaimant = TeamReach &
     readonly harnessesInSrt?: readonly string[] | undefined
     readonly harnessProviders?: HarnessProviders | undefined
     readonly vmLogins?: VmLogins | undefined
+    readonly harnessKeys?: HarnessProviders | undefined
     readonly disabledModels?: readonly string[] | undefined
     readonly sandboxBackends: readonly string[]
     /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
@@ -497,13 +501,75 @@ const launchableOn = (runner: Pick<StepClaimant, 'harnesses' | 'defaultHarness'>
  * A Step of an Agent that requires `docker` runs there whatever the Runner's own sandbox, one on a subscription login runs
  * in no Environment, and one that applies a change or delivers finished work runs no agent.
  */
-const needsEnvironment = (launch: ProgramStepLaunch | null, harness: string | undefined) =>
+const needsEnvironment = (
+  launch: ProgramStepLaunch | null,
+  harness: string | undefined,
+  subscriptionsBlockedBy: PolicyLevel | null
+) =>
   launch?.sandbox === undefined &&
   launch?.applyChange === undefined &&
   launch?.finishedWork === undefined &&
-  launch?.secrets?.includes(claudeSubscriptionVariable) !== true &&
+  (subscriptionsBlockedBy !== null || launch?.secrets?.includes(claudeSubscriptionVariable) !== true) &&
   harness !== undefined &&
   harnessRunsInVm(harness)
+
+/** One of the Step's Secrets is a key for `harness`. */
+const bringsKeyFor = (harness: string) => {
+  const keys = sql.join(
+    (HarnessKeyVariables.get(harness) ?? []).map(name => sql`${name}`),
+    sql`, `
+  )
+
+  return sql`coalesce(${stepAttempts.launchJson}->'secrets' ?| ARRAY[${keys}]::text[], false)`
+}
+
+/**
+ * Subscription logins are blocked for the Step, and this Runner has no API key for the Harness and provider it would
+ * launch on, as `choiceLack` has it. Reads `launch` and `step_attempts`.
+ */
+const refusedWithoutKey = (input: StepClaimant, forcedIntoSrt: SQL) => {
+  const keyless = (srt: boolean) => {
+    const { signIns, keyOnly } = harnessesThatCanRun(input, {
+      srt,
+      keyOnly: { level: 'workspace', secrets: [], inDocker: false }
+    })
+
+    return or(
+      ...[...(signIns ?? [])].map(([harness, signIn]) => {
+        const providers = keyOnly?.providers.get(harness)
+
+        if (signIn !== 'refused' && providers === undefined) return undefined
+
+        return and(
+          sql`launch.harness = ${harness}`,
+          not(bringsKeyFor(harness)),
+          providers === undefined
+            ? undefined
+            : and(sql`strpos(launch.model, '/') > 1`, notInArray(sql`split_part(launch.model, '/', 1)`, [...providers]))
+        )
+      })
+    )
+  }
+
+  const inSrt = keyless(true)
+  const elsewhere = keyless(false)
+
+  if (inSrt === undefined && elsewhere === undefined) return undefined
+
+  // The level is worked out last, as it reads every Run above.
+  return and(
+    or(
+      and(sql`(${forcedIntoSrt}) IS TRUE`, inSrt ?? sql`false`),
+      and(
+        sql`(${forcedIntoSrt}) IS NOT TRUE`,
+        sql`${stepAttempts.launchJson}->>'sandbox' IS NULL`,
+        elsewhere ?? sql`false`
+      )
+    ),
+    sql`NOT ${agentStepNeedColumns.finishedWork}`,
+    sql`${agentStepNeedColumns.subscriptionsBlockedBy} IS NOT NULL`
+  )
+}
 
 /**
  * The Step would launch on a Harness that only a subscription it may not use signs in to, as `choiceLack` has it;
@@ -522,20 +588,15 @@ const refusedSubscription = (q: Pick<Transaction, 'select'>, input: StepClaimant
   if (refused.length === 0) return undefined
   const refusedToOwner = refusedTo(ownerUserId ?? null)
 
-  const onHarness = refused.map(harness => {
-    const keys = sql.join(
-      (HarnessKeyVariables.get(harness) ?? []).map(name => sql`${name}`),
-      sql`, `
-    )
-
-    return and(
+  const onHarness = refused.map(harness =>
+    and(
       sql`launch.harness = ${harness}`,
-      sql`NOT coalesce(${stepAttempts.launchJson}->'secrets' ?| ARRAY[${keys}]::text[], false)`,
+      not(bringsKeyFor(harness)),
       ownerUserId === undefined || refusedToOwner.includes(harness)
         ? undefined
         : not(requestedBy(q, workUnits.runId, ownerUserId))
     )
-  })
+  )
 
   return and(
     sql`${stepAttempts.launchJson}->>'sandbox' IS NULL`,
@@ -562,7 +623,7 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
 
   const forcedIntoSrt = platforms.includes('macos') ? inProject(sql`${stepPlatform} = 'macos'`) : sql`false`
 
-  const refused = refusedSubscription(q, input, forcedIntoSrt)
+  const refused = or(refusedSubscription(q, input, forcedIntoSrt), refusedWithoutKey(input, forcedIntoSrt))
 
   // A released attempt resumes on what it launched; one whose Runner was lost is retried, and chooses again.
   const launchableChoices = sql`
@@ -867,8 +928,12 @@ export const agentStepsStore = ({
               .from(stepAttempts)
               .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
 
-          const sizeOf = (attempt: StepAttempt, harness: string | undefined) =>
-            needsEnvironment(attempt.launchJson, harness)
+          const sizeOf = (
+            attempt: StepAttempt,
+            harness: string | undefined,
+            subscriptionsBlockedBy: PolicyLevel | null
+          ) =>
+            needsEnvironment(attempt.launchJson, harness, subscriptionsBlockedBy)
               ? sizeInEnvironment(tx, input, 'agents', {
                   work: { kind: 'agent' },
                   repoBindingId: attempt.repoBindingId
@@ -939,10 +1004,19 @@ export const agentStepsStore = ({
 
           const requestedByUserId = yield* requesterOf(tx, candidate.attempt.runId)
 
+          // A Step held already goes on as it was claimed, whatever was blocked since.
+          const subscriptionsBlockedBy =
+            held === undefined
+              ? yield* readSubscriptionsBlockedBy(tx, candidate.attempt)
+              : (held.attempt.launchJson?.subscriptionsBlockedBy ?? null)
+
           const runnable: HarnessSupply =
             launchJson === null
               ? input
-              : harnessesThatCanRun(input, stepNeeds(launchJson, projectPlatform, requestedByUserId))
+              : harnessesThatCanRun(
+                  input,
+                  stepNeeds(launchJson, projectPlatform, requestedByUserId, subscriptionsBlockedBy)
+                )
 
           const offer = choosing
             ? offeredChoice(
@@ -964,7 +1038,7 @@ export const agentStepsStore = ({
             yield* holdUnlessItFits(
               input,
               { workUnitId, runId, step },
-              yield* sizeOf(offered.attempt, offer?.choice.harness ?? launchJson?.harness)
+              yield* sizeOf(offered.attempt, offer?.choice.harness ?? launchJson?.harness, subscriptionsBlockedBy)
             )
           }
 
@@ -983,7 +1057,8 @@ export const agentStepsStore = ({
                           offer === undefined
                             ? launchJson
                             : launchedOn(launchJson, offer, placed, runnable.defaultHarness),
-                          runnable.signIns
+                          runnable.signIns,
+                          subscriptionsBlockedBy
                         )
                       }),
                   startedAt: candidate.attempt.startedAt ?? now,
@@ -1065,12 +1140,12 @@ export const agentStepsStore = ({
               : yield* baselineBranchIn(tx, { runId: run.id, repoBindingId: repoBinding.id })
 
           const claimedPlatform = yield* projectPlatformOf(tx, attempt)
-          const expected = yield* sizeOf(attempt, harness)
+          const expected = yield* sizeOf(attempt, harness, subscriptionsBlockedBy)
 
           return {
             attempt,
             unit,
-            launch: { ...launch, harness },
+            launch: { ...withoutBlockedSubscription(launch), harness },
             run,
             ...(repoBinding === undefined ? undefined : { repoBinding }),
             handoff,
@@ -1637,6 +1712,7 @@ const withChoice = (launch: ProgramStepLaunch, choice: AgentChoice) => {
     harnessRan: _harnessRan,
     ranIn: _ranIn,
     wayIn: _wayIn,
+    subscriptionsBlockedBy: _blockedBy,
     ...kept
   } = launch
 
@@ -1660,15 +1736,29 @@ const launchedOn = (
   }
 }
 
-/** `launch` with how its Harness signs in to this Runner's `vm`, whatever an earlier lease of the attempt used. */
+/**
+ * `launch` with how its Harness signs in to this Runner and the level that blocks subscription logins for it, whatever an
+ * earlier lease of the attempt used.
+ */
 const signedInAs = (
-  { wayIn: _earlier, ...launch }: ProgramStepLaunch,
-  signIns: HarnessSupply['signIns']
+  { wayIn: _earlier, subscriptionsBlockedBy: _blockedBy, ...launch }: ProgramStepLaunch,
+  signIns: HarnessSupply['signIns'],
+  subscriptionsBlockedBy: PolicyLevel | null
 ): ProgramStepLaunch => {
   const signIn = launch.harness === undefined ? undefined : signIns?.get(launch.harness)
 
-  return signIn === undefined || signIn === 'refused' ? launch : { ...launch, wayIn: signIn }
+  return {
+    ...launch,
+    ...(signIn === undefined || signIn === 'refused' ? undefined : { wayIn: signIn }),
+    ...(subscriptionsBlockedBy === null ? undefined : { subscriptionsBlockedBy })
+  }
 }
+
+/** `launch` as its Runner gets it: with no subscription token among its Secrets while those are blocked for it. */
+const withoutBlockedSubscription = (launch: ProgramStepLaunch): ProgramStepLaunch =>
+  launch.subscriptionsBlockedBy === undefined || launch.secrets === undefined
+    ? launch
+    : { ...launch, secrets: launch.secrets.filter(name => name !== claudeSubscriptionVariable) }
 
 /** A new attempt's launch: its first choice until a Runner claims it, with only the Step's slow starts still counted. */
 export const retryLaunch = (launch: ProgramStepLaunch | null) => (launch === null ? null : freshLaunch(launch))

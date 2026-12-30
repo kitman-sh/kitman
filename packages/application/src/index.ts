@@ -141,6 +141,8 @@ export * from './repository-profile-checks'
 
 export { recordProjectPlatform } from './project-platform'
 
+export { knownToBlockSubscriptions, recordSubscriptionsBlocked } from './subscription-policy'
+
 export { recordDeployNeedsSshAgent } from './deploy-ssh-agents'
 
 export * from './owner'

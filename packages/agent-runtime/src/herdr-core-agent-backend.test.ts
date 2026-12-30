@@ -3661,6 +3661,83 @@ describe("a Step's Secrets", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  describe('while subscription logins are blocked', () => {
+    const policies = { subscriptions: { level: 'workspace' } } as const
+    const bothLogins = { ANTHROPIC_API_KEY: 'sk-ant-api03-planted', CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken }
+
+    it.live('starts no agent on a Runner with only a subscription, and names the policy and its level', () =>
+      Effect.gen(function* () {
+        for (const backend of ['host', 'srt'] as const) {
+          const core = fakeCore()
+
+          const outcome = yield* execute(
+            core,
+            withLaunch(
+              { brief: { ...brief, harness: 'claude' }, policies },
+              { sandbox: { backend, policy: srtPolicy({ hosts: [] }) } }
+            )
+          ).pipe(
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken } })
+            )
+          )
+
+          expect(outcome).toMatchObject({
+            status: 'failed',
+            reason: 'subscriptions_blocked',
+            summary: expect.stringContaining('blocked by the Workspace (policy "subscriptions")')
+          })
+          expect(callsTo(core, 'terminal.run')).toEqual([])
+        }
+      })
+    )
+
+    it.live(
+      'signs the owner’s own Step in with the API key on a Runner with both, and never with the subscription',
+      () =>
+        Effect.gen(function* () {
+          const core = fakeCore()
+
+          yield* execute(core, withLaunch({ brief: { ...brief, harness: 'claude' }, policies })).pipe(
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', ...bothLogins } })))
+          )
+
+          expect(terminalEnv(core)).toMatchObject({
+            ANTHROPIC_API_KEY: 'sk-ant-api03-planted',
+            CLAUDE_CODE_OAUTH_TOKEN: ''
+          })
+
+          const step = yield* srtStep('claude', bothLogins, { policies })
+
+          expect(step.env).toMatchObject({ ANTHROPIC_API_KEY: 'secret://runner/ANTHROPIC_API_KEY' })
+          expect(step.kept).not.toContain('CLAUDE_CODE_OAUTH_TOKEN')
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('leaves every account’s login out of the copy a Pi Step gets, and keeps its keys', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const file = `${harnessHome}/.pi/agent/auth.json`
+
+        yield* fs.makeDirectory(`${harnessHome}/.pi/agent`, { recursive: true })
+        yield* fs.writeFileString(
+          file,
+          encodeUnknownJsonStringSync({
+            'openai-codex': { type: 'oauth', access: 'chatgpt-planted', refresh: 'r', expires: 4102444800000 },
+            groq: { type: 'api_key', key: 'gsk-planted' }
+          })
+        )
+
+        const held = Effect.map(srtStep('pi', {}, { policies }), step =>
+          Object.values(step.registry).map(({ value }) => value)
+        )
+
+        expect(yield* held.pipe(Effect.ensuring(Effect.ignore(fs.remove(file))))).toEqual(['gsk-planted'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
+
   it.live('refuse a Claude subscription as a Secret on the host and in srt, before anything starts', () =>
     Effect.gen(function* () {
       for (const backend of ['host', 'srt'] as const) {

@@ -1518,6 +1518,22 @@ Every sandbox gets the same launch: Claude Code with `--disallowedTools WebSearc
 Antigravity with a hook that denies `search_web`. Pi and OpenCode have no search of their own, which the Transcript says.
 A Runner too old to know policies ignores them.
 
+Signing in with a subscription is a Policy too, `subscriptions`, and Kitman applies it when it offers a Step:
+
+- A blocked Step goes only to a Runner with an API key for its Harness, also when the Runner's owner requested the Run. In
+  `vm` that is a key in `harnessWaysInVm`; elsewhere the Runner reports `harnessKeys`, the Harnesses an API key signs in,
+  with the providers for Pi. An API key among the Step's own Secrets is enough. With no such Runner the Run's page names the
+  policy and the level that blocks it.
+- The block is recorded with the Step at the claim. A Step already running on a subscription finishes on it.
+- Kitman stores a repository's `sandbox.subscriptions` when a Runner reads the `kitman.config.ts` at the head of the base
+  branch. If the first Step after a change reaches a Runner without a key, it fails with `subscriptions_blocked` before its
+  agent starts, and Kitman routes the next ones.
+- The Runner leaves `CLAUDE_CODE_OAUTH_TOKEN` out of the Step and account logins out of Pi's copy, keeps Codex to the key in
+  its `auth.json`, and starts no agent without a key.
+- OpenCode and Antigravity get no blocked Step: OpenCode keeps some plans as keys, so Kitman cannot tell those apart, and
+  Antigravity takes no key.
+- A Runner from before this policy reports no `harnessKeys`, so outside `vm` it gets no blocked Step until it is updated.
+
 `XDG_CACHE_HOME` points into the config directory, since nothing else in the home directory is writable. Package managers
 use their Workspace's [package cache](#package-cache). Claude Code also writes its sessions for the Step's worktree, in
 `~/.claude/projects/<worktree>`: the Runner empties that directory before the Step and reads only real files inside

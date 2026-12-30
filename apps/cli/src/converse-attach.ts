@@ -1,7 +1,14 @@
 import { detectHarnesses } from '@kitman/agent-runtime/harness-detection'
 import { harnessAdapter, resolveHarnessLaunch } from '@kitman/agent-runtime/harness-adapters'
+import { harnessKeysIn, storedKeysIn } from '@kitman/agent-runtime/harness-keys'
 import { harnessNames, materializeKitSetup } from '@kitman/agent-runtime/kit-setup-materializer'
-import type { RunConversation, RunConversationLease } from '@kitman/core'
+import {
+  claudeSubscriptionVariable,
+  policyLevelNames,
+  type RunConversation,
+  type RunConversationLease
+} from '@kitman/core'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { KitmanClientError, KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import * as Clock from 'effect/Clock'
@@ -71,22 +78,35 @@ const listed = (names: readonly string[]) => `${names.slice(0, -1).join(', ')} a
 
 const attachHarnessNames = listed(attachHarnesses.map(id => harnessNames[id]))
 
-/** The person's preferred Harness, else the first of Claude Code, Codex and Pi installed and logged in here. */
-const chooseHarness = Effect.gen(function* () {
-  const preferred = (yield* loadConfig).config.userAgentPreferences?.defaultHarness
-  const detected = yield* detectHarnesses
-  const usable = (id: AttachHarness) => detected.harnesses.some(harness => harness === id)
+const homeDirectory = Effect.map(Config.option(Config.String('HOME')), home => Option.getOrElse(home, () => '/'))
 
-  if (isAttachHarness(preferred) && usable(preferred)) return preferred
+/**
+ * The person's preferred Harness, else the first of Claude Code, Codex and Pi installed and logged in here, with an API
+ * key while the Run may use no subscription login.
+ */
+const chooseHarness = ({ policies }: Pick<RunConversation, 'policies'>) =>
+  Effect.gen(function* () {
+    const preferred = (yield* loadConfig).config.userAgentPreferences?.defaultHarness
+    const detected = yield* detectHarnesses
+    const blocked = policies?.subscriptions
+    const keyed = blocked === undefined ? undefined : Object.keys(yield* harnessKeysIn('host', yield* homeDirectory))
 
-  const found = attachHarnesses.find(usable)
+    const usable = (id: AttachHarness) =>
+      detected.harnesses.some(harness => harness === id) && keyed?.includes(id) !== false
 
-  if (found !== undefined) return found
+    if (isAttachHarness(preferred) && usable(preferred)) return preferred
 
-  return yield* new CliError({
-    message: `Kitman found none of ${attachHarnessNames} installed and logged in here. Install and log in to one, then attach again.`
+    const found = attachHarnesses.find(usable)
+
+    if (found !== undefined) return found
+
+    return yield* new CliError({
+      message:
+        blocked === undefined
+          ? `Kitman found none of ${attachHarnessNames} installed and logged in here. Install and log in to one, then attach again.`
+          : `Subscription logins are blocked by ${policyLevelNames[blocked.level]} (policy "subscriptions"), and Kitman found none of ${attachHarnessNames} signed in here with an API key. Set one up, then attach again.`
+    })
   })
-})
 
 const agentSkills = (agent: RunConversation['agent']) =>
   Array.isArray(agent.skills) ? agent.skills.filter(RuntimeType.isString) : []
@@ -109,7 +129,13 @@ const carryOperatorFiles = (launch: ReturnType<typeof resolveHarnessLaunch>) =>
 
     for (const copy of files.copies) yield* place(copy.path, copy.source, false)
     yield* place(files.settings.path, files.settings.source, false)
-    yield* place(files.login.path, files.login.source, true)
+
+    if (files.login.keysOnly !== true) return yield* place(files.login.path, files.login.source, true)
+
+    yield* fs.makeDirectory(path.dirname(files.login.path), { recursive: true })
+    yield* fs.writeFileString(files.login.path, encodeJsonStringSync(yield* storedKeysIn(files.login.source)), {
+      mode: 0o600
+    })
   })
 
 /** The Harness launch for a session: Kitman's MCP server with the converse credential, the Agent's skills, the prompt. */
@@ -134,7 +160,7 @@ const sessionLaunch = (input: {
 
     const kits = yield* kitSetupEntries(input.client, input.workspaceId)
     const kitman = (yield* runningManagedInstall(process.platform)) ? yield* managedKitmanPath : 'kitman'
-    const home = Option.getOrElse(yield* Config.option(Config.String('HOME')), () => '/')
+    const home = yield* homeDirectory
 
     const launch = resolveHarnessLaunch({
       // Without the Runner's sandbox, the person's Harness asks before it acts, as it does on its own.
@@ -144,6 +170,7 @@ const sessionLaunch = (input: {
       operatorPlugins: true,
       kitSetup: materializeKitSetup(input.harness, kits, agentSkills(input.open.agent)),
       webSearchOff: input.open.policies?.webSearch !== undefined,
+      keysOnly: input.open.policies?.subscriptions !== undefined,
       mcp: {
         command: kitman,
         args: ['mcp', 'run'],
@@ -166,6 +193,7 @@ const sessionLaunch = (input: {
       args: [...launch.args, '--', input.open.prompt],
       env: {
         ...launch.env,
+        ...(input.open.policies?.subscriptions === undefined ? undefined : { [claudeSubscriptionVariable]: undefined }),
         KITMAN_API_URL: input.apiUrl,
         KITMAN_CONVERSE_CREDENTIAL: input.credential,
         KITMAN_CONVERSE_WORKSPACE: input.workspaceId,
@@ -214,7 +242,7 @@ export const attachConversation = (input: AttachInput) =>
         message: `A session is attached to Run ${input.runId}'s conversation. Take it over with --take-over.`
       })
 
-    const harness = yield* chooseHarness
+    const harness = yield* chooseHarness(open)
 
     const claimed = yield* client.claimRunConversation(input.runId, {
       step: open.step,

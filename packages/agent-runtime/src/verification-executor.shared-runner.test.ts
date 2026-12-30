@@ -348,13 +348,20 @@ describe('verificationExecutor', () => {
         yield* verifying('new', {})
         yield* verifying('known', { deployNeedsSshAgent: true })
         expect(told).toEqual([
-          { file: 'kitman.config.ts', constraints: [], platform: 'linux', branch: 'main', deployNeedsSshAgent: true }
+          {
+            file: 'kitman.config.ts',
+            constraints: [],
+            platform: 'linux',
+            subscriptionsBlocked: false,
+            branch: 'main',
+            deployNeedsSshAgent: true
+          }
         ])
 
         yield* declaring("{ command: '.kitman/deploy' }")
         yield* verifying('gone', { deployNeedsSshAgent: true })
         expect(told.slice(1)).toEqual([
-          { file: 'kitman.config.ts', constraints: [], platform: 'linux', branch: 'main' }
+          { file: 'kitman.config.ts', constraints: [], platform: 'linux', subscriptionsBlocked: false, branch: 'main' }
         ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
@@ -415,6 +422,7 @@ describe('verificationExecutor', () => {
               file: 'kitman.config.ts',
               constraints: ['No new dependencies'],
               platform: 'linux',
+              subscriptionsBlocked: false,
               branch: 'main'
             }))
           )

@@ -174,6 +174,7 @@ import {
   type RunnerServicesUpdate,
   type RunnerUpdateDrain,
   withPolicyBlock,
+  type BlockedPolicies,
   type WorkUnitHold,
   type WorkUnitNetworkHosts,
   type NetworkHostRequest,
@@ -280,7 +281,9 @@ import {
   expectedSize,
   holdConfigConstraintsIn,
   recordDeployNeedsSshAgent,
+  knownToBlockSubscriptions,
   recordProjectPlatform,
+  recordSubscriptionsBlocked,
   attachedToWorkspace,
   attachedWork,
   ObjectStorage,
@@ -1678,12 +1681,20 @@ export const RunnerServiceLive = Layer.effect(
     const registryConnections = Option.getOrUndefined(yield* Effect.serviceOption(RegistryConnectionStore))
     const policyStore = Option.getOrUndefined(yield* Effect.serviceOption(PolicyStore))
 
-    /** What the Workspace, the Team, the Run or the Step's own Agent blocks for it. */
-    const policiesOf = (runId: string, launch: Pick<ProgramStepLaunch, 'webSearch'>) =>
-      (policyStore === undefined ? Effect.succeed({}) : policyStore.blockedForRun(runId)).pipe(
-        Effect.map(blocked =>
-          launch.webSearch === undefined ? blocked : withPolicyBlock(blocked, 'webSearch', 'agent')
-        ),
+    /**
+     * What the Workspace, the Team, the Run or the Step's own Agent blocks for it; subscription logins as they were when
+     * it was claimed, so a Step already on one finishes.
+     */
+    const policiesOf = (runId: string, launch: Pick<ProgramStepLaunch, 'webSearch' | 'subscriptionsBlockedBy'>) =>
+      (policyStore === undefined ? Effect.succeed<BlockedPolicies>({}) : policyStore.blockedForRun(runId)).pipe(
+        Effect.map(({ subscriptions: _now, ...blocked }) => {
+          const claimed =
+            launch.subscriptionsBlockedBy === undefined
+              ? blocked
+              : { ...blocked, subscriptions: { level: launch.subscriptionsBlockedBy } }
+
+          return launch.webSearch === undefined ? claimed : withPolicyBlock(claimed, 'webSearch', 'agent')
+        }),
         Effect.mapError(error => new InternalError({ message: 'Policies could not be read', cause: error }))
       )
 
@@ -2794,6 +2805,9 @@ export const RunnerServiceLive = Layer.effect(
             : { baseline: `origin/${claimed.baselineBranch}` }),
           ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
           ...(claimed.repoBinding?.deployNeedsSshAgent === true ? { deployNeedsSshAgent: true } : undefined),
+          ...(claimed.repoBinding !== undefined && knownToBlockSubscriptions(claimed.repoBinding, claimed.run)
+            ? { subscriptionsBlocked: true }
+            : undefined),
           ...(claimed.launch.network === undefined ? undefined : { network: claimed.launch.network }),
           ...hosts,
           ...(Object.keys(policies).length === 0 ? undefined : { policies }),
@@ -2848,6 +2862,7 @@ export const RunnerServiceLive = Layer.effect(
         repoBinding: workUnitRepoBinding(claimed.repoBinding),
         ...(claimed.projectPlatform === undefined ? undefined : { projectPlatform: claimed.projectPlatform }),
         ...(claimed.repoBinding.deployNeedsSshAgent ? { deployNeedsSshAgent: true } : undefined),
+        ...(knownToBlockSubscriptions(claimed.repoBinding, claimed.run) ? { subscriptionsBlocked: true } : undefined),
         revision: verification.revision,
         ...(claimed.baselineBranch === null ? undefined : { baseline: `origin/${claimed.baselineBranch}` }),
         checks: [...verification.checksJson],
@@ -3196,6 +3211,9 @@ export const RunnerServiceLive = Layer.effect(
             ...(runner.capabilities.harnessProviders === undefined
               ? undefined
               : { harnessProviders: runner.capabilities.harnessProviders }),
+            ...(runner.capabilities.harnessKeys === undefined
+              ? undefined
+              : { harnessKeys: runner.capabilities.harnessKeys }),
             ...vmLoginsOf({
               capabilities: runner.capabilities,
               inEnvironments,
@@ -6425,6 +6443,12 @@ export const RunnerServiceLive = Layer.effect(
             yield* recordDeployNeedsSshAgent(db, {
               repoBindingId: work.repoBindingId,
               needed: profile.deployNeedsSshAgent === true,
+              branch: profile.branch
+            })
+            yield* recordSubscriptionsBlocked(db, {
+              runId: onlyReadsProfile ? undefined : unit.runId,
+              repoBindingId: work.repoBindingId,
+              blocked: profile.subscriptionsBlocked,
               branch: profile.branch
             })
           }

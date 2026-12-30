@@ -20,7 +20,8 @@ export type HarnessWayIn = (typeof HarnessWayIn)['Type']
  */
 export const claudeSubscriptionVariable = 'CLAUDE_CODE_OAUTH_TOKEN'
 
-/** The names of the keys that sign a Harness in, for those whose agents can run in `vm`. */
+/** The names of the Secrets that are an API key to a Harness. */
 export const HarnessKeyVariables: ReadonlyMap<string, readonly string[]> = new Map([
-  ['claude', ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']]
+  ['claude', ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']],
+  ['pi', ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY']]
 ])

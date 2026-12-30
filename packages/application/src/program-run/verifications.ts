@@ -176,6 +176,8 @@ export type VerificationClaim = LeasedVerification & {
   readonly runsDeployScript: boolean
   /** The platform its repository's project needs, once known. */
   readonly projectPlatform?: ProjectPlatform
+  /** Its Run, but for one that only reads the default branch's Profile. */
+  readonly run?: Pick<typeof runs.$inferSelect, 'repoBindingId' | 'subscriptionsBlocked'>
   /** What it is expected to need, when it runs in an Environment. */
   readonly expected?: WorkSize
 }
@@ -1178,7 +1180,11 @@ export const verificationsStore = ({
                 .limit(1)
 
               const [project] = yield* tx
-                .select({ platform: verificationPlatform })
+                .select({
+                  platform: verificationPlatform,
+                  repoBindingId: runs.repoBindingId,
+                  subscriptionsBlocked: runs.subscriptionsBlocked
+                })
                 .from(runVerifications)
                 .innerJoin(runs, eq(runs.id, runVerifications.runId))
                 .where(eq(runVerifications.id, claimed.verification.id))
@@ -1208,6 +1214,9 @@ export const verificationsStore = ({
                 ...(project === undefined || project.platform === null
                   ? undefined
                   : { projectPlatform: project.platform }),
+                ...(project === undefined || claimed.verification.requestJson?.profileOf !== undefined
+                  ? undefined
+                  : { run: project }),
                 ...(expected === undefined ? undefined : { expected })
               }
             })

@@ -4,6 +4,7 @@ import {
   defaultRunnerSettings,
   environmentWorkOf,
   harnessesThatCanRun,
+  loginNeeds,
   offeredChoice,
   runnerOwnershipFromStorage,
   choicesThatCanRun,
@@ -49,6 +50,7 @@ import {
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
+import { readSubscriptionsBlockedBy } from './subscription-policy'
 
 /**
  * `exists`, looked up for each row of the outer query: OFFSET 0 keeps Postgres from joining or hashing what `query`
@@ -519,7 +521,17 @@ export const agentWorkClaimable = (
 
     const requester = run.trigger.metadata?.requestedByUserId
     const requestedByUserId = RuntimeType.isString(requester) ? requester : null
-    const needs = { ...input.needs, login: { requestedByUserId, secrets: [] } }
+
+    const needs = {
+      ...input.needs,
+      ...loginNeeds({
+        requestedByUserId,
+        secrets: [],
+        finishedWork: false,
+        sandbox: null,
+        subscriptionsBlockedBy: yield* readSubscriptionsBlockedBy(tx, { runId: input.runId, repoBindingId: null })
+      })
+    }
 
     for (const runner of live) {
       const ownership = runnerOwnershipFromStorage(runner)

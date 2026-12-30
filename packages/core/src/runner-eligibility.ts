@@ -12,6 +12,7 @@ import {
   type RunnerCapabilities,
   type RunnerVmWork
 } from './runner'
+import type { PolicyLevel } from './policy'
 import type { ProjectPlatform } from './project-platform'
 import type { RunnerExecutionRouting } from './runner-routing'
 
@@ -193,8 +194,15 @@ export const vmLoginsOf = ({
     ? { vmLogins: { waysIn: capabilities.harnessWaysInVm ?? {}, ownerUserId, recorded } }
     : {}
 
-/** How a Harness would sign in for a Step; `refused` when only a subscription could, and the Step may not use it. */
+/** How a Harness would sign in for a Step; `refused` when only a login the Step may not use could. */
 export type SignIn = HarnessWayIn | 'refused'
+
+/** What a Runner has for a Step that signs in with an API key alone, as the policy at `level` has it. */
+export interface KeyOnlySupply {
+  readonly level: PolicyLevel
+  /** For each Harness whose keys are one provider's each, the providers the Runner has one for. */
+  readonly providers: ReadonlyMap<string, readonly string[]>
+}
 
 /** What of a Runner's capabilities decides which choices it can launch. */
 export interface HarnessSupply {
@@ -205,6 +213,10 @@ export interface HarnessSupply {
   readonly harnessProviders?: HarnessProviders | undefined
   /** Set where its agents run in `vm`. */
   readonly vmLogins?: VmLogins | undefined
+  /** The Harnesses an API key signs in outside `vm`, with the providers it has keys for; none where it reports none. */
+  readonly harnessKeys?: HarnessProviders | undefined
+  /** Set by `harnessesThatCanRun` for a Step that subscription logins are blocked for. */
+  readonly keyOnly?: KeyOnlySupply | undefined
   /** How each Harness would sign in for the Step `harnessesThatCanRun` read it for; none where the Runner reports none. */
   readonly signIns?: ReadonlyMap<string, SignIn> | undefined
 }
@@ -223,6 +235,13 @@ export type ChoiceLack =
   | { readonly kind: 'harness'; readonly harness: string; readonly signIn?: ProviderSignIn }
   | { readonly kind: 'provider'; readonly signIn: ProviderSignIn }
   | { readonly kind: 'subscription'; readonly harness: string }
+  | {
+      readonly kind: 'api_key'
+      readonly harness: string
+      readonly provider?: string
+      /** The highest level that blocks subscription logins. */
+      readonly level: PolicyLevel
+    }
   | { readonly kind: 'model'; readonly model: string }
 
 const providerOfModel = (model: string) => {
@@ -233,7 +252,7 @@ const providerOfModel = (model: string) => {
 
 /**
  * What the Runner lacks to launch the choice, its holds and disabled models aside; `launchesModel` and
- * `refusedSubscription` read the same in SQL.
+ * `refusedSubscription` and `refusedWithoutKey` read the same in SQL.
  */
 export function choiceLack(
   supply: HarnessSupply,
@@ -252,7 +271,15 @@ export function choiceLack(
       ? { kind: 'harness', harness, signIn }
       : { kind: 'harness', harness }
 
-  if (supply.signIns?.get(harness) === 'refused') return { kind: 'subscription', harness }
+  const { keyOnly } = supply
+
+  if (supply.signIns?.get(harness) === 'refused')
+    return keyOnly === undefined
+      ? { kind: 'subscription', harness }
+      : { kind: 'api_key', harness, level: keyOnly.level }
+
+  if (provider !== undefined && keyOnly?.providers.get(harness)?.includes(provider) === false)
+    return { kind: 'api_key', harness, provider, level: keyOnly.level }
 
   const reported = new Map(Object.entries(supply.harnessProviders ?? {})).get(harness)
 
@@ -317,6 +344,18 @@ export interface StepNeeds {
   readonly srt?: boolean
   /** Set where it signs in with its Runner's logins when that runs it in `vm`. */
   readonly login?: StepLogin | undefined
+  /** Set where subscription logins are blocked for it, also its Runner's owner's own. */
+  readonly keyOnly?: KeyOnlyLogin | undefined
+}
+
+/** A Step that signs in with an API key or is not launched. */
+export interface KeyOnlyLogin {
+  /** The highest level that blocks subscription logins. */
+  readonly level: PolicyLevel
+  /** The names of its Secrets: one that is a Harness's key goes before the Runner's. */
+  readonly secrets: readonly string[]
+  /** It runs in `docker` whatever its Runner's settings say, where its own Secrets alone sign it in. */
+  readonly inDocker: boolean
 }
 
 /** What decides which of its Runner's logins a Step may use. */
@@ -327,20 +366,38 @@ export interface StepLogin {
   readonly secrets: readonly string[]
 }
 
-/** The `login` need of an agent Step; none for one that runs no agent, or never in `vm`. */
+/**
+ * How an agent Step may sign in: with a key alone while `subscriptionsBlockedBy` names a level, and else, with its
+ * Runner's logins, unless it never runs in `vm`. None for one that runs no agent.
+ */
 export const loginNeeds = (
-  step: StepLogin & { readonly finishedWork: boolean; readonly sandbox: string | null }
-): Pick<StepNeeds, 'login'> =>
-  step.finishedWork || step.sandbox !== null || step.secrets.includes(claudeSubscriptionVariable)
+  step: StepLogin & {
+    readonly finishedWork: boolean
+    readonly sandbox: string | null
+    readonly subscriptionsBlockedBy: PolicyLevel | null
+  }
+): Pick<StepNeeds, 'login' | 'keyOnly'> => {
+  if (step.finishedWork) return {}
+
+  if (step.subscriptionsBlockedBy !== null)
+    return {
+      keyOnly: { level: step.subscriptionsBlockedBy, secrets: step.secrets, inDocker: step.sandbox === 'docker' }
+    }
+
+  return step.sandbox !== null || step.secrets.includes(claudeSubscriptionVariable)
     ? {}
     : { login: { requestedByUserId: step.requestedByUserId, secrets: step.secrets } }
+}
+
+const bringsKey = (harness: string, secrets: readonly string[]) =>
+  HarnessKeyVariables.get(harness)?.some(name => secrets.includes(name)) === true
 
 const signInOf = (
   harness: string,
   { waysIn, ownerUserId, recorded }: VmLogins,
   { requestedByUserId, secrets }: StepLogin
 ): SignIn | undefined => {
-  if (HarnessKeyVariables.get(harness)?.some(name => secrets.includes(name)) === true) return 'api_key'
+  if (bringsKey(harness, secrets)) return 'api_key'
 
   const ways = new Map(Object.entries(waysIn)).get(harness) ?? []
   const own = ownerUserId !== undefined && requestedByUserId === ownerUserId && recorded.includes(harness)
@@ -350,6 +407,40 @@ const signInOf = (
   if (ways.includes('api_key')) return 'api_key'
 
   return ways.includes('subscription') ? 'refused' : undefined
+}
+
+/** How each Harness signs in with an API key alone, and the providers of those whose keys are one provider's each. */
+const keySignIns = (
+  { harnesses, defaultHarness, vmLogins, harnessKeys }: HarnessSupply,
+  { level, secrets, inDocker }: KeyOnlyLogin,
+  srt: boolean
+): Required<Pick<HarnessSupply, 'signIns' | 'keyOnly'>> => {
+  const waysInVm = vmLogins === undefined || srt ? undefined : new Map(Object.entries(vmLogins.waysIn))
+  const keys = new Map(Object.entries(harnessKeys ?? {}))
+  const signIns = new Map<string, SignIn>()
+  const providers = new Map<string, readonly string[]>()
+
+  for (const harness of new Set([...harnesses, ...(defaultHarness === undefined ? [] : [defaultHarness])])) {
+    if (bringsKey(harness, secrets)) {
+      signIns.set(harness, 'api_key')
+      continue
+    }
+
+    if (inDocker && !srt) continue
+
+    if (waysInVm !== undefined && HarnessesInVm.includes(harness)) {
+      signIns.set(harness, waysInVm.get(harness)?.includes('api_key') === true ? 'api_key' : 'refused')
+      continue
+    }
+
+    const keyed = keys.get(harness)
+
+    signIns.set(harness, keyed === undefined ? 'refused' : 'api_key')
+
+    if (keyed !== undefined && keyed.length > 0) providers.set(harness, keyed)
+  }
+
+  return { signIns, keyOnly: { level, providers } }
 }
 
 const signInsFor = ({ vmLogins }: HarnessSupply, { login, srt }: StepNeeds) =>
@@ -383,7 +474,12 @@ export const choicesThatCanRun = <Choice extends AgentChoice>(choices: readonly 
  */
 export function harnessesThatCanRun(capabilities: HarnessSupply, needs: StepNeeds): HarnessSupply {
   const { harnessProviders } = capabilities
-  const signIns = signInsFor(capabilities, needs)
+
+  const { signIns, keyOnly } =
+    needs.keyOnly === undefined
+      ? { signIns: signInsFor(capabilities, needs), keyOnly: undefined }
+      : keySignIns(capabilities, needs.keyOnly, needs.srt === true)
+
   const startedInSrt = needs.srt === true ? capabilities.harnessesInSrt : undefined
 
   const harnesses = capabilities.harnesses.filter(
@@ -399,7 +495,8 @@ export function harnessesThatCanRun(capabilities: HarnessSupply, needs: StepNeed
     harnesses,
     ...(defaultHarness === undefined ? undefined : { defaultHarness }),
     ...(harnessProviders === undefined ? undefined : { harnessProviders }),
-    ...(signIns === undefined ? undefined : { signIns })
+    ...(signIns === undefined ? undefined : { signIns }),
+    ...(keyOnly === undefined ? undefined : { keyOnly })
   }
 }
 

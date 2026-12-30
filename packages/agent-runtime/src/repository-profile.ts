@@ -1,6 +1,7 @@
 import {
   AfterMergeCommand,
   CheckName,
+  PolicyName,
   ProfileChecks,
   RepositoryCheck,
   withPolicyBlock,
@@ -394,10 +395,14 @@ export const withHosts = <W extends { readonly hosts?: readonly string[] | undef
 export const withProfilePolicies = <W extends { readonly policies?: BlockedPolicies | undefined }>(
   work: W,
   profile: RepositoryProfile
-): W =>
-  profile.sandbox?.webSearch === 'blocked'
-    ? { ...work, policies: withPolicyBlock(work.policies, 'webSearch', 'repository') }
-    : work
+): W => {
+  const blocked = PolicyName.literals.filter(policy => profile.sandbox?.[policy] === 'blocked')
+  let { policies } = work
+
+  for (const policy of blocked) policies = withPolicyBlock(policies, policy, 'repository')
+
+  return blocked.length === 0 ? work : { ...work, policies }
+}
 
 /** A Profile's standing constraints as Kitman holds a Run to them: trimmed, each once. */
 export const profileConstraints = (profile: RepositoryProfile) => [
@@ -413,6 +418,7 @@ export const profileAtHead = (read: Option.Option<ReadRepository>, branch: strin
     constraints: config === undefined ? [] : profileConstraints(config.profile),
     platform: config === undefined ? 'linux' : profilePlatform(config.profile),
     branch,
+    subscriptionsBlocked: config?.profile.sandbox?.subscriptions === 'blocked',
     ...(config !== undefined && deployNeedsSshAgent(config.profile) ? { deployNeedsSshAgent: true } : undefined)
   }
 }

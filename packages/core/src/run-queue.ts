@@ -1,4 +1,5 @@
 import type { BuildArchitecture } from './build-platform'
+import { policyLevelNames, type PolicyLevel } from './policy'
 import type { ProviderSignIn } from './runner-eligibility'
 import { toDate, toIso } from './time'
 import { projectPlatformNames, type ProjectPlatform } from './project-platform'
@@ -309,7 +310,8 @@ export type RunnerLack =
   /**
    * None of the choices the Step may launch on, for want of `harnesses`, of the sign-ins `signIns` or of a provider in
    * the name of `models`, or as the Step may not use the only login of `subscriptions`, its Harnesses signed in to with
-   * its owner's subscription alone; with none of them, it launches on the default Harness.
+   * its owner's subscription alone, or for want of a key for `apiKeys` while subscription logins are blocked; with none
+   * of them, it launches on the default Harness.
    */
   | {
       readonly kind: 'harness'
@@ -317,6 +319,11 @@ export type RunnerLack =
       readonly signIns?: readonly ProviderSignIn[]
       readonly models?: readonly string[]
       readonly subscriptions?: readonly string[]
+      readonly apiKeys?: {
+        readonly blockedBy: PolicyLevel
+        /** `provider` for a key of one provider of a Harness that has others. */
+        readonly harnesses: readonly { readonly harness: string; readonly provider?: string }[]
+      }
     }
   | { readonly kind: 'sandbox'; readonly sandbox: string }
   /** It gives an Environment no more memory than the work ran out of. */
@@ -382,7 +389,8 @@ const harnessLackWords = ({
   harnesses,
   signIns = [],
   models = [],
-  subscriptions = []
+  subscriptions = [],
+  apiKeys
 }: Extract<RunnerLack, { readonly kind: 'harness' }>) => {
   const words = [
     ...(harnesses.length === 0 ? [] : [`has none of its Harnesses (${listed(harnesses)})`]),
@@ -394,6 +402,11 @@ const harnessLackWords = ({
       ? []
       : [
           `signs in to ${listed(subscriptions)} in vm only with a subscription, which serves only Runs its owner requested`
+        ]),
+    ...(apiKeys === undefined
+      ? []
+      : [
+          `has no API key for ${listed(apiKeys.harnesses.map(({ harness, provider }) => (provider === undefined ? harness : `${provider} on ${harness}`)))} while ${policyLevelNames[apiKeys.blockedBy]} blocks subscription logins (policy "subscriptions")`
         ])
   ]
 

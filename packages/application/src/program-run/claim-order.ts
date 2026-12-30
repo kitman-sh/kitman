@@ -428,7 +428,17 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const waiting = [
         ...steps.map(
-          ({ choices, sandbox, appliesChange, finishedWork, inRepository, stepPlatform, secrets, ...step }) => ({
+          ({
+            choices,
+            sandbox,
+            appliesChange,
+            finishedWork,
+            inRepository,
+            stepPlatform,
+            secrets,
+            subscriptionsBlockedBy,
+            ...step
+          }) => ({
             ...step,
             need: {
               kind: 'agent_step',
@@ -436,7 +446,13 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               sandbox,
               capabilities: agentStepCapabilities({ appliesChange, finishedWork, inRepository }),
               projectPlatform: stepPlatform,
-              ...loginNeeds({ requestedByUserId: step.requestedByUserId, secrets, finishedWork, sandbox })
+              ...loginNeeds({
+                requestedByUserId: step.requestedByUserId,
+                secrets,
+                finishedWork,
+                sandbox,
+                subscriptionsBlockedBy
+              })
             } satisfies WorkNeed
           })
         ),
