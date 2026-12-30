@@ -62,6 +62,7 @@ export const FILE_DURATION_SECONDS = {
   'packages/agent-runtime/src/capture-executor.test.ts': 25.7,
   'packages/agent-runtime/src/command-repositories.test.ts': 25.6,
   'packages/agent-runtime/src/environment/engine-http.test.ts': 25.6,
+  'apps/cli/src/surface.test.ts': 24.4,
   'apps/cli/src/runner-update-busy.test.ts': 24.2,
   'packages/application/src/program-run.store.steps.contract.test.ts': 24.1,
   'apps/api/src/routes/hosted-mcp.test.ts': 23.3,

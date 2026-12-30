@@ -39,7 +39,7 @@ import {
 import { Conclusion, conclusionClaims, revisedConclusionGuidance } from './conclusion'
 import { blockingCount } from './convergence'
 import { isCriterionOf, sameCriteria } from './current-criteria'
-import { Look, shownIn, SurfaceLook, surfaceLooked } from './look'
+import { Look, shownIn, SurfaceLook, surfaceLooked, surfaceRebuttalsJudged, surfacesChanged } from './look'
 import { OutOfScopeFinding } from './out-of-scope'
 import review, { basisNote } from './review'
 import { ReviewedScope } from './reviewed-scope'
@@ -280,7 +280,9 @@ export class Reviewed extends Schema.TaggedClass<Reviewed>()('Reviewed', {
     Schema.Struct({
       /** The Surfaces whose earlier findings this Look ends or raises again. */
       settles: Schema.Array(Schema.String),
-      look: Schema.Array(SurfaceLook)
+      look: Schema.Array(SurfaceLook),
+      /** Verdicts from the looker on rebuttals of findings on reused Surfaces. */
+      verdicts: Schema.optionalKey(Schema.Array(RebuttalVerdict))
     })
   )
 }) {}
@@ -417,6 +419,9 @@ export const reviewed = step('reviewed', {
     round: Schema.Int,
     maxRounds: Schema.optional(Schema.Int).annotate({ description: 'The rounds the rally has before it stops.' }),
     rebuttals: Schema.Array(Rebuttal).annotate({ description: 'For the reviewers to judge.' }),
+    previousLook: Schema.optional(Schema.Array(SurfaceLook)).annotate({
+      description: 'The last round’s Look results, reused for Surfaces untouched since the commit each looked at.'
+    }),
     known: Schema.optional(Known).annotate({
       description:
         'A head already reviewed, and what the fixer was told of its failing checks; a head with its tree and evidence, and no failure the fixer was not told of, is not reviewed again.'
@@ -543,28 +548,114 @@ export const reviewed = step('reviewed', {
 
           if (look === undefined) return {}
 
-          const changed = yield* changedSurfaces('changed-surfaces', look.described, { from: reviewBase, to })
+          const previousBySurface = new Map(
+            (payload.previousLook ?? []).flatMap(entry =>
+              entry.commit === undefined ? [] : [[entry.surface, entry] as const]
+            )
+          )
 
-          const looks =
-            changed.length === 0
+          const unseen: (typeof look.described.surfaces)[number][] = []
+          const byCommit = new Map<string, (typeof look.described.surfaces)[number][]>()
+
+          for (const declared of look.described.surfaces) {
+            const prev = previousBySurface.get(declared.name)
+
+            if (prev?.commit === undefined) {
+              unseen.push(declared)
+            } else {
+              const group = byCommit.get(prev.commit) ?? []
+
+              group.push(declared)
+              byCommit.set(prev.commit, group)
+            }
+          }
+
+          const unseenChanged =
+            unseen.length === 0
               ? []
+              : yield* changedSurfaces(
+                  'changed-surfaces',
+                  { ...look.described, surfaces: unseen },
+                  { from: reviewBase, to }
+                )
+
+          const reusedChangedGroups = yield* Effect.forEach([...byCommit.entries()], ([from, surfaces]) =>
+            surfacesChanged({ described: { ...look.described, surfaces }, from, to })
+          )
+
+          const changedSet = new Set([...unseenChanged, ...reusedChangedGroups.flat()])
+          const changed = look.described.surfaces.map(({ name }) => name).filter(name => changedSet.has(name))
+
+          const reused = look.described.surfaces.flatMap(({ name }) => {
+            if (changedSet.has(name)) return []
+            const prev = previousBySurface.get(name)
+
+            return prev === undefined ? [] : [prev]
+          })
+
+          const disputedReused = reused.flatMap(previous => {
+            const open = earlier.filter(({ subject }) => subject?.surface === previous.surface)
+            const disputed = rebuttals.filter(rebuttal => open.some(finding => finding.id === rebuttal.findingId))
+
+            return disputed.length === 0 ? [] : [{ previous, open, disputed }]
+          })
+
+          const noFresh: readonly SurfaceLook[] = []
+          const noVerdicts: readonly RebuttalVerdict[] = []
+
+          const { fresh, verdicts } =
+            changed.length === 0 && disputedReused.length === 0
+              ? { fresh: noFresh, verdicts: noVerdicts }
               : yield* phase(
                   'Look',
-                  lookedAt(look, changed, {
-                    from: reviewBase,
-                    to,
-                    earlier,
-                    roundsLeft: Math.max(1, (payload.maxRounds ?? payload.round) - payload.round + 1)
+                  Effect.gen(function* () {
+                    const fresh =
+                      changed.length === 0
+                        ? []
+                        : yield* lookedAt(look, changed, {
+                            from: reviewBase,
+                            to,
+                            earlier,
+                            roundsLeft: Math.max(1, (payload.maxRounds ?? payload.round) - payload.round + 1)
+                          })
+
+                    const verdicts = (yield* Effect.forEach(disputedReused, ({ previous, open, disputed }) =>
+                      surfaceRebuttalsJudged({
+                        surface: previous.surface,
+                        described: {
+                          ...look.described,
+                          surfaces: look.described.surfaces.filter(candidate => candidate.name === previous.surface)
+                        },
+                        looker: look.looker,
+                        previous,
+                        to,
+                        open,
+                        rebuttals: disputed
+                      })
+                    )).flat()
+
+                    return { fresh, verdicts }
                   })
                 )
 
+          const freshBySurface = new Map(fresh.map(entry => [entry.surface, entry]))
+          const reusedBySurface = new Map(reused.map(entry => [entry.surface, entry]))
+
+          const looks = look.described.surfaces.flatMap(({ name }) => {
+            const entry = freshBySurface.get(name) ?? reusedBySurface.get(name)
+
+            return entry === undefined ? [] : [entry]
+          })
+
+          const lookedNames = new Set(looks.map(({ surface }) => surface))
+
           const untouched = earlier.flatMap(({ subject }) =>
-            subject === undefined || changed.includes(subject.surface) ? [] : [subject.surface]
+            subject === undefined || lookedNames.has(subject.surface) ? [] : [subject.surface]
           )
 
           const settles = [...new Set([...looks.filter(endsFindings).map(({ surface }) => surface), ...untouched])]
 
-          return { looked: { settles, look: looks } }
+          return { looked: { settles, look: looks, ...(verdicts.length === 0 ? undefined : { verdicts }) } }
         })
 
       const seenBefore = (head: VerifyResult) => payload.known !== undefined && isSameEvidence(payload.known, head)
@@ -813,6 +904,7 @@ export const rallied = step('rallied', {
           outOfScopeFindings: outOfScope.length === 0 ? undefined : outOfScope,
           scope: last === undefined ? payload.scope : last.scope,
           judgedCriteria: last === undefined ? payload.judgedCriteria : last.criteria,
+          ...(last?.look === undefined || last.look.length === 0 ? undefined : { previousLook: last.look }),
           known:
             fixesOpen && last !== undefined && rebuttals.length === 0 && onlyChecksBlock(last.settled)
               ? { head: last.head, shown: [...shown] }
@@ -854,11 +946,16 @@ export const rallied = step('rallied', {
 
         const settledBefore = [...withdrawn]
 
+        const lookVerdicts = found.looked?.verdicts ?? []
+        const lookVerdictIds = new Set(lookVerdicts.map(({ findingId }) => findingId))
+
+        const verdicts = [...found.verdicts.filter(({ findingId }) => !lookVerdictIds.has(findingId)), ...lookVerdicts]
+
         const settledWith = (checked: readonly MergedFinding[]) =>
           settleRound({
             findings: [...found.findings, ...(fixesOpen ? scopeFindings(found.scope) : []), ...checked],
             rebuttals,
-            verdicts: found.verdicts,
+            verdicts,
             settledBefore,
             ...(found.looked === undefined
               ? undefined
@@ -873,7 +970,7 @@ export const rallied = step('rallied', {
         const settled = settledWith(checks)
 
         // Review leaves a finding it withdrew out of `findings`, so only its verdict on the earlier one tells.
-        const upheld = settleRound({ findings: earlier, rebuttals, verdicts: found.verdicts }).withdrawn
+        const upheld = settleRound({ findings: earlier, rebuttals, verdicts }).withdrawn
 
         // Rounds that judged other criteria do not say whether this one is converging.
         if (

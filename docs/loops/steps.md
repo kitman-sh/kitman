@@ -111,6 +111,38 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 | --- | --- | --- |
 | `Opened` | result | `changeRequest`, `approval?` |
 
+### `surfacesChanged`
+
+Not exported: another Step of [`kits/software-engineering/src/look.ts`](../../kits/software-engineering/src/look.ts) calls it. Called by Build, Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `described` | `{ binding, surfaces, problems }` | yes |  |
+| `from` | `string` | yes |  |
+| `to` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `string[]` |
+
+### `surfaceRebuttalsJudged`
+
+Not exported: another Step of [`kits/software-engineering/src/look.ts`](../../kits/software-engineering/src/look.ts) calls it. Called by Build, Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `surface` | `string` | yes |  |
+| `described` | `{ binding, surfaces, problems }` | yes |  |
+| `looker` | `string` | yes |  |
+| `previous` | `{ surface, commit?, outcome, reason?, pairs, findings, absenceUnproven? }` | yes |  |
+| `to` | `string` | yes |  |
+| `open` | `({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats? })[]` | yes |  |
+| `rebuttals` | `({ findingId, reason })[]` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `({ findingId, accepted })[]` |
+
 ### `surfaceLooked`
 
 `steps.surfaceLooked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/look.ts`](../../kits/software-engineering/src/look.ts). Called by Build, Hillclimb.
@@ -127,7 +159,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ surface: string; outcome: 'no-targets' \| 'no-capture' \| 'not-up' \| 'unsupported' \| 'capture-failed' \| 'looked'; reason?: string; pairs: ({ target, variant, before?, after?, cause? })[]; findings: ({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats? })[]; absenceUnproven?: ({ target, removedFile, causes })[] }` |
+| (untagged) | result | `{ surface: string; commit?: string; outcome: 'no-targets' \| 'no-capture' \| 'not-up' \| 'unsupported' \| 'capture-failed' \| 'looked'; reason?: string; pairs: ({ target, variant, before?, after?, cause? })[]; findings: ({ severity, file, line, subject?, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis?, cites?, id, seats, blockingSeats? } \| { severity, file?, line?, subject, detail, basis, cites?, id, seats, blockingSeats? })[]; absenceUnproven?: ({ target, removedFile, causes })[] }` |
 
 ### `runnerStopped`
 
@@ -1421,6 +1453,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 | `round` | `number` | yes |  |
 | `maxRounds` | `number` | no | The rounds the rally has before it stops. |
 | `rebuttals` | `({ findingId, reason })[]` | yes | For the reviewers to judge. |
+| `previousLook` | `({ surface, commit?, outcome, reason?, pairs, findings, absenceUnproven? })[]` | no | The last round’s Look results, reused for Surfaces untouched since the commit each looked at. |
 | `known` | `{ head, shown }` | no | A head already reviewed, and what the fixer was told of its failing checks; a head with its tree and evidence, and no failure the fixer was not told of, is not reviewed again. |
 
 | Outcome | Kind | Carries |
