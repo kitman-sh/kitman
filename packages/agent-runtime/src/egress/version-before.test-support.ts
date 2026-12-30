@@ -1,4 +1,4 @@
-import { encodeJsonStringSync } from '@kitman/core/json'
+import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as Effect from 'effect/Effect'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a server of the test's own on a Unix socket
 import { createServer, request } from 'node:http'
@@ -11,15 +11,18 @@ export const controlSocketOfVersion = (options: {
   readonly socket: string
   readonly egress: string
   readonly control?: number
+  readonly swapsSecrets?: boolean
 }) =>
   Effect.acquireRelease(
     Effect.callback<() => void>(resume => {
-      const { socket, egress, control } = options
+      const { socket, egress, control, swapsSecrets } = options
 
       const server = createServer((asked, response) => {
         if (asked.url === '/version') {
           response.writeHead(control === undefined ? 404 : 200, { connection: 'close' })
-          response.end(control === undefined ? 'there is no such path' : encodeJsonStringSync({ control }))
+          response.end(
+            control === undefined ? 'there is no such path' : encodeUnknownJsonStringSync({ control, swapsSecrets })
+          )
 
           return
         }

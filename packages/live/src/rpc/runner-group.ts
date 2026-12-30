@@ -16,6 +16,8 @@ import {
   HeldRepository,
   MeasurePlan,
   QuestionEvidence,
+  RegistryConnectionName,
+  RegistryPushAccess,
   ReportedEnvironmentEnd,
   reportedEnvironmentEndsMax,
   ReportedUnclaimedEnvironment,
@@ -380,6 +382,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   Rpc.make('CommandRepositories', {
     payload: { lease: ProgramLease, repositories: FurtherRepositories },
     success: Schema.Array(HeldRepository),
+    error: RunnerRpcError
+  }),
+  /**
+   * A short-lived token that pushes images to the one repository of the Registry Connection `connection`, which the
+   * Repository Profile names, for the `build` command the Runner holds. Fails for every other command and Step.
+   */
+  Rpc.make('RegistryPushAccess', {
+    payload: { lease: ProgramLease, connection: RegistryConnectionName },
+    success: RegistryPushAccess,
     error: RunnerRpcError
   }),
   /**

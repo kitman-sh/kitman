@@ -14,6 +14,7 @@ import { ProjectPlatform } from './project-platform'
 import { ResourceClass, ResourcePool } from './resource-class'
 import { CheckTests } from './test-report'
 import { SecretHosts, SecretName, SecretScope } from './secret'
+import { PushedImage, pushedImagesMax } from './registry-connection'
 import { RunContext } from './run-context'
 import { RunnerHostCause } from './runner-host-cause'
 import { WorkSize } from './runner-size'
@@ -160,6 +161,9 @@ export const ApprovedCheck = Schema.Struct({
     })
   )
 })
+
+/** The Repository Command that, with `platforms`, builds and pushes the repository's images. */
+export const buildCommandName = 'build'
 
 /** The Repository Command a Deploy runs with the tag and previous tag as its arguments. */
 export const deployCommandName = 'deploy'
@@ -800,7 +804,9 @@ export const CommandResult = Schema.Union([
     lastLine: CommandText,
     outputTail: CommandText,
     durationMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-    logFileId: Schema.optionalKey(Schema.String)
+    logFileId: Schema.optionalKey(Schema.String),
+    /** The images a `build` with `platforms` pushed to its Registry Connection's repository, the latest of them. */
+    images: Schema.optionalKey(Schema.Array(PushedImage).check(Schema.isMaxLength(pushedImagesMax)))
   }),
   Schema.Struct({ status: Schema.Literal('missing') }),
   Schema.Struct({ status: Schema.Literal('interrupted') })
@@ -954,6 +960,11 @@ export const WorkUnitHeartbeatResult = Schema.Struct({
   outputMerged: Schema.optionalKey(Schema.Boolean),
   /** An agent Step's agent waits on a Question: the Runner parks the Step rather than hold its slot. */
   questionOpen: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Whether an agent Step with a time budget has spent it; left out for a Step with none. The `deadlineAt` its Runner
+   * claimed it with moves when a human-only Question stops the budget's clock.
+   */
+  budgetSpent: Schema.optionalKey(Schema.Boolean),
   /** Those of the heartbeat's `secrets` deleted or replaced since they were delivered: their references stop working. */
   revokedSecrets: Schema.optionalKey(Schema.Array(SecretName)),
   /** The `revision` of the Work Unit's `WorkUnitNetworkHosts`; a Runner that applied another reads them again. */

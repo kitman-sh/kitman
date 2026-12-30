@@ -21,7 +21,8 @@ export const commandDeferred = (step: string) =>
  * when it exits 0. It runs once for the Step name: a replay reads its result, and one whose Runner stopped while it ran
  * ends `interrupted` rather than running again. A name the repository has no command of, or whose file is
  * not in the checkout, is `missing` and runs nothing. One that does not exit within `timeout` (30 minutes by default,
- * 3 hours at most) fails the Step.
+ * 3 hours at most) fails the Step. A `build` with `platforms` runs in an Environment, and its result lists the `images`
+ * it pushed.
  */
 export const command = (
   name: string,

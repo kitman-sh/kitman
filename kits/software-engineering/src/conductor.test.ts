@@ -5,6 +5,7 @@ import {
   defineLoop,
   type ApproveChangeRequestResult,
   scriptedFailure,
+  scriptedOverrun,
   testLoop,
   unansweredQuestionReason,
   type CommentRequest,
@@ -3129,6 +3130,41 @@ describe('conductor', () => {
       "Conductor's ci-fix at h1 fixes test (a.test.ts)",
       "Conductor's ci-fix at h1 ran past its 45 minutes budget. It tried an agent fixing it for 45 minutes, which pushed nothing. Still failing at h1: test (a.test.ts)"
     ])
+  })
+
+  it('tells what a fix past its time budget waited on a person from what its agent worked', async () => {
+    const run = await Effect.runPromise(
+      conductorOn([red('h1')], {
+        outputs: {
+          'ciFixed/ci-fix': scriptedOverrun({ workedMillis: 3 * 60_000, waitedMillis: 42 * 60_000 })
+        }
+      })
+    )
+
+    expect(output(run.result)).toMatchObject({
+      status: 'needs_you',
+      reason:
+        'Step "ciFixed/ci-fix" ran past its 45 minutes budget after an agent fixing it for 3 minutes and waiting on a person for 42 minutes, which pushed nothing; still failing at h1: test (a.test.ts)'
+    })
+    expect(run.notes[1]).toBe(
+      "Conductor's ci-fix at h1 ran past its 45 minutes budget. It tried an agent fixing it for 3 minutes and waiting on a person for 42 minutes, which pushed nothing. Still failing at h1: test (a.test.ts)"
+    )
+  })
+
+  it("tells a fix's waits on other answers on their own, and names no person it never waited on", async () => {
+    const run = await Effect.runPromise(
+      conductorOn([red('h1')], {
+        outputs: {
+          'ciFixed/ci-fix': scriptedOverrun({ workedMillis: 5 * 60_000, waitedMillis: 0, otherWaitMillis: 40 * 60_000 })
+        }
+      })
+    )
+
+    expect(output(run.result)).toMatchObject({
+      status: 'needs_you',
+      reason:
+        'Step "ciFixed/ci-fix" ran past its 45 minutes budget after an agent fixing it for 5 minutes and waiting on other answers for 40 minutes, which pushed nothing; still failing at h1: test (a.test.ts)'
+    })
   })
 
   it('stops as needs you when two fixes push no new commit', async () => {
