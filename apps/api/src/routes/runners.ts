@@ -30,6 +30,10 @@ import {
   RunnerTeamGrantList,
   RunnerHarnessHoldClearResult,
   RunnerHarnessHoldList,
+  RunnerLogin,
+  RunnerLoginInput,
+  RunnerLoginList,
+  RunnerLoginRemoveResult,
   RunnerWorkspaceAttachment,
   RunnerWorkspaceAttachmentCreate,
   RunnerWorkspaceAttachmentDeleteResult,
@@ -666,6 +670,73 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
     {
       params: standard(Schema.Struct({ runnerId: Schema.String, harness: Schema.String })),
       response: { 200: standardResponse(RunnerHarnessHoldClearResult) }
+    }
+  )
+  .get(
+    '/runners/:runnerId/logins',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.listLogins === undefined)
+            return yield* new InternalError({ message: 'Runner logins are unavailable' })
+
+          return yield* service.listLogins(actor, params.runnerId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      response: { 200: standardResponse(RunnerLoginList) }
+    }
+  )
+  .put(
+    '/runners/:runnerId/logins/:harness',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.setLogin === undefined)
+            return yield* new InternalError({ message: 'Runner logins are unavailable' })
+
+          return yield* service.setLogin(actor, params.runnerId, params.harness, body)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String, harness: Schema.String })),
+      body: standard(RunnerLoginInput),
+      response: { 200: standardResponse(RunnerLogin) }
+    }
+  )
+  .delete(
+    '/runners/:runnerId/logins/:harness',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.removeLogin === undefined)
+            return yield* new InternalError({ message: 'Runner logins are unavailable' })
+
+          return yield* service.removeLogin(actor, params.runnerId, params.harness)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String, harness: Schema.String })),
+      response: { 200: standardResponse(RunnerLoginRemoveResult) }
     }
   )
   .post(
