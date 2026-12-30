@@ -26,6 +26,7 @@ import * as TestConsole from 'effect/testing/TestConsole'
 import {
   RunnerDiskSpaceMeter,
   RunnerHostPressureReader,
+  RunnerDockerBuildProbe,
   RunnerDockerDaemon,
   RunnerKvmDevice,
   RunnerMachine,
@@ -34,6 +35,7 @@ import {
   RunnerStepContainers
 } from './commands'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
+import { RunnerWork } from './runner-work'
 
 export type CliTestServices = BunServices.BunServices | Scope.Scope
 
@@ -56,11 +58,13 @@ export function cliTest<A, E>(
       Effect.provideService(RunnerMachine, Effect.succeed(plainMachine)),
       Effect.provideService(RunnerSupervision, 'none'),
       Effect.provideService(RunnerDockerDaemon, { kind: 'none' }),
+      Effect.provideService(RunnerWork, { running: () => Effect.succeed(0), end: () => Effect.succeed([]) }),
       Effect.provideService(RunnerStepContainers, () => Effect.succeed(noDockerContainers)),
       Effect.provideService(
         RunnerDiskSpaceMeter,
         Effect.succeed(() => Effect.succeed([]))
       ),
+      Effect.provideService(RunnerDockerBuildProbe, () => Effect.never),
       Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed({ kind: 'open' }) })),
       Effect.provideService(RunnerHostPressureReader, () => ({
         memory: {
@@ -78,8 +82,17 @@ export function cliTest<A, E>(
   }).pipe(Effect.scoped, Effect.provide([BunServices.layer, TestConsole.layer]))
 }
 
-/** A machine with no systemd user manager and no Docker. */
+/**
+ * A machine with no systemd user manager and no Docker, on which nothing else runs. Runners of other tests have the same
+ * ids, so in the real process table one would stop what another started, and wait for that by a test clock.
+ */
 export const plainMachine: RunnerMachineValue = {
+  processTable: {
+    marked: () => Effect.succeed([]),
+    signal: () => Effect.void,
+    alive: () => Effect.succeed(false),
+    startTimes: () => Effect.succeed(new Map())
+  },
   scopes: undefined,
   dockerRoot: undefined,
   applyPriority: applyRunnerPriority
@@ -100,9 +113,7 @@ export const unconnectable = (error: HerdrCoreMissing | HerdrCoreIncompatible): 
 })
 
 /** A temp directory removed when the test's scope closes. */
-export const tempDir = Effect.flatMap(FileSystem.FileSystem, fs =>
-  fs.makeTempDirectoryScoped({ prefix: 'kitman-cli-' })
-)
+export const tempDir = Effect.flatMap(FileSystem.FileSystem, fs => fs.makeTempDirectoryScoped({ prefix: 'kcli-' }))
 
 /** Runs with `dir` as the working directory, restoring the previous one when the scope closes. */
 export function chdirScoped(dir: string) {
@@ -312,13 +323,13 @@ export const hostArchitecture = process.arch === 'arm64' ? 'arm64' : 'amd64'
 
 /**
  * The control plane's Runner release `version`: a manifest and one binary per platform that prints its version, or
- * exits 1 unless it `starts`. `answer` serves both and leaves every other path to the caller.
+ * exits 1 unless it `starts`. With `runs`, its Runner runs on once started. `answer` serves both and leaves every other path to the caller.
  */
-export function runnerRelease(apiUrl: string, version = 'v1.2.3', sha256?: string, starts = true) {
+export function runnerRelease(apiUrl: string, version = 'v1.2.3', sha256?: string, starts = true, runs = false) {
   const platforms = ['linux/amd64', 'linux/arm64', 'darwin/amd64', 'darwin/arm64']
 
   const binary = (platform: string) =>
-    `#!/bin/sh\n# kitman ${version} for ${platform}\n${starts ? `echo ${version}` : 'exit 1'}\n`
+    `#!/bin/sh\n# kitman ${version} for ${platform}\n${runs ? '[ "$1" = runner ] && exec sleep 600\n' : ''}${starts ? `echo ${version}` : 'exit 1'}\n`
 
   const manifest = {
     version,

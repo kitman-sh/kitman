@@ -53,6 +53,7 @@ type SecretRequests = {
   /** Read for each request, so that a reference works no longer than it is held. */
   readonly registry: () => SecretRegistry
   readonly refused: (refusals: readonly SecretRefusal[]) => void
+  readonly pushed: NonNullable<Parameters<typeof secretRequestFilter>[2]>
 }
 
 /**
@@ -73,8 +74,8 @@ export const swappedConnection = (
 ) =>
   Effect.callback<void>(resume => {
     if (socket.destroyed) return resume(Effect.void)
-    const { host, port, authority, lookup, budget, upstreamCA, registry, refused, notHttp } = given
-    const filter = secretRequestFilter(registry, refused)
+    const { host, port, authority, lookup, budget, upstreamCA, registry, refused, pushed, notHttp } = given
+    const filter = secretRequestFilter(registry, refused, pushed)
     let isHttp = false
 
     socket.once('close', () => resume(Effect.void))
@@ -128,7 +129,7 @@ const restOfBody = (framing: BodyFraming, isRead: boolean) => {
 }
 
 /** What to send on of the plain HTTP request whose whole head is in `bytes`, one per connection, or why it is refused. */
-export const plainRequest = (bytes: Buffer, { host, port, registry, refused }: SecretRequests) => {
+export const plainRequest = (bytes: Buffer, { host, port, registry, refused }: Omit<SecretRequests, 'pushed'>) => {
   const end = bytes.indexOf(headEnd)
   const [requestLine = '', ...fields] = bytes.toString('latin1', 0, end).split('\r\n')
 
@@ -138,10 +139,9 @@ export const plainRequest = (bytes: Buffer, { host, port, registry, refused }: S
     return [field.slice(0, colon), field.slice(colon + 1).trim()] as const
   })
 
-  const decision = decideSecretRequest(
-    { headers, host, port, target: requestLine.split(' ')[1] ?? '', scheme: 'http' },
-    registry
-  )
+  const [method = '', target = ''] = requestLine.split(' ')
+
+  const decision = decideSecretRequest({ method, headers, host, port, target, scheme: 'http' }, registry)
 
   if (decision.action === 'deny') {
     refused(decision.refusals)

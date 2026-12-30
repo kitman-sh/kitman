@@ -15,6 +15,7 @@ import {
   kitmanImage,
   realEngineTests
 } from './environments.test-support'
+import { pullImage } from './shared-images.test-support'
 
 /** Waits for the image's own Docker, makes an image from files the Environment has, and runs it on Docker's network. */
 const dockerRun = `i=0
@@ -29,7 +30,7 @@ const environmentWithArm64Image = Effect.gen(function* () {
   const loaded = { alpine: images.alpine, arm64: images.alpineArm64, binfmt: images.binfmt }
 
   for (const [name, image] of Object.entries(loaded)) {
-    yield* runCommand('docker', ['pull', '--quiet', image])
+    yield* pullImage(image)
     yield* runCommand('docker', ['save', '--output', `${directory}/${name}.tar`, image])
   }
 
@@ -92,7 +93,7 @@ MISE_OFFLINE=1 mise ls --current --no-header | awk '{ print $1, $2 }'`
 
 realEngineTests(it => {
   it.effect(
-    "boots Kitman's own image, built here, with Docker, Git LFS and mise ready for a normal user",
+    "boots Kitman's own image, built here, with Docker, Git LFS, mise, gh and glab ready for a normal user",
     ({ skip }) =>
       Effect.gen(function* () {
         skip(dockerObstacle !== undefined, dockerObstacle)
@@ -128,6 +129,10 @@ realEngineTests(it => {
         })
         expect(yield* shell('mise --version')).toMatchObject({
           output: expect.stringMatching(/^\d+\.\d+\.\d+ linux-/u),
+          ...succeeds
+        })
+        expect(yield* shell('gh --version && glab --version')).toMatchObject({
+          output: expect.stringMatching(/^gh version \d[^]*\nglab \d/u),
           ...succeeds
         })
         expect(yield* shell('docker buildx version && docker compose version')).toMatchObject(succeeds)

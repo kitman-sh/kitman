@@ -1,5 +1,5 @@
 import * as Schema from 'effect/Schema'
-import { NetworkHost, withoutBlockedHosts } from './network-host'
+import { NetworkHost, PrivateNetworkHost, withoutBlockedHosts } from './network-host'
 
 const Path = Schema.String.check(Schema.isMinLength(1))
 
@@ -19,6 +19,8 @@ export const AgentSandboxPolicy = Schema.Struct({
   network: AgentSandboxNetwork,
   /** What an `open` network may reach on the Runner's own machine, as `host:port`; nothing else there. */
   runnerHosts: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
+  /** What an Environment may reach though its address is private; no other sandbox reaches these. */
+  privateHosts: Schema.optionalKey(Schema.Array(PrivateNetworkHost)),
   /** Refused whatever `network` allows, `open` included; written as a network host. */
   blockedHosts: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
   environment: Schema.Record(Schema.String.check(Schema.isMinLength(1)), Schema.String),

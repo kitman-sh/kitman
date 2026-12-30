@@ -1,4 +1,5 @@
 import {
+  buildCommandName,
   deployCommandName,
   type CommandRepository,
   type ForgeAccessPurpose,
@@ -41,6 +42,13 @@ export interface ForgeAccessStore {
     listed: readonly FurtherRepository[],
     connected: (binding: RepoBindingRow) => Effect.Effect<boolean, Error>
   ) => Effect.Effect<readonly HeldRepository[], Error>
+  /**
+   * The Workspace and Team whose Registry Connections the held `build` command may push images with. Fails with
+   * `capability_denied` for every other command, and for checks.
+   */
+  readonly imageBuild: (
+    lease: ProgramLease
+  ) => Effect.Effect<{ readonly workspaceId: string; readonly teamId?: string }, Error>
 }
 
 const refused = (message: string) => new ApplicationError('capability_denied', message)
@@ -98,6 +106,8 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
       const listed = held.repositories?.find(entry => entry.repository === repository)
 
       if (listed === undefined) return yield* refused(`This Work Unit runs no command that may use ${repository}`)
+
+      if (purpose === 'agent') return yield* refused(`A command has no agent to use ${repository}`)
 
       if (purpose === 'push' && listed.access !== 'push')
         return yield* refused(`The command may only read ${repository}`)
@@ -162,6 +172,8 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
         if (held.repoBinding === null || (checkout !== 'read' && checkout !== 'write'))
           return yield* refused('This Work Unit has no repository checkout')
 
+        if (purpose === 'agent' && held.kind !== 'agent_step') return yield* refused('This Work Unit runs no agent')
+
         if (purpose === 'push' && checkout !== 'write')
           return yield* refused('This Work Unit has a read checkout, so it cannot push')
 
@@ -173,6 +185,30 @@ export const forgeAccessStore = ({ db }: StoreContext): ForgeAccessStore => {
 
         return unit !== undefined && (yield* workflowsGrantedIn(db, unit.runId))
       }),
+    imageBuild: lease =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          yield* requireLease(tx, lease, 'verification')
+
+          const [verification] = yield* tx
+            .select({
+              workspaceId: runVerifications.workspaceId,
+              commandJson: runVerifications.commandJson,
+              deployJson: runVerifications.deployJson,
+              teamId: runs.teamId
+            })
+            .from(runVerifications)
+            .innerJoin(runs, eq(runs.id, runVerifications.runId))
+            .where(eq(runVerifications.id, lease.workUnitId))
+
+          if (verification === undefined || commandOf(verification) !== buildCommandName)
+            return yield* refused(`Only the command ${buildCommandName} may push images with a Registry Connection`)
+
+          const { workspaceId, teamId } = verification
+
+          return { workspaceId, ...(teamId === null ? undefined : { teamId }) }
+        })
+      ),
     commandRepositories: (lease, listed, connected) =>
       Effect.gen(function* () {
         const [verification] = yield* db

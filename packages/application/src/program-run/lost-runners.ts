@@ -8,6 +8,8 @@ import { notifyRunnerPeople } from '../runner-people'
 
 export const failedRunner = 'The Runner running this attempt stopped responding'
 
+export const lostEnvironment = 'The Environment running this attempt was lost'
+
 /**
  * A lost Runner is not the Step's own failure, so it uses none of the Step's attempts. A Step lost on this many
  * Runners, or this many times on any, is likely what stops them, so it fails rather than take down the next one.
@@ -29,8 +31,8 @@ export type RunnerLoss = {
 }
 
 /**
- * Records that a Runner stopped responding in a Step, or gave it back unrun, and why the Step should end, when its
- * losses say so: `lead` says how it was lost.
+ * Records that a Runner stopped responding in a Step, or gave it back unrun or without its Environment, and why the Step
+ * should end, when its losses say so: `lead` says how it was lost.
  */
 export const recordLoss = (tx: Transaction, loss: RunnerLoss, now: Date, lead = failedRunner) =>
   Effect.gen(function* () {
@@ -71,7 +73,7 @@ const noticeRepeatedLosses = (tx: Transaction, runnerId: string, now: Date) =>
     yield* notifyRunnerPeople(tx, runner, {
       cause: `lost_steps:${day}`,
       message:
-        'It stopped responding while running Steps more than once today. Kitman retried each from its checkpoint.',
+        'It stopped responding, or lost the VM of a Step, more than once today. Kitman retried each from its checkpoint.',
       fix: 'Check its host and its logs; Steps it loses keep being retried on a healthy Runner.'
     })
   })

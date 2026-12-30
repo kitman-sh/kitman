@@ -244,11 +244,16 @@ const fileVerb = { read: 'Read', changed: 'Changed' } as const
               v-else-if="
                 row.kind === 'network_host_refused' ||
                 row.kind === 'no_web_search' ||
-                row.kind === 'private_hosts_ignored'
+                row.kind === 'private_hosts_ignored' ||
+                row.kind === 'open_network_ignored'
               "
               class="kitman-transcript-steer"
             >
               <UIcon name="i-lucide-globe-lock" class="size-3.5" aria-hidden="true" />
+              <span>{{ row.text }}</span>
+            </p>
+            <p v-else-if="row.kind === 'login_removed'" class="kitman-transcript-steer text-error">
+              <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
               <span>{{ row.text }}</span>
             </p>
             <div v-else-if="row.kind === 'harness_error'" class="text-error">

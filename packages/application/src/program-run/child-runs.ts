@@ -1,4 +1,4 @@
-import { runActorId, safeFailureSummary, type Run } from '@kitman/core'
+import { runActorId, safeFailureSummary, type Run, type RunSandbox } from '@kitman/core'
 import { runs } from '@kitman/db'
 import { and, asc, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -16,6 +16,7 @@ export type ChildRun = {
   readonly step?: string
   readonly status: Run['status']
   readonly paused: boolean
+  readonly sandbox?: RunSandbox
 }
 
 export type ChildControl = { readonly runId: string; readonly reason: string }
@@ -40,7 +41,8 @@ const childRunOf = (row: typeof runs.$inferSelect): ChildRun => ({
         step: row.parentDeferredName.slice(row.parentDeferredName.indexOf('/') + 1)
       }),
   status: row.status,
-  paused: row.pausedAt !== null
+  paused: row.pausedAt !== null,
+  ...(row.sandbox === null ? undefined : { sandbox: row.sandbox })
 })
 
 /** A Run's Child Runs with their status, oldest first. */

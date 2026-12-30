@@ -1,6 +1,7 @@
 import { defaultSizeOf, type WorkSize, type WorkToExpect } from '@kitman/core/runner-size'
 import type { HeldBackWork, RunnerProblemReport, WorkUnitClaimResult } from '@kitman/core'
 import type { ResourcePool } from '@kitman/core/resource-class'
+import { inGib } from '@kitman/core/run-queue'
 import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
@@ -28,6 +29,9 @@ const answerTime = '2 seconds'
 
 /** How long a claim without an answer counts for all the memory: work of one still open after that is not expected. */
 const answerExpectedFor = roomRecheck
+
+/** Work whose Environment no claim counted memory for. A `command` has a claim, so its Environment is not reported. */
+type ReservedWork = Omit<UnclaimedWork, 'kind'> & { readonly kind: UnclaimedWork['kind'] | 'command' }
 
 type Served = Pick<EnvironmentWork, 'kind' | 'workUnitId' | 'repoBindingId'>
 
@@ -96,8 +100,6 @@ const makeTurns = () => {
       return Effect.andThen(take, decide).pipe(Effect.ensuring(giveUp))
     })
 }
-
-const inGib = (memoryMib: number) => `${Number((memoryMib / 1024).toFixed(1))} GiB`
 
 /**
  * Holds what a Runner starts in Environments to the memory it has free. Each claim says what is left for one more, by
@@ -329,7 +331,7 @@ export const makeEnvironmentRoom = (options: {
       })
 
     /** Why work without a claim, expected to need `memoryMib`, may not start now; undefined when it may. */
-    const waitsFor = (asker: string, kind: UnclaimedWork['kind'], memoryMib: number) =>
+    const waitsFor = (asker: string, kind: ReservedWork['kind'], memoryMib: number) =>
       Effect.gen(function* () {
         if (options.pressure().memorySaturated) return 'the host is under memory pressure'
 
@@ -400,7 +402,7 @@ export const makeEnvironmentRoom = (options: {
        * Waits until an Environment for `work` fits, and counts what it is expected to need until the scope closes. A
        * preparation also waits while a claim is held back.
        */
-      reserve: ({ kind, ...work }: UnclaimedWork) =>
+      reserve: ({ kind, ...work }: ReservedWork) =>
         Effect.gen(function* () {
           const { workUnitId } = work
 

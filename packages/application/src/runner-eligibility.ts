@@ -1,13 +1,17 @@
 import {
   claimCapabilities,
   DefaultRunnerHeartbeatStaleAfterSeconds,
+  defaultRunnerSettings,
+  environmentWorkOf,
   harnessesThatCanRun,
+  loginNeeds,
   offeredChoice,
   runnerOwnershipFromStorage,
   choicesThatCanRun,
   ProviderHarnessId,
   servesSelectedTeams,
   ToollessHarnessIds,
+  vmLoginsOf,
   type AgentChoice,
   type Run,
   type StepNeeds
@@ -15,6 +19,7 @@ import {
 import {
   kitVersions,
   members,
+  runnerLogins,
   runnerTeamGrants,
   runnerReplicas,
   runners,
@@ -25,6 +30,7 @@ import {
   teams
 } from '@kitman/db'
 import { readableTeam } from '@kitman/db/team-reader'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import {
   and,
@@ -44,6 +50,7 @@ import {
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
+import { readSubscriptionsBlockedBy } from './subscription-policy'
 
 /**
  * `exists`, looked up for each row of the outer query: OFFSET 0 keeps Postgres from joining or hashing what `query`
@@ -56,6 +63,14 @@ export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) =>
   existsPerRow(sql`
     SELECT 1 FROM ${runVerifications}
     WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
+  `)
+
+/** The Work Unit `workUnitId` names is a `resolveRevisions` or `profileChange` Step, which takes none of a Runner's slots. */
+export const takenBesideSlots = (workUnitId: AnyPgColumn | SQL) =>
+  existsPerRow(sql`
+    SELECT 1 FROM ${runVerifications}
+    WHERE ${runVerifications.id} = ${workUnitId}
+      AND (${runVerifications.resolveJson} IS NOT NULL OR ${runVerifications.profileChangeJson} IS NOT NULL)
   `)
 
 /** Runner `runnerId` takes any work, rather than only what its role names. */
@@ -306,6 +321,11 @@ const scopeColumns = {
   teamAccessMode: runners.teamAccessMode
 }
 
+/** The Harnesses Kitman has a Runner Login for, of a query that joins `runners`. */
+export const recordedLogins = sql<
+  readonly string[]
+>`(SELECT coalesce(jsonb_agg(login.harness), '[]'::jsonb) FROM ${runnerLogins} AS login WHERE login.runner_id = ${runners.id})`
+
 type ScopedRunner = { readonly [Column in keyof typeof scopeColumns]: (typeof runners.$inferSelect)[Column] }
 
 /** Whether `runner` serves a Run of Team `run.teamId`, or of no Team, that `run.requestedByUserId` requested. */
@@ -383,6 +403,9 @@ const offersHarness = (harness: string) =>
  * provider, any such Harness doing for a choice that names none.
  */
 const offersAChoice = (choices: readonly AgentChoice[], needs: StepNeeds = {}) => {
+  // Which Harnesses start where its Run was started, `agentWorkClaimable` reads of each Runner.
+  if (needs.sandbox !== undefined) return undefined
+
   const anyHarness =
     needs.toolless === true
       ? or(...ToollessHarnessIds.map(offersHarness))
@@ -486,42 +509,70 @@ export const agentWorkClaimable = (
         workspaceId: runs.workspaceId,
         teamId: runs.teamId,
         status: runs.status,
-        trigger: runs.triggerJson
+        trigger: runs.triggerJson,
+        sandbox: runs.sandbox
       })
       .from(runs)
       .where(eq(runs.id, input.runId))
       .limit(1)
 
     if (run === undefined) return false
+    const requester = run.trigger.metadata?.requestedByUserId
+    const requestedByUserId = RuntimeType.isString(requester) ? requester : null
+
+    const needs: StepNeeds = {
+      ...input.needs,
+      ...(run.sandbox === null ? undefined : { sandbox: run.sandbox }),
+      ...loginNeeds({
+        requestedByUserId,
+        secrets: [],
+        finishedWork: false,
+        sandbox: null,
+        subscriptionsBlockedBy: yield* readSubscriptionsBlockedBy(tx, { runId: input.runId, repoBindingId: null })
+      })
+    }
 
     const live = yield* tx
       .selectDistinct({
         ...scopeColumns,
         capabilities: runners.capabilitiesJson,
         preferredHarness: runners.preferredHarness,
-        settings: runners.settingsJson
+        settings: runners.settingsJson,
+        appliedSettings: runners.appliedSettingsJson,
+        recordedLogins
       })
       .from(runners)
       .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
-      .where(and(liveIn(tx, run.workspaceId, input.now), offersAChoice(input.choices, input.needs)))
+      .where(and(liveIn(tx, run.workspaceId, input.now), offersAChoice(input.choices, needs)))
 
     for (const runner of live) {
       const ownership = runnerOwnershipFromStorage(runner)
+      const ownerUserId = ownership.kind === 'personal' ? ownership.ownerUserId : undefined
 
       const offered = offeredChoice(
         harnessesThatCanRun(
-          claimCapabilities(runner.capabilities, runner.preferredHarness, runner.settings?.disabledHarnesses),
-          input.needs ?? {}
+          {
+            ...claimCapabilities(runner.capabilities, runner.preferredHarness, runner.settings?.disabledHarnesses),
+            ...vmLoginsOf({
+              capabilities: runner.capabilities,
+              inEnvironments: environmentWorkOf({
+                settings: { ...defaultRunnerSettings(ownerUserId !== undefined), ...runner.settings },
+                appliedSettings: runner.appliedSettings ?? undefined
+              }),
+              ownerUserId,
+              recorded: runner.recordedLogins
+            })
+          },
+          needs
         ),
-        choicesThatCanRun(input.choices, input.needs ?? {}),
+        choicesThatCanRun(input.choices, needs),
         [],
         runner.settings?.disabledModels
       )
 
       if (offered === undefined) continue
 
-      if (!(yield* runnerServes(tx, runner, { ...run, requestedByUserId: run.trigger.metadata?.requestedByUserId })))
-        continue
+      if (!(yield* runnerServes(tx, runner, { ...run, requestedByUserId }))) continue
 
       const claimable = yield* tx
         .select({ id: runs.id })
@@ -534,7 +585,7 @@ export const agentWorkClaimable = (
               input.runId,
               {
                 workspaceId: runner.workspaceId,
-                personalOwnerUserId: ownership.kind === 'personal' ? ownership.ownerUserId : undefined
+                personalOwnerUserId: ownerUserId
               },
               [run.status]
             )

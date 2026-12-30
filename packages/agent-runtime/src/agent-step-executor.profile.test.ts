@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { type AgentEvent, type AgentStepWorkUnit, type ProjectPlatform } from '@kitman/core'
+import { type AgentEvent, type AgentStepWorkUnit, type ProfileConstraints, type ProjectPlatform } from '@kitman/core'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -69,6 +69,37 @@ describe("an agent Step's web search from the base branch's Repository Profile",
         const { started } = yield* policiesOfStep(rootDir, work(origin, { checkout, baseline: 'origin/main' }))
 
         expect(started).toEqual([{ webSearch: { level: 'repository' } }])
+      }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live.each(['write', 'none'] as const)(
+    "blocks subscription logins for a Step with checkout %s when the base branch's file does, and tells Kitman once",
+    checkout =>
+      Effect.gen(function* () {
+        const { origin, rootDir } = yield* replica
+
+        yield* committed(origin, 'main', {
+          'kitman.config.ts': repositoryConfig("{ sandbox: { subscriptions: 'blocked' } }")
+        })
+
+        const told: ProfileConstraints[] = []
+
+        const holdConstraints = (_work: AgentStepWorkUnit, profile: ProfileConstraints) =>
+          Effect.sync(() => {
+            told.push(profile)
+
+            return { added: [] }
+          })
+
+        const unit = work(origin, { checkout, ...(checkout === 'none' ? undefined : { projectPlatform: 'linux' }) })
+        const { started } = yield* policiesOfStep(rootDir, unit, { holdConstraints })
+
+        expect(started).toEqual([{ subscriptions: { level: 'repository' } }])
+        expect(told).toMatchObject([{ subscriptionsBlocked: true, branch: 'main' }])
+
+        yield* policiesOfStep(rootDir, { ...unit, id: 'known', subscriptionsBlocked: true }, { holdConstraints })
+
+        expect(told).toHaveLength(1)
       }).pipe(Effect.scoped, Effect.provide(services))
   )
 
@@ -260,6 +291,36 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
       }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live.each([
+    { sandbox: 'vm', network: 'open', said: [{ kind: 'open_network_ignored', sandbox: 'vm' }] },
+    { sandbox: 'vm', network: { hosts: ['docs.example'] }, said: [] },
+    { sandbox: 'docker', network: 'open', said: [] }
+  ] as const)('says on the Run that $sandbox gives $network no open network', ({ sandbox, network, said }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const recorded: AgentEvent[] = []
+      yield* committed(origin, 'main', { 'README.md': 'demo' })
+
+      yield* agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        sandbox,
+        transcripts: (_work, entries) =>
+          Effect.sync(
+            () =>
+              void recorded.push(
+                ...entries.flatMap(({ event }) => (event.kind === 'open_network_ignored' ? [event] : []))
+              )
+          ),
+        runAgent: () => Effect.succeed({ status: 'finished' as const })
+      })(work(origin, { network }))
+
+      expect(recorded).toEqual(said)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   it.live(
     "starts the Step again, its agent not started, when the forge stays down as it reads the base branch's file",
     () =>
@@ -378,6 +439,7 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
           file: 'kitman.config.ts',
           constraints: ['No new dependencies', 'Keep the API'],
           platform: 'linux',
+          subscriptionsBlocked: false,
           branch: 'main'
         }
       ])

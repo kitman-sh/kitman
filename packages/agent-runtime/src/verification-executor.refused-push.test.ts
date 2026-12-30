@@ -3,11 +3,11 @@ import { describe, expect, it } from '@effect/vitest'
 import type { VerificationWorkUnit } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
-import { checkedOrigin, checkedWork, declaringCommands } from './checked-origin.test-support'
+import { checkedOrigin, checkedWork, checkedWorkId, declaringCommands } from './checked-origin.test-support'
 import { fetchedByAPerson, refusesWorkflows, workflow } from './guarded-forge.test-support'
 import { verificationExecutor, type HoldRefusedPush } from './verification-executor'
 
-const checkpointRef = 'refs/kitman/checkpoints/run-1/verification-1'
+const checkpointRef = `refs/kitman/checkpoints/run-1/${checkedWorkId}`
 
 const runBranch = 'kitman/run/run-1'
 

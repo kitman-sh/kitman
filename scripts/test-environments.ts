@@ -75,7 +75,6 @@ export const testEnvironments = <E, R>(options: {
             'run',
             'test:vitest',
             ...suite,
-            ...(options.workers === undefined ? [] : [`--maxWorkers=${options.workers}`]),
             '--reporter=default',
             '--reporter=json',
             `--outputFile.json=${report}`,
@@ -87,7 +86,11 @@ export const testEnvironments = <E, R>(options: {
             stdout: 'inherit',
             stderr: 'inherit',
             extendEnv: true,
-            env: realVmTestsAsked
+            // The variable, as one the caller has would win over --maxWorkers.
+            env: {
+              ...realVmTestsAsked,
+              ...(options.workers === undefined ? undefined : { VITEST_MAX_WORKERS: String(options.workers) })
+            }
           }
         )
       )

@@ -34,11 +34,14 @@ import {
   runEffect
 } from './commands'
 import { RunnerRpcError } from '@kitman/live/rpc/runner'
+import { forgetRemoval, workHeld, writeRemovalNote } from './removal-note'
+import { runnerRecord } from './runner-record'
 import { OpenRunnerEngine } from './runner-engine'
 import { UpdateHerdrCore } from './runner-startup'
 import { RootDockerSocket } from './accepted-deploys'
 import { ServiceManager } from './init'
 import {
+  apiUrl,
   defaultSettings,
   fakeKitman,
   personalRunner,
@@ -638,6 +641,56 @@ describe('kitman runner start under host memory pressure', () => {
         // Kitman holds everything else back from a replica that says so.
         expect(beats.at(-1)?.body).toMatchObject({ healthStatus: 'degraded', drainState: 'draining' })
         expect(claimed.toSorted()).toEqual(['compute-1', 'deploy-1', 'io-1', 'unnamed-deploy-1'])
+      })
+    )
+  )
+})
+
+describe('kitman runner start while kitman runner remove asks its question', () => {
+  it.effect('claims nothing until the person declines', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const kitman = fakeKitman()
+        const rpc = yield* fakeRunnerRpc(undefined)
+        let claims = 0
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: () => Effect.suspend(() => ((claims += 1), Effect.never))
+          }))
+
+        yield* writeRemovalNote('runner-1', { apiUrl, dataDir: '/nowhere', logins: [], deleted: [] })
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, open).pipe(Effect.provideService(RunnerHostPressureReader, idleHost))
+        )
+
+        const beats = () => kitman.calls.filter(call => call.route === replicaHeartbeatRoute)
+
+        const advance = (until: () => boolean) =>
+          Effect.gen(function* () {
+            for (let second = 0; second < 90 && !until(); second += 1) {
+              yield* settle
+              yield* TestClock.adjust('1 second')
+            }
+          })
+
+        yield* advance(() => beats().length > 1)
+
+        // By which another Runner's removal knows of it.
+        expect(yield* runnerRecord('runner-1')).toMatchObject({ apiUrl, processes: [expect.any(String)] })
+        expect(yield* workHeld('runner-1')).toBe(0)
+
+        const whileAsked = { claims, drainState: beats().at(-1)?.body }
+
+        yield* forgetRemoval('runner-1')
+        yield* advance(() => claims > 0)
+        yield* Fiber.interrupt(runner)
+
+        expect(whileAsked).toEqual({ claims: 0, drainState: expect.objectContaining({ drainState: 'draining' }) })
+        expect(claims).toBeGreaterThan(0)
       })
     )
   )

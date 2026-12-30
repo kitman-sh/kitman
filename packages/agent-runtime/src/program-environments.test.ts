@@ -22,10 +22,18 @@ const keepingSpare = (on?: (engine: EngineValue) => EngineValue) =>
     const { programs, environments } = yield* process
     const bundle = `${yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-bundle-' })}/bundle.js`
     yield* fs.writeFileString(bundle, 'the Loop')
-    const machine = { isWanted: true, fits: true }
+    /** `looks` counts how often it was asked whether a spare is wanted. */
+    const machine = { isWanted: true, fits: true, looks: 0 }
 
     const keeping = yield* Effect.forkScoped(
-      programs.keepSpare({ isWanted: () => machine.isWanted, fits: Effect.sync(() => machine.fits) })
+      programs.keepSpare({
+        isWanted: () => {
+          machine.looks += 1
+
+          return machine.isWanted
+        },
+        fits: Effect.sync(() => machine.fits)
+      })
     )
 
     const kinds = Effect.map(engine.list({}), found => found.map(({ work: { kind }, state }) => `${kind} ${state}`))
@@ -196,7 +204,7 @@ describe('the spare Environment of a shared Runner', () => {
       Effect.gen(function* () {
         let tried = 0
 
-        const { kinds, lists } = yield* keepingSpare(engine => ({
+        const { kinds, lists, machine, programs } = yield* keepingSpare(engine => ({
           ...engine,
           start: id =>
             Effect.suspend(() => {
@@ -213,7 +221,23 @@ describe('the spare Environment of a shared Runner', () => {
             Effect.repeat({ until: found => tried === 1 && found.length === 0 })
           )
         )
+
+        /** Waits until it looks again whether a spare is due, which it does only once it is done with the last one. */
+        const looked = Effect.gen(function* () {
+          const { looks } = machine
+          yield* programs.lookAgain
+          yield* TestClock.withLive(
+            Effect.sleep('5 millis').pipe(
+              Effect.repeat({ until: () => machine.looks > looks }),
+              Effect.timeout('30 seconds')
+            )
+          )
+        })
+
+        // The minute counts from when the failed one is all deleted.
+        yield* looked
         yield* TestClock.adjust('50 seconds')
+        yield* looked
         expect(tried).toBe(1)
         yield* TestClock.adjust('10 seconds')
         yield* lists('spare running')

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import {
   defineLoop,
   mergeTurnResource,
+  type MergeQueue,
   type MergeResult,
   type PipelineStatus,
   scriptedFailure,
@@ -12,6 +13,10 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
+import { ForgeClient } from '../../../apps/api/src/forge-gateway/client'
+import { DeliveryForge } from '../../../apps/api/src/forge-gateway/forge'
+import { forgeProvider } from '../../../apps/api/src/forge-gateway/provider'
+import { mergeQueueOn } from '../../../apps/api/src/services/forge-writes.service'
 import conductor, { stopLeftToPerson } from './conductor'
 import { timedOutAt } from './overload.test-support'
 import { type Baton, Car, TrainGate, trainTested, TrainTested, TrainOff, TrainTargetRed } from './train'
@@ -1378,6 +1383,113 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     expect(names(run)).toContain('looked#2/caughtUp/level/sync')
   })
 
+  describe('when its own pipeline passes with the target merged in, after checks failed in the queue', () => {
+    const removed = { ...thrownOut.removed, failedChecks: ['tests (3)', 'gate'] }
+
+    const failedJobs = [
+      { name: 'tests (3)', status: 'failed' as const, logTail: ' FAIL  src/services.test.ts > lists each field' },
+      { name: 'gate', status: 'failed' as const, logTail: 'A job it needs failed' }
+    ]
+
+    const weighed = 'looked#3/queueFailureWeighed'
+    const relanding = 'looked#4/mergedOnTurn/queueLanded'
+
+    /** Thrown out once for failed checks, of which a read with their logs gives `logged`. */
+    const failedInQueue = (
+      logged: { readonly failedJobs?: typeof failedJobs; readonly failedAhead?: readonly string[] },
+      script: Partial<Parameters<typeof conducting>[1]> = {}
+    ) =>
+      conducting(own, {
+        ...script,
+        hostSteps: {
+          [queue]: available,
+          [`${landing}/queueLooked/queue`]: { ...available, removed },
+          [`${weighed}/failed`]: { ...available, removed: { ...removed, ...logged } },
+          'looked#3/mergedOnTurn/queue': available,
+          'looked#4/mergedOnTurn/queue': available,
+          ...script.hostSteps
+        },
+        outputs: { ...twice, ...script.outputs }
+      })
+
+    const enqueued = (run: Awaited<ReturnType<typeof conducting>>) =>
+      run.hostRequests.filter(({ kind }) => kind === 'enqueue_change_request').length
+
+    const titles = (run: Awaited<ReturnType<typeof conducting>>) => run.artifacts.map(({ title }) => title)
+
+    it('has an agent fix what failed there, from its output, before it queues it again', async () => {
+      const mended = readyAt(sha('5'))
+
+      const run = await failedInQueue(
+        { failedJobs, failedAhead: ['gate'] },
+        {
+          reads: [readyAt(own.head), readyAt(own.head), readyAt(own.head), mended],
+          outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Lists the field' } },
+          events: { [`${relanding}/queueLooked/moved`]: closed }
+        }
+      )
+
+      const prompt = run.agentLaunches.find(({ step }) => step === 'ciFixed/ci-fix')?.prompt
+
+      expect(prompt).toContain('src/services.test.ts > lists each field')
+      expect(prompt).not.toContain('A job it needs failed')
+      expect(names(run).indexOf('ciFixed/ci-fix')).toBeLessThan(names(run).indexOf(`${relanding}/enqueue`))
+      expect(titles(run)).toContain('Fixing what failed in the merge queue: tests (3)')
+      expect(run.output).toMatchObject({ status: 'merged', fixRounds: 1 })
+    })
+
+    it('queues it again as it is when the agent finds nothing here at fault', async () => {
+      const run = await failedInQueue(
+        { failedJobs, failedAhead: [] },
+        {
+          outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'It passes here' } },
+          events: { [`${relanding}/queueLooked/moved`]: closed }
+        }
+      )
+
+      expect(enqueued(run)).toBe(2)
+      expect(titles(run)).toContain(
+        'Queued again without a fix: tests (3), gate failed in the merge queue, and nothing here is at fault'
+      )
+      expect(run.output).toMatchObject({ status: 'merged', fixRounds: 0 })
+    })
+
+    it('starts no fix when what was ahead in the queue fails the same checks', async () => {
+      const run = await failedInQueue(
+        { failedJobs, failedAhead: ['tests (3)', 'gate'] },
+        { events: { 'looked#3/mergedOnTurn/queueLanded/queueLooked/moved': closed } }
+      )
+
+      expect(names(run)).not.toContain('ciFixed')
+      expect(enqueued(run)).toBe(2)
+      expect(titles(run)).toContain(
+        'Queued again without a fix: what was ahead in the merge queue fails tests (3), gate too'
+      )
+      expect(run.output).toMatchObject({ status: 'merged' })
+    })
+
+    it('starts no fix where the forge gives no output of the queue', async () => {
+      const run = await failedInQueue({}, { events: { 'looked#3/mergedOnTurn/queueLanded/queueLooked/moved': closed } })
+
+      expect(names(run)).not.toContain('ciFixed')
+      expect(enqueued(run)).toBe(2)
+      expect(run.output).toMatchObject({ status: 'merged' })
+    })
+
+    it('stops for a person when it is thrown out again at a head the agent left as it was', async () => {
+      const run = await failedInQueue(
+        { failedJobs },
+        {
+          hostSteps: { [`${relanding}/queueLooked/queue`]: { ...available, removed } },
+          outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'It passes here' } }
+        }
+      )
+
+      expect(names(run).filter(name => name === 'ciFixed/ci-fix')).toHaveLength(1)
+      expect(run.output).toMatchObject({ status: 'needs_you', reason: expect.stringContaining('tests (3), gate') })
+    })
+  })
+
   it('acts on a removal no Event told it of at its next read of the queue, without waiting for a close', async () => {
     const run = await conducting(own, {
       hostSteps: {
@@ -1590,9 +1702,11 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     forge: Forge,
     {
       enqueued,
+      queueRead = () => ({ ...available, queued: forge.queued }),
       synced,
       woken
     }: {
+      readonly queueRead?: () => Omit<MergeQueue, 'removed'>
       readonly enqueued: () => NonNullable<Script['hostSteps']>[string]
       readonly synced: () => NonNullable<Script['outputs']>[string]
       readonly woken: (step: string) => typeof mergedAnother | ReturnType<typeof dequeued> | undefined
@@ -1606,7 +1720,7 @@ describe("Conductor where the target lands through the forge's merge queue", () 
         hostSteps: scriptedBy(step => {
           if (/\/enqueue[^/]*$/.test(step)) return enqueued()
 
-          return /\/queue[^/]*$/.test(step) ? { ...available, queued: forge.queued } : undefined
+          return /\/queue[^/]*$/.test(step) ? queueRead() : undefined
         }),
         outputs: scriptedBy(step => (step.endsWith('/sync') ? synced() : undefined)),
         events: scriptedBy(woken),
@@ -1689,6 +1803,289 @@ describe("Conductor where the target lands through the forge's merge queue", () 
     expect(run.enqueued.at(-1)).toEqual(queuedAt(level))
     expect(run.enqueued.length).toBeLessThanOrEqual(4)
     expect(run.questions).toEqual([])
+  })
+
+  /** What Kitman reads of the merge queue while GitHub holds an entry in `state` behind another one. */
+  const readFromGitHub = async (state: 'QUEUED' | 'UNMERGEABLE'): Promise<MergeQueue> => {
+    const pullRequest = {
+      number: 1,
+      node_id: 'PR_1',
+      state: 'open',
+      title: 'Task',
+      head: { ref: 'task-1', sha: own.head, repo: { id: 42, full_name: 'group/kitman' } },
+      base: { ref: 'main', sha: targetHead, repo: { id: 42, full_name: 'group/kitman' } }
+    }
+
+    const graph = {
+      data: {
+        repository: { mergeQueue: { id: 'MQ_1' } },
+        node: { id: 'PR_1', mergeQueueEntry: { id: 'MQE_2', state, position: 2 }, timelineItems: { nodes: [] } }
+      }
+    }
+
+    const provider = forgeProvider(
+      { forge: 'github', host: 'github.example.test', token: 'secret', installation: true },
+      url => {
+        const { pathname } = new URL(url)
+
+        if (pathname.endsWith('/graphql')) return Promise.resolve(Response.json(graph))
+
+        if (pathname.endsWith('/pulls/1')) return Promise.resolve(Response.json(pullRequest))
+
+        if (pathname.endsWith('/check-runs')) return Promise.resolve(Response.json({ total_count: 0, check_runs: [] }))
+
+        return Promise.resolve(Response.json({ state: 'pending', statuses: [] }))
+      }
+    )
+
+    const client = new ForgeClient(provider, { owner: 'group', name: 'kitman', id: '42' })
+
+    return {
+      ...(await Effect.runPromise(mergeQueueOn(new DeliveryForge(client, '9'), '1'))),
+      readAt: available.readAt
+    }
+  }
+
+  it('settles the conflict of an entry GitHub marks UNMERGEABLE without waiting for its turn in the queue', async () => {
+    const [mergeable, unmergeable] = await Promise.all([readFromGitHub('QUEUED'), readFromGitHub('UNMERGEABLE')])
+    const forge: Forge = { head: own.head, conflicts: false, queued: false }
+
+    const run = await landingOn(forge, {
+      enqueued: () => {
+        forge.queued = true
+
+        return { status: 'queued' }
+      },
+      queueRead: () => {
+        if (!forge.queued) return available
+
+        return forge.head === level ? mergeable : unmergeable
+      },
+      synced: () => {
+        Object.assign(forge, { head: level, conflicts: false, queued: false })
+
+        return caughtUpFrom(own.head)
+      },
+      woken: step => {
+        // GitHub still tests the entry ahead, so no Event comes while Conductor only watches the queue.
+        if (step.includes('/queueLooked')) return forge.head === level ? closed : undefined
+
+        if (forge.head === own.head && forge.queued) forge.conflicts = true
+
+        return step.endsWith('/target-moved') ? mergedAnother : undefined
+      }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+    expect(run.enqueued).toEqual([own.head, level].map(queuedAt))
+    expect(run.questions).toEqual([])
+  })
+
+  const conflicting = { ...inQueue, unmergeable: true, ahead: ['7', '8'], readAt: '2026-12-24T10:02:00.000Z' }
+  const waits = `${landing}/conflictLooked`
+  const step = (of: string, nth: number) => (nth === 1 ? of : `${of}#${nth}`)
+
+  it('takes one that conflicts with its target out of the queue before it catches up, waiting for nothing', async () => {
+    const run = await conducting(own, {
+      reads: [readyAt(own.head), { ...readyAt(own.head), conflicts: true }],
+      hostSteps: { [queue]: available, [`${landing}/queueLooked/queue`]: conflicting },
+      outputs: twice
+    })
+
+    const order = names(run)
+
+    expect(order).toContain(`${landing}/dequeue`)
+    expect(order.indexOf(`${landing}/dequeue`)).toBeLessThan(order.indexOf('looked#2/caughtUp/level/sync'))
+    expect(order).not.toContain(`${waits}/target-moved`)
+  })
+
+  it('stays out of the queue while what was ahead of it is there, and queues again once all of that left', async () => {
+    const stillThere = Array.from({ length: 6 }, (_, look) => [
+      `${step(waits, look + 1)}/queue`,
+      { ...available, ahead: ['8', '9'], readAt: '2026-12-24T10:04:00.000Z' }
+    ])
+
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: conflicting,
+        ...Object.fromEntries(stillThere),
+        [`${waits}#7/queue`]: { ...available, ahead: ['9'] },
+        'looked#2/mergedOnTurn/queue': available
+      },
+      events: { 'looked#2/mergedOnTurn/queueLanded/queueLooked/moved': closed }
+    })
+
+    const order = names(run)
+    const looks = run.waits.filter(({ step }) => step.endsWith('/target-moved'))
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+    expect(looks.map(({ timeoutMillis }) => timeoutMillis)).toEqual(Array.from({ length: 7 }, () => 120_000))
+    expect(order.filter(name => name.endsWith('/enqueue'))).toHaveLength(2)
+    expect(order.filter(name => name.endsWith('/sync'))).toEqual([])
+    expect(run.questions).toEqual([])
+  })
+
+  it('watches one again that a person put back in the queue while it waited', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: conflicting,
+        [`${waits}/queue`]: inQueue,
+        'looked#2/mergedOnTurn/queue': inQueue
+      },
+      events: { 'looked#2/mergedOnTurn/queueLanded/queueLooked/moved': closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged' })
+    expect(names(run).filter(name => name.endsWith('/enqueue'))).toHaveLength(1)
+  })
+
+  it('leaves one a person took out just before it would to them', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: conflicting,
+        [`${landing}/dequeue`]: { status: 'left' },
+        [`${landing}/queueLooked#2/queue`]: {
+          ...available,
+          removed: { reason: 'manual', at: '2026-12-24T10:02:01Z' }
+        }
+      }
+    })
+
+    expect(run.output).toMatchObject({
+      status: 'needs_you',
+      reason: 'Someone took it out of the merge queue of main'
+    })
+    expect(names(run).filter(name => name.endsWith('/sync'))).toEqual([])
+  })
+
+  const conflictingRead = { ...readyAt(own.head), conflicts: true }
+  const caughtUpNow = { 'looked/caughtUp/level/sync': { status: 'up_to_date' as const, settled: [] } }
+
+  it('takes one queued before the Run out before it catches up with the target its first read conflicts with', async () => {
+    const run = await conducting(own, {
+      reads: [conflictingRead],
+      hostSteps: { 'looked/outOfQueue/queue': inQueue },
+      outputs: caughtUpNow
+    })
+
+    const order = names(run)
+
+    expect(order).toContain('looked/outOfQueue/dequeue')
+    expect(order.indexOf('looked/outOfQueue/dequeue')).toBeLessThan(order.indexOf('looked/caughtUp/level/sync'))
+  })
+
+  it('takes one queued during its look out before it catches up on a conflict the forge worked out since', async () => {
+    const { conflicts: _, ...undecided } = readyAt(own.head)
+
+    const run = await conducting(own, {
+      reads: [undecided],
+      hostSteps: { 'looked/outOfQueue/queue': available, 'looked/outOfQueue#2/queue': inQueue },
+      events: {
+        'looked/mergeable': { type: 'change_request.mergeable', payload: { changeRequestId: 'cr-1', mergeable: false } }
+      },
+      outputs: caughtUpNow
+    })
+
+    const order = names(run)
+
+    expect(order).toContain('looked/outOfQueue#2/dequeue')
+    expect(order.indexOf('looked/outOfQueue#2/dequeue')).toBeLessThan(order.indexOf('looked/caughtUp/level/sync'))
+  })
+
+  it.each(['running', 'failed', 'success'] as const)(
+    'takes one queued before the Run out, its own pipeline %s, and waits only for what was ahead',
+    async status => {
+      const run = await conducting(own, {
+        reads: [{ ...readyAt(own.head), status, jobs: status === 'success' ? [] : jobs(status) }, readyAt(own.head)],
+        hostSteps: {
+          'looked/outOfQueue/queue': conflicting,
+          'looked/outOfQueue/conflictLooked/queue': { ...available, ahead: [] },
+          'looked#2/mergedOnTurn/queue': available
+        },
+        events: { 'looked#2/mergedOnTurn/queueLanded/queueLooked/moved': closed }
+      })
+
+      const order = names(run)
+
+      expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+      expect(order.indexOf('looked/outOfQueue/dequeue')).toBeLessThan(
+        order.indexOf('looked/outOfQueue/conflictLooked/target-moved')
+      )
+      expect(order.filter(name => name.startsWith('looked/') && /green|failureRechecked|sync/.test(name))).toEqual([])
+    }
+  )
+
+  it('leaves one queued before the Run to a person who took it out first', async () => {
+    const run = await conducting(own, {
+      reads: [conflictingRead],
+      hostSteps: {
+        'looked/outOfQueue/queue': conflicting,
+        'looked/outOfQueue/dequeue': { status: 'left' },
+        'looked/outOfQueue/queueLanded/queueLooked/queue': {
+          ...available,
+          removed: { reason: 'manual', at: '2026-12-24T10:02:01Z' }
+        }
+      }
+    })
+
+    expect(run.output).toMatchObject({
+      status: 'needs_you',
+      reason: 'Someone took it out of the merge queue of main'
+    })
+    expect(names(run).filter(name => name.endsWith('/sync'))).toEqual([])
+  })
+
+  it('watches one queued before the Run that the forge will not take out, pushing nothing', async () => {
+    const run = await conducting(own, {
+      reads: [conflictingRead],
+      hostSteps: {
+        'looked/outOfQueue/queue': conflicting,
+        'looked/outOfQueue/dequeue': scriptedFailure('GitHub answered 403')
+      },
+      events: { 'looked/outOfQueue/queueLanded/queueLooked/moved': closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged' })
+    expect(names(run).filter(name => name.endsWith('/sync'))).toEqual([])
+  })
+
+  it('catches up as before on a conflict where the forge cannot take an entry out, as GitLab', async () => {
+    const run = await conducting(own, {
+      reads: [conflictingRead],
+      hostSteps: {
+        'looked/outOfQueue/queue': inQueue,
+        'looked/outOfQueue/dequeue': scriptedFailure('GitLab cannot do this')
+      },
+      outputs: caughtUpNow
+    })
+
+    expect(names(run)).toContain('looked/caughtUp/level/sync')
+  })
+
+  it('waits for its turn when the forge will not take it out of the queue', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: available,
+        [`${landing}/queueLooked/queue`]: conflicting,
+        [`${landing}/dequeue`]: scriptedFailure('GitHub answered 403')
+      },
+      events: { [`${landing}/queueLooked#2/moved`]: closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+  })
+
+  it('never takes out an entry that can merge', async () => {
+    const run = await conducting(own, {
+      hostSteps: { [queue]: available, [`${landing}/queueLooked/queue`]: { ...inQueue, unmergeable: false } },
+      events: { [`${landing}/queueLooked#2/moved`]: closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged' })
+    expect(names(run)).not.toContain(`${landing}/dequeue`)
   })
 
   it('stops for a person when the queue keeps finding a conflict the target never shows', async () => {

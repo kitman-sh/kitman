@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { createId, type PolicyLevel, type PolicyScope } from '@kitman/core'
+import { createId, type PolicyLevel, type PolicyName, type PolicyScope } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { auditEvents, missions, organizations, questions, runs, teamMembers, teams, users, visions } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
@@ -163,10 +163,12 @@ contract('Policies against Postgres', () => {
   const refusal = <A>(effect: Effect.Effect<A, Error, PolicyStore>) =>
     run(Effect.flip(effect)).pipe(Effect.map(error => (error instanceof ApplicationError ? error.code : error.message)))
 
-  const change = (kind: 'block' | 'unblock', scope: PolicyScope, actor: TeamResourceActor) =>
-    PolicyStore.use((store): Effect.Effect<unknown, Error> =>
-      store[kind]({ workspaceId, scope, policy: 'webSearch', actor })
-    )
+  const change = (
+    kind: 'block' | 'unblock',
+    scope: PolicyScope,
+    actor: TeamResourceActor,
+    policy: PolicyName = 'webSearch'
+  ) => PolicyStore.use((store): Effect.Effect<unknown, Error> => store[kind]({ workspaceId, scope, policy, actor }))
 
   const blockedFor = (runId: string) => run(PolicyStore.use(store => store.blockedForRun(runId)))
 
@@ -186,11 +188,11 @@ contract('Policies against Postgres', () => {
   )
 
   /** Blocks at the scope while `during` runs. */
-  const whileBlocked = <A, E>(scope: PolicyScope, during: Effect.Effect<A, E>) =>
+  const whileBlocked = <A, E>(scope: PolicyScope, during: Effect.Effect<A, E>, policy?: PolicyName) =>
     Effect.acquireUseRelease(
-      run(change('block', scope, admin)),
+      run(change('block', scope, admin, policy)),
       () => during,
-      () => run(change('unblock', scope, admin))
+      () => run(change('unblock', scope, admin, policy))
     )
 
   beforeAll(() => runtime.runPromise(seed))
@@ -266,6 +268,24 @@ contract('Policies against Postgres', () => {
       })
       expect(yield* blockedRuns).toEqual({})
     })
+  )
+
+  it.live('blocks subscription logins at its own levels, apart from web search', () =>
+    whileBlocked(
+      ofTeam,
+      whileBlocked(
+        ofRun,
+        Effect.gen(function* () {
+          expect(yield* blockedFor(childRunId)).toEqual({
+            webSearch: { level: 'run' },
+            subscriptions: { level: 'team' }
+          })
+          expect(yield* blockedFor(siblingRunId)).toEqual({ subscriptions: { level: 'team' } })
+          expect(yield* blockedFor(otherTeamRunId)).toEqual({})
+        })
+      ),
+      'subscriptions'
+    )
   )
 
   it.live('names the highest level that blocks, and shows each one', () =>

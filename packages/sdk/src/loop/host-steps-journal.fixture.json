@@ -114,6 +114,12 @@
           "closed": true
         }
       },
+      "discard_branch/discarded/1": {
+        "_tag": "Success",
+        "value": {
+          "deleted": true
+        }
+      },
       "branch_pipeline/branchChecks/1": {
         "_tag": "Success",
         "value": {
@@ -133,6 +139,12 @@
         "_tag": "Success",
         "value": {
           "status": "queued"
+        }
+      },
+      "dequeue_change_request/dequeued/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "dequeued"
         }
       },
       "rerun_pipeline/rerun/1": {
@@ -803,6 +815,9 @@
     "closed": {
       "closed": true
     },
+    "discarded": {
+      "deleted": true
+    },
     "branchChecks": {
       "head": "branch-head",
       "status": "none",
@@ -814,6 +829,9 @@
     },
     "enqueued": {
       "status": "queued"
+    },
+    "dequeued": {
+      "status": "dequeued"
     },
     "rerun": {
       "head": "head",
@@ -1354,6 +1372,14 @@
       }
     },
     {
+      "name": "discarded",
+      "kind": "discard_branch",
+      "status": "succeeded",
+      "result": {
+        "deleted": true
+      }
+    },
+    {
       "name": "branchChecks",
       "kind": "branch_pipeline",
       "status": "succeeded",
@@ -1378,6 +1404,14 @@
       "status": "succeeded",
       "result": {
         "status": "queued"
+      }
+    },
+    {
+      "name": "dequeued",
+      "kind": "dequeue_change_request",
+      "status": "succeeded",
+      "result": {
+        "status": "dequeued"
       }
     },
     {

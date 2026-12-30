@@ -42,7 +42,11 @@ const run = (options: {
 
     const ran = Bun.spawnSync(['bun', '-e', program], {
       cwd: `${import.meta.dir}/..`,
-      env: { ...Bun.env, FIXTURE_CASE: options.fixtureCase }
+      env: {
+        ...Bun.env,
+        FIXTURE_CASE: options.fixtureCase,
+        ...(options.check === true ? { VITEST_MAX_WORKERS: '6', FIXTURE_WORKERS: '1' } : undefined)
+      }
     })
 
     return {
@@ -105,7 +109,7 @@ test('exits non-zero and says why on a machine without KVM', () =>
     expect(record).toBeUndefined()
   }))
 
-test('records nothing as a check, and reports each suite for Kitman to read', () =>
+test('records nothing as a check, keeps to its workers whatever the caller has, and reports each suite', () =>
   run({ obstacle: noObstacle, fixtureCase: 'passes', suites: 2, check: true }).then(
     ({ exitCode, said, record, reports }) => {
       expect(exitCode).toBe(0)
@@ -142,6 +146,10 @@ describe('the real-VM tests', () => {
       'scripts/platform-images.sh',
       'scripts/compile-kitman.ts',
       'packages/agent-runtime/src/certificate-trust.ts',
+      'packages/agent-runtime/src/catch-up.ts',
+      'packages/agent-runtime/src/conflict-resolution.ts',
+      'packages/agent-runtime/src/merged-change.ts',
+      'packages/agent-runtime/src/transcript-relay.ts',
       'packages/agent-runtime/src/step-secrets.ts',
       'packages/agent-runtime/src/tcp-forwarder.ts',
       'packages/agent-runtime/src/unresolved-dependencies.ts',
@@ -197,12 +205,22 @@ describe('the real-VM tests', () => {
     // In commands of their own, as nobody knows yet how long they take.
     expect(added.flat()).toEqual(expect.arrayContaining(['one-more', 'another']))
     expect(added.flat().toSorted()).toEqual([...realVmJobs.flat(), 'one-more', 'another'].toSorted())
-    expect(added).toHaveLength(realVmJobs.length)
+
+    // They fill the jobs there are before they get one of their own.
+    const room = realVmJobs.reduce((sum, commands) => sum + commandsPerJob - commands.length, 0)
+    expect(added).toHaveLength(realVmJobs.length + (room < 2 ? 1 : 0))
 
     const many = realVmJobsOf([...names, ...Array.from({ length: 30 }, (_, index) => `new-${index}`)])
 
     expect(Math.max(...many.map(commands => commands.length))).toBe(commandsPerJob)
     expect(many.flat().flatMap(files => files.split(' '))).toHaveLength(names.length + 30)
+  })
+
+  test('fill the last step of a job before a new file opens another', () => {
+    const files = ['lint', 'harness-agents']
+
+    expect(realVmJobsOf([...files, 'one-more'])).toEqual([[...files, 'one-more']])
+    expect(realVmJobsOf([...files, 'one-more', 'another'])).toEqual([[...files, 'another'], ['one-more']])
   })
 
   test('have no command for a file that is gone', () => {

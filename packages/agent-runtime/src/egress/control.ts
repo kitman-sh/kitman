@@ -1,4 +1,4 @@
-import { NetworkHostRefusal } from '@kitman/core'
+import { NetworkHostRefusal, PushedImage } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -12,6 +12,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { type EngineRequest, requestEngine } from '../environment/engine-request'
 import { EnvironmentPolicy, VmId } from './policy'
 import type { Policies } from './policy-files'
+import type { PushedImages } from './pushed-images'
 import type { RefusedHosts } from './refused-hosts'
 import { EnvironmentSecretRefusal, type SecretRefusals } from './secret-refusals'
 
@@ -48,7 +49,11 @@ const EgressVersion = Schema.Struct({
   /** The `kitman` it runs; left out by one from a checkout. */
   kitman: Schema.optionalKey(Schema.String),
   /** Left out by one from before a policy held Secrets, which would take them and swap none. */
-  swapsSecrets: Schema.optionalKey(Schema.Boolean)
+  swapsSecrets: Schema.optionalKey(Schema.Boolean),
+  /** Left out by one from before a reference could be for one image repository, which would swap it anywhere at its host. */
+  bindsToRepositories: Schema.optionalKey(Schema.Boolean),
+  /** Left out by one from before it held a reference to a `use`, which would swap it in any request to its host. */
+  holdsToUse: Schema.optionalKey(Schema.Boolean)
 })
 
 export type EgressVersion = typeof EgressVersion.Type
@@ -73,6 +78,10 @@ const RefusedHostList = Schema.fromJsonString(
 )
 
 const secretRefusalsPath = '/secret-refusals'
+
+const pushedImagesPath = '/pushed-images'
+
+const PushedImagesBody = Schema.fromJsonString(Schema.Array(PushedImage))
 
 const SecretRefusalsBody = Schema.fromJsonString(Schema.Array(EnvironmentSecretRefusal))
 
@@ -118,16 +127,27 @@ export const egressControl = (socket: string) => {
       : decoded(Schema.fromJsonString(EgressVersion), body)
   )
 
-  const swapsSecrets = Effect.flatMap(version, says =>
-    says.swapsSecrets === true
-      ? Effect.void
-      : Effect.fail(
-          new EgressPolicyRefused({
-            reason:
-              'it runs at a version from before it swapped Secrets, so no work that names a Secret can run in `vm` until the Runner has switched it to its own, once no Environment runs.'
-          })
-        )
-  )
+  const olderThan = (feature: string, work: string) =>
+    new EgressPolicyRefused({
+      reason: `it runs at a version from before it ${feature}, so no work that ${work} can run in \`vm\` until the Runner has switched it to its own, once no Environment runs.`
+    })
+
+  /** Fails for an Egress that would not hold the references of `secrets` to where they may be swapped. */
+  const mayHold = (secrets: EnvironmentPolicy['secrets'] = {}) =>
+    Effect.gen(function* () {
+      const held = Object.values(secrets)
+
+      if (held.length === 0) return
+      const { swapsSecrets, bindsToRepositories, holdsToUse } = yield* version
+
+      if (swapsSecrets !== true) return yield* olderThan('swapped Secrets', 'names a Secret')
+
+      if (bindsToRepositories !== true && held.some(({ repository }) => repository !== undefined))
+        return yield* olderThan('held a reference to one image repository', 'pushes images')
+
+      if (holdsToUse !== true && held.some(({ use }) => use !== undefined))
+        return yield* olderThan('held an agent to what it may do at GitLab', 'gives an agent access to GitLab')
+    })
 
   return {
     /** An answer also says that Egress runs, also one whose other answers this Runner cannot read. */
@@ -151,7 +171,7 @@ export const egressControl = (socket: string) => {
     /** Holds a VM to `policy`, through restarts of Egress. Its open connections that `policy` blocks are closed. */
     setPolicy: (vm: VmId, policy: EnvironmentPolicy) =>
       Effect.andThen(
-        Object.keys(policy.secrets ?? {}).length === 0 ? Effect.void : swapsSecrets,
+        mayHold(policy.secrets),
         send({
           method: 'PUT',
           path: policyPath(vm),
@@ -162,6 +182,11 @@ export const egressControl = (socket: string) => {
     secretRefusals: (vm: VmId) =>
       Effect.flatMap(ask({ method: 'GET', path: `${secretRefusalsPath}/${vm}` }), ({ status, body }) =>
         status === 404 ? Effect.succeed([]) : decoded(SecretRefusalsBody, body)
+      ),
+    /** The images a VM pushed with a reference of their repository; none from an Egress that does not keep them. */
+    pushedImages: (vm: VmId) =>
+      Effect.flatMap(ask({ method: 'GET', path: `${pushedImagesPath}/${vm}` }), ({ status, body }) =>
+        status === 404 ? Effect.succeed([]) : decoded(PushedImagesBody, body)
       ),
     /** Forgets a VM, which reaches nothing from now on: its open connections are closed. One it does not know is no error. */
     removePolicy: (vm: VmId) => send({ method: 'DELETE', path: policyPath(vm) })
@@ -189,13 +214,14 @@ type Served = {
   readonly policies: Policies
   readonly secretRefusals: SecretRefusals
   readonly refusedHosts: RefusedHosts
+  readonly pushedImages: PushedImages
   readonly binding: EgressBinding
   /** The `kitman` that serves it; undefined from a checkout. */
   readonly kitman: string | undefined
 }
 
 const answer = (
-  { policies, secretRefusals, refusedHosts, binding, kitman }: Served,
+  { policies, secretRefusals, refusedHosts, pushedImages, binding, kitman }: Served,
   start: string,
   request: IncomingMessage
 ) =>
@@ -206,6 +232,8 @@ const answer = (
         body: encodeJsonStringSync({
           control: controlVersion,
           swapsSecrets: true,
+          bindsToRepositories: true,
+          holdsToUse: true,
           ...(kitman === undefined ? undefined : { kitman })
         })
       }
@@ -218,18 +246,20 @@ const answer = (
     if (request.method === 'GET' && request.url === policiesPath)
       return { status: 200, body: encodeJsonStringSync(policies.vms()) }
 
-    const [, path, named = ''] = /^(\/policies|\/refused|\/secret-refusals)\/([^/]+)$/u.exec(request.url ?? '') ?? []
+    const [, path, named = ''] =
+      /^(\/policies|\/refused|\/secret-refusals|\/pushed-images)\/([^/]+)$/u.exec(request.url ?? '') ?? []
+
     const vm = Schema.decodeOption(VmId)(named)
 
     if (Option.isNone(vm)) return { status: 404, body: 'there is no such path' }
 
-    if (path !== policiesPath)
+    if (path !== policiesPath) {
+      const kept = path === refusedHostsPath ? refusedHosts : path === pushedImagesPath ? pushedImages : secretRefusals
+
       return request.method === 'GET'
-        ? {
-            status: 200,
-            body: encodeJsonStringSync((path === refusedHostsPath ? refusedHosts : secretRefusals).of(vm.value))
-          }
-        : { status: 405, body: 'refusals are only read' }
+        ? { status: 200, body: encodeJsonStringSync(kept.of(vm.value)) }
+        : { status: 405, body: 'what it kept of a VM is only read' }
+    }
 
     if (request.method === 'GET') {
       const held = policies.get(vm.value)
@@ -243,6 +273,7 @@ const answer = (
       yield* policies.remove(vm.value)
       secretRefusals.forget(vm.value)
       refusedHosts.forget(vm.value)
+      pushedImages.forget(vm.value)
     } else if (request.method === 'PUT') {
       const policy = yield* Schema.decodeEffect(PolicyBody)(yield* bodyOf(request)).pipe(
         // The error would quote what does not fit, which may be a Secret's value.

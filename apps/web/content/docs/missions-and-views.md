@@ -247,6 +247,7 @@ A Mission's page, under **Release**, shows **Where its work is** for each reposi
 
 - the branch its Releases tag: its [target branch](#the-branch-a-missions-a-milestones-or-a-tasks-work-merges-into), else the default branch;
 - the open ChangeRequest that delivers its target branch into the default branch, and whether it is level with it, behind it, in conflict with it, or not yet compared, as the forge's Events last told Kitman. Kitman reads no forge on a clock for this;
+- how up to date its own branch, its Milestones' and its open epics' are, and which waits for a person;
 - its Tasks whose merges Kitman recorded on that branch, directly or through an epic's or a Milestone's branch delivered into it, that no full Release contains yet, with their ChangeRequests;
 - its Releases: those that contain its Tasks' ChangeRequests or that its Release Runs cut, newest first, at most 20;
 - its latest Release Run, whether it failed, and the tag it published;
@@ -310,6 +311,16 @@ A Run given a Milestone's or a Mission's branch as its `branch` is told where th
 Setting or clearing a target branch, or moving a Task to another Milestone or Mission, moves no open ChangeRequest and no merged work: only Runs that start after it take the new branch.
 
 From a terminal, `kitman release mission <mission> branch [<name>|none]`, `kitman release milestone <mission> <milestone> branch [<name>|none]` and `kitman release task <task> branch [<name>|none]` read, set or clear them. In Code Mode, `missions.targetBranch`, `missions.milestoneTargetBranch` and `tasks.targetBranch` do the same.
+
+#### It stays up to date
+
+Kitman takes the default branch into a Mission's branch every hour, while the Mission is active. It does the same for a Milestone's branch and an epic's, each from the branch it was made from. You set nothing up, and it needs no PM.
+
+- **No conflict**: Kitman merges it, with no agent.
+- **A conflict**: an agent settles it, your checks run, and it lands like any other change.
+- **The agent can't settle it**: Kitman asks the Mission's lead, once. The Mission's page shows it until they merged it.
+
+A Build that would start from a branch that is behind waits for this first. Its Task's Run says so. Turn on a PM, or make a Mission active again, and its branches are brought up to date before the next Build starts. The Mission's page shows how each branch stands.
 
 ### What each Release contains
 

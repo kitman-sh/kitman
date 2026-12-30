@@ -661,6 +661,19 @@ describe('harness adapters', () => {
     ).toEqual(new Set(ToollessHarnessIds))
   })
 
+  test('hold Codex to the key in its own login file, and pi to its login’s keys, while subscription logins are blocked', () => {
+    const launch = (id: string) => {
+      const adapter = harnessAdapter(id)
+
+      if (adapter === undefined) throw new Error(`missing ${id}`)
+
+      return resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', home: '/home/r', keysOnly: true })
+    }
+
+    expect(launch('codex').args).toContain('cli_auth_credentials_store="file"')
+    expect(launch('pi').operatorFiles?.login.keysOnly).toBe(true)
+  })
+
   describe('switch web search off with the setting each Harness documents', () => {
     const launch = (id: string, webSearchOff: boolean) => {
       const adapter = harnessAdapter(id)

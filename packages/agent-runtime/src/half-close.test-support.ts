@@ -10,13 +10,13 @@ export const portOf = (server: Server) =>
     Effect.orDie
   )
 
-/** `server` listening on a free port of `127.0.0.1`, closed with the scope. */
-export const listening = <S extends Server>(server: S) =>
+/** `server` listening on a free port of `127.0.0.1` or another address of this machine, closed with the scope. */
+export const listening = <S extends Server>(server: S, address = '127.0.0.1') =>
   Effect.acquireRelease(
     Effect.callback<S>(resume => {
       server.once('listening', () => resume(Effect.succeed(server)))
       server.once('error', (error: Error) => resume(Effect.die(error)))
-      server.listen(0, '127.0.0.1')
+      server.listen(0, address)
     }),
     started => Effect.sync(() => started.close())
   )

@@ -2,7 +2,7 @@ import { BlockedNetworkHost, NetworkHost, PrivateNetworkHost } from '@kitman/cor
 import * as Schema from 'effect/Schema'
 import { canonicalHost, egressAllowed, egressBlocked } from '../egress-proxy'
 import { Work } from '../environment/environment-sizes'
-import type { SecretRegistry } from '../secret-proxy'
+import { type SecretRegistry, SecretUse } from '../secret-proxy'
 import type { RefusalReason } from './refusal'
 
 /** smolvm's `mediationMachineId`, new at each start and resume of a VM. */
@@ -16,7 +16,14 @@ export type VmId = typeof VmId.Type
  */
 export const EnvironmentSecrets = Schema.Record(
   Schema.String,
-  Schema.Struct({ value: Schema.optionalKey(Schema.String), hosts: Schema.Array(Schema.String) })
+  Schema.Struct({
+    value: Schema.optionalKey(Schema.String),
+    hosts: Schema.Array(Schema.String),
+    /** The one image repository of a registry it is swapped for. */
+    repository: Schema.optionalKey(Schema.String),
+    /** What it is held to at its hosts, where its value may do more. */
+    use: Schema.optionalKey(SecretUse)
+  })
 )
 
 export type EnvironmentSecrets = typeof EnvironmentSecrets.Type
@@ -55,8 +62,8 @@ export const secretHostsAt = (secrets: EnvironmentSecrets | undefined, port: num
 /** What each reference of `secrets` that still works is swapped for. */
 export const secretRegistryOf = (secrets: EnvironmentSecrets | undefined): SecretRegistry =>
   Object.fromEntries(
-    Object.entries(secrets ?? {}).flatMap(([reference, { value, hosts }]) =>
-      value === undefined ? [] : [[reference, { value, hosts }]]
+    Object.entries(secrets ?? {}).flatMap(([reference, { value, ...bound }]) =>
+      value === undefined ? [] : [[reference, { value, ...bound }]]
     )
   )
 

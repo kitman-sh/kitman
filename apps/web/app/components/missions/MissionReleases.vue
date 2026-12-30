@@ -2,6 +2,7 @@
 import { missionCopy } from '~~/shared/types/mission-copy'
 import { useAtomSet } from '@effect/atom-vue'
 import {
+  branchSyncWords,
   changeRequestReference,
   deliveryStateWords,
   inputSourceWords,
@@ -9,6 +10,7 @@ import {
   releasePlanDeployWords,
   releasePlanShipWords,
   releasePlanTagWords,
+  type BranchSyncState,
   type DeliveryState,
   type MissionReleaseRequest,
   type MissionReleaseResult,
@@ -32,6 +34,7 @@ const toast = useToast()
 
 const shownRunIds = computed(() => [
   ...props.project.repositories.flatMap(repository => (repository.latestRun === undefined ? [] : [repository.latestRun.runId])),
+  ...props.project.repositories.flatMap(repository => repository.branchSyncs?.flatMap(sync => sync.runId ?? []) ?? []),
   ...(outcome.value?.repositories.flatMap(plan => (plan.runId === undefined ? [] : [plan.runId])) ?? [])
 ])
 
@@ -72,6 +75,8 @@ const formatTime = (time: string) => formatKitmanDate(time, 'dateTime')
 
 const stateColor = (state: DeliveryState) =>
   state === 'level' ? 'success' : state === 'behind' ? 'warning' : state === 'conflicted' ? 'error' : 'neutral'
+
+const needsPerson = (state: BranchSyncState) => state === 'asks' || state === 'left'
 
 /** The ChangeRequest delivering the repository's target branch, as a list of none or one. */
 const delivered = (repository: MissionRepository) =>
@@ -208,6 +213,13 @@ watch([scope, when], () => {
       <ul v-if="repository.integrationBranches?.length" class="text-sm [overflow-wrap:anywhere]" data-integration-branches>
         <li v-for="integration in repository.integrationBranches" :key="integration.runId">
           {{ integrationWords(integration).before }}<NuxtLink :to="`/runs/${encodeURIComponent(integration.runId)}`" class="font-mono underline">{{ integration.branch }}</NuxtLink>{{ integrationWords(integration).after }}
+        </li>
+      </ul>
+      <ul v-if="repository.branchSyncs?.length" class="text-sm [overflow-wrap:anywhere]" data-branch-syncs>
+        <li v-for="sync in repository.branchSyncs" :key="sync.branch" :class="needsPerson(sync.state) ? 'text-warning' : undefined">
+          <NuxtLink v-if="sync.runId" :to="`/runs/${encodeURIComponent(sync.runId)}`" class="font-mono underline">{{ sync.branch }}</NuxtLink>
+          <span v-else class="font-mono">{{ sync.branch }}</span>
+          {{ branchSyncWords(sync) }}<span v-if="sync.syncedAt" class="text-muted">, last level {{ formatTime(sync.syncedAt) }}</span>
         </li>
       </ul>
       <div>

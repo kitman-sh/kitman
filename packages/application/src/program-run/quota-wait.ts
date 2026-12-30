@@ -1,16 +1,20 @@
 import {
   choicesThatCanRun,
+  claudeSubscriptionVariable,
   harnessesThatCanRun,
   firstHoldToEnd,
   JudgementNeeds,
   type LoopCheckout,
   launchChoices,
+  loginNeeds,
   offeredChoice,
   type AgentChoice,
   type RunnerHarnessHold,
   type SkippedChoice,
   projectNeeds,
+  type PolicyLevel,
   type ProjectPlatform,
+  type RunSandbox,
   type StepNeeds
 } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
@@ -19,7 +23,8 @@ import { and, eq, gt, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
 import { runPlatform, worksInProject } from '../project-platform'
-import { agentStepCapabilities, claimantsOf, onlineRunnersOf } from '../runner-fit'
+import { readSubscriptionsBlockedBy } from '../subscription-policy'
+import { agentStepCapabilities, agentStepRunSandbox, claimantsOf, onlineRunnersOf, type WorkNeed } from '../runner-fit'
 import { runRequester } from './shared'
 
 export type StepChoices = AgentChoice & Pick<ProgramStepLaunch, 'choices' | 'failedToStart' | 'cannotServe'>
@@ -60,14 +65,78 @@ export const placedStepChoices = (
   })
 }
 
-/** What a launch needs of its Harness: a Judgement's runs with no tools but Kitman's. */
+/** What of its Run decides how a Step may sign in. */
+interface StepRun {
+  readonly requestedByUserId: string | null
+  /** The level that blocks subscription logins for the Step, null for none. */
+  readonly subscriptionsBlockedBy: PolicyLevel | null
+}
+
+/**
+ * What a launch needs of its Harness, for whoever requested its Run and the level that blocks subscription logins for
+ * it: a Judgement's runs with no tools but Kitman's.
+ */
 export const stepNeeds = (
-  launch: Pick<ProgramStepLaunch, 'untrustedEvidence'>,
-  projectPlatform: ProjectPlatform | null
+  launch: Pick<ProgramStepLaunch, 'untrustedEvidence' | 'sandbox' | 'finishedWork' | 'secrets'>,
+  projectPlatform: ProjectPlatform | null,
+  run: StepRun & { readonly sandbox: RunSandbox | null }
 ): StepNeeds => ({
   ...(launch.untrustedEvidence === undefined ? undefined : JudgementNeeds),
-  ...projectNeeds(projectPlatform)
+  ...projectNeeds(projectPlatform),
+  ...(launch.finishedWork !== true && run.sandbox !== null ? { sandbox: run.sandbox } : undefined),
+  ...launchLoginNeeds(launch, run)
 })
+
+const launchLoginNeeds = (
+  launch: Pick<ProgramStepLaunch, 'sandbox' | 'finishedWork' | 'secrets'>,
+  { requestedByUserId, subscriptionsBlockedBy }: StepRun
+) =>
+  loginNeeds({
+    requestedByUserId,
+    subscriptionsBlockedBy,
+    secrets: launch.secrets ?? [],
+    finishedWork: launch.finishedWork === true,
+    sandbox: launch.sandbox ?? null
+  })
+
+/** What a Step that may launch on `choices` needs of its Runner. */
+export const launchNeed = (
+  step: StepRun & {
+    readonly launch: Pick<ProgramStepLaunch, 'sandbox' | 'applyChange' | 'surfaces' | 'finishedWork' | 'secrets'>
+    readonly choices: readonly AgentChoice[]
+    readonly repoBindingId: string | null
+    readonly projectPlatform: ProjectPlatform | null
+    readonly runSandbox: RunSandbox | null
+  }
+): Extract<WorkNeed, { readonly kind: 'agent_step' }> => {
+  const { launch, choices, projectPlatform, runSandbox } = step
+  const sandbox = launch.sandbox ?? null
+  const appliesChange = launch.applyChange !== undefined
+  const usesSurfaces = launch.surfaces !== undefined
+  const finishedWork = launch.finishedWork === true
+
+  return {
+    kind: 'agent_step',
+    choices,
+    sandbox,
+    projectPlatform,
+    capabilities: agentStepCapabilities({
+      appliesChange,
+      usesSurfaces,
+      finishedWork,
+      inRepository: step.repoBindingId !== null
+    }),
+    ...agentStepRunSandbox({
+      finishedWork,
+      onSubscription:
+        step.subscriptionsBlockedBy === null && launch.secrets?.includes(claudeSubscriptionVariable) === true,
+      sandbox,
+      stepPlatform: projectPlatform,
+      runSandbox
+    }),
+    ...launchLoginNeeds(launch, step)
+  }
+}
 
 export const stepChoices = (launch: StepChoices): readonly AgentChoice[] =>
   placedStepChoices(launch).map(({ choice }) => choice)
@@ -167,7 +236,7 @@ export const launchableAt = (
     readonly repoBindingId: string | null
     readonly checkout: LoopCheckout | null
     readonly launch: StepChoices &
-      Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange' | 'surfaces' | 'finishedWork'>
+      Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange' | 'surfaces' | 'finishedWork' | 'secrets'>
   },
   reportedBy: string,
   now: Date
@@ -176,6 +245,7 @@ export const launchableAt = (
     const [run] = yield* tx
       .select({
         projectPlatform: runPlatform,
+        sandbox: runs.sandbox,
         workspaceId: runs.workspaceId,
         teamId: runs.teamId,
         requestedByUserId: runRequester,
@@ -190,7 +260,8 @@ export const launchableAt = (
     if (run === undefined) return undefined
 
     const projectPlatform = worksInProject(step) ? run.projectPlatform : null
-    const needs = stepNeeds(step.launch, projectPlatform)
+    const subscriptionsBlockedBy = yield* readSubscriptionsBlockedBy(tx, step)
+    const needs = stepNeeds(step.launch, projectPlatform, { ...run, subscriptionsBlockedBy })
     const choices = choicesThatCanRun(openChoices(step.launch), needs)
 
     if (choices.length === 0) return undefined
@@ -211,18 +282,19 @@ export const launchableAt = (
     const counted = online.map(runner => (runner.id === reportedBy ? { ...runner, takesWork: true } : runner))
 
     const launches = choices.map(choice => {
-      const offering = claimantsOf(counted, run, {
-        kind: 'agent_step',
-        choices: [choice],
-        sandbox: step.launch.sandbox ?? null,
-        projectPlatform,
-        capabilities: agentStepCapabilities({
-          appliesChange: step.launch.applyChange !== undefined,
-          usesSurfaces: step.launch.surfaces !== undefined,
-          finishedWork: step.launch.finishedWork === true,
-          inRepository: step.repoBindingId !== null
+      const offering = claimantsOf(
+        counted,
+        run,
+        launchNeed({
+          launch: step.launch,
+          choices: [choice],
+          repoBindingId: step.repoBindingId,
+          projectPlatform,
+          runSandbox: run.sandbox,
+          requestedByUserId: run.requestedByUserId,
+          subscriptionsBlockedBy
         })
-      })
+      )
 
       const ends = offering.flatMap(({ id, capabilities, disabledModels }) => {
         const held = [...holds.filter(hold => hold.runnerId === id), ...passed]

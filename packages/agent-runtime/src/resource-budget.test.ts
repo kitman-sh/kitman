@@ -10,6 +10,7 @@ import {
   memoryLimitBytes,
   mergeNodeOptions,
   stepContainerBudget,
+  stepMemoryLimit,
   systemdBudgetArgs,
   verificationBudget,
   verificationBudgetEnvironment,
@@ -70,6 +71,22 @@ describe('resource-budget', () => {
     expect(budget.memoryMaxBytes).toBe(512 * mib)
     expect(budget.memoryHighBytes).toBeGreaterThanOrEqual(384 * mib)
     expect(budget.nodeMaxOldSpaceMb).toBeGreaterThanOrEqual(512)
+  })
+
+  it.each([
+    [16, 6.4],
+    [32, 12.8],
+    [64, 25.6]
+  ])('lets the processes of one agent Step take half of what the Runner may use, on %i GB', (machine, limit) => {
+    const { memoryMaxBytes, swapMaxBytes } = stepMemoryLimit(machine * gib)
+
+    expect(memoryMaxBytes / gib).toBeCloseTo(limit, 5)
+    expect(swapMaxBytes / gib).toBeCloseTo(limit / 8, 5)
+  })
+
+  it('leaves an agent Step room to work on a small machine, and never more than the Runner may use', () => {
+    expect(stepMemoryLimit(4 * gib).memoryMaxBytes).toBe(2 * gib)
+    expect(stepMemoryLimit(2 * gib).memoryMaxBytes).toBe(Math.floor(2 * gib * 0.8))
   })
 
   it('derives step container budgets from the io concurrency', () => {

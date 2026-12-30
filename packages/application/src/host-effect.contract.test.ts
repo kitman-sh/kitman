@@ -31,6 +31,7 @@ import {
   organizations,
   missionDeliveryGrants,
   missions as projects,
+  notifications,
   citedProposals,
   proposalRevisions,
   proposals,
@@ -59,6 +60,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
+import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
 import * as ChangeRequestTasks from './change-request-tasks'
 import { KitmanDb, KitmanDbLive, type KitmanDbValue } from './db'
@@ -143,6 +145,8 @@ const human = { actorType: 'human' as const, actorId: 'user-1' }
 
 interface ForgeBehaviour {
   loseResponse: boolean
+  /** Someone else takes an entry out of the merge queue just before Kitman does. */
+  outsideDequeue: boolean
   refuse: boolean
   unavailable: boolean
   lookupStatus: number | undefined
@@ -190,6 +194,7 @@ const forge = () => {
 
   const behaviour: ForgeBehaviour = {
     loseResponse: false,
+    outsideDequeue: false,
     refuse: false,
     /** GitLab cannot be reached, for writes and lookups alike. */
     unavailable: false,
@@ -324,6 +329,8 @@ const forge = () => {
 
   /** The heads in the forge's merge queue, by number. */
   const enqueued = new Map<string, string>()
+  /** Why the merge queue last let each go. */
+  const removals = new Map<string, string>()
 
   /** Each ChangeRequest's head and the forge's jobs on it, and its open review threads, by number. */
   const pipelines = new Map<
@@ -393,12 +400,30 @@ const forge = () => {
 
         return Effect.succeed(found === undefined ? null : asOpened(found))
       }),
-    mergeQueue: ({ number }) => Effect.sync(() => ({ available: true, queued: enqueued.has(number), draft: false })),
+    mergeQueue: ({ number }) =>
+      Effect.sync(() => {
+        const reason = removals.get(number)
+
+        return {
+          available: true,
+          queued: enqueued.has(number),
+          draft: false,
+          ...(reason === undefined ? undefined : { removed: { reason, at: '2026-12-24T10:00:00Z' } })
+        }
+      }),
     enqueue: ({ number, head }) =>
       Effect.sync(() => {
         enqueued.set(number, head)
 
         return { status: 'queued' }
+      }),
+    dequeue: ({ number }) =>
+      Effect.suspend(() => {
+        const wasQueued = enqueued.delete(number) && !behaviour.outsideDequeue
+
+        return behaviour.loseResponse
+          ? Effect.fail(new ForgeProviderError('EXTERNAL_EFFECT_UNKNOWN', 'The answer was lost'))
+          : Effect.succeed({ status: wasQueued ? 'dequeued' : 'left' })
       }),
     rerunFailed: input =>
       Effect.suspend(() => {
@@ -445,6 +470,7 @@ const forge = () => {
         return Effect.succeed(asOpened(found))
       }),
     branchHead: input => Effect.sync(() => branches.get(input.branch) ?? null),
+    deleteBranch: input => Effect.sync(() => branches.delete(input.branch)),
     parents: input => Effect.sync(() => parents.get(input.revision) ?? []),
     contains: input => Effect.sync(() => descends(input.revision, input.ancestor)),
     ensureBranch: input =>
@@ -648,6 +674,7 @@ const forge = () => {
     heads,
     reran,
     enqueued,
+    removals,
     pipelines,
     requiresChecks,
     requiredChecks,
@@ -3802,6 +3829,168 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       })
   )
 
+  it.effect("never hands a Run its Mission's integration branch without the default branch's recent work", () =>
+    Effect.gen(function* () {
+      const missionId = `${id}-behind-mission`
+      const missionTaskId = `${id}-behind-task`
+      const branch = 'integration/behind'
+      const defaultHead = host.branches.get('main') ?? 'main-1'
+
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db
+            .insert(projects)
+            .values({ id: missionId, workspaceId, name: 'Behind', status: 'active', targetBranch: branch })
+          yield* seedTask(db, {
+            id: missionTaskId,
+            workspaceId,
+            teamId: `${id}-team`,
+            key: 'ENG',
+            number: 1709,
+            title: 'Work on a branch left behind'
+          })
+          yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, missionTaskId))
+        })
+      )
+
+      host.parents.set('behind-work', [defaultHead])
+      host.parents.set('main-recent', [defaultHead])
+      host.branches.set(branch, 'behind-work')
+      host.branches.set('main', 'main-recent')
+
+      yield* Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(planner, { taskId: missionTaskId }))
+
+        // The Step may also hold the Run back until the branch is synced, so only a revision it hands over is judged.
+        const handed = yield* run(
+          Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease, undefined, true)).pipe(Effect.option)
+        )
+
+        const lacking = Option.toArray(handed).filter(({ revision }) => !host.descends(revision, 'main-recent'))
+
+        expect(lacking).toEqual([])
+      }).pipe(Effect.ensuring(Effect.sync(() => host.branches.set('main', defaultHead))))
+    })
+  )
+
+  describe("work that starts from a Mission's branch its base has moved past", () => {
+    let number = 1710
+
+    /** An active Mission whose branch lacks the default branch's work, with a Task in it. */
+    const leftBehind = (branch: string, taskTarget?: string) =>
+      Effect.gen(function* () {
+        const missionId = createId()
+        const missionTaskId = createId()
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db
+              .insert(projects)
+              .values({ id: missionId, workspaceId, name: branch, status: 'active', targetBranch: branch })
+            yield* seedTask(db, {
+              id: missionTaskId,
+              workspaceId,
+              teamId,
+              key: 'ENG',
+              number: ++number,
+              title: 'Work on a branch left behind'
+            })
+            yield* db
+              .update(tasks)
+              .set({ missionId, ...(taskTarget === undefined ? undefined : { targetBranch: taskTarget }) })
+              .where(eq(tasks.id, missionTaskId))
+          })
+        )
+
+        host.branches.set(branch, `${branch}-old`)
+
+        return missionTaskId
+      })
+
+    const start = (lease: ProgramLease, repository?: string, base?: boolean) =>
+      run(
+        Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease, repository, base)).pipe(Effect.result)
+      )
+
+    const held = (branch: string, base: string) => ({
+      failure: { message: expect.stringContaining(`${branch} is behind ${base}`) }
+    })
+
+    it.effect('holds a Run given the branch as `branch` until it is up to date', () =>
+      Effect.gen(function* () {
+        const branch = 'integration/given'
+        yield* leftBehind(branch)
+        const { lease } = yield* run(orchestrate(builder, { input: { branch } }))
+
+        expect(yield* start(lease, undefined, true)).toMatchObject(held(branch, 'main'))
+
+        host.parents.set('given-synced', [`${branch}-old`, host.branches.get('main') ?? ''])
+        host.branches.set(branch, 'given-synced')
+
+        expect(yield* start(lease, undefined, true)).toMatchObject({ success: { branch, revision: 'given-synced' } })
+      })
+    )
+
+    it.effect("makes no plan's integration branch from it, in its own repository or another", () =>
+      Effect.gen(function* () {
+        const branch = 'integration/planned'
+        const other = `${id}-target-behind-repo`
+        const missionTaskId = yield* leftBehind(branch)
+        host.branches.set('trunk', 'trunk-1')
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(repoBindings).values({
+              id: other,
+              workspaceId,
+              teamId,
+              provider: 'gitlab',
+              host: 'gitlab.com',
+              owner: `acme-${id}`,
+              name: 'behind-web',
+              defaultTargetBranch: 'trunk',
+              createdAt: toDate(wallClockMillis()),
+              updatedAt: toDate(wallClockMillis())
+            })
+          )
+        )
+
+        const { lease } = yield* run(orchestrate(planner, { taskId: missionTaskId }))
+        const given = yield* run(orchestrate(planner, { input: { branch } }))
+
+        expect(yield* start(lease)).toMatchObject(held(branch, 'main'))
+        expect(yield* start(lease, other)).toMatchObject(held(branch, 'trunk'))
+        expect(yield* start(given.lease)).toMatchObject(held(branch, 'main'))
+        expect([...host.branches.keys()].filter(name => name.includes(given.runId))).toEqual([])
+
+        host.parents.set('planned-synced', [
+          `${branch}-old`,
+          host.branches.get('main') ?? '',
+          host.branches.get('trunk') ?? ''
+        ])
+        host.branches.set(branch, 'planned-synced')
+
+        expect(yield* start(lease, other)).toMatchObject({ success: { revision: 'planned-synced' } })
+      })
+    )
+
+    it.effect("holds no Run that starts from its Task's own branch, such as a maintenance line", () =>
+      Effect.gen(function* () {
+        const missionTaskId = yield* leftBehind('integration/unrelated', 'release/1.x')
+        host.branches.set('release/1.x', 'maintained-1')
+        const { lease } = yield* run(orchestrate(planner, { taskId: missionTaskId }))
+
+        expect(yield* start(lease, undefined, true)).toMatchObject({
+          success: { branch: 'release/1.x', revision: 'maintained-1' }
+        })
+      })
+    )
+  })
+
   it.effect("integrates a taskless plan's other repositories on its Mission's target branch, made there first", () =>
     Effect.gen(function* () {
       const other = `${id}-target-mission-repo`
@@ -4310,6 +4499,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
             if (planTask?.missionId == null) return
 
+            yield* db.update(tasks).set({ missionId: planTask.missionId }).where(eq(tasks.id, ticket))
             yield* db.insert(missionDeliveryGrants).values({
               id: createId(),
               workspaceId,
@@ -4690,6 +4880,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         integrationBranch: effects => effects.integrationBranch(merges),
         branch: effects => effects.branch(branches, { branch: 'release/down' }),
         enqueue: effects => effects.enqueue(merges, { step: 'enqueue', changeRequestId, head: 'abc' }),
+        dequeue: effects => effects.dequeue(merges, { step: 'dequeue', changeRequestId }),
         closeChangeRequest: effects =>
           effects.closeChangeRequest(merges, { step: 'close', number: '123', head: 'abc', note: 'Landed' }),
         rerunPipeline: effects => effects.rerunPipeline(merges, { step: 'rerun', changeRequestId }),
@@ -5455,6 +5646,75 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  it.effect(
+    'deletes the branch of a Run that drops its change, and tells its Delivery Owner why in place of its end',
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* run(orchestrate(tidier))
+        const branch = `kitman/run/${runId}`
+        host.branches.set(branch, 'dropped')
+
+        const discard = Effect.flatMap(HostEffects, effects =>
+          effects.discardBranch(lease, { step: 'discarded', reason: 'It also changes checks.unit' })
+        )
+
+        const told = Effect.flatMap(KitmanDb, db =>
+          db
+            .select({
+              kind: notifications.kind,
+              cause: notifications.cause,
+              reason: sql<string>`${notifications.payloadJson}->>'reason'`
+            })
+            .from(notifications)
+            .where(eq(notifications.subjectId, runId))
+        )
+
+        expect(yield* run(discard)).toEqual({ deleted: true })
+        expect(host.branches.has(branch)).toBe(false)
+        expect(yield* run(discard)).toEqual({ deleted: false })
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.finish(lease, { status: 'completed', output: { status: 'refused' } })
+          )
+        )
+        expect(yield* run(told)).toEqual([
+          { kind: 'run_finished', cause: 'discarded', reason: 'It also changes checks.unit' }
+        ])
+      })
+  )
+
+  it.effect("keeps a Task's branch, one a ChangeRequest is open from, and any for a Run not granted it", () =>
+    Effect.gen(function* () {
+      const refusedOf = (lease: ProgramLease) =>
+        run(
+          Effect.flip(
+            Effect.flatMap(HostEffects, effects => effects.discardBranch(lease, { step: 'discarded', reason: 'No' }))
+          )
+        )
+
+      const opens = yield* run(orchestrate(tidier))
+      const branch = `kitman/run/${opens.runId}`
+      host.branches.set(branch, 'kept')
+      yield* run(
+        Effect.flatMap(HostEffects, effects =>
+          effects.perform(opens.lease, {
+            step: 'change-request',
+            effect: { kind: 'change_request', title: 'Tidy', body: 'One cleanup' }
+          })
+        )
+      )
+      expect((yield* refusedOf(opens.lease)).message).toContain(`is open from ${branch}`)
+      expect(host.branches.get(branch)).toBe('kept')
+
+      const onTask = yield* run(orchestrate(tidier, { taskId }))
+      expect((yield* refusedOf(onTask.lease)).message).toContain('no branch of its own')
+
+      const reads = yield* run(orchestrate(conductor))
+      expect(yield* refusedOf(reads.lease)).toMatchObject({ code: 'capability_denied' })
+    })
+  )
+
   it.effect('reruns the failed jobs of a ChangeRequest or a tag for a Run granted merge_change_request, only', () =>
     Effect.gen(function* () {
       const rerun = (lease: ProgramLease) =>
@@ -5733,6 +5993,53 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
     })
+  )
+
+  it.effect(
+    "takes a ChangeRequest out of its forge's merge queue once a Step, and tells its own removal from others'",
+    () =>
+      Effect.gen(function* () {
+        const { lease } = yield* run(orchestrate(planner))
+
+        const dequeue = (step: string, by: ProgramLease = lease) =>
+          Effect.flatMap(HostEffects, effects => effects.dequeue(by, { step, changeRequestId }))
+
+        host.enqueued.set('123', 'abc')
+        host.behaviour.loseResponse = true
+        expect(yield* run(Effect.flip(dequeue('dequeue')))).toMatchObject({ code: 'effect_unconfirmed' })
+        host.behaviour.loseResponse = false
+        expect(host.enqueued.has('123')).toBe(false)
+        expect(yield* run(dequeue('dequeue'))).toEqual({ status: 'dequeued' })
+
+        // Queued again since, the same Step takes nothing out.
+        host.enqueued.set('123', 'def')
+        expect(yield* run(dequeue('dequeue'))).toEqual({ status: 'dequeued' })
+        expect(host.enqueued.get('123')).toBe('def')
+
+        host.enqueued.delete('123')
+        expect(yield* run(dequeue('dequeue#2'))).toEqual({ status: 'left' })
+        expect(yield* run(dequeue('dequeue#2'))).toEqual({ status: 'left' })
+
+        // Someone else takes it out between the read of the queue and the removal.
+        host.enqueued.set('123', 'def')
+        host.behaviour.outsideDequeue = true
+        expect(yield* run(dequeue('dequeue#3'))).toEqual({ status: 'left' })
+        host.behaviour.outsideDequeue = false
+        expect(yield* run(dequeue('dequeue#3'))).toEqual({ status: 'left' })
+
+        // The queue let it go for its own reason while the answer was lost.
+        host.enqueued.set('123', 'def')
+        host.behaviour.loseResponse = true
+        expect(yield* run(Effect.flip(dequeue('dequeue#4')))).toMatchObject({ code: 'effect_unconfirmed' })
+        host.behaviour.loseResponse = false
+        host.removals.set('123', 'failed_checks')
+        expect(yield* run(dequeue('dequeue#4'))).toEqual({ status: 'left' })
+        host.removals.delete('123')
+
+        const refused = yield* run(Effect.flip(dequeue('dequeue', (yield* run(orchestrate(reviewer))).lease)))
+
+        expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+      })
   )
 
   const approve = (lease: ProgramLease, step: string, changeRequest: string, head: string) =>
