@@ -251,6 +251,7 @@ import {
   type RunnerSiblings,
   supervisedSiblings
 } from './runner-siblings'
+import { noVmForImageBuild } from './image-build-vm'
 import { runRunnerSupervisor } from './runner-supervisor'
 import { takeWorkerEnvironment, type WorkerHeld } from './runner-supervisor-ipc'
 import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
@@ -3710,6 +3711,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       stepProcessesUncontained,
       systemProcessTable,
       rpcCommandRepositories,
+      rpcRegistryPush,
       rpcForgeAccess,
       rpcHoldConstraints,
       rpcKnownEvidence,
@@ -5061,23 +5063,26 @@ function startCanonicalHerdrRunnerCommand(input: {
             return personalChecks === 'srt' ? { runner: runnerState, backend: 'srt' as const } : undefined
           }
 
-          /** Where checks, commands, measures and `after-merge` run. */
-          const checkSandboxOrVm = (projectPlatform: ProjectPlatform | undefined) => {
+          const checkReach = () => ({ apiUrl: input.apiUrl, hosts: live.settings.checkHosts })
+
+          /** Where checks and commands run outside Environments. */
+          const checksOutsideVm = (projectPlatform: ProjectPlatform | undefined) => {
             const sandbox = checkSandbox(projectPlatform)
 
-            const reach = { apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
-            const otherwise = sandbox === undefined ? undefined : { ...sandbox, ...reach }
+            return sandbox === undefined ? undefined : { ...sandbox, ...checkReach() }
+          }
 
-            return deploysOnly ||
-              alwaysInSrt(projectPlatform) ||
-              checksNow().sandbox !== 'vm' ||
-              runnerEngine === undefined ||
-              checkEnvironments === undefined ||
-              environments === undefined
-              ? otherwise
+          /** The Environments for checks and commands, whether or not its settings run them there; none without `vm`. */
+          const checkVm = (projectPlatform: ProjectPlatform | undefined) =>
+            deploysOnly ||
+            alwaysInSrt(projectPlatform) ||
+            runnerEngine === undefined ||
+            checkEnvironments === undefined ||
+            environments === undefined
+              ? undefined
               : {
                   backend: 'vm' as const,
-                  ...reach,
+                  ...checkReach(),
                   engine: runnerEngine,
                   files: environments.files,
                   runnerId: input.runnerId,
@@ -5089,9 +5094,36 @@ function startCanonicalHerdrRunnerCommand(input: {
                   ...(snapshots === undefined ? undefined : { snapshots }),
                   ...(room === undefined ? undefined : { room }),
                   reports: environmentReports,
-                  otherwise
+                  otherwise: checksOutsideVm(projectPlatform)
                 }
-          }
+
+          /** Where checks, commands, measures and `after-merge` run. */
+          const checkSandboxOrVm = (projectPlatform: ProjectPlatform | undefined) =>
+            (checksNow().sandbox === 'vm' ? checkVm(projectPlatform) : undefined) ?? checksOutsideVm(projectPlatform)
+
+          /** Looked at for each `build`: heartbeats look at KVM and Egress only where the settings use `vm`. */
+          const imageBuildHold = Effect.gen(function* () {
+            // Egress may not answer until its switch ends.
+            if (services?.claiming() === false)
+              return { reason: "this Runner's Engine or Egress is being updated.", passes: true }
+            const problem = yield* vmHost.heartbeat(true)
+
+            if (problem !== undefined) return { reason: problem.message, passes: problem.code === 'egress_down' }
+            const full = environmentDisk?.report().problem
+
+            return full === undefined ? undefined : { reason: full.message, passes: true }
+          })
+
+          /** Where a `build` with `platforms` runs, whatever its settings say of checks. */
+          const imageBuilds = (projectPlatform: ProjectPlatform | undefined) =>
+            Effect.gen(function* () {
+              const vm = environments?.imageMissing === undefined ? checkVm(projectPlatform) : undefined
+
+              if (vm === undefined) return undefined
+              const noVmNow = yield* noVmForImageBuild(imageBuildHold)
+
+              return noVmNow === undefined ? vm : { noVmNow }
+            })
 
           let preparingSrt = false
 
@@ -5456,6 +5488,8 @@ function startCanonicalHerdrRunnerCommand(input: {
               forgeAccess: rpcForgeAccess(rpc),
               holdRefusedPush: rpcHoldRefusedPush(rpc),
               commandRepositories: rpcCommandRepositories(rpc),
+              imageBuilds,
+              registryPush: rpcRegistryPush(rpc),
               runFiles: { client: rpc, storage },
               postgres: dockerCheckPostgres(input.runnerId, replica.id, { ...inSlice, sweepAbandonedOnStart: false }),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),

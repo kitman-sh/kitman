@@ -27,6 +27,7 @@ import {
 import { openPolicies, type Policies } from './policy-files'
 import { isHostRefusal, type Refusal, refusalLine, type RefusalReason, type SecretRefusalReason } from './refusal'
 import { refusalAnswers } from './refusal-answer'
+import { type PushedImages, pushedImagesByVm } from './pushed-images'
 import { refusedHostsByVm, type RefusedHosts } from './refused-hosts'
 import type { SecretRefusal } from '../secret-proxy'
 import { openSecretRefusals, type SecretRefusals } from './secret-refusals'
@@ -93,10 +94,17 @@ const notHttp = 'The connection is not HTTP, so no header can carry the Secret.'
 /** Where a program may hold a connection open before it has a request for it. */
 const webPorts: readonly number[] = [80, 443]
 
+/** What it keeps of each VM for the Runner to read. */
+type Kept = {
+  readonly secretRefusals: SecretRefusals
+  readonly refusedHosts: RefusedHosts
+  readonly pushedImages: PushedImages
+}
+
 const decider = (
   options: EgressOptions,
   policies: Policies,
-  { secretRefusals, refusedHosts }: { readonly secretRefusals: SecretRefusals; readonly refusedHosts: RefusedHosts },
+  { secretRefusals, refusedHosts, pushedImages }: Kept,
   token: Uint8Array
 ) => {
   const {
@@ -286,6 +294,11 @@ const decider = (
     host,
     port,
     registry: () => secretRegistryOf(policies.get(vm)?.secrets),
+    pushed: (image: Omit<Parameters<PushedImages['add']>[1], 'host'>) => {
+      // One that ends as its VM goes would otherwise be kept for ever.
+      if (policies.get(vm) !== undefined)
+        pushedImages.add(vm, { host: port === 443 ? host : `${host}:${port}`, ...image })
+    },
     refused: (refusals: readonly SecretRefusal[]) =>
       run(
         Effect.forEach(
@@ -523,8 +536,9 @@ export const startEgress = (options: EgressOptions) =>
     const policies = yield* openPolicies(files.policies)
     const secretRefusals = openSecretRefusals()
     const refusedHosts = refusedHostsByVm()
+    const pushedImages = pushedImagesByVm()
     const run = yield* FiberSet.makeRuntime<FileSystem.FileSystem>()
-    const decide = decider(options, policies, { secretRefusals, refusedHosts }, Buffer.from(token, 'hex'))
+    const decide = decider(options, policies, { secretRefusals, refusedHosts, pushedImages }, Buffer.from(token, 'hex'))
 
     const server = createServer({ allowHalfOpen: true, pauseOnConnect: true }, socket => {
       // Without a listener, an error ends the process. The close after it is what counts.
@@ -546,6 +560,7 @@ export const startEgress = (options: EgressOptions) =>
       policies,
       secretRefusals,
       refusedHosts,
+      pushedImages,
       binding: { address: `127.0.0.1:${port}`, token },
       kitman: options.kitman
     })

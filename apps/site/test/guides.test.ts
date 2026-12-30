@@ -135,7 +135,12 @@ describe('the Compose file', () => {
     expect(told.length).toBeGreaterThan(0)
     expect(new Set(told.map(([, address]) => address))).toEqual(new Set([`${site.url}/${file}`]))
     expect(
-      problems(({ markdown }) => markdown.match(/docker compose .*--build|git clone \S*kitman-sh\/kitman/gu) ?? [])
+      problems(
+        ({ markdown }) =>
+          markdown.match(
+            /^\s*docker compose .*--build|\brun `docker compose [^`\n]*--build|git clone \S*kitman-sh\/kitman/gimu
+          ) ?? []
+      )
     ).toEqual([])
   })
 })

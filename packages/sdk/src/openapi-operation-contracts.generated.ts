@@ -13012,6 +13012,39 @@ true
 },
 "logFileId": {
 "type": "string"
+},
+"images": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"pattern": "^[a-z0-9.:-]+$",
+"maxLength": 260
+},
+"repository": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*(?:\\\\/[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*)*$",
+"maxLength": 255
+},
+"tag": {
+"type": "string",
+"pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"
+},
+"digest": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+}
+},
+"required": [
+"host",
+"repository",
+"digest"
+],
+"additionalProperties": false
+},
+"maxItems": 200
 }
 },
 "required": [
@@ -16836,6 +16869,39 @@ true
 },
 "logFileId": {
 "type": "string"
+},
+"images": {
+"type": "array",
+"items": {
+"type": "object",
+"properties": {
+"host": {
+"type": "string",
+"pattern": "^[a-z0-9.:-]+$",
+"maxLength": 260
+},
+"repository": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*(?:\\\\/[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*)*$",
+"maxLength": 255
+},
+"tag": {
+"type": "string",
+"pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"
+},
+"digest": {
+"type": "string",
+"pattern": "^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$"
+}
+},
+"required": [
+"host",
+"repository",
+"digest"
+],
+"additionalProperties": false
+},
+"maxItems": 200
 }
 },
 "required": [
@@ -35174,6 +35240,7 @@ true
 "HerdrCoreUpdateFailed",
 "HistoryUnread",
 "HostResolutionError",
+"ImagePushRefused",
 "InboxChangedInPart",
 "InputInvalid",
 "InstallFailed",
@@ -35563,6 +35630,7 @@ true
 "HerdrCoreUpdateFailed",
 "HistoryUnread",
 "HostResolutionError",
+"ImagePushRefused",
 "InboxChangedInPart",
 "InputInvalid",
 "InstallFailed",
@@ -57164,6 +57232,7 @@ true
 "HerdrCoreUpdateFailed",
 "HistoryUnread",
 "HostResolutionError",
+"ImagePushRefused",
 "InboxChangedInPart",
 "InputInvalid",
 "InstallFailed",
@@ -57553,6 +57622,7 @@ true
 "HerdrCoreUpdateFailed",
 "HistoryUnread",
 "HostResolutionError",
+"ImagePushRefused",
 "InboxChangedInPart",
 "InputInvalid",
 "InstallFailed",
@@ -88716,6 +88786,7 @@ false
 "HerdrCoreUpdateFailed",
 "HistoryUnread",
 "HostResolutionError",
+"ImagePushRefused",
 "InboxChangedInPart",
 "InputInvalid",
 "InstallFailed",
@@ -89176,6 +89247,7 @@ false
 "HerdrCoreUpdateFailed",
 "HistoryUnread",
 "HostResolutionError",
+"ImagePushRefused",
 "InboxChangedInPart",
 "InputInvalid",
 "InstallFailed",

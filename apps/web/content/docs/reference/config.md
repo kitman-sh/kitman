@@ -56,6 +56,8 @@ A string is enough. An object can say more:
 | `pipeline`  | This is the repository's pipeline, for a forge that runs none                                                                       |
 | `secrets`   | The Secrets it gets as environment variables                                                                                        |
 
+A `docker build` in a check that uses a Secret needs [one more line in its Dockerfile](/docs/runner-operations#docker-builds-that-need-a-secret).
+
 ## A database for tests
 
 Each checkout gets a fresh Postgres, and the check finds it in `POSTGRES_URL`:

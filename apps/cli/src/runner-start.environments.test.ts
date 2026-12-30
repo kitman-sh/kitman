@@ -420,14 +420,19 @@ describe('a Runner whose checks run in vm', () => {
     }
   }
 
-  const startInVm = (engine: EngineValue, open: (typeof OpenRunnerRpc)['Service']) =>
-    start(fakeKitman(withSettings(() => ({ checkSandbox: 'vm' }))).fetch, open).pipe(
+  const startInVm = (
+    engine: EngineValue,
+    open: (typeof OpenRunnerRpc)['Service'],
+    checkSandbox: 'vm' | 'srt' = 'vm',
+    kvm: KvmAccess = { kind: 'open' }
+  ) =>
+    start(fakeKitman(withSettings(() => ({ checkSandbox }))).fetch, open).pipe(
       onCore(makeFakeHerdrCore()),
       Effect.provideService(RunnerHostPressureReader, idleHost),
       Effect.provideService(OpenRunnerEngine, () => Effect.succeed(engine)),
       Effect.provideService(RunnerEgressProblem, () => Effect.undefined),
       Effect.provideService(EnvironmentImageRelease, environmentImage),
-      Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) }))
+      Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.succeed(kvm) }))
     )
 
   type Client = Effect.Success<ReturnType<(typeof OpenRunnerRpc)['Service']>>
@@ -436,7 +441,9 @@ describe('a Runner whose checks run in vm', () => {
   const runnerInVm = (
     engine: EngineValue,
     queued: (capacitySlot: string) => WorkUnit | undefined,
-    answers: Partial<Client> = {}
+    answers: Partial<Client> = {},
+    checkSandbox?: 'vm' | 'srt',
+    kvm?: KvmAccess
   ) =>
     Effect.gen(function* () {
       yield* storeRunnerCredential
@@ -461,7 +468,7 @@ describe('a Runner whose checks run in vm', () => {
           ...answers
         }))
 
-      const runner = yield* Effect.forkChild(startInVm(engine, open))
+      const runner = yield* Effect.forkChild(startInVm(engine, open, checkSandbox, kvm))
 
       return { runner, completed: Deferred.await(completed), released: Deferred.await(released) }
     })
@@ -622,6 +629,79 @@ describe('a Runner whose checks run in vm', () => {
 
           yield* Fiber.interrupt(runner)
           expect(yield* here.engine.list({})).toEqual([])
+        })
+      ),
+    60_000
+  )
+
+  it.live(
+    'runs a `build` with `platforms` in an Environment, and any other command where its checks run, when that is no `vm`',
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const where = 'printf "%s" "$KITMAN_CHECK_SANDBOX"'
+
+          const origin = yield* checkedOrigin({
+            main: {
+              'kitman.config.ts': `import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  commands: { build: { command: '${where}', platforms: ['linux/amd64'] }, other: '${where}' },
+  sandbox: { registry: 'images' }
+})
+`
+            },
+            feature: {}
+          })
+
+          const ranIn = (run: string, kvm?: KvmAccess) =>
+            Effect.gen(function* () {
+              const here = yield* engineRunningHere()
+              const asked: string[] = []
+              const unit = checkedWork({ url: origin.url, feature: origin.main }, [])
+              const queued = [{ ...unit, lease: { ...unit.lease, capacitySlot: 'compute-1' }, command: { run } }]
+
+              const { runner, completed } = yield* runnerInVm(
+                here.engine,
+                slot => (slot === 'compute-1' ? queued.shift() : undefined),
+                {
+                  registryPushAccess: ({ connection }) =>
+                    Effect.sync(() => {
+                      asked.push(connection)
+
+                      return {
+                        host: 'registry.example.test',
+                        repository: 'acme/app',
+                        token: 'short-lived',
+                        expiresAt: '2999-01-01T00:00:00.000Z'
+                      }
+                    })
+                },
+                'srt',
+                kvm
+              )
+
+              const { outcome } = yield* completed
+              yield* Fiber.interrupt(runner)
+
+              return { outcome, asked, inEnvironments: here.memory.ran.length > 0 }
+            })
+
+          expect(yield* ranIn('build')).toMatchObject({
+            outcome: { evidence: { commanded: { status: 'exited', outputTail: 'vm' } } },
+            asked: ['images'],
+            inEnvironments: true
+          })
+          expect(yield* ranIn('build', { kind: 'missing' })).toMatchObject({
+            outcome: { status: 'failed', failureSummary: expect.stringMatching(/`build`.*no KVM device/u) },
+            asked: [],
+            inEnvironments: false
+          })
+          expect(yield* ranIn('other')).toMatchObject({
+            outcome: { evidence: { commanded: { status: 'exited' } } },
+            asked: [],
+            inEnvironments: false
+          })
         })
       ),
     60_000
