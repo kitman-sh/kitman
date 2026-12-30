@@ -113,7 +113,7 @@ export const pmConversationStore = ({ db }: StoreContext): PmConversationStore =
             measures: yield* measuresOf(tx, vision.id),
             memories: yield* acceptedMemory(tx, workspaceId, 'vision', vision.id),
             pm: pmOf(shown),
-            proposals: yield* openMissionProposals(tx, vision.id)
+            proposals: yield* openMissionProposals(tx, vision.id, person)
           }
         }
 

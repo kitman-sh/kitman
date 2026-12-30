@@ -1,5 +1,5 @@
-import type { RunnerExecutionBackend } from '@kitman/core'
-import { redactCredentials } from '@kitman/core/redaction'
+import { redactSecretValues, type RunnerExecutionBackend } from '@kitman/core'
+import { redactCredentials, redactCredentialText } from '@kitman/core/redaction'
 import { resourcePool } from '@kitman/core/resource-class'
 import { availableParallelism, homedir, loadavg } from 'node:os'
 import * as Clock from 'effect/Clock'
@@ -93,6 +93,7 @@ import { parseSecretRefusals, secretRefusalLog, type SecretRegistry } from './se
 import {
   carriesLogin,
   requireSecretHosts,
+  requireSecretsInHeaders,
   stepSecretDirectory,
   runnerSecretOwner,
   secretReferences,
@@ -134,6 +135,29 @@ const reconnectDelay = '250 millis'
 
 /** How much of a blocked agent's screen its failure summary quotes. */
 const blockedScreenChars = 600
+
+/** The end of a screen's text, without its frame. Redacted before it is cut, as part of a Secret is not recognized. */
+const screenEnd = (screen: string, secrets: Readonly<Record<string, string>>) => {
+  const rows = redactCredentialText(redactSecretValues(Object.entries(secrets))(screen))
+    .split('\n')
+    .map(row => row.trimEnd().replaceAll(/\s{3,}/g, '  '))
+    .filter(row => !/^[\s─━═│┃║╭╮╰╯┌┐└┘├┤┬┴┼\-_=|]*$/.test(row))
+
+  const kept: string[] = []
+  let room = blockedScreenChars
+
+  for (const row of rows.toReversed()) {
+    if (row.length > room) {
+      if (room > 1) kept.unshift(`${row.slice(0, room - 1)}…`)
+      break
+    }
+
+    kept.unshift(row)
+    room -= row.length + 1
+  }
+
+  return kept.join('\n')
+}
 
 /** How many times an agent idle with no Output is told to submit before its Step fails; waking by itself restores them. */
 const idleReminders = 2
@@ -286,14 +310,25 @@ const stopTerminal = (call: Call, address: string, teardownDelayMs: number) =>
     yield* Effect.ignore(call(connection => connection.rm(address)))
   })
 
-/** Stops and removes every terminal labelled for `runnerId`: what a crash, or a connection that never came back, left. */
-export const removeRunnerTerminals = (connection: HerdrCoreConnection, runnerId: string, teardownDelayMs = 250) =>
-  Effect.flatMap(connection.list({ labels: { 'kitman.runner': runnerId }, all: true }), leftovers =>
+const removeLabelledTerminals = (
+  connection: HerdrCoreConnection,
+  labels: Readonly<Record<string, string>>,
+  teardownDelayMs: number
+) =>
+  Effect.flatMap(connection.list({ labels, all: true }), leftovers =>
     Effect.forEach(leftovers, ({ address }) => stopTerminal(request => request(connection), address, teardownDelayMs), {
       concurrency: 'unbounded',
       discard: true
     })
   )
+
+/** Stops and removes every terminal labelled for `runnerId`: what a crash, or a connection that never came back, left. */
+export const removeRunnerTerminals = (connection: HerdrCoreConnection, runnerId: string, teardownDelayMs = 250) =>
+  removeLabelledTerminals(connection, { 'kitman.runner': runnerId }, teardownDelayMs)
+
+/** Stops and removes the terminals of one attempt, which the process that ran it left as it crashed. */
+export const removeAttemptTerminals = (connection: HerdrCoreConnection, attemptId: string, teardownDelayMs = 250) =>
+  removeLabelledTerminals(connection, { 'kitman.attempt': attemptId }, teardownDelayMs)
 
 const until = (seen: SubscriptionRef.SubscriptionRef<Seen>, done: (seen: Seen) => boolean) =>
   SubscriptionRef.changes(seen).pipe(
@@ -769,6 +804,12 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     })
 
     if (reservedSecrets !== undefined) return failed('secret_name_reserved', reservedSecrets)
+
+    if (request.sandbox.backend !== 'host') {
+      const inHeaders = yield* Effect.result(requireSecretsInHeaders(secrets, request.launch.secretDestinations))
+
+      if (Result.isFailure(inHeaders)) return failed(inHeaders.failure.reason, inHeaders.failure.summary)
+    }
 
     // In a sandbox the agent holds references, which its proxy swaps for values on the way out.
     const referenced =
@@ -1305,11 +1346,12 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
             if (last.status === 'error') {
               yield* Effect.logWarning('agent_errored', { attempt: attempt.id, address, screen: shown })
+              const said = screenEnd(shown, secrets)
 
               return failed(
                 'harness_error',
                 `The Harness stopped in its error state before it submitted its Output.${
-                  shown === '' ? '' : ` Its screen ended: ${shown.slice(-blockedScreenChars)}`
+                  said === '' ? '' : ` Its screen ended: ${said}`
                 }`
               )
             }

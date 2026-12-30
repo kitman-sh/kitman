@@ -21,9 +21,11 @@ export const rawOperations = {
   retarget: { verb: 'threads.update', label: "changing a ChangeRequest's target branch" },
   enqueueMerge: { verb: 'threads.merge', label: 'adding a ChangeRequest to the merge queue' },
   isQueued: { verb: 'threads.merge', label: 'reading the merge queue' },
+  queueRemoval: { verb: 'threads.merge', label: 'reading why a ChangeRequest left the merge queue' },
   hasMergeQueue: { verb: 'threads.merge', label: 'reading whether a branch has a merge queue' },
   revert: { verb: 'threads.create', label: 'reverting a merged ChangeRequest' },
   isRebasing: { verb: 'threads.get', label: 'reading whether a ChangeRequest is being rebased' },
+  patchIds: { verb: 'threads.get', label: "reading the patch ids of a ChangeRequest's heads" },
   approveAt: { verb: 'threads.approve', label: 'approving a ChangeRequest at a commit' },
   anchorComments: { verb: 'threads.createComment', label: 'commenting on lines of a ChangeRequest' },
   approvals: { verb: 'threads.approve', label: 'reading approvals' },
@@ -59,11 +61,15 @@ interface RawTable {
   readonly enqueueMerge: (repo: RepoRef, target: QueueTarget) => Raw<void>
   /** A missing merge queue or train reads as not queued. */
   readonly isQueued: (repo: RepoRef, target: QueueTarget) => Raw<boolean>
+  /** The last time the merge queue let the ChangeRequest go; undefined when it never did. */
+  readonly queueRemoval: (repo: RepoRef, target: QueueTarget) => Raw<QueueRemoval | undefined>
   /** Whether ChangeRequests into `branch` land through a merge queue, or a GitLab project's merge trains. */
   readonly hasMergeQueue: (repo: RepoRef, branch: string) => Raw<boolean>
   /** Returns the revert commit. */
   readonly revert: (repo: RepoRef, number: string, sha: string) => Raw<string | undefined>
   readonly isRebasing: (repo: RepoRef, number: string) => Raw<boolean>
+  /** The patch id of each head the ChangeRequest has had, by commit; a head the forge gives none for is left out. */
+  readonly patchIds: (repo: RepoRef, number: string) => Raw<ReadonlyMap<string, string>>
   readonly rulesets: (repo: RepoRef) => Raw<readonly Ruleset[]>
   /** Returns the approval the forge recorded. */
   readonly approveAt: (repo: RepoRef, number: string, sha: string) => Raw<Approval | undefined>
@@ -139,6 +145,15 @@ export interface DraftTarget {
   readonly title: string
 }
 
+/** An entry that left the forge's merge queue. */
+export interface QueueRemoval {
+  /** The forge's own word for why, such as `failed_checks`, `merge_conflict`, `manual` or `merged`. */
+  readonly reason: string
+  readonly at: string
+  /** The commit the queue made and ran its checks on, where it got that far. */
+  readonly revision?: string
+}
+
 export interface QueueTarget {
   readonly number: string
   readonly nodeId?: string
@@ -199,6 +214,23 @@ const GitHubQueueNode = Schema.Struct({
   )
 })
 
+const GitHubQueueRemovalNode = Schema.Struct({
+  node: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      timelineItems: Schema.Struct({
+        nodes: Schema.Array(
+          Schema.Struct({
+            createdAt: Schema.String,
+            reason: Schema.NullOr(Schema.String),
+            beforeCommit: Schema.NullOr(Schema.Struct({ oid: Schema.String }))
+          })
+        )
+      })
+    })
+  )
+})
+
 const GitHubBranchQueue = Schema.Struct({
   repository: Schema.NullOr(
     Schema.Struct({ mergeQueue: Schema.optionalKey(Schema.NullOr(Schema.Struct({ id: Schema.String }))) })
@@ -236,6 +268,11 @@ const GitLabDiffRefs = Schema.Struct({
 })
 
 const GitLabRebasing = Schema.Struct({ rebase_in_progress: Schema.optionalKey(Schema.NullOr(Schema.Boolean)) })
+
+const GitLabVersion = Schema.Struct({
+  head_commit_sha: Schema.String,
+  patch_id_sha: Schema.optionalKey(Schema.NullOr(Schema.String))
+})
 
 const GitLabDiff = Schema.Struct({ old_path: Schema.String, new_path: Schema.String })
 
@@ -455,6 +492,30 @@ function githubTable(provider: ForgeProvider): Partial<RawTable> {
             : Effect.fail(unreadable(provider.forge, 'isQueued', false))
         )
       ),
+    queueRemoval: (_repo, target) =>
+      graphql(
+        'queueRemoval',
+        GitHubQueueRemovalNode,
+        'query($pullRequestId:ID!){node(id:$pullRequestId){... on PullRequest{id timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason beforeCommit{oid}}}}}}}',
+        { pullRequestId: target.nodeId }
+      ).pipe(
+        Effect.flatMap(({ node }) => {
+          if (node === null || node.id !== target.nodeId)
+            return Effect.fail(unreadable(provider.forge, 'queueRemoval', false))
+
+          const removal = node.timelineItems.nodes.at(-1)
+
+          return Effect.succeed(
+            removal === undefined
+              ? undefined
+              : {
+                  reason: removal.reason ?? 'unknown',
+                  at: removal.createdAt,
+                  ...(removal.beforeCommit === null ? undefined : { revision: removal.beforeCommit.oid })
+                }
+          )
+        })
+      ),
     hasMergeQueue: (repo, branch) =>
       graphql(
         'hasMergeQueue',
@@ -577,6 +638,20 @@ function gitlabTable(provider: ForgeProvider): Partial<RawTable> {
       read('isRebasing', GitLabRebasing, 'GET', mergeRequest(repo, number), {
         query: { include_rebase_in_progress: 'true' }
       }).pipe(Effect.map(found => found.rebase_in_progress === true)),
+    // GitLab lists the newest version first, and a head has several once its target branch changed.
+    patchIds: (repo, number) =>
+      list('patchIds', GitLabVersion, `${mergeRequest(repo, number)}/versions`, {}).pipe(
+        Effect.map(
+          versions =>
+            new Map(
+              versions
+                .toReversed()
+                .flatMap(({ head_commit_sha: head, patch_id_sha: patchId }) =>
+                  patchId === undefined || patchId === null ? [] : [[head.toLowerCase(), patchId] as const]
+                )
+            )
+        )
+      ),
     approveAt: (repo, number, sha) =>
       send('approveAt', 'POST', `${mergeRequest(repo, number)}/approve`, { body: { sha } }).pipe(Effect.as(undefined)),
     // GitLab has no review to batch them in, so each line gets its own diff discussion. A position names the file on
@@ -724,8 +799,10 @@ export function rawCalls(provider: ForgeProvider) {
     enqueueMerge: (repo: RepoRef, target: QueueTarget) => run('enqueueMerge', enqueue => enqueue(repo, target)),
     hasMergeQueue: (repo: RepoRef, branch: string) => run('hasMergeQueue', has => has(repo, branch)),
     isQueued: (repo: RepoRef, target: QueueTarget) => run('isQueued', isQueued => isQueued(repo, target)),
+    queueRemoval: (repo: RepoRef, target: QueueTarget) => run('queueRemoval', removal => removal(repo, target)),
     revert: (repo: RepoRef, number: string, sha: string) => run('revert', revert => revert(repo, number, sha)),
     isRebasing: (repo: RepoRef, number: string) => run('isRebasing', isRebasing => isRebasing(repo, number)),
+    patchIds: (repo: RepoRef, number: string) => run('patchIds', patchIds => patchIds(repo, number)),
     rulesets: (repo: RepoRef) => run('rulesets', rulesets => rulesets(repo)),
     approveAt: (repo: RepoRef, number: string, sha: string) => run('approveAt', approve => approve(repo, number, sha)),
     approvals: (repo: RepoRef, number: string) => run('approvals', approvals => approvals(repo, number)),

@@ -25,7 +25,7 @@ import { loopSteps } from '@kitman/core/run-steps'
 import type { RunKitPin } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
-import { kits, kitVersions, type runs } from '@kitman/db'
+import { kits, kitVersions, runs } from '@kitman/db'
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -278,6 +278,58 @@ export const resolveProgramLoop = (
   Effect.map(loopListings(db, input), listings =>
     resolveLayered(input.loop, listings, input.below === undefined ? {} : { below: input.below })
   )
+
+/**
+ * The Loop a Child Run of `parentRunId` runs: as `resolveProgramLoop` finds it, else as the Kit version the parent
+ * started on declares it, which a Kit update may have renamed or removed since. A Kit removed since starts nothing more,
+ * and a Team's Kit reaches no other Team.
+ */
+export const resolveChildLoop = (
+  db: Reader,
+  input: LoopScope & { readonly loop: string; readonly parentRunId: string }
+) =>
+  Effect.gen(function* () {
+    const current = yield* resolveProgramLoop(db, input)
+
+    if (current !== undefined) return current
+
+    const [pinned] = yield* db
+      .select({
+        teamId: runs.teamId,
+        layer: runs.loopLayer,
+        versionId: kitVersions.id,
+        digest: kitVersions.bundleDigest,
+        manifest: sql<JsonValue | null>`jsonb_path_query_first(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop)', jsonb_build_object('loop', ${input.loop}::text))`,
+        deployedAt: kitVersions.deployedAt
+      })
+      .from(runs)
+      .innerJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
+      .where(
+        and(
+          eq(runs.id, input.parentRunId),
+          eq(runs.workspaceId, input.workspaceId),
+          inArray(kitVersions.status, ['current', 'superseded'])
+        )
+      )
+      .limit(1)
+
+    if (pinned === undefined || pinned.layer === null) return undefined
+
+    if (pinned.layer === 'team' && pinned.teamId !== (input.teamId ?? null)) return undefined
+
+    if (pinned.manifest === null) return undefined
+
+    return {
+      layer: pinned.layer,
+      entry: {
+        id: input.loop,
+        digest: pinned.digest,
+        manifest: pinned.manifest,
+        publishedAt: pinned.deployedAt,
+        kitVersion: { id: pinned.versionId }
+      } satisfies LoopListing
+    }
+  })
 
 /** The Loop a dev version declares, which only the person who built it may run. */
 export const devLoop = (
@@ -686,15 +738,6 @@ export const programLoopDetail = (db: Reader, input: LoopScope & { readonly loop
     } satisfies NonNullable<LoopDetail['resolved']>
   })
 
-/** A Kit version's declaration of this Loop, from its declarations. */
-const declaredLoop = (declared: JsonValue | undefined, loopId: string) => {
-  const declarations = RuntimeType.isJsonObject(declared) ? declared.loops : undefined
-
-  return (Array.isArray(declarations) ? declarations : []).find(
-    manifest => RuntimeType.isJsonObject(manifest) && manifest.id === loopId
-  )
-}
-
 /**
  * The manifest a Run was admitted with: its Kit version's declaration of its Loop. Postgres picks the Loop out, so
  * the rest of the Kit's declarations stay in the database.
@@ -714,23 +757,31 @@ export const runManifest = (db: Reader, run: typeof runs.$inferSelect) =>
     return declared?.manifest ?? undefined
   })
 
-/** runManifest for many Runs, reading each Kit version they share once. */
+/**
+ * runManifest for many Runs, reading each Kit version they share once, and without the Loops' outlines, which are most
+ * of a Kit's megabytes.
+ */
 export const runManifests = (db: Reader, rows: readonly (typeof runs.$inferSelect)[]) =>
   Effect.gen(function* () {
     const versionIds = [...new Set(rows.flatMap(run => (run.kitVersionId === null ? [] : [run.kitVersionId])))]
+
+    const loopIds = [...new Set(rows.map(run => run.loopId))]
 
     const declared =
       versionIds.length === 0
         ? []
         : yield* db
-            .select({ id: kitVersions.id, declarations: kitVersions.declarationsJson })
+            .select({
+              id: kitVersions.id,
+              loops: sql<JsonObject>`(select coalesce(jsonb_object_agg(picked.id, picked.manifest), '{}'::jsonb) from (select distinct on (loop.value ->> 'id') loop.value ->> 'id' as id, loop.value - 'outline' as manifest from jsonb_path_query(${kitVersions.declarationsJson}, '$.loops[*] ? (@.type() == "object")') with ordinality as loop(value, place) where ${inArray(sql`loop.value ->> 'id'`, loopIds)} order by loop.value ->> 'id', loop.place) as picked)`
+            })
             .from(kitVersions)
             .where(inArray(kitVersions.id, versionIds))
 
-    const byVersion = new Map(declared.map(version => [version.id, version.declarations]))
+    const loopsOf = new Map(declared.map(version => [version.id, new Map(Object.entries(version.loops))]))
 
     return (run: typeof runs.$inferSelect) =>
-      run.kitVersionId === null ? undefined : declaredLoop(byVersion.get(run.kitVersionId), run.loopId)
+      run.kitVersionId === null ? undefined : loopsOf.get(run.kitVersionId)?.get(run.loopId)
   })
 
 export const declaredNetwork = (manifest: JsonValue | undefined) =>

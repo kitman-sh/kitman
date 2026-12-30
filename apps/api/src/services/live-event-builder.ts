@@ -14,6 +14,8 @@ type TaskEventOperation = NonNullable<Parameters<typeof taskLiveEvent>[0]['event
 export function strictEventKindForType(type: string): LiveEventPayload['kind'] | undefined {
   if (type.includes('task.dependency')) return 'task_dependency'
 
+  if (type.includes('.change_request.')) return 'change_request'
+
   if (
     type.includes('task.thread_entry') ||
     type.includes('task.question') ||
@@ -397,6 +399,12 @@ function normalizeAdvertisedPayload(input: {
         ...optional('summary'),
         ...(RuntimeType.isNumber(input.data.evidenceCount) ? { evidenceCount: input.data.evidenceCount } : undefined)
       }
+    }
+
+    case 'change_request': {
+      const changeRequestId = field('changeRequestId')
+
+      return changeRequestId === undefined ? input.data : { ...base, changeRequestId }
     }
 
     default:

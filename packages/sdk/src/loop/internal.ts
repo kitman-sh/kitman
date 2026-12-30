@@ -30,6 +30,7 @@ export {
   noteInBranches,
   type OtherEvent,
   type QuestionLaunch,
+  type ProfileLaunch,
   type ResolveLaunch,
   ScriptedToLose,
   type StoppedLaunch,
@@ -43,6 +44,8 @@ export {
 } from './steps'
 
 export { conversationDeferred, OpenConversationStep } from './converse'
+
+export { fitActivity } from './fit-activity'
 
 export { definedSteps, outsideVisits, stepDefinedTwice, stepManifests } from './step'
 
@@ -78,6 +81,8 @@ export { firstDeferred } from './first'
 export { versionsDeferred } from './versions'
 
 export { measureDeferred } from './measure'
+
+export { profileDeferred } from './profile'
 
 export { resolveDeferred } from './resolve'
 

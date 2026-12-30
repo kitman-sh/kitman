@@ -1,10 +1,13 @@
 import { currentDate } from '@kitman/core/time'
 import {
+  auditedThroughAgent,
   createId,
   findForbiddenProposalPayloadPath,
   isKitMarketplaceProposalTargetType,
   MissionProposalDiff,
   type ActorType,
+  type DecisionThroughAgent,
+  type PersonsDecision,
   type Proposal,
   type ProposalApplicationAction,
   type ProposalApprovalPolicy,
@@ -37,7 +40,7 @@ import {
   visionMembers,
   visions
 } from '@kitman/db'
-import { recordMissionAcceptedIn } from '@kitman/application'
+import { catalogMeasuresIn, recordMissionAcceptedIn } from '@kitman/application'
 import { readableMission, readableTeam, readableVision } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
@@ -47,12 +50,13 @@ import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { Notifications, TaskCommands } from '@kitman/tasks/application'
 import { announceSettings } from '@kitman/tasks/infrastructure'
-import { MissionId, TeamId, UserId } from '@kitman/tasks/domain'
+import { allCatalogMeasures, MissionId, TeamId, UserId } from '@kitman/tasks/domain'
 import { taskActor, teamReaderOf, type ActorContext } from '../auth/actor-context'
+import { personDeciding } from '../auth/person-deciding'
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import { recordAuditEvent, type AuditAction } from './audit.service'
-import { proposalActionAuthority } from './proposal-action-authority'
+import { missionDecidedByPerson, proposalActionAuthority } from './proposal-action-authority'
 import { nobodyElseCanApprove } from './proposal-sole-approver'
 import { readableMissionProposal } from './mission-proposal-visibility'
 import { requireTeamContentAccessForActor, WorkspaceAccessService, teamContent } from './workspace-access.service'
@@ -99,7 +103,8 @@ interface ProposalCheckInput {
   readonly details?: ProposalSafeMetadata
 }
 
-export interface ProposalApplicationInput {
+/** `personsWords` is read for a mission Proposal only: what the person said to their own agent that decided it. */
+export interface ProposalApplicationInput extends PersonsDecision {
   readonly revisionId: string
   readonly targetVersionBefore?: string
   readonly targetVersionAfter?: string
@@ -198,12 +203,13 @@ export interface ProposalServiceValue {
   ) => Effect.Effect<ProposalCheck, Error>
   /**
    * Approving a Task Proposal files its Task in `teamId`. `revisionId` names the revision the person reviewed, refused
-   * once a newer one exists; a mission Proposal requires it.
+   * once a newer one exists; a mission Proposal requires it. `personsWords` is what the person said to their own agent
+   * that decided a mission Proposal.
    */
   readonly approve: (
     actor: ActorContext,
     proposalId: string,
-    decision?: { readonly teamId?: string; readonly revisionId?: string }
+    decision?: PersonsDecision & { readonly teamId?: string; readonly revisionId?: string }
   ) => Effect.Effect<Proposal, Error>
   readonly reject: (
     actor: ActorContext,
@@ -375,6 +381,18 @@ function authorityActionForApplication(action: ProposalApplicationAction): 'appl
   if (action === 'reverted') return 'revert'
 
   return 'reject'
+}
+
+/** Who the audit log says acted on a Proposal: the actor, or the person through their own agent. */
+const auditedDecision = (actor: ActorContext, proposal: ProposalRow, through: DecisionThroughAgent | undefined) => {
+  if (through === undefined) return { actor, metadata: {} }
+
+  const { metadata, ...agent } = auditedThroughAgent(through, {
+    title: proposal.title,
+    ...(proposal.targetId === null ? undefined : { visionId: proposal.targetId })
+  })
+
+  return { actor: agent, metadata }
 }
 
 /** What a mission Proposal records as its policy; no auto-approval or Team rule decides one. */
@@ -677,17 +695,26 @@ export const ProposalServiceLive = Layer.effect(
         return yield* workspaceAccess.requireWorkspaceMember(actor, row.workspaceId)
       })
 
+    /** Refuses an actor who may not act on the Proposal; answers with the agent a person decided it through, if any. */
     const assertActorMayAct = (
       actor: ActorContext,
       row: ProposalRow,
       action: 'approve' | 'reject' | 'apply' | 'revert',
-      filingTeamId?: string
+      decision: PersonsDecision & { readonly teamId?: string }
     ) =>
       Effect.gen(function* () {
         const access = yield* requireProposalAccess(actor, row)
 
+        const deciding =
+          row.targetType === 'mission' && action !== 'revert'
+            ? yield* personDeciding(actor, decision.personsWords, new BadRequestError(missionDecidedByPerson))
+            : undefined
+
         const authority = proposalActionAuthority({
-          actor,
+          actor:
+            deciding === undefined
+              ? actor
+              : { actorType: 'human', actorId: deciding.personId, userId: deciding.personId },
           ...(access.workspaceRole === undefined ? undefined : { workspaceRole: access.workspaceRole }),
           action,
           status: row.status,
@@ -696,11 +723,17 @@ export const ProposalServiceLive = Layer.effect(
           proposedByActorId: row.proposedByActorId,
           delegatedByUserId: row.delegatedByUserId,
           targetType: row.targetType,
-          nobodyElseCanApprove: yield* nobodyElseCanApprove(db, row, filingTeamId),
+          nobodyElseCanApprove: yield* nobodyElseCanApprove(
+            db,
+            row,
+            row.targetType === 'task' ? decision.teamId : undefined
+          ),
           visionOwnerId: row.targetType === 'mission' ? (yield* visionDeciding(db, row)).ownerId : null
         })
 
         if (!authority.available) return yield* new BadRequestError(authority.reason)
+
+        return deciding?.through
       })
 
     const requireCreateAccess = (actor: ActorContext, input: ProposalCreateInput) =>
@@ -773,7 +806,8 @@ export const ProposalServiceLive = Layer.effect(
       proposal: ProposalRow,
       action: ProposalApplicationAction,
       input: ProposalApplicationInput,
-      now: Date
+      now: Date,
+      through: DecisionThroughAgent | undefined
     ) =>
       Effect.gen(function* () {
         const expectedStatus = expectedStatusForApplication(action)
@@ -815,13 +849,15 @@ export const ProposalServiceLive = Layer.effect(
           .returning()
 
         if (!application) return yield* Effect.die(new Error('ProposalApplication insert did not return a row'))
+        const audited = auditedDecision(actor, proposal, through)
+
         yield* recordAuditEvent(database, {
-          actor,
+          actor: audited.actor,
           workspaceId: proposal.workspaceId,
           action: auditActionForApplication(action),
           entityType: 'proposal',
           entityId: proposal.id,
-          metadata: { revisionId: input.revisionId, applicationId: application.id }
+          metadata: { ...audited.metadata, revisionId: input.revisionId, applicationId: application.id }
         })
 
         return application
@@ -879,18 +915,18 @@ export const ProposalServiceLive = Layer.effect(
         return { ...toApplication(application), missionId: proposal.missionId }
       })
 
-    /** The person who approved a mission Proposal, who leads the Mission it creates. */
+    /** The person who approved a mission Proposal, themselves or through their own agent; they lead its Mission. */
     const missionApprover = (proposal: ProposalRow) =>
       Effect.gen(function* () {
         const [approval] = yield* db
-          .select({ actorId: auditEvents.actorId })
+          .select({ actorId: auditEvents.actorId, delegatedByUserId: auditEvents.delegatedByUserId })
           .from(auditEvents)
           .where(
             and(
               eq(auditEvents.entityType, 'proposal'),
               eq(auditEvents.entityId, proposal.id),
               eq(auditEvents.action, 'proposal_approved'),
-              eq(auditEvents.actorType, 'human')
+              inArray(auditEvents.actorType, ['human', 'delegated_agent'])
             )
           )
           .orderBy(desc(auditEvents.createdAt), desc(auditEvents.id))
@@ -898,7 +934,7 @@ export const ProposalServiceLive = Layer.effect(
 
         if (!approval) return yield* new ConflictError('The mission Proposal has no recorded approver')
 
-        return approval.actorId
+        return approval.delegatedByUserId ?? approval.actorId
       })
 
     /**
@@ -908,14 +944,12 @@ export const ProposalServiceLive = Layer.effect(
     const applyMission = (actor: ActorContext, proposal: ProposalRow, input: ProposalApplicationInput) =>
       Effect.gen(function* () {
         if (proposal.status === 'applied') {
-          yield* assertActorMayAct(actor, { ...proposal, status: 'approved' }, 'apply')
+          yield* assertActorMayAct(actor, { ...proposal, status: 'approved' }, 'apply', input)
 
           return yield* recordedMissionApplication(proposal)
         }
 
-        yield* assertActorMayAct(actor, proposal, 'apply')
-
-        if (actor.actorType !== 'human') return yield* new BadRequestError('Only a person applies a mission Proposal.')
+        const through = yield* assertActorMayAct(actor, proposal, 'apply', input)
         const revision = yield* findRevision(proposal.id, input.revisionId)
 
         if (revision.revisionNumber !== (yield* latestRevisionNumber(db, proposal.id)))
@@ -928,7 +962,7 @@ export const ProposalServiceLive = Layer.effect(
         return yield* db
           .transaction(tx =>
             Effect.gen(function* () {
-              const application = yield* recordApplication(tx, actor, proposal, 'applied', input, now)
+              const application = yield* recordApplication(tx, actor, proposal, 'applied', input, now, through)
               const missionId = createId()
 
               yield* tx.insert(missions).values({
@@ -958,6 +992,14 @@ export const ProposalServiceLive = Layer.effect(
                     .insert(missionMembers)
                     .values(readers.map(reader => ({ missionId, userId: reader.userId, createdAt: now })))
               }
+
+              yield* catalogMeasuresIn(tx, catalog =>
+                catalog.recompute([{ kind: 'mission', missionId, visionId: vision.id }], {
+                  key: `mission:${missionId}:accepted`,
+                  at: now,
+                  measures: allCatalogMeasures
+                })
+              ).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
 
               yield* tx.update(proposals).set({ missionId }).where(eq(proposals.id, proposal.id))
               yield* announceSettings(tx, {
@@ -1013,7 +1055,7 @@ export const ProposalServiceLive = Layer.effect(
       Effect.gen(function* () {
         const proposal = yield* findProposal(proposalId)
         const authorityAction = authorityActionForApplication(action)
-        yield* assertActorMayAct(actor, proposal, authorityAction)
+        const through = yield* assertActorMayAct(actor, proposal, authorityAction, input)
 
         if (action === 'rejected') yield* requireCurrentRevision(proposalId, input.revisionId)
         else yield* findRevision(proposalId, input.revisionId)
@@ -1021,7 +1063,10 @@ export const ProposalServiceLive = Layer.effect(
         if (action === 'reverted' && input.revertOfApplicationId === undefined)
           return yield* new BadRequestError('Proposal revert requires revertOfApplicationId')
         const now = yield* currentDate
-        const application = yield* db.transaction(tx => recordApplication(tx, actor, proposal, action, input, now))
+
+        const application = yield* db.transaction(tx =>
+          recordApplication(tx, actor, proposal, action, input, now, through)
+        )
 
         return toApplication(application)
       })
@@ -1269,12 +1314,7 @@ export const ProposalServiceLive = Layer.effect(
       approve: (actor, proposalId, decision = {}) =>
         Effect.gen(function* () {
           const proposal = yield* findProposal(proposalId)
-          yield* assertActorMayAct(
-            actor,
-            proposal,
-            'approve',
-            proposal.targetType === 'task' ? decision.teamId : undefined
-          )
+          const through = yield* assertActorMayAct(actor, proposal, 'approve', decision)
 
           if (proposal.targetType === 'task' && decision.teamId === undefined)
             return yield* new BadRequestError('Choose the Team the Task goes to')
@@ -1318,12 +1358,11 @@ export const ProposalServiceLive = Layer.effect(
 
               yield* resolveDecision(proposal.id)
               yield* recordAuditEvent(tx, {
-                actor,
+                ...auditedDecision(actor, proposal, through),
                 workspaceId: proposal.workspaceId,
                 action: 'proposal_approved',
                 entityType: 'proposal',
-                entityId: proposal.id,
-                metadata: {}
+                entityId: proposal.id
               })
 
               return approved

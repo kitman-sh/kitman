@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
+import { NetworkHostRefusal, PrivateNetworkHost } from './network-host'
 import { PolicyLevels } from './policy'
 import type { JsonValue } from './runtime-type'
 import * as RuntimeType from './runtime-type'
@@ -43,11 +44,23 @@ export const AgentEvent = Schema.Union([
     host: Schema.String.check(Schema.isMaxLength(300)),
     reason: Schema.String.check(Schema.isMaxLength(500))
   }),
+  /** Egress refused connections to `host`; one entry stands for all of them. */
+  Schema.Struct({
+    kind: Schema.Literal('network_host_refused'),
+    host: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
+    reason: NetworkHostRefusal
+  }),
   /** Web search is blocked at `level`, and the Harness has none of its own to switch off. */
   Schema.Struct({
     kind: Schema.Literal('no_web_search'),
     harness: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
     level: Schema.Literals(PolicyLevels)
+  }),
+  /** `sandbox` has no Egress, so the agent reaches none of the repository's private `hosts`. */
+  Schema.Struct({
+    kind: Schema.Literal('private_hosts_ignored'),
+    sandbox: Schema.Literals(['srt', 'docker']),
+    hosts: Schema.Array(PrivateNetworkHost)
   }),
   /** What the Harness said of the error that stopped it, from its session and its own log. */
   Schema.Struct({ kind: Schema.Literal('harness_error'), text: Text }),

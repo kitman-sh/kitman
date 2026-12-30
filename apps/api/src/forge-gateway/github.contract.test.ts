@@ -633,6 +633,64 @@ describe('GitHub raw calls the forges gateway makes', () => {
     })
   )
 
+  it.effect('names the permission GitHub says the connection lacks when it refuses a rerun, and only then', () =>
+    Effect.gen(function* () {
+      const rerunAnswered = (message: string, headers: Record<string, string> = {}) => {
+        const refusal = documented('POST', `${api}/actions/runs/901/rerun-failed-jobs`, 403, { message })
+
+        return client(fixtures, [
+          ...recorded('github', 'pull-update').map(exchange => ({
+            ...exchange,
+            request: { method: 'GET', url: `${api}/pulls/136` }
+          })),
+          documented('GET', `${api}/commits/${head}/check-runs`, 200, {
+            total_count: 1,
+            check_runs: [
+              {
+                id: 12,
+                name: 'test',
+                head_sha: head,
+                status: 'completed',
+                conclusion: 'failure',
+                html_url: 'https://github.com/forges-fixtures/forges-fixtures/actions/runs/901/job/12'
+              }
+            ]
+          }),
+          documented('GET', `${api}/commits/${head}/status`, 200, { state: 'pending', statuses: [] }),
+          { ...refusal, response: { ...refusal.response, headers } }
+        ]).client.rerunFailed('136', head)
+      }
+
+      const needsActions = { 'x-accepted-github-permissions': 'actions=write' }
+
+      expect(yield* Effect.flip(rerunAnswered('Resource not accessible by integration', needsActions))).toMatchObject({
+        code: 'GITHUB_HTTP_403',
+        message: expect.stringContaining("Kitman's connection lacks the permission actions=write")
+      })
+
+      expect(
+        yield* Effect.flip(
+          rerunAnswered('Must have admin rights', { 'x-accepted-oauth-scopes': 'repo', 'x-oauth-scopes': 'read:user' })
+        )
+      ).toMatchObject({
+        code: 'GITHUB_HTTP_403',
+        message: expect.stringContaining("Kitman's connection lacks the scope repo")
+      })
+
+      const running = yield* Effect.flip(rerunAnswered('This workflow is already running', needsActions))
+
+      expect(running).toMatchObject({ code: 'GITHUB_RUN_IN_PROGRESS' })
+      expect(running.message).not.toContain('permission')
+
+      // GitHub answers a used-up budget with 403 too, which passes on its own.
+      expect(
+        yield* Effect.flip(
+          rerunAnswered('API rate limit exceeded', { 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '0' })
+        )
+      ).toMatchObject({ code: 'GITHUB_HTTP_429' })
+    })
+  )
+
   it.effect('fast-forwards a branch without forcing it', () =>
     Effect.gen(function* () {
       const { client: github, sent } = client(fixtures, [

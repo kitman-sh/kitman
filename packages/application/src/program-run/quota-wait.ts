@@ -166,7 +166,8 @@ export const launchableAt = (
     readonly runId: string
     readonly repoBindingId: string | null
     readonly checkout: LoopCheckout | null
-    readonly launch: StepChoices & Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange' | 'surfaces'>
+    readonly launch: StepChoices &
+      Pick<ProgramStepLaunch, 'sandbox' | 'untrustedEvidence' | 'applyChange' | 'surfaces' | 'finishedWork'>
   },
   reportedBy: string,
   now: Date
@@ -212,12 +213,13 @@ export const launchableAt = (
     const launches = choices.map(choice => {
       const offering = claimantsOf(counted, run, {
         kind: 'agent_step',
-        harnesses: [choice.harness ?? null],
+        choices: [choice],
         sandbox: step.launch.sandbox ?? null,
         projectPlatform,
         capabilities: agentStepCapabilities({
           appliesChange: step.launch.applyChange !== undefined,
           usesSurfaces: step.launch.surfaces !== undefined,
+          finishedWork: step.launch.finishedWork === true,
           inRepository: step.repoBindingId !== null
         })
       })

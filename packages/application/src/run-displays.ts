@@ -38,7 +38,14 @@ import type { Transaction } from './program-journal'
 import type { ProgramRunStore } from './program-run.store'
 import { questionFromRow, runFromRow } from './run.service'
 import { firstPassedOver, placedStepChoices } from './program-run/quota-wait'
-import { attemptRanAgent, currentRunsBelow, inRunsBelow, reportsUnsettled, unstartedJudge } from './runs-below'
+import {
+  attemptRanAgent,
+  currentRunsBelow,
+  failedCheck,
+  inRunsBelow,
+  reportsUnsettled,
+  unstartedJudge
+} from './runs-below'
 import { attachedToWorkspace } from './runner-eligibility'
 import { ownDisplayKind, programClaimed } from './run-display-record'
 import { eligiblePresences, onlineRunnersIn, onlineRunnersOf, runnerPresencesIn, servesRun } from './runner-fit'
@@ -554,7 +561,7 @@ const isResumable = (run: Run, refused: ReadonlySet<string>) =>
   (run.status === 'failed' ? !refused.has(run.id) : run.pausedAt !== undefined && working.includes(run.status))
 
 /**
- * How each of these Runs shows (ADR-0072, ADR-0117), read for them all at once. Each read covers only the Runs in a
+ * How each of these Runs shows (ADR-0072, ADR-0144), read for them all at once. Each read covers only the Runs in a
  * status whose display uses it, as `runDisplay` decides.
  */
 export const runDisplaysWithSlots = (
@@ -614,7 +621,7 @@ export const runDisplaysWithSlots = (
           db
             .select({ runId: runVerifications.runId, step: runVerifications.step })
             .from(runVerifications)
-            .where(and(inArray(runVerifications.runId, [...ids]), eq(runVerifications.status, 'failed')))
+            .where(and(inArray(runVerifications.runId, [...ids]), failedCheck))
             .orderBy(asc(runVerifications.createdAt))
         ),
         waiting: store.waitingOf(

@@ -20,6 +20,7 @@ import {
   pageSections,
   integrationBranch,
   claimOffers,
+  blockersInBase,
   liveBranches,
   branchPipeline,
   mergeQueue,
@@ -47,6 +48,7 @@ import {
   pmConversationGrounds,
   recordProposalRound,
   withdrawMissionProposal,
+  withdrawQuestion,
   startGate,
   activateMission,
   parkTask,
@@ -57,6 +59,7 @@ import {
   confirmKitmanBug,
   blockOnFeedback,
   unparkTasks,
+  landingGrounds,
   stopIdleRun,
   proposeLesson,
   releaseBacklog,
@@ -64,6 +67,7 @@ import {
   releaseMissionPm,
   runFileRoom,
   recoverRun,
+  runArtifact,
   runResult,
   startRun,
   note,
@@ -86,6 +90,7 @@ import {
   proposal,
   taskCriteria,
   taskSplit,
+  pmStanding,
   transcripts,
   writeBack
 } from './index'
@@ -196,6 +201,8 @@ export const hostStepsLoop = defineLoop({
         criteria: yield* taskCriteria('criteria'),
         room: yield* runFileRoom('room'),
         split: yield* taskSplit('split'),
+        pmStood: yield* pmStanding('pm-standing'),
+        blockers: yield* blockersInBase('blockers', {}),
         missionProposal: yield* proposal('proposal', 'proposal-1', 1),
         events: yield* nextEvents('events', { types: ['task.state_changed'], after: 0 }),
         missions: yield* listMissions('missions', { visionId: 'vision' }),
@@ -239,6 +246,12 @@ export const hostStepsLoop = defineLoop({
           runId: 'idle',
           reason: 'Nothing moves it'
         }),
+        landing: yield* landingGrounds('landing', {
+          missionId: 'mission',
+          taskId: 'task',
+          changeRequestId: 'change-request',
+          blocker: 'blocker'
+        }),
         lesson: yield* proposeLesson('lesson', {
           missionId: 'mission',
           about: 'mission',
@@ -275,6 +288,7 @@ export const hostStepsLoop = defineLoop({
           recommended: 'Yes',
           recommendationReason: 'It is ready'
         }),
+        questionWithdrawn: yield* withdrawQuestion('question-withdrawn', 'test-question/asked'),
         measured: yield* recordMeasure('measured', { visionId: 'vision', measureId: 'measure', value: 42 }),
         child: yield* Effect.gen(function* () {
           const child = yield* startChild('child', { id: 'build' }, {})
@@ -289,7 +303,11 @@ export const hostStepsLoop = defineLoop({
         started: yield* Effect.gen(function* () {
           const started = yield* startRun('start-run', { id: 'plan' }, {})
 
-          return { started, result: yield* runResult('run-result', started.runId) }
+          return {
+            started,
+            result: yield* runResult('run-result', started.runId),
+            artifact: yield* runArtifact('run-artifact', { runId: started.runId, kind: 'plan' })
+          }
         })
       }
     })

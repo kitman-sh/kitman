@@ -185,7 +185,9 @@ const entryText = (limit: number) => {
     when 'file' then concat(${event} ->> 'change', ' ', ${event} ->> 'path')
     when 'lifecycle' then ${event} ->> 'state'
     when 'secret_refused' then concat(${event} ->> 'host', ': ', ${event} ->> 'reason')
+    when 'network_host_refused' then concat('refused ', ${event} ->> 'host', ': ', ${event} ->> 'reason')
     when 'no_web_search' then concat('web search blocked at ', ${event} ->> 'level')
+    when 'private_hosts_ignored' then concat('private hosts ignored by ', ${event} ->> 'sandbox')
     end, ''), ${limit})`
 }
 
@@ -371,31 +373,37 @@ export const settledRunTranscripts = (
 
 const entryLimit = 200
 
+/** How many rows a query finds before its limit, on each row it returns. */
+export const countBeforeLimit = sql<number>`count(*) over ()`.mapWith(Number)
+
 const textLimit = 2_000
 
 const newestEntryText = (event: AgentEvent) =>
   ('text' in event ? event.text : event.kind === 'tool_result' ? event.output : '').slice(0, textLimit)
 
-/** A Run's newest Transcript entries, oldest first; only for a reader its repositories admit. */
+/** A Run's newest Transcript entries, newest first, and how many it has; only for a reader its repositories admit. */
 export const transcriptOf = (db: Transaction, runId: string) =>
   Effect.map(
     db
       .select({
         stepAttemptId: transcriptEntries.stepAttemptId,
         sequence: transcriptEntries.sequence,
-        event: transcriptEntries.eventJson
+        event: transcriptEntries.eventJson,
+        total: countBeforeLimit
       })
       .from(transcriptEntries)
       .where(eq(transcriptEntries.runId, runId))
       .orderBy(desc(transcriptEntries.createdAt), desc(transcriptEntries.sequence))
       .limit(entryLimit),
-    entries =>
-      entries.toReversed().map(entry => ({
+    entries => ({
+      total: entries[0]?.total ?? 0,
+      entries: entries.map(entry => ({
         stepAttemptId: entry.stepAttemptId,
         sequence: entry.sequence,
         kind: entry.event.kind,
         text: newestEntryText(entry.event)
       }))
+    })
   )
 
 /** The person a Run acts for: who started it, or for a scheduled Run the creator of the Schedule version that fired. */

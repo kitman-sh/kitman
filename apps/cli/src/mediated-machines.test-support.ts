@@ -1,3 +1,4 @@
+import { createSocket } from 'node:dgram'
 import { closedNetwork } from '@kitman/agent-runtime/environment/engine-http'
 import { EngineConnectionFailed, requestEngine } from '@kitman/agent-runtime/environment/engine-request'
 import * as Effect from 'effect/Effect'
@@ -93,9 +94,13 @@ export const mediatedMachines = (socket: string) => {
     /** A running machine's memory, disks and processes, as a file `restore` takes. */
     checkpoint: (name: string) => send('POST', `/${name}/checkpoint`),
     decisions: (name: string) => Effect.map(ask(Decisions, 'GET', `/${name}/mediation-events`), ({ events }) => events),
-    /** What a shell script prints in a machine; it fails unless it exits with 0. */
-    shell: (name: string, script: string) =>
-      ask(Executed, 'POST', `/${name}/exec`, { command: ['sh', '-c', script], autoStart: false }).pipe(
+    /** What a shell script prints in a machine, as its image's user or another; it fails unless it exits with 0. */
+    shell: (name: string, script: string, user?: string) =>
+      ask(Executed, 'POST', `/${name}/exec`, {
+        command: ['sh', '-c', script],
+        autoStart: false,
+        ...(user === undefined ? undefined : { user })
+      }).pipe(
         Effect.filterOrFail(
           ({ exitCode }) => exitCode === 0,
           ({ exitCode, stderr }) => new CliError({ message: `${script} exited with ${exitCode}: ${stderr}` })
@@ -104,3 +109,18 @@ export const mediatedMachines = (socket: string) => {
       )
   }
 }
+
+/** A UDP port of this machine, and what arrives there. */
+export const udpListener = Effect.gen(function* () {
+  const received: string[] = []
+  const socket = createSocket('udp4', message => received.push(message.toString('utf8')))
+
+  yield* Effect.acquireRelease(
+    Effect.callback<void>(resume => {
+      socket.bind(0, '127.0.0.1', () => resume(Effect.void))
+    }),
+    () => Effect.sync(() => socket.close())
+  )
+
+  return { port: socket.address().port, received }
+})

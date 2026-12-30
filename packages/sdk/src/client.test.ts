@@ -210,6 +210,42 @@ describe('KitmanClient', () => {
     })
   )
 
+  it.effect("sends the person's words with a decision made through their agent, and no body without them", () =>
+    Effect.gen(function* () {
+      const requests: (readonly [string, string | null])[] = []
+
+      const fetchImpl = testFetch(request =>
+        Effect.gen(function* () {
+          const body = yield* Effect.promise(() => request.text())
+          requests.push([`${request.method} ${new URL(request.url).pathname}`, body === '' ? null : body])
+
+          return Response.json({})
+        })
+      )
+
+      const client = new KitmanEffectClient({ baseUrl: 'https://api.kitman.test', fetch: fetchImpl })
+      const decided = { personsWords: 'Do it for me' }
+
+      yield* client.stopVisionPm('ws', 'vision', decided)
+      yield* client.stopMissionPm('ws', 'mission', decided)
+      yield* client.requestVisionPmProposals('ws', 'vision', decided)
+      yield* client.deleteVisionMeasure('ws', 'vision', 'measure', decided)
+      yield* client.revokeMissionDeliveryGrant('ws', 'mission', decided)
+      yield* client.stopVisionPm('ws', 'vision')
+
+      const words = '{"personsWords":"Do it for me"}'
+
+      assert.deepEqual(requests, [
+        ['DELETE /v1/workspaces/ws/visions/vision/pm', words],
+        ['DELETE /v1/workspaces/ws/missions/mission/pm', words],
+        ['POST /v1/workspaces/ws/visions/vision/pm/shape', words],
+        ['DELETE /v1/workspaces/ws/visions/vision/measures/measure', words],
+        ['DELETE /v1/workspaces/ws/missions/mission/delivery-grant', words],
+        ['DELETE /v1/workspaces/ws/visions/vision/pm', null]
+      ])
+    })
+  )
+
   it.effect('passes follow pagination options through the flat SDK and following namespace', () =>
     Effect.gen(function* () {
       const requests: string[] = []

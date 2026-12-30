@@ -100,10 +100,16 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       bundle: (digest: string) => authorized(client.Bundle({ digest })),
       settledRuns: (runIds: readonly string[]) => authorized(client.SettledRuns({ runIds })),
       settledRunStates: (runIds: readonly string[]) => authorized(client.SettledRunStates({ runIds })),
+      workUnitHolds: (workUnitIds: readonly string[]) => authorized(client.WorkUnitHolds({ workUnitIds })),
       reportSteer: (input: Parameters<typeof client.ReportSteer>[0]) => authorized(client.ReportSteer(input)),
       appendTranscript: (input: Parameters<typeof client.AppendTranscript>[0]) =>
         authorized(client.AppendTranscript(input)),
       reportSizes: (input: Parameters<typeof client.ReportSizes>[0]) => authorized(client.ReportSizes(input)),
+      expectedSize: (input: Parameters<typeof client.ExpectedSize>[0]) => authorized(client.ExpectedSize(input)),
+      reportEnvironments: (input: Parameters<typeof client.ReportEnvironments>[0]) =>
+        authorized(client.ReportEnvironments(input)),
+      reportUnclaimedEnvironment: (input: Parameters<typeof client.ReportUnclaimedEnvironment>[0]) =>
+        authorized(client.ReportUnclaimedEnvironment(input)),
       createCheckpointFile: (input: Parameters<typeof client.CreateCheckpointFile>[0]) =>
         authorized(client.CreateCheckpointFile(input)),
       checkpointFileParts: (input: Parameters<typeof client.CheckpointFileParts>[0]) =>
@@ -113,6 +119,10 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       saveCheckpoint: (input: Parameters<typeof client.SaveCheckpoint>[0]) => authorized(client.SaveCheckpoint(input)),
       resumeCheckpoint: (input: Parameters<typeof client.ResumeCheckpoint>[0]) =>
         authorized(client.ResumeCheckpoint(input)),
+      askAboutRefusedPush: (input: Parameters<typeof client.AskAboutRefusedPush>[0]) =>
+        authorized(client.AskAboutRefusedPush(input)),
+      holdRefusedPush: (input: Parameters<typeof client.HoldRefusedPush>[0]) =>
+        authorized(client.HoldRefusedPush(input)),
       settledCheckpoints: authorized(client.SettledCheckpoints()),
       forgetCheckpoints: (stepAttemptIds: readonly string[]) =>
         authorized(client.ForgetCheckpoints({ stepAttemptIds })),
@@ -123,7 +133,8 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       checkpointCleanupAccess: (repoBindingId: string) => authorized(client.CheckpointCleanupAccess({ repoBindingId })),
       /** Delivers the replica's signals until the stream ends or fails. */
       listen: (runnerReplicaId: string, onSignal: (signal: RunnerSignal) => Effect.Effect<void>) =>
-        authorized(Stream.runForEach(client.Signals({ runnerReplicaId }), onSignal))
+        authorized(Stream.runForEach(client.Signals({ runnerReplicaId, networkHosts: true }), onSignal)),
+      networkHosts: (input: Parameters<typeof client.NetworkHosts>[0]) => authorized(client.NetworkHosts(input))
     }
   })
 

@@ -59,7 +59,7 @@ In a terminal, each is `--input <name>=<value>`. `kitman loop input build` sets 
 | `changeRequest` | The ChangeRequest the Build opened or fixed forward. |
 | `criteria` | Each Acceptance Criterion with whether the change meets it, after merge, or not, and what shows it. |
 | `settled` | Whether the review rally ended with nothing left standing. |
-| `unsettled` | What still stands when the rally ended, one line each. |
+| `unsettled` | What still stands when the rally ended, one line each, and that no Conductor could start to land the change. |
 | `notRun` | Why each head test verify never ran is unverified; absent when it ran them all. |
 
 ## Why it stopped

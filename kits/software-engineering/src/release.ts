@@ -18,8 +18,12 @@ import {
   type ComparedSide,
   type Comparison,
   defineLoop,
+  deployTarget,
   DeployTargetName,
+  type DeployTargetResult,
+  failedInBoth,
   letGo,
+  listedTests,
   recordRelease,
   release,
   type ReleaseChange,
@@ -55,6 +59,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { DurableClock } from 'effect/workflow'
 import { DeliveryFields, deliveryLayerWords, epicOf } from './delivery'
 import deployLoop, { defaultTarget, type DeployOutput } from './deploy'
 import landLoop, { LandInput, LandOutput } from './land'
@@ -216,7 +221,8 @@ type Notes = typeof Notes.Type
 const Output = Schema.Struct({
   ...ReleaseRoleOutput.fields,
   status: ReleaseRoleStatus.annotate({
-    description: 'How the Release ended, such as deployed, published, gate_failed or not_due.'
+    description:
+      'How the Release ended, such as deployed, published, gate_failed, services_not_started, deploy_not_ready or not_due.'
   }),
   reason: Schema.String.annotate({ description: 'Why it stopped, or what happened, in a line.' }),
   tag: Schema.optional(Schema.String).annotate({ description: 'The tag it released, when it got that far.' }),
@@ -286,6 +292,13 @@ export class GateFailed extends Schema.TaggedError<GateFailed>()('GateFailed', {
   revision: Schema.String
 }) {}
 
+/** No Runner started the services the checks need in any try, so the gate proved nothing about the code. */
+export class ServicesNotStarted extends Schema.TaggedError<ServicesNotStarted>()('ServicesNotStarted', {
+  reason: Schema.String,
+  /** Left out when the gate was given none and no verify got as far as resolving it. */
+  revision: Schema.optionalKey(Schema.String)
+}) {}
+
 /** The version a Release cuts at a revision and what it holds since the previous one, read from the repository. */
 export class Cut extends Schema.TaggedClass<Cut>()('Cut', {
   tag: Schema.String,
@@ -349,6 +362,11 @@ export class NotLanded extends Schema.TaggedError<NotLanded>()('NotLanded', {
   reason: Schema.String,
   changeRequest: Schema.optionalKey(ChangeRequestResult)
 }) {}
+
+/** No online Runner that may take the deploy has an unusable SSH agent that the deploy needs. */
+export class DeployReady extends Schema.TaggedClass<DeployReady>()('DeployReady', {}) {}
+
+export class DeployNotReady extends Schema.TaggedError<DeployNotReady>()('DeployNotReady', { reason: Schema.String }) {}
 
 export class Published extends Schema.TaggedClass<Published>()('Published', {
   tag: Schema.String,
@@ -585,12 +603,16 @@ const gateFailureData = (first: VerifyResult, retry: VerifyResult, failed: reado
   checks: failed.map(check => {
     const again = retry.checks.find(other => other.name === check.name)
     const outputTail = again?.status === 'failed' ? again.outputTail : check.outputTail
+    const both = again === undefined ? undefined : failedInBoth(check, again)
 
     return {
       name: check.name,
       failedEvidenceId: check.evidenceId,
       ...(again === undefined ? undefined : { retryEvidenceId: again.evidenceId }),
-      ...(outputTail === undefined ? undefined : { outputTail })
+      ...(outputTail === undefined ? undefined : { outputTail }),
+      ...(check.failedTests === undefined ? undefined : { failedTests: check.failedTests }),
+      ...(again?.failedTests === undefined ? undefined : { retryFailedTests: again.failedTests }),
+      ...(both === undefined || both.length === 0 ? undefined : { failedInBoth: both })
     }
   }),
   ...(first.environment === undefined && retry.environment === undefined
@@ -614,11 +636,99 @@ const ranAlone = (result: VerifyResult) => {
   )
 }
 
+/** A check that failed on both runs, with the tests that failed both times where the runs tell. */
+type FailedTwice = {
+  readonly name: string
+  readonly first: EvidenceCheck | undefined
+  readonly again: EvidenceCheck | undefined
+  readonly both: readonly string[] | undefined
+}
+
+const failedTwice = (first: VerifyResult, retry: VerifyResult, name: string): FailedTwice => {
+  const before = first.checks.find(check => check.name === name && check.status === 'failed')
+  const again = retry.checks.find(check => check.name === name)
+
+  return {
+    name,
+    first: before,
+    again,
+    both: before === undefined || again === undefined ? undefined : failedInBoth(before, again)
+  }
+}
+
+/** A charged check with the tests that failed both times or, where the runs cannot tell, those the retry names. */
+const chargedCheck = ({ name, both, again }: FailedTwice) => {
+  if (both !== undefined) return `${name} (failed both times: ${listedTests(both)})`
+  const named = again?.failedTests ?? []
+
+  return named.length === 0 ? name : `${name} (failed in the retry: ${listedTests(named)})`
+}
+
+const failedOnOtherTests = ({ both }: FailedTwice) => both?.length === 0
+
+const namesOf = (checks: readonly FailedTwice[]) => checks.map(check => check.name).join(', ')
+
+const rounded = (load: number) => Math.round(load * 10) / 10
+
+const hostLoad = (run: string, { environment }: VerifyResult) => {
+  const [started, finished] = [environment?.started.loadAverage[0], environment?.finished.loadAverage[0]]
+
+  return environment === undefined || started === undefined || finished === undefined
+    ? `The ${run}'s Runner did not report its load.`
+    : `The ${run}'s host had a load of ${rounded(started)} when it started and ${rounded(finished)} when it finished, on ${environment.cores} cores.`
+}
+
+const unrepeatedReason = (first: VerifyResult, retry: VerifyResult, checks: readonly FailedTwice[]) => {
+  const listed = checks.map(
+    check =>
+      `${check.name} (first run: ${listedTests(check.first?.failedTests ?? [])}, retry: ${listedTests(check.again?.failedTests ?? [])})`
+  )
+
+  return `These checks failed at ${retry.revision}, and again in a fresh checkout of it, but no test they name failed both times, so their named tests do not show that the code fails them: ${listed.join(', ')}. A failure that names no test, such as a coverage threshold, would show only in their output. ${hostLoad('first run', first)} ${hostLoad('retry', retry)}`
+}
+
+const serviceTries = 3
+
+/** Escalating wait while a Runner's Docker comes back or another Runner takes the next try: 15s, 60s, 5m. */
+const betweenServiceTries = (attempt: number) =>
+  attempt <= 1 ? '15 seconds' : attempt === 2 ? '60 seconds' : '5 minutes'
+
+/**
+ * Runs a `verify` again, minutes apart, while the Runner cannot start the services its checks need. After the last try it
+ * fails with `ServicesNotStarted`, where `unproven` says what is not known for it.
+ */
+const verifyOnceServicesStart = (name: string, request: Parameters<typeof verify>[1], unproven: string) =>
+  Effect.gen(function* () {
+    for (let attempt = 1; ; attempt++) {
+      const ran = yield* verify(attempt === 1 ? name : `${name}:${attempt}`, request).pipe(
+        Effect.catchTag('StepFailed', failed =>
+          failed.code === 'ServicesUnavailable' ? Effect.succeed({ unstarted: failed.reason }) : Effect.fail(failed)
+        )
+      )
+
+      if (!('unstarted' in ran)) return ran
+
+      if (attempt === serviceTries)
+        return yield* new ServicesNotStarted({
+          reason: `The services the checks need did not start in ${serviceTries} tries, so ${unproven}: ${ran.unstarted}`,
+          ...(request.revision === undefined ? undefined : { revision: request.revision })
+        })
+
+      yield* DurableClock.sleep({
+        name: `${name}:services:${attempt}`,
+        duration: betweenServiceTries(attempt),
+        inMemoryThreshold: 0
+      })
+    }
+  })
+
 /**
  * Proves the revision to release before anyone is asked: the repository's checks pass on it, or its pipeline passed on the
  * same tree in the last day, as it did when the work landed. A failed check runs once more
  * in a fresh checkout, alone on its Runner process; one that passes there is recorded as an environment failure, and
- * one that fails there too as the code's, each with how busy the Runner was on both runs.
+ * one that fails there too as the code's, each with how busy the Runner was on both runs. One whose runs failed different
+ * tests is not charged to the code, but fails the gate, as no run passed. Either run is tried again while its services do
+ * not start, which says nothing about the code.
  */
 export const gate = step('gate', {
   payload: {
@@ -627,15 +737,19 @@ export const gate = step('gate', {
     })
   },
   success: Gated,
-  error: GateFailed,
+  error: Schema.Union([GateFailed, ServicesNotStarted]),
   run: ({ revision }) =>
     Effect.gen(function* () {
       // A failure an earlier Release recorded at this tree may be its checkout's, so it is run again.
-      const first = yield* verify('verify', {
-        ...(revision === undefined ? undefined : { revision }),
-        rerunFailed: true,
-        reuseProof: true
-      })
+      const first = yield* verifyOnceServicesStart(
+        'verify',
+        {
+          ...(revision === undefined ? undefined : { revision }),
+          rerunFailed: true,
+          reuseProof: true
+        },
+        `the code${revision === undefined ? '' : ` at ${revision}`} was not tested`
+      )
 
       if (first.passed) return new Gated({ revision: first.revision })
 
@@ -643,12 +757,16 @@ export const gate = step('gate', {
 
       // Once more in a fresh checkout of the same commit, with no other compute work beside it: one that passes
       // there failed on its environment, such as the load or shared services of other Runs' work.
-      const retry = yield* verify('retry', {
-        revision: first.revision,
-        ...(failed.length === 0 ? undefined : { checks: failed.map(check => check.name) }),
-        rerunFailed: true,
-        isolated: true
-      })
+      const retry = yield* verifyOnceServicesStart(
+        'retry',
+        {
+          revision: first.revision,
+          ...(failed.length === 0 ? undefined : { checks: failed.map(check => check.name) }),
+          rerunFailed: true,
+          isolated: true
+        },
+        `what failed once at ${first.revision}${failed.length === 0 ? '' : ` (${failed.map(check => check.name).join(', ')})`} could not run again to tell whether the code fails it`
+      )
 
       const environmental = failed.filter(check =>
         retry.checks.some(again => again.name === check.name && again.status === 'passed')
@@ -668,25 +786,51 @@ export const gate = step('gate', {
       const failing = retry.checks.filter(check => check.status !== 'passed').map(check => check.name)
 
       if (!retry.passed || retry.checks.length === 0 || failing.length > 0) {
-        const charged = failing.length > 0 ? failing : failed.map(check => check.name)
-        const listed = charged.join(', ')
-
-        const data = gateFailureData(
-          first,
-          retry,
-          failed.filter(check => charged.includes(check.name))
+        const again = (failing.length > 0 ? failing : failed.map(check => check.name)).map(name =>
+          failedTwice(first, retry, name)
         )
+
+        const unrepeated = again.filter(failedOnOtherTests)
+        const charged = again.filter(check => !failedOnOtherTests(check))
+
+        const dataOf = (checks: readonly FailedTwice[]) =>
+          gateFailureData(
+            first,
+            retry,
+            checks.flatMap(check => (check.first === undefined ? [] : [check.first]))
+          )
+
+        const notCharged = unrepeated.length === 0 ? undefined : unrepeatedReason(first, retry, unrepeated)
+
+        if (notCharged !== undefined)
+          yield* artifact('unrepeated-failure', {
+            kind: 'gate_unrepeated_failure',
+            title: `${namesOf(unrepeated)} failed twice at ${retry.revision}, each time on other tests`,
+            text: notCharged,
+            data: dataOf(unrepeated)
+          })
+
+        if (notCharged !== undefined && charged.length === 0)
+          return yield* new GateFailed({ reason: notCharged, revision: retry.revision })
+
+        const names = namesOf(charged)
+
+        const listed = charged.map(chargedCheck).join(', ')
+
+        const reasonWith = (reason: string) => (notCharged === undefined ? reason : `${reason}. ${notCharged}`)
 
         if (ranAlone(retry)) {
           yield* artifact('code-failure', {
             kind: 'gate_code_failure',
-            title: `${listed} failed at ${retry.revision}, and again alone on its Runner process`,
+            title: `${names} failed at ${retry.revision}, and again alone on its Runner process`,
             text: `These checks failed at ${retry.revision}, and again in a fresh checkout of it with no other Verification or agent Step on its Runner process, so the code fails them: ${listed}.`,
-            data
+            data: dataOf(charged)
           })
 
           return yield* new GateFailed({
-            reason: `The checks fail at ${retry.revision}, and again alone on its Runner process in a fresh checkout: ${listed}`,
+            reason: reasonWith(
+              `The checks fail at ${retry.revision}, and again alone on its Runner process in a fresh checkout: ${listed}`
+            ),
             revision: retry.revision
           })
         }
@@ -694,13 +838,15 @@ export const gate = step('gate', {
         // A retry that did not run alone, as on a Runner that does not report how, cannot tell the code from its load.
         yield* artifact('unisolated-failure', {
           kind: 'gate_unisolated_failure',
-          title: `${listed} failed at ${retry.revision}, and again beside other work`,
+          title: `${names} failed at ${retry.revision}, and again beside other work`,
           text: `These checks failed at ${retry.revision}, and again in a fresh checkout of it that did not run alone on its Runner process, so the code or that work may fail them: ${listed}.`,
-          data
+          data: dataOf(charged)
         })
 
         return yield* new GateFailed({
-          reason: `The checks fail at ${retry.revision}, and again in a fresh checkout that did not run alone: ${listed}`,
+          reason: reasonWith(
+            `The checks fail at ${retry.revision}, and again in a fresh checkout that did not run alone: ${listed}`
+          ),
           revision: retry.revision
         })
       }
@@ -746,11 +892,29 @@ export const cut = step('cut', {
       const previous = read?.previous
       const later = read?.containedIn
 
+      // The branch landed on is held by a later tag; with nothing to land we know without comparing.
+      if (later !== undefined && on === undefined && input.releaseScope === undefined)
+        return yield* new NothingToRelease({
+          reason: `${later.tag} already holds ${revision}, so releasing it would tag older code after newer`,
+          tag: later.tag,
+          taggedAt: later.revision
+        })
+
+      const [laterCompared, compared, onTarget] = yield* Effect.all(
+        [
+          later !== undefined && on !== undefined
+            ? compare('contained', { base: later.tag, head: revision })
+            : Effect.undefined,
+          previous !== undefined ? compare('contents', { base: previous.tag, head: revision }) : Effect.undefined,
+          previous !== undefined && on !== undefined
+            ? compare('contents:target', { base: previous.tag, head: at })
+            : Effect.undefined
+        ],
+        { concurrency: 'unbounded' }
+      )
+
       // The branch landed on is held by a later tag; what lands on it is too only when that tag holds the revision.
-      const laterHolds =
-        later === undefined
-          ? false
-          : on === undefined || (yield* compare('contained', { base: later.tag, head: revision })).ahead.commits === 0
+      const laterHolds = later !== undefined && (on === undefined || laterCompared?.ahead.commits === 0)
 
       // A Milestone or Mission releases its Tasks even at a revision a tag already holds.
       if (later !== undefined && laterHolds && input.releaseScope === undefined)
@@ -759,14 +923,6 @@ export const cut = step('cut', {
           tag: later.tag,
           taggedAt: later.revision
         })
-
-      const compared =
-        previous === undefined ? undefined : yield* compare('contents', { base: previous.tag, head: revision })
-
-      const onTarget =
-        previous === undefined || on === undefined
-          ? undefined
-          : yield* compare('contents:target', { base: previous.tag, head: at })
 
       const contents = compared?.ahead
       const targetContents = onTarget?.ahead
@@ -980,6 +1136,47 @@ export const landStep = step('land', {
     })
 })
 
+const agentWords = {
+  empty: 'holds no keys: load one into it with `ssh-add`, or unlock it with `ssh-add -X` if it is locked',
+  unreachable:
+    'does not answer: start one that holds a key at its SSH_AUTH_SOCK, or restart the Runner with SSH_AUTH_SOCK naming one that runs'
+} as const
+
+const notReadyWords = (states: readonly DeployTargetResult[]) => {
+  const byRunner = new Map(
+    states.flatMap(state => (state.unusableSshAgents ?? []).map(agent => [agent.runner, agent.state] as const))
+  )
+
+  return [...byRunner].map(([runner, state]) => `the SSH agent of Runner ${runner} ${agentWords[state]}`).join('; ')
+}
+
+/**
+ * Whether the deploy can start once the tag is out: it fails when a Runner that may take the deploy to `target`, or to a
+ * target a promotion passes on the way, has an unusable SSH agent and the repository's `deploy` command needs one.
+ * Without `promote`, the Deploy Loop's Input Default says whether it promotes.
+ */
+export const deployReady = step('ready', {
+  payload: { target: Schema.String, promote: Schema.optional(Schema.Boolean) },
+  success: DeployReady,
+  error: DeployNotReady,
+  run: ({ target, promote }) =>
+    Effect.gen(function* () {
+      const last = yield* deployTarget('target', { target })
+      const promotes = promote ?? last.promotes === true
+      const order = promotes ? (last.order ?? []) : []
+      const before = order.slice(0, Math.max(order.indexOf(target), 0))
+      const states = yield* Effect.forEach(before, passed => deployTarget(`target:${passed}`, { target: passed }))
+      const unusable = notReadyWords([...states, last])
+
+      if (unusable !== '')
+        return yield* new DeployNotReady({
+          reason: `The deploy to ${target} needs its Runner's SSH agent, so nothing was tagged: ${unusable}. Then start the Release again.`
+        })
+
+      return new DeployReady()
+    })
+})
+
 /** Tags `revision` and publishes the release once; its own release of the tag at the same revision counts as done. */
 export const publish = step('publish', {
   payload: {
@@ -1106,6 +1303,7 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
 /**
  * Releases a revision as Steps a fork can replace with a Layer. It holds the repository's release claim from before
  * `cut` until `publish` tagged, so no other Release of it cuts or tags meanwhile, whichever `cut` a fork provides.
+ * `ready` stops it once it has a version to tag, before anyone is asked, and again right before it tags, while the deploy could not start.
  * With `deployPromote`, `deploy` promotes the tag along the repository's Deploy Targets up to `deployTarget`.
  * With `continues`, naming a tag an earlier Release published and failed after, it only deploys that tag.
  *
@@ -1120,11 +1318,11 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
 export const releaseWith = (versioning: ReleaseVersioning = {}) =>
   defineLoop({
     id: 'release',
-    version: '5.8.0',
+    version: '5.11.0',
     intent: {
       goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
       doneWhen: [
-        "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `already_released`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
+        "The Output's `status` is one of `drafted`, `gate_failed`, `services_not_started`, `deploy_not_ready`, `not_mergeable`, `rejected`, `deployed`, `published`, `already_released`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
         "When `status` is `deployed`, `published` or `already_released`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
       ]
     },
@@ -1214,6 +1412,17 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
         takeOverOwnLoop: true,
         keep: 'run'
       })
+
+      /** Why the deploy could not start; undefined when it can, or when the Input deploys nothing. */
+      const deployHindrance = deploys
+        ? deployReady({
+            target: input.deployTarget ?? defaultTarget,
+            ...(input.deployPromote === undefined ? undefined : { promote: input.deployPromote })
+          }).pipe(
+            Effect.as(undefined),
+            Effect.catchTag('DeployNotReady', hindered => Effect.succeed(hindered))
+          )
+        : Effect.undefined
 
       /** Deploys a published tag, unless the Input says not to, and ends as that Deploy ended. */
       const deployPublished = (
@@ -1409,29 +1618,69 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
         const lands = source === undefined || target === undefined || source === target ? undefined : { source, target }
 
         const resumed = input.drafted
+        const scope = input.releaseScope === undefined ? undefined : { releaseScope: input.releaseScope }
 
         // The commit the gate proved: never the branch head read again later. A draft's revision is proved again, as
         // anything that starts Release can name one.
         const toProve = resumed?.revision ?? input.revision
+        const speculativeRevision = resumed === undefined ? input.revision : undefined
 
-        const proved = yield* gate(toProve === undefined ? {} : { revision: toProve }).pipe(
-          Effect.catchTag('GateFailed', failed => Effect.succeed(failed))
+        const runGate = gate(toProve === undefined ? {} : { revision: toProve }).pipe(
+          Effect.catchTags({
+            GateFailed: failed => Effect.succeed(failed),
+            ServicesNotStarted: unstarted => Effect.succeed(unstarted)
+          })
         )
+
+        const runSpeculative = (revision: string) =>
+          Effect.gen(function* () {
+            const cutResult = yield* cutting({
+              input,
+              revision,
+              ...(lands === undefined ? undefined : { on: lands.target })
+            })
+
+            if (cutResult._tag !== 'Cut' || input.stopAfter === 'notes')
+              return { first: cutResult, draft: undefined } as const
+
+            const draft = yield* notes({ cut: cutResult, revision, ...scope })
+
+            return { first: cutResult, draft } as const
+          })
+
+        const [proved, spec] =
+          speculativeRevision === undefined
+            ? [yield* runGate, undefined]
+            : yield* Effect.all([runGate, Effect.result(runSpeculative(speculativeRevision))], {
+                concurrency: 'unbounded'
+              })
 
         if (proved._tag === 'GateFailed')
           return { status: 'gate_failed', reason: proved.reason, revision: proved.revision } satisfies Output
+
+        if (proved._tag === 'ServicesNotStarted')
+          return {
+            status: 'services_not_started',
+            reason: proved.reason,
+            ...(proved.revision === undefined ? undefined : { revision: proved.revision })
+          } satisfies Output
 
         const gated = proved.revision
 
         yield* claim('repository', { resource: releaseResource(input, context), takeOverOwnLoop: true, keep: 'run' })
 
+        const specResult =
+          spec !== undefined && gated === speculativeRevision ? yield* Effect.fromResult(spec) : undefined
+
         const first =
           resumed === undefined
-            ? yield* cutting({
-                input,
-                revision: gated,
-                ...(lands === undefined ? undefined : { on: lands.target })
-              })
+            ? specResult !== undefined
+              ? specResult.first
+              : yield* cutting({
+                  input,
+                  revision: gated,
+                  ...(lands === undefined ? undefined : { on: lands.target })
+                })
             : new Cut({
                 tag: resumed.tag,
                 previousTag: resumed.previousTag,
@@ -1469,8 +1718,6 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
 
         // What an approval still lands: nothing once `land` ran.
         let landing = lands
-
-        const scope = input.releaseScope === undefined ? undefined : { releaseScope: input.releaseScope }
 
         /** Drafts the notes, unless `given`, and asks until they are approved, redrafting each edit; or the rejection. */
         const drafting = (from: Cut, revision: string, intro?: string, given?: Notes) =>
@@ -1535,6 +1782,11 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           } satisfies Output
         }
 
+        const hindered = yield* deployHindrance
+
+        if (hindered !== undefined)
+          return { status: 'deploy_not_ready', reason: hindered.reason, revision: gated } satisfies Output
+
         const approvedByCaller =
           resumed !== undefined && input.approvedByCaller === true && context.startedBy.kind === 'run'
 
@@ -1544,7 +1796,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
               picked,
               gated,
               undefined,
-              resumed === undefined ? undefined : { title: resumed.title, notes: resumed.notes }
+              resumed !== undefined ? { title: resumed.title, notes: resumed.notes } : specResult?.draft
             )
 
         if (firstDraft.outcome === 'rejected') return yield* rejectedAs('release-notes', firstDraft)
@@ -1660,17 +1912,24 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
         // A claim a dead Release kept is taken over, since a Release always deploys what is newest.
         if (deploys) yield* claimDeployTarget
 
+        // An approval or a landing can take days, so the agent is looked at again right before each tag.
         const publishing = () =>
-          publish({
-            tag,
-            revision,
-            title: drafted.title,
-            notes: drafted.notes,
-            ...(input.prerelease === undefined ? undefined : { prerelease: true }),
-            ...(recordedPrevious === undefined ? undefined : { previousTag: recordedPrevious }),
-            ...(lands === undefined ? undefined : { branch: lands.target }),
-            ...(squashed ? { squashed: true } : undefined)
-          }).pipe(Effect.catchTag('TagTaken', taken => Effect.succeed(taken)))
+          Effect.gen(function* () {
+            const hinderedSince = yield* deployHindrance
+
+            if (hinderedSince !== undefined) return hinderedSince
+
+            return yield* publish({
+              tag,
+              revision,
+              title: drafted.title,
+              notes: drafted.notes,
+              ...(input.prerelease === undefined ? undefined : { prerelease: true }),
+              ...(recordedPrevious === undefined ? undefined : { previousTag: recordedPrevious }),
+              ...(lands === undefined ? undefined : { branch: lands.target }),
+              ...(squashed ? { squashed: true } : undefined)
+            }).pipe(Effect.catchTag('TagTaken', taken => Effect.succeed(taken)))
+          })
 
         // The forge holds the tag at another revision, and the Version Scheme gives no other to take.
         const versionTaken = (taken: TagTaken) =>
@@ -1774,6 +2033,15 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
           notesRecord = yield* recordNotes(`release-notes:${round}`, drafted)
           released = yield* publishing()
         }
+
+        if (released._tag === 'DeployNotReady')
+          return {
+            status: 'deploy_not_ready',
+            reason: released.reason,
+            notesArtifactId: notesRecord.artifactId,
+            revision,
+            ...landed
+          } satisfies Output
 
         const published = released
 

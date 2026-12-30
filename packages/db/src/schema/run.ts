@@ -19,10 +19,12 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 import { sql } from 'drizzle-orm'
 import type {
   AgentEvent,
+  CheckStall,
   CheckTests,
   RepositoryCheck,
   SelectedCheck,
   GateProof,
+  HeldVerification,
   SkippedCheck,
   VerifyRequest,
   MeasureSpec,
@@ -179,12 +181,24 @@ export const workUnits = pgTable(
     leaseAttempt: integer('lease_attempt').default(0).notNull(),
     /** Releases in a row whose program crashed; a release without a crash resets it. */
     consecutiveCrashes: integer('consecutive_crashes').default(0).notNull(),
+    /**
+     * An orchestration's leases in a row, its latest included, with nothing recorded in the Run's journal. A lease given
+     * back, or cut short as its Runner no longer serves the Work Unit, starts the count again.
+     */
+    unrecordedLeases: integer('unrecorded_leases').default(0).notNull(),
+    /** An orchestration's claims in a row, however each lease ended, with nothing recorded in the Run's journal. */
+    unrecordedClaims: integer('unrecorded_claims').default(0).notNull(),
+    /** When the first of `unrecorded_claims` was made. */
+    unrecordedSince: timestamp('unrecorded_since'),
     settledAt: timestamp('settled_at'),
     /** The cause on its own host its Runner reported failing it for: a retry fails the same way until a person fixes it. */
     hostCause: text('host_cause').$type<RunnerHostCause>(),
     /** The Runner that held it when it failed for `host_cause`. */
     hostRunnerId: text('host_runner_id'),
-    /** The next quota reset that gives an agent Step a choice back, when idle Runners are woken for it. */
+    /**
+     * When idle Runners are woken for it: the next quota reset that gives an agent Step a choice back, or the end of a
+     * fresh start's wait. A verification is not offered before it.
+     */
     wakeAt: timestamp('wake_at'),
     /** The index in `StoredClaimRanks`. */
     claimRank: integer('claim_rank').default(0).notNull(),
@@ -219,7 +233,7 @@ export const workUnits = pgTable(
     index('work_units_served_idx')
       .on(table.workspaceId, table.settledAt)
       .where(sql`${table.status} IN ('completed', 'failed')`),
-    // A claim orders work not yet recorded overdue behind the latest recorded in its Workspace.
+    // The place shown for a queued Run puts work not yet recorded overdue behind the latest recorded in its Workspace.
     index('work_units_overdue_idx')
       .on(table.workspaceId, table.overdueSince)
       .where(sql`${table.status} = 'active' AND ${table.overdueSince} IS NOT NULL`),
@@ -630,6 +644,8 @@ export const runFiles = pgTable(
     step: text('step').notNull(),
     stepAttemptId: text('step_attempt_id').references(() => stepAttempts.id, { onDelete: 'cascade' }),
     verificationId: text('verification_id').references(() => runVerifications.id, { onDelete: 'cascade' }),
+    /** The verification's try that kept it, each of which names its files alike. */
+    verificationAttempt: integer('verification_attempt'),
     madeBy: text('made_by').$type<RunFileMaker>().notNull(),
     purpose: text('purpose').$type<RunFilePurpose>().default('evidence').notNull(),
     name: text('name').notNull(),
@@ -655,7 +671,13 @@ export const runFiles = pgTable(
   },
   table => [
     uniqueIndex('run_files_name_uidx')
-      .on(table.runId, table.step, sql`coalesce(${table.stepAttemptId}, ${table.verificationId}, '')`, table.name)
+      .on(
+        table.runId,
+        table.step,
+        sql`coalesce(${table.stepAttemptId}, ${table.verificationId}, '')`,
+        sql`coalesce(${table.verificationAttempt}, 1)`,
+        table.name
+      )
       .where(sql`${table.status} NOT IN ('refused', 'rejected')`),
     index('run_files_workspace_run_idx').on(table.workspaceId, table.runId, table.createdAt),
     index('run_files_workspace_team_idx').on(table.workspaceId, table.teamId),
@@ -897,12 +919,18 @@ export const runVerifications = pgTable(
     trainJson: jsonb('train_json').$type<TrainSpec>(),
     /** A `command` Step's request, which runs one Repository Command in place of checks. */
     commandJson: jsonb('command_json').$type<CommandLaunched>(),
+    /** The finished commit of its command or train the forge refused, kept to be pushed once a person has answered. */
+    heldWorkJson: jsonb('held_work_json').$type<HeldVerification>(),
     /** The further repositories its command may use, as the default branch's Repository Profile lists them. */
     repositoriesJson: jsonb('repositories_json').$type<readonly CommandRepository[]>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
     rerunFailed: boolean('rerun_failed').default(false).notNull(),
     status: text('status').$type<'waiting' | 'completed' | 'failed' | 'canceled'>().default('waiting').notNull(),
     attempt: integer('attempt').default(1).notNull(),
+    /** Each check its Runner ended as stalled, oldest first. */
+    stallsJson: jsonb('stalls_json').$type<readonly CheckStall[]>().default([]).notNull(),
+    /** When its Run last resumed it after it failed: its earlier stalls and results no longer count. */
+    resumedAt: timestamp('resumed_at'),
     treeFingerprint: text('tree_fingerprint'),
     baselineTreeFingerprint: text('baseline_tree_fingerprint'),
     /** The target branch's head when its Runner checked it out, which its checks that read the target ran against. */

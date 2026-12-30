@@ -67,7 +67,7 @@ describe("the Kit's Agents", () => {
         skills: ['tdd', 'diagnosing-bugs'],
         opens: expect.stringMatching(/^You are an implementer\./)
       }),
-      extending('implementer', { id: 'planned-implementer', effort: 'medium' }),
+      extending('implementer', { id: 'planned-implementer', effort: 'low' }),
       own({
         id: 'reviewer',
         role: 'reviewer',
@@ -211,7 +211,7 @@ describe("the Kit's Agents", () => {
     const impl = resolve('implementer')
 
     expect(planned?.role).toBe('implementer')
-    expect(planned?.effort).toBe('medium')
+    expect(planned?.effort).toBe('low')
     expect(planned?.skills).toEqual(['tdd', 'diagnosing-bugs'])
     expect(impl?.role).toBe('implementer')
     expect(impl?.effort).toBe('medium')
@@ -236,17 +236,17 @@ describe("the Kit's Agents", () => {
     ).toEqual({
       harness: 'claude',
       model: 'opus',
-      effort: 'medium'
+      effort: 'low'
     })
 
-    // A Team override on implementer still flows through extends to planned-implementer at medium effort.
+    // A Team override on implementer still flows through extends to planned-implementer at low effort.
     const teamPinned = resolve('planned-implementer', [
       { id: 'implementer', extends: 'implementer', harness: 'pi', model: 'sol' }
     ])
 
     expect(
       offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, agentChoices(teamPinned), [])?.choice
-    ).toEqual({ harness: 'pi', model: 'sol', effort: 'medium' })
+    ).toEqual({ harness: 'pi', model: 'sol', effort: 'low' })
   })
 
   it('declare the pm and plan-reviewer roles, so each routes apart from the planner and the reviewer', () => {

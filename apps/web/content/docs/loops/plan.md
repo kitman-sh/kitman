@@ -12,7 +12,7 @@ description: Turns a goal into Tasks small enough to build, in the right order.
 1. It reads your code and your goal. When something changes what gets built, it asks, one Question at a time.
 2. It writes the Tasks: one promise each, small enough for one agent, with what blocks what.
 3. A second agent reviews them. Then you do: select a line to comment, or press **Approve plan**.
-4. You choose. **Implement now** builds them in waves and brings back one pull request per repository. **File as Tasks** leaves them for later.
+4. You choose. **Implement now** builds each Task as soon as what blocks it is merged, and brings back one pull request per repository. **File as Tasks** leaves them for later.
 
 ## Start it
 
@@ -43,7 +43,7 @@ kitman run start plan "single sign-on for the admin app"
 | --- | --- |
 | `words` | What to plan; required unless mode is file. |
 | `missionId` | The Mission the plan's Tasks land in. |
-| `branch` | The branch the plan is delivered to; each repository's default branch when left out. |
+| `branch` | The branch the plan is delivered to; its Task's or Mission's target branch when left out, else each repository's default branch. |
 | `implement` | Approves each revision and implements it when nobody answers within an hour, unless the plan reviewer still disputes it; files it as Tasks otherwise. |
 
 In a terminal, each is `--input <name>=<value>`. `kitman loop input plan` sets one for every Run.
@@ -71,8 +71,10 @@ Most of these are for other Loops, or set by Kitman.
 | `goal` | In file mode, the settled goal to plan. |
 | `scope` | In file mode, the settled scope. |
 | `teamId` | In file mode, the Team the Tasks and the gate are filed for; a Task with no repoBindingId uses that Team's default RepoBinding. |
-| `reviewRevisions` | In file mode, how often plan review may have the plan revised: auto (the default) stops once a revision leaves no fewer concerns, or one raised before; a number caps it. |
+| `reviewRevisions` | In file mode, how often plan review may have the plan revised: auto (the default) stops once a revision leaves no fewer concerns, or changes nothing about one still held; a number caps it. |
+| `fromPlanRunId` | In file mode, an earlier Plan Run that filed nothing: this Run goes on from the last plan it kept and the concerns still open on it, or from what the Run before it kept, and plans anew when it finds none it can read. Refused when that plan is for another Mission, goal or scope. |
 | `repoBindingId` | The Team's default RepoBinding when left out. |
+| `missionBranchUnused` | The Mission's target branch when the Run starts elsewhere; Kitman sets it when the Run starts. |
 
 ::
 

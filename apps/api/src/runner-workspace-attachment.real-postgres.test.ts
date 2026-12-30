@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import type { ResourcePool } from '@kitman/core'
 import { agentWorkClaimable, eligibleRunnerOnline, KitmanDb, ProgramRunStore } from '@kitman/application'
 import { deployedLoop } from '@kitman/application/deployed-loop'
@@ -482,6 +482,8 @@ const seed = write(db =>
 )
 
 contract('Attaching a personal Runner to another Workspace on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.effect('only its owner attaches it, to a Workspace they are a member of, and it is then found there', () =>
     Effect.gen(function* () {
       yield* seed
@@ -705,7 +707,7 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
         store.claimAgentStep({
           workspaceId: acme,
           teamIds: [],
-          attached: true,
+          attachedWorkspaceIds: [globex],
           personalOwnerUserId: ada,
           runnerId: laptop,
           runnerReplicaId: replica,
@@ -953,6 +955,68 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
       )
 
       expect(settled).toEqual([visible])
+    })
+  )
+
+  it.effect("says who holds the Work Units of its owner's Globex work, and nothing of a private Team's", () =>
+    Effect.gen(function* () {
+      yield* settleGlobex
+      yield* as(ada).attachRunnerWorkspace(laptop, { workspaceId: globex })
+
+      const minutesFromNow = (minutes: number) => toDate(wallClockMillis() + minutes * 60_000)
+      const unheld = { leaseOwnerId: null, leaseId: null, leaseExpiresAt: null, updatedAt: minutesFromNow(-31) }
+
+      const unitWith = (name: string, state: Partial<typeof workUnits.$inferInsert>, teamId = globexTeam) =>
+        Effect.gen(function* () {
+          const runId = yield* queuedGlobexRun(teamId, `held-${name}-run`)
+
+          const [unit] = yield* write(db =>
+            db.update(workUnits).set(state).where(eq(workUnits.runId, runId)).returning({ id: workUnits.id })
+          )
+
+          return unit?.id ?? ''
+        })
+
+      const lease = (leaseOwnerId: string, minutes: number) => ({
+        leaseOwnerId,
+        leaseId: createId(),
+        leaseExpiresAt: minutesFromNow(minutes)
+      })
+
+      const settled = yield* unitWith('settled', { ...unheld, status: 'completed' })
+      const held = yield* unitWith('own', lease(laptop, 1))
+      const elsewhere = yield* unitWith('other', lease(`${id}-another-runner`, 1))
+      const released = yield* unitWith('released', unheld)
+      const expired = yield* unitWith('expired', { ...lease(laptop, -5), updatedAt: minutesFromNow(-60) })
+      const hidden = yield* unitWith('hidden', unheld, secretTeam)
+
+      const holds = yield* inApp(
+        Effect.flatMap(RunnerService, service =>
+          service.workUnitHolds === undefined
+            ? Effect.die('Holds are unavailable')
+            : service.workUnitHolds(runnerActor, laptop, [settled, held, elsewhere, released, expired, hidden, 'gone'])
+        )
+      )
+
+      const minutesUnclaimed = (workUnitId: string) =>
+        holds.flatMap(hold =>
+          hold.workUnitId === workUnitId && hold.state === 'unclaimed'
+            ? [Math.round(hold.unclaimedMillis / 60_000)]
+            : []
+        )
+
+      expect(new Map(holds.map(({ workUnitId, state }) => [workUnitId, state]))).toEqual(
+        new Map([
+          [settled, 'settled'],
+          [held, 'held'],
+          [elsewhere, 'held_elsewhere'],
+          [released, 'unclaimed'],
+          [expired, 'unclaimed']
+        ])
+      )
+      expect(minutesUnclaimed(released)).toEqual([31])
+      expect(minutesUnclaimed(expired)).toEqual([5])
+      yield* settleGlobex
     })
   )
 

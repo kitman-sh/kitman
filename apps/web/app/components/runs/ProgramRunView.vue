@@ -2,6 +2,7 @@
 import { AsyncResult, Atom, useAtomValue } from '@effect/atom-vue'
 import type { KitmanClientError, TeamTask } from '@kitman-sh/sdk/effect'
 import type { Run, RunActionList, RunActionSummary, RunActionTaken, RunGraphNode, RunShow, Task } from '@kitman/core'
+import { checkStallWords } from '@kitman/core/check-stall'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { DropdownMenuItem } from '@nuxt/ui'
@@ -282,7 +283,7 @@ function reviewAnswered() {
   refresh()
 }
 
-const queryClient = useQueryClient()
+const refetchInTurn = useRefetchInTurn()
 
 const parentsBelow = computed(
   () =>
@@ -297,15 +298,13 @@ function refresh() {
 }
 
 function refreshWith(below: readonly string[]) {
-  void showQuery.refetch()
-  void actionsQuery.refetch()
-  void fileList.refetch()
+  void refetchInTurn({ queryKey: ['kitman', 'run', props.runId, 'actions'] })
+  void refetchInTurn({ queryKey: runFilesKey(props.runId) })
 
   if (awaited.value !== undefined)
-    void queryClient.invalidateQueries({ queryKey: ['kitman', 'change-request', awaited.value.changeRequestId] })
+    void refetchInTurn({ queryKey: ['kitman', 'change-request', awaited.value.changeRequestId] })
 
-  for (const runId of below)
-    void queryClient.invalidateQueries({ queryKey: ['kitman', 'run', runId, 'overview'] })
+  for (const runId of [props.runId, ...below]) void refetchInTurn({ queryKey: ['kitman', 'run', runId, 'overview'] })
 }
 
 // The events of a Run this read is the first to name were dropped, also those that came while reading.
@@ -433,7 +432,8 @@ function pause() {
 // The Runner reports a live Session's steers without a Run change to refresh on, so look again while one is pending.
 useIntervalFn(
   () => {
-    if (shown.value?.steers.some(steer => steer.delivery === 'queued' && steer.step !== undefined)) void showQuery.refetch()
+    if (shown.value?.steers.some(steer => steer.delivery === 'queued' && steer.step !== undefined))
+      void showQuery.refetch({ cancelRefetch: false })
   },
   5_000
 )
@@ -856,6 +856,19 @@ const statusColor = (status: string) => {
               :workspace-id="run.workspaceId"
             />
           </CommonMainActionRank>
+          <UAlert
+            v-if="shown.stalledChecks"
+            color="warning"
+            variant="soft"
+            icon="i-lucide-timer-off"
+            :title="shown.stalledChecks.length === 1 ? 'A check was ended as stalled' : `Checks were ended as stalled ${shown.stalledChecks.length} times`"
+          >
+            <template #description>
+              <ul>
+                <li v-for="stall in shown.stalledChecks" :key="`${stall.step} ${stall.attempt} ${stall.stalledAt}`">{{ checkStallWords(stall) }}</li>
+              </ul>
+            </template>
+          </UAlert>
           <PmRatings v-if="personId" :questions="shown.questions" :user-id="personId" />
           <UAlert
             v-if="actionError"

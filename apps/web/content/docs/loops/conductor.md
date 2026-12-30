@@ -72,6 +72,7 @@ Most of these are for other Loops, or set by Kitman.
 | --- | --- |
 | `taskId` | The Task the ChangeRequest delivers, whose release trigger and delivery target the Run uses. |
 | `level` | Merges only a head level with its target, read again on its turn, catching up first even where the forge would merge it behind. |
+| `freshMerge` | Merges its target in once before anything else, also when it is only behind, so no fix starts from a stale head. |
 | `head` | The head approved to merge, as a Release approved it: Conductor merges it, or a head its own catch-up pushed from it, and stops for a person at any other. |
 | `notRun` | Why each test verify never ran is unverified, for the person asked whether to merge. |
 | `notRunAccepted` | A person already said to merge it with the tests `notRun` names unrun, so with `merge` only others verify never ran hold it back. |
@@ -96,7 +97,9 @@ Mostly for the Loops that start this one.
 | `replies` | Replies it posted to comments on the ChangeRequest. |
 | `passes` | The looks it took: each read the ChangeRequest and did what that read said was next. |
 | `reused` | Each passed Review another Run recorded that Conductor used for a head instead of reviewing that head again. |
+| `unrequired` | The checks that failed though the target branch does not require them, so they held nothing up: at the last head it read, and at the head of the train it landed with; with a sign-off check, the commits without a sign-off. |
 | `unsettled` | What still stands when it stopped without landing (needs_you, handed_back), so the Run and a Build above it read partial. |
+| `notStarted` | Why Kitman started no Conductor, when the ChangeRequest was taken over from the Loop that asked what to do about it. |
 | `conflicts` | With hold, the files merging the target in conflicted on when it could not settle them; empty when the forge said it conflicts and the merge named none. |
 | `releaseWhen` | The release trigger the Run used and the layer it came from. |
 | `deliversTo` | Where the Run's delivery landed and the layer it came from. |

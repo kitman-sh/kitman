@@ -53,6 +53,7 @@ import {
   runningCheck,
   setUpWith
 } from './reproducing-test'
+import { verifyPastOverload } from './runner-stopped'
 import { SuggestedCheck } from './suggested-check'
 import { ChangeRequestSummary, OneSentence, Reason, ShortStatement } from './text-limits'
 
@@ -512,7 +513,7 @@ export const reviewed = step('reviewed', {
         })
 
       const verifying = () =>
-        verify('verify', {
+        verifyPastOverload('verify', {
           tier: 'inner',
           ...(synced?.head === undefined ? undefined : { revision: synced.head }),
           suggested,
@@ -699,17 +700,21 @@ export const fixed = step('fixed', {
               ...(yield* fix('fix', { prompt: told, output: Schema.Struct({ ...FixOnly.fields, ...Rebound }) }))
             }
 
-        const check = changedCheck(
-          reproducing,
-          yield* runningCheck(
-            'fixed',
-            answered.reproducing === undefined ? reproducing : rebound(reproducing, answered.reproducing),
-            (name, rebinding) => fix(name, { prompt: rebinding, output: Rebinding }),
-            (attempt, ran) =>
-              verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [ran] }),
-            setUpWith({ checks: [] })
-          )
-        )
+        // Only run standalone when the fixer rebound the test; otherwise the next round verifies it in `extra`.
+        const check =
+          answered.reproducing === undefined
+            ? undefined
+            : changedCheck(
+                reproducing,
+                yield* runningCheck(
+                  'fixed',
+                  rebound(reproducing, answered.reproducing),
+                  (name, rebinding) => fix(name, { prompt: rebinding, output: Rebinding }),
+                  (attempt, ran) =>
+                    verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [ran] }),
+                  setUpWith({ checks: [] })
+                )
+              )
 
         return new Fixed({ claims, rebuttals, ...(check === undefined ? undefined : { reproducing: check }) })
       }

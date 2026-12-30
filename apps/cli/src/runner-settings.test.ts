@@ -8,7 +8,7 @@ import {
   fullAccessAllowed,
   harnessVersionFromFlag,
   previousHarnessesAfter,
-  sandboxProblems,
+  joinedProblems,
   settingFromFlag,
   settingRows
 } from './runner-settings'
@@ -276,7 +276,7 @@ describe('appliedCheckSandbox', () => {
   })
 })
 
-describe('sandboxProblems', () => {
+describe('joinedProblems', () => {
   const problem = (code: 'sandbox_missing' | 'full_access_refused', message: string) => ({
     code,
     message,
@@ -284,17 +284,17 @@ describe('sandboxProblems', () => {
   })
 
   it('says once what is missing for both agents and checks', () => {
-    expect(sandboxProblems(undefined, undefined)).toEqual([])
-    expect(sandboxProblems(problem('sandbox_missing', 'vm.'), problem('sandbox_missing', 'vm.'))).toEqual([
+    expect(joinedProblems(undefined, undefined)).toEqual([])
+    expect(joinedProblems(problem('sandbox_missing', 'vm.'), problem('sandbox_missing', 'vm.'))).toEqual([
       problem('sandbox_missing', 'vm.')
     ])
   })
 
   it('joins two Problems of one code, since Kitman keeps one of each', () => {
-    expect(sandboxProblems(problem('sandbox_missing', 'docker.'), problem('sandbox_missing', 'vm.'))).toEqual([
+    expect(joinedProblems(problem('sandbox_missing', 'docker.'), problem('sandbox_missing', 'vm.'))).toEqual([
       problem('sandbox_missing', 'docker. vm.')
     ])
-    expect(sandboxProblems(problem('full_access_refused', 'host.'), problem('sandbox_missing', 'vm.'))).toHaveLength(2)
+    expect(joinedProblems(problem('full_access_refused', 'host.'), problem('sandbox_missing', 'vm.'))).toHaveLength(2)
   })
 })
 
@@ -354,6 +354,16 @@ describe('settingFromFlag', () => {
     }
   })
 
+  it('sets the disk its Environments may take, from 20 GiB up', () => {
+    expect(settingFromFlag('--environment-disk', '120')).toEqual({ environmentDiskGib: 120 })
+    expect(settingFromFlag('--environment-disk', 'auto')).toEqual({ environmentDiskGib: 'auto' })
+
+    for (const value of ['19', '0', '100GiB', 'none', ''])
+      expect(() => settingFromFlag('--environment-disk', value)).toThrow(
+        '--environment-disk takes auto or a number of GiB from 20 up'
+      )
+  })
+
   it('refuses a value Kitman would, saying what the flag takes', () => {
     for (const value of ['0', '-1', '1.5', '1.0000000000000001', '1e1', '0x10', 'many', '', '9007199254740992'])
       expect(() => settingFromFlag('--io-concurrency', value)).toThrow(
@@ -404,6 +414,7 @@ describe('settingRows', () => {
         computeConcurrency: 1,
         memoryGib: 8,
         cpuCores: 4,
+        environmentDiskGib: 300,
         sandbox: 'srt',
         fullAccessAllowed: false
       }).slice(0, 6)
@@ -426,11 +437,13 @@ describe('settingRows', () => {
       computeConcurrency: 8,
       memoryGib: 47.6,
       cpuCores: 24,
+      environmentDiskGib: 300,
       fullAccessAllowed: false
     })
 
     expect(rows).toContainEqual({ setting: 'memoryGib', value: 'auto', applied: '47.6' })
     expect(rows).toContainEqual({ setting: 'cpuCores', value: '32', applied: '24' })
+    expect(rows).toContainEqual({ setting: 'environmentDiskGib', value: 'auto', applied: '300' })
   })
 
   it('shows the Priority a Runner could not apply, and why', () => {
@@ -443,6 +456,7 @@ describe('settingRows', () => {
         computeConcurrency: 1,
         memoryGib: 8,
         cpuCores: 4,
+        environmentDiskGib: 300,
         priority: 'normal',
         priorityNotApplied: 'its machine has no systemd user manager',
         fullAccessAllowed: false
@@ -467,6 +481,7 @@ describe('settingRows', () => {
           computeConcurrency: 1,
           memoryGib: 8,
           cpuCores: 4,
+          environmentDiskGib: 300,
           priorityNotApplied: 'set-property failed',
           fullAccessAllowed: false
         }
@@ -482,6 +497,7 @@ describe('settingRows', () => {
       computeConcurrency: _compute,
       memoryGib: _memory,
       cpuCores: _cores,
+      environmentDiskGib: _disk,
       ...applied
     } = settings
 

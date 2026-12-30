@@ -2,6 +2,9 @@ import { missionPath } from '~~/shared/types/mission-copy'
 import { Atom } from '@effect/atom-vue'
 import { LiveEventTypes, writtenFromText, type MissionReleaseRequest } from '@kitman/core/browser'
 import type {
+  MissionDeliveryGrant,
+  MissionDeliveryGrantActList,
+  MissionDeliveryGrantSet,
   Project,
   ProjectCreate,
   ProjectEdit,
@@ -14,9 +17,9 @@ import type {
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { innerFamily } from './inner-family'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { releasesKey } from './releases'
-import { taskKeys } from './task-atoms'
+import { readPages, taskKeys } from './task-atoms'
 
 type Milestone = Project['milestones'][number]
 
@@ -30,6 +33,8 @@ export const missionStatuses = [
 
 export const statusLabel = (status: Project['status']) =>
   missionStatuses.find(candidate => candidate.value === status)?.label ?? status
+
+export const missionEnded = (status: Project['status']) => status === 'completed' || status === 'canceled'
 
 export const progressPercent = (progress: { readonly completed: number; readonly total: number }) =>
   progress.total === 0 ? 0 : Math.round((progress.completed / progress.total) * 100)
@@ -196,7 +201,7 @@ const reactive = (workspaceId: string) => [
 ]
 
 export const missionsAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime.atom(withApi(api => api.listMissions(workspaceId))).pipe(Atom.withReactivity(reactive(workspaceId)))
+  kitmanRuntime.atom(withApi(api => api.listMissions(workspaceId))).pipe(taggedWith(reactive(workspaceId)))
 )
 
 /** Run changes carry no keys, so the page reads it again on `isMissionReleaseRunChange` too. */
@@ -204,7 +209,7 @@ export const missionAtom = Atom.family((workspaceId: string) =>
   innerFamily((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.getMission(workspaceId, projectId)))
-      .pipe(Atom.withReactivity([...reactive(workspaceId), releasesKey(workspaceId), taskKeys.latestRuns(workspaceId)]))
+      .pipe(taggedWith([...reactive(workspaceId), releasesKey(workspaceId), taskKeys.latestRuns(workspaceId)]))
   )
 )
 
@@ -228,7 +233,7 @@ export const missionProgressAtom = Atom.family((workspaceId: string) =>
   innerFamily((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.getMissionProgress(workspaceId, projectId)))
-      .pipe(Atom.withReactivity(reactive(workspaceId)))
+      .pipe(taggedWith(reactive(workspaceId)))
   )
 )
 
@@ -236,7 +241,7 @@ export const missionTasksAtom = Atom.family((workspaceId: string) =>
   innerFamily((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listMissionTasks(workspaceId, projectId)))
-      .pipe(Atom.withReactivity(reactive(workspaceId)))
+      .pipe(taggedWith(reactive(workspaceId)))
   )
 )
 
@@ -244,7 +249,7 @@ export const missionUpdatesAtom = Atom.family((workspaceId: string) =>
   innerFamily((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listMissionUpdates(workspaceId, projectId)))
-      .pipe(Atom.withReactivity([missionsKey(workspaceId)]))
+      .pipe(taggedWith([missionsKey(workspaceId)]))
   )
 )
 
@@ -253,7 +258,7 @@ export const missionDraftsAtom = Atom.family((workspaceId: string) =>
   innerFamily((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listMissionDrafts(workspaceId, projectId)))
-      .pipe(Atom.withReactivity([missionsKey(workspaceId)]))
+      .pipe(taggedWith([missionsKey(workspaceId)]))
   )
 )
 
@@ -267,7 +272,7 @@ export const missionAutoPostAtom = Atom.family((workspaceId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.getMissionAutoPost(workspaceId, projectId)))
       // A lead change lapses the grant, so a Mission edit reads it again.
-      .pipe(Atom.withReactivity([autoPostKey(workspaceId, projectId), missionsKey(workspaceId)]))
+      .pipe(taggedWith([autoPostKey(workspaceId, projectId), missionsKey(workspaceId)]))
   )
 )
 
@@ -275,6 +280,103 @@ export const setMissionAutoPostAtom = kitmanRuntime.fn((input: OfMission & { rea
   withApi(api => api.setMissionAutoPost(input.workspaceId, input.projectId, { on: input.on })).pipe(
     Reactivity.mutation([autoPostKey(input.workspaceId, input.projectId)])
   )
+)
+
+export type ActiveDeliveryGrant = Extract<MissionDeliveryGrant, { readonly active: true }>
+
+export type DeliveryCeiling = ActiveDeliveryGrant['ceiling']
+
+export type DeliveryGrantAct = MissionDeliveryGrantActList['items'][number]
+
+export const deliveryCeilings: readonly { readonly value: DeliveryCeiling; readonly label: string }[] = [
+  { value: 'merge', label: 'Merge only' },
+  { value: 'tag', label: 'Merge and tag' },
+  { value: 'deploy', label: 'Merge, tag, and deploy' }
+]
+
+export const deliveryCeilingLabel = (ceiling: DeliveryCeiling) =>
+  deliveryCeilings.find(candidate => candidate.value === ceiling)?.label ?? ceiling
+
+export const deliveryActLabels: Record<DeliveryGrantAct['act'], string> = {
+  merge: 'Merge',
+  tag: 'Tag',
+  deploy: 'Deploy'
+}
+
+export const deliveryOutcomeChips = {
+  started: { label: 'Started', color: 'secondary' },
+  enqueued: { label: 'Enqueued', color: 'secondary' },
+  merged: { label: 'Merged', color: 'success' },
+  tagged: { label: 'Tagged', color: 'success' },
+  deployed: { label: 'Deployed', color: 'success' },
+  published: { label: 'Published', color: 'success' },
+  evicted: { label: 'Evicted', color: 'warning' },
+  refused: { label: 'Refused', color: 'warning' },
+  rolled_back: { label: 'Rolled back', color: 'warning' },
+  failed: { label: 'Failed', color: 'error' },
+  rollback_failed: { label: 'Rollback failed', color: 'error' },
+  export_failed: { label: 'Export failed', color: 'error' },
+  timed_out: { label: 'Timed out', color: 'error' }
+} as const satisfies Record<DeliveryGrantAct['outcome'], { readonly label: string; readonly color: string }>
+
+/** The viewer's calendar day of an instant, as a date input takes it. */
+export const localDay = (instant: Date | string) => {
+  const at = new Date(instant)
+  const padded = (part: number, length: number) => String(part).padStart(length, '0')
+
+  return `${padded(at.getFullYear(), 4)}-${padded(at.getMonth() + 1, 2)}-${padded(at.getDate(), 2)}`
+}
+
+/** The last instant of a date input's day where the viewer is, so a grant lasts through its end date. */
+export const endOfLocalDay = (day: string) => new Date(`${day}T23:59:59.999`).toISOString()
+
+const deliveryGrantKey = (workspaceId: string, projectId: string) =>
+  `workspace:${workspaceId}:mission:${projectId}:delivery-grant`
+
+const deliveryGrantActsKey = (workspaceId: string, projectId: string) =>
+  `${deliveryGrantKey(workspaceId, projectId)}:acts`
+
+export const missionDeliveryGrantAtom = Atom.family((workspaceId: string) =>
+  innerFamily((projectId: string) =>
+    kitmanRuntime
+      .atom(withApi(api => api.getMissionDeliveryGrant(workspaceId, projectId)))
+      // A lead change or the Mission's end revokes the grant, so a Mission edit reads it again.
+      .pipe(taggedWith([deliveryGrantKey(workspaceId, projectId), missionsKey(workspaceId)]))
+  )
+)
+
+export const missionDeliveryGrantActPagesAtom = Atom.family((_workspaceId: string) =>
+  innerFamily((_projectId: string) => Atom.make(1))
+)
+
+/** Each merge, tag and deploy under any grant the Mission has had, newest first, as many pages as are loaded. */
+export const missionDeliveryGrantActsAtom = Atom.family((workspaceId: string) =>
+  innerFamily((projectId: string) =>
+    kitmanRuntime
+      .atom(get =>
+        readPages(get(missionDeliveryGrantActPagesAtom(workspaceId)(projectId)), cursor =>
+          withApi(api =>
+            api.listMissionDeliveryGrantActs(workspaceId, projectId, cursor === undefined ? undefined : { cursor })
+          )
+        )
+      )
+      .pipe(taggedWith([deliveryGrantActsKey(workspaceId, projectId), ...reactive(workspaceId)]))
+  )
+)
+
+const changesDeliveryGrant = ({ workspaceId, projectId }: OfMission) =>
+  Reactivity.mutation([deliveryGrantKey(workspaceId, projectId), deliveryGrantActsKey(workspaceId, projectId)])
+
+/** Replaces any grant the Mission has. */
+export const setMissionDeliveryGrantAtom = kitmanRuntime.fn(
+  (input: OfMission & { readonly grant: MissionDeliveryGrantSet }) =>
+    withApi(api => api.setMissionDeliveryGrant(input.workspaceId, input.projectId, input.grant)).pipe(
+      changesDeliveryGrant(input)
+    )
+)
+
+export const revokeMissionDeliveryGrantAtom = kitmanRuntime.fn((input: OfMission) =>
+  withApi(api => api.revokeMissionDeliveryGrant(input.workspaceId, input.projectId)).pipe(changesDeliveryGrant(input))
 )
 
 /** Starts the Project update Loop for the viewer; its draft arrives in their Inbox and on the Project. */

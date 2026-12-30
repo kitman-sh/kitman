@@ -92,6 +92,7 @@ const stepKindOfPrefix: ReadonlyMap<string, Exclude<BugStepKind, 'none'>> = new 
     deleted_files: 'verify',
     capture: 'verify',
     deploy: 'verify',
+    profile: 'verify',
     resolve: 'verify',
     versions: 'verify',
     measure: 'verify',

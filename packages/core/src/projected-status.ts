@@ -162,7 +162,7 @@ export const ReleaseProjectedStatus = statusOf('release', { failedDeploys: Count
 
 export const RepositoryProjectedStatus = statusOf('repository', { changesWaiting: Count })
 
-/** The one status Kitman computes on the server for an entity (ADR-0117); `entity` tells its kinds and facts apart. */
+/** The one status Kitman computes on the server for an entity (ADR-0144); `entity` tells its kinds and facts apart. */
 export const ProjectedStatus = Schema.Union([
   RunnerProjectedStatus,
   RunProjectedStatus,

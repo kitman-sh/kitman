@@ -349,7 +349,7 @@ describe('the Runner updater', () => {
         yield* updater.update('v1.3.0', { now: true })
 
         release = runnerRelease(apiUrl, 'v1.3.0')
-        yield* TestClock.adjust('2 minutes')
+        yield* TestClock.adjust('5 seconds')
 
         for (let tries = 0; updating.pollUnsafe() === undefined && tries < 250; tries += 1) yield* settle
 
@@ -437,7 +437,7 @@ describe('the Runner updater', () => {
         yield* updater.updateRequired.pipe(withFetch(machine.fetch))
 
         release = runnerRelease(apiUrl, 'v1.3.0')
-        yield* TestClock.adjust('2 minutes')
+        yield* TestClock.adjust('5 seconds')
 
         for (let tries = 0; updater.updateDrain() === undefined && tries < 250; tries += 1) yield* settle
 
@@ -1077,7 +1077,7 @@ describe('the Runner updater', () => {
   )
 
   it.effect.each(['v1.1.0', 'v1.2.0'])(
-    'keeps its kitman when the control plane serves %s by the time it downloads, as mid-deploy, and tries again after 2 minutes',
+    'keeps its kitman when the control plane serves %s by the time it downloads, as mid-deploy, and tries again after 5 seconds',
     served =>
       cliTest(home =>
         Effect.gen(function* () {
@@ -1102,12 +1102,83 @@ describe('the Runner updater', () => {
           expect(updating.pollUnsafe()).toBeUndefined()
 
           release = runnerRelease(apiUrl, 'v1.3.0')
-          yield* TestClock.adjust('2 minutes')
+          yield* TestClock.adjust('5 seconds')
 
           for (let tries = 0; updating.pollUnsafe() === undefined && tries < 250; tries += 1) yield* settle
 
           expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
           expect(yield* machine.linked).toMatch(/\/v1\.3\.0\/kitman$/u)
+        })
+      )
+  )
+
+  it.effect(
+    'backs off exponentially (5s, 15s, 30s, 2m) while waiting for an offered release, resetting on version change',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          let release = runnerRelease(apiUrl, 'v1.2.0')
+          const machine = yield* installed(home, { ...release, answer: path => release.answer(path) })
+
+          const updater = runnerUpdater({
+            apiUrl,
+            runnerId: 'runner-1',
+            platform,
+            inFlight: Effect.succeed(0),
+            version: 'v1.2.0'
+          })
+
+          const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
+
+          const waitForFetches = (expected: number) =>
+            Effect.gen(function* () {
+              for (let tries = 0; machine.fetched.length < expected && tries < 250; tries += 1) yield* settle
+              expect(machine.fetched.length).toBe(expected)
+            })
+
+          // Initial attempt
+          yield* waitForFetches(1)
+
+          // Retry 1 after 5s
+          yield* TestClock.adjust('4 seconds')
+          yield* settle
+          expect(machine.fetched.length).toBe(1)
+          yield* TestClock.adjust('1 second')
+          yield* waitForFetches(2)
+
+          // Retry 2 after 15s
+          yield* TestClock.adjust('14 seconds')
+          yield* settle
+          expect(machine.fetched.length).toBe(2)
+          yield* TestClock.adjust('1 second')
+          yield* waitForFetches(3)
+
+          // Retry 3 after 30s
+          yield* TestClock.adjust('29 seconds')
+          yield* settle
+          expect(machine.fetched.length).toBe(3)
+          yield* TestClock.adjust('1 second')
+          yield* waitForFetches(4)
+
+          // Retry 4 after 2m (cap)
+          yield* TestClock.adjust('119 seconds')
+          yield* settle
+          expect(machine.fetched.length).toBe(4)
+          yield* TestClock.adjust('1 second')
+          yield* waitForFetches(5)
+
+          // Offering a newer version resets backoff back to 5s on next retry cycle.
+          yield* updater.update('v1.4.0')
+          yield* TestClock.adjust('2 minutes')
+          yield* waitForFetches(6)
+
+          release = runnerRelease(apiUrl, 'v1.4.0')
+          yield* TestClock.adjust('5 seconds')
+
+          for (let tries = 0; updating.pollUnsafe() === undefined && tries < 250; tries += 1) yield* settle
+
+          expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.4.0' }))
+          expect(yield* machine.linked).toMatch(/\/v1\.4\.0\/kitman$/u)
         })
       )
   )

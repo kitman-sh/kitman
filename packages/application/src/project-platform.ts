@@ -6,12 +6,13 @@ import type { KitmanDbValue } from './db'
 
 /**
  * Keeps the platform a Runner read in the Repository Profile at the head of the Run's base branch: for the Run when it
- * works in that repository, and for the repository when that is its default target branch.
+ * works in that repository, and for the repository when that is its default target branch. Without a `runId`, it keeps
+ * it for the repository alone.
  */
 export const recordProjectPlatform = (
   db: KitmanDbValue,
   read: {
-    readonly runId: string
+    readonly runId?: string | undefined
     readonly repoBindingId: string
     readonly platform?: ProjectPlatform | undefined
     readonly branch?: string | undefined
@@ -22,16 +23,17 @@ export const recordProjectPlatform = (
 
     if (platform === undefined || branch === undefined) return
 
-    yield* db
-      .update(runs)
-      .set({ projectPlatform: platform })
-      .where(
-        and(
-          eq(runs.id, read.runId),
-          eq(runs.repoBindingId, read.repoBindingId),
-          sql`${runs.projectPlatform} IS DISTINCT FROM ${platform}`
+    if (read.runId !== undefined)
+      yield* db
+        .update(runs)
+        .set({ projectPlatform: platform })
+        .where(
+          and(
+            eq(runs.id, read.runId),
+            eq(runs.repoBindingId, read.repoBindingId),
+            sql`${runs.projectPlatform} IS DISTINCT FROM ${platform}`
+          )
         )
-      )
 
     yield* db
       .update(repoBindings)
@@ -58,8 +60,14 @@ export const worksInProject = (step: Pick<typeof stepAttempts.$inferSelect, 'rep
 /** The platform an agent Step's project needs, none unless `worksInProject`. Reads `step_attempts` and `runs`. */
 export const stepPlatform = sql<ProjectPlatform | null>`CASE WHEN ${stepAttempts.repoBindingId} IS NOT NULL AND ${stepAttempts.checkout} IS DISTINCT FROM 'none' THEN ${runPlatform} END`
 
-/** The platform of the project a verification works on, which may be another than its Run's. Reads `run_verifications` and `runs`. */
+const readsDefaultBranchProfile = sql`EXISTS (SELECT 1 FROM ${repoBindings} AS project WHERE project.id = ${runVerifications.repoBindingId} AND project.default_target_branch = ${runVerifications.requestJson}->>'profileOf')`
+
+/**
+ * The platform of the project a verification works on, which may be another than its Run's; a read of the default
+ * branch's Profile goes by the repository's, which such a read keeps current. Reads `run_verifications` and `runs`.
+ */
 export const verificationPlatform = sql<ProjectPlatform | null>`CASE
+  WHEN ${readsDefaultBranchProfile} THEN ${storedPlatform(runVerifications.repoBindingId)}
   WHEN ${runVerifications.repoBindingId} = ${runs.repoBindingId} THEN ${runPlatform}
   ELSE ${storedPlatform(runVerifications.repoBindingId)}
 END`

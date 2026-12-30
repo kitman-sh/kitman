@@ -14,6 +14,7 @@ import {
   runnerReleaseChannel,
   runnerStateExactTime,
   runnerStateLabel,
+  runnerServicesUpdate,
   runnerUpdateDrain,
   runnerUpdateOffer
 } from '~~/shared/types/runner-operations'
@@ -95,6 +96,8 @@ watch(
 const pairingAgain = ref(false)
 
 const updateOffer = computed(() => runnerUpdateOffer(props.runner))
+
+const servicesUpdate = computed(() => runnerServicesUpdate(props.runner, { now: now.value }))
 
 const updateDrain = computed(() => runnerUpdateDrain(props.runner, { now: now.value }))
 
@@ -295,6 +298,15 @@ async function remove() {
             <p class="text-muted">{{ problem.fix }}</p>
           </li>
         </ul>
+        <template v-if="servicesUpdate">
+          <p class="text-sm">{{ servicesUpdate.text }}</p>
+          <ul v-if="servicesUpdate.waitingFor.length > 0 || servicesUpdate.others" class="list-disc pl-5 text-sm">
+            <li v-for="run in servicesUpdate.waitingFor" :key="run.runId">
+              <NuxtLink :to="`/runs/${run.runId}`" class="underline">{{ run.label }}</NuxtLink>
+            </li>
+            <li v-if="servicesUpdate.others">{{ servicesUpdate.others }}</li>
+          </ul>
+        </template>
         <template v-if="updateDrain || updateOffer">
           <template v-if="updateDrain">
             <p class="text-sm">{{ updateDrain.text }}</p>
@@ -468,7 +480,7 @@ async function remove() {
             :disabled="!canManage"
             :loading="mutations.setAutomaticUpdates.isPending.value"
             label="Update automatically"
-            description="It moves to each newer release on its channel this control plane serves at a moment when no Step runs on it, and keeps taking queued work until then."
+            description="It moves to each newer release on its channel this control plane serves by itself. It keeps taking queued work meanwhile, and no running Step is cut."
             @update:model-value="setAutomaticUpdates"
           />
           <p v-if="mutations.setAutomaticUpdates.error.value" role="alert" class="text-sm text-error">

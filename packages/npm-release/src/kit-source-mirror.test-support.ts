@@ -10,7 +10,8 @@ import { run } from './pack'
 const Source = Schema.Struct({
   kind: Schema.String,
   url: Schema.optionalKey(Schema.String),
-  ref: Schema.optionalKey(Schema.String)
+  ref: Schema.optionalKey(Schema.String),
+  path: Schema.optionalKey(Schema.String)
 })
 
 const KitModule = Schema.Struct({
@@ -32,7 +33,26 @@ const mirrors = new Map<string, string>()
 
 let directory: string | undefined
 
-/** Each commit-pinned git source of the official Kits, once. */
+type PinnedSource = {
+  readonly url: string
+  readonly ref: string
+  paths: Set<string> | undefined
+}
+
+const normalizeSparsePath = (raw: string | undefined): string | undefined => {
+  if (raw === undefined || raw.includes('\0') || raw.startsWith('/')) return undefined
+
+  const segments = raw
+    .replaceAll('\\', '/')
+    .split('/')
+    .filter(segment => segment !== '' && segment !== '.')
+
+  if (segments.length === 0 || segments.some(segment => segment === '..')) return undefined
+
+  return segments.join('/')
+}
+
+/** Each commit-pinned git source of the official Kits, once, with the union of sparse paths its Kits read. */
 const pinnedSources = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -53,11 +73,24 @@ const pinnedSources = Effect.gen(function* () {
     ...(setup?.plugins ?? []).flatMap(plugin => plugin.sources)
   ])
 
-  const pins = sources.flatMap(({ kind, url, ref }) =>
-    kind === 'git' && url !== undefined && ref !== undefined && commit.test(ref) ? [{ url, ref }] : []
-  )
+  const pins = new Map<string, PinnedSource>()
 
-  return [...new Map(pins.map(pin => [pinKey(pin.url, pin.ref), pin])).values()]
+  for (const { kind, url, ref, path: declaredPath } of sources) {
+    if (kind !== 'git' || url === undefined || ref === undefined || !commit.test(ref)) continue
+    const key = pinKey(url, ref)
+    const sparsePath = normalizeSparsePath(declaredPath)
+    const existing = pins.get(key)
+
+    if (existing === undefined) {
+      pins.set(key, { url, ref, paths: sparsePath === undefined ? undefined : new Set([sparsePath]) })
+      continue
+    }
+
+    if (sparsePath === undefined) existing.paths = undefined
+    else if (existing.paths !== undefined) existing.paths.add(sparsePath)
+  }
+
+  return [...pins.values()]
 })
 
 const fill = Effect.gen(function* () {
@@ -69,13 +102,28 @@ const fill = Effect.gen(function* () {
 
   yield* Effect.forEach(
     yield* pinnedSources,
-    ({ url, ref }, index) =>
+    ({ url, ref, paths }, index) =>
       Effect.gen(function* () {
         const repository = path.join(within, String(index))
 
+        if (paths !== undefined && paths.size > 0) {
+          yield* fs.makeDirectory(repository, { recursive: true })
+          yield* run('git', ['init', '--quiet'], repository)
+          yield* run('git', ['config', 'uploadpack.allowfilter', 'true'], repository)
+          yield* run('git', ['config', 'uploadpack.allowanysha1inwant', 'true'], repository)
+          yield* run('git', ['sparse-checkout', 'init', '--cone'], repository)
+          yield* run('git', ['sparse-checkout', 'set', '--', ...[...paths].toSorted()], repository)
+          yield* run('git', ['fetch', '--quiet', '--depth', '1', '--filter=blob:none', '--', url, ref], repository)
+          yield* run('git', ['checkout', '--quiet', 'FETCH_HEAD'], repository)
+          yield* run('git', ['update-ref', 'refs/heads/pinned', 'FETCH_HEAD'], repository)
+          mirrors.set(pinKey(url, ref), `file://${repository}`)
+
+          return
+        }
+
         yield* run('git', ['init', '--quiet', '--bare', repository], within)
         yield* run('git', ['fetch', '--quiet', '--depth', '1', '--', url, `${ref}:refs/heads/pinned`], repository)
-        mirrors.set(pinKey(url, ref), repository)
+        mirrors.set(pinKey(url, ref), `file://${repository}`)
       }),
     { concurrency: 'unbounded', discard: true }
   )
@@ -99,3 +147,6 @@ export const fromKitSourceMirror = Effect.provideService(GitSourceLocation, decl
   ...declared,
   url: mirrors.get(pinKey(declared.url, declared.ref)) ?? declared.url
 }))
+
+/** Entries for subprocess build scripts to resolve pinned Kit sources from the run's local mirrors. */
+export const kitSourceMirrorEntries = (): ReadonlyArray<readonly [string, string]> => [...mirrors.entries()]

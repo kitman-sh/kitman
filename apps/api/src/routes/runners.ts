@@ -44,6 +44,8 @@ import {
   RunnerDefaultHarnessInput,
   RunnerSettingsHistory,
   RunnerSettingsUpdate,
+  RunnerEnvironments,
+  RunnerEnvironmentsQuery,
   RunnerSizes,
   RunnerRescope,
   RunnerUpdate,
@@ -376,9 +378,13 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
         Effect.gen(function* () {
           const service = yield* RunnerService
 
-          if (service.get === undefined) return yield* new InternalError({ message: 'Reading a Runner is unavailable' })
+          if (service.get === undefined || service.unclaimedEnvironments === undefined)
+            return yield* new InternalError({ message: 'Reading a Runner is unavailable' })
 
-          return yield* service.get(actor, params.runnerId)
+          return {
+            ...(yield* service.get(actor, params.runnerId)),
+            unclaimedEnvironments: yield* service.unclaimedEnvironments(actor, params.runnerId)
+          }
         })
       )
     },
@@ -541,6 +547,29 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
     {
       params: standard(Schema.Struct({ runnerId: Schema.String })),
       response: { 200: standardResponse(RunnerSizes) }
+    }
+  )
+  .get(
+    '/runners/:runnerId/environments',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.environments === undefined)
+            return yield* new InternalError({ message: 'Runner Environments are unavailable' })
+
+          return yield* service.environments(actor, params.runnerId, query)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      query: standard(RunnerEnvironmentsQuery),
+      response: { 200: standardResponse(RunnerEnvironments) }
     }
   )
   .post(
@@ -864,7 +893,8 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
             protocolOutdated: outdatedClientProtocol(sent) !== undefined,
             beforeVm: !sandboxes.includes('vm'),
             beforeRoom: !settings.includes('memoryGib'),
-            beforePreviousHarnesses: !settings.includes('previousHarnesses')
+            beforePreviousHarnesses: !settings.includes('previousHarnesses'),
+            beforeEnvironmentDisk: !settings.includes('environmentDiskGib')
           })
         })
       )

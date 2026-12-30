@@ -21,6 +21,8 @@ import {
   type TaskDelivery,
   type MissionUpdate,
   type MissionUpdateDraft,
+  type MissionDeliveryGrant,
+  type MissionDeliveryGrantAct,
   type MissionPmPostGrant,
   type AutoPosted,
   type MissionUpdateId,
@@ -259,7 +261,7 @@ export type TaskStanding = {
   readonly waitingOn?: TaskWaitingOn | undefined
 }
 
-/** The one status every surface shows for a Task (ADR-0117). */
+/** The one status every surface shows for a Task (ADR-0144). */
 export class TaskStatuses extends Context.Service<
   TaskStatuses,
   {
@@ -318,6 +320,15 @@ export class TaskKeyRegistry extends Context.Service<
   }
 >()('@kitman/tasks/TaskKeyRegistry') {}
 
+/** A person's decision their own agent carried out: through which agent and session, and what the person said. */
+export type DecisionThroughAgent = {
+  readonly personId: string
+  readonly agentId: string
+  readonly agentName: string
+  readonly sessionId?: string
+  readonly words: string
+}
+
 /** Where a Task's events go: its history. */
 /** A change to record in the Workspace audit log. */
 export type AuditEntry = {
@@ -325,6 +336,10 @@ export type AuditEntry = {
   readonly actor: Actor
   readonly action: string
   readonly entity: { readonly type: string; readonly id: string }
+  /** Set when a person decided it through their own agent, whom the entry then names in `actor`'s place. */
+  readonly through?: DecisionThroughAgent | undefined
+  /** What else the entry of a decision made through an agent says. */
+  readonly about?: Readonly<Record<string, string>>
 }
 
 /** `TaskStateChanged` as `state_changed`, `TeamCreated` as `created`. */
@@ -549,6 +564,9 @@ export type CatalogScope =
   | { readonly kind: 'team'; readonly teamId: string; readonly before: CatalogAudience }
   | { readonly kind: 'taskType'; readonly typeId: string }
 
+/** `overdue`: a change it counts has happened, so it should have a value. */
+export type CatalogAwait = 'no_change' | 'awaiting_schedule' | 'overdue'
+
 /**
  * Recomputes the catalog measures a trigger names that Kitman records when their data or population changes. It reads
  * the Visions the scopes reach when called, so call it before a change that removes what it reads, and records each
@@ -565,6 +583,8 @@ export class CatalogMeasures extends Context.Service<
       readonly fireKey: string
       readonly at: Date
     }) => Effect.Effect<void>
+    /** Why each catalog measure of the Vision that never had a value has none, by its id. */
+    readonly awaited: (visionId: string) => Effect.Effect<ReadonlyMap<string, CatalogAwait>>
   }
 >()('@kitman/tasks/CatalogMeasures') {}
 
@@ -758,6 +778,26 @@ export class MissionRepository extends Context.Service<
       workspaceId: string | undefined,
       lapsed: { readonly reason: string; readonly at: Date }
     ) => Effect.Effect<number>
+    /** The Mission's unrevoked delivery grant, live or expired. */
+    readonly unrevokedDeliveryGrant: (projectId: MissionId) => Effect.Effect<Option.Option<MissionDeliveryGrant>>
+    /** Records the grant; the Mission must hold no unrevoked one. */
+    readonly insertDeliveryGrant: (workspaceId: string, grant: MissionDeliveryGrant) => Effect.Effect<void>
+    /** Revokes the unrevoked grant, by a person or, with none, by Kitman for `reason`; false when there was none. */
+    readonly revokeDeliveryGrant: (
+      projectId: MissionId,
+      revoked: { readonly by?: UserId; readonly reason: string; readonly at: Date }
+    ) => Effect.Effect<boolean>
+    /** Revokes, by Kitman for `reason`, the unrevoked delivery grants of the Missions the person leads. */
+    readonly revokeDeliveryGrantsLedBy: (
+      leadId: UserId,
+      workspaceId: string | undefined,
+      revoked: { readonly reason: string; readonly at: Date }
+    ) => Effect.Effect<void>
+    /** Newest first; an unreadable cursor starts over. */
+    readonly deliveryGrantActs: (
+      projectId: MissionId,
+      page: { readonly limit: number; readonly cursor?: string | undefined }
+    ) => Effect.Effect<{ readonly items: readonly MissionDeliveryGrantAct[]; readonly nextCursor?: string }>
     /** False when it was posted or discarded first. */
     readonly discardDraft: (draftId: MissionUpdateId) => Effect.Effect<boolean>
     /** What progress needs of every Task planned into the Workspace's Projects. */

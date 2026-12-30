@@ -2,20 +2,26 @@ import {
   AnswerSchemaJson,
   ApprovedCheck,
   CallableLoop,
+  CheckEvidence,
   Deploy,
   DeployRef,
   DeploySpec,
   DeployStatus,
   DeployTargetName,
   DeployTargetRunning,
+  UnusableSshAgent,
   ForgeAccessPurpose,
   FurtherRepositories,
   FurtherRepositoryName,
   HeldRepository,
   MeasurePlan,
   QuestionEvidence,
+  ReportedEnvironmentEnd,
+  reportedEnvironmentEndsMax,
+  ReportedUnclaimedEnvironment,
   ReportedSize,
   reportedSizesMax,
+  ProfileSpec,
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
@@ -45,13 +51,19 @@ import {
   VerifyRequest,
   TranscriptAppendEntry,
   WorkDomain,
+  HeldVerification,
+  RefusedPush,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
   WorkUnitCompletion,
   WorkUnitHeartbeatInput,
   WorkUnitHeartbeatResult,
+  WorkUnitNetworkHosts,
   WorkUnitReleaseInput,
-  WorkUnitRepoBinding
+  WorkUnitRepoBinding,
+  WorkUnitHold,
+  WorkSize,
+  WorkToExpect
 } from '@kitman/core'
 import { ResourceClass } from '@kitman/core/resource-class'
 import * as Schema from 'effect/Schema'
@@ -61,7 +73,7 @@ import { Rpc, RpcGroup, RpcMiddleware } from 'effect/rpc'
  * The Runner a connection acts for and the protocol version it speaks; the bearer travels as `authorization`.
  * `sandboxes` names the sandboxes the Runner reads, comma-separated; one from before `vm` sends none. `settings` names
  * the settings it reads the same way; one from before `memoryGib` and `cpuCores` sends none,
- * and one from before `previousHarnesses` leaves it out.
+ * and one from before `previousHarnesses` or `environmentDiskGib` leaves that out.
  */
 export const RunnerHeaders = {
   runnerId: 'x-kitman-runner-id',
@@ -99,14 +111,20 @@ const EventFilterValue = Schema.Union([Schema.String, Schema.Finite, Schema.Bool
 /** Work may be claimable: a hint, since the claim stays authoritative. */
 export const WorkAvailable = Schema.TaggedStruct('WorkAvailable', {})
 
+/**
+ * The Work Unit, and the lease of it the signal is about, as the replica may hold the Work Unit again under a newer one
+ * when the signal arrives. An older API leaves the lease out.
+ */
+const heldWork = { workUnitId: Schema.String, leaseId: Schema.optionalKey(Schema.String) }
+
 /** The replica no longer holds this Work Unit's lease; stop it and report nothing. */
-export const LeaseRevoked = Schema.TaggedStruct('LeaseRevoked', { workUnitId: Schema.String })
+export const LeaseRevoked = Schema.TaggedStruct('LeaseRevoked', heldWork)
 
 /** The Work Unit's outcome is already recorded; stop it and report nothing. */
-export const Settled = Schema.TaggedStruct('Settled', { workUnitId: Schema.String })
+export const Settled = Schema.TaggedStruct('Settled', heldWork)
 
 /** A cancellation was accepted for this Work Unit; stop it and report it canceled. */
-export const Canceled = Schema.TaggedStruct('Canceled', { workUnitId: Schema.String })
+export const Canceled = Schema.TaggedStruct('Canceled', heldWork)
 
 /** The Run settled; drop its checkouts. */
 export const RunSettled = Schema.TaggedStruct('RunSettled', { runId: Schema.String })
@@ -120,6 +138,9 @@ export const Steer = Schema.TaggedStruct('Steer', {
 
 /** The agent of this StepAttempt recorded a SessionUpdate: a moment to checkpoint. */
 export const SessionUpdated = Schema.TaggedStruct('SessionUpdated', { workUnitId: Schema.String })
+
+/** The network hosts of this Work Unit may have changed: read them again. */
+export const NetworkHostsChanged = Schema.TaggedStruct('NetworkHostsChanged', { workUnitId: Schema.String })
 
 /**
  * The control plane serves another `kitman` version; update to it at a moment when no Step runs, or, with `requested`,
@@ -141,6 +162,7 @@ export const RunnerSignal = Schema.Union([
   RunSettled,
   Steer,
   SessionUpdated,
+  NetworkHostsChanged,
   UpdateAvailable
 ])
 
@@ -225,10 +247,20 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   Rpc.make('Signals', {
-    payload: { runnerReplicaId: Schema.String },
+    payload: {
+      runnerReplicaId: Schema.String,
+      /** The replica reads `NetworkHostsChanged`, which one from before it cannot decode and so is never sent. */
+      networkHosts: Schema.optionalKey(Schema.Literal(true))
+    },
     success: RunnerSignal,
     error: RunnerRpcError,
     stream: true
+  }),
+  /** The network hosts of a Work Unit as Kitman holds them now, under its lease. */
+  Rpc.make('NetworkHosts', {
+    payload: { lease: ProgramLease },
+    success: WorkUnitNetworkHosts,
+    error: RunnerRpcError
   }),
   /** Whether a pushed steer reached its agent Session. */
   Rpc.make('ReportSteer', {
@@ -248,6 +280,30 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
    */
   Rpc.make('ReportSizes', {
     payload: { sizes: Schema.Array(ReportedSize).check(Schema.isMaxLength(reportedSizesMax)) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /** What work the Runner starts in an Environment without a claim, or finds running there, is expected to need. */
+  Rpc.make('ExpectedSize', {
+    payload: { repoBindingId: Schema.optionalKey(Schema.String), work: WorkToExpect },
+    success: WorkSize,
+    error: RunnerRpcError
+  }),
+  /**
+   * How Environments of this Runner ended. Each is stored once, so resending one changes nothing. It names no lease: the
+   * Runner also deletes Environments whose Work Unit it no longer holds.
+   */
+  Rpc.make('ReportEnvironments', {
+    payload: { ends: Schema.Array(ReportedEnvironmentEnd).check(Schema.isMaxLength(reportedEnvironmentEndsMax)) },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * A state an Environment came to that the Runner made without a claim. Each state is stored once by the id, so
+   * resending one changes nothing.
+   */
+  Rpc.make('ReportUnclaimedEnvironment', {
+    payload: ReportedUnclaimedEnvironment,
     success: Schema.Void,
     error: RunnerRpcError
   }),
@@ -282,6 +338,30 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   Rpc.make('ResumeCheckpoint', {
     payload: { lease: ProgramLease },
     success: Schema.UndefinedOr(ResumedCheckpoint),
+    error: RunnerRpcError
+  }),
+  /** Asks a person about a push of the Step the forge refused; `commit` is its finished work, held at its checkpoint. */
+  Rpc.make('AskAboutRefusedPush', {
+    payload: {
+      lease: ProgramLease,
+      ...RefusedPush.fields,
+      commit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/)))
+    },
+    success: Schema.Void,
+    error: RunnerRpcError
+  }),
+  /**
+   * Keeps the commit of a finished `command` or train whose push the forge refused for a workflow file, and asks a person
+   * about it: once released, the verification is offered again when the Question closes, to push that commit.
+   */
+  Rpc.make('HoldRefusedPush', {
+    payload: {
+      lease: ProgramLease,
+      ...RefusedPush.fields,
+      ...HeldVerification.fields,
+      commit: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/))
+    },
+    success: Schema.Void,
     error: RunnerRpcError
   }),
   /** Checkpoint refs of settled Runs still on their forges, for the replica to delete. */
@@ -374,6 +454,12 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     ),
     error: RunnerRpcError
   }),
+  /** Who holds each of these Work Units, less those the Runner does not serve or that are gone. */
+  Rpc.make('WorkUnitHolds', {
+    payload: { workUnitIds: Schema.Array(Schema.String) },
+    success: Schema.Array(WorkUnitHold),
+    error: RunnerRpcError
+  }),
   /** Evidence Kitman already holds for these trees of a verification's repository; it need not run again. */
   Rpc.make('KnownEvidence', {
     payload: {
@@ -393,7 +479,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
         /** A digest of the setup it ran under; absent when that is not known. */
         setup: Schema.optionalKey(Schema.String),
         /** A failure no fresh service judged, so a check that uses one runs again at the head. */
-        unjudgedFailure: Schema.optionalKey(Schema.Boolean)
+        unjudgedFailure: Schema.optionalKey(Schema.Boolean),
+        /** Stored skipped tests from a run with JUnit reports that ran tests; lets a head detect newly skipped tests. */
+        skippedTests: Schema.optionalKey(Schema.Array(Schema.String)),
+        /** The head's stored evidence passed. */
+        passed: Schema.optionalKey(Schema.Boolean),
+        /** Stored ran test digests from a run with JUnit reports that ran tests; lets a head tell dropped skips from new ones. */
+        ranDigests: Schema.optionalKey(Schema.Array(Schema.String)),
+        /** The head's stored evidence with JUnit reports, less its Run Files, so its skips can be run again. */
+        evidence: Schema.optionalKey(CheckEvidence)
       })
     ),
     error: RunnerRpcError
@@ -598,6 +692,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
           calibrate: Schema.Boolean
         })
       ),
+      /** Only reads the Repository Profile at the head of a branch, in place of checks. */
+      profile: Schema.optionalKey(ProfileSpec),
       /** Revisions to resolve to commits in place of checks. */
       resolve: Schema.optionalKey(ResolveSpec),
       /** A release tag to deploy with the repository's `deploy` command, in place of checks. */
@@ -835,7 +931,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       lease: ProgramLease,
       step: Schema.String,
       changeRequestId: Schema.String,
-      behind: Schema.optionalKey(Schema.Literal(true))
+      behind: Schema.optionalKey(Schema.Literal(true)),
+      forgeChecksRequired: Schema.optionalKey(Schema.Literal(true))
     },
     success: Schema.Struct({
       head: Schema.String,
@@ -859,9 +956,20 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       repository: Schema.optionalKey(Schema.String),
       sourceBranch: Schema.optionalKey(Schema.String),
       targetBranch: Schema.optionalKey(Schema.String),
+      draft: Schema.optionalKey(Schema.Boolean),
       conflicts: Schema.optionalKey(Schema.Boolean),
       needsRebase: Schema.optionalKey(Schema.Boolean),
       behind: Schema.optionalKey(Schema.Boolean),
+      forgeChecksRequired: Schema.optionalKey(Schema.Boolean),
+      unrequired: Schema.optionalKey(
+        Schema.Struct({
+          checks: Schema.Array(Schema.String),
+          status: Schema.Literals(['running', 'success', 'failed'])
+        })
+      ),
+      missingSignOff: Schema.optionalKey(
+        Schema.Struct({ checks: Schema.Array(Schema.String), commits: Schema.optionalKey(Schema.Array(Schema.String)) })
+      ),
       target: Schema.optionalKey(
         Schema.Struct({
           branch: Schema.String,
@@ -1207,7 +1315,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
     success: Schema.Struct({
       target: Schema.String,
       running: Schema.optionalKey(DeployTargetRunning),
-      order: Schema.optionalKey(Schema.Array(Schema.String))
+      order: Schema.optionalKey(Schema.Array(Schema.String)),
+      promotes: Schema.optionalKey(Schema.Literal(true)),
+      unusableSshAgents: Schema.optionalKey(Schema.Array(UnusableSshAgent))
     }),
     error: RunnerRpcError
   }),

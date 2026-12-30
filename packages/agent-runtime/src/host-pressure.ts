@@ -53,6 +53,7 @@ export type HostPressureReason = 'memory_pressure' | 'host_overloaded'
 
 export type HostPressureState = {
   readonly memorySaturated: boolean
+  readonly memoryThrottled?: boolean | undefined
   readonly cpuSaturated: boolean
 }
 
@@ -71,9 +72,11 @@ type OpeningMeasurements = { readonly [Reason in HostPressureReason]?: HostPress
 
 export type HostPressureThresholds = {
   readonly psiFullAvg10Enter: number
+  readonly psiFullAvg10HardEnter: number
   readonly psiSomeAvg10Enter: number
   readonly psiFullAvg60Enter: number
   readonly psiFullAvg10Exit: number
+  readonly psiFullAvg10FastExit: number
   readonly psiSomeAvg10Exit: number
   readonly psiFullAvg60Exit: number
   readonly memoryAvailableRatioEnter: number
@@ -91,9 +94,11 @@ export type HostPressureThresholds = {
 
 export const defaultHostPressureThresholds: HostPressureThresholds = {
   psiFullAvg10Enter: 10,
+  psiFullAvg10HardEnter: 15,
   psiSomeAvg10Enter: 25,
   psiFullAvg60Enter: 5,
   psiFullAvg10Exit: 3,
+  psiFullAvg10FastExit: 1,
   psiSomeAvg10Exit: 10,
   psiFullAvg60Exit: 2,
   memoryAvailableRatioEnter: 0.1,
@@ -350,23 +355,35 @@ export const evaluateHostPressure = (
   const swapRatio = swapUsedRatio(sample.memory)
   const psi = sample.memoryPsi
 
-  const memoryEnter =
-    (psi !== undefined &&
-      (psi.full.avg10 >= t.psiFullAvg10Enter ||
-        psi.some.avg10 >= t.psiSomeAvg10Enter ||
-        psi.full.avg60 >= t.psiFullAvg60Enter)) ||
+  const memoryHardEnter =
     availRatio <= t.memoryAvailableRatioEnter ||
-    (availRatio <= t.memoryAvailableWithSwapEnter && swapRatio >= t.swapUsedRatioEnter)
+    (availRatio <= t.memoryAvailableWithSwapEnter && swapRatio >= t.swapUsedRatioEnter) ||
+    (psi !== undefined && psi.full.avg10 >= t.psiFullAvg10HardEnter)
+
+  const memorySoftEnter =
+    psi !== undefined &&
+    (psi.full.avg10 >= t.psiFullAvg10Enter ||
+      psi.some.avg10 >= t.psiSomeAvg10Enter ||
+      psi.full.avg60 >= t.psiFullAvg60Enter)
+
+  const memoryFastExit =
+    availRatio >= t.memoryAvailableHighExit && (psi === undefined || psi.full.avg10 <= t.psiFullAvg10FastExit)
 
   const memoryExit =
-    (psi === undefined ||
+    memoryFastExit ||
+    ((psi === undefined ||
       (psi.full.avg10 <= t.psiFullAvg10Exit &&
         psi.some.avg10 <= t.psiSomeAvg10Exit &&
         psi.full.avg60 <= t.psiFullAvg60Exit)) &&
-    availRatio >= t.memoryAvailableRatioExit &&
-    (swapRatio <= t.swapUsedRatioExit || availRatio >= t.memoryAvailableHighExit)
+      availRatio >= t.memoryAvailableRatioExit &&
+      (swapRatio <= t.swapUsedRatioExit || availRatio >= t.memoryAvailableHighExit))
 
-  const memorySaturated = previous.memorySaturated ? !memoryExit : memoryEnter
+  const previousSoft = previous.memoryThrottled === true
+  const memorySaturated = previous.memorySaturated ? !memoryExit : memoryHardEnter
+
+  const memoryThrottled = !memorySaturated && (previousSoft || previous.memorySaturated ? !memoryExit : memorySoftEnter)
+
+  const memoryPressured = memorySaturated || memoryThrottled
 
   const cpuPsi = sample.cpuPsi
   const measuredShare = externalCpuShare(previous.sample?.cpu, sample.cpu)
@@ -391,7 +408,7 @@ export const evaluateHostPressure = (
   const cpuSaturated = previous.cpuSaturated ? !cpuExit : cpuEnter
 
   const reasons: HostPressureReason[] = [
-    ...(memorySaturated ? (['memory_pressure'] as const) : []),
+    ...(memoryPressured ? (['memory_pressure'] as const) : []),
     ...(cpuSaturated ? (['host_overloaded'] as const) : [])
   ]
 
@@ -404,12 +421,13 @@ export const evaluateHostPressure = (
   ) satisfies OpeningMeasurements
 
   const details = [
-    ...(memorySaturated ? [`memory_pressure (${memoryReading(sample)})`] : []),
+    ...(memoryPressured ? [`memory_pressure (${memoryReading(sample)})`] : []),
     ...(cpuSaturated ? [`host_overloaded (${cpuReading(reading)})`] : [])
   ]
 
   return {
     memorySaturated,
+    memoryThrottled,
     cpuSaturated,
     paused: reasons.length > 0,
     reasons,
@@ -421,7 +439,8 @@ export const evaluateHostPressure = (
 }
 
 /**
- * What the Runner holds back under host pressure. Memory pressure holds every new claim and all queued compute work.
+ * What the Runner holds back under host pressure. Memory pressure holds all queued compute work and every new claim but
+ * one for deploys, as `holdsClaim` says.
  * Contention from other processes for the CPU runs compute work one at a time; it never holds `io` work, which mostly
  * waits on something else.
  */
@@ -435,10 +454,21 @@ export const hostThrottle = (state: HostPressureState, computeConcurrency: numbe
   holdsWork: state.memorySaturated,
   computeConcurrency: state.memorySaturated
     ? 0
-    : state.cpuSaturated
-      ? computeSlotsUnderCpuContention(computeConcurrency)
-      : computeConcurrency
+    : state.memoryThrottled === true
+      ? Math.min(computeConcurrency, 1)
+      : state.cpuSaturated
+        ? computeSlotsUnderCpuContention(computeConcurrency)
+        : computeConcurrency
 })
+
+/**
+ * Whether the Runner sends no claim that asks for `options` now. Memory pressure holds every claim but one for deploys:
+ * a deploy mostly waits on another machine, while the Builds that cause the pressure can run for hours.
+ */
+export const holdsClaim = (
+  runner: { readonly claiming: boolean; readonly diskLow: boolean; readonly memorySaturated: boolean },
+  options: { readonly deployOnly?: boolean } = {}
+) => !runner.claiming || runner.diskLow || (runner.memorySaturated && options.deployOnly !== true)
 
 /** The throttle lets more work start than it did: held work and idle slots should look again now. */
 export const throttleEased = (previous: HostThrottle, current: HostThrottle) =>
@@ -465,7 +495,17 @@ export const hostPressureProblems = (
 
     problems.push({
       code: 'memory_pressure',
-      message: `The host is under memory pressure (${reading}); the Runner paused claiming new Steps and starting queued verifications until memory recovers.`,
+      message: `The host is under memory pressure (${reading}); until memory recovers, the Runner claims only deploys to targets that name it and starts no queued verification.`,
+      fix: 'Wait for in-flight work to finish, lower the io or compute concurrency of this Runner, or free memory on the host.',
+      reading,
+      ...openingMeasurement(snapshot, 'memory_pressure')
+    })
+  } else if (snapshot.memoryThrottled === true) {
+    const reading = memoryReading(snapshot.sample)
+
+    problems.push({
+      code: 'memory_pressure',
+      message: `The host is under moderate memory pressure (${reading}); the Runner runs ${computeAtOnce(hostThrottle(snapshot, computeConcurrency).computeConcurrency, computeConcurrency)} until memory recovers.`,
       fix: 'Wait for in-flight work to finish, lower the io or compute concurrency of this Runner, or free memory on the host.',
       reading,
       ...openingMeasurement(snapshot, 'memory_pressure')

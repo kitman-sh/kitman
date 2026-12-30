@@ -282,7 +282,7 @@ export const MetricDefinitions: readonly MetricDefinition[] = [
   },
   {
     name: 'live_replay_legacy_rows_skipped_total',
-    help: 'Replay pages containing legacy rows withheld from strict browser clients.',
+    help: 'Stored events passed over in a replay because the browser contract does not know them.',
     type: 'counter',
     labelNames: ['service', 'reason_code']
   },

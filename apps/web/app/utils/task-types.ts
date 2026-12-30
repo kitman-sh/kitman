@@ -1,7 +1,7 @@
 import { Atom } from '@effect/atom-vue'
 import type { TaskTypeCreate, TaskTypeUpdate } from '@kitman-sh/sdk/effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { taskKeys } from './task-atoms'
 
 const taskTypesKey = (workspaceId: string) => `workspace:${workspaceId}:task-types`
@@ -10,7 +10,7 @@ const taskTypesKey = (workspaceId: string) => `workspace:${workspaceId}:task-typ
 export const taskTypesAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime
     .atom(withApi(api => api.listTaskTypes(workspaceId)))
-    .pipe(Atom.withReactivity([taskTypesKey(workspaceId), taskKeys.workspace(workspaceId)]))
+    .pipe(taggedWith([taskTypesKey(workspaceId), taskKeys.workspace(workspaceId)]))
 )
 
 const changesTypes = (workspaceId: string) =>

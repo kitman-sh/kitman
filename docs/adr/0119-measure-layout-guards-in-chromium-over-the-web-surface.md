@@ -12,7 +12,7 @@ The web suite's mounted tests run in happy-dom, which has no layout engine: ever
 ## Decision
 
 - **The structural guards run in the web suite**, over mounted pages, in `apps/web/app/guards/`.
-- **The layout guards measure real pages in Chromium over Kitman's own `web` surface.** A `web-layout` check runs under `kitman surface run web` ([ADR-0116](0116-describe-what-people-see-as-surfaces-and-let-build-look-at-them.md)), so the surface is up with its QA seed and test sign-in; it opens every page at 390, 834 and 1440px in light and dark, and measures each guard in the page. It runs only when the change touches the `web` surface's `paths`.
+- **The layout guards measure real pages in Chromium over Kitman's own `web` surface.** A `web-layout` check runs under `kitman surface run web` ([ADR-0143](0143-describe-what-people-see-as-surfaces-and-let-build-look-at-them.md)), so the surface is up with its QA seed and test sign-in; it opens every page at 390, 834 and 1440px in light and dark, and measures each guard in the page. It runs only when the change touches the `web` surface's `paths`.
 
 ## Consequences
 

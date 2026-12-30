@@ -73,6 +73,11 @@ export interface VerificationToSize {
   readonly setup?: boolean
 }
 
+/** Work whose `expectedSize` a Runner asks for: a Verification counts with its setup and every check it may run. */
+export const WorkToExpect = Schema.Union([SizedWork, Schema.Struct({ kind: Schema.Literal('verification') })])
+
+export type WorkToExpect = (typeof WorkToExpect)['Type']
+
 /** What a Verification needs that runs its setup, if it has one, and its checks in turn. */
 export const sizeInTurn = (parts: readonly WorkSize[]): WorkSize => ({
   memoryMib: Math.max(0, ...parts.map(part => part.memoryMib)),
@@ -90,18 +95,21 @@ export const defaultSizeOf = (work: { readonly kind: SizedWork['kind'] } | Verif
       ])
     : defaultSizes[work.kind]
 
+/** The repository work on a Runner is for. */
+export const RunnerRepository = Schema.Struct({
+  repoBindingId: Id,
+  host: Schema.String,
+  owner: Schema.String,
+  name: Schema.String,
+  pathPrefix: Schema.optionalKey(Schema.String)
+})
+
+export type RunnerRepository = (typeof RunnerRepository)['Type']
+
 /** What a Runner has learned of one kind of work, or one check, of one repository. */
 export const RunnerSize = Schema.Struct({
   /** Absent for work without a repository. */
-  repository: Schema.optionalKey(
-    Schema.Struct({
-      repoBindingId: Id,
-      host: Schema.String,
-      owner: Schema.String,
-      name: Schema.String,
-      pathPrefix: Schema.optionalKey(Schema.String)
-    })
-  ),
+  repository: Schema.optionalKey(RunnerRepository),
   work: SizedWork,
   /** How many sizes it has, without the partial ones. */
   sizes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),

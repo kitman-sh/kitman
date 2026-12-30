@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb, recordSizes } from '@kitman/application'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -211,6 +211,8 @@ const seedSizedRunner = Effect.gen(function* () {
 })
 
 contract('Runner sizes on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.effect('a person sees what the Runner learned of the repositories they may read, and of no other', () =>
     Effect.gen(function* () {
       const { runnerId, ada, admin, repositories } = yield* seedSizedRunner

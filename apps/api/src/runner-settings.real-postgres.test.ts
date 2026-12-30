@@ -1,6 +1,13 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb } from '@kitman/application'
-import { createId, LiveEventTypes, RunnerExecutionBackendKinds, RunnerSettingNames } from '@kitman/core'
+import {
+  createId,
+  LiveEventTypes,
+  RunnerExecutionBackendKinds,
+  type RunnerSettingName,
+  RunnerSettingNames,
+  type RunnerReplicaTelemetry
+} from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { agentHosts, agents, liveEvents, members, organizations, runners, users } from '@kitman/db'
@@ -100,12 +107,12 @@ const asRunner = (runnerId: string) =>
     [RunnerHeaders.settings]: RunnerSettingNames.join(',')
   })
 
-/** A Runner from before `previousHarnesses`, which names the settings it reads without it. */
-const asRunnerBeforePreviousHarnesses = (runnerId: string) =>
+/** A Runner from before `missing`, which names the settings it reads without it. */
+const asRunnerBefore = (missing: RunnerSettingName, runnerId: string) =>
   client({
     ...runnerHeaders(runnerId),
     [RunnerHeaders.sandboxes]: RunnerExecutionBackendKinds.join(','),
-    [RunnerHeaders.settings]: RunnerSettingNames.filter(setting => setting !== 'previousHarnesses').join(',')
+    [RunnerHeaders.settings]: RunnerSettingNames.filter(setting => setting !== missing).join(',')
   })
 
 /** A Runner from before `memoryGib` and `cpuCores`, which names no settings it reads. */
@@ -202,6 +209,8 @@ const applied = {
 } as const
 
 contract('Runner settings on real PostgreSQL', () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(started)))
+
   it.effect(
     'a Runner without settings shows the defaults, and its first report of its environment is adopted once',
     () =>
@@ -221,7 +230,8 @@ contract('Runner settings on real PostgreSQL', () => {
           failedWorkspaceRetentionHours: 0,
           memoryGib: 'auto',
           cpuCores: 'auto',
-          previousHarnesses: []
+          previousHarnesses: [],
+          environmentDiskGib: 'auto'
         })
 
         const first = yield* asRunner(laptop).heartbeatRunner(laptop, {
@@ -397,6 +407,22 @@ contract('Runner settings on real PostgreSQL', () => {
           { setting: 'priority', from: 'normal', to: 'background', actorId: ada }
         ])
       })
+  )
+
+  it.effect("keeps the Steps whose agents' checks hold a replica's compute slots, until it reports none", () =>
+    Effect.gen(function* () {
+      const { laptop } = yield* seedWorkspace
+      const runner = asRunner(laptop)
+      const replica = yield* runner.registerRunnerReplica(laptop, { name: 'replica' })
+
+      const reported = (telemetry: RunnerReplicaTelemetry) =>
+        Effect.map(runner.heartbeatRunnerReplica(laptop, replica.id, { telemetry }), read => read.telemetry)
+
+      const holding = { activeWorkUnits: 1, stepChecks: ['step-a', 'step-a'] }
+
+      expect(yield* reported(holding)).toEqual(holding)
+      expect(yield* reported({ activeWorkUnits: 1 })).toEqual({ activeWorkUnits: 1 })
+    })
   )
 
   it.effect(
@@ -612,6 +638,18 @@ contract('Runner settings on real PostgreSQL', () => {
     })
   )
 
+  it.effect(
+    'keeps where programs run for claims, and shows it to none, as a Runner from before it could not read it',
+    () =>
+      Effect.gen(function* () {
+        const { admin, shared } = yield* seedWorkspace
+        const report = { appliedSettings: { ...applied, programsInVm: true } }
+
+        expect((yield* asRunner(shared).heartbeatRunner(shared, report)).appliedSettings).toEqual(applied)
+        expect((yield* as(admin).getRunner(shared)).appliedSettings).toEqual(applied)
+      })
+  )
+
   it.effect('memory and processor are set, read back with what the Runner may use now, and each change recorded', () =>
     Effect.gen(function* () {
       const { ada, laptop } = yield* seedWorkspace
@@ -680,6 +718,29 @@ contract('Runner settings on real PostgreSQL', () => {
     })
   )
 
+  it.effect('a disk budget for Environments reaches the Runner and is read back, but not by one from before it', () =>
+    Effect.gen(function* () {
+      const { ada, laptop } = yield* seedWorkspace
+
+      yield* as(ada).updateRunnerSettings(laptop, { environmentDiskGib: 120, memoryGib: 24 })
+
+      const heard = yield* asRunner(laptop).heartbeatRunner(laptop, {
+        appliedSettings: { ...applied, environmentDiskGib: 100 }
+      })
+
+      expect(heard.settings).toMatchObject({ environmentDiskGib: 120 })
+      expect((yield* as(ada).getRunner(laptop)).appliedSettings).toMatchObject({ environmentDiskGib: 100 })
+
+      const before = yield* asRunnerBefore('environmentDiskGib', laptop).heartbeatRunner(laptop, {})
+      expect(encodeUnknownJsonStringSync(before)).not.toContain('environmentDiskGib')
+      expect(before.settings).toMatchObject({ memoryGib: 24 })
+
+      expect((yield* as(ada).updateRunnerSettings(laptop, { environmentDiskGib: 19 }).pipe(Effect.flip)).status).toBe(
+        400
+      )
+    })
+  )
+
   it.effect('a Harness set to its previous version reaches the Runner, but not one from before the setting', () =>
     Effect.gen(function* () {
       const { ada, laptop } = yield* seedWorkspace
@@ -689,7 +750,7 @@ contract('Runner settings on real PostgreSQL', () => {
       const heard = yield* asRunner(laptop).heartbeatRunner(laptop, {})
       expect(heard.settings).toMatchObject({ previousHarnesses: ['codex'], memoryGib: 24 })
 
-      const before = yield* asRunnerBeforePreviousHarnesses(laptop).heartbeatRunner(laptop, {})
+      const before = yield* asRunnerBefore('previousHarnesses', laptop).heartbeatRunner(laptop, {})
       expect(encodeUnknownJsonStringSync(before)).not.toContain('previousHarnesses')
       expect(before.settings).toMatchObject({ memoryGib: 24 })
       expect(before.explicitSettings).toEqual(['memoryGib'])

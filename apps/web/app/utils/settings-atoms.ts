@@ -12,7 +12,7 @@ import type {
 import * as Effect from 'effect/Effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { innerFamily } from './inner-family'
-import { kitmanRuntime, withApi } from './kitman-atoms'
+import { kitmanRuntime, taggedWith, withApi } from './kitman-atoms'
 import { releasesKey } from './releases'
 import { repositoryConfigLink } from './repository-config'
 
@@ -36,7 +36,7 @@ export const secretsAtom = Atom.family((workspaceId: string) =>
   innerFamily((teamId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listSecrets(workspaceId, scopeOptions(teamId))))
-      .pipe(Atom.withReactivity([secretsKey(workspaceId, teamId)]))
+      .pipe(taggedWith([secretsKey(workspaceId, teamId)]))
   )
 )
 
@@ -69,7 +69,7 @@ const claimsKey = (workspaceId: string) => `workspace:${workspaceId}:claims`
 
 /** The Workspace's held resources and who waits for each. */
 export const claimsAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime.atom(withApi(api => api.listClaims(workspaceId))).pipe(Atom.withReactivity([claimsKey(workspaceId)]))
+  kitmanRuntime.atom(withApi(api => api.listClaims(workspaceId))).pipe(taggedWith([claimsKey(workspaceId)]))
 )
 
 /** Lets a held resource go, with why. */
@@ -109,14 +109,14 @@ export const kitsAtom = Atom.family((workspaceId: string) =>
             )
         )
       )
-      .pipe(Atom.withReactivity([`workspace:${workspaceId}:kits`]))
+      .pipe(taggedWith([`workspace:${workspaceId}:kits`]))
   )
 )
 
 export const deployBindingsAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime
     .atom(withApi(api => api.listDeployBindings(workspaceId)))
-    .pipe(Atom.withReactivity([deployBindingsKey(workspaceId)]))
+    .pipe(taggedWith([deployBindingsKey(workspaceId)]))
 )
 
 export const deployBindingChangeAtom = kitmanRuntime.fn(
@@ -182,9 +182,7 @@ export const repositoryConfigsAtom = Atom.family((workspaceId: string) =>
 
 /** The hosts the Workspace and its Teams allow and block, without those of Private Teams hidden from the viewer. */
 export const networkHostsAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime
-    .atom(withApi(api => api.listNetworkHosts(workspaceId)))
-    .pipe(Atom.withReactivity([networkHostsKey(workspaceId)]))
+  kitmanRuntime.atom(withApi(api => api.listNetworkHosts(workspaceId))).pipe(taggedWith([networkHostsKey(workspaceId)]))
 )
 
 /** A Run's hosts are added from the CLI or the API. */
@@ -234,7 +232,7 @@ export const repoTokensAtom = Atom.family((workspaceId: string) =>
           )
         )
       )
-      .pipe(Atom.withReactivity([repoTokensKey(workspaceId)]))
+      .pipe(taggedWith([repoTokensKey(workspaceId)]))
   )
 )
 
@@ -259,7 +257,7 @@ export const deployTargetsAtom = Atom.family((workspaceId: string) =>
   innerFamily((repoBindingId: string) =>
     kitmanRuntime
       .atom(repoBindingId === '' ? Effect.undefined : withApi(api => api.getDeployTargets(workspaceId, repoBindingId)))
-      .pipe(Atom.withReactivity([deployTargetsKey(repoBindingId)]))
+      .pipe(taggedWith([deployTargetsKey(repoBindingId)]))
   )
 )
 
@@ -279,9 +277,7 @@ export const deployTargetRunnersChangeAtom = kitmanRuntime.fn(
 )
 
 export const workspaceStorageAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime
-    .atom(withApi(api => api.getWorkspaceStorage(workspaceId)))
-    .pipe(Atom.withReactivity([storageKey(workspaceId)]))
+  kitmanRuntime.atom(withApi(api => api.getWorkspaceStorage(workspaceId))).pipe(taggedWith([storageKey(workspaceId)]))
 )
 
 export const runFileRetentionChangeAtom = Atom.family((workspaceId: string) =>

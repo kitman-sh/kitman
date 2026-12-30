@@ -5,12 +5,13 @@ import {
   rerunPipeline,
   step,
   trainBranchPrefix,
-  verify,
+  VerifyTier,
   waitFor
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { failuresJudged, infrastructureReason } from './runner-stopped'
+import { failuresJudged, infrastructureReason, verifyPastOverload } from './runner-stopped'
+import { requiredPart, Unrequired } from './unrequired'
 
 /** The most ChangeRequests one train checks together. */
 export const trainCap = 8
@@ -35,6 +36,8 @@ export const Baton = Schema.Struct({
   /** The target's head those were checked on; on any other the train says nothing about them. */
   targetHead: Schema.optionalKey(Schema.String),
   evicted: Schema.Array(EvictedCar),
+  /** What failed on the train those riders passed in, though the target does not require it. */
+  unrequired: Schema.optionalKey(Unrequired),
   /** The forge runs nothing on a train's branch, so building another tells nothing. */
   single: Schema.optionalKey(Schema.Boolean)
 })
@@ -64,9 +67,14 @@ export const canRide = (car: Car) => commit.test(car.head)
 /**
  * What checks a train: the forge's own pipeline on its branch, watched and never run again on a Runner, or the
  * repository's Runner checks. `checks` run on a Runner: all of them where the forge runs none, and otherwise only those
- * that read the target, less any the forge turns out to run under the same name.
+ * that read the target, less any the forge turns out to run under the same name. `tier` is the one they run in, each
+ * whole when left out.
  */
-export const TrainGate = Schema.Struct({ forge: Schema.Boolean, checks: Schema.Array(Schema.String) })
+export const TrainGate = Schema.Struct({
+  forge: Schema.Boolean,
+  checks: Schema.Array(Schema.String),
+  tier: Schema.optionalKey(VerifyTier)
+})
 
 export type TrainGate = typeof TrainGate.Type
 
@@ -88,17 +96,25 @@ const FailedCheck = Schema.Struct({
 
 type FailedCheck = typeof FailedCheck.Type
 
-/** Every check of the train passed; `ran` names those the forge ran. */
-export class TrainGreen extends Schema.TaggedClass<TrainGreen>()('TrainGreen', { ran: Schema.Array(Schema.String) }) {}
-
-export class TrainFailing extends Schema.TaggedClass<TrainFailing>()('TrainFailing', {
-  checks: Schema.Array(FailedCheck)
+/** Every check of the train that counts passed; `ran` names those the forge ran, `unrequired` what failed and does not count. */
+export class TrainGreen extends Schema.TaggedClass<TrainGreen>()('TrainGreen', {
+  ran: Schema.Array(Schema.String),
+  unrequired: Schema.optional(Unrequired)
 }) {}
 
-/** The train could not be checked, for `reason`; `single` when no train on this target can be. */
+export class TrainFailing extends Schema.TaggedClass<TrainFailing>()('TrainFailing', {
+  checks: Schema.Array(FailedCheck),
+  unrequired: Schema.optional(Unrequired)
+}) {}
+
+/**
+ * The train could not be checked, for `reason`; `single` when no train on this target can be, and `rerunRefused` when
+ * the forge did not run its failed checks again, which a person is told.
+ */
 export class TrainOff extends Schema.TaggedClass<TrainOff>()('TrainOff', {
   reason: Schema.String,
-  single: Schema.optional(Schema.Boolean)
+  single: Schema.optional(Schema.Boolean),
+  rerunRefused: Schema.optional(Schema.Boolean)
 }) {}
 
 /** The checks failing on the train fail at the target's own head too, so no ChangeRequest in it is to blame. */
@@ -112,13 +128,18 @@ export class TrainTargetRed extends Schema.TaggedClass<TrainTargetRed>()('TrainT
 export class TrainTested extends Schema.TaggedClass<TrainTested>()('TrainTested', {
   targetHead: Schema.String,
   riders: Schema.Array(Car),
-  evicted: Schema.optional(EvictedCar)
+  evicted: Schema.optional(EvictedCar),
+  /** What failed on the riders' train though the target does not require it. */
+  unrequired: Schema.optional(Unrequired)
 }) {}
 
 /** How long the forge has to start a pipeline on a train's branch before it counts as running none there. */
 const pipelineStart = '5 minutes'
 
 const pipelinePoll = '10 minutes'
+
+/** Shorter grace once required forge checks already report success, before confirming no second workflow starts. */
+const pipelineSettle = '60 seconds'
 
 /** The reads of a train's pipeline, about six hours of them, before it lands without the train. */
 const pipelineLooks = 36
@@ -129,38 +150,52 @@ const everSince = '1970-01-01T00:00:00.000Z'
 /**
  * Watches the forge's pipeline on a train's branch at `revision`. A pass counts only once a pipeline ended there or a
  * whole poll went by, as a forge shows one workflow's checks before the next has started. After a `rerun`, so does a
- * failure, which the forge may still show from before.
+ * failure, which the forge may still show from before. A failure `target` does not require counts for nothing.
  */
 export const trainWatched = step('trainWatched', {
-  payload: { branch: Schema.String, revision: Schema.String, rerun: Schema.optional(Schema.Boolean) },
+  payload: {
+    branch: Schema.String,
+    target: Schema.String,
+    revision: Schema.String,
+    rerun: Schema.optional(Schema.Boolean)
+  },
   success: Schema.Union([TrainGreen, TrainFailing, TrainOff]),
-  run: ({ branch, revision, rerun }) =>
+  run: ({ branch, target, revision, rerun }) =>
     Effect.gen(function* () {
       let ended = false
 
       for (let look = 1; look <= pipelineLooks; look++) {
-        const read = yield* branchPipeline(`read:${look}`, { branch })
+        const read = yield* branchPipeline(`read:${look}`, { branch, requiredBy: target })
 
         if (read.head !== revision) return new TrainOff({ reason: `${branch} no longer holds the train` })
 
-        const failed = read.jobs.filter(job => job.status === 'failed')
-        const passed = read.jobs.filter(job => job.status === 'success')
+        const { status, jobs } = requiredPart(read)
+        const failed = jobs.filter(job => job.status === 'failed')
+        const passed = jobs.filter(job => job.status === 'success')
+        const unrequired = read.unrequired && { head: revision, checks: read.unrequired.checks }
 
         if (failed.length > 0 && (ended || rerun !== true))
           return new TrainFailing({
-            checks: failed.map(job => ({ name: job.name, failedTests: [], url: job.url }))
+            checks: failed.map(job => ({ name: job.name, failedTests: [], url: job.url })),
+            unrequired
           })
 
-        if (read.status === 'success' && passed.length > 0 && ended)
-          return new TrainGreen({ ran: passed.map(job => job.name) })
+        if (status === 'success' && passed.length > 0 && ended)
+          return new TrainGreen({ ran: passed.map(job => job.name), unrequired })
 
-        const nothingRuns = read.status === 'none' || (read.status === 'success' && passed.length === 0)
+        const nothingRuns = status === 'none' || (status === 'success' && passed.length === 0)
         const since = look === 1 && rerun !== true ? everSince : read.readAt
+
+        const timeout = nothingRuns
+          ? pipelineStart
+          : status === 'success' && passed.length > 0
+            ? pipelineSettle
+            : pipelinePoll
 
         const woke = yield* waitFor(`ended:${look}`, {
           event: 'branch.pipeline',
           filter: { branch, head: revision },
-          timeout: nothingRuns ? pipelineStart : pipelinePoll,
+          timeout,
           ...(since === undefined ? undefined : { since })
         }).pipe(Effect.catchTag('WaitTimedOut', () => Effect.undefined))
 
@@ -175,19 +210,29 @@ export const trainWatched = step('trainWatched', {
 
 /** Runs `checks` on a Runner at `revision`; `TrainOff` when the Runner stopped any, as that one judged nothing. */
 export const trainVerified = step('trainVerified', {
-  payload: { revision: Schema.String, checks: Schema.Array(Schema.String), again: Schema.optional(Schema.Boolean) },
+  payload: {
+    revision: Schema.String,
+    checks: Schema.Array(Schema.String),
+    tier: Schema.optional(VerifyTier),
+    again: Schema.optional(Schema.Boolean)
+  },
   success: Schema.Union([TrainGreen, TrainFailing, TrainOff]),
-  run: ({ revision, checks, again }) =>
+  run: ({ revision, checks, tier, again }) =>
     Effect.gen(function* () {
-      const result = yield* verify('verify', {
-        revision,
-        checks,
-        ...(again === true ? { rerunFailed: true } : undefined)
-      })
-
       // A failure the baseline shares still fails the train; whether the target is to blame is asked at its own head.
+      const result = yield* verifyPastOverload(
+        'verify',
+        {
+          revision,
+          checks,
+          ...(tier === undefined ? undefined : { tier }),
+          ...(again === true ? { rerunFailed: true } : undefined)
+        },
+        failed => failed
+      )
+
       const failed = result.checks.filter(check => check.status === 'failed')
-      const { stopped, summary } = yield* failuresJudged(revision, failed)
+      const { stopped, summary } = yield* failuresJudged(result, failed)
 
       if (stopped.length > 0) return new TrainOff({ reason: infrastructureReason(summary) })
 
@@ -208,20 +253,45 @@ export const trainVerified = step('trainVerified', {
     )
 })
 
+/** What a Runner said of a revision, with what the forge's checks there had failing that does not count. */
+const besideForge = (outcome: TrainGreen | TrainFailing | TrainOff, unrequired: Unrequired | undefined) => {
+  switch (outcome._tag) {
+    case 'TrainGreen':
+      return new TrainGreen({ ran: outcome.ran, unrequired })
+
+    case 'TrainFailing':
+      return new TrainFailing({ checks: outcome.checks, unrequired })
+
+    case 'TrainOff':
+      return outcome
+  }
+}
+
 /** Checks a train at `revision`, the head of `branch`, once: on the forge where it runs CI, and the rest on a Runner. */
 export const trainChecked = step('trainChecked', {
-  payload: { branch: Schema.String, revision: Schema.String, gate: TrainGate, rerun: Schema.optional(Schema.Boolean) },
+  payload: {
+    branch: Schema.String,
+    target: Schema.String,
+    revision: Schema.String,
+    gate: TrainGate,
+    rerun: Schema.optional(Schema.Boolean)
+  },
   success: Schema.Union([TrainGreen, TrainFailing, TrainOff]),
-  run: ({ branch, revision, gate, rerun }) =>
+  run: ({ branch, target, revision, gate, rerun }) =>
     Effect.gen(function* () {
-      if (!gate.forge) return yield* trainVerified({ revision, checks: gate.checks, again: rerun })
+      if (!gate.forge) return yield* trainVerified({ revision, checks: gate.checks, tier: gate.tier, again: rerun })
 
-      const watched = yield* trainWatched({ branch, revision, rerun })
+      const watched = yield* trainWatched({ branch, target, revision, rerun })
 
       if (watched._tag !== 'TrainGreen') return watched
       const left = gate.checks.filter(name => !watched.ran.includes(name))
 
-      return left.length === 0 ? watched : yield* trainVerified({ revision, checks: left, again: rerun })
+      return left.length === 0
+        ? watched
+        : besideForge(
+            yield* trainVerified({ revision, checks: left, tier: gate.tier, again: rerun }),
+            watched.unrequired
+          )
     })
 })
 
@@ -229,19 +299,39 @@ const namesOf = (checks: readonly FailedCheck[]) => checks.map(check => check.na
 
 /** Runs a failing train's failed checks once more, as a flake passes then. */
 export const trainRechecked = step('trainRechecked', {
-  payload: { branch: Schema.String, revision: Schema.String, gate: TrainGate, failing: TrainFailing },
+  payload: {
+    branch: Schema.String,
+    target: Schema.String,
+    revision: Schema.String,
+    gate: TrainGate,
+    failing: TrainFailing
+  },
   success: Schema.Union([TrainGreen, TrainFailing, TrainOff]),
-  run: ({ branch, revision, gate, failing }) =>
+  run: ({ branch, target, revision, gate, failing }) =>
     Effect.gen(function* () {
       const names = namesOf(failing.checks)
 
       // Only the checks that failed run again: the rest passed at this revision.
       if (!gate.forge || names.every(name => gate.checks.includes(name)))
-        return yield* trainVerified({ revision, checks: names, again: true })
+        return besideForge(
+          yield* trainVerified({ revision, checks: names, tier: gate.tier, again: true }),
+          failing.unrequired
+        )
 
-      const reran = yield* rerunPipeline('rerun', { ref: branch })
+      const reran = yield* rerunPipeline('rerun', { ref: branch }).pipe(
+        Effect.catchTag('StepFailed', error =>
+          Effect.succeed(
+            new TrainOff({
+              reason: `The train's failed checks could not run again: ${error.reason}`,
+              rerunRefused: true
+            })
+          )
+        )
+      )
 
-      return reran.pipelines === 0 ? failing : yield* trainChecked({ branch, revision, gate, rerun: true })
+      if ('_tag' in reran) return reran
+
+      return reran.pipelines === 0 ? failing : yield* trainChecked({ branch, target, revision, gate, rerun: true })
     })
 })
 
@@ -265,6 +355,7 @@ export const trainTargetChecked = step('trainTargetChecked', {
 
       const checks = failing.filter(name => gate.checks.includes(name))
 
+      // Whole whatever the gate's tier: nothing is affected at the target's own head.
       const onRunner =
         checks.length === 0 ? undefined : yield* trainVerified({ revision: targetHead, checks, again: true })
 
@@ -294,7 +385,8 @@ export const prefixChecked = step('prefixChecked', {
   success: Schema.Union([TrainGreen, TrainFailing, TrainOff]),
   run: ({ branch, target, targetHead, heads, revision, gate, failing }) =>
     Effect.gen(function* () {
-      if (failing.every(name => gate.checks.includes(name))) return yield* trainVerified({ revision, checks: failing })
+      if (failing.every(name => gate.checks.includes(name)))
+        return yield* trainVerified({ revision, checks: failing, tier: gate.tier })
 
       const built = yield* buildTrain('build', { branch, target, heads }).pipe(
         Effect.catchTag('StepFailed', error => Effect.succeed({ failed: error.reason }))
@@ -305,7 +397,7 @@ export const prefixChecked = step('prefixChecked', {
       if (built.target !== targetHead || built.cars.length !== heads.length)
         return new TrainOff({ reason: `${target} moved while Conductor looked for what broke the train` })
 
-      return yield* trainChecked({ branch, revision: built.revision, gate })
+      return yield* trainChecked({ branch, target, revision: built.revision, gate })
     })
 })
 
@@ -350,14 +442,17 @@ export const trainTested = step('trainTested', {
 
       const { target: targetHead, revision } = built
       const landing = (count: number) => cars.slice(0, count).map(({ car }) => car)
-      const checked = yield* trainChecked({ branch, revision, gate })
+      const checked = yield* trainChecked({ branch, target, revision, gate })
 
       const again =
-        checked._tag === 'TrainFailing' ? yield* trainRechecked({ branch, revision, gate, failing: checked }) : checked
+        checked._tag === 'TrainFailing'
+          ? yield* trainRechecked({ branch, target, revision, gate, failing: checked })
+          : checked
 
       if (again._tag === 'TrainOff') return again
 
-      if (again._tag === 'TrainGreen') return new TrainTested({ targetHead, riders: landing(cars.length) })
+      if (again._tag === 'TrainGreen')
+        return new TrainTested({ targetHead, riders: landing(cars.length), unrequired: again.unrequired })
 
       const failing = namesOf(again.checks)
       const onTarget = yield* trainTargetChecked({ target, targetHead, gate, failing })
@@ -371,6 +466,7 @@ export const trainTested = step('trainTested', {
       let passing = 0
       let broken = cars.length
       let evidence = again.checks
+      let unrequired: Unrequired | undefined
 
       while (broken - passing > 1) {
         const middle = Math.floor((passing + broken) / 2)
@@ -388,8 +484,10 @@ export const trainTested = step('trainTested', {
 
         if (half._tag === 'TrainOff') return half
 
-        if (half._tag === 'TrainGreen') passing = middle
-        else {
+        if (half._tag === 'TrainGreen') {
+          passing = middle
+          unrequired = half.unrequired
+        } else {
           broken = middle
           evidence = half.checks
         }
@@ -404,6 +502,7 @@ export const trainTested = step('trainTested', {
       return new TrainTested({
         targetHead,
         riders: landing(passing),
+        unrequired,
         evicted: {
           ...culprit.car,
           why: [

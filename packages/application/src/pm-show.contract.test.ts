@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@effect/vitest'
+import { beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId, journalSuccess } from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { digestSha256 } from '@kitman/core/crypto'
@@ -209,35 +209,38 @@ const runLike = (
     })
   )
 
-/** An agent Step attempt of the Run that reported these tokens, or none. */
+/** An agent Step attempt of the Run that reported these tokens, or none; its id. */
 const attempt = (runId: string, tokens: readonly [number, number, number] | 'none') =>
   db(kitman => {
     const now = toDate(wallClockMillis())
     const attemptId = createId()
 
-    return kitman.insert(stepAttempts).values({
-      id: attemptId,
-      workspaceId,
-      runId,
-      stepKey: `step-${attemptId}`,
-      sequence: 0,
-      required: false,
-      outputRejections: 0,
-      reviewEvidenceJson: [],
-      attempt: 1,
-      status: 'completed',
-      inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
-      executionJson: { agent: { id: 'pm' }, metadata: {} },
-      deferredName: `deferred-${attemptId}`,
-      checkout: 'none',
-      startedAt: now,
-      completedAt: now,
-      ...(tokens === 'none'
-        ? { tokensReported: false }
-        : { tokensReported: true, inputTokens: tokens[0], outputTokens: tokens[1], cachedTokens: tokens[2] }),
-      createdAt: now,
-      updatedAt: now
-    })
+    return kitman
+      .insert(stepAttempts)
+      .values({
+        id: attemptId,
+        workspaceId,
+        runId,
+        stepKey: `step-${attemptId}`,
+        sequence: 0,
+        required: false,
+        outputRejections: 0,
+        reviewEvidenceJson: [],
+        attempt: 1,
+        status: 'completed',
+        inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
+        executionJson: { agent: { id: 'pm' }, metadata: {} },
+        deferredName: `deferred-${attemptId}`,
+        checkout: 'none',
+        startedAt: now,
+        completedAt: now,
+        ...(tokens === 'none'
+          ? { tokensReported: false }
+          : { tokensReported: true, inputTokens: tokens[0], outputTokens: tokens[1], cachedTokens: tokens[2] }),
+        createdAt: now,
+        updatedAt: now
+      })
+      .pipe(Effect.as(attemptId))
   })
 
 /** A Task of the Team now in `missionId`, released at `minutes` while it was in `releasedIn`. */
@@ -379,6 +382,8 @@ const questionIn = (
     readonly handedOn?: string
     readonly mine?: boolean
     readonly aboutMission?: string
+    /** Its agent asked it from this Step attempt, so it has no kind. */
+    readonly fromStep?: string
   }
 ) =>
   db(kitman =>
@@ -394,9 +399,9 @@ const questionIn = (
       ...(by === undefined
         ? undefined
         : {
-            pmKind: 'mission_scope' as const,
-            pmRecommendation: 'Narrow',
-            pmReason: 'Two weeks saved.',
+            ...(by.fromStep === undefined
+              ? { pmKind: 'mission_scope' as const, pmRecommendation: 'Narrow', pmReason: 'Two weeks saved.' }
+              : { stepAttemptId: by.fromStep }),
             askedByRunId: by.asked ?? null,
             handedOnByRunId: by.handedOn ?? null,
             pmRatedMine: by.mine ?? null,
@@ -421,6 +426,8 @@ const show = (subject: PmSubject, reader?: string, page: { readonly cursor?: str
   )
 
 contract("a PM's state, actions and spend, against Postgres", () => {
+  beforeAll(() => Effect.runPromise(Effect.asVoid(seedOnce)))
+
   it.live(
     'sums tokens across two PM Runs of one Vision and their Child Runs, but no Plan, Build or take-over Run, per Task released while either was on',
     () =>
@@ -592,6 +599,25 @@ contract("a PM's state, actions and spend, against Postgres", () => {
           rated: 0,
           mine: 0
         })
+      })
+  )
+
+  it.live(
+    "leaves out a Question a pm-mission Child Run's agent asked from its Step about a private Mission the reader cannot see",
+    () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const visionId = yield* visionOf('Private Step asking')
+        const subject = { kind: 'vision', id: visionId } as const
+        const secret = yield* missionOf('Secret Step', { visionId, privateTo: [insider] })
+        const pmRun = yield* pmRunOf(subject, 10)
+        const child = yield* runLike(pmRun, 'pm-mission', { parentRunId: pmRun, missionId: secret })
+
+        yield* questionIn(pmRun, { asked: pmRun, fromStep: yield* attempt(pmRun, 'none') })
+        yield* questionIn(child, { asked: child, fromStep: yield* attempt(child, 'none'), mine: true })
+
+        expect((yield* show(subject, outsider)).interruptions).toEqual({ asked: 1, rated: 0, mine: 0 })
+        expect((yield* show(subject, insider)).interruptions).toEqual({ asked: 2, rated: 1, mine: 1 })
       })
   )
 
@@ -1180,6 +1206,76 @@ contract("a PM's state, actions and spend, against Postgres", () => {
       })
     )
   })
+
+  it.live(
+    'names each active Mission no running Child Run drives, since its last one ended, and none once the PM is off',
+    () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const visionId = yield* visionOf('Undriven')
+        const subject = { kind: 'vision', id: visionId } as const
+        const failed = yield* missionOf('Failed', { visionId })
+        const never = yield* missionOf('Never driven', { visionId })
+        const driven = yield* missionOf('Driven', { visionId })
+        const paused = yield* missionOf('Paused', { visionId })
+        const hidden = yield* missionOf('Hidden', { visionId, privateTo: [insider] })
+        const pm = yield* pmRunOf(subject, 700)
+
+        const drivenBy = (missionId: string, status: 'running' | 'failed', ended: number | null) =>
+          Effect.gen(function* () {
+            const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
+
+            yield* db(kitman =>
+              kitman
+                .update(runs)
+                .set({ status, completedAt: ended === null ? null : at(ended) })
+                .where(eq(runs.id, child))
+            )
+
+            return child
+          })
+
+        yield* drivenBy(failed, 'failed', 710)
+        yield* drivenBy(failed, 'failed', 720)
+        const running = yield* drivenBy(driven, 'running', null)
+
+        yield* db(kitman =>
+          Effect.gen(function* () {
+            yield* kitman
+              .update(missions)
+              .set({ pmChildRunId: running })
+              .where(eq(missions.id, MissionId.make(driven)))
+            yield* kitman
+              .update(missions)
+              .set({ status: 'paused' })
+              .where(eq(missions.id, MissionId.make(paused)))
+          })
+        )
+
+        const neverDriven = { missionId: never, name: 'Never driven', since: at(700).toISOString() }
+        const lost = { missionId: failed, name: 'Failed', since: at(720).toISOString() }
+
+        expect((yield* show(subject, outsider)).undrivenMissions).toEqual([neverDriven, lost])
+        expect((yield* show(subject, insider)).undrivenMissions.map(mission => mission.missionId)).toContain(hidden)
+
+        yield* db(kitman =>
+          kitman
+            .update(runs)
+            .set({ pausedAt: at(730) })
+            .where(eq(runs.id, running))
+        )
+
+        expect((yield* show(subject, outsider)).undrivenMissions).toEqual([
+          neverDriven,
+          lost,
+          { missionId: driven, name: 'Driven', since: at(730).toISOString() }
+        ])
+
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.stopPm({ workspaceId, subject, personId: owner })))
+
+        expect((yield* show(subject, owner)).undrivenMissions).toEqual([])
+      })
+  )
 
   it.live('says a PM is off with no Run, and paused while its Run is', () =>
     Effect.gen(function* () {

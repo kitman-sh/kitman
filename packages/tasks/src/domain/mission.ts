@@ -81,6 +81,63 @@ export class MissionPmPostGrant extends Schema.Class<MissionPmPostGrant>('Missio
   grantedAt: Schema.Date
 }) {}
 
+/** How far a delivery grant lets the PM go; each includes those before it. */
+export const MissionDeliveryCeiling = Schema.Literals(['merge', 'tag', 'deploy'])
+
+export type MissionDeliveryCeiling = typeof MissionDeliveryCeiling.Type
+
+/** A person's leave for a Mission's PM to deliver its work without asking, up to `ceiling`. */
+export class MissionDeliveryGrant extends Schema.Class<MissionDeliveryGrant>('MissionDeliveryGrant')({
+  id: Schema.String,
+  projectId: MissionId,
+  ceiling: MissionDeliveryCeiling,
+  /** The Deploy targets it covers; empty unless `ceiling` is `deploy`. */
+  deployTargets: Schema.Array(Schema.String),
+  grantedBy: UserId,
+  grantedAt: Schema.Date,
+  expiresAt: Schema.optionalKey(Schema.Date)
+}) {}
+
+export const MissionDeliveryGrantActKind = Schema.Literals(['merge', 'tag', 'deploy'])
+
+export const MissionDeliveryGrantActOutcome = Schema.Literals([
+  'started',
+  'merged',
+  'enqueued',
+  'evicted',
+  'tagged',
+  'deployed',
+  'published',
+  'rolled_back',
+  'failed',
+  'rollback_failed',
+  'export_failed',
+  'timed_out',
+  'refused'
+])
+
+/** A merge, tag or deploy started under a Mission's delivery grant, or refused, and how it ended. */
+export class MissionDeliveryGrantAct extends Schema.Class<MissionDeliveryGrantAct>('MissionDeliveryGrantAct')({
+  id: Schema.String,
+  projectId: MissionId,
+  /** Left out when it was refused with no live grant. */
+  grantId: Schema.optionalKey(Schema.String),
+  /** Who gave that grant. */
+  grantedBy: Schema.optionalKey(UserId),
+  runId: Schema.optionalKey(Schema.String),
+  stepKey: Schema.String,
+  act: MissionDeliveryGrantActKind,
+  outcome: MissionDeliveryGrantActOutcome,
+  repoBindingId: Schema.optionalKey(Schema.String),
+  changeRequestId: Schema.optionalKey(Schema.String),
+  tag: Schema.optionalKey(Schema.String),
+  deployTarget: Schema.optionalKey(Schema.String),
+  revision: Schema.optionalKey(Schema.String),
+  detail: Schema.optionalKey(Schema.String),
+  actedAt: Schema.Date,
+  updatedAt: Schema.Date
+}) {}
+
 /** A person's word on how a Project is going; the latest one is the Project's health. */
 export class MissionUpdate extends Schema.Class<MissionUpdate>('ProjectUpdate')({
   id: MissionUpdateId,
@@ -133,6 +190,70 @@ export class AutoPostNotAllowed extends Schema.TaggedError<AutoPostNotAllowed>()
   override get message() {
     return "Only the Mission's lead or a Workspace admin who can see it lets its PM post Updates without approval"
   }
+}
+
+export class DeliveryGrantNotAllowed extends Schema.TaggedError<DeliveryGrantNotAllowed>()('DeliveryGrantNotAllowed', {
+  projectId: Schema.String
+}) {
+  override get message() {
+    return "Only the Mission's lead or a Workspace admin who can see it gives, changes or ends its delivery grant"
+  }
+}
+
+const invalidDeliveryGrantMessages = {
+  mission_ended: 'A completed or canceled Mission takes no delivery grant',
+  deploy_targets_missing: 'A delivery grant up to deploy names at least one Deploy target',
+  deploy_targets_not_allowed: 'Only a delivery grant up to deploy names Deploy targets',
+  expiry_not_future: 'A delivery grant expires later than now'
+} as const
+
+export class InvalidDeliveryGrant extends Schema.TaggedError<InvalidDeliveryGrant>()('InvalidDeliveryGrant', {
+  projectId: Schema.String,
+  reason: Schema.Literals([
+    'mission_ended',
+    'deploy_targets_missing',
+    'deploy_targets_not_allowed',
+    'expiry_not_future'
+  ])
+}) {
+  override get message() {
+    return invalidDeliveryGrantMessages[this.reason]
+  }
+}
+
+export const missionEnded = (status: MissionStatus) => status === 'completed' || status === 'canceled'
+
+/** The reason recorded on a delivery grant Kitman revokes as its Mission completes or is canceled. */
+export const missionEndedReason = 'The Mission ended'
+
+/** The Deploy targets named, trimmed, each once, less blank ones. */
+export const namedDeployTargets = (targets: readonly string[]) => {
+  const named = new Set(targets.map(target => target.trim()))
+
+  named.delete('')
+
+  return [...named]
+}
+
+/** Whether the unrevoked grant still allows anything on a Mission of this status. */
+export const isLiveDeliveryGrant = (grant: MissionDeliveryGrant, status: MissionStatus, now: Date) =>
+  !missionEnded(status) && (grant.expiresAt === undefined || grant.expiresAt > now)
+
+/** Why the grant cannot be given on a Mission of this status, if it cannot. */
+export const deliveryGrantProblem = (
+  grant: Pick<MissionDeliveryGrant, 'ceiling' | 'deployTargets'> & { readonly expiresAt?: Date | undefined },
+  status: MissionStatus,
+  now: Date
+): InvalidDeliveryGrant['reason'] | undefined => {
+  if (missionEnded(status)) return 'mission_ended'
+
+  if (grant.ceiling === 'deploy' && grant.deployTargets.length === 0) return 'deploy_targets_missing'
+
+  if (grant.ceiling !== 'deploy' && grant.deployTargets.length > 0) return 'deploy_targets_not_allowed'
+
+  if (grant.expiresAt !== undefined && grant.expiresAt <= now) return 'expiry_not_future'
+
+  return undefined
 }
 
 export class DraftNotFound extends Schema.TaggedError<DraftNotFound>()('DraftNotFound', {
