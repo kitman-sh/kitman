@@ -20,9 +20,16 @@ export type PodService = {
   readonly longest: Duration.Duration
   /** How long it may take to end once told to. */
   readonly stopWithin: Duration.Input
+  /** An exit code that stops restarting this service and runs `onExit` instead. */
+  readonly exitOn?: {
+    readonly code: number
+    readonly onExit: Effect.Effect<void>
+  }
 }
 
-type Kept = { readonly fiber: Fiber.Fiber<never>; readonly service: PodService; readonly running: { pid?: number } }
+type Kept = { readonly fiber: Fiber.Fiber<void>; readonly service: PodService; readonly running: { pid?: number } }
+
+type ServiceEnd = { readonly exitCode?: number; readonly ended: string }
 
 /** One that ran this long started well, so its next restart is soon again. */
 const settledMillis = 60_000
@@ -88,12 +95,17 @@ export const openPodServices = (options: {
         running.pid = handle.pid
 
         return yield* handle.exitCode.pipe(
-          Effect.map(exitCode => `ended with exit code ${exitCode}`),
-          Effect.orElseSucceed(() => 'was ended by a signal')
+          Effect.map((exitCode): ServiceEnd => ({
+            exitCode,
+            ended: `ended with exit code ${exitCode}`
+          })),
+          Effect.orElseSucceed((): ServiceEnd => ({ ended: 'was ended by a signal' }))
         )
       }).pipe(
         Effect.scoped,
-        Effect.catch(({ message }) => Effect.succeed(`did not start: ${message}`)),
+        Effect.catch(({ message }): Effect.Effect<ServiceEnd> =>
+          Effect.succeed({ ended: `did not start: ${message}` })
+        ),
         Effect.ensuring(Effect.sync(() => delete running.pid))
       )
 
@@ -103,7 +115,14 @@ export const openPodServices = (options: {
 
         while (true) {
           const startedAt = yield* Clock.currentTimeMillis
-          const ended = yield* runOnce(service, running)
+          const { exitCode, ended } = yield* runOnce(service, running)
+
+          if (service.exitOn !== undefined && exitCode === service.exitOn.code) {
+            yield* Console.log(`${name} ${ended}. Not starting it again.`)
+            yield* service.exitOn.onExit
+
+            return
+          }
 
           if ((yield* Clock.currentTimeMillis) - startedAt > settledMillis) quickEnds = 0
           const delay = restartDelay(service, quickEnds)

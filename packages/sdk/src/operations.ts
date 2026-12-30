@@ -2798,6 +2798,14 @@ const operationSpecs: readonly OperationSpec[] = [
       "Tell a Runner to update to the version this control plane serves: a personal Runner's owner, or a Workspace admin. One without automatic updates stops taking work and drains first; one with them, or already draining, switches at once, and its running work goes back to the queue."
   },
   {
+    name: 'drainRunner',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'drain'],
+    tags: ['runners'],
+    summary:
+      "Tell a container Runner to drain and exit so its pod can be replaced from a new image: a personal Runner's owner, or a Workspace admin. It stops taking new work, finishes its work in flight, ends its Environments, and exits."
+  },
+  {
     name: 'removeRunner',
     parameters: ['runnerId'],
     namespacePath: ['runners', 'remove'],

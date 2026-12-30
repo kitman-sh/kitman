@@ -21,6 +21,16 @@ import * as Result from 'effect/Result'
 import { downloadManagedKitman, linkManagedKitman, servedKitmanRelease } from './managed-install'
 import type { HandoffFailed, PreparedRelease } from './runner-siblings'
 
+/** Exit code a Runner in a pod uses once it has drained so its supervisor ends the pod instead of restarting it. */
+export const RunnerDrainedExitCode = 75
+
+/** A Runner in a pod has drained for a new image; it exits with `RunnerDrainedExitCode` so its supervisor ends the pod. */
+export class RunnerDrained extends Data.TaggedError('RunnerDrained')<{ readonly version: string }> {
+  override get message() {
+    return `Drained for kitman ${this.version}; exiting so the pod can be replaced`
+  }
+}
+
 /** The managed `kitman` links to `version` now; the Runner exits non-zero so its service manager restarts it there. */
 export class RunnerUpdated extends Data.TaggedError('RunnerUpdated')<{ readonly version: string }> {
   override get message() {
@@ -584,6 +594,19 @@ export const runnerUpdater = (input: {
       ]
     })
 
+  /**
+   * For a Runner in a container that a person asked to drain: stops claiming, reports `updateDrain` for `version`,
+   * waits for its work in flight (up to DrainLimit for agent Steps, until finished for Verifications), then fails with
+   * `stop` so its supervisor ends the pod.
+   */
+  const drainAndStop = <E>(version: string, stop: E) =>
+    Effect.suspend(() => {
+      if (updating) return Effect.void
+      updating = true
+
+      return Effect.andThen(drain(version), Effect.fail(stop)).pipe(Effect.ensuring(settled))
+    })
+
   return {
     /** False while the Runner drains for an update, or pauses claiming to switch to one. */
     claiming: () => claiming && !quietNow(),
@@ -600,6 +623,7 @@ export const runnerUpdater = (input: {
       Effect.suspend(() => Effect.raceFirst(work, Effect.as(Deferred.await(handOver), handedOver))),
     update,
     cannotUpdate,
+    drainAndStop,
     updateRequired,
     stopWhenDrained
   }

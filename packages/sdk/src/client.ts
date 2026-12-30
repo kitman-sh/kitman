@@ -1852,6 +1852,10 @@ export class KitmanClient {
     return this.run(this.effectClient.requestRunnerUpdate(runnerId))
   }
 
+  drainRunner(runnerId: string): Promise<RunnerUpdateRequested> {
+    return this.run(this.effectClient.drainRunner(runnerId))
+  }
+
   removeRunner(runnerId: string): Promise<RunnerRemoveResult> {
     return this.run(this.effectClient.removeRunner(runnerId))
   }

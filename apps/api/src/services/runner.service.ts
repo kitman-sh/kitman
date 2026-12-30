@@ -479,6 +479,8 @@ export interface RunnerServiceValue {
   ) => Effect.Effect<UnclaimedEnvironments, Error>
   /** Signals the Runner's replicas to update to the version this control plane serves: its owner or a Workspace admin. */
   readonly requestUpdate?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerUpdateRequested, Error>
+  /** Signals a container Runner's replicas to drain and exit so its pod can be replaced from a new image. */
+  readonly drain?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerUpdateRequested, Error>
   /** Offers each of the Workspace's Runners the release its channel now makes due, after the channel changed. */
   readonly offerChannelUpdates?: (workspaceId: string) => Effect.Effect<void, Error>
   /** Renames a Runner, or turns its automatic updates on or off: a personal Runner's owner, or a Workspace admin. */
@@ -3945,6 +3947,30 @@ export const RunnerServiceLive = Layer.effect(
 
           return { version: update.version }
         }),
+      drain: (actor, runnerId) =>
+        Effect.gen(function* () {
+          const row = yield* findRunner(runnerId)
+          yield* requireRunnerManager(actor, row, 'it')
+          const runner = yield* runnerView(db, row)
+
+          if (!runner.container)
+            return yield* new ConflictError(
+              `${runner.name} does not run in a container. Use \`kitman runner restart\` or "Update now" instead.`
+            )
+
+          if (runner.updateDrain !== undefined) return { version: runner.updateDrain.version }
+
+          const version = runnerUpdate(runner)?.version ?? runner.latestVersion ?? runner.version
+
+          if (version === undefined)
+            return yield* new ConflictError(
+              `${runner.name} has no reported version and this control plane serves none.`
+            )
+
+          yield* signalUpdate(runner, version, { requested: true })
+
+          return { version }
+        }),
       offerChannelUpdates: workspaceId =>
         Effect.gen(function* () {
           const rows = yield* db.select().from(runners).where(eq(runners.workspaceId, workspaceId))
@@ -5324,6 +5350,25 @@ export const RunnerServiceLive = Layer.effect(
               if (!updated) return yield* new NotFoundError('RunnerReplica not found')
               // After the replica, the order rescoping and erasure lock them in.
               yield* dropReplicaContainerReport(transactionDb, runner.id, replicaId)
+
+              const [otherLive] = yield* transactionDb
+                .select({ id: runnerReplicas.id })
+                .from(runnerReplicas)
+                .where(
+                  and(
+                    eq(runnerReplicas.runnerId, runnerId),
+                    eq(runnerReplicas.workspaceId, runner.workspaceId),
+                    inArray(runnerReplicas.status, ['active', 'draining'])
+                  )
+                )
+                .limit(1)
+
+              if (otherLive === undefined)
+                yield* transactionDb
+                  .update(runners)
+                  .set({ updateDrainJson: null, updatedAt: now })
+                  .where(eq(runners.id, runnerId))
+
               const result = toRunnerReplica(updated)
               yield* append(
                 runnerLiveEvent({

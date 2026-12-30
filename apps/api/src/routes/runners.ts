@@ -404,6 +404,28 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
       response: { 200: standardResponse(RunnerUpdateRequested) }
     }
   )
+  .post(
+    '/runners/:runnerId/drain',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.drain === undefined)
+            return yield* new InternalError({ message: 'Runner draining is unavailable' })
+
+          return yield* service.drain(actor, params.runnerId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      response: { 200: standardResponse(RunnerUpdateRequested) }
+    }
+  )
   .patch(
     '/runners/:runnerId',
     ({ params, body, ...context }) => {

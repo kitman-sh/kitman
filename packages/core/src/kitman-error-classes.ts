@@ -241,6 +241,7 @@ export const kitmanErrorClasses = [
   'RunFileRefused',
   'RunNotFound',
   'RunnerArtifactTrustError',
+  'RunnerDrained',
   'RunnerLoginInvalid',
   'RunnerReplicaCancellation',
   'RunnerReplicaError',

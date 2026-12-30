@@ -241,6 +241,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/questions/{}/rating": {"operation":"questions.rate","readOnly":false},
   "POST /v1/runners/{}/control-commands": {"operation":"runners.listControlCommands","readOnly":true},
   "POST /v1/runners/{}/credential": {"operation":"runners.provisionCredential","readOnly":false},
+  "POST /v1/runners/{}/drain": {"operation":"runners.drain","readOnly":false},
   "POST /v1/runners/{}/heartbeat": {"operation":"runners.heartbeat","readOnly":false},
   "POST /v1/runners/{}/replicas": {"operation":"runnerReplicas.register","readOnly":false},
   "POST /v1/runners/{}/replicas/{}/heartbeat": {"operation":"runnerReplicas.heartbeat","readOnly":false},

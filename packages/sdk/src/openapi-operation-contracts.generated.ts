@@ -31678,6 +31678,35 @@ true
 ],
 "additionalProperties": false
 },
+"drainRunner.input": {
+"type": "object",
+"additionalProperties": false,
+"required": [
+"runnerId"
+],
+"properties": {
+"runnerId": {
+"type": "string"
+}
+}
+},
+"drainRunner.output": {
+"type": "object",
+"properties": {
+"version": {
+"type": "string",
+"minLength": 1,
+"maxLength": 80
+},
+"switchingNow": {
+"type": "boolean"
+}
+},
+"required": [
+"version"
+],
+"additionalProperties": false
+},
 "editFeedbackDraft.input": {
 "type": "object",
 "additionalProperties": false,
@@ -35988,6 +36017,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
@@ -36385,6 +36415,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
@@ -58426,6 +58457,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
@@ -58823,6 +58855,7 @@ true
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
@@ -90508,6 +90541,7 @@ false
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",
@@ -90976,6 +91010,7 @@ false
 "RunFileRefused",
 "RunNotFound",
 "RunnerArtifactTrustError",
+"RunnerDrained",
 "RunnerLoginInvalid",
 "RunnerReplicaCancellation",
 "RunnerReplicaError",

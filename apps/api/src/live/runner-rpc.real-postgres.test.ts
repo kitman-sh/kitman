@@ -2546,6 +2546,99 @@ contract('Runner RPC group against Postgres', () => {
   )
 
   it.live(
+    'drain tells a connected container Runner to drain with requested: true, works on the same version, is idempotent, and clears when its last replica stops',
+    () =>
+      Effect.gen(function* () {
+        const { runner } = yield* connected('container-drain', 'workspace')
+        const rpc = yield* rpcClient
+        const owner = { actorType: 'human', actorId: runner.ownerId, userId: runner.ownerId } as const
+
+        const agentActor = {
+          actorType: 'agent',
+          actorId: runner.agentId,
+          agentId: runner.agentId,
+          runnerId: runner.runnerId,
+          workspaceId: runner.workspaceId,
+          activeWorkspaceId: runner.workspaceId
+        } as const
+
+        // Non-container Runner is refused by drain.
+        const refused = yield* inRuntime(
+          Effect.flip(
+            Effect.flatMap(RunnerService, service =>
+              service.drain === undefined ? Effect.die('drain is missing') : service.drain(owner, runner.runnerId)
+            )
+          )
+        )
+
+        expect(refused.message).toContain('does not run in a container')
+
+        // Heartbeat as a container Runner on the same version the control plane serves.
+        yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.heartbeat(agentActor, runner.runnerId, { version: '1.1.0', container: true })
+          )
+        )
+
+        const signals = yield* RpcClient.withHeaders(
+          Stream.runCollect(Stream.take(rpc.Signals({ runnerReplicaId: runner.replicaId }), 2)),
+          { authorization: `Bearer agent:${runner.agentId}`, 'x-kitman-runner-id': runner.runnerId, ...protocol }
+        ).pipe(Effect.timeout('10 seconds'), Effect.forkChild)
+
+        yield* Effect.sleep('300 millis')
+
+        const first = yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.drain === undefined ? Effect.die('drain is missing') : service.drain(owner, runner.runnerId)
+          )
+        )
+
+        expect(first).toEqual({ version: '1.1.0' })
+        expect(yield* Fiber.join(signals)).toEqual([
+          WorkAvailable.make({}),
+          UpdateAvailable.make({ version: '1.1.0', requested: true })
+        ])
+
+        const updateDrain = { version: '1.1.0', since: '2026-11-28T15:13:00.000Z', until: '2026-11-28T15:43:00.000Z' }
+
+        const draining = yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.heartbeat(agentActor, runner.runnerId, { version: '1.1.0', container: true, updateDrain })
+          )
+        )
+
+        expect(draining.updateDrain).toEqual({ ...updateDrain, waitingFor: [] })
+
+        // Calling drain again while already draining is idempotent.
+        expect(
+          yield* inRuntime(
+            Effect.flatMap(RunnerService, service =>
+              service.drain === undefined ? Effect.die('drain is missing') : service.drain(owner, runner.runnerId)
+            )
+          )
+        ).toEqual({ version: '1.1.0' })
+
+        // Stopping its last replica clears updateDrain.
+        yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.stopReplica === undefined
+              ? Effect.die('stopReplica is missing')
+              : service.stopReplica(agentActor, runner.runnerId, runner.replicaId)
+          )
+        )
+
+        const stopped = yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.get === undefined ? Effect.die('get is missing') : service.get(owner, runner.runnerId)
+          )
+        )
+
+        expect(stopped.updateDrain).toBeUndefined()
+      }),
+    20_000
+  )
+
+  it.live(
     'shows the Runs whose Environments an update of the Engine waits for, until a heartbeat leaves the update out',
     () =>
       Effect.gen(function* () {

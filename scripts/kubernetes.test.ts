@@ -8,6 +8,7 @@ const cluster = `kitman-pods-${process.pid}`
 
 const images = {
   runner: `${cluster}/runner:test`,
+  runnerNext: `${cluster}/runner:next`,
   api: `${cluster}/api:test`,
   migrate: `${cluster}/migrate:test`
 }
@@ -216,6 +217,7 @@ const editedManifest = () => {
 const startCluster = () => {
   run(['kind', 'create', 'cluster', '--name', cluster, '--wait', '120s', '--kubeconfig', `${work}/kubeconfig`])
   run(['kind', 'load', 'docker-image', images.runner, '--name', cluster])
+  run(['kind', 'load', 'docker-image', images.runnerNext, '--name', cluster])
   run(['kubectl', 'apply', '--filename', 'deploy/kubernetes/kvm-device-plugin.yaml'])
   run(['kubectl', 'apply', '--filename', '-'], editedManifest())
   kubectl('create', 'secret', 'generic', 'kitman-pairing-codes')
@@ -247,6 +249,9 @@ const buildImages = () => {
       `KITMAN_ENVIRONMENT_IMAGE=${environment}@${digest}`,
       '.'
     ])
+
+  // Distinct image tag/ID for testing OnDelete pod updates without rebuilding the full image.
+  run(['docker', 'build', '--tag', images.runnerNext, '-'], `FROM ${images.runner}\nLABEL kitman.test.image=next\n`)
 }
 
 beforeAll(() => {
@@ -437,6 +442,72 @@ describe('Runner pods', () => {
       expect(runnerOf(0)).toBe(runner)
       expect(logOf(0)).toContain(`Runner ${runner} takes work`)
       expect(runners().size).toBe(3)
+    },
+    minutes(12)
+  )
+
+  test(
+    'uses OnDelete so changing the image leaves running pods alone until drained and replaced, keeping identity and snapshots',
+    () => {
+      const strategy = kubectl('get', statefulSet, '--output=jsonpath={.spec.updateStrategy.type}')
+      expect(strategy).toBe('OnDelete')
+
+      const [uid, runner] = [podField(0, '{.metadata.uid}'), runnerOf(0)]
+
+      const snapshotsOf = (runner: string) =>
+        inPod(
+          0,
+          `find /home/kitman/.kitman/runner/data/engines/${runner} -maxdepth 3 ! -name '*.sock' ! -name '*.pid' ! -name '*.lock' ! -name '*.log' 2>/dev/null | sort`
+        )
+
+      const snapshotsBefore = snapshotsOf(runner)
+
+      expect(snapshotsBefore).not.toBe('')
+
+      // Change the StatefulSet image; OnDelete must leave pod-0 untouched while pod-1 continues working.
+      kubectl('set', 'image', statefulSet, `runner=${images.runnerNext}`)
+      Bun.sleepSync(5_000)
+      expect(podField(0, '{.metadata.uid}')).toBe(uid)
+      expect(podField(0, '{.spec.containers[0].image}')).toBe(images.runner)
+      expect(isReady(0)).toBe(true)
+      expect(isReady(1)).toBe(true)
+
+      // Drain pod-0 through the API endpoint `kitman runner drain` calls.
+      ask('POST', `/v1/runners/${runner}/drain`, '.')
+
+      until(`${pod(0)} drained and stopped`, 120, () => {
+        const { stdout } = spawn(['kubectl', '--namespace', 'kitman', 'logs', pod(0)])
+
+        return stdout.includes('drained and stopped') && !isReady(0)
+      })
+
+      // Delete pod-0 so the StatefulSet replaces it from the new image on the same volume.
+      kubectl('delete', 'pod', pod(0))
+      until('a new pod on the new image', 120, () => {
+        const { exitCode, stdout } = spawn([
+          'kubectl',
+          '--namespace',
+          'kitman',
+          'get',
+          'pod',
+          pod(0),
+          '--output=jsonpath={.metadata.uid}'
+        ])
+
+        return exitCode === 0 && stdout !== uid
+      })
+      untilReady(0)
+
+      expect(podField(0, '{.spec.containers[0].image}')).toBe(images.runnerNext)
+      expect(runnerOf(0)).toBe(runner)
+      expect(isReady(1)).toBe(true)
+
+      const snapshotsAfter = snapshotsOf(runner)
+
+      expect(snapshotsAfter).toBe(snapshotsBefore)
+
+      const state = ask('GET', `/v1/runners/${runner}/state`, '.updateDrain // "none"')
+      expect(state).toBe('none')
     },
     minutes(12)
   )
