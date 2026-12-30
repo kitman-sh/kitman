@@ -385,11 +385,6 @@
   "talk-to-pm": [],
   "release": [
     {
-      "name": "ready",
-      "from": "@kitman-sh/software-engineering",
-      "exported": "steps.ready"
-    },
-    {
       "name": "deploy",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.deploy"
@@ -413,6 +408,11 @@
       "name": "adopt",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.adopt"
+    },
+    {
+      "name": "ready",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ready"
     },
     {
       "name": "approve",
