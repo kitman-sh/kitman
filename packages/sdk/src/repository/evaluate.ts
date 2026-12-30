@@ -10,11 +10,15 @@ import { isRelativeSpecifier, locateInCheckout, readInCheckout, resolveInCheckou
 import { RepositoryConfigInvalid } from './errors'
 import { importRefused, repositorySdkModule, runInSandbox, type GuestModule } from './sandbox'
 import {
+  anchorDeployCommand,
+  anchorExtendedPaths,
   extendsCache,
   fetchExtended,
   isMovable,
   locateConfig,
   parseExtendsEntry,
+  rejectPresetPaths,
+  repositoryKeyPath,
   resolveExtended,
   type ResolvedRepositoryConfig
 } from './extends'
@@ -25,7 +29,7 @@ export { configDeclaration, findRepositoryConfig, repositoryConfigFile } from '.
 
 export { RepositoryConfigInvalid } from './errors'
 
-export type { RepositoryProfileSources, ResolvedRepositoryConfig } from './extends'
+export { repositoryKeyPath, type RepositoryProfileSources, type ResolvedRepositoryConfig } from './extends'
 
 export { EvaluationTime, repositorySdkModule } from './sandbox'
 
@@ -164,22 +168,6 @@ const evaluatedValue = (text: string) =>
 
 const issueFormatter = SchemaIssue.makeFormatterStandardSchemaV1()
 
-const identifier = /^[A-Za-z_$][\w$]*$/u
-
-/** The key path the guest also writes: `checks["unit.api"].directory`, `sandbox.services[0].kind`. */
-export const repositoryKeyPath = (path: readonly PropertyKey[]) =>
-  path.reduce<string>((joined, key) => {
-    if (Predicate.isNumber(key)) return `${joined}[${key}]`
-
-    const name = String(key)
-
-    return Predicate.isString(key) && identifier.test(name)
-      ? joined === ''
-        ? name
-        : `${joined}.${name}`
-      : `${joined}[${JSON.stringify(name)}]`
-  }, '')
-
 const refusals = (error: Schema.SchemaError) => [
   ...new Set(
     issueFormatter(error.issue).issues.map(issue => {
@@ -246,6 +234,7 @@ const requireNoCycle = (visited: readonly Located[], next: Located) => {
 const resolveConfig = (
   cache: string,
   located: Located,
+  consumerDir: string,
   chain: readonly Located[]
 ): Effect.Effect<
   ResolvedRepositoryConfig,
@@ -255,9 +244,21 @@ const resolveConfig = (
   Effect.gen(function* () {
     const path = yield* Path.Path
 
-    const own = yield* evaluateFile(located.root, located.file).pipe(
+    const evaluated = yield* evaluateFile(located.root, located.file).pipe(
       Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`))
     )
+
+    const own = yield* (
+      located.source !== undefined
+        ? rejectPresetPaths(evaluated)
+        : chain.length === 0
+          ? Effect.succeed(evaluated)
+          : anchorExtendedPaths(evaluated, {
+              checkout: located.root,
+              declaringDir: path.dirname(located.file),
+              consumerDir
+            })
+    ).pipe(Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`)))
 
     const extended: ResolvedRepositoryConfig[] = []
 
@@ -287,7 +288,7 @@ const resolveConfig = (
 
       yield* requireNoCycle(visited, next)
 
-      extended.push(yield* resolveConfig(cache, next, visited))
+      extended.push(yield* resolveConfig(cache, next, consumerDir, visited))
     }
 
     return resolveExtended(own, located.label, extended)
@@ -328,6 +329,7 @@ export const resolveRepositoryConfig = (root: string, file: string) =>
     const resolved = yield* resolveConfig(
       cache,
       { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
+      path.dirname(entry),
       []
     ).pipe(Effect.mapError(fail))
 
@@ -355,9 +357,12 @@ type DeployDeclaration = { readonly command: RepositoryDeployCommand } | { reado
  */
 const deployDeclaration = (
   located: Located,
+  consumerDir: string,
   chain: readonly Located[]
 ): Effect.Effect<DeployDeclaration | undefined, string, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
+    const path = yield* Path.Path
+
     const own = yield* evaluateFile(located.root, located.file).pipe(
       Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`))
     )
@@ -376,13 +381,22 @@ const deployDeclaration = (
 
         yield* requireNoCycle(visited, next)
 
-        return yield* deployDeclaration(next, visited)
+        return yield* deployDeclaration(next, consumerDir, visited)
       })
     )
 
-    return own.commands?.deploy === undefined
-      ? inherited.find(declaration => declaration !== undefined)
-      : { command: own.commands.deploy }
+    if (own.commands?.deploy === undefined) return inherited.find(declaration => declaration !== undefined)
+
+    const command =
+      chain.length === 0
+        ? own.commands.deploy
+        : yield* anchorDeployCommand(own.commands.deploy, {
+            checkout: located.root,
+            declaringDir: path.dirname(located.file),
+            consumerDir
+          }).pipe(Effect.mapError(reason => `${located.label}: ${reason}`))
+
+    return { command }
   })
 
 /**
@@ -397,6 +411,7 @@ export const listedDeployFiles = (root: string, file: string) =>
 
     const declared = yield* deployDeclaration(
       { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
+      path.dirname(entry),
       []
     ).pipe(Effect.mapError(fail))
 
