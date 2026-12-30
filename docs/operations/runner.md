@@ -35,6 +35,34 @@ that mounts the file runs `kitman runner start --credential-file <path>`, or
 sets `KITMAN_RUNNER_CREDENTIAL_FILE`. They all run as one Runner, each its own
 RunnerReplica.
 
+### Join a machine for VMs
+
+`kitman pair <code> --vm`, or the install command with `--vm` after its code, joins a Linux machine whose Runner works in
+[VMs](#vms-for-agents-and-checks). It needs KVM, a systemd user manager and the network, and no Docker, herdr-core,
+bubblewrap, Bun or Harness: with `--vm` the install command installs `kitman` alone. It works on x86_64 and arm64:
+
+1. It tests [access to KVM](#access-to-kvm) before it spends the code. No Runner exists then, so it downloads the pinned
+   Engine, checks its hash and runs it from a new directory in the home directory that only this user can open. That
+   Engine, its VM and the directory are gone when the check ends, however it ends. What a killed command leaves, the next
+   one removes. The checked archive is kept for the Runner's own Engine.
+2. It registers the Runner, or pairs the one the code names, sets its `sandbox` to `vm`, and runs its Engine, Egress and
+   the Runner as services. A code that names a Runner sets `vm` with the authority of the person who minted it.
+3. It downloads the Environment image, clones a small repository that is part of `kitman` in an Environment, runs that
+   repository's check and prints how long it took. It prepares no snapshot.
+
+It ends by saying what agents still need: `ANTHROPIC_API_KEY` for the Runner's service, herdr-core for their terminals,
+and a Kitman served over HTTPS.
+
+When a step fails, the command says why and what to run, and the same command can be run again: a machine that spent its
+code already goes on with the Runner it has. Nothing runs as root. Where the machine refuses to keep the user's services
+running after they sign out, or needs a udev rule, the command to run is printed.
+
+It reports `checking_machine`, `installing`, `first_check` and then `ready` or `failed`, with the Problem and its fix,
+to the status of the Pairing Code. A report Kitman does not take stops nothing. `--vm` does not go with `--deploy` or
+`--credential-file`.
+
+### The Runner's service
+
 The service always starts the managed install, `~/.local/bin/kitman runner start
 --runner <runner-id>`. That link points at one version under
 `<data dir>/kitman/versions/`, so switching it and restarting the service moves
@@ -110,8 +138,9 @@ Each Runner has an Engine of its own, in `engines/<runner-id>` of the Runner's
 data directory, which only the Runner's user can open:
 
 - `versions/<version>`: each unpacked smolvm.
-- `engine.sock`: the Unix socket `smolvm serve` answers on. Linux limits its
-  path to 107 bytes, so install refuses a data directory that is too deep.
+- `engine.sock`: the Unix socket `smolvm serve` answers on. Linux limits the
+  path of a socket to 107 bytes, and smolvm first makes its own in a directory beside this one, so install refuses a
+  data directory that leaves its Engine's a path of more than 83 bytes.
 - `state`: its machines, images and database, apart from any smolvm you run.
 - `images`: the only directory whose image archives it boots. A released Runner
   leaves it empty.
@@ -564,7 +593,8 @@ credential (`credential_refused`), a removed Runner (`runner_removed`), or a
 personal Runner on a host with no sandbox it can run, neither its setting nor another
 (`sandbox_missing`, which it also reports in a heartbeat), or a host without a
 herdr-core it can use (`herdr_core_missing`, see [herdr-core
-sessions](#herdr-core-sessions)). The systemd unit
+sessions](#herdr-core-sessions)). A Runner whose checks can run in VMs reports the last two and
+stays up for those checks, without agents. The systemd unit
 restarts only on failure, backing off to five minutes, and the launchd agent
 keeps alive only a Runner that did not exit successfully, so neither restarts
 a Runner that stopped on a Problem.
@@ -752,7 +782,20 @@ the machine needs none.
   this machine has them. A Harness that has none there is not offered, and no Claude Code either while the Runner starts no VMs.
 - A Step whose Secrets hold a subscription login never runs in `vm`. Without another sandbox it is refused by name.
 - A Step parked in its Environment carries on there, also when the Runner runs new Steps in another sandbox by then. It
-  starts over, in the sandbox of new Steps, only when it cannot carry on. Its claim is not held back for memory.
+  starts again from its last checkpoint, in the sandbox of new Steps, only when it cannot carry on. Its claim is not held
+  back for memory.
+- About once a minute, and as it is parked or fails, the Runner saves a checkpoint out of the Environment: what the agent
+  changed in the checkout, and the Harness's session. Nothing else in the Environment is saved: not running processes, nor
+  what git ignores. The agent's files are only copied, never run on the machine. A new link that may lead out of the
+  checkout, also through another link, is left out, and what the repository had in its place is kept. Special files such
+  as a FIFO are left out too. A change of over 100 MiB is not saved.
+- A Step that merges or applies a change starts over from the Runner's merge or apply, with a new session: its checkpoint
+  cannot hold a merge that is open.
+- When the Environment is lost, the Step is given back and goes on as the same attempt from its last checkpoint, in a new
+  Environment, on any Runner that can run it. A lost Runner's Step does so as a new attempt. Neither uses one of the
+  Step's attempts, but a Step lost on 3 different Runners, or 20 times, fails. An Output that was submitted before the
+  loss and not delivered has to be submitted again. A Step whose Environment did not open, as while the Engine is away, is
+  given back too, but that counts as no loss.
 - An Agent with `network: 'open'` gets no open network in `vm`. Its Step reaches what any other does, and the first such
   Step of a Run says so in its Transcript.
 - A Step reports what it ran in as its Harness starts. The Run's graph has it as the agent's `sandbox`.
@@ -1751,7 +1794,8 @@ manager), update it through that package manager; otherwise check that the machi
 `https://releases.herdr.dev`. Then run `kitman runner restart <runner-id>`. The Problem clears at the next start
 whose update succeeds.
 
-A Runner that cannot use herdr-core reports `herdr_core_missing` and stops. Its message names the case:
+A Runner that cannot use herdr-core reports `herdr_core_missing` and stops, unless its checks run in VMs: it then goes on
+with those and offers no Harness until it restarts with one it can use. Its message names the case:
 
 - `herdr-core` is not on the Runner's `PATH`: install it with
   `curl -fsSL https://releases.herdr.dev/core/install.sh | sh` (pairing does this), then restart the Runner.

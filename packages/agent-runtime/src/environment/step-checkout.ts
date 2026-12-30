@@ -1,6 +1,7 @@
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
 import {
   addRepository,
   ChangeNotBroughtBack,
@@ -10,7 +11,7 @@ import {
   packRepository,
   writeChange
 } from '../check-environment'
-import { applyPatchOver, checkoutTree, gitAt, isCheckout } from '../checkout-git'
+import { applyPatchOver, checkoutTree, gitAt, isCheckout, patchedTree, withoutLinksOut } from '../checkout-git'
 import { endedBy, environmentRoot, type EnvironmentShell, lost } from '../environment-shell'
 import type { Snapshot } from '../environment-snapshots'
 import { tempDirectoryScoped } from '../temp-directory'
@@ -22,6 +23,10 @@ export const stepCheckout = `${environmentRoot}/checkout-1` as const
 const repository = `${environmentRoot}/git`
 
 const change = `${stepCheckout}.change` as const
+
+const checkpointPrefix = `${stepCheckout}.checkpoint-` as const
+
+const checkpointReadTime = '5 minutes'
 
 const state = 'checkout-state'
 
@@ -53,6 +58,17 @@ fi
 git update-index -q --refresh >/dev/null || :
 if [ -d "$3" ]; then cp -r "$3/." .git/; fi
 rm -rf "$3"`
+
+/**
+ * `writeChange` in the new directory $5, from a copy of what $4 notes, so that it runs beside another and changes nothing
+ * for the one that brings the agent's work back. It deletes what earlier ones, whose names start with $6, left.
+ */
+const writeCheckpoint = `set -e
+rm -rf "$6"*
+mkdir "$5"
+cp -p "$4/index" "$4/entries" "$4/before" "$5/"
+set -- "$1" "$2" "$3" "$5"
+${writeChange}`
 
 const lines = (output: string) => output.split('\n').filter(line => line !== '')
 
@@ -160,9 +176,18 @@ export const stepCheckoutIn = (engine: EngineValue, shell: EnvironmentShell, env
 
   const patchTooLarge = notBroughtBack(`its patch is over ${largestPatch / 1024 ** 2} MiB`)
 
-  const broughtBack = (tree: string) =>
+  /** The patch that `script` writes in `directory`, of what the agent changed in the files of `tree`; none for no change. */
+  const patchOf = (tree: string, script: string, directory: `/${string}`, ...args: readonly string[]) =>
     Effect.gen(function* () {
-      const said = yield* ownOr(notBroughtBack)(environment, writeChange, stepCheckout, tree, repository, change).pipe(
+      const said = yield* ownOr(notBroughtBack)(
+        environment,
+        script,
+        stepCheckout,
+        tree,
+        repository,
+        change,
+        ...args
+      ).pipe(
         Effect.catchTag('ChangeNotBroughtBack', error =>
           // An Environment that is gone is the failure then.
           Effect.andThen(lost(engine.sample(environment)), Effect.fail(error))
@@ -171,11 +196,11 @@ export const stepCheckoutIn = (engine: EngineValue, shell: EnvironmentShell, env
 
       const size = Number(lines(said).at(-1))
 
-      if (size === 0) return
+      if (size === 0) return undefined
 
       if (size > largestPatch) return yield* patchTooLarge
 
-      const patch = yield* engine.readFile(environment, `${change}/patch`, largestPatch).pipe(
+      return yield* engine.readFile(environment, `${directory}/patch`, largestPatch).pipe(
         Effect.catchTags({
           EngineUnavailable: endedBy,
           EngineRefused: endedBy,
@@ -185,16 +210,47 @@ export const stepCheckoutIn = (engine: EngineValue, shell: EnvironmentShell, env
           EnvironmentFileTooLarge: () => patchTooLarge
         })
       )
+    })
+
+  const broughtBack = (tree: string) =>
+    Effect.gen(function* () {
+      const patch = yield* patchOf(tree, writeChange, change)
+
+      if (patch === undefined) return
 
       yield* applyPatchOver(worktree, patch).pipe(
         Effect.mapError(({ message }) => notBroughtBack(`its patch does not apply: ${message}`))
       )
     })
 
+  const insideOnly = (base: string, tree: string) => withoutLinksOut(worktree, stepCheckout, base, tree)
+
+  const treeInEnvironment = (tree: string) =>
+    Effect.gen(function* () {
+      const directory = `${checkpointPrefix}${SecureRandom.uuidV4Unsafe()}` as const
+      const patch = yield* patchOf(tree, writeCheckpoint, directory, directory, checkpointPrefix)
+
+      return patch === undefined ? tree : yield* insideOnly(tree, yield* patchedTree(worktree, tree, patch))
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: checkpointReadTime,
+        orElse: () => notBroughtBack(`its files were not read within ${checkpointReadTime}`)
+      }),
+      // An attempt that ends waits for a checkpoint under way, and this part of one leaves nothing to undo.
+      Effect.interruptible
+    )
+
   /** What brings back the changes the agent made to the files of `tree`; without a repository it leaves none. */
   const changedFrom = (tree: string | undefined) => ({
     tree,
-    bringBack: tree === undefined ? Effect.void : broughtBack(tree)
+    bringBack: tree === undefined ? Effect.void : broughtBack(tree),
+    /** The tree of the agent's files for a checkpoint, without links that lead out. It leaves the workspace alone. */
+    treeNow: tree === undefined ? notBroughtBack('it has no repository') : treeInEnvironment(tree),
+    /** `treeNow` of the workspace on this machine, once the changes are back. */
+    treeBroughtBack:
+      tree === undefined
+        ? notBroughtBack('it has no repository')
+        : Effect.flatMap(checkoutTree(worktree), now => insideOnly(tree, now))
   })
 
   return {

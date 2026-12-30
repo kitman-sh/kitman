@@ -540,7 +540,7 @@ untracked >"$change/before"`
  * Writes what changed since as a patch to $4/patch, and prints its size. Without what was there before, what git
  * ignores, and repositories nested in the checkout, whose names end in a slash. A submodule is at the commit the
  * command staged for it, if any, and is gone when its directory is. `git add` would move one to the commit checked out
- * in it.
+ * in it. A file is gone when something git holds nothing of, such as a FIFO, is in its place, as `git add` refuses it.
  */
 export const writeChange = `set -e
 ${changeGit}
@@ -558,6 +558,10 @@ submodules_as_staged() {
   change_git update-index -z --index-info <"$change/submodules"
 }
 submodules_as_staged
+change_git ls-files -z | xargs -0r sh -c '
+  for path; do
+    if [ -e "$path" ] && ! [ -L "$path" ] && ! [ -f "$path" ] && ! [ -d "$path" ]; then printf "%s\\0" "$path"; fi
+  done' sh | change_git update-index -z --force-remove --stdin
 untracked >"$change/after"
 {
   printf '.\\0'

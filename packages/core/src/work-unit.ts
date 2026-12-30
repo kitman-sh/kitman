@@ -1073,7 +1073,9 @@ export const ProgramCrash = Schema.Struct({
   /** The cause on the Runner's own host, as the Runner found it. */
   hostCause: Schema.optionalKey(RunnerHostCause),
   /** The check that stalled, when one did. */
-  stalled: Schema.optionalKey(StalledCheck)
+  stalled: Schema.optionalKey(StalledCheck),
+  /** The agent Step's Environment was open and then lost, with the agent's work in it. Left out for one that never opened. */
+  environmentLost: Schema.optionalKey(Schema.Literal(true))
 })
 
 export type ProgramCrash = typeof ProgramCrash.Type
