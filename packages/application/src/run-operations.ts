@@ -130,6 +130,7 @@ import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
+import { createAgentStepAttempt, freshChoiceRecord } from './program-run/choice-record'
 import { withFullBudget } from './program-run/step-budget'
 import {
   ancestryOf,
@@ -973,9 +974,9 @@ const resumeRunIn = (
 
       const freshBudget = refusedRounds.has(attempt.deferredName)
 
-      const [retry] = yield* tx
-        .insert(stepAttempts)
-        .values({
+      const [retry] = yield* createAgentStepAttempt(
+        tx,
+        {
           ...attempt,
           id: createId(),
           attempt: attempt.attempt + 1,
@@ -997,8 +998,9 @@ const resumeRunIn = (
           completedAt: null,
           createdAt: now,
           updatedAt: now
-        })
-        .returning()
+        },
+        freshChoiceRecord(attempt.choiceRecordJson)
+      )
 
       if (retry !== undefined) yield* insertAgentStepUnit(tx, retry, { fencingToken })
     }

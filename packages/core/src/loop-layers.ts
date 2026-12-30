@@ -73,11 +73,34 @@ export type AgentListing = AgentFields & {
   readonly extends?: string
   /** The Kit that declares it. */
   readonly kit?: string
+  /** The Kit version id that declares it. */
+  readonly kitVersion?: string
 }
 
 export type ResolvedAgent = AgentFields & { readonly id: string }
 
 export type AgentFieldLayers = { readonly [field in keyof AgentFields]?: LoopLayer }
+
+/** The Agent entry and Kit version that declared a field. */
+export type AgentOrigin = {
+  readonly id: string
+  readonly layer: LoopLayer
+  readonly kit?: string
+  readonly kitVersion?: string
+}
+
+export type AgentFieldOrigins = { readonly [field in keyof AgentFields]?: AgentOrigin }
+
+export type ResolvedAgentWithProvenance = {
+  readonly layer: LoopLayer
+  readonly agent: ResolvedAgent
+  readonly fieldLayers: AgentFieldLayers
+  readonly fieldOrigins: AgentFieldOrigins
+  /** Agent ids running from the resolved Agent to its root Agent in the extends chain. */
+  readonly extendsChain: readonly string[]
+  /** Origin of the resolved leaf Agent entry itself. */
+  readonly origin: AgentOrigin
+}
 
 /** A choice from a launch's or an Agent's own fields, naming only what they name. */
 const ownChoice = (fields: AgentChoice): AgentChoice => ({
@@ -145,28 +168,45 @@ export const mergeAgentInstructions = (parent: string, child: string): string =>
 }
 
 /**
- * Resolves an Agent and the chain it extends into one Agent. An Agent that extends its own id extends the version
- * below its layer, as a fork does.
+ * Resolves an Agent and the chain it extends into one Agent, keeping the Agent id, layer, Kit, and Kit version that
+ * declared each field along with the extends chain from the Agent to its root.
  */
-export const resolveAgent = (
+export const resolveAgentWithProvenance = (
   id: string,
   listings: LayerListings<AgentListing>,
   options: { readonly below?: LoopLayer } = {},
   seen: ReadonlySet<string> = new Set()
-): { readonly layer: LoopLayer; readonly agent: ResolvedAgent; readonly fieldLayers: AgentFieldLayers } | undefined => {
+): ResolvedAgentWithProvenance | undefined => {
   const resolved = resolveLayered(id, listings, options)
 
   if (resolved === undefined) return undefined
   const key = `${resolved.layer}:${id}`
 
   if (seen.has(key)) throw new Error(`Agent "${id}" extends itself through a cycle`)
-  const { extends: parentId, kit: _kit, ...fields } = resolved.entry
+  const { extends: parentId, kit, kitVersion, ...fields } = resolved.entry
   const { id: _id, ...named } = fields
+
+  const origin: AgentOrigin = {
+    id,
+    layer: resolved.layer,
+    ...(kit === undefined ? undefined : { kit }),
+    ...(kitVersion === undefined ? undefined : { kitVersion })
+  }
+
   const ownLayers = Object.fromEntries(Object.keys(named).map(field => [field, resolved.layer]))
+  const ownOrigins = Object.fromEntries(Object.keys(named).map(field => [field, origin]))
 
-  if (parentId === undefined) return { layer: resolved.layer, agent: fields, fieldLayers: ownLayers }
+  if (parentId === undefined)
+    return {
+      layer: resolved.layer,
+      agent: fields,
+      fieldLayers: ownLayers,
+      fieldOrigins: ownOrigins,
+      extendsChain: [id],
+      origin
+    }
 
-  const parent = resolveAgent(
+  const parent = resolveAgentWithProvenance(
     parentId,
     listings,
     parentId === id ? { below: resolved.layer } : {},
@@ -182,6 +222,7 @@ export const resolveAgent = (
   // the Harness's own: another Harness's model would not launch.
   const { model: _model, ...withoutModel } = parent?.agent ?? {}
   const { model: _modelLayer, ...layersWithoutModel } = parent?.fieldLayers ?? {}
+  const { model: _modelOrigin, ...originsWithoutModel } = parent?.fieldOrigins ?? {}
   const dropsModel = fields.harness !== undefined && fields.model === undefined
 
   return {
@@ -192,6 +233,26 @@ export const resolveAgent = (
       id,
       ...(instructions === undefined ? undefined : { instructions })
     },
-    fieldLayers: { ...(dropsModel ? layersWithoutModel : parent?.fieldLayers), ...ownLayers }
+    fieldLayers: { ...(dropsModel ? layersWithoutModel : parent?.fieldLayers), ...ownLayers },
+    fieldOrigins: { ...(dropsModel ? originsWithoutModel : parent?.fieldOrigins), ...ownOrigins },
+    extendsChain: [id, ...(parent?.extendsChain ?? [])],
+    origin
   }
+}
+
+/**
+ * Resolves an Agent and the chain it extends into one Agent. An Agent that extends its own id extends the version
+ * below its layer, as a fork does.
+ */
+export const resolveAgent = (
+  id: string,
+  listings: LayerListings<AgentListing>,
+  options: { readonly below?: LoopLayer } = {},
+  seen: ReadonlySet<string> = new Set()
+): { readonly layer: LoopLayer; readonly agent: ResolvedAgent; readonly fieldLayers: AgentFieldLayers } | undefined => {
+  const resolved = resolveAgentWithProvenance(id, listings, options, seen)
+
+  return resolved === undefined
+    ? undefined
+    : { layer: resolved.layer, agent: resolved.agent, fieldLayers: resolved.fieldLayers }
 }

@@ -279,3 +279,5 @@ export * from './mission-delivery'
 export * from './mission-delivery-ceiling'
 
 export * from './model-routing'
+
+export * from './choice-record'

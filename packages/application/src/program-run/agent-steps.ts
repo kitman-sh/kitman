@@ -91,7 +91,14 @@ import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { heldLeaseWhere, holdsLease } from '../lease'
-import { declaredSecrets, resolveProgramAgent, runManifest } from '../loop-catalog'
+import { declaredSecrets, resolveProgramAgentWithProvenance, runManifest } from '../loop-catalog'
+import {
+  buildChoiceClaim,
+  buildChoiceRecord,
+  createAgentStepAttempt,
+  freshChoiceRecord,
+  recordChoiceClaim
+} from './choice-record'
 import { insertAgentStepUnit, settleAgentStep, settleWorkUnit, type Transaction } from '../program-journal'
 import {
   forgetCheckpoints,
@@ -923,12 +930,14 @@ export const agentStepsStore = ({
         const applyChange =
           launch.applyChange === undefined ? undefined : yield* changeToApply(tx, run, launch.step, launch.applyChange)
 
-        const agent = (yield* resolveProgramAgent(tx, {
+        const resolvedAgent = yield* resolveProgramAgentWithProvenance(tx, {
           workspaceId: run.workspaceId,
           teamId: run.teamId ?? undefined,
           pinnedVersionId: run.kitVersionId,
           agent: launch.agentId
-        }))?.agent
+        })
+
+        const agent = resolvedAgent?.agent
 
         const earlier = yield* earlierRound(tx, run.id, launch.step)
 
@@ -1011,64 +1020,79 @@ export const agentStepsStore = ({
 
         const { domain, routing } = resolved
 
+        const choiceRecord =
+          !hasOverride && earlier !== undefined && earlier.choiceRecordJson !== null
+            ? freshChoiceRecord(earlier.choiceRecordJson)
+            : buildChoiceRecord({
+                agentId: launch.agentId,
+                resolved: resolvedAgent,
+                choices,
+                routing,
+                hasRunOverride: hasOverride
+              })
+
         const stepAttemptId = createId()
 
-        yield* tx.insert(stepAttempts).values({
-          id: stepAttemptId,
-          workspaceId: run.workspaceId,
-          teamId: run.teamId,
-          ...(run.taskId === null ? undefined : { taskId: run.taskId }),
-          runId: run.id,
-          stepKey: launch.step,
-          sequence: 0,
-          // The migrated table has no defaults for these.
-          required: true,
-          outputRejections: 0,
-          reviewEvidenceJson: [],
-          attempt: (earlier?.attempt ?? 0) + 1,
-          status: 'waiting',
-          inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
-          executionJson: { agent: { id: launch.agentId }, metadata: { role: launch.role } },
-          deferredName: launch.deferredName,
-          ...(launch.timeoutMillis === undefined || earlier === undefined
-            ? undefined
-            : { deadlineAt: earlier.deadlineAt }),
-          checkout,
-          repoBindingId: run.repoBindingId,
-          branch: run.branch,
-          baseRevision: run.headRevision ?? (run.baseBranch === null ? null : `origin/${run.baseBranch}`),
-          launchJson: {
-            role: launch.role,
-            agentId: launch.agentId,
-            ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
-            ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
-            ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
-            ...choiceLaunch(firstChoice(choices)),
-            choices,
-            ...(domain === undefined ? undefined : { domain }),
-            ...(routing === undefined ? undefined : { routing }),
-            ...recoveryState(earlier?.launchJson ?? null),
-            ...(agent?.network === undefined ? undefined : { network: agent.network }),
-            ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
-            ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
-            ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
-            ...(agent?.skills === undefined ? undefined : { skills: agent.skills }),
-            ...(launch.secrets === undefined || launch.secrets.length === 0
+        yield* createAgentStepAttempt(
+          tx,
+          {
+            id: stepAttemptId,
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            ...(run.taskId === null ? undefined : { taskId: run.taskId }),
+            runId: run.id,
+            stepKey: launch.step,
+            sequence: 0,
+            // The migrated table has no defaults for these.
+            required: true,
+            outputRejections: 0,
+            reviewEvidenceJson: [],
+            attempt: (earlier?.attempt ?? 0) + 1,
+            status: 'waiting',
+            inputManifestJson: { manifestVersion: 1, assembledAt: now.toISOString(), entries: [] },
+            executionJson: { agent: { id: launch.agentId }, metadata: { role: launch.role } },
+            deferredName: launch.deferredName,
+            ...(launch.timeoutMillis === undefined || earlier === undefined
               ? undefined
-              : { secrets: [...launch.secrets] }),
-            prompt: agent?.instructions === undefined ? launch.prompt : `${agent.instructions}\n\n${launch.prompt}`,
-            ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
-            outputSchema: launch.outputSchema,
-            ...(launch.timeoutMillis === undefined
-              ? undefined
-              : { timeoutMillis: launch.timeoutMillis, ...carriedBudget(earlier?.launchJson ?? null) }),
-            ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
-            ...(launch.leavesConflicts === undefined ? undefined : { leavesConflicts: launch.leavesConflicts }),
-            ...(applyChange === undefined ? undefined : { applyChange })
+              : { deadlineAt: earlier.deadlineAt }),
+            checkout,
+            repoBindingId: run.repoBindingId,
+            branch: run.branch,
+            baseRevision: run.headRevision ?? (run.baseBranch === null ? null : `origin/${run.baseBranch}`),
+            launchJson: {
+              role: launch.role,
+              agentId: launch.agentId,
+              ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+              ...(launch.steers === undefined ? undefined : { steers: launch.steers }),
+              ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
+              ...choiceLaunch(firstChoice(choices)),
+              choices,
+              ...(domain === undefined ? undefined : { domain }),
+              ...(routing === undefined ? undefined : { routing }),
+              ...recoveryState(earlier?.launchJson ?? null),
+              ...(agent?.network === undefined ? undefined : { network: agent.network }),
+              ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
+              ...(agent?.webSearch === undefined ? undefined : { webSearch: agent.webSearch }),
+              ...(agent?.tools === undefined ? undefined : { tools: agent.tools }),
+              ...(agent?.skills === undefined ? undefined : { skills: agent.skills }),
+              ...(launch.secrets === undefined || launch.secrets.length === 0
+                ? undefined
+                : { secrets: [...launch.secrets] }),
+              prompt: agent?.instructions === undefined ? launch.prompt : `${agent.instructions}\n\n${launch.prompt}`,
+              ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
+              outputSchema: launch.outputSchema,
+              ...(launch.timeoutMillis === undefined
+                ? undefined
+                : { timeoutMillis: launch.timeoutMillis, ...carriedBudget(earlier?.launchJson ?? null) }),
+              ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
+              ...(launch.leavesConflicts === undefined ? undefined : { leavesConflicts: launch.leavesConflicts }),
+              ...(applyChange === undefined ? undefined : { applyChange })
+            },
+            createdAt: now,
+            updatedAt: now
           },
-          createdAt: now,
-          updatedAt: now
-        })
+          choiceRecord
+        )
         yield* insertAgentStepUnit(tx, {
           id: stepAttemptId,
           workspaceId: run.workspaceId,
@@ -1280,7 +1304,27 @@ export const agentStepsStore = ({
 
               const unit = yield* leaseWorkUnit(tx, candidate.unit, input, now)
 
-              return attempt === undefined || unit === undefined ? undefined : { attempt, unit }
+              if (attempt === undefined || unit === undefined) return undefined
+
+              // Strict immutability: write `claim` once; reclaiming keeps any existing `claim`.
+              const choiceRecordJson =
+                launchJson !== null &&
+                offer !== undefined &&
+                attempt.choiceRecordJson !== null &&
+                attempt.choiceRecordJson.claim === undefined
+                  ? yield* recordChoiceClaim(tx, {
+                      stepAttemptId: attempt.id,
+                      claim: buildChoiceClaim({
+                        chosenIndex: firstPassedOver(launchJson, placed, offer.skipped).place,
+                        choice: offer.choice,
+                        skipped: offer.skipped,
+                        runnerId: input.runnerId,
+                        claimedAt: now
+                      })
+                    })
+                  : attempt.choiceRecordJson
+
+              return { attempt: { ...attempt, choiceRecordJson }, unit }
             }))
 
           if (claimed === undefined) return undefined
@@ -1922,6 +1966,7 @@ const earlierRound = (tx: Transaction, runId: string, step: string) =>
       .select({
         attempt: stepAttempts.attempt,
         launchJson: stepAttempts.launchJson,
+        choiceRecordJson: stepAttempts.choiceRecordJson,
         deadlineAt: stepAttempts.deadlineAt,
         submitted: runJournalDeferreds.exitJson
       })
@@ -2355,9 +2400,9 @@ const startNextAttempt = (
       .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
       .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open'), stepWaitsOnQuestion))
 
-    const [retry] = yield* tx
-      .insert(stepAttempts)
-      .values({
+    const [retry] = yield* createAgentStepAttempt(
+      tx,
+      {
         ...attempt,
         id: createId(),
         attempt: attempt.attempt + 1,
@@ -2374,8 +2419,9 @@ const startNextAttempt = (
         completedAt: null,
         createdAt: now,
         updatedAt: now
-      })
-      .returning()
+      },
+      freshChoiceRecord(attempt.choiceRecordJson)
+    )
 
     if (retry === undefined) return undefined
     const reset = launchJson === null ? undefined : nextReset(launchJson, now)
