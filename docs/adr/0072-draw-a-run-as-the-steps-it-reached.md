@@ -22,7 +22,7 @@ Today the Run page shows one flat timeline that mixes RunEvents, Activities, age
 - **One display state per Run is computed by the server**, so the Inbox, lists and the Run page agree:
   - queued: admitted, with no Runner holding it yet; or back in the queue, because its program's claim was released, lost or ended by a stop or a failure while the program still had work to do, until a Runner claims it again, even while a Step it launched runs (KIT-1103); or waiting on Child Runs while neither it nor any Run below it waits for more than a Runner slot (KIT-1217). A program that lets go of its lease to wait for a Step, a timer or a Child Run was not requeued: its Run keeps the state it had, normally running, and the time it entered it, also between waking and its next claim. While it waits for a Child Run, that Child Run's place in the queue decides whether it shows queued or running, and nothing records when that changed, so it shows no time until it next enters a state of its own;
   - running;
-  - needs you: an open Question;
+  - needs you: an open Question, other than one about a [Network Host](../../CONTEXT.md#network-host), beside which the Run works on (KIT-1365);
   - blocked: no eligible Runner;
   - failed, including expired;
   - stopped: can be resumed;

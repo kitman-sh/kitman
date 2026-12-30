@@ -3,10 +3,11 @@ import { createId, journalSuccess, mintStepCredential, type RefusedPush } from '
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { questions, stepAttempts, workUnits } from '@kitman/db'
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { ClaimedAgentStep } from './program-run.store'
 import { contract, createProgramRunHarness, withDb, withOperations, withStore } from './program-run.store.test-support'
+import { spentTime } from './program-run/step-budget'
 import { RunService } from './run.service'
 
 const refused = { file: '.github/workflows/images.yml', missing: 'workflows permission' } as const satisfies RefusedPush
@@ -137,6 +138,72 @@ contract('A push the forge refused for a workflow file, against Postgres', () =>
         questionOpen: true
       })
     })
+  )
+
+  it.live(
+    "leaves the Step's budget clock alone while the agent works on, and stands it still for the agent's own",
+    () =>
+      Effect.gen(function* () {
+        const claimed = yield* run(claimedStep)
+        const hour = 60 * 60_000
+        const deadlineAt = toDate(wallClockMillis() + hour)
+
+        yield* run(
+          withDb(db =>
+            db
+              .update(stepAttempts)
+              .set({
+                deadlineAt,
+                launchJson: sql`${stepAttempts.launchJson} || ${`{"timeoutMillis": ${hour}}`}::jsonb`
+              })
+              .where(eq(stepAttempts.id, claimed.attempt.id))
+          )
+        )
+
+        const attempt = Effect.gen(function* () {
+          const [row] = yield* withDb(db =>
+            db.select().from(stepAttempts).where(eq(stepAttempts.id, claimed.attempt.id)).limit(1)
+          )
+
+          return row ?? (yield* Effect.die('no attempt'))
+        })
+
+        yield* run(ask(claimed))
+        expect((yield* run(attempt)).deadlineAt).toEqual(deadlineAt)
+
+        yield* run(
+          RunService.use(
+            service =>
+              service.askFromStep?.({
+                ...credentialOf(claimed),
+                prompt: 'May I go on?',
+                options: ['Yes', 'No'],
+                recommended: 'Yes',
+                recommendationReason: 'It is safe.',
+                humanOnly: true
+              }) ?? Effect.die('no Step Questions')
+          )
+        )
+        expect((yield* run(attempt)).deadlineAt).toBeNull()
+
+        const [aboutPush, own] = yield* run(open(claimed))
+        yield* run(answer(aboutPush?.id ?? '', 'I will push it myself'))
+        expect((yield* run(attempt)).deadlineAt).toBeNull()
+
+        yield* run(
+          withDb(db =>
+            db
+              .update(questions)
+              .set({ createdAt: sql`${questions.resolvedAt} - interval '30 minutes'` })
+              .where(eq(questions.id, aboutPush?.id ?? ''))
+          )
+        )
+        yield* run(answer(own?.id ?? '', 'Yes'))
+
+        const goingOn = yield* run(attempt)
+        expect(goingOn.deadlineAt).not.toBeNull()
+        expect(yield* run(withDb(db => spentTime(db, goingOn, toDate(wallClockMillis()))))).toBeUndefined()
+      })
   )
 
   it.live('does not ask again of a Run whose person said they push the work themselves', () =>

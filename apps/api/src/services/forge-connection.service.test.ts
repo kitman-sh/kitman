@@ -1,3 +1,4 @@
+import { githubAgentPermissions } from '@kitman/core'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import { toDate, toIso } from '@kitman/core/time'
 import * as Clock from 'effect/Clock'
@@ -656,6 +657,55 @@ describe('forgeProviderAccess', () => {
       expect(yield* tokenFor(read)).toBe('token-1')
       yield* TestClock.adjust('1 minute')
       expect(yield* tokenFor(read)).toBe('token-4')
+    })
+  )
+
+  it.effect("asks GitHub for exactly an agent's permissions, and for no less where the installation lacks one", () =>
+    Effect.gen(function* () {
+      const credentials = { privateKey: yield* privateKey }
+      const row = connection('integration-agent', 'iv-1')
+      const bodies: unknown[] = []
+      let granted = true
+
+      const fetcher = withFakeFetch((_url, init) => {
+        bodies.push(init?.body instanceof Uint8Array ? decodeJsonStringSync(new TextDecoder().decode(init.body)) : null)
+
+        return granted
+          ? Response.json({
+              token: `token-${bodies.length}`,
+              permissions: {},
+              repositories: [{ full_name: 'acme/platform' }],
+              expires_at: '1970-01-01T01:00:00Z'
+            })
+          : new Response('The permissions requested are not granted to this installation.', { status: 422 })
+      })
+
+      const tokenOf = (name: string, forAgent: boolean) => {
+        const { contents, ...also } = githubAgentPermissions
+
+        return forgeProviderAccess(row, credentials, {
+          owner: 'acme',
+          name,
+          contents,
+          ...(forAgent ? { also } : undefined)
+        }).pipe(
+          fetcher.provide,
+          Effect.map(access => access.token)
+        )
+      }
+
+      expect([yield* tokenOf('platform', false), yield* tokenOf('platform', true)]).toEqual(['token-1', 'token-2'])
+      expect(bodies[1]).toEqual({
+        repositories: ['platform'],
+        permissions: { contents: 'read', issues: 'write', pull_requests: 'read', checks: 'read', actions: 'read' }
+      })
+
+      granted = false
+      const refused = yield* Effect.flip(tokenOf('other', true))
+
+      expect(refused).toMatchObject({ code: 'forge_permission_missing' })
+      expect(refused.message).toContain('issues:write')
+      expect(bodies).toHaveLength(3)
     })
   )
 

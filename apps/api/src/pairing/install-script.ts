@@ -3,6 +3,7 @@ const shellQuoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
 /**
  * Installs Bun and herdr-core where missing, installs the control plane's own verified `kitman` into a versioned directory
  * linked from `~/.local/bin`, then pairs this machine through it with the code and any `kitman pair` options it is given.
+ * With `--vm` it installs `kitman` alone: what a VM Runner lacks beside that, `kitman pair` says.
  */
 export const installScript = (apiUrl: string) =>
   [
@@ -16,7 +17,12 @@ export const installScript = (apiUrl: string) =>
     '  exit 1',
     '}',
     '',
-    '[ $# -ge 1 ] || fail "usage: curl -fsSL $KITMAN_API_URL/v1/pairing/install.sh | sh -s -- <pairing code> [--credential-file <path>]"',
+    '[ $# -ge 1 ] || fail "usage: curl -fsSL $KITMAN_API_URL/v1/pairing/install.sh | sh -s -- <pairing code> [--vm] [--credential-file <path>]"',
+    '',
+    'vm=no',
+    'for argument in "$@"; do',
+    '  [ "$argument" != --vm ] || vm=yes',
+    'done',
     '',
     'system=$(uname -s)',
     'case "$system" in',
@@ -39,13 +45,13 @@ export const installScript = (apiUrl: string) =>
     '  command -v "$1" >/dev/null 2>&1',
     '}',
     '',
-    'if ! has bun; then',
+    'if [ "$vm" = no ] && ! has bun; then',
     '  has bash && has unzip || fail "installing Bun needs bash and unzip; install them and run this command again"',
     '  echo "Installing Bun"',
     '  curl -fsSL https://bun.sh/install | bash',
     'fi',
     '',
-    'if ! has herdr-core; then',
+    'if [ "$vm" = no ] && ! has herdr-core; then',
     '  echo "Installing herdr-core"',
     '  curl -fsSL https://releases.herdr.dev/core/install.sh | sh',
     'fi',
@@ -80,7 +86,7 @@ export const installScript = (apiUrl: string) =>
     'ln -sfn "$kitman" "$HOME/.local/bin/kitman"',
     '',
     '# The Runner service keeps running after its owner logs out.',
-    'if [ "$os" = linux ] && has loginctl && ! loginctl enable-linger 2>/dev/null; then',
+    'if [ "$vm" = no ] && [ "$os" = linux ] && has loginctl && ! loginctl enable-linger 2>/dev/null; then',
     "  echo 'kitman: could not keep the Runner running after you log out; run: sudo loginctl enable-linger $USER' >&2",
     'fi',
     '',

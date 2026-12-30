@@ -620,6 +620,10 @@
             "type": "string",
             "minLength": 1
           },
+          "leavesConflicts": {
+            "type": "boolean",
+            "enum": [true]
+          },
           "outputSchema": {},
           "secrets": {
             "type": "array",
@@ -978,6 +982,23 @@
             "required": ["plan", "samples", "calibrate"],
             "additionalProperties": true
           },
+          "profileChange": {
+            "type": "object",
+            "properties": {
+              "base": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              },
+              "head": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              }
+            },
+            "required": ["base", "head"],
+            "additionalProperties": true
+          },
           "profile": {
             "type": "object",
             "properties": {
@@ -1175,6 +1196,13 @@
                 "type": "integer",
                 "minimum": 1000,
                 "maximum": 10800000
+              },
+              "platform": {
+                "type": "string",
+                "enum": ["linux/amd64", "linux/arm64"]
+              },
+              "emulate": {
+                "type": "boolean"
               }
             },
             "required": ["run"],
@@ -1523,6 +1551,10 @@
           },
           "deferredName": {
             "type": "string"
+          },
+          "sandbox": {
+            "type": "string",
+            "enum": ["vm", "current"]
           }
         },
         "required": ["lease", "step", "loop", "input", "deferredName"],

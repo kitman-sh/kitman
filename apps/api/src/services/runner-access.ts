@@ -1,4 +1,4 @@
-import type { ForgeAccessPurpose, RunnerAccess } from '@kitman/core'
+import type { ForgeTransferPurpose, RunnerAccess } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { integrations, repoBindings, repoTokens } from '@kitman/db'
 import { and, asc, eq, gt, inArray, isNull, or } from 'drizzle-orm'
@@ -11,22 +11,22 @@ type RepoBindingRow = typeof repoBindings.$inferSelect
 
 type Reader = Pick<DbValue, 'select'>
 
-const transferPurposes = ['fetch', 'push'] as const satisfies readonly ForgeAccessPurpose[]
+const transferPurposes = ['fetch', 'push'] as const satisfies readonly ForgeTransferPurpose[]
 
 /** Where a repository keeps when its GitLab refused to make a token of each purpose. */
 const refusedAtColumns = {
   fetch: 'runnerFetchTokenRefusedAt',
   push: 'runnerPushTokenRefusedAt'
-} as const satisfies Record<ForgeAccessPurpose, keyof RepoBindingRow>
+} as const satisfies Record<ForgeTransferPurpose, keyof RepoBindingRow>
 
 /** A repository's record that its GitLab refused, or with null made, a token for the purpose, or for both without one. */
-export const refusalRecord = (purpose: ForgeAccessPurpose | undefined, at: Date | null) => ({
+export const refusalRecord = (purpose: ForgeTransferPurpose | undefined, at: Date | null) => ({
   ...(purpose === 'push' ? undefined : { runnerFetchTokenRefusedAt: at }),
   ...(purpose === 'fetch' ? undefined : { runnerPushTokenRefusedAt: at })
 })
 
 /** Whether the repository's GitLab last refused to make a token for the purpose, or for either without one. */
-export const wasRefused = (binding: RepoBindingRow, purpose?: ForgeAccessPurpose) =>
+export const wasRefused = (binding: RepoBindingRow, purpose?: ForgeTransferPurpose) =>
   (purpose === undefined ? transferPurposes : [purpose]).some(of => binding[refusedAtColumns[of]] !== null)
 
 /** The repositories of a Workspace at a GitLab host that Runners may still transfer, by id. */
@@ -63,7 +63,7 @@ export const purposesWithoutToken = (db: Reader, repoBindingIds: readonly string
 const stateOf = (
   connection: typeof integrations.$inferSelect,
   binding: RepoBindingRow,
-  withoutToken: readonly ForgeAccessPurpose[],
+  withoutToken: readonly ForgeTransferPurpose[],
   now: Date
 ): RunnerAccess | undefined => {
   if (withoutToken.length === 0) return { state: 'entered' }

@@ -29,6 +29,39 @@ export const RegistryRepository = Schema.String.check(
 export const isUnderPathPrefix = (repository: string, pathPrefix: string) =>
   repository === pathPrefix || repository.startsWith(`${pathPrefix}/`)
 
+/** Where a registry's API answers: Docker Hub's image references name one host and its API answers on another. */
+export const registryApiHost = (host: string) => (host === 'docker.io' ? 'registry-1.docker.io' : host)
+
+/** What a Runner pushes images with: a short-lived token for one repository, never the connection's credential. */
+export const RegistryPushAccess = Schema.Struct({
+  host: RegistryHost,
+  repository: RegistryRepository,
+  token: Schema.String,
+  expiresAt: Timestamp
+})
+
+export type RegistryPushAccess = (typeof RegistryPushAccess)['Type']
+
+export const ImageDigest = Schema.String.check(
+  Schema.isPattern(new RegExp('^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,128}$', 'u'))
+)
+
+export const ImageTag = Schema.String.check(Schema.isPattern(new RegExp('^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$', 'u')))
+
+/** The most images kept of one command: a build for several platforms pushes a few manifests for each. */
+export const pushedImagesMax = 200
+
+/** An image a command pushed, as its registry took it. */
+export const PushedImage = Schema.Struct({
+  host: RegistryHost,
+  repository: RegistryRepository,
+  /** Left out for one pushed by its digest alone, as a build for several platforms pushes each platform's. */
+  tag: Schema.optionalKey(ImageTag),
+  digest: ImageDigest
+})
+
+export type PushedImage = (typeof PushedImage)['Type']
+
 /** A Registry Connection as anyone may see it: never its credential. */
 export const RegistryConnectionSummary = Schema.Struct({
   name: RegistryConnectionName,

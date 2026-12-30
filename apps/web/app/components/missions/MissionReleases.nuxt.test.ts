@@ -32,6 +32,10 @@ const repositories = [
         taskKey: 'KIT-3'
       }
     ],
+    branchSyncs: [
+      { branch: 'flows', baseBranch: 'release/0.15', state: 'level', syncedAt: '2026-11-27T10:00:00.000Z' },
+      { branch: 'release/0.15', baseBranch: 'main', state: 'asks', runId: 'run-9' }
+    ],
     unreleased: [
       {
         id: 'task-2',
@@ -195,6 +199,15 @@ describe('a Mission page’s repositories', () => {
     )
     expect(platform?.find('[data-integration-branches] a').attributes('href')).toBe('/runs/run-3')
     expect(docs?.find('[data-integration-branches]').exists()).toBe(false)
+
+    const syncs = platform?.findAll('[data-branch-syncs] li')
+
+    expect(syncs?.[0]?.text()).toContain('flows has the recent work of release/0.15, last level')
+    expect(syncs?.[1]?.text().replaceAll(/\s+/gu, ' ')).toBe(
+      'release/0.15 could not take main in, and asks a person; work that starts from it waits'
+    )
+    expect(syncs?.[1]?.find('a').attributes('href')).toBe('/runs/run-9')
+    expect(docs?.find('[data-branch-syncs]').exists()).toBe(false)
     expect(docs?.find('[data-target-branch]').text()).toBe(
       'Its work merges into main, the default branch, so nothing needs to deliver it.'
     )

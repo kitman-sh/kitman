@@ -461,6 +461,14 @@ export const MergeResult = Schema.Union([
 
 export type MergeResult = typeof MergeResult.Type
 
+export const PipelineJob = Schema.Struct({
+  name: Schema.String,
+  status: Schema.Literals(['running', 'success', 'failed', 'skipped']),
+  url: Schema.optional(Schema.String),
+  /** The redacted end of a failed job's log up to where it failed, at most 4000 characters unless its read says more, where the forge serves job logs. */
+  logTail: Schema.optional(Schema.String)
+})
+
 /**
  * Whether the ChangeRequest's target lands through the forge's own merge queue, whether it is in it now, and whether
  * it could be: a forge neither queues nor merges a draft.
@@ -468,6 +476,16 @@ export type MergeResult = typeof MergeResult.Type
 export const MergeQueue = Schema.Struct({
   available: Schema.Boolean,
   queued: Schema.Boolean,
+  /**
+   * It is in the queue, but the forge says it conflicts with what is ahead of it; left out otherwise. GitHub takes such
+   * an entry out only on its turn, and GitLab at once.
+   */
+  unmergeable: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The numbers of the ChangeRequests ahead of one that is `unmergeable`, or of all in the queue for one not in it, the
+   * next to merge first; left out where the forge does not say.
+   */
+  ahead: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The ChangeRequest is an open draft; left out by a Kitman from before it said. */
   draft: Schema.optionalKey(Schema.Boolean),
   /** The last time the queue let it go, for one not in it, where the forge says: GitHub does, GitLab does not. */
@@ -477,7 +495,17 @@ export const MergeQueue = Schema.Struct({
       reason: Schema.String,
       at: Schema.String,
       /** The checks that failed in the queue; left out where none did or they could not be read. */
-      failedChecks: Schema.optionalKey(Schema.Array(Schema.String))
+      failedChecks: Schema.optionalKey(Schema.Array(Schema.String)),
+      /**
+       * For a read with `logs`: those checks, each with the end of its log, up to 12000 characters where few failed. Left out where they could not be read, and
+       * by a Kitman from before it read them.
+       */
+      failedJobs: Schema.optionalKey(Schema.Array(PipelineJob)),
+      /**
+       * For a read with `logs`: those of `failedChecks` that fail on the commit the queue built on too, which is the
+       * entry that was ahead, or else the target. One that is not named passed there, had not ended or did not run.
+       */
+      failedAhead: Schema.optionalKey(Schema.Array(Schema.String))
     })
   ),
   /** When Kitman read it, for a later `waitFor`'s `since`. */
@@ -502,6 +530,15 @@ export const Enqueued = Schema.Union([
 ])
 
 export type Enqueued = typeof Enqueued.Type
+
+export const DequeueChangeRequestRequest = Schema.Struct({ changeRequestId: Schema.String })
+
+export const Dequeued = Schema.Struct({
+  /** `dequeued` when this Step took it out; `left` when it was no longer in the queue, which `mergeQueue` says more of. */
+  status: Schema.Literals(['dequeued', 'left'])
+})
+
+export type Dequeued = typeof Dequeued.Type
 
 export const ApproveChangeRequestRequest = Schema.Struct({
   changeRequestId: Schema.String,
@@ -547,6 +584,14 @@ export const CloseChangeRequestResult = Schema.Struct({
   closed: Schema.Boolean,
   /** The head it has now, when it was left open because that is not the head asked for. */
   head: Schema.optionalKey(Schema.String)
+})
+
+/** Drops the Run's own change: deletes its branch and tells its Delivery Owner `reason`. */
+export const DiscardBranchRequest = Schema.Struct({ reason: Schema.String })
+
+export const DiscardBranchResult = Schema.Struct({
+  /** False when the forge had no such branch. */
+  deleted: Schema.Boolean
 })
 
 /**
@@ -657,20 +702,18 @@ export type RecordReleaseResult = typeof RecordReleaseResult.Type
 /** A ChangeRequest in the Run's Team, which need not be the Run's own. */
 export const ChangeRequestReadRequest = Schema.Struct({ changeRequestId: Schema.String })
 
+export const MergeQueueRequest = Schema.Struct({
+  changeRequestId: Schema.String,
+  /** Reads what the checks that failed in the queue printed too, at the cost of more forge calls. */
+  logs: Schema.optionalKey(Schema.Literal(true))
+})
+
 export const PipelineStatusRequest = Schema.Struct({
   changeRequestId: Schema.String,
   /** Reads `behind` too, at the cost of more forge calls. */
   behind: Schema.optionalKey(Schema.Literal(true)),
   /** Reads `forgeChecksRequired` too, at the cost of more forge calls. */
   forgeChecksRequired: Schema.optionalKey(Schema.Literal(true))
-})
-
-export const PipelineJob = Schema.Struct({
-  name: Schema.String,
-  status: Schema.Literals(['running', 'success', 'failed', 'skipped']),
-  url: Schema.optional(Schema.String),
-  /** The redacted end of a failed job's log, at most 4000 characters, where the forge serves job logs. */
-  logTail: Schema.optional(Schema.String)
 })
 
 /**
@@ -1465,7 +1508,7 @@ export const MergeQueueStep = defineStep({
   id: 'mergeQueue',
   kind: 'merge_queue',
   capability: 'read_change_request',
-  request: ChangeRequestReadRequest,
+  request: MergeQueueRequest,
   result: MergeQueue,
   double: () => Effect.succeed({ available: false, queued: false })
 })
@@ -1477,6 +1520,15 @@ export const EnqueueChangeRequestStep = defineStep({
   request: EnqueueChangeRequestRequest,
   result: Enqueued,
   double: () => Effect.succeed({ status: 'queued' as const })
+})
+
+export const DequeueChangeRequestStep = defineStep({
+  id: 'dequeueChangeRequest',
+  kind: 'dequeue_change_request',
+  capability: 'merge_change_request',
+  request: DequeueChangeRequestRequest,
+  result: Dequeued,
+  double: () => Effect.succeed({ status: 'dequeued' as const })
 })
 
 export const ApproveChangeRequestStep = defineStep({
@@ -1495,6 +1547,15 @@ export const CloseChangeRequestStep = defineStep({
   request: CloseChangeRequestRequest,
   result: CloseChangeRequestResult,
   double: () => Effect.succeed({ closed: true })
+})
+
+export const DiscardBranchStep = defineStep({
+  id: 'discardBranch',
+  kind: 'discard_branch',
+  capability: 'change_request',
+  request: DiscardBranchRequest,
+  result: DiscardBranchResult,
+  double: () => Effect.succeed({ deleted: true })
 })
 
 export const RerunPipelineStep = defineStep({
@@ -2447,8 +2508,10 @@ export const hostSteps = [
   BranchPipelineStep,
   MergeQueueStep,
   EnqueueChangeRequestStep,
+  DequeueChangeRequestStep,
   ApproveChangeRequestStep,
   CloseChangeRequestStep,
+  DiscardBranchStep,
   RerunPipelineStep,
   ReportPipelineStep,
   ReleaseStep,
@@ -2651,6 +2714,12 @@ export const approveChangeRequest = (name: string, request: typeof ApproveChange
 export const closeChangeRequest = CloseChangeRequestStep.step
 
 /**
+ * Drops the change the Run pushed: deletes the Run's own branch, and tells its Delivery Owner `reason` in place of the
+ * notice that the Run finished. Refused while a ChangeRequest from that branch is open.
+ */
+export const discardBranch = DiscardBranchStep.step
+
+/**
  * Waits for the ChangeRequest's next pipeline Event after `read`, on any head: a push moves the head, and only the new
  * head's pipeline reports. Events received before the read never settle it. A read with no `readAt` waits on its head.
  */
@@ -2810,7 +2879,9 @@ export const branchPipeline = BranchPipelineStep.step
 /**
  * Whether the ChangeRequest's target branch lands through its forge's own merge queue, GitHub's or a GitLab project's
  * merge trains, whether the ChangeRequest is in it, and whether it is a draft, read when the Step runs. For one GitHub's
- * queue took out, `removed` says why, when and which checks failed there.
+ * queue took out, `removed` says why, when and which checks failed there, and with `logs` what they printed and which of
+ * them fail on what was ahead too. `unmergeable` says that GitHub already knows a
+ * queued one conflicts, and `ahead` what is ahead of it.
  */
 export const mergeQueue = MergeQueueStep.step
 
@@ -2820,6 +2891,13 @@ export const mergeQueue = MergeQueueStep.step
  * GitLab sends no such Event, so read `mergeQueue` again on its next pipeline or mergeability.
  */
 export const enqueueChangeRequest = EnqueueChangeRequestStep.step
+
+/**
+ * Takes the ChangeRequest out of its forge's merge queue, such as to push to its branch, which GitHub refuses while it is
+ * queued. GitHub gives the removal the reason it gives a person's, so only this Step's answer tells the two apart. It
+ * fails where the forge cannot do it, as GitLab.
+ */
+export const dequeueChangeRequest = DequeueChangeRequestStep.step
 
 /**
  * The Runs waiting for a resource this Run holds, oldest first, each with the ChangeRequest it claims for and the `offer`

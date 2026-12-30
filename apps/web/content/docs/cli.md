@@ -19,6 +19,18 @@ The CLI keeps the address, so later commands need no `--api-url`. `kitman pair` 
 
 `kitman pair <pairing code> --deploy <repository> <target> [--allow <name>,<name>]` joins a machine that should only deploy; see [Deploy Targets](/docs/missions-and-views#what-each-deploy-target-runs).
 
+### Join a machine for virtual machines
+
+Add `--vm` on a Linux machine with KVM, x86_64 or arm64, to join it as a Runner that works in virtual machines:
+
+```sh
+kitman pair <pairing code> --vm
+```
+
+The install command takes it too, after the code, and then installs only the CLI. **Run work in virtual machines (new)**, under the pairing command in the web, adds it for you, and the web then shows how far the machine is, or what stopped it and the fix. The machine needs no Docker, herdr-core or Harness. The command first starts and stops a virtual machine, before it registers anything. Then it registers the Runner, sets its [sandbox](/docs/runner-operations#runner-settings) to `vm`, starts its services, and runs a first check in a virtual machine, whose time it prints. It ends by saying what agents still need, such as an API key for Claude Code, and where to put it.
+
+If the machine cannot start virtual machines, or a later step fails, the command says why and what to run. Then run the same command again: it goes on where it stopped and registers one Runner.
+
 ## Repair a machine or a checkout
 
 Run this in a repository when something looks wrong:
@@ -58,6 +70,14 @@ kitman run list
 
 On a terminal, `kitman run wait` asks each open Question in turn: the options are numbered, the recommended one is marked with why, and Enter takes it. Type a number, the option itself, or your own words where the Question takes them. `kitman run answer <run>` with no answer asks the same way.
 
+To run one Run in another sandbox than your Runners are set to, add `--sandbox`: `vm` runs its agents and checks in virtual machines, and `current` in the sandbox your Runner has besides `vm`. Its Child Runs keep it. Only you can choose it, not an agent. The Run waits, saying why, while no Runner can run it there:
+
+```sh
+kitman run start build ENG-142 --sandbox vm
+```
+
+The Run's page and `kitman run show` say which sandbox each Step used.
+
 Read and act on your Inbox:
 
 ```sh
@@ -78,7 +98,7 @@ Each hook (`up`, `ready`, `prepare` or `capture`) takes either `{ module }`, a p
 
 Kitman reserves `setup`, `after-merge` and `deploy`. You can declare `start` as an ordinary command. Kitman ignores task-runner tasks named `start` and rejects a `url` on any command.
 
-Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A check whose test reports name only skipped tests, such as contract tests skipped for want of a database, shows as `skipped` and does not fail the run; each check lists the tests it skipped. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--changed` runs only what your changes concern: each check's `changedCommand`, else its `affected`, and none whose `paths` match no changed file. It leaves out `gate` checks, which run once before a change lands, unless you name one, and says what it left out. `--json` prints each check's result, with `status` `passed`, `failed` or `skipped`:
+Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A check whose test reports name only skipped tests, such as contract tests skipped for want of a database, shows as `skipped` and does not fail the run; each check lists the tests it skipped. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--changed` runs only what your changes concern: each check's `changedCommand`, else its `affected`, and none whose `paths` match no changed file. It leaves out `gate` checks, which run once before a change lands, unless you name one, and says what it left out. `--json` prints each check's result, with `status` `passed`, `failed` or `skipped`. In a repository without a config, `kitman verify list --json` also gives the task runner's `conventionalCommands`, such as `setup`:
 
 ```sh
 kitman verify list
@@ -169,7 +189,7 @@ Name it as `owner/name`, or `host/owner/name` when the Workspace has that name o
 
 `kitman validate` checks the file and lists what it gives.
 
-Enter a GitLab token for a repository where Kitman cannot make one: a GitLab older than 19.2, or one that refuses to. Each purpose, `fetch` or `push`, takes its own token, limited to that project. On GitLab 19.2 or newer, `agent` takes one too. The token comes from stdin, and nobody can read it back. Kitman asks GitLab what it may do and refuses one that has ended, reaches another project or lacks the purpose's permission. Whoever may bind the repository may do this, but never an agent:
+Enter a GitLab token for a repository where Kitman cannot make one: a GitLab older than 19.2, or one that refuses to. Each purpose, `fetch` or `push`, takes its own token, limited to that project. On GitLab 19.2 or newer, `agent` takes one too, for agents in virtual machines to read the project and comment, and that token may hold no other permission. The token comes from stdin, and nobody can read it back. Kitman asks GitLab what it may do and refuses one that has ended, reaches another project or lacks the purpose's permission. Whoever may bind the repository may do this, but never an agent:
 
 ```sh
 printf %s "$TOKEN" | kitman repo token set platform/api --purpose fetch
@@ -189,7 +209,7 @@ kitman registry list --team platform
 kitman registry remove images --team platform
 ```
 
-On GitLab, use a [deploy token](https://docs.gitlab.com/user/project/deploy_tokens/) with `write_registry` and `read_registry`, as GitLab needs both for a push. `--path-prefix` limits the connection to that path and the repositories below it. Before Kitman keeps the credential it logs in at the registry's token endpoint once, asking to push to `--repository`, or else to the path prefix, and refuses a credential that cannot, with the registry's status. Name with `--repository` one you push to when the prefix is a group or an account: GitLab lists a repository from the first time a push to it is allowed.
+On GitLab, use a [deploy token](https://docs.gitlab.com/user/project/deploy_tokens/) with `write_registry` and `read_registry`, as GitLab needs both for a push. `--path-prefix` limits the connection to that path and the repositories below it. A [build that pushes images](/docs/loop-operations#pushing-the-images) pushes to exactly that path, so give the full repository. Before Kitman keeps the credential it logs in at the registry's token endpoint once, asking to push to `--repository`, or else to the path prefix, and refuses a credential that cannot, with the registry's status. Name with `--repository` one you push to when the prefix is a group or an account: GitLab lists a repository from the first time a push to it is allowed.
 
 The registry must issue tokens that say which repository they are for, as GitLab, Docker Hub and Harbor do. Kitman refuses one that does not, such as GitHub's, whose token holds the credential itself.
 

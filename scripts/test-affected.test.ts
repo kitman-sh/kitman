@@ -25,7 +25,7 @@ import {
   suites,
   vitestFilesOf
 } from './test-affected'
-import { chooseTests, costOf, endsIn, runnerSeconds, runSeconds } from './test-distance'
+import { chooseTests, costOf, distances, endsIn, readsIn, runnerSeconds, runSeconds } from './test-distance'
 
 const root = `${import.meta.dir}/..`
 
@@ -228,6 +228,67 @@ test('chooses among the files Vitest runs', () => {
 
 const noSuites = { run: [], changedLeft: [], left: [], seconds: 0 }
 
+describe('readsIn', () => {
+  const site = 'apps/site/shared/kits.test.ts'
+  const layers = 'packages/tasks/src/layer-boundary.test.ts'
+  const everywhere = 'packages/core/src/names.test.ts'
+  const long = 'apps/cli/src/runner-supervisor.test.ts'
+  const kit = 'kits/software-engineering/kitman.config.ts'
+  const module = 'packages/tasks/src/domain/task.ts'
+
+  const texts = new Map([
+    [
+      site,
+      `const read = (path: string) => readFileSync(new URL(\`../../../\${path}\`, import.meta.url)); read('${kit}')`
+    ],
+    [
+      layers,
+      "const root = dirname(fileURLToPath(import.meta.url)); readdirSync(join(root, 'domain')); f('./layers.ts')"
+    ],
+    [everywhere, "readdirSync(join(import.meta.dirname, '..', '..', '..'))"],
+    [long, 'readFileSync(import.meta.dirname + name)'],
+    ['packages/core/src/plain.test.ts', `import { a } from './a'; expect(a).toBe('${kit}')`]
+  ])
+
+  const files = [...texts.keys(), kit, module]
+  const reads = readsIn(files, texts, [...texts.keys()])
+
+  const affected = (changed: string) => {
+    const distanceOf = distances(files, new Map(), [changed], reads)
+
+    return files.filter(file => distanceOf.get(file) === 1)
+  }
+
+  test('finds a test by the file it names from the root, and one that lists files by its package', () => {
+    expect(affected(kit)).toEqual([site, everywhere])
+    expect(affected(module)).toEqual([layers, everywhere])
+    expect(affected('packages/tasks/src/domain/added.ts')).toEqual([layers, everywhere])
+    expect(affected('packages/tasks-other/src/a.ts')).toEqual([everywhere])
+  })
+
+  test('guesses what a test reads only for a short one', () => {
+    expect(reads.has(long)).toBe(false)
+    expect(readsIn(files, new Map([[layers, texts.get(long) ?? '']]), [layers]).get(layers)).toEqual(['packages/tasks'])
+  })
+
+  test('knows what the tests read that two merges broke unseen', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const real = new Map(
+        yield* Effect.forEach([site, layers], file =>
+          Effect.map(fs.readFileString(`${root}/${file}`), text => [file, text] as const)
+        )
+      )
+
+      const loops = 'apps/web/content/docs/loops/index.md'
+      const found = readsIn([site, layers, kit, loops], real, [site, layers])
+
+      expect(found.get(site)).toEqual(expect.arrayContaining([kit, loops]))
+      expect(found.get(layers)).toContain('packages/tasks')
+    }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
+})
+
 describe('chooseTests', () => {
   const chosen = (options: Partial<Parameters<typeof chooseTests>[0]>) =>
     chooseTests({ tests: [], distanceOf: new Map(), changed: [], workers: 1, weights: {}, ...options })
@@ -246,7 +307,7 @@ describe('chooseTests', () => {
         ['packages/a/near.test.ts', 1]
       ]),
       changed: ['packages/a/a.ts'],
-      weights: { 'packages/b/far.test.ts': 20, 'packages/b/near.test.ts': 20, 'packages/a/near.test.ts': 20 }
+      weights: { 'packages/b/far.test.ts': 30, 'packages/b/near.test.ts': 30, 'packages/a/near.test.ts': 30 }
     })
 
     expect(run).toEqual(['packages/a/near.test.ts', 'packages/b/near.test.ts'])
@@ -268,7 +329,7 @@ describe('chooseTests', () => {
   }
 
   test('takes the shortest changed tests that end in time, and names the others before the run', () => {
-    const { choice, lines } = changedTests({ 'a/long.test.ts': 50, 'a/mid.test.ts': 20, 'a/short.test.ts': 5 }, 1)
+    const { choice, lines } = changedTests({ 'a/long.test.ts': 75, 'a/mid.test.ts': 30, 'a/short.test.ts': 8 }, 1)
 
     // The longest of those that run starts first.
     expect(choice.run).toEqual(['a/mid.test.ts', 'a/short.test.ts'])
@@ -336,6 +397,24 @@ describe('chooseTests', () => {
     expect(choice).toEqual({ run: [own], changedLeft: [], left: [long] })
   })
 
+  test('takes a short test that reads a changed file before the changed ones, which may fill the time', () => {
+    const own = 'packages/a/own.test.ts'
+    const reader = 'packages/b/reader.test.ts'
+
+    const options = {
+      tests: [own, reader],
+      distanceOf: new Map([
+        [own, 0],
+        [reader, 1]
+      ]),
+      changed: [own],
+      weights: { [own]: 87 }
+    }
+
+    expect(chosen(options)).toEqual({ run: [own], changedLeft: [], left: [reader] })
+    expect(chosen({ ...options, readers: new Map([[reader, []]]) }).run).toEqual([reader])
+  })
+
   test('takes a file by what it took on a busy Runner where that is known', () => {
     const file = 'packages/agent-runtime/src/command-repositories.test.ts'
 
@@ -357,7 +436,7 @@ describe('chooseTests', () => {
   test('takes no more than ends in the seconds it is given', () => {
     const tests = ['packages/a/a.test.ts', 'packages/a/b.test.ts']
     const distanceOf = new Map(tests.map(file => [file, 1]))
-    const weights = Object.fromEntries(tests.map(file => [file, 20]))
+    const weights = Object.fromEntries(tests.map(file => [file, 30]))
 
     expect(chosen({ tests, distanceOf, weights }).run).toEqual(tests)
     expect(chosen({ tests, distanceOf, weights, seconds: 45 }).run).toEqual(['packages/a/a.test.ts'])
@@ -365,7 +444,7 @@ describe('chooseTests', () => {
 
   test('chooses among all tests, some of each package, for a change to the dependencies', () => {
     const tests = ['a1', 'a2', 'b1', 'b2'].map(name => `packages/${name[0]}/${name}.test.ts`)
-    const weights = Object.fromEntries(tests.map(file => [file, 20]))
+    const weights = Object.fromEntries(tests.map(file => [file, 30]))
     const { run } = chosen({ tests, changed: ['bun.lock'], weights })
 
     expect(run).toEqual(['packages/a/a1.test.ts', 'packages/b/b1.test.ts'])

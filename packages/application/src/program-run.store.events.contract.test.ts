@@ -137,6 +137,26 @@ contract('ProgramRunStore journal against Postgres', () => {
       at: toDate(wallClockMillis())
     })
 
+  /** Has the wait of `runId` that lasts to `until` be past it now, however long the steps before took. */
+  const reachUntil = (runId: string, until: Date) =>
+    Effect.gen(function* () {
+      const reached = yield* run(
+        withDb(db =>
+          db
+            .update(runEventWaits)
+            .set({ timeoutAt: toDate(wallClockMillis() - 1) })
+            .where(and(eq(runEventWaits.runId, runId), eq(runEventWaits.timeoutAt, until)))
+            .returning({ deferredName: runEventWaits.deferredName })
+        )
+      )
+
+      expect(reached).toHaveLength(1)
+    })
+
+  const expireWaits = Effect.suspend(() =>
+    run(Effect.flatMap(KitmanDb, db => db.transaction(tx => expireEventWaits(tx, toDate(wallClockMillis())))))
+  )
+
   describe('reading recorded Events after a cursor', () => {
     it.live('returns, in order, every Event recorded while no read waited to the next read after the old cursor', () =>
       Effect.gen(function* () {
@@ -275,17 +295,17 @@ contract('ProgramRunStore journal against Postgres', () => {
         const lease = leaseOf(yield* run(claimRun(admitted.id)))
         const cursor = yield* run(latest(lease))
         const now = wallClockMillis()
+        const until = toDate(now + 600_000)
 
         expect(
           yield* run(readAfter(lease, cursor, { wait: { deferredName: 'next_events/late', until: toDate(now - 1) } }))
         ).toEqual({ events: [], cursor })
         expect(
-          yield* run(
-            readAfter(lease, cursor, { wait: { deferredName: 'next_events/events', until: toDate(now + 50) } })
-          )
+          yield* run(readAfter(lease, cursor, { wait: { deferredName: 'next_events/events', until } }))
         ).toMatchObject({ waiting: true })
 
-        yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => expireEventWaits(tx, toDate(now + 1_000)))))
+        yield* reachUntil(admitted.id, until)
+        yield* expireWaits
 
         expect((yield* run(withStore(store => store.journal(admitted.id)))).deferreds).toEqual({
           'next_events/events': journalFailure(JournalWaitTimedOut.make({ step: 'events', event: nextEventsWait }))
@@ -474,20 +494,18 @@ contract('ProgramRunStore journal against Postgres', () => {
         const lease = leaseOf(yield* run(claimRun(admitted.id)))
         const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86640))
         const cursor = yield* run(latest(lease))
-        const until = toDate(wallClockMillis() + 200)
+        const until = toDate(wallClockMillis() + 600_000)
 
         expect(
           yield* run(readAfter(lease, cursor, { wait: { deferredName: 'next_events/events', until } }))
         ).toMatchObject({ waiting: true })
 
-        yield* Effect.sleep('300 millis')
+        yield* reachUntil(admitted.id, until)
         yield* run(record(stateChanged(taskId, `${id}-team`, 1)))
 
         expect(yield* run(deferredsOf(admitted.id))).toEqual({})
 
-        yield* run(
-          Effect.flatMap(KitmanDb, db => db.transaction(tx => expireEventWaits(tx, toDate(wallClockMillis()))))
-        )
+        yield* expireWaits
 
         expect(yield* run(deferredsOf(admitted.id))).toEqual({
           'next_events/events': journalFailure(JournalWaitTimedOut.make({ step: 'events', event: nextEventsWait }))
@@ -1010,6 +1028,49 @@ contract('ProgramRunStore journal against Postgres', () => {
             expect((yield* run(withStore(store => store.runResult(starterLease, { runId })))).failure).toMatchObject({
               code: 'RunnerStopped'
             })
+          })
+        )
+
+        it.live('names no stopped Runner when the Step failed of its own after it lost an Environment', () =>
+          Effect.gen(function* () {
+            const starter = yield* run(admit())
+            const starterLease = leaseOf(yield* run(claimRun(starter.id)))
+            const { runId } = yield* run(startRun(starterLease, 'loses-its-environment'))
+            const lease = leaseOf(yield* run(claimRun(runId)))
+
+            yield* run(launchStep(lease, 'build'))
+            yield* run(withStore(store => store.suspend(lease)))
+
+            const first = yield* run(claimStepOf(runId))
+
+            yield* run(
+              withStore(store =>
+                store.releaseAgentStep(stepLease(first), undefined, undefined, { reason: 'its VM ended' })
+              )
+            )
+
+            const second = yield* run(claimStepOf(runId))
+
+            yield* run(
+              withStore(store =>
+                store.completeAgentStep(stepLease(second), { status: 'failed', failureSummary: 'It gave up' })
+              )
+            )
+
+            const resumed = leaseOf(yield* run(claimRun(runId)))
+
+            yield* run(
+              withStore(store =>
+                store.finish(resumed, {
+                  status: 'failed',
+                  failureSummary: 'StepFailed: Step "build" failed: It gave up'
+                })
+              )
+            )
+
+            const { failure } = yield* run(withStore(store => store.runResult(starterLease, { runId })))
+
+            expect(failure?.code).not.toBe('RunnerStopped')
           })
         )
 

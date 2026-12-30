@@ -4,6 +4,7 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 import { changeRequests, events, repoBindings, runs } from '@kitman/db'
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { isBranchSync } from './branch-sync-records'
 import { tasksOf } from './change-request-tasks'
 import type { Transaction } from './program-journal'
 import { latestReportedPipeline } from './reported-pipeline'
@@ -118,7 +119,11 @@ const workedOn = (tx: Transaction, changeRequest: typeof changeRequests.$inferSe
         and(
           active,
           or(
-            and(eq(runs.branch, changeRequest.sourceBranch), eq(runs.repoBindingId, changeRequest.repoBindingId)),
+            and(
+              eq(runs.branch, changeRequest.sourceBranch),
+              eq(runs.repoBindingId, changeRequest.repoBindingId),
+              sql`NOT ${isBranchSync}`
+            ),
             sql`${runs.inputJson}->>'changeRequestId' = ${changeRequest.id}`
           )
         )

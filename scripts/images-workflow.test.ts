@@ -1,4 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
+import * as RuntimeType from '@kitman/core/runtime-type'
 import { describe, expect, test } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -10,6 +11,8 @@ const root = `${import.meta.dir}/..`
 
 const Step = Schema.Struct({
   if: Schema.optional(Schema.String),
+  'continue-on-error': Schema.optional(Schema.Boolean),
+  with: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   id: Schema.optional(Schema.String),
   uses: Schema.optional(Schema.String),
   run: Schema.optional(Schema.String)
@@ -179,6 +182,43 @@ describe('the image workflow', () => {
   })
 })
 
+describe('the Kubernetes manifest of a Runner', () => {
+  test('starts no pod by itself, and asks for no root, privilege, capability or host path', () => {
+    const documents = textOf('deploy/kubernetes/kitman-runner.yaml')
+      .split(/^---$/mu)
+      .map(text => Bun.YAML.parse(text))
+
+    const statefulSet = documents.find(
+      document => RuntimeType.isObject(document) && 'kind' in document && document.kind === 'StatefulSet'
+    )
+
+    expect(statefulSet).toMatchObject({
+      spec: {
+        replicas: 0,
+        template: {
+          spec: {
+            securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: 'RuntimeDefault' } },
+            containers: [
+              {
+                securityContext: {
+                  allowPrivilegeEscalation: false,
+                  readOnlyRootFilesystem: true,
+                  capabilities: { drop: ['ALL'] }
+                },
+                resources: { limits: { 'devic.es/kvm': 1 } }
+              }
+            ]
+          }
+        },
+        volumeClaimTemplates: [{ metadata: { name: 'home' } }]
+      }
+    })
+    expect(textOf('deploy/kubernetes/kitman-runner.yaml')).not.toMatch(
+      /hostPath|privileged|hostNetwork|hostPID|hostIPC/u
+    )
+  })
+})
+
 describe('the platform check', () => {
   const passed = {
     EVENT_NAME: 'merge_group',
@@ -281,6 +321,18 @@ describe('the platform check', () => {
     // A job may have fewer commands than steps, and `--job ''` is refused.
     for (const [index, command] of commands.entries())
       if (index > 0) expect(command.if).toContain(`matrix.files[${index}]`)
+  })
+
+  test('fetches the Engine once for the jobs with real VMs, and goes on without it', () => {
+    const { jobs } = workflow('ci.yml')
+    const cached = (name: string) => jobs[name]?.steps?.find(step => step.uses?.startsWith('actions/cache'))
+    const fetching = jobs.changes?.steps?.find(({ run }) => run === 'bun apps/cli/src/keep-engine-archive.ts')
+
+    expect(cached('changes')?.with).toEqual(cached('environments')?.with ?? {})
+    expect(fetching).toMatchObject({
+      if: "steps.filter.outputs.vm-jobs != '[]' && steps.engine.outputs.cache-hit != 'true'",
+      'continue-on-error': true
+    })
   })
 
   test('passes without images when none were affected, and with them once they are built', () => {

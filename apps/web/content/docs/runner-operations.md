@@ -23,8 +23,9 @@ Kitman keeps how your Runner behaves, so you change it on the Runner's page in t
 - **IO concurrency**: how many Work Units that mostly wait it runs at once, such as agent Steps waiting on their model. By default, `auto`, it's 12. Set a whole number from 1 to choose it yourself.
 - **Compute concurrency**: how many Work Units that keep the CPU busy it runs at once, such as the Verifications that test a Step's work. By default, `auto`, it runs as many as your machine has room for at the 3 cores and 6 GiB of memory a full check takes, leaving 15% of the cores and 20% of the memory free: 6 on 24 cores with 64 GiB, 4 with 32 GiB, and always at least 1. The cores are those the Runner may use, so a container or pod with a CPU limit of 4 counts 4. The Runner's page shows the number it applies, such as "auto (6 on this machine)". Each check is also told to use about the cores divided by this number, and each agent the cores divided by this and the IO concurrency together, but at least 2 (through `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS`); tools that read none of these size their own pools.
 - **Priority**: `normal` (the default) or `background`. In the background, your Runner's work runs only on CPU nothing else on your machine wants, so your desktop stays responsive while Builds run, and it still uses every core while you are away. It applies a change within about 10 seconds, without a restart, to the work already running too. See [Your Runner's slice](#your-runners-slice).
-- **Sandbox**: `srt` (the default), Docker (`docker`), Virtual machine (`vm`) or Host (`host`). The page disables one your Runner reports it cannot run, and says what is missing. A shared Runner set to `vm` also runs each Loop program in a virtual machine of its own; a personal Runner's programs run as you, whatever the sandbox. New Steps and checks use a change; a running Step keeps its own.
-- **Checks run in**: a sandbox for checks alone, or **Same as agents**, the default; with the CLI, `--check-sandbox`, where `none` is the same as agents. `vm` runs a Verification's checks, a measure, a `command` Step and a base sync's `after-merge` each in a new virtual machine, which sees nothing of your machine; what a command that succeeds changed comes back to be pushed. Checks that use Postgres or Docker get both inside it. Checks and commands that name Secrets get a reference in place of each value, which becomes the value only in the header of an HTTPS request to one of the Secret's hosts, and only from that virtual machine. A Secret of a database cannot be used so: the check fails with `secret_not_in_header`. Commands that have further repositories still run in another sandbox, and so do agents. Deploys never run in a virtual machine. When your machine cannot run `vm`, all of these run in another sandbox too, and the `sandbox_missing` Runner Problem says what is missing, such as KVM.
+- **Sandbox**: `srt` (the default), Docker (`docker`), Virtual machine (`vm`) or Host (`host`). The page disables one your Runner reports it cannot run, and says what is missing. A shared Runner set to `vm` also runs each Loop program in a virtual machine of its own; a personal Runner's programs run as you, whatever the sandbox. In `vm`, agents on Claude Code each work in a virtual machine of their own, when `ANTHROPIC_API_KEY` is set for the Runner. They never see the key. With `git`, and `gh` or `glab`, they can read their Step's repository on GitHub or GitLab and comment there, by a reference that only stands for a token; Kitman alone pushes, and opens, approves and merges. No line of a comment on GitLab may start with a slash, since GitLab could run it as a quick action such as `/merge`. On a GitLab older than 19.2 they have no such access. A Docker build step there that downloads from that forge needs the [`kitman_ca` mount](#docker-builds-that-need-a-secret). Kitman saves an agent's changes and its conversation about once a minute, so when its virtual machine or the Runner is lost, the Step goes on from there, on another of your Runners if need be. What git ignores and programs still running are not saved. Agents on another Harness, or on a subscription login, run in `srt` or `docker` instead. New Steps and checks use a change; a running Step keeps its own, and so does one that waits for an answer in its virtual machine.
+  To try `vm` on one Run first, start it with `kitman run start <loop> --sandbox vm`; `--sandbox current` runs one in the sandbox your Runner has besides `vm`. That changes no setting. In such a `vm` Run, an agent that cannot run in `vm` waits instead of running in another sandbox.
+- **Checks run in**: a sandbox for checks alone, or **Same as agents**, the default; with the CLI, `--check-sandbox`, where `none` is the same as agents. `vm` runs a Verification's checks, a measure, a `command` Step and a base sync's `after-merge` each in a new virtual machine, which sees nothing of your machine; what a command that succeeds changed comes back to be pushed. Checks that use Postgres or Docker get both inside it. Checks and commands that name Secrets get a reference in place of each value, which becomes the value only in the header of an HTTPS request to one of the Secret's hosts, and only from that virtual machine. A Secret of a database cannot be used so: the check fails with `secret_not_in_header`. Commands that have further repositories still run in another sandbox. Deploys never run in a virtual machine. When your machine cannot run `vm`, all of these run in another sandbox too, and the `sandbox_missing` Runner Problem says what is missing, such as KVM.
 - **Docker image**: the image `docker` runs agents in, pinned by digest. It applies when the Runner restarts.
 - **Check hosts**: hosts every check this Runner runs, for any Team, may also reach.
 - **Memory** and **processor**: how much of its machine your Runner may use, set with `--memory` in GiB and `--cpu` in cores. By default, `auto`, it leaves room for the machine's other users: 2 GiB or a tenth of the memory, whichever is more, and whatever other processes use now, so it falls when they need more. A number applies as it is, up to what the machine has. They change nothing about what your Runner starts yet; IO and compute concurrency still decide that. `kitman runner show <runner>` prints what it may use now, and what others use. For a Runner that uses `vm` it also prints how many Environments its last 200 such Runs used and lost, and to what: `engine`, `vm_exited`, `out_of_memory`, `machine_restarted` or `unknown`; `--since <time>` counts every such Run that began after that time instead. It also lists the virtual machines your Runner wants or runs now for `after-merge` or to prepare a snapshot or image, with the repository and since when; for a repository you may not see, it only counts them.
@@ -68,6 +69,28 @@ Your Runner runs each agent Step, and the checks that test its work, in `srt`, a
 
 Kitman never copies, swaps or renews a Claude subscription login. To run Claude Code Steps on your subscription, run `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` to its token in the Runner's environment. Only Claude Code Steps get it, unchanged, and in `srt` their connections to Anthropic are not opened. A check or command whose Secrets include `CLAUDE_CODE_OAUTH_TOKEN` fails before it runs. The agent can read that token, so someone who steals it can spend your subscription until the token expires, a year after you made it, or is revoked. With `ANTHROPIC_API_KEY` set, a Step gets only the API key instead, which a sandboxed agent holds as a reference and cannot read. A sandboxed agent cannot read `~/.claude/.credentials.json`, so on Linux a Runner with only that login does not offer Claude Code while its agents run in `srt`. In the `host` sandbox, and on macOS, where Claude Code keeps its login in the Keychain, a Step uses your own login in place. An OpenCode Step in the `host` sandbox also reads your own OpenCode login in place, with any Claude subscription in it. If a Step loses its login while it runs, Kitman starts it again from its last checkpoint, up to 3 times, and says why in the Run.
 
+#### Keep a Claude login on your Runner
+
+You can also put your Claude subscription login on your personal Runner itself. No Step uses it yet, so Claude Code Steps still need the token above. On the Runner's machine:
+
+```sh
+kitman runner login add claude <runner>
+```
+
+Kitman first says what that means, and stores nothing until you answer yes:
+
+- The code of a project the Runner works on can read the login, and could send it to any address on the list of hosts that work may reach.
+- A thief could use your subscription until you revoke the login.
+- It gives them nothing else of Kitman or of your computer.
+
+Then paste the token that `claude setup-token` prints. That login is made for scripts, and cannot open the connections to your mail and files that your Claude account has. A normal login works too: name Claude Code's own file with `--login-file ~/.claude/.credentials.json`.
+
+Your login is for your own work only: Kitman never gives it to a Run a teammate requested, or to one nobody requested. Those use the Runner's API key, or wait for another Runner if it has none, and the Run says why.
+
+The login stays in a file that only your user reads. Kitman gets that the Runner has one, its kind and when you accepted, never the login, and does not renew it. `kitman runner login list <runner>` shows the kind and date. `kitman runner login remove claude <runner>` deletes the file and Kitman's record, and says how to revoke the login at Anthropic, which deleting it does not do. If a Step's agent writes the login into its work, the Runner replaces it with `[login removed]` in the Transcript, and does not push a commit that holds it: the Step fails and names the file. Kitman then tells you to revoke the login. In the files a Step keeps on its Run and in its Output, the login is replaced only once Steps use it. It finds the login as it is, in base64 and URL-encoded, not changed in another way. A shared Runner takes no subscription login: use an API key there.
+
+#### What the sandbox cannot reach
+
 `srt` cannot reach Unix sockets or the host's loopback, so tests that need docker, an SSH agent or a database on your machine cannot run in a Step or a check, apart from the Postgres a repository's `kitman.config.ts` gives its checks (below). Checks run with `KITMAN_CHECK_SANDBOX` set, so a repository's tests can skip those. A Runner offers no Codex while its agents run in `srt`.
 
 In `srt` and `docker` a check reaches Kitman, package registries and the repository's git host; in `vm` it reaches [more](#what-a-virtual-machine-reaches). Where a Team's agent Steps and checks need another host, such as a git dependency on `github.com`, allow it to that Team, or to the whole Workspace, in **Settings → Agent boundaries → Network hosts**, which lists every allowed and blocked host with its level, who approved it and when. The CLI does the same:
@@ -86,6 +109,8 @@ kitman network-host list --run <run>
 kitman network-host remove docs.example.com --run <run>
 ```
 
+An agent Step in `vm` can ask for a host it was refused, with a reason, and goes on with other work. Its Run then shows a Question that only a person can answer: allow the host for this Run, this Team or this Workspace, by the rules above, or refuse it. **This repository** allows it for this Run and opens a pull request that adds it to `network` in the repository's `kitman.config.ts`, for later Runs once a person merges it. The Question closes when the Run settles.
+
 A Workspace or a Team can also block a host, in the same settings or with the CLI. A block wins over every allowance: a Run's, a repository's, an Agent's own hosts, a Runner's check hosts and an Agent with an open network. `*.example.com` blocks every name under it, and a host without a port is blocked on every port. A block holds for the name, not for the addresses behind it. Neither a repository nor a Run can block. Kitman's own hosts can't be blocked, nor can the model hosts of the Harnesses your Runners offer: Kitman refuses and says why. For a Harness that works with many model providers, such as Pi, that is every provider Kitman supports in it. Remove a block of a model host before you add a Harness that needs it.
 
 In `srt` and `docker`, a change to what Kitman allows or blocks holds from the next Step or check on. Work that runs in `vm` has it from its next connection: a connection that is already open goes on when its host is removed, and is closed when its host is blocked.
@@ -95,7 +120,7 @@ kitman network-host block evil.example --workspace   # or --team <team>
 kitman network-host unblock evil.example --workspace
 ```
 
-An Agent with an open network runs behind a proxy that refuses what is blocked and the Runner's own machine, so only HTTP and HTTPS work there. The `host` sandbox enforces no network, so blocks do not hold there.
+An Agent with an open network runs behind a proxy that refuses what is blocked and the Runner's own machine, so only HTTP and HTTPS work there. The `host` sandbox enforces no network, so blocks do not hold there. In `vm` no Agent gets an open network: it reaches the hosts [below](#what-a-virtual-machine-reaches) and those you allow, and its Run's Transcript says so once.
 
 A repository names its own hosts in the `network` list of the `kitman.config.ts` at the head of a Run's base branch, such as `network: ['github.com']`, so they are versioned and reviewed with its code. The Runner reads that file as each agent Step, check, command or measure starts, and adds its hosts to the ones Kitman allows the Step's Workspace and Team. A branch that changes `network` widens nothing until it merges, for the checks a sandboxed agent runs itself with `kitman verify run` too, and a file that does not evaluate fails the Step with its error.
 
@@ -170,6 +195,38 @@ A Workspace or Team can block any host in this list, such as `kitman network-hos
 
 <!-- End of the generated list. -->
 
+#### Docker builds that need a Secret
+
+A check or command that runs in `vm` holds a [Secret](/docs/reference/config#a-check) as a reference, such as `secret://team/NPM_TOKEN`. Kitman swaps it for its value on the way to the Secret's hosts, which then show a certificate of your Runner's own authority. The virtual machine trusts it, but the image a `docker build` starts from does not. So a step that needs such a host has to mount two build secrets: the certificates, which Kitman offers to every build as `kitman_ca`, and the reference, which you pass yourself:
+
+```dockerfile
+RUN --mount=type=secret,id=kitman_ca,target=/etc/ssl/certs/ca-certificates.crt,mode=0444 \
+  --mount=type=secret,id=token,env=NPM_TOKEN \
+  curl -fsS -H "Authorization: Bearer $NPM_TOKEN" https://packages.example.com/
+```
+
+```sh
+docker build --secret id=token,env=NPM_TOKEN .
+```
+
+The first mount is the one line to add. Outside a virtual machine nobody offers `kitman_ca`, and the mount is skipped. The image keeps neither the certificates nor the reference, unless the step itself copies them.
+
+- It works with `docker build`, `docker buildx build`, `docker buildx bake` for every target, `docker compose build` and `docker compose up --build`, in the default image and in a project's own image that has Docker with buildx. There, a bake takes buildx 0.22.0 or later, and Compose builds take that and Compose 2.37.0 or later.
+- **Without the mount** the step fails on the certificate. When a build fails, its output ends with the mount to add.
+- **A reference in a build argument is refused**, and the build does not start: it would stay in the image's history. The output names the argument, whether it came from the command line, a variable, a bake file or a Compose file. Use a build secret, as above.
+- curl, cargo, Go, apt and pip from 24.2 need only that mount. npm in the `node` images reads its own certificates, so name the file too: `NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt npm ci`.
+- An older pip, an image without `ca-certificates`, and a step that installs that package cannot use the mount as it is. Leave out its `target`, so that the file is `/run/secrets/kitman_ca`, and name that in the client's own variable, such as `PIP_CERT` or `CURL_CA_BUNDLE`, but only if the file exists.
+- Images based on Fedora, RHEL or openSUSE keep their certificates elsewhere, and were not tried.
+
+What goes past Kitman gets no `kitman_ca`, so its steps fail at such a host. Its build arguments are not checked either:
+
+- `DOCKER_BUILDKIT=0`, the legacy builder. It also refuses any `RUN --mount`.
+- Programs that call Docker's API themselves instead of running `docker`.
+- A buildx that a script calls by its path, or installs in `~/.docker/cli-plugins` itself.
+- Compose that builds without buildx: before 2.37.0, unless `COMPOSE_BAKE=true` is set, and before 5.0.0 with `COMPOSE_BAKE=false`.
+
+A bake or Compose build through a buildx before 0.22.0 runs as it would without Kitman, and gets no `kitman_ca` either. Its output says so, though Compose shows that only when the build fails. Its build arguments are still checked. Update buildx in the image, or use `docker build`, which works with older ones too.
+
 #### Switch web search off
 
 A Workspace, a Team, a repository or a Run can switch off web search for the agents of its own Runs. One that blocks it is enough, and nothing below can switch it on again:
@@ -183,6 +240,18 @@ kitman policy unblock webSearch --workspace # lifts the Workspace's own block on
 The Workspace's takes an owner or admin, a Team's whoever may change its network hosts, and a Run's whoever may answer its Questions. Only a person can change them, never an agent, and each change is in the audit log. A change holds from each Run's next Step on, and a Team's or a Run's block holds for the Runs that its Runs start too, in any Team. A repository sets `sandbox: { webSearch: 'blocked' }` in its `kitman.config.ts`, which Kitman reads from the head of the Run's base branch, so a branch neither adds nor lifts the block until it merges. `kitman policy show` does not list a repository's block; `kitman validate` prints it. For a block of a Team or Run you can't see, it names only the level. An Agent declared with `webSearch: 'blocked'` has none in its own Steps.
 
 The Runner switches off the search built into Claude Code, Codex or Antigravity with that Harness's own setting. Pi and OpenCode have none, so their Steps start as before and the Run's Transcript says so. An agent can still open pages on the hosts its sandbox reaches: block those as network hosts. A Runner too old to know policies ignores them, so update your Runners first. In `kitman run attach`, your own session follows the Workspace's, Team's, Run's and Agent's blocks, but not a repository's.
+
+#### Switch subscription logins off
+
+The same levels can keep their Runs off subscriptions, such as a Claude or ChatGPT plan, so that agents sign in with API keys only:
+
+```sh
+kitman policy block subscriptions --workspace   # or --team <team>, or --run <run>
+```
+
+A repository sets `sandbox: { subscriptions: 'blocked' }` in its `kitman.config.ts`. The same people may change it, and the same rules hold as for web search.
+
+Kitman then offers a Step only to a Runner with an API key for its Harness, and the Step uses that key, also on your own Runner for your own Run. In the `host` sandbox, and in `kitman run attach`, Claude Code's `ANTHROPIC_API_KEY` counts only once you approved it: start `claude` once with the key set and choose to use it. An Agent that requires `docker` needs a key among its own Secrets. OpenCode and Antigravity get none of these Steps. When no Runner has one, the Run says which policy stops it and at which level. A Step already running on a subscription finishes. Update your Runners first: one too old to report its API keys gets none of these Steps unless its agents run in `vm`. In `kitman run attach`, your own session follows the block too.
 
 Where every check one Runner runs needs another host, add it to the Runner's check hosts (see [Runner settings](#runner-settings)). Every check this Runner runs, for any Team, can then reach those hosts. Kitman's own checks need `github.com` there, because its release tests fetch pinned Kit sources from GitHub:
 
@@ -301,7 +370,7 @@ Every start of a Runner's service updates herdr-core to its latest release withi
 
 A Kitman update can also bring a new version of the two services beside a Runner that runs work in VMs: the Engine, which runs them, and Egress, which decides their connections. Your Runner downloads the new version, then switches at a moment when no VM runs, so no work is cut. It keeps claiming work for up to 24 hours while it looks for that moment. After that it claims no more work that needs a VM until it has switched. While it waits, its panel and `kitman runner show` give the new versions, the Runs it waits for and when it stops claiming that work. If the new version does not answer within a minute, your Runner puts the old one back, goes on working and shows the `update_failed` Runner Problem with how to try again.
 
-A Runner without a herdr-core it can use shows the `herdr_core_missing` Runner Problem and stops:
+A Runner without a herdr-core it can use shows the `herdr_core_missing` Runner Problem and stops. One whose checks run in virtual machines goes on with those and runs no agents. What to do:
 
 - herdr-core is not installed: run `curl -fsSL https://releases.herdr.dev/core/install.sh | sh`, then restart the Runner.
 - herdr-core lacks something Kitman needs: run `herdr-core update`, then restart the Runner.

@@ -5,6 +5,7 @@ import {
   type AttemptTokens,
   type RefusedNetworkHost,
   type TranscriptAppendEntry,
+  type Redact,
   type TokenUsage
 } from '@kitman/core'
 import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
@@ -1034,8 +1035,11 @@ export const transcriptRelay = (input: {
   readonly sequence?: number
   /** When the attempt started: what its session's subagents wrote before then is another attempt's. */
   readonly startedAt?: number
+  /** Takes what may not leave this machine out of the session, before any of it is cut to length. */
+  readonly redact?: Redact
 }) => {
   const normalize = sessionNormalizer(input.harness)
+  const redact: Redact = input.redact ?? (json => json)
   const tokens = tokenCounter(input.harness)
   /** Where each subagent file this attempt found already written starts being its own. */
   let subagentsFrom: Map<string, number> | undefined
@@ -1129,7 +1133,7 @@ export const transcriptRelay = (input: {
         }
 
       // The RPC client dies on an entry it cannot encode, so one bad line would end the attempt.
-      for (const event of events.flatMap(event => [storable(event)].filter(isAgentEvent)).flatMap(ownEvent)) {
+      for (const event of events.flatMap(event => [redact(storable(event))].filter(isAgentEvent)).flatMap(ownEvent)) {
         const entry = { sequence: ++sequence, event }
         const chars = encodeUnknownJsonStringSync(entry).length
         unacknowledged.push({ entry, chars })
@@ -1235,7 +1239,7 @@ export const transcriptRelay = (input: {
       yield* Effect.flatMap(Clock.currentTimeMillis, now =>
         record(
           queued.splice(0, linesPerTurn).flatMap(line => {
-            const value = decoded(line)
+            const value = redact(decoded(line) ?? null)
             tokens.saw(value)
             activity?.saw(value, now)
 
@@ -1336,10 +1340,12 @@ export const transcriptRelay = (input: {
 
       if (stage !== before)
         yield* record(
-          normalize({ role: role ?? null, part: part ?? null, stage, callRecorded: before === 'running' }).slice(
-            0,
-            maxEventsPerLine
-          )
+          normalize({
+            role: role ?? null,
+            part: redact(part ?? null),
+            stage,
+            callRecorded: before === 'running'
+          }).slice(0, maxEventsPerLine)
         )
 
       if (stage === 'settled') stages.delete(id)
@@ -1399,7 +1405,7 @@ export const transcriptRelay = (input: {
       yield* record(
         normalize({
           role: 'assistant',
-          part: opencodeV2Part(part) ?? null,
+          part: redact(opencodeV2Part(part) ?? null),
           stage,
           callRecorded: before === 'running'
         }).slice(0, maxEventsPerLine)

@@ -46,6 +46,7 @@ export const docsGroups: readonly DocsGroup[] = [
     title: 'Run it',
     pages: [
       { path: 'run/runners', text: 'Runners' },
+      { path: 'run/kubernetes', text: 'Kubernetes' },
       { path: 'run/sandbox', text: 'Sandbox' },
       { path: 'run/self-hosting', text: 'Self-hosting' }
     ]

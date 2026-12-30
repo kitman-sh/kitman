@@ -23,12 +23,15 @@ import {
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { decisionNeeded, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import type { WorkDomain } from '@kitman/core'
+import type { BuildPlatform } from '@kitman/core/build-platform'
+import type { RunSandbox } from '@kitman/core/execution-backend'
 import type { ResourceClass } from '@kitman/core/resource-class'
 import type { VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import { stepFailureMessage } from '@kitman/core/program-failure'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
 import type { CaptureRequest, SurfaceRef } from '@kitman/core/surface'
+import { StepTime } from '@kitman/core/step-time'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
 import { LoopCapabilities } from '@kitman/core/kit-declarations'
@@ -39,7 +42,9 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()('StepFailed', {
   step: Schema.String,
   reason: Schema.String,
   /** Kitman's code for a refused request, to tell one refusal from another without reading its text. */
-  code: Schema.optional(Schema.String)
+  code: Schema.optional(Schema.String),
+  /** How an agent Step that ran past its time budget spent its time, when it waited on an answer. */
+  time: Schema.optional(StepTime)
 }) {
   override get message() {
     return stepFailureMessage(this.step, this.reason)
@@ -221,6 +226,8 @@ export type AgentWorkLaunch = Launch & {
   readonly timeoutMillis?: number
   /** The branch whose head the Runner merges into the checkout before the agent starts. */
   readonly mergeTarget?: string
+  /** The Runner drops a merge an agent would have to settle, and starts none. */
+  readonly leavesConflicts?: true
   /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: ChangeToApply
   /** The Surfaces its Runner brings up for it before the agent starts. */
@@ -287,7 +294,7 @@ export type VerificationLaunch = Launch & {
   readonly rerunFailed?: boolean
   /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
   readonly reuseProof?: boolean
-  /** `compute` when left out; a profile read, resolve, versions, compare or train only does git work, and is always `io`. */
+  /** `compute` when left out; a profile read, resolve, versions, compare, profile change or train only does git work, and is always `io`. */
   readonly resourceClass?: ResourceClass
   /**
    * Runs only the checks whose `paths` match a file changed between this full commit SHA and the revision, those with
@@ -308,6 +315,8 @@ export type VerificationLaunch = Launch & {
   readonly compare?: CompareLaunch
   /** Reads the repository's Surfaces, or which of them a change touches, in place of checks. */
   readonly surfaces?: SurfacesLaunch
+  /** Reads how the Repository Profile differs between two revisions, in place of checks. */
+  readonly profileChange?: ProfileChangeLaunch
   /** Merges heads onto their target and pushes them as one train branch, in place of checks. */
   readonly train?: TrainLaunch
   /** Runs one of the repository's commands, in place of checks. */
@@ -323,6 +332,8 @@ export type CommandLaunch = {
   readonly env?: { readonly [name: string]: string }
   readonly secrets?: readonly string[]
   readonly timeoutMillis?: number
+  readonly platform?: BuildPlatform
+  readonly emulate?: boolean
 }
 
 export type ProfileLaunch = { readonly branch: string }
@@ -340,6 +351,8 @@ export type SurfacesLaunch =
       readonly to: string
       readonly surfaces: readonly { readonly name: string; readonly paths: readonly string[] }[]
     }
+
+export type ProfileChangeLaunch = { readonly base: string; readonly head: string }
 
 /** `branch` starts with `kitman/train/`; what it held is replaced. */
 export type TrainLaunch = {
@@ -388,6 +401,7 @@ export type ChildLaunch = Launch & {
   readonly byId?: true
   /** Constraints the Child Run's Intent starts with besides its parent's, spelled as a person spells one. */
   readonly constraints?: readonly string[]
+  readonly sandbox?: RunSandbox
 }
 
 /** An Event that settles a wait besides its own, with its own filter and `since`. */
@@ -701,6 +715,7 @@ export const leavingSteers = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 type AgentWorkSent<Out> = AgentWork<Out> & {
   readonly agent: string
   readonly mergeTarget?: string
+  readonly leavesConflicts?: true
   readonly applyChange?: ChangeToApply
   /** What the agent is asked to submit, when Kitman adds to it before `output` decodes it. */
   readonly answer?: LoopSchema<unknown>
@@ -746,6 +761,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
             ? undefined
             : { timeoutMillis: Duration.toMillis(Duration.fromInputUnsafe(options.timeout)) }),
           ...(options.mergeTarget === undefined ? undefined : { mergeTarget: options.mergeTarget }),
+          ...(options.leavesConflicts === undefined ? undefined : { leavesConflicts: options.leavesConflicts }),
           ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
           ...(options.surfaces === undefined || options.surfaces.length === 0
             ? undefined
@@ -1155,6 +1171,12 @@ export type CallOptions = {
    * awaits with `childRetried` or lets go with `childRetryDropped`.
    */
   readonly followsRetries?: boolean
+  /**
+   * Where the agents and checks of the Child Run and the Runs below it work, whatever their Runner's settings say:
+   * `vm`, or `current` for the Runner's other backend. Kitman refuses it, and starts no Child Run, unless a person
+   * started the family's top Run, and when this Run has another choice of its own, which its Child Runs keep.
+   */
+  readonly sandbox?: RunSandbox
 }
 
 /** A Loop as a caller names it in code, with the schemas its Input and Output encode and decode by. */
@@ -1184,6 +1206,7 @@ const launchedChild = (name: string, loop: string, input: Schema.Json, byId: boo
       input,
       ...(constraints.length === 0 ? undefined : { constraints }),
       ...(byId ? { byId: true } : undefined),
+      ...(options?.sandbox === undefined ? undefined : { sandbox: options.sandbox }),
       token
     })
   )

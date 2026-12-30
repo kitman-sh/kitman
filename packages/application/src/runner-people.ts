@@ -1,5 +1,5 @@
-import { runnerOwnershipFromStorage } from '@kitman/core'
-import { members, type runners } from '@kitman/db'
+import { revokeLoginAdvice, runnerOwnershipFromStorage } from '@kitman/core'
+import { members, runners, workUnits } from '@kitman/db'
 import { and, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { Notifications } from '@kitman/tasks/application'
@@ -39,5 +39,27 @@ export const notifyRunnerPeople = (
       subject: { kind: 'runner', id: runner.id },
       cause: problem.cause,
       payload: { runnerName: runner.name, problem: problem.message, fix: problem.fix }
+    })
+  })
+
+/** Tells the people of the Runner that runs the StepAttempt `id`, once in a Run, that its login was found. */
+export const tellOfFoundLogin = (
+  tx: Pick<Transaction, 'select'>,
+  attempt: { readonly id: string; readonly runId: string }
+) =>
+  Effect.gen(function* () {
+    const [leased] = yield* tx
+      .select({ runner: runners })
+      .from(workUnits)
+      .innerJoin(runners, eq(runners.id, workUnits.leaseOwnerId))
+      .where(eq(workUnits.id, attempt.id))
+      .limit(1)
+
+    if (leased === undefined) return
+
+    yield* notifyRunnerPeople(tx, leased.runner, {
+      cause: `login_found:${attempt.runId}`,
+      message: `Its subscription login was in what Run ${attempt.runId} left. Kitman kept its text out of what it saves.`,
+      fix: revokeLoginAdvice
     })
   })

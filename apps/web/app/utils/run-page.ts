@@ -15,8 +15,9 @@ import type {
   RunShow,
   TokenUsage
 } from '@kitman/core'
+import { runSandboxLabels } from '@kitman/core/execution-backend'
 import { isReleaseRun, releaseShortfall } from '@kitman/core/release-outcome'
-import { forgeWaitWords, turnWords, unsettledItems } from '@kitman/core/run-display'
+import { forgeWaitWords, holdsRun, turnWords, unsettledItems } from '@kitman/core/run-display'
 import { queueWords } from '@kitman/core/run-queue'
 import { failureWords } from '@kitman/core/run-failure-words'
 import { runGraphLayout, ticketOutcomeLabels } from '@kitman/core/run-tickets'
@@ -47,11 +48,25 @@ const unsettledStates: readonly RunDisplayState[] = ['queued', 'running', 'pause
 
 const settledStatuses: readonly Run['status'][] = ['completed', 'failed', 'expired', 'canceled']
 
+type AskingRun = Pick<RunShow, 'questions' | 'questionsBelow'>
+
 /** What the Run asks a person, then what the Runs below it ask. */
-const openQuestions = ({ questions, questionsBelow = [] }: Pick<RunShow, 'questions' | 'questionsBelow'>) => [
+const askedOf = ({ questions, questionsBelow = [] }: AskingRun) => [
   ...questions.filter(question => question.status === 'open'),
   ...questionsBelow.map(below => below.question)
 ]
+
+/** The open Questions the Run waits for. */
+const openQuestions = (shown: AskingRun) => askedOf(shown).filter(holdsRun)
+
+/** The open Questions about a host, which the Run works on beside. */
+const hostRequests = (shown: AskingRun) => askedOf(shown).filter(question => !holdsRun(question))
+
+const linkedFirst = (questions: readonly Question[], questionId: string | undefined) => {
+  const linked = questions.find(question => question.id === questionId)
+
+  return linked === undefined ? questions : [linked, ...questions.filter(question => question !== linked)]
+}
 
 const durationOf = (shown: RunShow, now: Date) => {
   const { run } = shown
@@ -145,6 +160,9 @@ export const runHeaderFacts = (
     ...(header.inputSources === undefined
       ? undefined
       : { inputSources: header.inputSources.map(source => `${source.field} from ${inputSourceWords(source)}`) }),
+    ...(shown.run.sandbox === undefined
+      ? undefined
+      : { startedIn: `Started in: ${runSandboxLabels[shown.run.sandbox]}` }),
     ...(header.isolationNotice === undefined ? undefined : { isolationNotice: header.isolationNotice }),
     ...tokenFacts(shown)
   }
@@ -179,13 +197,15 @@ export const releaseScopeWords = (scope: NonNullable<RunShow['header']['releaseS
   return `Ships ${shipped}${scope.tasks.length === 0 ? '' : `: ${scope.tasks.map(task => task.key).join(', ')}`}`
 }
 
+export type QuestionBanner = {
+  readonly kind: 'question'
+  readonly title: string
+  /** The open Questions, the one a link names first. */
+  readonly questions: readonly Question[]
+}
+
 export type RunBanner =
-  | {
-      readonly kind: 'question'
-      readonly title: string
-      /** The open Questions, the one a link names first. */
-      readonly questions: readonly Question[]
-    }
+  | QuestionBanner
   | {
       readonly kind: 'blocked'
       readonly title: string
@@ -213,6 +233,25 @@ const queueItem = (place: RunQueuePlace) => `${place.name}: ${queueWords(place)}
 
 const nodesOf = (graph: RunGraph) => graph.columns.flat()
 
+/** Who asks the one Question, or `several` for more. */
+const askingTitle = ({ questionsBelow }: AskingRun, [first, ...others]: readonly Question[], several: string) =>
+  first === undefined || others.length > 0
+    ? several
+    : `${questionsBelow?.find(below => below.question === first)?.name ?? first.stepKey} asks`
+
+/** The hosts agents of the Run, or of the Runs below it, ask for while they work on, the one a link names first. */
+export const hostRequestBanner = (shown: AskingRun, questionId?: string): QuestionBanner | undefined => {
+  const questions = linkedFirst(hostRequests(shown), questionId)
+
+  if (questions.length === 0) return undefined
+
+  return {
+    kind: 'question',
+    title: askingTitle(shown, questions, `Agents ask to reach ${questions.length} hosts`),
+    questions
+  }
+}
+
 /**
  * What the Run waits on, why it failed or what went missing; nothing for a Run the header already explains. It asks
  * every open Question, the Run's own and those of the Runs below it, starting with the one `questionId` names, such
@@ -227,7 +266,13 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
   const onForge = shown.waiting.flatMap(entry => forgeWaitWords(entry) ?? [])
 
   if (onForge.length > 0 && (shown.display.state === 'queued' || shown.display.state === 'running'))
-    return { kind: 'queued', title: 'Waiting for the forge', items: onForge }
+    return {
+      kind: 'queued',
+      title: shown.waiting.some(entry => entry.kind === 'clock' && entry.behind !== undefined)
+        ? 'Waiting for its branch'
+        : 'Waiting for the forge',
+      items: onForge
+    }
 
   const places = [
     ...shown.waiting.flatMap(entry => (entry.kind === 'queue' ? [entry] : [])),
@@ -262,19 +307,13 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
           }
 
     case 'needs_you': {
-      const open = openQuestions(shown)
-      const linked = open.find(question => question.id === questionId)
-      const questions = linked === undefined ? open : [linked, ...open.filter(question => question !== linked)]
-      const [first] = questions
+      const questions = linkedFirst(openQuestions(shown), questionId)
 
-      if (first === undefined) return undefined
+      if (questions.length === 0) return undefined
 
       return {
         kind: 'question',
-        title:
-          questions.length === 1
-            ? `${shown.questionsBelow?.find(below => below.question === first)?.name ?? first.stepKey} asks`
-            : `${questions.length} Questions for you`,
+        title: askingTitle(shown, questions, `${questions.length} Questions for you`),
         questions
       }
     }
