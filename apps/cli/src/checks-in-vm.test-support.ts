@@ -81,6 +81,7 @@ export const verifyingOn = Effect.fnUntraced(function* (
     options: Pick<
       Parameters<typeof verificationExecutor>[0],
       | 'budget'
+      | 'environmentBudget'
       | 'checkHistory'
       | 'checkTimeout'
       | 'registryPush'

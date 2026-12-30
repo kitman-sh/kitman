@@ -207,9 +207,30 @@ Kitman keeps sizes for 90 days and learns from them what work is expected to nee
 on that Runner, by repository and kind of work or by check: the 90th percentile of
 the last 20 sizes, or, with fewer than 3, a careful default where that is larger.
 `kitman runner sizes <runner>`, or `runners.sizes` in the API, SDK and MCP, lists
-what is expected and the highest seen, for the repositories you may read. Nothing
-starts by it yet
+what is expected and the highest seen, for the repositories you may read
 ([ADR-0127](../adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
+
+An Environment for a Verification, a measure or a `command` Step gets its share of the
+Runner's memory, or what its work is expected to need when that is more, in whole GiB.
+It never gets more than the machine's memory less what the Runner keeps free: 2 GiB or a
+tenth, whichever is more.
+
+When a check, setup or measure fails and the Environment's own kernel ended a process
+because the whole VM had no memory left, or when the machine ended the VM for memory, it
+ran out of memory, which is no failed check:
+
+- The Verification keeps no evidence and runs again, up to three times in all, with at
+  least twice the memory. This counts as no lost Runner.
+- The size is kept with the memory it ran out of, and that work is expected to need at
+  least twice as much until 20 further sizes of it are recorded.
+- When it had the most its Runner gives one Environment, only a Runner that gives more is
+  offered it. With none, or after the third time, the Step fails with code
+  `out_of_memory` and names the check, what it had, and the most any Runner has.
+- A `command` Step is not run again, since it may have had effects outside. It ends
+  `interrupted` with the reason `out_of_memory`, and a `build` with the `images` it had
+  pushed. When its setup ran out, the command had not begun, and it is offered again.
+
+A container that hits a limit the project set on it fails its check, as anywhere else.
 
 A Runner also reports how each of its Environments ended, before it settles or gives
 back the Work Unit: `ended`, or `lost` with a reason. What Kitman does not take, the
@@ -1015,7 +1036,7 @@ keeps. The weight is on the slice, so it covers the Steps already running. The R
 `appliedSettings.priority`, and where it cannot apply it, the reason in `appliedSettings.priorityNotApplied`, with
 `normal` when it is not Linux or has no systemd user manager, and when `systemctl` failed, the Priority it last
 applied, or none before it applied one; its page shows that. Kitman sets no other property on
-the slice and chooses no CPU, IO or memory number.
+the slice.
 
 A Runner that starts as its Kitman-installed service outside its slice, as one installed before the slice was, sets
 its unit's `Slice=` itself, keeping the rest of it, reloads systemd and restarts into the slice, without enabling the
@@ -1030,6 +1051,14 @@ and its agents:
 ```sh
 systemctl --user set-property "$(systemd-escape kitman-runner-<runner-id>).slice" MemoryHigh=16G IOWeight=50
 ```
+
+Kitman sets one memory limit itself, on the systemd scope of each agent Step: together, its processes may take half of
+the memory the Runner may use, which is 80% of the machine's or of its own cgroup's limit, and at least 2 GiB. That is
+12.8 GB on a machine with 32. Past it, and an eighth of it in swap, the kernel ends the largest command the agent
+started. The agent goes on: a note in its terminal tells it, and the Runner logs `agent_command_out_of_memory`.
+Without a systemd user manager, or where systemd takes no `OOMPolicy` for a scope (before 253), a Step has no limit,
+and the Runner logs `step_memory_unlimited` for the latter as it starts. Agents in `docker` and `vm` have the limits
+of their container or Environment.
 
 A Runner from before resource classes speaks an older client protocol. It finishes the work it holds, but claims no new
 work and reads no settings until it updates. The upgrade kept its settings: its concurrency became `ioConcurrency`, raised

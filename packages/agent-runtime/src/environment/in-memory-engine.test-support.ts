@@ -166,6 +166,7 @@ export const makeInMemoryEngine = (
         runnerId: spec.runnerId,
         work: spec.work,
         state: 'created',
+        memoryMib: spec.memory * 1024,
         ...(spec.mounts === undefined || spec.mounts.length === 0 ? undefined : { mounts: spec.mounts })
       }
 

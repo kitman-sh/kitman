@@ -2092,7 +2092,8 @@ export const RunnerServiceLive = Layer.effect(
           readsVersions,
           compares,
           runsCommands,
-          readsProfiles
+          readsProfiles,
+          environments
         } = yield* claimantOf(runnerRow, undefined)
 
         if (
@@ -2112,6 +2113,7 @@ export const RunnerServiceLive = Layer.effect(
         const waiting = yield* programs.workWaitingOnRunner({
           ...reach,
           ...capabilities,
+          ...environments,
           runnerId: runnerRow.id,
           measures,
           resolves,
@@ -3203,10 +3205,13 @@ export const RunnerServiceLive = Layer.effect(
           compares: runner.capabilities.compare === true,
           runsCommands: runner.capabilities.command === true,
           readsProfiles: runner.capabilities.profile === true,
-          inEnvironments: environmentWorkOf({
-            settings: runnerSettingsOf(runnerRow),
-            appliedSettings: runnerRow.appliedSettingsJson ?? undefined
-          })
+          environments: {
+            inEnvironments: environmentWorkOf({
+              settings: runnerSettingsOf(runnerRow),
+              appliedSettings: runnerRow.appliedSettingsJson ?? undefined
+            }),
+            environmentMemoryMib: runner.capabilities.environmentMemoryMib
+          }
         }
       })
 
@@ -5326,7 +5331,7 @@ export const RunnerServiceLive = Layer.effect(
             compares,
             runsCommands,
             readsProfiles,
-            inEnvironments
+            environments
           } = yield* claimantOf(runnerRow, input.teamId)
 
           const resolveOnly = input.resolveOnly === true
@@ -5357,7 +5362,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(input.withoutPrograms === true ? { withoutPrograms: true } : undefined),
               ...(input.withoutAgents === true ? { withoutAgents: true } : undefined),
               ...(input.carriesOn === undefined ? undefined : { carriesOn: input.carriesOn }),
-              inEnvironments,
+              ...environments,
               ...(input.freeMemoryMib === undefined ? undefined : { freeMemoryMib: input.freeMemoryMib }),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined
@@ -5784,6 +5789,9 @@ export const RunnerServiceLive = Layer.effect(
                   : {
                       status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
                       failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`,
+                      ...(input.outcome.status === 'failed' && input.outcome.outOfMemory !== undefined
+                        ? { outOfMemory: input.outcome.outOfMemory }
+                        : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.hostCause !== undefined
                         ? { hostCause: input.outcome.hostCause }
                         : undefined),
