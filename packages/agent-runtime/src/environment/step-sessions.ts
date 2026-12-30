@@ -8,7 +8,7 @@ import type { EngineFiles } from './engine-files'
 import { environmentExec } from './environment-exec'
 
 /** Where Claude Code keeps its sessions, under its home directory. */
-const sessions = '.claude/projects'
+export const sessions = '.claude/projects'
 
 const readEvery = '2 seconds'
 
@@ -27,17 +27,18 @@ const sessionFile = /^(\d+) ((?:[\w-][\w.-]*\/){1,4}[\w-][\w.-]*\.jsonl)$/u
 
 const parts = (size: number, from: number) => ({ from: size < from ? 0 : from, isRewritten: size < from })
 
-/**
- * Keeps the sessions a Harness writes under `guestHome` of an Environment also under `home` of this machine, where the
- * Transcript is read, until the scope ends. A session that is there already is carried on. `lastUpdate` brings them up to
- * date once the Harness has ended.
- */
-export const followSessions = (options: {
+type SessionPlaces = {
   readonly files: EngineFiles
   readonly environment: string
   readonly guestHome: string
   readonly home: string
-}) =>
+}
+
+/**
+ * What copies to `home` of this machine what was added since to the sessions a Harness writes under `guestHome` of an
+ * Environment. A session that is there already is carried on.
+ */
+const sessionCopier = (options: SessionPlaces) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -45,7 +46,6 @@ export const followSessions = (options: {
     const guest = `${guestHome}/${sessions}`
     const copied = new Map<string, number>()
     let copiedBytes = 0
-    let isUnread = false
 
     const run = (script: string, ...args: readonly string[]) => {
       const [program, given] = environmentExec(files, environment, ['sh', '-c', script, 'sh', ...args])
@@ -90,9 +90,26 @@ export const followSessions = (options: {
 
         if (copied.has(name) || copied.size < limits.files) yield* copy(name, Number(size))
       }
+    })
 
-      isUnread = false
-    }).pipe(
+    return { update }
+  })
+
+/** Copies the sessions as they are now, and fails when one cannot be read. */
+export const copySessions = (options: SessionPlaces) => Effect.flatMap(sessionCopier(options), ({ update }) => update)
+
+/**
+ * Keeps the sessions a Harness writes under `guestHome` of an Environment also under `home` of this machine, where the
+ * Transcript is read, until the scope ends. A session that is there already is carried on. `lastUpdate` brings them up to
+ * date once the Harness has ended.
+ */
+export const followSessions = (options: SessionPlaces) =>
+  Effect.gen(function* () {
+    const { environment } = options
+    let isUnread = false
+
+    const update = (yield* sessionCopier(options)).update.pipe(
+      Effect.tap(() => Effect.sync(() => (isUnread = false))),
       Effect.catch(({ message }) =>
         Effect.suspend(() => {
           if (isUnread) return Effect.void

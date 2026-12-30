@@ -6,7 +6,15 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as TestClock from 'effect/testing/TestClock'
 import { makeCheckEnvironments } from './check-environments'
-import { Engine, EngineRefused, EnvironmentImage, type EnvironmentWork, GiB } from './environment/engine'
+import {
+  Engine,
+  EngineRefused,
+  EngineUnavailable,
+  EnvironmentImage,
+  type EnvironmentWork,
+  GiB
+} from './environment/engine'
+import { CheckEnvironmentLost } from './environment-shell'
 import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
 
 const minutes = (count: number) => count * 60_000
@@ -70,6 +78,126 @@ describe("a Runner's check Environments", () => {
       yield* environments.sweep(() => Effect.succeed([{ workUnitId: 'an-agent', state: 'held' }]))
 
       expect(yield* units).toEqual(['working'])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are kept, paused, for an agent Step that waits on a person, until its Run settles or a day went by', () =>
+    Effect.gen(function* () {
+      const { engine, make, environments, units } = yield* left
+      const parkedUnits = ['waiting', 'a-day', 'settled', 'elsewhere', 'gone']
+
+      yield* Effect.forEach(parkedUnits, unit =>
+        Effect.gen(function* () {
+          const work = { workUnitId: unit, kind: 'agent' } as const
+          const id = yield* environments.using(work, Effect.tap(make(unit, 'runner-1', 'agent'), engine.start))
+          yield* environments.park(id)
+        }).pipe(Effect.scoped)
+      )
+
+      expect((yield* engine.list({})).map(({ state }) => state)).toEqual(parkedUnits.map(() => 'paused'))
+
+      yield* environments.sweep(() =>
+        Effect.succeed([
+          { workUnitId: 'waiting', state: 'unclaimed', unclaimedMillis: minutes(24 * 60 - 1) },
+          { workUnitId: 'a-day', state: 'unclaimed', unclaimedMillis: minutes(24 * 60) },
+          { workUnitId: 'settled', state: 'settled' },
+          { workUnitId: 'elsewhere', state: 'held_elsewhere' }
+        ])
+      )
+
+      expect(yield* units).toEqual(['waiting'])
+      const reported: ReportedEnvironmentEnd[] = []
+      yield* environments.report(ends => Effect.sync(() => void reported.push(...ends)))
+      expect(reported.map(({ workUnitId, end }) => `${workUnitId} ${end}`)).toEqual(
+        parkedUnits.slice(1).map(unit => `${unit} ended`)
+      )
+    }).pipe(Effect.scoped)
+  )
+
+  const parked = (unit: string) =>
+    Effect.gen(function* () {
+      const context = yield* left
+      const { engine, environments, make } = context
+
+      const id = yield* Effect.scoped(
+        Effect.tap(
+          environments.using(
+            { workUnitId: unit, kind: 'agent' },
+            Effect.tap(make(unit, 'runner-1', 'agent'), engine.start)
+          ),
+          environments.park
+        )
+      )
+
+      return { ...context, id }
+    })
+
+  it.effect('are resumed for the attempt that carries on, and deleted as it ends', () =>
+    Effect.gen(function* () {
+      const { engine, environments, id, units } = yield* parked('answered')
+
+      yield* Effect.gen(function* () {
+        expect(yield* environments.resumed('another')).toBeUndefined()
+        expect(yield* environments.resumed('answered')).toBe(id)
+        expect(yield* engine.list({})).toMatchObject([{ id, state: 'running' }])
+        expect(yield* environments.resumed('answered')).toBeUndefined()
+        yield* environments.sweep(() => Effect.succeed([{ workUnitId: 'answered', state: 'settled' }]))
+        expect(yield* units).toEqual(['answered'])
+      }).pipe(Effect.scoped)
+
+      expect(yield* units).toEqual([])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('that ended while they were parked, or cannot resume, are deleted and carried on in by none', () =>
+    Effect.gen(function* () {
+      const ended = yield* parked('ended')
+      yield* ended.kill(ended.id, 'machine_restarted')
+      expect(yield* Effect.scoped(ended.environments.resumed('ended'))).toBeUndefined()
+      yield* ended.environments.sweep(() => Effect.succeed([{ workUnitId: 'ended', state: 'held' }]))
+      expect(yield* ended.units).toEqual([])
+
+      const refused = yield* parked('refused')
+
+      const environments = makeCheckEnvironments({
+        engine: {
+          ...refused.engine,
+          resume: () =>
+            Effect.fail(new EngineRefused({ operation: 'resume an Environment', reason: 'its disk is gone' }))
+        },
+        runnerId: 'runner-1',
+        noteKey: 'note-key'
+      })
+
+      expect(yield* Effect.scoped(environments.resumed('refused'))).toBeUndefined()
+      expect(yield* refused.units).toEqual([])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect('are kept while the Engine is away as an attempt would resume them', () =>
+    Effect.gen(function* () {
+      const { engine, id, units } = yield* parked('answered')
+      let isAway = true
+
+      const environments = makeCheckEnvironments({
+        engine: {
+          ...engine,
+          resume: environment =>
+            isAway ? Effect.fail(new EngineUnavailable({ reason: 'it restarts' })) : engine.resume(environment)
+        },
+        runnerId: 'runner-1',
+        noteKey: 'note-key'
+      })
+
+      const error = yield* Effect.flip(Effect.scoped(environments.resumed('answered')))
+      expect(error).toEqual(
+        new CheckEnvironmentLost({ reason: 'The Engine does not answer: it restarts', engineAway: true })
+      )
+      yield* environments.sweep(() => Effect.succeed([{ workUnitId: 'answered', state: 'held' }]))
+      expect(yield* units).toEqual(['answered'])
+
+      isAway = false
+      expect(yield* environments.resumed('answered')).toBe(id)
     }).pipe(Effect.scoped)
   )
 

@@ -247,7 +247,7 @@ export type EngineValue = {
   readonly trust: (environment: string, certificate: string) => Effect.Effect<void, EngineError>
   /** Saves everything running in an Environment and gives its memory and processors back. */
   readonly pause: (environment: string) => Effect.Effect<void, EngineError>
-  /** Carries on a paused Environment where it was. */
+  /** Carries on a paused Environment where it was, with its clock set to now. */
   readonly resume: (environment: string) => Effect.Effect<void, EngineError>
   /** Deletes an Environment and all in it, whatever its state; one already gone is no error. */
   readonly remove: (environment: string) => Effect.Effect<void, EngineUnavailable | EngineRefused>

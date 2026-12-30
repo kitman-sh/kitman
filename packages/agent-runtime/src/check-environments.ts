@@ -14,6 +14,7 @@ import {
 } from '@kitman/core/runner-environment'
 import { CheckEnvironmentLost, checkEnvironmentKinds } from './check-environment'
 import type { EngineValue, Environment, EnvironmentKind } from './environment/engine'
+import { endedBy } from './environment-shell'
 
 /**
  * What the Runner's own Environments are for: checks and commands, agents, and Loop programs with the spare one of them
@@ -30,6 +31,9 @@ type OwnEnvironmentKind = (typeof ownEnvironmentKinds)[number]
 
 /** How long an Environment waits for a Runner to claim its Work Unit again. */
 export const unclaimedEnvironmentTime = Duration.minutes(30)
+
+/** How long the paused Environment of an agent Step waits for a person, and a Runner that claims the Step again. */
+export const parkedEnvironmentTime = Duration.hours(24)
 
 export const checkEnvironmentsSweepInterval = '1 minute'
 
@@ -55,11 +59,11 @@ type Use = {
 }
 
 /** Whether no Runner will carry on in an Environment of this Runner with such a hold on its Work Unit. */
-const isAbandoned = (hold: WorkUnitHold | undefined) =>
+const isAbandoned = (hold: WorkUnitHold | undefined, waits: Duration.Duration) =>
   hold === undefined ||
   hold.state === 'settled' ||
   hold.state === 'held_elsewhere' ||
-  (hold.state === 'unclaimed' && hold.unclaimedMillis >= Duration.toMillis(unclaimedEnvironmentTime))
+  (hold.state === 'unclaimed' && hold.unclaimedMillis >= Duration.toMillis(waits))
 
 export type CheckEnvironments = ReturnType<typeof makeCheckEnvironments>
 
@@ -82,6 +86,8 @@ export const makeCheckEnvironments = ({
 }) => {
   const inUse = new Map<string, Use>()
   const leaving = new Set<string>()
+  /** Those paused for an agent Step that waits on a person, until an attempt at it has resumed them. */
+  const parked = new Set<string>()
   /** How many Environments of each kind are being made for whom: the Engine may list one before `inUse` has it. */
   const making = new Map<string, number>()
   /** When a sweep first found each test VM, by its Environment. */
@@ -140,6 +146,7 @@ export const makeCheckEnvironments = ({
   const deleted = (environment: string) =>
     engine.remove(environment).pipe(
       Effect.tap(() => Effect.sync(() => notRemoved.delete(environment))),
+      Effect.andThen(Effect.sync(() => void parked.delete(environment))),
       Effect.catch(({ message }) => {
         notRemoved.add(environment)
 
@@ -152,6 +159,12 @@ export const makeCheckEnvironments = ({
   const remove = (environment: string) =>
     Effect.flatMap(vmLoss(environment), loss => Effect.andThen(noteEnd(environment, loss), deleted(environment)))
 
+  const unresumed = (environment: string, reason: string) =>
+    Effect.as(
+      Effect.andThen(Effect.logWarning('parked_environment_not_resumed', { environment, reason }), remove(environment)),
+      undefined
+    )
+
   /** Ends the use of one, unless it was removed before. */
   const release = (
     { workUnitId, kind }: { readonly workUnitId: string | undefined; readonly kind: OwnEnvironmentKind },
@@ -160,6 +173,9 @@ export const makeCheckEnvironments = ({
   ) =>
     Effect.gen(function* () {
       if (!inUse.has(environment)) return
+
+      if (parked.has(environment)) return void inUse.delete(environment)
+
       const lost = lossIn(exit)
       const left = isCarriedOn(kind) && isLeft(workUnitId, exit)
 
@@ -168,6 +184,9 @@ export const makeCheckEnvironments = ({
 
       yield* left ? Effect.sync(() => void inUse.delete(environment)) : deleted(environment)
     })
+
+  /** Whether an attempt at an agent Step, by whichever process of the Runner, can carry on in one. */
+  const isParked = ({ id, state, work }: Environment) => work.kind === 'agent' && (state === 'paused' || parked.has(id))
 
   const removeUnused = (found: readonly Environment[]) =>
     Effect.forEach(
@@ -227,6 +246,50 @@ export const makeCheckEnvironments = ({
         found.filter(isUnused).flatMap(({ state, work }) => (state === 'running' ? (work.workUnitId ?? []) : []))
       )
     ]),
+    /** Pauses one in use by an agent Step, which is then kept as its use ends, for the attempt that carries on in it. */
+    park: (environment: string) =>
+      Effect.andThen(
+        engine.pause(environment),
+        Effect.sync(() => void parked.add(environment))
+      ),
+    /**
+     * Resumes the one an agent Step was parked in, in use as those of `using` are; undefined when there is none, or it
+     * cannot be resumed. It stays parked while the Engine or Egress is away.
+     */
+    resumed: (workUnitId: string) =>
+      Effect.uninterruptibleMask(restore =>
+        Effect.gen(function* () {
+          const listed = yield* restore(engine.list({ runnerId, kind: 'agent', workUnitId })).pipe(
+            Effect.mapError(endedBy)
+          )
+
+          const found = listed.find(environment => isUnused(environment) && isParked(environment))
+
+          if (found === undefined) return undefined
+
+          const { id } = found
+
+          inUse.set(id, { workUnitId, carriedOn: true })
+          parked.add(id)
+          yield* Effect.addFinalizer(exit => release({ workUnitId, kind: 'agent' }, id, exit))
+
+          return yield* restore(engine.resume(id)).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                parked.delete(id)
+
+                return id
+              })
+            ),
+            Effect.catchTags({
+              EngineUnavailable: endedBy,
+              EgressUnavailable: endedBy,
+              EngineRefused: ({ message }) => unresumed(id, message),
+              EnvironmentLost: ({ message }) => unresumed(id, message)
+            })
+          )
+        })
+      ),
     remove,
     /** Deletes one that no work ran in, and reports no end of it. */
     discard: deleted,
@@ -294,8 +357,8 @@ export const makeCheckEnvironments = ({
     /** Leaves a Work Unit's Environment running when its execution ends, for whoever claims the Work Unit next. */
     leave: (workUnitId: string) => Effect.sync(() => void leaving.add(workUnitId)),
     /**
-     * Deletes the unused ones that no Runner will carry on in, those of checks by who holds their Work Units, and the
-     * test VMs that were left.
+     * Deletes the unused ones that no Runner will carry on in, those of checks and of parked agent Steps by who holds
+     * their Work Units, and the test VMs that were left.
      */
     sweep: <E, R>(holdsOf: (workUnitIds: readonly string[]) => Effect.Effect<readonly WorkUnitHold[], E, R>) =>
       Effect.gen(function* () {
@@ -306,14 +369,21 @@ export const makeCheckEnvironments = ({
           environment => ownEnvironmentKinds.some(kind => kind === environment.work.kind) && isUnused(environment)
         )
 
-        yield* removeUnused(found.filter(({ work }) => !isCarriedOn(work.kind)))
-        const carriedOn = found.filter(({ work }) => isCarriedOn(work.kind))
+        const mayCarryOn = (environment: Environment) => isCarriedOn(environment.work.kind) || isParked(environment)
+
+        yield* removeUnused(found.filter(environment => !mayCarryOn(environment)))
+        const carriedOn = found.filter(mayCarryOn)
 
         if (carriedOn.length === 0) return
         const holds = yield* holdsOf([...new Set(carriedOn.flatMap(({ work }) => work.workUnitId ?? []))])
 
         yield* removeUnused(
-          carriedOn.filter(({ work }) => isAbandoned(holds.find(hold => hold.workUnitId === work.workUnitId)))
+          carriedOn.filter(({ work }) =>
+            isAbandoned(
+              holds.find(hold => hold.workUnitId === work.workUnitId),
+              work.kind === 'agent' ? parkedEnvironmentTime : unclaimedEnvironmentTime
+            )
+          )
         )
       })
   }

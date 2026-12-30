@@ -11,6 +11,8 @@ import { Engine } from '@kitman/agent-runtime/environment/engine'
 import { engineLayer } from '@kitman/agent-runtime/environment/engine-http'
 import type { StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
 import { listening, portOf } from '@kitman/agent-runtime/half-close.test-support'
+import type { StepSteering } from '@kitman/agent-runtime/agent-step-attempt'
+import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
 import { herdrCoreAgentBackendLayer } from '@kitman/agent-runtime/herdr-core-agent-backend'
 import { herdrCoreLayer } from '@kitman/agent-runtime/herdr-core-connection'
 import { agentStepSandboxPolicy, runnerStepAttemptFromAgentStep } from '@kitman/agent-runtime/herdr-executor'
@@ -40,9 +42,13 @@ import { freePort } from './user-unit'
 
 export type AgentSandbox = 'srt' | 'vm'
 
-/** Kitman's API for one StepAttempt, which takes only its `credential`. */
+/** What the agent of a Step that carries on in its Environment is told. */
+const carriesOn = 'Kitman paused this Step while it waited for an answer from a person.'
+
+/** Kitman's API for one StepAttempt, which takes only its `credential`. Nobody answers its Questions. */
 const fakeKitman = (credential: string) => {
   const outputs: string[] = []
+  let isAsked = false
 
   const answer = (request: IncomingMessage, response: ServerResponse) => {
     const said = (status: number, body: Readonly<Record<string, string>>) =>
@@ -51,6 +57,12 @@ const fakeKitman = (credential: string) => {
     if (request.headers['x-kitman-step-credential'] !== credential) return said(401, {})
 
     if (request.url?.endsWith('/brief') === true) return said(200, { prompt: 'Do the work.' })
+
+    if (request.url?.includes('/questions') === true) {
+      isAsked = true
+
+      return said(200, { id: 'question-1', status: 'open' })
+    }
 
     if (request.url?.endsWith('/output') !== true) return said(404, {})
     let body = ''
@@ -62,7 +74,7 @@ const fakeKitman = (credential: string) => {
     })
   }
 
-  return { outputs, answer }
+  return { outputs, isAsked: () => isAsked, answer }
 }
 
 /**
@@ -123,7 +135,11 @@ export const agentStepsOn = Effect.gen(function* () {
       beforePreflight,
       using = {},
       answersMerged = false,
-      idleGraceMs = 60_000
+      idleGraceMs = 60_000,
+      helpers = {},
+      steering,
+      executionTimeoutMs,
+      until = Effect.never
     }: {
       readonly in?: AgentSandbox
       readonly calls: readonly ClaudeCall[]
@@ -135,6 +151,12 @@ export const agentStepsOn = Effect.gen(function* () {
       /** Whether the Output says that the agent settled the merge. */
       readonly answersMerged?: boolean
       readonly idleGraceMs?: number
+      /** The calls of each helper agent, by the prompt it is started with. */
+      readonly helpers?: Readonly<Record<string, readonly ClaudeCall[]>>
+      readonly steering?: StepSteering
+      readonly executionTimeoutMs?: number
+      /** Has the Runner cancel the Step once it ends. */
+      readonly until?: Effect.Effect<void>
     }
   ) {
     const stepCredential = mintStepCredential('secret-of-the-test', {
@@ -162,6 +184,8 @@ export const agentStepsOn = Effect.gen(function* () {
 
     const model = yield* fakeClaudeModel(calls, {
       address,
+      since: carriesOn,
+      helpers,
       before: call =>
         Effect.flatMap(Effect.orDie(running), environment => before?.(call, environment, stepCredential) ?? Effect.void)
     })
@@ -209,19 +233,24 @@ export const agentStepsOn = Effect.gen(function* () {
       Layer.provide(BunServices.layer)
     )
 
+    const kept = environmentsFor(using)
+
     const outcome = yield* AgentBackend.use(({ execute }) =>
       agentStepExecutor({
         rootDir: workRoot,
         home,
         sandbox: backend,
+        parkedStep: attemptId => parkedStep(kept, attemptId),
+        parkCheckEvery: '1 second',
         heartbeat: () =>
           Effect.map(settled, outputSubmitted => ({
             settled: false,
             outputSubmitted,
+            questionOpen: kitman.isAsked(),
             ...(outputSubmitted && answersMerged ? { outputMerged: true } : undefined)
           })),
         transcripts: (_work, appended) => Effect.sync(() => void entries.push(...appended)),
-        runAgent: (step, worktree, stepSession, _steered, _refused, launched) =>
+        runAgent: (step, worktree, stepSession, steered, _refused, launched) =>
           execute({
             runnerId: step.lease.leaseOwnerId,
             sharedRunner: false,
@@ -246,6 +275,16 @@ export const agentStepsOn = Effect.gen(function* () {
               session: stepSession
             },
             launched,
+            ...(executionTimeoutMs === undefined ? undefined : { executionTimeoutMs }),
+            ...(steering === undefined
+              ? undefined
+              : {
+                  steering: {
+                    ...steering,
+                    report: (note, delivered) =>
+                      Effect.andThen(delivered ? steered(note) : Effect.void, steering.report(note, delivered))
+                  }
+                }),
             checkHosts: [],
             sandbox: {
               backend,
@@ -261,13 +300,19 @@ export const agentStepsOn = Effect.gen(function* () {
             settled
           }).pipe(Effect.flatMap(ran => agentStepRan(ran, { sandbox: backend, lacksLoginSecret: false })))
       })(given)
-    ).pipe(Effect.provide(Layer.merge(backendLayer, Compression.layer)), Effect.scoped, Effect.exit)
+    ).pipe(
+      Effect.raceFirst(until),
+      Effect.provide(Layer.merge(backendLayer, Compression.layer)),
+      Effect.scoped,
+      Effect.exit
+    )
 
     return {
       outcome,
       entries: entries.map(({ event }) => event),
       outputs: kitman.outputs,
       toolOutputs: model.outputs(),
+      reportedTokens: model.reported(),
       stepCredential
     }
   })
@@ -326,6 +371,15 @@ export const edits = (file: string, from: string, to: string): readonly ClaudeCa
   { tool: 'Read', input: { file_path: file } },
   { tool: 'Edit', input: { file_path: file, old_string: from, new_string: to } }
 ]
+
+export const asksPerson: ClaudeCall = {
+  tool: 'mcp__kitman__ask',
+  input: {
+    prompt: 'Which one?',
+    informationOnly: true,
+    recommendationReason: 'Only the person knows which one they own.'
+  }
+}
 
 export const submitsOutput: ClaudeCall = {
   tool: 'mcp__kitman__submit_output',

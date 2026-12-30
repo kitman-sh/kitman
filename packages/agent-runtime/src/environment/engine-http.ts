@@ -1,3 +1,4 @@
+import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
@@ -111,6 +112,13 @@ const allowLargeReservations = {
   env: {},
   user: '0'
 } as const
+
+/** A VM's clock stands still while it is paused, and nothing in it sets it right. */
+const clockSet = (millis: number) => ({
+  command: ['date', '-s', `@${Math.round(millis / 1000)}`],
+  env: {},
+  user: '0'
+})
 
 /** Waits until an Environment is ready for work; only an image with something to wait for, such as Docker, has the program. */
 const awaitReady = {
@@ -725,7 +733,12 @@ const engineOver = (socket: string, egress: EgressControl, host: VmHost): Engine
         )
         yield* relabel(environment, operation, { [label.cpuMillis]: String(cpuMillis) })
       }),
-    resume: environment => launch(environment, 'resume an Environment', 'resume'),
+    resume: environment =>
+      Effect.gen(function* () {
+        const operation = 'resume an Environment'
+        yield* launch(environment, operation, 'resume')
+        yield* execute(environment, operation, clockSet(yield* Clock.currentTimeMillis))
+      }),
     remove: environment =>
       Effect.gen(function* () {
         const operation = 'remove an Environment'
