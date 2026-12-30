@@ -202,6 +202,63 @@ describe('a Runner whose Engine waits for an update', () => {
   )
 })
 
+describe('a Runner set to vm, whose machine starts VMs', () => {
+  for (const ownership of [
+    { kind: 'personal', ownerUserId: 'user-1', teamAccess: 'all' },
+    { kind: 'team', teamId: 'team-1' }
+  ] as const)
+    it.effect(`advertises vm for checks and never for agents, as a ${ownership.kind} Runner`, () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          const kitman = fakeKitman(withSettings(() => ({ sandbox: 'vm', checkSandbox: 'vm' }), { ownership }))
+          yield* storeRunnerCredential
+          const rpc = yield* fakeRunnerRpc(undefined)
+          const here = yield* engineRunningHere()
+
+          const runner = yield* Effect.forkChild(
+            start(kitman.fetch, rpc.open).pipe(
+              onCore(makeFakeHerdrCore()),
+              Effect.provideService(OpenRunnerEngine, () => Effect.succeed(here.engine)),
+              Effect.provideService(RunnerHostPressureReader, idleHost),
+              Effect.provideService(RunnerEgressProblem, () => Effect.undefined),
+              Effect.provideService(EnvironmentImageRelease, environmentImage),
+              Effect.provideService(
+                RunnerKvmDevice,
+                Effect.succeed({ open: Effect.succeed<KvmAccess>({ kind: 'open' }) })
+              )
+            )
+          )
+
+          for (let seconds = 0; seconds < 60; seconds += 1) {
+            yield* settle
+            yield* TestClock.adjust('1 second')
+          }
+
+          yield* Fiber.interrupt(runner)
+
+          const reported = kitman.calls.flatMap(({ route, body }) =>
+            route.endsWith('/heartbeat') && Schema.is(Reported)(body) ? [body] : []
+          )
+
+          // It runs checks in VMs, so nothing but the kind of work keeps agents out of them.
+          expect(reported.at(-1)?.appliedSettings).toMatchObject({ sandbox: 'srt', checkSandbox: 'vm' })
+
+          for (const { capabilities } of reported) {
+            expect(capabilities.sandboxBackends).not.toContain('vm')
+            expect(capabilities.runs.sandboxBackends).not.toContain('vm')
+          }
+        })
+      )
+    )
+
+  const Backends = Schema.Array(Schema.String)
+
+  const Reported = Schema.Struct({
+    appliedSettings: Schema.Struct({ sandbox: Schema.String, checkSandbox: Schema.optionalKey(Schema.String) }),
+    capabilities: Schema.Struct({ sandboxBackends: Backends, runs: Schema.Struct({ sandboxBackends: Backends }) })
+  })
+})
+
 describe('a shared Runner set to vm, on a machine without srt and docker', () => {
   const InVm = Schema.Struct({ appliedSettings: Schema.Struct({ programsInVm: Schema.Literal(true) }) })
 

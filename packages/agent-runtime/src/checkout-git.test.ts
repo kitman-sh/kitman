@@ -8,6 +8,8 @@ import type * as Scope from 'effect/Scope'
 import { copyFromCheckout } from './checkout-files'
 import {
   applyPatch,
+  applyPatchOver,
+  checkoutTree,
   gitAt,
   mergeInto,
   settleCheckout,
@@ -387,6 +389,53 @@ describe('applying a patch to a checkout', () => {
         expect(yield* fs.readFileString(`${worktree}/inside.txt`)).toBe('planted\n')
         expect(yield* fs.exists(`${root}/planted`)).toBe(false)
         expect(yield* fs.exists(mark)).toBe(false)
+      })
+    )
+  )
+
+  it.live('changes the files as they are, over an open merge and what is not committed, and touches no index', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, clone, worktree, inWorktree } = yield* checkout
+        const theirs = yield* commitInClone(clone, 'a.txt', 'one\ntheirs\nthree\n')
+        yield* fs.writeFileString(`${worktree}/a.txt`, 'one\nours\nthree\n')
+        yield* inWorktree('commit', '--quiet', '--all', '-m', 'ours')
+        expect((yield* mergeInto(worktree, theirs, { message: 'Merged' })).status).toBe('conflicts')
+        yield* fs.writeFileString(`${worktree}/loose.txt`, 'loose\n')
+
+        const state = Effect.all([inWorktree('ls-files', '--stage'), inWorktree('rev-parse', 'HEAD', 'MERGE_HEAD')])
+        const before = yield* state
+        const from = yield* checkoutTree(worktree)
+
+        // What someone with the same files made of them.
+        yield* fs.writeFileString(`${worktree}/a.txt`, 'one\nboth\nthree\n')
+        yield* fs.writeFileString(`${worktree}/loose.txt`, 'tight\n')
+        yield* fs.remove(`${worktree}/dir/b.txt`)
+        const patch = yield* inWorktree('diff', '--binary', from, yield* checkoutTree(worktree))
+        yield* inWorktree('restore', '--source', from, '--worktree', '.')
+        expect(yield* checkoutTree(worktree)).toBe(from)
+
+        yield* applyPatchOver(worktree, bytes(patch))
+
+        expect(yield* fs.readFileString(`${worktree}/a.txt`)).toBe('one\nboth\nthree\n')
+        expect(yield* fs.readFileString(`${worktree}/loose.txt`)).toBe('tight\n')
+        expect(yield* fs.exists(`${worktree}/dir/b.txt`)).toBe(false)
+        expect(yield* state).toEqual(before)
+      })
+    )
+  )
+
+  it.live('writes nothing of one that does not fit the files as they are', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, worktree } = yield* checkout
+        yield* fs.writeFileString(`${worktree}/new.txt`, 'here already\n')
+        const before = yield* checkoutTree(worktree)
+
+        yield* Effect.flip(applyPatchOver(worktree, bytes(adding('inside.txt') + adding('new.txt'))))
+
+        expect(yield* checkoutTree(worktree)).toBe(before)
+        expect(yield* fs.exists(`${worktree}/inside.txt`)).toBe(false)
       })
     )
   )

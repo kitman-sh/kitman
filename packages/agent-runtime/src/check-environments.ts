@@ -15,8 +15,16 @@ import {
 import { CheckEnvironmentLost, checkEnvironmentKinds, CheckRanOutOfMemory } from './check-environment'
 import type { EngineValue, Environment, EnvironmentKind } from './environment/engine'
 
-/** What the Runner's own Environments are for: checks and commands, and Loop programs with the spare one of them takes. */
-const ownEnvironmentKinds = [...checkEnvironmentKinds, 'program', 'spare'] as const satisfies readonly EnvironmentKind[]
+/**
+ * What the Runner's own Environments are for: checks and commands, agents, and Loop programs with the spare one of them
+ * takes.
+ */
+const ownEnvironmentKinds = [
+  ...checkEnvironmentKinds,
+  'agent',
+  'program',
+  'spare'
+] as const satisfies readonly EnvironmentKind[]
 
 type OwnEnvironmentKind = (typeof ownEnvironmentKinds)[number]
 
@@ -63,8 +71,8 @@ export type CheckEnvironments = ReturnType<typeof makeCheckEnvironments>
 const isCarriedOn = (kind: Environment['work']['kind']) => kind === 'check'
 
 /**
- * The Environments of a Runner's checks, commands and programs. Those of checks outlive the process that made them. One
- * process has one of these.
+ * The Environments of a Runner's checks, commands, agents and programs. Those of checks outlive the process that made
+ * them. One process has one of these.
  */
 export const makeCheckEnvironments = ({
   engine,

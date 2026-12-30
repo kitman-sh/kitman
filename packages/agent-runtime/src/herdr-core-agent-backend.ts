@@ -88,6 +88,7 @@ import {
   verifyQueueUrlVariable,
   type VerificationQueueAccess
 } from './local-verification-queue'
+import { environmentLostOutcome, openStepEnvironment, type StepEnvironments } from './environment/step-environment'
 import { tempDirectoryScoped } from './temp-directory'
 import { parseSecretRefusals, secretRefusalLog, type SecretRegistry } from './secret-proxy'
 import {
@@ -689,6 +690,7 @@ type AttemptOptions = {
   /** Each Harness's binary that starts in srt, from `harnessesInSrt`. */
   readonly srtBinaries?: Readonly<Record<string, string>>
   readonly docker?: DockerSandbox
+  readonly environments?: StepEnvironments
   readonly stepProcesses: StepProcessesValue
   readonly threadBudget: Effect.Effect<number | undefined>
   readonly verificationQueue: Effect.Effect<VerificationQueueAccess | undefined>
@@ -781,6 +783,34 @@ const runnerLogin = (adapter: HarnessAdapter, secrets: Readonly<Record<string, s
     }
   })
 
+const openedEnvironment = (request: AgentBackendRequest, environments: StepEnvironments | undefined) =>
+  Effect.gen(function* () {
+    if (environments === undefined)
+      return yield* new AgentStepFailure({ reason: 'sandbox_unavailable', summary: '`vm` is not available.' })
+
+    const { attempt } = request.attempt
+    const { policy } = request.sandbox
+
+    const hostConfigDir =
+      request.launch.session?.configDir ??
+      (yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-harness-' }).pipe(Effect.orDie))
+
+    const environment = yield* openStepEnvironment(environments, {
+      runnerId: request.runnerId,
+      attemptId: attempt.id,
+      runId: attempt.runId,
+      repoBindingId: request.workspace.repoBindingId,
+      worktree: request.workspace.path,
+      configDir: hostConfigDir,
+      network: policy.network,
+      blockedHosts: policy.blockedHosts,
+      sharedPaths: policy.writablePaths,
+      launch: request.launch
+    })
+
+    return { ...environment, hostConfigDir }
+  })
+
 const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
   Effect.gen(function* () {
     if (!herdrAttemptLeased(request.runnerId, request.attempt))
@@ -788,11 +818,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     if (request.signal?.aborted === true) return canceled
 
-    if (request.sandbox.backend === 'vm')
-      return failed('sandbox_unavailable', 'This version of kitman cannot run agents in VMs yet.')
-
     const { attempt } = request.attempt
-    const workspace = request.workspace.path
     const secrets = request.launch.secrets ?? {}
 
     const bound = yield* Effect.result(requireSecretHosts(request.launch.secrets, request.launch.secretDestinations))
@@ -828,10 +854,30 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         )
       )
 
+    const opened =
+      request.sandbox.backend === 'vm'
+        ? yield* Effect.result(openedEnvironment(request, options.environments))
+        : Result.succeed(undefined)
+
+    if (Result.isFailure(opened))
+      return Predicate.isTagged(opened.failure, 'CheckEnvironmentLost')
+        ? yield* opened.failure
+        : failed(opened.failure.reason, opened.failure.summary)
+
+    const environment = opened.success
+
+    /** `outcome`, unless the Environment was lost, which is the likelier cause of any failure in it. */
+    const unlessLost = (outcome: AgentBackendOutcome) => Effect.as(environment?.requireRunning ?? Effect.void, outcome)
+
+    const workspace = environment?.workspace ?? request.workspace.path
+    const core = environment?.core ?? options.core
+
     const agent =
-      referenced === undefined || request.launch.secrets === undefined
-        ? request.launch
-        : { ...request.launch, secrets: referenced.references }
+      environment !== undefined
+        ? environment.launch
+        : referenced === undefined || request.launch.secrets === undefined
+          ? request.launch
+          : { ...request.launch, secrets: referenced.references }
 
     const pool = resourcePool(request.resourceClass ?? 'io')
 
@@ -842,13 +888,17 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         workspace,
         ...(request.workspace.pathPrefix === undefined ? undefined : { pathPrefix: request.workspace.pathPrefix }),
         home: options.home,
+        ...(environment === undefined
+          ? undefined
+          : { checkout: request.workspace.path, configDir: environment.configDir, binary: environment.harness }),
         ...(request.sandbox.backend === 'srt' && options.srtBinaries?.[request.launch.brief.harness] !== undefined
           ? { binary: options.srtBinaries[request.launch.brief.harness] }
           : undefined)
       })
     )
 
-    if (Result.isFailure(prepared)) return failed(prepared.failure.reason, prepared.failure.summary)
+    if (Result.isFailure(prepared)) return yield* unlessLost(failed(prepared.failure.reason, prepared.failure.summary))
+
     const { adapter, mcp, configDir, kitSetup } = prepared.success
 
     const launch =
@@ -1137,6 +1187,27 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           return { argv: dockerExecArgv({ container, workspace, env, argv: harnessArgv }), env, registry }
         }
 
+        case 'vm': {
+          if (environment === undefined)
+            return yield* new AgentStepFailure({ reason: 'sandbox_unavailable', summary: '`vm` is not available.' })
+
+          yield* environment.setHosts(policy.network === 'open' ? [] : policy.network.hosts)
+          yield* requireKitCommands(kitSetup, environment.runs)
+
+          const home = dockerHome(environment.hostConfigDir)
+
+          yield* Effect.andThen(
+            (yield* FileSystem.FileSystem).makeDirectory(home, { recursive: true }),
+            prepareDockerHome({ adapter, home, workspace, configDir, environment: policy.environment })
+          ).pipe(Effect.mapError(harnessConfigUnwritable))
+
+          return {
+            argv: harnessArgv,
+            env: environment.variables({ ...policy.environment, ...attemptEnvironment }),
+            registry: undefined
+          }
+        }
+
         default: {
           yield* requireKitCommands(kitSetup, runsOnHost)
 
@@ -1171,9 +1242,9 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       Effect.tap(sandboxed, ({ registry, holdsStoredLogins }) =>
         Effect.andThen(
           writeHarnessFiles({
-            launch,
-            configDir,
-            carryOperatorFiles: request.sandbox.backend !== 'docker',
+            launch: environment?.hosted(launch) ?? launch,
+            configDir: environment?.hostConfigDir ?? configDir,
+            carryOperatorFiles: request.sandbox.backend !== 'docker' && environment === undefined,
             ...(registry === undefined || holdsStoredLogins === false
               ? undefined
               : {
@@ -1187,13 +1258,16 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
                 })
           }),
           registry === undefined ? Effect.void : watchSecretRegistry(registry, request, options.secretRevocationMs)
-        )
+        ).pipe(Effect.andThen(environment?.bringConfig ?? Effect.void))
       )
     )
 
-    if (Result.isFailure(command)) return failed(command.failure.reason, command.failure.summary)
+    if (Result.isFailure(command))
+      return Predicate.isTagged(command.failure, 'AgentStepFailure')
+        ? yield* unlessLost(failed(command.failure.reason, command.failure.summary))
+        : yield* command.failure
 
-    if (adapter.id === 'claude' && request.sandbox.backend !== 'docker') {
+    if (adapter.id === 'claude' && request.sandbox.backend !== 'docker' && environment === undefined) {
       const home =
         launch.globalConfig === undefined ? options.home : (yield* Path.Path).dirname(launch.globalConfig.path)
 
@@ -1214,7 +1288,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       }
     }
 
-    const call = requester(options.core, yield* Effect.scope)
+    const call = requester(core, yield* Effect.scope)
 
     const run =
       (argv: readonly string[]): Request<HerdrCoreTerminal> =>
@@ -1235,14 +1309,14 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
           }
         })
 
+    const stepArgv = withStepHerdrCore(request.runnerId, attempt.id, command.success.argv)
+
     // Each launch takes a scope of its own: a systemd scope's name cannot be used again while it is still collected.
     const launchTerminal = Effect.flatMap(
-      options.stepProcesses.contain(
-        request.runnerId,
-        attempt.id,
-        withStepHerdrCore(request.runnerId, attempt.id, command.success.argv),
-        pool
-      ),
+      // An Environment holds nothing but its Step, and ends with it.
+      environment === undefined
+        ? options.stepProcesses.contain(request.runnerId, attempt.id, stepArgv, pool)
+        : Effect.succeed(stepArgv),
       argv =>
         call(run(argv), connection =>
           Effect.flatMap(connection.list({ labels: { 'kitman.attempt': attempt.id }, all: true }), ([started]) =>
@@ -1262,14 +1336,17 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     const terminal = yield* Effect.result(launchTerminal)
 
     if (Result.isFailure(terminal))
-      return yield* launchFailed(terminal.failure, message =>
-        failed('harness_launch_failed', `herdr-core refused to start the Harness: ${message}`)
+      return yield* Effect.flatMap(
+        launchFailed(terminal.failure, message =>
+          failed('harness_launch_failed', `herdr-core refused to start the Harness: ${message}`)
+        ),
+        unlessLost
       )
 
     const unseen: Seen = { status: null, turn: 0, end: undefined }
     let address = terminal.success.address
     const seen = yield* SubscriptionRef.make<Seen>(unseen)
-    let following = yield* Effect.forkScoped(follow(options.core, attempt.id, address, seen))
+    let following = yield* Effect.forkScoped(follow(core, attempt.id, address, seen))
 
     // False between a removed pane and its replacement, so the removed one is not stopped twice.
     let live = true
@@ -1288,7 +1365,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       yield* SubscriptionRef.set(seen, unseen)
       address = (yield* launchTerminal).address
       live = true
-      following = yield* Effect.forkScoped(follow(options.core, attempt.id, address, seen))
+      following = yield* Effect.forkScoped(follow(core, attempt.id, address, seen))
     })
 
     // Once seen, acceptance holds: a later failing check must not lose it.
@@ -1648,10 +1725,30 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
       return outcome
     })
 
-    return yield* Effect.ensuring(drive, stop)
+    const outcome = yield* Effect.ensuring(drive, stop)
+
+    if (environment === undefined || outcome.status === 'canceled') return outcome
+
+    if (outcome.status !== 'settled') yield* environment.requireRunning
+
+    return yield* environment.finish.pipe(
+      Effect.as(outcome),
+      Effect.catchTag('ChangeNotBroughtBack', error =>
+        outcome.status === 'settled'
+          ? Effect.succeed(failed('change_not_brought_back', error.message))
+          : Effect.succeed(outcome)
+      )
+    )
   }).pipe(
     Effect.ensuring(Effect.asVoid(options.stepProcesses.reapAttempt(request.runnerId, request.attempt.attempt.id))),
     Effect.scoped,
+    // Outside the scope, whose end notes that the Environment was lost.
+    Effect.catchTag('CheckEnvironmentLost', error =>
+      Effect.as(
+        Effect.logWarning('agent_environment_lost', { attempt: request.attempt.attempt.id, reason: error.message }),
+        environmentLostOutcome(error)
+      )
+    ),
     Effect.ensuring(request.workspace.cleanup === undefined ? Effect.void : Effect.ignore(request.workspace.cleanup))
   )
 
@@ -1683,6 +1780,8 @@ export const herdrCoreAgentBackendLayer = (options: {
   readonly srtBinaries?: Readonly<Record<string, string>>
   /** Runs agents in containers; this Runner's leftovers are removed when the layer starts. */
   readonly docker?: DockerSandbox & { readonly runnerId: string }
+  /** Runs agents in Environments, one for each attempt. */
+  readonly environments?: StepEnvironments
   /** The threads an attempt may use, read as it starts; this host's budget at concurrency 1 by default. */
   readonly threadBudget?: Effect.Effect<number | undefined>
   /** The Runner's local verification queue, which Step-invoked `kitman verify` submits its checks to. */
@@ -1700,7 +1799,9 @@ export const herdrCoreAgentBackendLayer = (options: {
       const path = yield* Path.Path
 
       const sandboxBackends = (options.sandboxBackends ?? herdrSandboxBackends).filter(
-        backend => backend !== 'docker' || options.docker !== undefined
+        backend =>
+          (backend !== 'docker' || options.docker !== undefined) &&
+          (backend !== 'vm' || options.environments !== undefined)
       )
 
       if (options.docker !== undefined)
@@ -1726,6 +1827,7 @@ export const herdrCoreAgentBackendLayer = (options: {
         secretRevocationMs: options.secretRevocationMs ?? 30_000,
         ...(options.srtBinaries === undefined ? undefined : { srtBinaries: options.srtBinaries }),
         ...(options.docker === undefined ? undefined : { docker: options.docker }),
+        ...(options.environments === undefined ? undefined : { environments: options.environments }),
         stepProcesses: yield* StepProcesses,
         threadBudget: options.threadBudget ?? Effect.undefined,
         verificationQueue: options.verificationQueue ?? Effect.undefined
