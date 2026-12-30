@@ -108,6 +108,7 @@ import { agentStepNeedColumns } from '../runner-fit'
 import {
   recordHostCauseIn,
   type ProgramLease,
+  type ShippingClaim,
   type StoreContext,
   staleLease,
   heartbeatLease,
@@ -127,6 +128,7 @@ import {
   inScope,
   inPool,
   lapsedLease,
+  offeredShipping,
   requestedBy,
   requesterOf,
   type TeamReach
@@ -282,6 +284,8 @@ export interface AgentStepsStore {
       readonly finishedJudgement?: boolean
       /** The Steps parked in an Environment the Runner has already, which are never held back for memory. */
       readonly carriesOn?: readonly string[] | undefined
+      /** Offered only work that ships merged changes. */
+      readonly shippingOnly?: boolean
       /** Takes back only a lease this claim already holds, never offered work. */
       readonly heldOnly?: boolean
       /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
@@ -390,6 +394,7 @@ export interface AgentStepsStore {
 }
 
 type StepClaimant = TeamReach &
+  ShippingClaim &
   EnvironmentClaim & {
     readonly pool?: ResourcePool | undefined
     readonly runnerId: string
@@ -711,7 +716,8 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
     input.pushesFinishedWork === true ? undefined : sql`${stepAttempts.launchJson}->'finishedWork' IS NULL`,
     // A Runner from before Repository Profiles would run it without the repository's constraints, hosts and after-merge.
     input.readsProfiles === true ? undefined : isNull(stepAttempts.repoBindingId),
-    inProject(platformAmong(stepPlatform, platforms))
+    inProject(platformAmong(stepPlatform, platforms)),
+    offeredShipping(input)
   )
 }
 

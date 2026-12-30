@@ -5393,6 +5393,7 @@ export const RunnerServiceLive = Layer.effect(
               ...(resolveOnly ? { resolveOnly } : undefined),
               ...(deployOnly ? { deployOnly } : undefined),
               ...(unnamedDeployOnly ? { unnamedDeployOnly } : undefined),
+              ...(input.shippingOnly === true ? { shippingOnly: true } : undefined),
               ...(input.withoutChecks === true ? { withoutChecks: true } : undefined),
               ...(input.withoutPrograms === true ? { withoutPrograms: true } : undefined),
               ...(input.withoutAgents === true ? { withoutAgents: true } : undefined),

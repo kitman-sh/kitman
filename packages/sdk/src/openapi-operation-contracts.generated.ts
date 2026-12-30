@@ -10337,6 +10337,9 @@ false
 "unnamedDeployOnly": {
 "type": "boolean"
 },
+"shippingOnly": {
+"type": "boolean"
+},
 "withoutChecks": {
 "type": "boolean"
 },

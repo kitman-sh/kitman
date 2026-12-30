@@ -64,6 +64,7 @@ import { failPendingSteers, failRunSteers } from '../steering'
 import { Notifications, type TaskProgress } from '@kitman/tasks/application'
 import {
   type ProgramLease,
+  type ShippingClaim,
   type StoreContext,
   heartbeatLease,
   leaseWorkUnit,
@@ -83,6 +84,7 @@ import {
   reachedWorkUnit,
   heldByClaim,
   lapsedLease,
+  offeredShipping,
   unrecordedLeasesTakenBack,
   claimOrderBy,
   claimOverdueSince,
@@ -133,6 +135,8 @@ export interface LifecycleStore {
        */
       readonly sandboxBackends?: readonly string[]
       readonly leaseDurationSeconds?: number
+      /** Offered only work that ships merged changes. */
+      readonly shippingOnly?: boolean
       /** Takes back only a lease this claim already holds, never offered work. */
       readonly heldOnly?: boolean
       /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
@@ -235,6 +239,7 @@ export interface LifecycleStore {
 export const offeredOrchestration = (
   q: Pick<Transaction, 'select'>,
   input: TeamReach &
+    ShippingClaim &
     EnvironmentClaim & {
       readonly runnerId: string
       readonly personalOwnerUserId?: string | undefined
@@ -254,7 +259,8 @@ export const offeredOrchestration = (
     input.personalOwnerUserId !== undefined ||
       ((input.sandboxBackends ?? []).includes('docker') && input.inEnvironments?.includes('programs') !== true)
       ? undefined
-      : sql`NOT EXISTS (SELECT 1 FROM ${runs} JOIN ${kitVersions} ON ${kitVersions.id} = ${runs.kitVersionId} WHERE ${runs.id} = ${workUnits.runId} AND jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)))`
+      : sql`NOT EXISTS (SELECT 1 FROM ${runs} JOIN ${kitVersions} ON ${kitVersions.id} = ${runs.kitVersionId} WHERE ${runs.id} = ${workUnits.runId} AND jsonb_path_exists(${kitVersions.declarationsJson}, '$.loops[*] ? (@.id == $loop && @.network == "open")', jsonb_build_object('loop', ${runs.loopId}::text)))`,
+    offeredShipping(input)
   )
 
 const claimWaiter = alias(runs, 'claim_waiter')

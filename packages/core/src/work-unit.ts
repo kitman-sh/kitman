@@ -975,6 +975,8 @@ export const WorkUnitClaimInput = Schema.Struct({
   deployOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to take only a deploy to a target that names no Runner, which holds none of the Runner's slots. */
   unnamedDeployOnly: Schema.optionalKey(Schema.Boolean),
+  /** `true` to take only work that ships merged changes. */
+  shippingOnly: Schema.optionalKey(Schema.Boolean),
   /** `true` to be offered no verify Step, measure or command but `deploy`, as while the Runner can start no Environment. */
   withoutChecks: Schema.optionalKey(Schema.Boolean),
   /** `true` to be offered no Loop program, as while the Runner runs them in Environments and can start none. */

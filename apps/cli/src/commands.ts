@@ -5978,6 +5978,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     return {
                       answer,
                       sought:
+                        options.shippingOnly !== true &&
                         !withoutChecks &&
                         !withoutAgents &&
                         !withoutPrograms &&

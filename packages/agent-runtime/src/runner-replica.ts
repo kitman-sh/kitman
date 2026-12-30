@@ -134,7 +134,7 @@ export const failedWhenUnrun =
 /** What a claim asks of the control plane: work for a slot of its pool, less what the options hold back. */
 export type ClaimOptions = Pick<
   WorkUnitClaimInput,
-  'pool' | 'heldOnly' | 'resolveOnly' | 'deployOnly' | 'unnamedDeployOnly'
+  'pool' | 'heldOnly' | 'resolveOnly' | 'deployOnly' | 'unnamedDeployOnly' | 'shippingOnly'
 >
 
 /** The one slot a replica runs deploys in to targets that name its Runner. */
@@ -833,6 +833,9 @@ type SlotDemand = {
   readonly spare: Effect.Effect<boolean>
 }
 
+/** How long a permit lent for a claim of shipping work waits for the answer, as while Kitman cannot be reached. */
+const LentPermitKeptFor = Duration.seconds(5)
+
 /** How long an idle slot waits for a pushed signal before it claims anyway. */
 export const IdleRecheck = Duration.seconds(60)
 
@@ -849,14 +852,11 @@ export type ComputePermits = {
   readonly isolating: Effect.Effect<boolean>
   /** Takes a permit for a claim of a compute slot, when one is free and nobody waits for it. */
   readonly take: Effect.Effect<ComputePermit | undefined>
-  /**
-   * Waits for a permit for a claim of a compute slot, in one line with `withPermit`: each free permit goes to whoever has
-   * waited longest. `keep` gets it in the same step, so none is lost when the wait is interrupted as its turn comes.
-   */
-  readonly turn: (keep: (permit: ComputePermit) => void) => Effect.Effect<void>
+  /** A compute slot's place in the line `withPermit` waits in; it is in the line only once it waits for a turn. */
+  readonly slotPlace: () => SlotPlace
   /** Gives out the permits there is room for now (for example, when host backpressure subsides). */
   readonly notify: Effect.Effect<void>
-  /** Waits for a permit in the line `turn` waits in, runs `work` beside other compute work, then releases it. */
+  /** Waits for a permit in line, runs `work` beside other compute work, then releases it. */
   readonly withPermit: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   /** Runs claimed compute work beside others; it waits while exclusive work waits or runs. */
   readonly shared: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
@@ -871,8 +871,30 @@ export type ComputePermits = {
 /** Runs `work` under a permit of another process. */
 export type PermitLender = <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 
-/** A permit `take` gave a claim; it ends once. */
-export type ComputePermit = { readonly give: Effect.Effect<void> }
+/** A permit for a claim; it ends once. */
+export type ComputePermit = {
+  readonly give: Effect.Effect<void>
+  /**
+   * Lent to a slot before its turn, past the checks of agents ahead of it, to claim only work that ships merged changes.
+   * Given back while the slot keeps its place, it goes to whoever has waited longest.
+   */
+  readonly shippingOnly: boolean
+}
+
+/**
+ * Each free permit goes to whoever has waited longest. When that is an agent's check, a slot waiting behind it is lent
+ * the permit first, as only a claim tells whether queued work ships merged changes.
+ */
+export type SlotPlace = {
+  /** Joins the line now, so a permit the slot then gives back can come to it. */
+  readonly join: Effect.Effect<void>
+  /**
+   * Waits for a permit, in the place the slot kept if its last one was `shippingOnly`. `keep` gets it in the same step,
+   * so none is lost when the wait is interrupted as its turn comes.
+   */
+  readonly turn: (keep: (permit: ComputePermit) => void) => Effect.Effect<void>
+  readonly leave: Effect.Effect<void>
+}
 
 export type ComputePermitOptions = {
   /** Host pressure holds all compute work back, with no bound. */
@@ -888,8 +910,24 @@ export type ComputePermitOptions = {
 
 const noOlderWork = { compute: 0, exclusive: 0 }
 
-/** A place in the line for a permit; `called` once its turn came, or once permits are borrowed instead. */
-type Place = { readonly called: Deferred.Deferred<void>; granted: boolean }
+/** A place in the line for a permit; `called` once it has a permit to pick up, or once permits are borrowed instead. */
+type Place = {
+  readonly waiter: 'check' | 'slot'
+  called: Deferred.Deferred<void>
+  /** The permit it has yet to pick up: its own in its turn, or one lent before it. */
+  granted: 'turn' | 'lent' | undefined
+  /** From when a permit is lent to it until it waits again: meanwhile its claim may stay unanswered, so it gets none. */
+  asking: boolean
+  left: boolean
+}
+
+const newPlace = (waiter: Place['waiter']): Place => ({
+  waiter,
+  called: Deferred.makeUnsafe<void>(),
+  granted: undefined,
+  asking: false,
+  left: false
+})
 
 export const computePermits = (cap: Effect.Effect<number>, options?: ComputePermitOptions): ComputePermits => {
   let held = 0
@@ -916,16 +954,28 @@ export const computePermits = (cap: Effect.Effect<number>, options?: ComputePerm
     return lender === undefined && isolating === 0 && beside.exclusive === 0 && held + beside.compute < limit
   }
 
+  const waitingNow = () => [...line].filter(({ asking }) => !asking)
+
+  const grant = (place: Place, granted: 'turn' | 'lent') => {
+    if (granted === 'turn') line.delete(place)
+    else place.asking = true
+
+    held += 1
+    place.granted = granted
+    Deferred.doneUnsafe(place.called, Exit.void)
+  }
+
   // Ending a wait may run what waited at once, which may join or leave the line itself: each round looks afresh.
   const giveOut = (limit: number) => {
     while (line.size > 0 && roomWithin(limit)) {
-      const [first] = line
+      const waiting = waitingNow()
+      const [first] = waiting
 
       if (first === undefined) return
-      line.delete(first)
-      held += 1
-      first.granted = true
-      Deferred.doneUnsafe(first.called, Exit.void)
+      const slotBehind = first.waiter === 'check' ? waiting.find(({ waiter }) => waiter === 'slot') : undefined
+
+      if (slotBehind === undefined) grant(first, 'turn')
+      else grant(slotBehind, 'lent')
     }
   }
 
@@ -969,42 +1019,113 @@ export const computePermits = (cap: Effect.Effect<number>, options?: ComputePerm
     change
   )
 
-  const join = Effect.map(most, (limit): Place => {
-    const place: Place = { called: Deferred.makeUnsafe<void>(), granted: false }
+  const join = (place: Place) =>
+    Effect.map(most, limit => {
+      if (lender === undefined) line.add(place)
+      giveOut(limit)
 
-    if (lender === undefined) line.add(place)
-    giveOut(limit)
-
-    return place
-  })
+      return place
+    })
 
   const leave = (place: Place) =>
     Effect.suspend(() => {
       line.delete(place)
+      place.left = true
 
-      return place.granted ? release : Effect.void
+      if (place.granted === undefined) return Effect.void
+      place.granted = undefined
+
+      return release
     })
 
   const withPermit = <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
     const once = (place: Place): Effect.Effect<A, E, R> =>
       Effect.suspend(() => {
-        if (place.granted) return shared(work)
+        if (place.granted !== undefined) return shared(work)
 
         return lender === undefined ? Effect.andThen(Deferred.await(place.called), once(place)) : lender(shared(work))
       })
 
-    return Effect.acquireUseRelease(join, once, leave)
+    return Effect.acquireUseRelease(
+      Effect.suspend(() => join(newPlace('check'))),
+      once,
+      leave
+    )
   }
 
-  const permit = (): ComputePermit => {
+  const endingOnce = (shippingOnly: boolean, end: Effect.Effect<void>): ComputePermit => {
     let ended = false
 
     return {
-      give: Effect.suspend(() => {
-        if (ended) return Effect.void
-        ended = true
+      shippingOnly,
+      give: Effect.uninterruptible(
+        Effect.suspend(() => {
+          if (ended) return Effect.void
+          ended = true
 
-        return release
+          return end
+        })
+      )
+    }
+  }
+
+  const permit = () => endingOnce(false, release)
+
+  const lentPermit = (place: Place) =>
+    endingOnce(
+      true,
+      Effect.suspend(() => {
+        // The slot left the line with it, for the work it claimed.
+        if (place.left) return release
+
+        return Effect.map(most, limit => {
+          held -= 1
+          const [first] = waitingNow()
+
+          if (first !== undefined && roomWithin(limit)) grant(first, 'turn')
+          giveOut(limit)
+        })
+      })
+    )
+
+  const slotPlace = (): SlotPlace => {
+    let place: Place | undefined
+
+    const pickUp = (kept: Place, keep: (permit: ComputePermit) => void): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const { granted } = kept
+
+        if (granted === undefined)
+          // A process that borrows its permits claims no more.
+          return lender === undefined ? Effect.andThen(Deferred.await(kept.called), pickUp(kept, keep)) : Effect.never
+
+        kept.granted = undefined
+        kept.called = Deferred.makeUnsafe<void>()
+
+        if (granted === 'turn') place = undefined
+        keep(granted === 'turn' ? permit() : lentPermit(kept))
+
+        return Effect.void
+      })
+
+    const joined = Effect.suspend(() => {
+      place ??= newPlace('slot')
+
+      // One picks up what it was granted before it waits for more.
+      if (place.granted !== undefined) return Effect.succeed(place)
+      place.asking = false
+
+      return join(place)
+    })
+
+    return {
+      join: Effect.asVoid(joined),
+      turn: keep => Effect.flatMap(joined, kept => pickUp(kept, keep)),
+      leave: Effect.suspend(() => {
+        const left = place
+        place = undefined
+
+        return left === undefined ? Effect.void : leave(left)
       })
     }
   }
@@ -1021,23 +1142,7 @@ export const computePermits = (cap: Effect.Effect<number>, options?: ComputePerm
 
       return permit()
     }),
-    turn: keep =>
-      Effect.acquireUseRelease(
-        join,
-        place =>
-          Effect.andThen(
-            Deferred.await(place.called),
-            // A process that borrows its permits claims no more.
-            Effect.suspend(() => {
-              if (!place.granted) return Effect.never
-              place.granted = false
-              keep(permit())
-
-              return Effect.void
-            })
-          ),
-        leave
-      ),
+    slotPlace,
     notify: change,
     withPermit,
     shared,
@@ -1128,7 +1233,7 @@ export function superviseReplica(
   const holds = workHolds()
 
   // A compute slot holds a permit from before it claims until the work it claimed has stopped.
-  const computeGate = (permits: ComputePermits, turn: ComputePermit | undefined) => {
+  const computeGate = (permits: ComputePermits, place: SlotPlace, turn: ComputePermit | undefined) => {
     let held = turn
     let lastAsked: string | undefined
     let refused = false
@@ -1147,17 +1252,25 @@ export function superviseReplica(
           const askedBefore = lastAsked === idempotencyKey
           lastAsked = idempotencyKey
           held = taken
-          refused = taken === undefined || isolating
+          refused = taken === undefined || taken.shippingOnly || isolating
 
-          if (taken !== undefined && !isolating) return options
+          if (taken !== undefined && !isolating)
+            return taken.shippingOnly ? { ...options, shippingOnly: true } : options
 
           return askedBefore ? { ...options, heldOnly: true } : undefined
         })
       )
 
-    const settle = (claimed: WorkUnitClaimResult) => (claimed.workUnit === undefined ? free : Effect.void)
+    const settle = (claimed: WorkUnitClaimResult) => (claimed.workUnit === undefined ? free : place.leave)
 
-    return { ask, settle, free, refused: () => refused }
+    /** Lets a lent permit go on to who waits once `claim` takes long; work it still brings runs without one. */
+    const lendingBriefly = <A, E>(claim: Effect.Effect<A, E>) =>
+      Effect.scoped(Effect.andThen(Effect.forkScoped(Effect.andThen(Effect.sleep(LentPermitKeptFor), free)), claim))
+
+    /** Gives back the permit of work that ended; the slot is in line by then, as more may have queued meanwhile. */
+    const finish = Effect.andThen(place.join, free)
+
+    return { ask, settle, free, finish, lendingBriefly, refused: () => refused }
   }
 
   type ComputeGate = ReturnType<typeof computeGate>
@@ -1189,7 +1302,10 @@ export function superviseReplica(
 
       if (asked === undefined) return nothing
 
-      return { claimed: yield* control.claim(idempotencyKey, asked), asked }
+      const claim = control.claim(idempotencyKey, asked)
+      const lent = gate !== undefined && asked.shippingOnly === true
+
+      return { claimed: yield* lent ? gate.lendingBriefly(claim) : claim, asked }
     })
 
     return Effect.tap(claims.ask(request), ({ claimed }) =>
@@ -1246,6 +1362,8 @@ export function superviseReplica(
   })
 
   const runSlot = (capacitySlot: string, pool: ResourcePool, demand?: SlotDemand, beside?: BesideSlots) => {
+    const permits = pool === 'compute' ? input.permits : undefined
+    const place = permits?.slotPlace()
     /** The permit its last wait in line gave it, which its next claim uses. */
     let turn: ComputePermit | undefined
 
@@ -1257,10 +1375,10 @@ export function superviseReplica(
       let woken = demand === undefined
 
       /** Waits in line for a permit; true if the slot is to stop instead. */
-      const inLine = (permits: ComputePermits) =>
+      const inLine = (permits: ComputePermits, place: SlotPlace) =>
         Effect.raceFirst(
           Effect.as(
-            permits.turn(permit => (turn = permit)),
+            place.turn(permit => (turn = permit)),
             false
           ),
           // It keeps its place while it looks whether it should stop, or whether there is room that nobody told of.
@@ -1278,8 +1396,7 @@ export function superviseReplica(
         const heartbeatRecorded = nextHeartbeat
 
         const control = input.control(capacitySlot)
-        const permits = pool === 'compute' ? input.permits : undefined
-        const gate = permits === undefined ? undefined : computeGate(permits, turn)
+        const gate = permits === undefined || place === undefined ? undefined : computeGate(permits, place, turn)
         const claims = yield* overlappingClaims<SentClaim, Error>(lateLease(control))
         const path: ClaimPath = { control, pool, gate, demand, claims }
 
@@ -1293,6 +1410,7 @@ export function superviseReplica(
         const exit = yield* Effect.exit(
           runReplica(claiming, input.executor, signals, pool, holds).pipe(
             Effect.ensuring(claims.end),
+            Effect.tap(({ status }) => (status === 'completed' && gate !== undefined ? gate.finish : Effect.void)),
             Effect.ensuring(gate?.free ?? Effect.void)
           )
         )
@@ -1302,6 +1420,9 @@ export function superviseReplica(
         if (demand !== undefined) yield* demand.free
 
         if (Exit.isFailure(exit)) {
+          // It backs off, and a permit that came to its place meanwhile would wait with it.
+          if (place !== undefined) yield* place.leave
+
           const error = Option.filter(
             Cause.findErrorOption(exit.cause),
             failure => failure instanceof RunnerReplicaError
@@ -1323,6 +1444,10 @@ export function superviseReplica(
         if (exit.value.status === 'completed') {
           idleIterations = 0
           woken = false
+
+          if (demand !== undefined && (yield* demand.past)) return
+
+          if (permits !== undefined && place !== undefined && (yield* inLine(permits, place))) return
           continue
         }
 
@@ -1336,11 +1461,13 @@ export function superviseReplica(
         if (demand !== undefined && (yield* demand.spare)) return
 
         // A compute slot without a permit asked for nothing: it looks again in its turn, whatever was signalled.
-        if (permits !== undefined && gate?.refused() === true) {
-          if (yield* inLine(permits)) return
+        if (permits !== undefined && place !== undefined && gate?.refused() === true) {
+          if (yield* inLine(permits, place)) return
           woken = false
           continue
         }
+
+        if (place !== undefined) yield* place.leave
 
         // A signal lost anywhere between Postgres, the API and this socket must not leave the slot idle for good
         // (KIT-372): without one in IdleRecheck the slot claims anyway, past the woken slots' empty-generation check.
@@ -1351,7 +1478,14 @@ export function superviseReplica(
 
         yield* Effect.sleep(idleBackoff(idleIterations++))
       }
-    }).pipe(Effect.ensuring(Effect.suspend(() => turn?.give ?? Effect.void)))
+    }).pipe(
+      Effect.ensuring(
+        Effect.andThen(
+          place?.leave ?? Effect.void,
+          Effect.suspend(() => turn?.give ?? Effect.void)
+        )
+      )
+    )
   }
 
   // One heartbeat for the process, idle or busy: the replica stays fresh (lease calls need it within 120 s, and

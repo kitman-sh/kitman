@@ -47,6 +47,7 @@ import {
   runRequester,
   type ClaimScope,
   type ProgramLease,
+  type ShippingClaim,
   type StoreContext,
   type TeamReach
 } from './shared'
@@ -206,10 +207,11 @@ export interface ClaimOrderStore {
    * `unnamedDeployOnly` one to a target that names none. With `withoutChecks` no verify Step, measure or command but
    * `deploy` and those of `carriesOn` is among it, and with `withoutEnvironments` nothing else that needs an Environment
    * either. With `withoutPrograms` no Run's program is among it, and with `withoutAgents` no agent Step that needs an
-   * Environment but those of `carriesOn`. Claim by it with `claimInOrder`.
+   * Environment but those of `carriesOn`. With `shippingOnly` only work that ships merged changes is. Claim by it with `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
+      ShippingClaim &
       Pick<WorkUnitClaimInput, 'pool'> & {
         readonly runnerReplicaId: string
         readonly idempotencyKey: string
@@ -298,13 +300,14 @@ const oldestStep = (
 /** The first Work Unit of each kind that moves a Run forward and that a slot of `pool` on this Runner can claim. */
 const liveHeads = (
   q: Pick<Transaction, 'select'>,
-  input: Claimant & {
-    readonly pool: ResourcePool
-    readonly withoutChecks?: boolean | undefined
-    readonly withoutPrograms?: boolean | undefined
-    readonly withoutAgents?: boolean | undefined
-    readonly carriesOn?: readonly string[] | undefined
-  },
+  input: Claimant &
+    ShippingClaim & {
+      readonly pool: ResourcePool
+      readonly withoutChecks?: boolean | undefined
+      readonly withoutPrograms?: boolean | undefined
+      readonly withoutAgents?: boolean | undefined
+      readonly carriesOn?: readonly string[] | undefined
+    },
   now: Date,
   turn: ClaimTurn
 ) =>

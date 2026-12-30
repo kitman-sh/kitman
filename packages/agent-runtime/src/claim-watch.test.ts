@@ -101,6 +101,20 @@ describe('claimWatch', () => {
     }).pipe(Effect.provide(TestClock.layer()))
   )
 
+  it.effect('reports unanswered compute claims beside claims for shipping work alone that find none', () =>
+    Effect.gen(function* () {
+      const { claims, signal, codes } = watched()
+      yield* signal
+
+      for (let minute = 0; minute < 3; minute++) {
+        yield* claims.watch({ ...compute, shippingOnly: true }, Effect.succeed({}))
+        yield* unanswered(claims, 1, compute)
+      }
+
+      expect(yield* codes).toEqual(['claims_stalled'])
+    }).pipe(Effect.provide(TestClock.layer()))
+  )
+
   it.effect(
     'reports unanswered claims for a slot beside resolve or deploy claims that find none, and the other way round',
     () =>

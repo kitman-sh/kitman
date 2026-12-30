@@ -535,6 +535,7 @@ const runner = (
       readonly deploys?: boolean
       readonly deployOnly?: boolean
       readonly unnamedDeployOnly?: boolean
+      readonly shippingOnly?: boolean
       readonly deploysBesideSlots?: boolean
       readonly withoutChecks?: boolean
       readonly withoutPrograms?: boolean
@@ -547,7 +548,13 @@ const runner = (
   ) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
-      const claimant = { ...slotless, capacitySlot, pool: takes.pool ?? ('io' as const) }
+
+      const claimant = {
+        ...slotless,
+        capacitySlot,
+        pool: takes.pool ?? ('io' as const),
+        ...(takes.shippingOnly === undefined ? undefined : { shippingOnly: takes.shippingOnly })
+      }
 
       const deploying = {
         ...(takes.deploys === true ? { deploys: true, runsCommands: true } : undefined),
@@ -4380,6 +4387,40 @@ contract('Claiming the oldest Run first', () => {
       for (let claimed = 0; claimed < 6; claimed++) claims.push((yield* run(runner(space).claim()))?.runId)
 
       expect(claims).toEqual([release, deploy, merging, build, waitingConductor, newBuild])
+    })
+  )
+
+  it.live('offers a claim for shipping work alone a Release and its Child Runs, and no other queued work', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const release = yield* run(openRun(space, hoursAgo(0.5), { role: 'release' }))
+      const deploy = yield* run(openRun(space, hoursAgo(0.4), { parent: release }))
+      const checks = yield* run(verifying(space, hoursAgo(8), { resourceClass: 'compute' }))
+      const { claim } = runner(space)
+      const compute = { pool: 'compute', shippingOnly: true } as const
+
+      expect(yield* run(claim(createId(), false, compute))).toBeUndefined()
+      expect(yield* run(claim(createId(), false, { shippingOnly: true }))).toBeUndefined()
+
+      const releaseChecks = yield* run(verifying(space, hoursAgo(0.1), { resourceClass: 'compute', parent: release }))
+      const build = yield* run(openRun(space, hoursAgo(9)))
+      yield* run(orchestrate(space, build))
+      yield* run(agentStep(space, build))
+
+      expect((yield* run(claim(createId(), false, compute)))?.runId).toBe(releaseChecks)
+      expect(yield* run(claim(createId(), false, compute))).toBeUndefined()
+      expect((yield* run(claim(createId(), false, { pool: 'compute' })))?.runId).toBe(checks)
+
+      yield* run(agentStep(space, deploy))
+      yield* run(orchestrate(space, release))
+
+      const shipped = [
+        (yield* run(claim(createId(), false, { shippingOnly: true })))?.runId,
+        (yield* run(claim(createId(), false, { shippingOnly: true })))?.runId
+      ]
+
+      expect(new Set(shipped)).toEqual(new Set([release, deploy]))
+      expect(yield* run(claim(createId(), false, { shippingOnly: true }))).toBeUndefined()
     })
   )
 

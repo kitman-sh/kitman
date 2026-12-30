@@ -57,9 +57,9 @@ export const loggedClaim = <E, R>(capacitySlot: string, claim: Effect.Effect<Wor
 /** What a claim looks for: work of its slot's pool, or a `resolveRevisions` Step or a deploy, which take no slot. */
 type Sought = ResourcePool | 'resolve' | 'deploy' | 'unnamed_deploy'
 
-/** What new work a claim looks for; none for one that only takes back a lease. */
+/** What new work a claim looks for; none for one that takes back a lease, or that says nothing of its pool's other work. */
 const soughtBy = (options: ClaimOptions): Sought | undefined => {
-  if (options.heldOnly === true) return undefined
+  if (options.heldOnly === true || options.shippingOnly === true) return undefined
 
   if (options.deployOnly === true) return 'deploy'
 

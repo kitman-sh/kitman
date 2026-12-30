@@ -2270,6 +2270,8 @@ describe('superviseReplica', () => {
       const signals = yield* makeReplicaSignals
       const order: string[] = []
       const queued: string[] = []
+      const shipping: string[] = []
+      let answers: Effect.Effect<void> = Effect.void
       const ends = new Map<string, Deferred.Deferred<void>>()
 
       const running = (name: string) =>
@@ -2299,15 +2301,19 @@ describe('superviseReplica', () => {
             signals,
             control: capacitySlot => ({
               ...idleControl([])(capacitySlot),
-              claim: () =>
-                Effect.sync(() => {
-                  const id = queued.shift()
+              claim: (_idempotencyKey, { shippingOnly, heldOnly }) =>
+                Effect.andThen(
+                  Effect.suspend(() => answers),
+                  Effect.sync(() => {
+                    if (heldOnly === true) return {}
+                    const id = shipping.shift() ?? (shippingOnly === true ? undefined : queued.shift())
 
-                  if (id === undefined) order.push('nothing')
+                    if (id === undefined && shippingOnly !== true) order.push('nothing')
 
-                  // SAFETY: a partial WorkUnit fixture, as above.
-                  return id === undefined ? {} : { workUnit: { ...work, id } as WorkUnit }
-                })
+                    // SAFETY: a partial WorkUnit fixture, as above.
+                    return id === undefined ? {} : { workUnit: { ...work, id } as WorkUnit }
+                  })
+                )
             }),
             executor: { execute: ({ id }) => Effect.as(running(id), { status: 'completed' as const }) }
           })
@@ -2318,8 +2324,83 @@ describe('superviseReplica', () => {
       yield* check('first')
       order.length = 0
 
-      return { permits, order, queued, check, slot, end, settled }
+      const claimsAnswered = (answer: Effect.Effect<void>) => Effect.sync(() => void (answers = answer))
+
+      return { permits, order, queued, shipping, claimsAnswered, check, slot, end, settled }
     })
+
+    it.effect('but first to work that ships merged changes, each time a check of an agent is next', () =>
+      Effect.gen(function* () {
+        const { permits, order, queued, shipping, check, slot, end } = yield* onePermit
+        yield* check('agent-1')
+        yield* check('agent-2')
+        yield* slot
+        yield* check('agent-3')
+
+        queued.push('build')
+        yield* end('first')
+        expect(order).toEqual(['agent-1'])
+
+        shipping.push('release-1', 'release-2')
+        yield* end('agent-1')
+        expect(order).toEqual(['agent-1', 'release-1'])
+
+        for (const name of ['release-1', 'release-2', 'agent-2', 'agent-3', 'build']) yield* end(name)
+        expect(order.filter(name => name !== 'nothing')).toEqual([
+          'agent-1',
+          'release-1',
+          'release-2',
+          'agent-2',
+          'agent-3',
+          'build'
+        ])
+        expect(yield* permits.held).toBe(0)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('and on to a check of an agent when Kitman does not answer whether shipping work waits', () =>
+      Effect.gen(function* () {
+        const { permits, order, claimsAnswered, check, slot, end } = yield* onePermit
+        yield* check('agent-1')
+        yield* check('agent-2')
+        yield* slot
+        yield* claimsAnswered(Effect.never)
+
+        yield* end('first')
+        expect(order).toEqual([])
+        yield* TestClock.adjust('5 seconds')
+        expect(order).toEqual(['agent-1'])
+
+        // The claim still waits for its answer, so it holds no later permit back.
+        yield* end('agent-1')
+        expect(order).toEqual(['agent-1', 'agent-2'])
+
+        yield* claimsAnswered(Effect.void)
+        yield* TestClock.adjust('1 minute')
+        yield* end('agent-2')
+        yield* TestClock.adjust('1 minute')
+        expect(order.slice(0, 3)).toEqual(['agent-1', 'agent-2', 'nothing'])
+        expect(yield* permits.held).toBe(0)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
+
+    it.effect('or on to a check when a slot is stopped while it asks for shipping work', () =>
+      Effect.gen(function* () {
+        const { permits, order, claimsAnswered, check, slot, end } = yield* onePermit
+        yield* check('agent')
+        const stopped = yield* slot
+        yield* claimsAnswered(Effect.never)
+        yield* end('first')
+        expect(order).toEqual([])
+
+        yield* Fiber.interrupt(stopped)
+        yield* TestClock.adjust(0)
+        expect(order).toEqual(['agent'])
+
+        yield* end('agent')
+        expect(yield* permits.held).toBe(0)
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
+    )
 
     it.effect('a slot in its turn, however many checks of agents arrive after it and however long it waits', () =>
       Effect.gen(function* () {

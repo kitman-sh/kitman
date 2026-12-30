@@ -127,6 +127,7 @@ import { anyRunnerOnline, personalDeployRunnerOnline } from '../run-displays'
 import {
   recordHostCauseIn,
   type ProgramLease,
+  type ShippingClaim,
   type StoreContext,
   claimOf,
   heartbeatLease,
@@ -147,6 +148,7 @@ import {
   isAttached,
   inPool,
   lapsedLease,
+  offeredShipping,
   type TeamReach
 } from './shared'
 import {
@@ -323,6 +325,8 @@ export interface VerificationsStore {
       readonly withoutChecks?: boolean
       /** The verify Steps a claim `withoutChecks` is offered all the same: they go on in an Environment they have. */
       readonly carriesOn?: readonly string[]
+      /** Offered only work that ships merged changes. */
+      readonly shippingOnly?: boolean
       /** Takes back only a lease this claim already holds, never offered work. */
       readonly heldOnly?: boolean
       /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
@@ -662,6 +666,7 @@ const deploysTag = (verification: Pick<Verification, 'commandJson' | 'deployJson
 export const offeredVerification = (
   q: Pick<Transaction, 'select'>,
   input: TeamReach &
+    ShippingClaim &
     EnvironmentClaim & {
       readonly runnerId: string
       readonly runnerReplicaId?: string | undefined
@@ -809,7 +814,8 @@ export const offeredVerification = (
     // Likewise for the `deploy` command: any Runner may find it missing, and only the owner's runs one found.
     input.personalOwnerUserId === undefined
       ? not(foundDeployCommand)
-      : or(not(foundDeployCommand), requestedBy(q, workUnits.runId, input.personalOwnerUserId))
+      : or(not(foundDeployCommand), requestedBy(q, workUnits.runId, input.personalOwnerUserId)),
+    offeredShipping(input)
   )
 }
 

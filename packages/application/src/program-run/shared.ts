@@ -830,6 +830,13 @@ export const claimShips = sql<boolean>`EXISTS (
   )
 )`.mapWith(Boolean)
 
+export interface ShippingClaim {
+  /** Offered only work that `claimShips`. */
+  readonly shippingOnly?: boolean | undefined
+}
+
+export const offeredShipping = (claim: ShippingClaim) => (claim.shippingOnly === true ? claimShips : undefined)
+
 /**
  * `compareClaimOrder` in SQL at `now` for a replica on `turn`: ship what is merged, by stored rank, then work in
  * progress when it is its turn, then overdue work by when it became overdue, then finish what is started, then the

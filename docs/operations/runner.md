@@ -957,6 +957,11 @@ slots, so agents waiting on a model never take a slot from checks, and checks ne
 | `compute`   | `verify`, `command`, `measure` and `runDeploy` Steps                                 | One of `computeConcurrency`, but none for a deploy    |
 | `exclusive` | A `verify` Step that asks to run `isolated`, and any Step declared `exclusive`       | One of `computeConcurrency`, with no other one in use |
 
+Checks that agents run with `kitman verify run` share the `compute` slots. Each one that frees goes to whichever has waited
+longest, a check or the process's next claim. When a check is next, a claim that waits behind it is sent first, with
+`shippingOnly: true`: Kitman offers it only work that ships merged changes, such as a Release's checks. If there is none,
+or Kitman does not answer within 5 seconds, the slot goes to the check and the claim keeps its place.
+
 A Loop, a defined Step or a single Step can declare another class with `resourceClass`. The one nearest the Step applies.
 
 Both settings cap each Runner process, not the Runner: a Runner with several replicas runs up to that many on each
