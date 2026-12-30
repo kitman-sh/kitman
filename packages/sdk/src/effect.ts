@@ -125,6 +125,7 @@ import type {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerEmbedderStatusList,
   RunnerHarnessHoldClearResult,
   RunnerHarnessHoldList,
   RunnerLogin,
@@ -4381,6 +4382,12 @@ export class KitmanEffectClient {
   ): Effect.Effect<RunnerTeamGrantDeleteResult, KitmanClientError> {
     return this.request('removeRunnerTeamGrant', `/runners/${segment(runnerId)}/team-grants/${segment(teamId)}`, {
       method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  listRunnerEmbedders(runnerId: string): Effect.Effect<RunnerEmbedderStatusList, KitmanClientError> {
+    return this.request('listRunnerEmbedders', `/runners/${segment(runnerId)}/embedders`, {
       headers: this.headers()
     })
   }

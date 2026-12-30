@@ -54,6 +54,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/me": {"operation":"auth.whoami","readOnly":true},
   "GET /v1/memories/{}": {"operation":"memories.get","readOnly":true},
   "GET /v1/proposals/{}": {"operation":"proposals.get","readOnly":true},
+  "GET /v1/runners/{}/embedders": {"operation":"runners.listEmbedders","readOnly":true},
   "GET /v1/runners/{}/environments": {"operation":"runners.environments","readOnly":true},
   "GET /v1/runners/{}/harness-holds": {"operation":"runners.listHarnessHolds","readOnly":true},
   "GET /v1/runners/{}/logins": {"operation":"runners.listLogins","readOnly":true},

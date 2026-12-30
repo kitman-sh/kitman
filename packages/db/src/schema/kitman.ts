@@ -126,6 +126,8 @@ import type {
   HarnessHoldReason,
   HarnessWayIn,
   RunnerLoginHarness,
+  RunnerEmbedderRoute,
+  RunnerEmbedderStatus,
   RunnerLoginKind,
   PassOverReason,
   StepRoutingProvenance,
@@ -1812,6 +1814,55 @@ export const runnerReplicas = pgTable(
       foreignColumns: [runners.id, runners.workspaceId]
     }).onDelete('cascade')
   ]
+)
+
+/** Embedders each RunnerReplica last reported; replaced on each heartbeat that carries `capabilities.embedders`. */
+export const runnerEmbedderReports = pgTable(
+  'runner_embedder_reports',
+  {
+    id: text('id').primaryKey(),
+    replicaId: text('replica_id')
+      .notNull()
+      .references(() => runnerReplicas.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    spaceKey: text('space_key').notNull(),
+    model: text('model').notNull(),
+    revision: text('revision').notNull(),
+    dimensions: integer('dimensions').notNull(),
+    maxInputs: integer('max_inputs').notNull(),
+    routeKind: text('route_kind').$type<RunnerEmbedderRoute['kind']>().notNull(),
+    routeHost: text('route_host').notNull(),
+    status: text('status').$type<RunnerEmbedderStatus>().notNull(),
+    reason: text('reason'),
+    reportedAt: timestamp('reported_at').notNull()
+  },
+  table => [
+    index('runner_embedder_reports_replica_id_idx').on(table.replicaId),
+    index('runner_embedder_reports_workspace_id_idx').on(table.workspaceId),
+    index('runner_embedder_reports_space_key_idx').on(table.spaceKey)
+  ]
+)
+
+/**
+ * Catalogue of valid Embedder spaces any Runner attached to a Workspace has reported.
+ * Kept while the Runner is offline; dropped when the last attached Runner that reported it is removed or detached.
+ */
+export const workspaceEmbedderSpaces = pgTable(
+  'workspace_embedder_spaces',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    spaceKey: text('space_key').notNull(),
+    model: text('model').notNull(),
+    revision: text('revision').notNull(),
+    dimensions: integer('dimensions').notNull(),
+    firstSeenAt: timestamp('first_seen_at').notNull(),
+    lastSeenAt: timestamp('last_seen_at').notNull()
+  },
+  table => [primaryKey({ columns: [table.workspaceId, table.spaceKey] })]
 )
 
 /** A (harness, model) a Runner cannot run until `until`; `model` is `''` for the Harness's own. */

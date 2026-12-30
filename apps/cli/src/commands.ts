@@ -34,6 +34,8 @@ import type {
   RunIntentAmend,
   RunClosureKind,
   Runner,
+  RunnerEmbedderReport,
+  RunnerReplicaEmbedders,
   RunnerRole,
   RunnerOwnership,
   RunnerRescope,
@@ -3201,6 +3203,45 @@ function runnerCommand(args: readonly string[]) {
       return yield* new CliError({ message: `Unknown runner grant action: ${grantAction}` })
     }
 
+    if (command.action === 'embedders') {
+      const runnerRef = command.flags.runnerId ?? command.args[0]
+
+      if (!runnerRef)
+        return yield* new CliError({
+          message: 'runner embedders requires a Runner: kitman runner embedders <runner>'
+        })
+      const runner = yield* resolveRunnerForCommand(client, workspaceId, runnerRef)
+      const response = yield* client.listRunnerEmbedders(runner.id)
+
+      if (command.flags.json) return yield* printJson(response)
+
+      const rows = response.replicas.flatMap(embedderReplicaRows)
+
+      if (rows.length === 0)
+        return yield* printRows(
+          [
+            {
+              replica: response.replicas.length === 0 ? 'none' : response.replicas.map(r => r.replicaName).join(', '),
+              online: response.replicas.some(r => r.online),
+              status: 'none_reported',
+              model: '',
+              revision: '',
+              dimensions: '',
+              route: '',
+              reason:
+                response.replicas.length === 0
+                  ? 'No replicas registered'
+                  : response.replicas.some(r => r.online)
+                    ? 'No embedders reported'
+                    : 'No replicas online'
+            }
+          ],
+          false
+        )
+
+      return yield* printRows(rows, false)
+    }
+
     if (command.action === 'holds') {
       const clear = command.args[0] === 'clear'
       const runnerRef = command.flags.runnerId ?? command.args[clear ? 1 : 0]
@@ -3770,6 +3811,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       dockerContainerRunnerIn,
       HerdrCore,
       herdrCoreAgentBackendLayer,
+      detectEmbedders,
       detectHarnesses,
       dockerCheckDaemon,
       dockerCheckPostgres,
@@ -4594,6 +4636,20 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     yield* readHarnessKeys
 
+    let embedders: readonly RunnerEmbedderReport[] | undefined
+
+    const readEmbedders = detectEmbedders().pipe(
+      Effect.tap(({ errors }) =>
+        Effect.forEach(errors, message => Effect.logWarning('runner_embedder_config_rejected', message), {
+          discard: true
+        })
+      ),
+      Effect.map(({ configured, reports }) => void (embedders = configured ? reports : undefined)),
+      Effect.provideService(FileSystem.FileSystem, fs)
+    )
+
+    yield* readEmbedders
+
     let sshAgent: SshAgentState = 'not_set'
 
     const checkSshAgent = Effect.map(readSshAgent(sshAuthSock), state => void (sshAgent = state))
@@ -4674,6 +4730,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         ...(!deploysOnly && (checksNow().sandbox === 'vm' || startsVmRuns())
           ? { environmentMemoryMib: mostEnvironmentMemoryMib(hostResources().totalMemoryBytes) }
           : undefined),
+        ...(embedders === undefined ? undefined : { embedders }),
         resourceLimits: { ...advertised.resourceLimits, ...reportedCapacity(poolsOf(live.settings)) }
       }
     }
@@ -4953,6 +5010,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                 ({ programsInVm }) =>
                   controlPlane.client.heartbeatRunner(input.runnerId, {
                     ...reported,
+                    runnerReplicaId: replica.id,
                     problems: [...problemsNow(), ...disk],
                     capabilities: capabilitiesNow(),
                     labels: runner.labels,
@@ -6132,7 +6190,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                         room?.problems ?? Effect.succeed([]),
                         refreshImageBuildHeld,
                         readWaysInVm,
-                        readHarnessKeys
+                        readHarnessKeys,
+                        readEmbedders
                       ]),
                       ([unreaped, disk, stalled, , , , short]) =>
                         heartbeatReporting(
@@ -10417,6 +10476,22 @@ function servicesUpdateRow(update: Runner['servicesUpdate']) {
         claimsChecksUntil: update.claimsUntil,
         servicesUpdateWaitingOn: waitedRunsText(update)
       }
+}
+
+function embedderReplicaRows(replica: RunnerReplicaEmbedders) {
+  return replica.embedders.map(embedder => ({
+    replica: replica.replicaName,
+    online: replica.online,
+    model: embedder.model,
+    revision: embedder.revision,
+    dimensions: embedder.dimensions,
+    maxInputs: embedder.maxInputs,
+    route: `${embedder.route.kind}:${embedder.route.host}`,
+    status: embedder.status,
+    reason: embedder.reason ?? '',
+    spaceKey: embedder.spaceKey,
+    reportedAt: embedder.reportedAt
+  }))
 }
 
 function harnessHoldRow(hold: RunnerHarnessHoldEntry) {

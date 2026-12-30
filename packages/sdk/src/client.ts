@@ -193,6 +193,7 @@ import type {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerEmbedderStatusList,
   RunnerHarnessHoldClearResult,
   RunnerHarnessHoldList,
   RunnerLogin,
@@ -1895,6 +1896,10 @@ export class KitmanClient {
 
   removeRunnerTeamGrant(runnerId: string, teamId: string): Promise<RunnerTeamGrantDeleteResult> {
     return this.run(this.effectClient.removeRunnerTeamGrant(runnerId, teamId))
+  }
+
+  listRunnerEmbedders(runnerId: string): Promise<RunnerEmbedderStatusList> {
+    return this.run(this.effectClient.listRunnerEmbedders(runnerId))
   }
 
   listRunnerHarnessHolds(runnerId: string): Promise<RunnerHarnessHoldList> {

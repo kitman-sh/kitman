@@ -2900,6 +2900,14 @@ const operationSpecs: readonly OperationSpec[] = [
     }
   },
   {
+    name: 'listRunnerEmbedders',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'listEmbedders'],
+    tags: ['runners'],
+    summary:
+      "Each replica's reported embedders, with status, reason, route, and whether the replica is online by the heartbeat staleness rule."
+  },
+  {
     name: 'listRunnerHarnessHolds',
     parameters: ['runnerId'],
     namespacePath: ['runners', 'listHarnessHolds'],

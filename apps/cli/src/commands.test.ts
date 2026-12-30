@@ -3817,6 +3817,74 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner embedders shows each replica’s embedder status, reason, route, and online state without keys', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const spaceKey = 'a'.repeat(64)
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/embedders')
+            return Response.json({
+              runnerId: 'runner-1',
+              replicas: [
+                {
+                  replicaId: 'rep-1',
+                  replicaName: 'replica-1',
+                  online: true,
+                  lastHeartbeatAt: '2026-12-30T12:00:00.000Z',
+                  embedders: [
+                    {
+                      spaceKey,
+                      model: 'nomic-embed-text',
+                      revision: 'sha256:abc123',
+                      dimensions: 768,
+                      maxInputs: 128,
+                      route: { kind: 'runner_host', host: '127.0.0.1' },
+                      status: 'available',
+                      reportedAt: '2026-12-30T12:00:00.000Z'
+                    },
+                    {
+                      spaceKey: 'b'.repeat(64),
+                      model: 'too-wide',
+                      revision: 'v1',
+                      dimensions: 4096,
+                      maxInputs: 32,
+                      route: { kind: 'network', host: 'embed.example.com' },
+                      status: 'unavailable',
+                      reason: 'Dimensions 4096 exceed the HNSW halfvec limit of 4000',
+                      reportedAt: '2026-12-30T12:00:00.000Z'
+                    }
+                  ]
+                }
+              ]
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'embedders', 'runner-1', '--api-url', 'https://api.kitman.test'], fetch)
+
+        const output = (yield* loggedLines).join('\n')
+
+        expect(output).toContain('nomic-embed-text')
+        expect(output).toContain('runner_host:127.0.0.1')
+        expect(output).toContain('available')
+        expect(output).toContain('network:embed.example.com')
+        expect(output).toContain('unavailable')
+        expect(output).toContain('Dimensions 4096 exceed the HNSW halfvec limit of 4000')
+        expect(output).not.toContain('apiKey')
+        expect(output).not.toContain('sk-')
+      })
+    )
+  )
+
   it.live('runner holds shows each held Harness with its reason and reset, and clears one', () =>
     cliTest(() =>
       Effect.gen(function* () {

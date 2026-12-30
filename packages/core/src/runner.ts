@@ -435,6 +435,70 @@ export type HarnessWaysIn = (typeof HarnessWaysIn)['Type']
 
 export const dockerBuildReasonLimit = 500
 
+/** Maximum vector dimensions allowed by pgvector's HNSW `halfvec` index (ADR-0146). */
+export const MaxEmbedderDimensions = 4000
+
+/** Fixed probe input a Runner sends to each configured embedder to learn its dimensions. */
+export const EmbedderProbeString = 'kitman embedder probe'
+
+export const RunnerEmbedderRouteKind = Schema.Literals(['runner_host', 'network'])
+
+export type RunnerEmbedderRouteKind = (typeof RunnerEmbedderRouteKind)['Type']
+
+export const RunnerEmbedderRoute = Schema.Struct({
+  kind: RunnerEmbedderRouteKind,
+  /** Loopback or bare network host name (no scheme, path, port, query, or credentials). */
+  host: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))
+})
+
+export type RunnerEmbedderRoute = (typeof RunnerEmbedderRoute)['Type']
+
+export const RunnerEmbedderStatus = Schema.Literals(['available', 'unavailable'])
+
+export type RunnerEmbedderStatus = (typeof RunnerEmbedderStatus)['Type']
+
+const EmbedderSpaceKey = Schema.String.check(Schema.isPattern(new RegExp('^[a-f0-9]{64}$', 'u')))
+
+const EmbedderReason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
+
+/** One embedder configured on a Runner, as the Runner reports it in `RunnerCapabilities.embedders`. */
+export const RunnerEmbedderReport = Schema.Struct({
+  spaceKey: EmbedderSpaceKey,
+  model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  dimensions: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  maxInputs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  route: RunnerEmbedderRoute,
+  status: RunnerEmbedderStatus,
+  reason: Schema.optionalKey(EmbedderReason)
+})
+
+export type RunnerEmbedderReport = (typeof RunnerEmbedderReport)['Type']
+
+export const RunnerReplicaEmbedderReport = Schema.Struct({
+  ...RunnerEmbedderReport.fields,
+  reportedAt: Timestamp
+})
+
+export type RunnerReplicaEmbedderReport = (typeof RunnerReplicaEmbedderReport)['Type']
+
+export const RunnerReplicaEmbedders = Schema.Struct({
+  replicaId: Id,
+  replicaName: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160)),
+  online: Schema.Boolean,
+  lastHeartbeatAt: Schema.optionalKey(Timestamp),
+  embedders: Schema.Array(RunnerReplicaEmbedderReport)
+})
+
+export type RunnerReplicaEmbedders = (typeof RunnerReplicaEmbedders)['Type']
+
+export const RunnerEmbedderStatusList = Schema.Struct({
+  runnerId: Id,
+  replicas: Schema.Array(RunnerReplicaEmbedders)
+})
+
+export type RunnerEmbedderStatusList = (typeof RunnerEmbedderStatusList)['Type']
+
 /** Where a Runner runs one Run's agents and checks when a person chose it, whatever its settings say. */
 export const RunnerRunSandboxes = Schema.Struct({
   /** The Harnesses it starts agents on in each; none where left out. */
@@ -559,7 +623,9 @@ export const RunnerCapabilities = Schema.Struct({
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(dockerBuildReasonLimit))
   ),
   /** Where it runs a Run's work when a person chose it; a Runner without it is offered no agents or checks of such a Run. */
-  runSandboxes: Schema.optionalKey(RunnerRunSandboxes)
+  runSandboxes: Schema.optionalKey(RunnerRunSandboxes),
+  /** Embedders configured on this Runner and probed on start and heartbeat; absent on older Runners. */
+  embedders: Schema.optionalKey(Schema.Array(RunnerEmbedderReport).check(Schema.isMaxLength(50)))
 })
 
 const mibBytes = 1024 ** 2
