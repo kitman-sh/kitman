@@ -387,6 +387,7 @@ export const ProposalApplication = Schema.Struct({
       Schema.isPattern(new RegExp(ProposalSafeStringPattern, 'u'))
     )
   ),
+  reason: Schema.optionalKey(ProposalSafeString),
   appliedAt: Timestamp
 })
 

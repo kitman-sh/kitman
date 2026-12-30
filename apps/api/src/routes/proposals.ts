@@ -8,7 +8,14 @@ import {
   ProposalApplication,
   ProposalCheck,
   ProposalComment,
+  ProposalDecisionInput,
+  ProposalDecisionResult,
+  ProposalDecisionView,
+  ProposalMessage,
+  ProposalMessagePage,
+  ProposalReplyCreate,
   ProposalRevision,
+  ProposalSafeString,
   ProposalStatus,
   ProposalTargetType,
   PersonsDecision
@@ -81,8 +88,39 @@ const ProposalApplicationInputSchema = Schema.Struct({
   revisionId: Schema.String.check(Schema.isMinLength(1)),
   targetVersionBefore: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))),
   targetVersionAfter: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))),
-  revertOfApplicationId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
+  revertOfApplicationId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  reason: Schema.optionalKey(ProposalSafeString)
 })
+
+const ProposalMessagesQuery = Schema.Struct({
+  limit: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))),
+  cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512)))
+})
+
+function requireProposalVisible(
+  actor: ActorContext,
+  proposal: Proposal,
+  services: {
+    readonly proposalService: typeof ProposalService.Service
+    readonly teamService: typeof TeamService.Service
+    readonly workspaceAccess: typeof WorkspaceAccessService.Service
+  }
+) {
+  return Effect.gen(function* () {
+    if (proposal.target.type === 'mission') {
+      yield* hideForbiddenProposalAccess(services.proposalService.requireMissionProposalVisible(actor, proposal))
+    } else if (proposal.teamId === undefined) {
+      yield* hideForbiddenProposalAccess(services.workspaceAccess.requireWorkspaceMember(actor, proposal.workspaceId))
+    } else {
+      const team = yield* services.teamService.get(proposal.teamId)
+      yield* hideForbiddenProposalAccess(
+        requireTeamContentAccessForActor(services.workspaceAccess, actor, teamContent(team))
+      )
+    }
+
+    yield* requireShown(actor, proposal.workspaceId, { kind: 'proposal', id: proposal.id })
+  })
+}
 
 function hideForbiddenProposalAccess<A, R>(effect: Effect.Effect<A, Error, R>) {
   return Effect.catchIf(
@@ -166,20 +204,7 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
             query.revision === undefined ? {} : { revision: query.revision }
           )
 
-          if (detail.proposal.target.type === 'mission') {
-            yield* hideForbiddenProposalAccess(proposalService.requireMissionProposalVisible(actor, detail.proposal))
-          } else if (detail.proposal.teamId === undefined) {
-            yield* hideForbiddenProposalAccess(
-              workspaceAccess.requireWorkspaceMember(actor, detail.proposal.workspaceId)
-            )
-          } else {
-            const team = yield* teamService.get(detail.proposal.teamId)
-            yield* hideForbiddenProposalAccess(
-              requireTeamContentAccessForActor(workspaceAccess, actor, teamContent(team))
-            )
-          }
-
-          yield* requireShown(actor, detail.proposal.workspaceId, { kind: 'proposal', id: detail.proposal.id })
+          yield* requireProposalVisible(actor, detail.proposal, { proposalService, teamService, workspaceAccess })
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
           return detail as never
@@ -191,6 +216,96 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
       transform: rawQuery,
       query: standard(ProposalRevisionQuery),
       response: { 200: standardResponse(ProposalDetail) }
+    }
+  )
+  .get(
+    '/proposals/:proposalId/decision',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseProposalRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const teamService = yield* TeamService
+          const proposalService = yield* ProposalService
+          const workspaceAccess = yield* WorkspaceAccessService
+          const detail = yield* proposalService.get(params.proposalId)
+
+          yield* requireProposalVisible(actor, detail.proposal, { proposalService, teamService, workspaceAccess })
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* proposalService.decision(actor, params.proposalId)) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ proposalId: Schema.String })),
+      response: { 200: standardResponse(ProposalDecisionView) }
+    }
+  )
+  .post(
+    '/proposals/:proposalId/decide',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseProposalRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* ProposalService).decide(actor, params.proposalId, body)) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ proposalId: Schema.String })),
+      body: standard(ProposalDecisionInput),
+      response: { 200: standardResponse(ProposalDecisionResult) }
+    }
+  )
+  .get(
+    '/proposals/:proposalId/messages',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseProposalRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const teamService = yield* TeamService
+          const proposalService = yield* ProposalService
+          const workspaceAccess = yield* WorkspaceAccessService
+          const detail = yield* proposalService.get(params.proposalId)
+
+          yield* requireProposalVisible(actor, detail.proposal, { proposalService, teamService, workspaceAccess })
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* proposalService.messages(params.proposalId, query)) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ proposalId: Schema.String })),
+      transform: rawQuery,
+      query: standard(ProposalMessagesQuery),
+      response: { 200: standardResponse(ProposalMessagePage) }
+    }
+  )
+  .post(
+    '/proposals/:proposalId/replies',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseProposalRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* ProposalService).reply(actor, params.proposalId, body)) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ proposalId: Schema.String })),
+      body: standard(ProposalReplyCreate),
+      response: { 200: standardResponse(ProposalMessage) }
     }
   )
   .post(

@@ -195,6 +195,12 @@ import type {
   Proposal,
   ProposalCheck,
   ProposalComment,
+  ProposalDecisionInput,
+  ProposalDecisionResult,
+  ProposalDecisionView,
+  ProposalMessage,
+  ProposalMessagePage,
+  ProposalReplyCreate,
   ProposalRevision,
   ProposalStatus,
   ProposalTargetType,
@@ -942,6 +948,7 @@ export type ProposalApplicationInput = PersonsDecision & {
   readonly targetVersionBefore?: string
   readonly targetVersionAfter?: string
   readonly revertOfApplicationId?: string
+  readonly reason?: string
 }
 
 export type ProposalApplicationResult = {
@@ -955,10 +962,13 @@ export type ProposalApplicationResult = {
   readonly targetVersionBefore?: string
   readonly targetVersionAfter?: string
   readonly revertOfApplicationId?: string
+  readonly reason?: string
   /** The Mission an applied mission Proposal created. */
   readonly missionId?: string
   readonly appliedAt: string
 }
+
+export type ProposalMessagesOptions = { readonly limit?: number; readonly cursor?: string }
 
 export type DecisionListOptions = {
   readonly status?: DecisionStatus
@@ -2186,6 +2196,18 @@ export class KitmanEffectClient {
     return this.request(
       'listMissionDrafts',
       `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/drafts`,
+      { headers: this.headers() }
+    )
+  }
+
+  getMissionDraftDecision(
+    workspaceId: string,
+    missionId: string,
+    draftId: string
+  ): Effect.Effect<ProposalDecisionView, KitmanClientError> {
+    return this.request(
+      'getMissionDraftDecision',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/drafts/${segment(draftId)}/decision`,
       { headers: this.headers() }
     )
   }
@@ -3496,6 +3518,47 @@ export class KitmanEffectClient {
     input: ProposalApplicationInput
   ): Effect.Effect<ProposalApplicationResult, KitmanClientError> {
     return this.request('rejectProposal', `/proposals/${segment(proposalId)}/reject`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getProposalDecision(proposalId: string): Effect.Effect<ProposalDecisionView, KitmanClientError> {
+    return this.request('getProposalDecision', `/proposals/${segment(proposalId)}/decision`, {
+      headers: this.headers()
+    })
+  }
+
+  decideProposal(
+    proposalId: string,
+    input: ProposalDecisionInput
+  ): Effect.Effect<ProposalDecisionResult, KitmanClientError> {
+    return this.request('decideProposal', `/proposals/${segment(proposalId)}/decide`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listProposalMessages(
+    proposalId: string,
+    options: ProposalMessagesOptions = {}
+  ): Effect.Effect<ProposalMessagePage, KitmanClientError> {
+    const params = new URLSearchParams()
+
+    if (options.limit !== undefined) params.set('limit', String(options.limit))
+
+    if (options.cursor !== undefined) params.set('cursor', options.cursor)
+    const query = params.size === 0 ? '' : `?${params.toString()}`
+
+    return this.request('listProposalMessages', `/proposals/${segment(proposalId)}/messages${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  replyOnProposal(proposalId: string, input: ProposalReplyCreate): Effect.Effect<ProposalMessage, KitmanClientError> {
+    return this.request('replyOnProposal', `/proposals/${segment(proposalId)}/replies`, {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)

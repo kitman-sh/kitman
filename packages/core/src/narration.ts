@@ -299,6 +299,11 @@ const eventSentences: Record<ReadableEventTypeName, EventEntry> = {
     one: (data, name) => `a person replied to a question of ${name('run', data.runId)}`,
     many: 'questions got replies',
     read: 'reply to a question'
+  },
+  'proposal.replied': {
+    one: (data, name) => `a person replied to a proposal of ${name('run', data.runId)}`,
+    many: 'proposals got replies',
+    read: 'reply to a proposal'
   }
 }
 

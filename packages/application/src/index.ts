@@ -191,7 +191,9 @@ export { TaskRunsLive } from './task-runs'
 
 export { taskEvent } from './task-event-envelope'
 
-export { runEvent } from './run-events'
+export { proposalRepliedIn, runEvent } from './run-events'
+
+export { announceDecisionMessageIn } from './program-run/question-thread'
 
 export * from './mission-events'
 

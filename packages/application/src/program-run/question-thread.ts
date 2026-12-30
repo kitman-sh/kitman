@@ -137,6 +137,24 @@ const payloadBase = (owner: { readonly workspaceId: string; readonly teamId: str
   ...(owner.teamId === null ? undefined : { teamId: owner.teamId })
 })
 
+/** Tells the subscribers of a decision's own live scope that a message joined its conversation. */
+export const announceDecisionMessageIn = (
+  tx: Transaction,
+  decision: DecisionRef,
+  owner: { readonly workspaceId: string; readonly teamId: string | null },
+  messageId: string
+) =>
+  announceIn(tx, decision, owner, {
+    type: LiveEventTypes.DecisionMessageCreated,
+    data: {
+      kind: 'decision_message',
+      operation: 'message_created',
+      ...payloadBase(owner),
+      decision,
+      messageId
+    }
+  })
+
 const draftOf = (question: QuestionRow, message: MessageRow): OptionDraft | undefined => {
   const option = question.draftedOptionsJson?.find(({ id }) => id === message.draftedOptionId)
 
@@ -218,16 +236,7 @@ const recordMessageIn = (
 
     const decision: DecisionRef = { ref: 'question', id: question.id }
 
-    yield* announceIn(tx, decision, question, {
-      type: LiveEventTypes.DecisionMessageCreated,
-      data: {
-        kind: 'decision_message',
-        operation: 'message_created',
-        ...payloadBase(question),
-        decision,
-        messageId: stored.id
-      }
-    })
+    yield* announceDecisionMessageIn(tx, decision, question, stored.id)
 
     return messageFromRow(stored)
   })

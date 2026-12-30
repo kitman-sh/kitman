@@ -170,6 +170,7 @@ export interface KitmanSdkNamespaces {
     readonly drafts: ClientMethod<'listMissionDrafts'>
     readonly postDraft: ClientMethod<'postMissionDraft'>
     readonly discardDraft: ClientMethod<'discardMissionDraft'>
+    readonly draftDecision: ClientMethod<'getMissionDraftDecision'>
     readonly addMilestone: ClientMethod<'createMilestone'>
     readonly updateMilestone: ClientMethod<'updateMilestone'>
     readonly reorderMilestones: ClientMethod<'reorderMilestones'>
@@ -287,7 +288,7 @@ export interface KitmanSdkNamespaces {
   }
   readonly schedules: { readonly setEnabled: ClientMethod<'setScheduleVersionEnabled'>; readonly listUnbound: ClientMethod<'listUnboundSchedules'> }
   readonly agents: { readonly listPrograms: ClientMethod<'listProgramAgents'> }
-  readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly apply: ClientMethod<'applyProposal'>; readonly listMission: ClientMethod<'listMissionProposals'>; readonly proposeMission: ClientMethod<'proposeMission'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'> }
+  readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly apply: ClientMethod<'applyProposal'>; readonly listMission: ClientMethod<'listMissionProposals'>; readonly proposeMission: ClientMethod<'proposeMission'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'>; readonly decision: ClientMethod<'getProposalDecision'>; readonly decide: ClientMethod<'decideProposal'>; readonly messages: ClientMethod<'listProposalMessages'>; readonly reply: ClientMethod<'replyOnProposal'> }
   readonly decisions: { readonly list: ClientMethod<'listDecisions'>; readonly get: ClientMethod<'getDecision'>; readonly move: ClientMethod<'moveDecision'> }
   readonly artifacts: { readonly search: ClientMethod<'searchArtifacts'> }
   readonly questions: { readonly rate: ClientMethod<'rateQuestion'> }

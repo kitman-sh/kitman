@@ -272,7 +272,14 @@ const RepoBindingServiceAppLive = RepoBindingServiceLive.pipe(
 )
 
 const ProposalServiceAppLive = ProposalServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(InfraLive, WorkspaceAccessAppLive, TasksAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      InfraLive,
+      WorkspaceAccessAppLive,
+      TasksAppLive,
+      Layer.suspend(() => MemoryServiceAppLive)
+    )
+  )
 )
 
 const DecisionServiceAppLive = DecisionServiceLive.pipe(
