@@ -204,7 +204,7 @@ describe('a Runner whose Engine waits for an update', () => {
 
         expect(waiting.heartbeats.every(Schema.is(ServicesUpdate))).toBe(true)
         expect(over.claims.length).toBeGreaterThan(0)
-        expect(over.claims.filter(({ checks, carriesOn }) => !checks || carriesOn !== undefined)).toEqual([])
+        expect(over.claims.filter(({ checks, carriesOn }) => !checks || carriesOn?.length !== 0)).toEqual([])
         expect(over.heartbeats.some(Schema.is(ServicesUpdate))).toBe(false)
         // Nothing started the new Engine here, so none answered.
         expect(over.heartbeats.at(-1)).toMatchObject({

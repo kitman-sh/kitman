@@ -244,8 +244,8 @@ and takes a new one into use only while no Environment runs on it:
    with how to end them.
 3. After 24 hours it claims no more work that needs an Environment: its claims carry
    `withoutChecks: true`, and `withoutAgents: true` or `withoutPrograms: true` where its agents or
-   Loop programs run in `vm`, as while [Egress](#egress) is down, and it keeps no spare. Checks that an earlier
-   process of the Runner left running, and agent Steps it has a paused Environment for, are named in
+   Loop programs run in `vm`, as while [Egress](#egress) is down, and it keeps no spare. Checks and agents that an
+   earlier process of the Runner left running, and agent Steps it has a paused Environment for, are named in
    `carriesOn`, and Kitman offers those all the same, so they end rather than start over. The 24 hours go on
    through a restart of the Runner. Where it cannot use the Egress that runs, it stops at once.
 4. Once none runs, it holds back new Environments, switches the service and has it
@@ -726,7 +726,8 @@ In `vm`, the checks of one Verification, and their baseline, run in an Environme
   back, and its Environment stays for the next claim.
 - A check's Postgres and what its Docker held before a pipeline check carry over too.
 - At its start and every minute, a Runner deletes those of its Environments it does not use whose Verification is settled,
-  is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. While Kitman does not answer it
+  is held by another Runner, which starts it over, or has gone unclaimed for 30 minutes. One whose agent works on is kept
+  for as long as the Runner may take the Step again. While Kitman does not answer it
   deletes none of them, and logs `check_environments_not_swept`. The test VM of a Runner's start or of
   `kitman runner doctor` that is still there after 10 minutes is deleted too, and one left of an image's build at once.
 
@@ -766,6 +767,15 @@ the machine needs none.
 - A Step parked in its Environment carries on there, also when the Runner runs new Steps in another sandbox by then. It
   starts again from its last checkpoint, in the sandbox of new Steps, only when it cannot carry on. Its claim is not held
   back for memory.
+- A Runner that stops or crashes leaves its agents working in their Environments. Kitman keeps such a Step for that Runner
+  until it has not heard from it for 10 minutes. The Runner names the Step in `carriesOn` as it claims again, attaches to
+  the same session, and goes on with its Transcript from the last entry Kitman holds. An Output submitted meanwhile waits
+  in Kitman, and a steer sent meanwhile reaches the agent then. The Step's credential stays valid for that time.
+- After those 10 minutes any Runner that can run it starts the Step from its last checkpoint, as a new attempt. The first
+  Runner deletes its Environment when it returns. A Runner that has the Step's Environment no longer, as after a restart
+  of the machine, says so in its claim, and the Step starts from its checkpoint without that wait.
+- A restart of the Engine or Egress ends no Step. The Runner reads on once the Engine answers, and Claude Code itself
+  retries what Egress did not let through.
 - About once a minute, and as it is parked or fails, the Runner saves a checkpoint out of the Environment: what the agent
   changed in the checkout, and the Harness's session. Nothing else in the Environment is saved: not running processes, nor
   what git ignores. The agent's files are only copied, never run on the machine. A new link that may lead out of the

@@ -16,6 +16,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
+import * as Semaphore from 'effect/Semaphore'
 import { claudeActivity } from './claude-activity'
 import { readSessionRange, sessionExtent, subagentFiles, type TranscriptSource } from './harness-sessions'
 import {
@@ -36,6 +37,7 @@ import {
   type OpencodeV2Part
 } from './opencode-store'
 import { controlFailureKind } from './runner-replica'
+import type { TranscriptJournal } from './transcript-journal'
 
 export type TranscriptSend = (entries: readonly TranscriptAppendEntry[]) => Effect.Effect<void, Error>
 
@@ -751,6 +753,9 @@ const sessionNormalizer = (harness: string) => {
   const claude = (line: JsonObject): AgentEvent[] => {
     const message = line.message
 
+    // Its other lines repeat messages, such as what it sent the model.
+    if (line.type !== 'assistant' && line.type !== 'user') return []
+
     if (!RuntimeType.isJsonObject(message) || !Array.isArray(message.content)) return []
 
     return message.content.flatMap((block): AgentEvent[] => {
@@ -1034,13 +1039,32 @@ export const transcriptRelay = (input: {
   readonly sequence?: number
   /** When the attempt started: what its session's subagents wrote before then is another attempt's. */
   readonly startedAt?: number
+  /**
+   * What an earlier Runner process noted of this attempt's Transcript, in the place of `skipLines` and `startedAt`: the
+   * session is read again from there, and each entry gets the number it had.
+   */
+  readonly continues?: TranscriptJournal
+  /** Notes what another process needs to go on with this Transcript, before an entry it could not read anew is sent. */
+  readonly noted?: (journal: TranscriptJournal) => Effect.Effect<void>
 }) => {
   const normalize = sessionNormalizer(input.harness)
   const tokens = tokenCounter(input.harness)
   /** Where each subagent file this attempt found already written starts being its own. */
   let subagentsFrom: Map<string, number> | undefined
+  const { continues } = input
+  const startedAt = continues?.startedAt ?? input.startedAt
+  const skipLines = continues?.skipLines ?? input.skipLines ?? 0
   let sequence = input.sequence ?? 0
-  let skip = input.skipLines ?? 0
+  const from = continues?.from ?? sequence
+  /** The entries since `from` that the session does not hold. */
+  const own = (continues?.own ?? []).filter(entry => entry.sequence <= sequence)
+  /** Those of them that Kitman lacks, which are sent again in their places. */
+  let ownUnsent = (continues?.own ?? []).filter(entry => entry.sequence > sequence)
+  /** How many of the next entries read from the session Kitman holds already. */
+  let held = Math.max(0, sequence - from - own.length)
+  const numbering = Semaphore.makeUnsafe(1)
+  const inTurn = <A, E, R>(effect: Effect.Effect<A, E, R>) => numbering.withPermit(effect)
+  let skip = skipLines
   let position = 0
   let want = sliceBytes
   /** Inside a line too long to read, whose end is still to come. */
@@ -1067,7 +1091,7 @@ export const transcriptRelay = (input: {
   const asking = new Set<string>()
   let calledTool = false
   /** When the last look that found no tool call began, or the attempt before any look. */
-  let uncalledAt = input.startedAt
+  let uncalledAt = startedAt
   const refusedHosts = new Set<string>()
   /** OpenCode's scripts still running, which may wait on a person inside; only Kitman knows whether one does. */
   const scripts = new Set<string>()
@@ -1112,7 +1136,27 @@ export const transcriptRelay = (input: {
       lastSeen = extent
     })
 
-  const record = (events: readonly AgentEvent[]) =>
+  /** The RPC client dies on an entry it cannot encode, so one bad line would end the attempt. */
+  const sendable = (events: readonly AgentEvent[]) =>
+    events.flatMap(event => [storable(event)].filter(isAgentEvent)).flatMap(ownEvent)
+
+  const push = (event: AgentEvent) => {
+    const entry = { sequence: ++sequence, event }
+    const chars = encodeUnknownJsonStringSync(entry).length
+    unacknowledged.push({ entry, chars })
+    unsentChars += chars
+
+    return entry
+  }
+
+  const pushOwnUnsent = () => {
+    for (let next = ownUnsent[0]; next?.sequence === sequence + 1; next = ownUnsent[0]) {
+      ownUnsent = ownUnsent.slice(1)
+      own.push(push(next.event))
+    }
+  }
+
+  const sawEvents = (events: readonly AgentEvent[]) =>
     Effect.gen(function* () {
       if (events.length > 0) progressAt = yield* Clock.currentTimeMillis
 
@@ -1127,20 +1171,54 @@ export const transcriptRelay = (input: {
           asking.delete(event.callId)
           scripts.delete(event.callId)
         }
-
-      // The RPC client dies on an entry it cannot encode, so one bad line would end the attempt.
-      for (const event of events.flatMap(event => [storable(event)].filter(isAgentEvent)).flatMap(ownEvent)) {
-        const entry = { sequence: ++sequence, event }
-        const chars = encodeUnknownJsonStringSync(entry).length
-        unacknowledged.push({ entry, chars })
-        unsentChars += chars
-      }
     })
+
+  /** Records what the session said. */
+  const record = (events: readonly AgentEvent[]) =>
+    Effect.gen(function* () {
+      yield* sawEvents(events)
+
+      for (const event of sendable(events)) {
+        if (held > 0) {
+          held -= 1
+          continue
+        }
+
+        pushOwnUnsent()
+        push(event)
+      }
+
+      if (held === 0) pushOwnUnsent()
+    }).pipe(inTurn)
+
+  /** Records what the session does not hold, noted first for the process that may go on with this Transcript. */
+  const recordOwn = (events: readonly AgentEvent[]) =>
+    Effect.gen(function* () {
+      yield* sawEvents(events)
+      // Those whose places the session no longer fills go first.
+      const added = [...ownUnsent.map(({ event }) => event), ...sendable(events)]
+
+      if (input.noted !== undefined)
+        yield* input.noted({
+          from,
+          skipLines,
+          startedAt: startedAt ?? 0,
+          own: [...own, ...added.map((event, index) => ({ sequence: sequence + index + 1, event }))]
+        })
+      ownUnsent = []
+      own.push(...added.map(push))
+    }).pipe(Effect.uninterruptible, inTurn)
+
+  const isRecorded = (event: AgentEvent) => {
+    const recorded = encodeUnknownJsonStringSync(event)
+
+    return [...own, ...ownUnsent].some(entry => encodeUnknownJsonStringSync(entry.event) === recorded)
+  }
 
   /** Records each host the session's Environment was refused, the first time it is given. */
   const recordRefusedHosts = (refused: readonly RefusedNetworkHost[]) =>
     Effect.suspend(() =>
-      record(
+      recordOwn(
         refused.flatMap(({ host, reason }) => {
           if (refusedHosts.has(host)) return []
           refusedHosts.add(host)
@@ -1553,7 +1631,7 @@ export const transcriptRelay = (input: {
   /** What the session and its subagents' sessions spent in this attempt; OpenCode 1.x is not read for it. */
   const opencodeTokens = (source: Exclude<TranscriptSource, { readonly kind: 'file' }>) =>
     Effect.gen(function* () {
-      const since = input.startedAt ?? 0
+      const since = startedAt ?? 0
 
       if (!sandboxed(source))
         return source.kind === 'opencode_v2' ? yield* readOpencode(source, 'tokens', { since }) : 'none'
@@ -1585,7 +1663,10 @@ export const transcriptRelay = (input: {
     })
 
   return {
-    record,
+    /** Records what the attempt's Runner did or saw, which the session does not hold. */
+    record: recordOwn,
+    /** Records `event` unless the attempt did so before, also under another process of its Runner. */
+    recordOnce: (event: AgentEvent) => Effect.suspend(() => (isRecorded(event) ? Effect.void : recordOwn([event]))),
     recordRefusedHosts,
     /** Whether the session gained nothing for `millis` while no `ask` waits on a person. */
     stalledFor: (millis: number) =>
@@ -1687,7 +1768,7 @@ export const transcriptRelay = (input: {
 
         if (source.subagents !== undefined && subagentsFrom === undefined) {
           const earlier = (yield* subagentFiles(source)).filter(
-            file => input.startedAt !== undefined && file.modifiedAt !== undefined && file.modifiedAt < input.startedAt
+            file => startedAt !== undefined && file.modifiedAt !== undefined && file.modifiedAt < startedAt
           )
 
           subagentsFrom = new Map(earlier.map(file => [file.path, file.size]))

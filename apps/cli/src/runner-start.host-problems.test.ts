@@ -306,7 +306,7 @@ describe('a Runner with too little memory for the first check in line', () => {
         expect(limited).toBeLessThan(33.6 * 1024)
         // An earlier process left its Environment, so claiming its check again starts none.
         expect(carries).toEqual(['unit-1'])
-        expect(carriedOn.at(-1)).toBeUndefined()
+        expect(carriedOn.at(-1)).toEqual([])
         expect(short).toMatchObject([
           {
             message: expect.stringMatching(

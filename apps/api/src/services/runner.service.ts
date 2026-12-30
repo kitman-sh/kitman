@@ -2760,6 +2760,7 @@ export const RunnerServiceLive = Layer.effect(
           attempt: attempt.attempt,
           resourceClass: unit.resourceClass,
           ...(resumeNotes.length === 0 ? undefined : { resumeNotes }),
+          ...(attempt.briefJson === null || claimed.steering.length === 0 ? undefined : { steers: claimed.steering }),
           ...(claimed.transcriptSequence === undefined
             ? undefined
             : { transcriptSequence: claimed.transcriptSequence }),
@@ -5820,6 +5821,9 @@ export const RunnerServiceLive = Layer.effect(
 
           if (input.unstarted === true)
             return yield* programs.releaseUnstarted(lease, unit.kind, input.crashed).pipe(staleIgnored)
+
+          if (input.left === true && unit.kind === 'agent_step')
+            return yield* programs.leaveAgentStep(lease).pipe(staleIgnored)
 
           if (unit.kind === 'orchestration') {
             if (unit.status !== 'active') return

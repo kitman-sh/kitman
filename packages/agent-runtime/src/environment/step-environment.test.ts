@@ -3,6 +3,7 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Context from 'effect/Context'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as SubscriptionRef from 'effect/SubscriptionRef'
@@ -14,6 +15,7 @@ import { makeCheckEnvironments } from '../check-environments'
 import { CheckEnvironmentLost } from '../environment-shell'
 import { settleCheckout } from '../checkout-git'
 import { runCommand } from '../command'
+import { EgressUnavailable } from '../egress/control'
 import type { EnvironmentSecrets } from '../egress/policy'
 import { Engine, type EngineValue } from './engine'
 import { engineFiles } from './engine-files'
@@ -269,6 +271,86 @@ describe('an Environment for a Step', () => {
       expect(yield* Effect.flip(requireRunning)).not.toHaveProperty('opened')
       yield* started
       expect(yield* Effect.flip(requireRunning)).toMatchObject({ opened: true })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('runs on as its Runner stops, and is taken up again as it was once Egress answers', () =>
+    Effect.gen(function* () {
+      const memory = makeInMemoryEngine()
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const runner = () => makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      const fs = yield* FileSystem.FileSystem
+      const programs = yield* temporaryDirectory
+      yield* fs.writeFileString(`${programs}/herdr-core`, '\u007FELF', { mode: 0o755 })
+      const worktree = yield* temporaryDirectory
+
+      const open = (on: EngineValue, environments: StepEnvironments['environments'], parkedIn?: ParkedStep) =>
+        opening(on, {
+          harnesses: mountedHarnesses,
+          worktree,
+          environments,
+          launch: {
+            session: {
+              id: 'session-1',
+              workspaceRestored: false,
+              parks: Effect.succeed(false),
+              ...(parkedIn === undefined ? undefined : { parkedIn })
+            }
+          }
+        }).pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: { PATH: programs } }))
+        )
+
+      const stopped = runner()
+
+      yield* Effect.gen(function* () {
+        const { started, setHosts } = yield* open(engine, stopped)
+        yield* started
+        yield* setHosts(['added.example.com'])
+        yield* stopped.leave('attempt-1')
+      }).pipe(Effect.scoped)
+
+      const [environment] = yield* engine.list({})
+      const id = environment?.id ?? ''
+      const network = memory.spec(id)?.network
+
+      expect(environment).toMatchObject({ state: 'running' })
+      expect(network?.allowed).toContain('added.example.com')
+
+      const restarted = runner()
+
+      const parkedIn = yield* parkedStep(
+        { engine, environments: restarted, files: engineFiles('/nowhere', 'runner-1') },
+        'attempt-1'
+      )
+
+      expect(parkedIn).toMatchObject({ environment: id, isWorking: true })
+
+      let refusals = 3
+
+      const withoutEgress: EngineValue = {
+        ...engine,
+        setSecrets: (environment, secrets) =>
+          Effect.suspend(() =>
+            (refusals -= 1) < 0
+              ? engine.setSecrets(environment, secrets)
+              : Effect.fail(new EgressUnavailable({ reason: 'it is stopped' }))
+          )
+      }
+
+      const opened = yield* Effect.forkScoped(open(withoutEgress, restarted, parkedIn))
+
+      while (refusals >= 0) {
+        yield* TestClock.adjust('10 seconds')
+        yield* Effect.yieldNow
+      }
+
+      const { isWorking, setHosts } = yield* Fiber.join(opened)
+
+      expect(isWorking).toBe(true)
+      expect(memory.spec(id)?.network).toEqual(network)
+      yield* setHosts([])
+      expect(memory.spec(id)?.network?.allowed).not.toContain('added.example.com')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

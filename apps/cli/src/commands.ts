@@ -4326,8 +4326,9 @@ function startCanonicalHerdrRunnerCommand(input: {
     let heardProgramsInVms = false
 
     /**
-     * The Work Units whose checks run on here, or whose agent Step is parked here: their claim makes no Environment. While
-     * work waits for VMs it claims these only for an update or the disk that waits for them to end.
+     * The Work Units whose checks run on here, or whose agent works on or is parked here: their claim makes no
+     * Environment. While work waits for VMs it claims these only for an update or the disk that waits for them to end.
+     * Undefined while it cannot say, as Kitman takes an agent it is not told of to be lost.
      */
     const workToCarryOn = Effect.suspend(() => {
       const goOn =
@@ -4336,10 +4337,10 @@ function startCanonicalHerdrRunnerCommand(input: {
         (environmentDiskProblem() !== undefined && !vmsWaitForEgress() && services?.claiming() !== false)
 
       return checkEnvironments === undefined || !goOn
-        ? Effect.succeed([])
+        ? Effect.undefined
         : checkEnvironments.left.pipe(
             Effect.timeout('5 seconds'),
-            Effect.orElseSucceed((): readonly string[] => [])
+            Effect.orElseSucceed(() => undefined)
           )
     })
 
@@ -5520,7 +5521,10 @@ function startCanonicalHerdrRunnerCommand(input: {
             sandbox: work => sandboxNow(work) ?? 'vm',
             ...(stepEnvironments === undefined
               ? undefined
-              : { parkedStep: attemptId => parkedStep(stepEnvironments, attemptId) }),
+              : {
+                  parkedStep: attemptId => parkedStep(stepEnvironments, attemptId),
+                  leftAtWork: stepEnvironments.environments.isLeftAtWork
+                }),
             heartbeat: heartbeatOf,
             harnessStarted: (work, ranIn) =>
               Effect.asVoid(heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true, ranIn })),
@@ -5791,7 +5795,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                           ...(withoutChecks ? { withoutChecks: true } : undefined),
                           ...(withoutAgents ? { withoutAgents: true } : undefined),
                           ...(withoutPrograms ? { withoutPrograms: true } : undefined),
-                          ...(carriesOn.length === 0
+                          ...(carriesOn === undefined
                             ? undefined
                             : { carriesOn: carriesOn.slice(0, MaxCarriedOnWorkUnits) }),
                           ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
@@ -5912,6 +5916,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     ...(ranModel === undefined ? undefined : { ranModel })
                   })
                 ),
+              leave: (workUnitId, lease) => rpc.release({ workUnitId, lease, left: true }),
               releaseUnstarted: (workUnitId, lease, crashed) =>
                 rpc.release({
                   workUnitId,
@@ -6077,6 +6082,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   return spend
                 }),
               leave: workUnitId => checkEnvironments?.leave(workUnitId) ?? Effect.void,
+              leftAtWork: workUnitId => checkEnvironments?.isLeftAtWork(workUnitId) === true,
               reap: work =>
                 work.kind === 'orchestration'
                   ? Effect.void

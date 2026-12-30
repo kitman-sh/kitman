@@ -65,8 +65,8 @@ export const keptCheckpoints = () => {
   return { checkpoints, last: () => saved.at(-1) }
 }
 
-/** Kitman's API for one StepAttempt, which takes only its `credential`. Nobody answers its Questions. */
-export const fakeStepKitman = (credential: string) => {
+/** Kitman's API for one StepAttempt, which takes only its `credential` of the moment. Nobody answers its Questions. */
+export const fakeStepKitman = (credential: () => string) => {
   const outputs: string[] = []
   let isAsked = false
 
@@ -74,7 +74,7 @@ export const fakeStepKitman = (credential: string) => {
     const said = (status: number, body: Readonly<Record<string, string>>) =>
       response.writeHead(status, { 'content-type': 'application/json' }).end(encodeUnknownJsonStringSync(body))
 
-    if (request.headers['x-kitman-step-credential'] !== credential) return said(401, {})
+    if (request.headers['x-kitman-step-credential'] !== credential()) return said(401, {})
 
     if (request.url?.endsWith('/brief') === true) return said(200, { prompt: 'Do the work.' })
 
@@ -188,7 +188,7 @@ export const agentStepsOn = Effect.gen(function* () {
       fencingToken: work.lease.fencingToken
     })
 
-    const kitman = fakeStepKitman(stepCredential)
+    const kitman = fakeStepKitman(() => stepCredential)
     const inVm = backend === 'vm'
     // srt has programs reach 127.0.0.1 themselves, inside the sandbox, and any other address through its proxy.
     const address = inVm ? '127.0.0.1' : '127.0.0.2'
