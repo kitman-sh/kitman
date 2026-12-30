@@ -11349,6 +11349,15 @@ true
 true
 ]
 },
+"ranIn": {
+"type": "string",
+"enum": [
+"host",
+"srt",
+"docker",
+"vm"
+]
+},
 "resumeNotes": {
 "type": "array",
 "items": {

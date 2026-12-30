@@ -7,6 +7,7 @@ import {
   type BuildPlatform,
   choiceLack,
   claimCapabilities,
+  claudeSubscriptionVariable,
   defaultRunnerSettings,
   deployCommandName,
   environmentWorkOf,
@@ -366,6 +367,7 @@ export const poolOf = (need: WorkNeed): ResourcePool => need.pool ?? 'io'
 export const agentStepNeedColumns = {
   appliesChange: sql<boolean>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
   finishedWork: sql<boolean>`${stepAttempts.launchJson}->'finishedWork' IS NOT NULL`,
+  onSubscription: sql<boolean>`coalesce(${stepAttempts.launchJson}->'secrets' ? ${claudeSubscriptionVariable}, false)`,
   inRepository: sql<boolean>`${stepAttempts.repoBindingId} IS NOT NULL`,
   stepPlatform
 }
@@ -382,13 +384,19 @@ export const agentStepCapabilities = (step: {
 ]
 
 /**
- * As the claim's offer has it: `applyChange` runs no agent, and an Agent that requires a sandbox runs there. Which
- * Runners run it in one depends on the choice they launch, as `startsEnvironment` reads.
+ * As the claim's offer has it: `applyChange` and finished work run no agent, an Agent that requires a sandbox runs there,
+ * and a subscription login keeps a Step out. Which Runners run it in one depends on the choice they launch, as
+ * `startsEnvironment` reads.
  */
 export const agentStepEnvironment = (step: {
   readonly appliesChange: boolean
+  readonly finishedWork: boolean
+  readonly onSubscription: boolean
   readonly sandbox: string | null
-}): Pick<WorkNeed, 'environment'> => (step.appliesChange || step.sandbox !== null ? {} : { environment: 'agents' })
+}): Pick<WorkNeed, 'environment'> =>
+  step.appliesChange || step.finishedWork || step.onSubscription || step.sandbox !== null
+    ? {}
+    : { environment: 'agents' }
 
 /** What `verificationNeed` reads of a verification, joined with its Work Unit and Run. */
 export const verificationNeedColumns = {

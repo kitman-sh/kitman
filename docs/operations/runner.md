@@ -730,7 +730,10 @@ the machine needs none.
 - `ANTHROPIC_AUTH_TOKEN` and a subscription login do not count as the key: without `ANTHROPIC_API_KEY` the Runner reports
   `sandbox_missing` and runs Claude Code in its other sandbox.
 - A Step on another Harness, or of an Agent that requires `docker`, runs in the other sandbox: `srt` or `docker`, as
-  this machine has them. A Harness that has none there is not offered.
+  this machine has them. A Harness that has none there is not offered, and no Claude Code either while the Runner starts no VMs.
+- A Step whose Secrets hold a subscription login never runs in `vm`. Without another sandbox it is refused by name.
+- A Step parked in its Environment carries on there, also when the Runner runs new Steps in another sandbox by then. It
+  starts over, in the sandbox of new Steps, only when it cannot carry on. Its claim is not held back for memory.
 - An Agent with `network: 'open'` gets no open network in `vm`. Its Step reaches what any other does, and the first such
   Step of a Run says so in its Transcript.
 - A Step reports what it ran in as its Harness starts. The Run's graph has it as the agent's `sandbox`.

@@ -332,6 +332,7 @@ import type { EnvironmentDisk } from '@kitman/agent-runtime/environment/environm
 import { claudeKeyVariable } from '@kitman/agent-runtime/env'
 import { parkedStep } from '@kitman/agent-runtime/environment/parked-step'
 import { environmentLostIn, type StepEnvironments } from '@kitman/agent-runtime/environment/step-environment'
+import { reservedSecretRefusal } from '@kitman/agent-runtime/reserved-secrets'
 import type { ProgramEnvironments } from '@kitman/agent-runtime/program-environments'
 import type { KitWorkUnit, ProgramSandbox } from '@kitman/agent-runtime/program-process'
 import type { LocalVerificationQueueServer } from '@kitman/agent-runtime/local-verification-queue'
@@ -5286,7 +5287,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                 return
               }
 
-              if (wanted.sandbox !== 'host' && !host.backends.some(backend => backend === wanted.sandbox)) {
+              const isRunnable =
+                wanted.sandbox === 'vm' ? agentsInVms() : host.backends.some(backend => backend === wanted.sandbox)
+
+              if (wanted.sandbox !== 'host' && !isRunnable) {
                 live.sandboxProblem = wanted.problem
 
                 return
@@ -5384,14 +5388,23 @@ function startCanonicalHerdrRunnerCommand(input: {
               Effect.forkScoped
             )
 
-          // A Step keeps the sandbox it started in.
-          const stepSandboxes = new Map<string, RunnerExecutionBackend>()
-
+          /** What a Step that starts now runs in; undefined where this machine has nothing for it. */
           const sandboxNow = (work: AgentStepWorkUnit) =>
-            agentSandbox(work, { inVm: agentsInVms(), otherwise: live.sandbox })
+            stepSandbox(work, agentSandbox(work, { inVm: agentsInVms(), otherwise: live.sandbox }))
 
-          const sandboxOf = (work: AgentStepWorkUnit) =>
-            stepSandbox(work, stepSandboxes.get(work.id) ?? sandboxNow(work))
+          /** What becomes of a Step this machine has no sandbox for; undefined for one it can run, or that starts no agent. */
+          const withoutSandbox = (work: AgentStepWorkUnit) => {
+            if (sandboxNow(work) !== undefined || work.ranIn === 'vm' || work.finishedWork === true) return undefined
+            const refusal = reservedSecretRefusal(Object.keys(work.secrets ?? {}))
+
+            return refusal === undefined
+              ? {
+                  status: 'deferred' as const,
+                  unstarted: true as const,
+                  crashed: { reason: `This Runner has no sandbox for ${work.brief.harness} now.` }
+                }
+              : { status: 'failed' as const, failureSummary: refusal, harnessStarted: false as const }
+          }
 
           const programSandbox = (): ProgramSandbox | undefined =>
             programEnvironments !== undefined && programsInVms()
@@ -5455,15 +5468,13 @@ function startCanonicalHerdrRunnerCommand(input: {
           const runAgentStep = agentStepExecutor({
             rootDir: layout.root,
             spending,
-            sandbox: sandboxOf,
+            sandbox: work => sandboxNow(work) ?? 'vm',
             ...(stepEnvironments === undefined
               ? undefined
               : { parkedStep: attemptId => parkedStep(stepEnvironments, attemptId) }),
             heartbeat: heartbeatOf,
-            harnessStarted: work =>
-              Effect.asVoid(
-                heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true, ranIn: sandboxOf(work) })
-              ),
+            harnessStarted: (work, ranIn) =>
+              Effect.asVoid(heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true, ranIn })),
             forgeAccess: rpcForgeAccess(rpc),
             repositoryAccess: rpcRunnerCredentials(rpc),
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
@@ -5475,10 +5486,10 @@ function startCanonicalHerdrRunnerCommand(input: {
               return projectPlatformsNow()
             },
             harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
-            watchCommands: (work, harnessDaemons) =>
+            watchCommands: (work, harnessDaemons, sandbox) =>
               stepProcessesBase.watchCommands(input.runnerId, work.id, {
                 harnessDaemons,
-                ...(docker !== undefined && sandboxOf(work) === 'docker'
+                ...(docker !== undefined && sandbox === 'docker'
                   ? { inContainer: agentContainerProcesses(docker.containers, work.id) }
                   : undefined)
               }),
@@ -5533,8 +5544,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                       ],
                       // An Agent that requires docker was offered only because this Runner advertises it, or runs in srt.
                       sandbox: {
-                        backend: sandboxOf(work),
-                        policy: agentStepSandboxPolicy(work, input.apiUrl, runnerState, sandboxOf(work))
+                        backend: session.sandbox,
+                        policy: agentStepSandboxPolicy(work, input.apiUrl, runnerState, session.sandbox)
                       },
                       // A write Step's Output waits for its push; the agent is done either way.
                       settled: heartbeatOf(work).pipe(
@@ -5558,7 +5569,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                     .pipe(
                       Effect.flatMap(outcome =>
                         agentStepRan(outcome, {
-                          sandbox: sandboxOf(work),
+                          sandbox: session.sandbox,
                           lacksLoginSecret: lacksLoginSecret(work.brief.harness, work.secrets)
                         })
                       ),
@@ -5900,17 +5911,22 @@ function startCanonicalHerdrRunnerCommand(input: {
                       permits,
                       work.resourceClass
                     )(
-                      Effect.suspend(() => {
-                        stepSandboxes.set(work.id, sandboxNow(work))
+                      Effect.suspend((): ReturnType<typeof runAgentStep> => {
+                        const refused = withoutSandbox(work)
 
-                        return sandboxOf(work) === 'vm' || room === undefined
+                        if (refused !== undefined)
+                          return Effect.as(
+                            Effect.logWarning('runner_step_without_sandbox', { workUnitId: work.id }),
+                            refused
+                          )
+
+                        return work.ranIn === 'vm' || sandboxNow(work) === 'vm' || room === undefined
                           ? runAgentStep(work)
                           : Effect.andThen(room.startsNone(work.id), runAgentStep(work))
                       })
                     )
                   )
                   .pipe(
-                    Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),
                     Effect.provide(Compression.layer),
                     Effect.provideContext(platform),
                     Effect.catchTag('CheckEnvironmentLost', givenBackWithoutEnvironment),

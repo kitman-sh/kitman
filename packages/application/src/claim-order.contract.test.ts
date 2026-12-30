@@ -396,6 +396,7 @@ const agentStep = (
     readonly sandbox?: 'docker'
     readonly choices?: NonNullable<ProgramStepLaunch['choices']>
     readonly cannotServe?: NonNullable<ProgramStepLaunch['cannotServe']>
+    readonly secrets?: readonly string[]
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -431,7 +432,8 @@ const agentStep = (
         ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
         ...(options.finishedWork === undefined ? undefined : { finishedWork: options.finishedWork }),
         ...(options.choices === undefined ? undefined : { choices: options.choices }),
-        ...(options.cannotServe === undefined ? undefined : { cannotServe: options.cannotServe })
+        ...(options.cannotServe === undefined ? undefined : { cannotServe: options.cannotServe }),
+        ...(options.secrets === undefined ? undefined : { secrets: options.secrets })
       },
       createdAt: now,
       updatedAt: now
@@ -468,6 +470,7 @@ const runner = (
     readonly projectPlatforms?: readonly ProjectPlatform[]
     readonly harnessesInSrt?: readonly string[]
     readonly appliesChanges?: boolean
+    readonly pushesFinishedWork?: boolean
     /** The Workspace's other Runner, as `secondRunner` adds it. */
     readonly second?: true
     readonly personalOwnerUserId?: string
@@ -494,7 +497,8 @@ const runner = (
     ...(overrides.projectPlatforms === undefined ? undefined : { projectPlatforms: overrides.projectPlatforms }),
     ...(overrides.harnessesInSrt === undefined ? undefined : { harnessesInSrt: overrides.harnessesInSrt }),
     ...(overrides.harnessProviders === undefined ? undefined : { harnessProviders: overrides.harnessProviders }),
-    ...(overrides.appliesChanges === undefined ? undefined : { appliesChanges: overrides.appliesChanges })
+    ...(overrides.appliesChanges === undefined ? undefined : { appliesChanges: overrides.appliesChanges }),
+    ...(overrides.pushesFinishedWork === undefined ? undefined : { pushesFinishedWork: overrides.pushesFinishedWork })
   }
 
   const measures = overrides.measures ?? true
@@ -2220,24 +2224,74 @@ contract('Claiming the oldest Run first', () => {
       })
     )
 
-    it.live('holds back and sizes an agent Step by the Harness it would launch, and one it carries on too', () =>
+    it.live(
+      'holds back and sizes an agent Step by the Harness it would launch, but none it has an Environment for',
+      () =>
+        Effect.gen(function* () {
+          const space = yield* run(workspace)
+
+          const step = (hours: number, harness: string) =>
+            run(Effect.flatMap(openRun(space, hoursAgo(hours)), runId => agentStep(space, runId, { harness })))
+
+          const onClaude = yield* step(3, 'claude')
+          const onPi = yield* step(2, 'pi')
+          const { answered } = runner(space, { harnesses: ['claude', 'pi'] })
+          const inEnvironments = { freeMemoryMib: 100, work: ['agents'] } as const
+
+          const next = (carriesOn: readonly string[] = []) =>
+            run(answered(createId(), false, { inEnvironments, carriesOn }))
+
+          const first = yield* next()
+          expect(first.work?.id).toBe(onPi)
+          expect(first.heldBack?.workUnitId).toBe(onClaude)
+          expect((yield* next()).work).toBeUndefined()
+
+          const carriedOn = yield* next([onClaude])
+          expect(carriedOn.work?.id).toBe(onClaude)
+          expect(carriedOn.heldBack).toBeUndefined()
+        })
+    )
+
+    it.live('carries on a parked Step while an earlier one is held back', () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)
 
-        const step = (hours: number, harness: string) =>
-          run(Effect.flatMap(openRun(space, hoursAgo(hours)), runId => agentStep(space, runId, { harness })))
+        const step = (hours: number) =>
+          run(Effect.flatMap(openRun(space, hoursAgo(hours)), runId => agentStep(space, runId, { harness: 'claude' })))
 
-        const onClaude = yield* step(3, 'claude')
-        const onPi = yield* step(2, 'pi')
-        const { answered } = runner(space, { harnesses: ['claude', 'pi'] })
+        const waiting = yield* step(3)
+        const parked = yield* step(2)
+        const { answered } = runner(space, { harnesses: ['claude'] })
         const inEnvironments = { freeMemoryMib: 100, work: ['agents'] } as const
+        const answer = yield* run(answered(createId(), false, { inEnvironments, carriesOn: [parked] }))
 
-        const next = () => run(answered(createId(), false, { inEnvironments, carriesOn: [onClaude] }))
+        expect(answer.work?.id).toBe(parked)
+        expect(answer.heldBack?.workUnitId).toBe(waiting)
+      })
+    )
 
-        const first = yield* next()
-        expect(first.work?.id).toBe(onPi)
-        expect(first.heldBack?.workUnitId).toBe(onClaude)
+    it.live('holds back no Claude Code Step on a subscription login, and none whose work is finished', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+
+        const step = (hours: number, options: Parameters<typeof agentStep>[2]) =>
+          run(
+            Effect.flatMap(openRun(space, hoursAgo(hours)), runId =>
+              agentStep(space, runId, { harness: 'claude', ...options })
+            )
+          )
+
+        const onSubscription = yield* step(3, { secrets: ['CLAUDE_CODE_OAUTH_TOKEN'] })
+        const finished = yield* step(2, { finishedWork: true })
+        const onKey = yield* step(1, { secrets: ['API_TOKEN'] })
+        const { answered } = runner(space, { harnesses: ['claude'], pushesFinishedWork: true })
+        const inEnvironments = { freeMemoryMib: 100, work: ['agents'] } as const
+        const next = () => run(answered(createId(), false, { inEnvironments, withoutAgents: true }))
+
+        expect((yield* next()).work?.id).toBe(onSubscription)
+        expect((yield* next()).work?.id).toBe(finished)
         expect((yield* next()).work).toBeUndefined()
+        expect((yield* run(answered(createId(), false, { inEnvironments }))).heldBack?.workUnitId).toBe(onKey)
       })
     )
 

@@ -2,11 +2,7 @@ import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 
-/**
- * The owner's Claude subscription token, from `claude setup-token`. Anthropic's terms let nobody but Claude Code use it,
- * so only a Claude Code Step gets it, unchanged; Kitman never swaps, copies or renews it.
- */
-export const claudeSubscriptionVariable = 'CLAUDE_CODE_OAUTH_TOKEN'
+export { claudeSubscriptionVariable } from '@kitman/core/execution-backend'
 
 /** The Runner's key for Claude Code, which a Step in an Environment holds only as a reference. */
 export const claudeKeyVariable = 'ANTHROPIC_API_KEY'

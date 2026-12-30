@@ -51,7 +51,7 @@ const unsupportedIn = { host: [], srt: harnessesUnsupportedInSrt, docker: harnes
 
 const notOffered = (harness: DetectedHarnessId, sandbox: RunnerExecutionBackend | undefined) => {
   if (sandbox === 'vm')
-    return `${harness} cannot run in vm yet, and this machine has no other sandbox for it; give it srt or docker to offer it`
+    return `${harness} cannot run in vm ${harnessRunsInVm(harness) ? 'now' : 'yet'}, and this machine has no other sandbox for it; give it srt or docker to offer it`
 
   return sandbox === 'srt' && !harnessesUnsupportedInDocker.includes(harness)
     ? `${harness} cannot run in srt yet; set the Runner's sandbox to docker or host to offer it`
@@ -66,9 +66,7 @@ const launchableHarnesses = ({ harnesses: detected, agentSandbox, agentsInVm = f
   const refused = detected.harnesses.filter(harness => {
     if (inVm.includes(harness) || agentSandbox === undefined) return false
 
-    return agentSandbox === 'vm'
-      ? !harnessRunsInVm(harness)
-      : unsupportedIn[agentSandbox].some(unsupported => unsupported === harness)
+    return agentSandbox === 'vm' || unsupportedIn[agentSandbox].some(unsupported => unsupported === harness)
   })
 
   return {

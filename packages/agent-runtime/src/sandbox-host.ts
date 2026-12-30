@@ -110,15 +110,16 @@ export const alwaysInSrt = (
 ) => platform === 'darwin' && projectPlatform === 'macos'
 
 /** Where an agent Step runs: as its project needs, else as its Agent requires, else as the Runner is set. */
-export const stepSandbox = (
+export const stepSandbox = <Setting extends RunnerExecutionBackend | undefined>(
   work: { readonly projectPlatform?: ProjectPlatform; readonly sandbox?: 'docker' },
-  setting: RunnerExecutionBackend,
+  setting: Setting,
   platform?: NodeJS.Platform
-): RunnerExecutionBackend => (alwaysInSrt(work.projectPlatform, platform) ? 'srt' : (work.sandbox ?? setting))
+): Setting | 'srt' | 'docker' => (alwaysInSrt(work.projectPlatform, platform) ? 'srt' : (work.sandbox ?? setting))
 
 /**
  * What a Runner runs a Step in that requires no sandbox itself: `vm` where its agents run `inVm` and the Step's can,
- * else its other sandbox. A subscription login never leaves its Runner's hands for Egress, so no Step on one is in `vm`.
+ * else its other sandbox, undefined where that is `vm` itself for want of another. A subscription login never leaves its
+ * Runner's hands for Egress, so no Step on one is in `vm`.
  */
 export const agentSandbox = (
   {
@@ -126,8 +127,11 @@ export const agentSandbox = (
     secrets = {}
   }: { readonly brief: { readonly harness: string }; readonly secrets?: Readonly<Record<string, string>> },
   { inVm, otherwise }: { readonly inVm: boolean; readonly otherwise: RunnerExecutionBackend }
-): RunnerExecutionBackend =>
-  inVm && harnessRunsInVm(brief.harness) && !(claudeSubscriptionVariable in secrets) ? 'vm' : otherwise
+): RunnerExecutionBackend | undefined => {
+  if (inVm && harnessRunsInVm(brief.harness) && !(claudeSubscriptionVariable in secrets)) return 'vm'
+
+  return otherwise === 'vm' ? undefined : otherwise
+}
 
 /** Whether this machine starts VMs: `untested` until the Runner's start tries one, `no_engine` with nothing to try it on. */
 export type KvmReadiness = 'ready' | 'broken' | 'no_engine' | 'untested'

@@ -2743,7 +2743,8 @@ export const RunnerServiceLive = Layer.effect(
           ...(claimed.launch.applyChange === undefined || attempt.checkout !== 'write'
             ? undefined
             : { applyChange: claimed.launch.applyChange }),
-          ...(claimed.launch.finishedWork === true ? { finishedWork: true as const } : undefined)
+          ...(claimed.launch.finishedWork === true ? { finishedWork: true as const } : undefined),
+          ...(claimed.launch.ranIn === undefined ? undefined : { ranIn: claimed.launch.ranIn })
         } satisfies AgentStepWorkUnit
       })
 

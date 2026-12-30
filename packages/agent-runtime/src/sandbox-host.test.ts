@@ -138,6 +138,16 @@ describe('where a Runner whose agents run in vm runs a Step', () => {
     expect(agentSandbox(step('claude'), { inVm: false, otherwise: 'srt' })).toBe('srt')
   })
 
+  it('is nothing for what cannot run in vm where the machine has no other sandbox', () => {
+    const secrets = { CLAUDE_CODE_OAUTH_TOKEN: 'token' }
+
+    expect(agentSandbox(step('claude'), { inVm: true, otherwise: 'vm' })).toBe('vm')
+    expect(agentSandbox(step('claude'), { inVm: false, otherwise: 'vm' })).toBeUndefined()
+    expect(agentSandbox(step('claude', secrets), { inVm: true, otherwise: 'vm' })).toBeUndefined()
+    expect(agentSandbox(step('pi'), { inVm: true, otherwise: 'vm' })).toBeUndefined()
+    expect(stepSandbox({ sandbox: 'docker' }, undefined, 'linux')).toBe('docker')
+  })
+
   it('stays docker for an Agent that requires it', () => {
     expect(stepSandbox({ sandbox: 'docker' }, 'vm', 'linux')).toBe('docker')
   })

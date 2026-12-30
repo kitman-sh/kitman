@@ -233,6 +233,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   applyChange: Schema.optionalKey(ResolvedChange),
   /** Its work is finished and held at its checkpoint, as the forge refused the push: the Runner pushes it and runs no agent. */
   finishedWork: Schema.optionalKey(Schema.Literal(true)),
+  /** What this attempt ran in before it was given back, such as to wait for an answer. */
+  ranIn: Schema.optionalKey(RunnerExecutionBackend),
   /** What a Step that ran before is told when it carries on: its Question's answer and steers sent while it was away. */
   resumeNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The last Transcript entry the attempt holds; a Step that ran before writes after it. */

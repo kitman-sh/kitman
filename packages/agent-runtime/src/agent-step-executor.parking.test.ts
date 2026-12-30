@@ -2,7 +2,7 @@ import type { AgentStepWorkUnit } from '@kitman/core'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
-import type { AgentStepRun, StepCheckpoints, StepSession } from './agent-step-executor'
+import type { AgentStepRun, PlacedSession, StepCheckpoints, StepSession } from './agent-step-executor'
 import {
   agentStepExecutor,
   askCall,
@@ -96,11 +96,12 @@ const kept = (checkout: ParkedStep['checkout'], discarded: string[]): ParkedStep
 const answered = Effect.fnUntraced(function* (
   origin: string,
   parkedStep: ParkedStep | undefined,
-  overrides: Partial<AgentStepWorkUnit> = {}
+  overrides: Partial<AgentStepWorkUnit> = {},
+  sandbox: 'srt' | 'vm' = 'vm'
 ) {
   const fs = yield* FileSystem.FileSystem
   const asked: string[] = []
-  let session: StepSession | undefined
+  let session: PlacedSession | undefined
   let files: readonly string[] = []
 
   const runAgent: AgentStepRun = (_work, worktree, given) =>
@@ -113,7 +114,7 @@ const answered = Effect.fnUntraced(function* (
 
   const outcome = yield* agentStepExecutor({
     ...(yield* directories),
-    sandbox: 'vm',
+    sandbox,
     parkedStep: attemptId =>
       Effect.sync(() => {
         asked.push(attemptId)
@@ -157,6 +158,45 @@ describe.concurrent('a Step in an Environment that waits on a person', () => {
       expect(session).toMatchObject({ id: 'session-1', parkedIn: { environment: 'environment-1' }, notes: [answer] })
       expect(session?.transcript).toContain('session-1.jsonl')
       expect(files).not.toContain('LATER.md')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('carries on in its Environment though its Runner runs new Steps in another sandbox now', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      const revision = (yield* runCommand('git', ['-C', origin, 'rev-parse', 'HEAD'])).trim()
+      const discarded: string[] = []
+      const parkedStep = kept({ revision, tree: yield* treeAt(origin) }, discarded)
+
+      const { outcome, session } = yield* answered(origin, parkedStep, { ranIn: 'vm' }, 'srt')
+
+      expect(outcome).toMatchObject({ status: 'completed' })
+      expect(discarded).toEqual([])
+      expect(session).toMatchObject({ id: 'session-1', sandbox: 'vm', parkedIn: { environment: 'environment-1' } })
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('starts over in the sandbox of new Steps, and its Environment is deleted, when it cannot carry on', () =>
+    Effect.gen(function* () {
+      const origin = yield* forge
+      const revision = (yield* runCommand('git', ['-C', origin, 'rev-parse', 'HEAD'])).trim()
+      const discarded: string[] = []
+      const parkedStep = kept({ revision, tree: 'another tree' }, discarded)
+
+      const { session } = yield* answered(origin, parkedStep, { ranIn: 'vm' }, 'srt')
+
+      expect(discarded).toHaveLength(1)
+      expect(session).toMatchObject({ sandbox: 'srt' })
+      expect(session).not.toHaveProperty('parkedIn')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('is not looked for in an Environment when it ran in none', () =>
+    Effect.gen(function* () {
+      const { session, asked } = yield* answered(yield* forge, undefined, { ranIn: 'srt' }, 'srt')
+
+      expect(asked).toEqual([])
+      expect(session).toMatchObject({ sandbox: 'srt' })
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 

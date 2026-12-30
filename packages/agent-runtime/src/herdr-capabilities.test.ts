@@ -63,6 +63,19 @@ describe('herdr Runner capabilities', () => {
     })
   })
 
+  test('offer no Harness while a machine that has no other sandbox starts no VMs', () => {
+    const detected = { harnesses: ['pi' as const, 'claude' as const], unavailable: [] }
+
+    expect(herdrRunnerCapabilities({ harnesses: detected, agentSandbox: 'vm', agentsInVm: false })).toMatchObject({
+      harnesses: [],
+      harnessUnavailable: [
+        { harness: 'pi', missing: [expect.stringContaining('cannot run in vm yet')] },
+        { harness: 'claude', missing: [expect.stringContaining('cannot run in vm now')] }
+      ],
+      runs: { stepKinds: [] }
+    })
+  })
+
   test('report the platforms whose projects the Runner runs', () => {
     expect(herdrRunnerCapabilities({ harnesses: pi, projectPlatforms: ['macos', 'linux'] }).projectPlatforms).toEqual([
       'macos',

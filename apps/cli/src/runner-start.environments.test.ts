@@ -17,6 +17,7 @@ import type { KitWorkUnit } from '@kitman/agent-runtime/program-process'
 import { verificationExecutor } from '@kitman/agent-runtime/verification-executor'
 import { RunnerCapabilities, type RunnerProblemReport, type RunnerVmWork, type WorkUnit } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
+import * as ConfigProvider from 'effect/ConfigProvider'
 import * as DateTime from 'effect/DateTime'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -341,6 +342,147 @@ describe('a Runner set to vm, whose machine starts VMs', () => {
       runs: Schema.Struct({ sandboxBackends: Backends })
     })
   })
+})
+
+describe('a personal Runner of a machine that starts VMs and has neither srt nor docker', () => {
+  const Beat = Schema.Struct({
+    problems: Schema.Array(Schema.Struct({ code: Schema.String })),
+    appliedSettings: Schema.Struct({ sandbox: Schema.String }),
+    capabilities: Schema.Struct({
+      harnesses: Schema.Array(Schema.String),
+      runs: Schema.Struct({ stepKinds: Schema.Array(Schema.String) })
+    })
+  })
+
+  /** Starts one with Pi and Claude Code installed. */
+  const starting = Effect.fnUntraced(function* (
+    home: string,
+    kitman: ReturnType<typeof fakeKitman>,
+    open: (typeof OpenRunnerRpc)['Service'],
+    kvm: () => KvmAccess = () => ({ kind: 'open' })
+  ) {
+    yield* stubCommands(home)
+
+    for (const harness of ['pi', 'claude']) yield* writeText(`${home}/bin/${harness}`, '#!/bin/sh\n', { mode: 0o755 })
+    yield* storeRunnerCredential
+    const here = yield* engineRunningHere()
+
+    const runner = yield* Effect.forkChild(
+      start(kitman.fetch, open, () => Effect.succeed(false)).pipe(
+        onCore(makeFakeHerdrCore()),
+        Effect.provideService(OpenRunnerEngine, () => Effect.succeed(here.engine)),
+        Effect.provideService(RunnerHostPressureReader, idleHost),
+        Effect.provideService(RunnerEgressProblem, () => Effect.undefined),
+        Effect.provideService(EnvironmentImageRelease, environmentImage),
+        Effect.provideService(RunnerKvmDevice, Effect.succeed({ open: Effect.sync(kvm) })),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord({
+            HOME: home,
+            XDG_CONFIG_HOME: home,
+            PATH: `${home}/bin`,
+            ANTHROPIC_API_KEY: 'fake-key',
+            KITMAN_RUNNER_ALLOW_FULL_ACCESS: '1'
+          })
+        )
+      )
+    )
+
+    return { runner, engine: here.engine }
+  })
+
+  it.effect('offers Claude Code alone once it is changed from host to vm, and nothing once KVM is lost', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        let sandbox: 'host' | 'vm' = 'host'
+        let kvm: KvmAccess = { kind: 'open' }
+        const kitman = fakeKitman(withSettings(() => ({ sandbox, checkSandbox: 'vm' })))
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const { runner } = yield* starting(home, kitman, rpc.open, () => kvm)
+
+        const beatOf = (applied: string, harnesses: string) =>
+          Effect.gen(function* () {
+            for (let seconds = 0; seconds < 300; seconds += 1) {
+              yield* settle
+              const beat = kitman.calls.findLast(({ body }) => Schema.is(Beat)(body))?.body
+
+              if (
+                Schema.is(Beat)(beat) &&
+                beat.appliedSettings.sandbox === applied &&
+                beat.capabilities.harnesses.join() === harnesses
+              )
+                return beat
+              yield* TestClock.adjust('1 second')
+            }
+
+            return yield* Effect.die(`no heartbeat said ${applied} with ${harnesses}`)
+          })
+
+        yield* beatOf('host', 'pi,claude')
+        sandbox = 'vm'
+        const inVm = yield* beatOf('vm', 'claude')
+        expect(inVm.problems.map(({ code }) => code)).not.toContain('sandbox_missing')
+
+        kvm = { kind: 'missing' }
+        const broken = yield* beatOf('vm', '')
+        expect(broken.capabilities.runs.stepKinds).toEqual([])
+        expect(broken.problems.map(({ code }) => code)).toEqual(expect.arrayContaining(['sandbox_missing', 'no_kvm']))
+
+        kvm = { kind: 'open' }
+        yield* beatOf('vm', 'claude')
+        sandbox = 'host'
+        yield* beatOf('host', 'pi,claude')
+        yield* Fiber.interrupt(runner)
+      })
+    )
+  )
+
+  it.live('refuses a Claude Code Step on a subscription login by name, and starts no Environment for it', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const rpc = yield* fakeRunnerRpc({
+          ...agentStep,
+          brief: { ...agentStep.brief, harness: 'claude' },
+          secrets: { CLAUDE_CODE_OAUTH_TOKEN: 'fake-login' }
+        })
+
+        const { runner, engine } = yield* starting(home, fakeKitman(withSettings(() => ({ sandbox: 'vm' }))), rpc.open)
+
+        const { outcome } = yield* rpc.completed
+
+        expect(outcome).toMatchObject({
+          status: 'failed',
+          failureSummary: expect.stringContaining('CLAUDE_CODE_OAUTH_TOKEN is a Claude subscription login'),
+          harnessStarted: false
+        })
+        expect((yield* engine.list({})).filter(({ work: { kind } }) => kind === 'agent')).toEqual([])
+        yield* Fiber.interrupt(runner)
+      })
+    )
+  )
+
+  it.live('gives back a Step it has no sandbox for as if it had not claimed it', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const rpc = yield* fakeRunnerRpc(agentStep)
+        const released = yield* Deferred.make<unknown>()
+
+        const { runner } = yield* starting(home, fakeKitman(withSettings(() => ({ sandbox: 'vm' }))), () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            release: input => Effect.asVoid(Deferred.succeed(released, input))
+          }))
+        )
+
+        expect(yield* Deferred.await(released)).toMatchObject({
+          workUnitId: 'attempt-1',
+          unstarted: true,
+          crashed: { reason: 'This Runner has no sandbox for pi now.' }
+        })
+        yield* Fiber.interrupt(runner)
+      })
+    )
+  )
 })
 
 describe('a shared Runner set to vm, on a machine without srt and docker', () => {

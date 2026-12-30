@@ -1372,6 +1372,9 @@ export type StepSession = {
   readonly parkedIn?: ParkedStep
 }
 
+/** A session with what its attempt runs in, whatever its Runner runs new Steps in meanwhile. */
+export type PlacedSession = StepSession & { readonly sandbox: RunnerExecutionBackend }
+
 const signingOff = (signOff: boolean) => (signOff ? ['--signoff'] : [])
 
 /**
@@ -2211,7 +2214,7 @@ const stepSince = (work: AgentStepWorkUnit): BundledSince => ({
 export type AgentStepRun = (
   work: AgentStepWorkUnit & WithPrivateHosts,
   worktree: string,
-  session: StepSession,
+  session: PlacedSession,
   /** Records a steer the agent was given in the Step's Transcript. */
   steered: (note: { readonly messageId: string; readonly text: string }) => Effect.Effect<void>,
   /** Records in the Step's Transcript a request its proxy refused for carrying a Secret reference. */
@@ -2244,7 +2247,7 @@ type AgentStepExecutorInput = {
   readonly runAgent: AgentStepRun
   readonly heartbeat: (work: AgentStepWorkUnit) => Effect.Effect<WorkUnitHeartbeatResult, Error>
   /** Tells Kitman, under the Step's lease, that its Harness started. */
-  readonly harnessStarted?: (work: AgentStepWorkUnit) => Effect.Effect<void, Error>
+  readonly harnessStarted?: (work: AgentStepWorkUnit, ranIn: RunnerExecutionBackend) => Effect.Effect<void, Error>
   readonly checkpoints?: StepCheckpoints
   /** Resumes the Environment an earlier attempt was parked in; with it, a Step in `vm` is parked without a checkpoint. */
   readonly parkedStep?: (attemptId: string) => Effect.Effect<ParkedStep | undefined, Error, Scope.Scope>
@@ -2255,7 +2258,10 @@ type AgentStepExecutorInput = {
   ) => Effect.Effect<void, Error>
   /** Where the Harness keeps its sessions; the Runner's home directory by default. */
   readonly home?: string
-  /** What runs a Step that requires no SandboxBackend of its own, read as each Step starts. */
+  /**
+   * What runs a Step that requires no SandboxBackend of its own, read as each Step starts. One that carries on in the
+   * Environment it was parked in stays in `vm`.
+   */
   readonly sandbox?: RunnerExecutionBackend | ((work: AgentStepWorkUnit) => RunnerExecutionBackend)
   readonly checkpointEvery?: Duration.Input
   /**
@@ -2293,7 +2299,11 @@ type AgentStepExecutorInput = {
    * Watches for commands the attempt's agent started, given its Harness's own daemons; without it, an agent that waits
    * for one looks hung.
    */
-  readonly watchCommands?: (work: AgentStepWorkUnit, harnessDaemons: readonly string[]) => AgentCommandWatch
+  readonly watchCommands?: (
+    work: AgentStepWorkUnit,
+    harnessDaemons: readonly string[],
+    sandbox: RunnerExecutionBackend
+  ) => AgentCommandWatch
 }
 
 export type SessionFiles = {
@@ -2597,19 +2607,15 @@ const carriedOnIn = (
   parked: ParkedStep,
   {
     adapter,
-    backend,
     configDir,
     worktree
   }: {
     readonly adapter: HarnessAdapter
-    readonly backend: RunnerExecutionBackend
     readonly configDir: string
     readonly worktree: string
   }
 ) =>
   Effect.gen(function* () {
-    if (backend !== 'vm') return yield* Effect.as(parked.discard(`its Step now runs in ${backend}`), undefined)
-
     const tree = (yield* isCheckout(worktree)) ? yield* checkoutTree(worktree) : undefined
 
     // The agent's change is brought back as a change to these files.
@@ -2667,7 +2673,9 @@ const stepAttempt =
 
       // Before anything is prepared for the Step, as an Engine that is away gives it back.
       const parkedBefore =
-        input.parkedStep !== undefined && sandboxOf(work) === 'vm' ? yield* input.parkedStep(work.id) : undefined
+        input.parkedStep !== undefined && (work.ranIn === 'vm' || sandboxOf(work) === 'vm')
+          ? yield* input.parkedStep(work.id)
+          : undefined
 
       const restored =
         repoBinding === undefined || saved === undefined
@@ -2786,8 +2794,6 @@ const stepAttempt =
           ? []
           : [heldConstraintsNote(hosted.constraints.file, holding.held)]
 
-      const backend = sandboxOf(agentWork)
-
       const configDir = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-harness-' }).pipe(
         Effect.orDie
       )
@@ -2795,7 +2801,9 @@ const stepAttempt =
       const parkedIn =
         parkedBefore === undefined || adapter === undefined
           ? undefined
-          : yield* carriedOnIn(parkedBefore, { adapter, backend, configDir, worktree })
+          : yield* carriedOnIn(parkedBefore, { adapter, configDir, worktree })
+
+      const backend = parkedIn === undefined ? sandboxOf(agentWork) : 'vm'
 
       // An agent that carries on where it was has had the notes of its workspace.
       const notes = [
@@ -2833,8 +2841,9 @@ const stepAttempt =
 
       let isParking = false
 
-      const session: StepSession = {
+      const session: PlacedSession = {
         id: transcript?.id ?? (yield* newSessionId),
+        sandbox: backend,
         ...(transcript === undefined ? undefined : { transcript: transcript.path }),
         workspaceRestored: restored !== undefined,
         configDir,
@@ -3093,7 +3102,7 @@ const stepAttempt =
               yield* relay.read(source)
             })
 
-      const commandRunning = input.watchCommands?.(work, adapter?.daemons ?? [])
+      const commandRunning = input.watchCommands?.(work, adapter?.daemons ?? [], backend)
       let harnessRemembered = false
 
       // Looked at while what the Harness started before the agent's first tool call still runs: it may exit and start again.
@@ -3319,7 +3328,7 @@ const stepAttempt =
               ? Effect.void
               : Effect.asVoid(
                   Effect.forkIn(
-                    input.harnessStarted(work).pipe(
+                    input.harnessStarted(work, backend).pipe(
                       Effect.retry({ times: 3, schedule: Schedule.exponential('1 second') }),
                       Effect.catch(error => Effect.logWarning('runner_harness_started_report_failed', error.message))
                     ),
