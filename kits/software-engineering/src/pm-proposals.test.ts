@@ -189,6 +189,23 @@ describe('pm shaping its Vision', () => {
     expect(line('measure-late')).toContain('Kitman should have recorded one')
   })
 
+  it('says what a catalog measure counts, and the fact that makes one without a value overdue', async () => {
+    const counts = "Open Bug Tasks in this Vision's visible Missions (ignores window)."
+    const overdueReason = 'Kitman handled a change or Schedule fire for this measure, but recorded no value.'
+
+    const prompt = await promptOf({
+      ...groundsOf(),
+      measures: [{ ...measure, id: 'measure-late', values: [], counts, noValue: 'overdue', overdueReason }]
+    })
+
+    expect(prompt.split('\n').find(text => text.includes('(measure-late)'))).toMatch(
+      new RegExp(
+        `newest values none, and it is overdue: ${RegExp.escape(overdueReason)} It counts: ${RegExp.escape(counts)}$`,
+        'u'
+      )
+    )
+  })
+
   it("says what the Vision's record holds, for the agent to choose what to read", async () => {
     const prompt = await promptOf({
       ...groundsOf(),

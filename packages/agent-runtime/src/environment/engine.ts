@@ -78,6 +78,9 @@ export type EnvironmentMount = { readonly source: string; readonly target: Envir
 /** The hosts an Environment may connect to, through Egress, and those it may not, which win. */
 export type EnvironmentNetwork = Pick<EnvironmentPolicy, 'allowed' | 'privateHosts' | 'blocked'>
 
+/** With it an Environment reaches nothing. */
+export const noNetwork: EnvironmentNetwork = { allowed: [], blocked: [] }
+
 export type EnvironmentSpec = {
   /** The Runner whose Environment it is. */
   readonly runnerId: string
@@ -247,7 +250,7 @@ export type EngineValue = {
   readonly trust: (environment: string, certificate: string) => Effect.Effect<void, EngineError>
   /** Saves everything running in an Environment and gives its memory and processors back. */
   readonly pause: (environment: string) => Effect.Effect<void, EngineError>
-  /** Carries on a paused Environment where it was. */
+  /** Carries on a paused Environment where it was, with its clock set to now. */
   readonly resume: (environment: string) => Effect.Effect<void, EngineError>
   /** Deletes an Environment and all in it, whatever its state; one already gone is no error. */
   readonly remove: (environment: string) => Effect.Effect<void, EngineUnavailable | EngineRefused>
