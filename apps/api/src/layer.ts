@@ -39,6 +39,7 @@ import {
   MeasureSchedulesLive,
   TranscriptStoreLive,
   ReleaseTriggersLive,
+  BranchSyncsLive,
   ReleaseRecordsLive,
   DeliveryTargetsLive,
   WebAppUrl
@@ -342,9 +343,7 @@ const RegistryConnectionStoreAppLive = RegistryConnectionStoreLive.pipe(
 
 const OwnersAppLive = OwnersLive.pipe(Layer.provide(Layer.merge(ApplicationDbLive, SecretKeyringLive)))
 
-const TranscriptStoreAppLive = TranscriptStoreLive.pipe(
-  Layer.provide(Layer.merge(ApplicationDbLive, SecretStoreAppLive))
-)
+const TranscriptStoreAppLive = TranscriptStoreLive.pipe(Layer.provide(Layer.merge(NotifyingDbLive, SecretStoreAppLive)))
 
 const PersonErasureAppLive = PersonErasureLive.pipe(
   Layer.provide(Layer.mergeAll(BetterAuthLive, TranscriptStoreAppLive, TasksAppLive))
@@ -459,6 +458,8 @@ const HostEffectsAppLive = HostEffectsLive.pipe(
   )
 )
 
+const BranchSyncsAppLive = BranchSyncsLive.pipe(Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive)))
+
 const ReleaseRecordsAppLive = ReleaseRecordsLive.pipe(
   Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive, ReleaseHistoriesAppLive))
 )
@@ -478,6 +479,7 @@ const RunnerServiceAppLive = RunnerServiceLive.pipe(
   Layer.provide(
     Layer.mergeAll(
       InfraLive,
+      RegistryConnectionStoreAppLive,
       TasksAppLive,
       WorkspaceAccessAppLive,
       RunServiceAppLive,
@@ -614,6 +616,7 @@ const AppServices = Layer.mergeAll(
   WorkspaceAccessAppLive,
   TranscriptStoreAppLive,
   ReleaseTriggersLive.pipe(Layer.provide(ApplicationDbLive)),
+  BranchSyncsAppLive,
   ReleaseRecordsAppLive,
   MissionReleasesLive.pipe(Layer.provide(NotifyingDbLive)),
   DeliveryTargetsLive.pipe(Layer.provide(ApplicationDbLive)),

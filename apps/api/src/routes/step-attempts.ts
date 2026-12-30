@@ -4,6 +4,9 @@ import * as Schema from 'effect/Schema'
 import { isWholeNumber, Numeric, standard, standardResponse } from '@kitman/core/schema'
 import {
   CheckTestFailuresResult,
+  NetworkHostRequest,
+  NetworkHostRequested,
+  networkHostRefused,
   Question,
   RunFilePartUrl,
   RunFileRecord,
@@ -69,6 +72,7 @@ const service = Effect.gen(function* () {
     runner.submitStepOutput === undefined ||
     runner.recordStepSessionUpdate === undefined ||
     runner.askFromStep === undefined ||
+    runner.requestNetworkHostFromStep === undefined ||
     runner.stepQuestion === undefined ||
     runner.stepRunFiles === undefined ||
     runner.stepFailedChecks === undefined ||
@@ -83,6 +87,7 @@ const service = Effect.gen(function* () {
     submitStepOutput: runner.submitStepOutput,
     recordStepSessionUpdate: runner.recordStepSessionUpdate,
     askFromStep: runner.askFromStep,
+    requestNetworkHostFromStep: runner.requestNetworkHostFromStep,
     stepQuestion: runner.stepQuestion,
     stepRunFiles: runner.stepRunFiles,
     stepFailedChecks: runner.stepFailedChecks,
@@ -230,6 +235,27 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
         })
       ),
       response: { 200: standardResponse(Question) }
+    }
+  )
+  .post(
+    '/network-hosts',
+    ({ params, body, request, ...context }) => {
+      const { run } = parseStepAttemptRouteContext(routeContextCandidates(context).run)
+
+      return run(
+        Effect.gen(function* () {
+          const credential = yield* requiredCredential(request.headers)
+
+          return yield* (yield* service).requestNetworkHostFromStep(params.stepAttemptId, credential, body)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ stepAttemptId: Schema.String })),
+      body: standard(NetworkHostRequest, {
+        refused: `${networkHostRefused}. Give a \`reason\` too, of at most 1000 characters`
+      }),
+      response: { 200: standardResponse(NetworkHostRequested) }
     }
   )
   .get(

@@ -1,3 +1,4 @@
+import type { PushedImage } from '@kitman/core'
 import type { EnvironmentLoss } from '@kitman/core/runner-environment'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
@@ -77,6 +78,9 @@ export type EnvironmentMount = { readonly source: string; readonly target: Envir
 /** The hosts an Environment may connect to, through Egress, and those it may not, which win. */
 export type EnvironmentNetwork = Pick<EnvironmentPolicy, 'allowed' | 'privateHosts' | 'blocked'>
 
+/** With it an Environment reaches nothing. */
+export const noNetwork: EnvironmentNetwork = { allowed: [], blocked: [] }
+
 export type EnvironmentSpec = {
   /** The Runner whose Environment it is. */
   readonly runnerId: string
@@ -100,6 +104,8 @@ export type Environment = {
   readonly runnerId: string
   readonly work: EnvironmentWork
   readonly state: EnvironmentState
+  /** The memory its VM is given; left out when the Engine has yet to say. */
+  readonly memoryMib?: number
   /** Left out when it has none. */
   readonly mounts?: readonly EnvironmentMount[]
 }
@@ -133,6 +139,8 @@ export type CommandExit = {
   readonly exitCode: number
   /** The signal that ended it, such as `SIGKILL`. */
   readonly signal?: string
+  /** It failed, and while it ran the kernel ended a process because the whole VM had no memory left. */
+  readonly outOfMemory?: true
 }
 
 /** A command that was started with a note. */
@@ -239,13 +247,14 @@ export type EngineValue = {
   readonly start: (environment: string) => Effect.Effect<void, EngineError>
   /**
    * Has the programs of a running Environment, and its Docker's registry client, accept what the authority with
-   * `certificate`, in PEM, signed. A program needs `certificateVariables` too when it does not read the system store.
+   * `certificate`, in PEM, signed. A program needs `certificateVariables` too when it does not read the system store, and
+   * a step of a Docker build the secret `kitman_ca`, which its image's buildx offers from then on.
    * For before any work starts: Docker starts again in one made by `restore`, and its containers run on.
    */
   readonly trust: (environment: string, certificate: string) => Effect.Effect<void, EngineError>
   /** Saves everything running in an Environment and gives its memory and processors back. */
   readonly pause: (environment: string) => Effect.Effect<void, EngineError>
-  /** Carries on a paused Environment where it was. */
+  /** Carries on a paused Environment where it was, with its clock set to now. */
   readonly resume: (environment: string) => Effect.Effect<void, EngineError>
   /** Deletes an Environment and all in it, whatever its state; one already gone is no error. */
   readonly remove: (environment: string) => Effect.Effect<void, EngineUnavailable | EngineRefused>
@@ -300,6 +309,8 @@ export type EngineValue = {
   readonly setSecrets: (environment: string, secrets: EnvironmentSecrets) => Effect.Effect<void, EngineError>
   /** What Egress refused an Environment because of a Secret, since its VM started or Egress did. */
   readonly secretRefusals: (environment: string) => Effect.Effect<readonly EnvironmentSecretRefusal[], EngineError>
+  /** The images an Environment pushed with a reference of their repository, since its VM started or Egress did. */
+  readonly pushedImages: (environment: string) => Effect.Effect<readonly PushedImage[], EngineError>
   /** The hosts Egress refused an Environment since its VM last started or resumed, once each. */
   readonly refusedHosts: (environment: string) => Effect.Effect<readonly RefusedHost[], EngineError>
   /** The version of the Engine that answers. */

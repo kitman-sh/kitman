@@ -4,10 +4,11 @@ import { Engine, GiB } from '@kitman/agent-runtime/environment/engine'
 import { engineProgram } from '@kitman/agent-runtime/environment/engine-files'
 import { pinnedEngine } from '@kitman/agent-runtime/environment/engine-release'
 import { EngineUnderTest, readCommandOutput } from '@kitman/agent-runtime/environment/engine-suite.test-support'
+import { herdrCoreProgram } from '@kitman/agent-runtime/environment/herdr-core-program'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { CliError } from './errors'
-import { herdrCoreProgram, ownHerdrCore } from './own-herdr-core.test-support'
+import { ownHerdrCore } from './own-herdr-core.test-support'
 import { EngineFilesUnderTest, images, obstacle, realEngineTests } from './environments.test-support'
 
 const terminalObstacle =

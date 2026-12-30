@@ -321,13 +321,15 @@ function githubAppJwt(appId: string, privateKey: string, nowMillis: number) {
   return `${unsigned}.${rsaSha256Signature(privateKey, unsigned)}`
 }
 
-/** One repository, and what a token may do to its contents. */
+/** One repository, and what a token may do there. */
 export type RepositoryAccess = {
   readonly owner: string
   readonly name: string
   readonly contents: 'read' | 'write'
   /** It may also change workflow files, where the installation has that permission. */
   readonly workflows?: boolean
+  /** What else it may do, as GitHub names each permission; none is made for an installation that lacks one. */
+  readonly also?: Readonly<Record<string, 'read' | 'write'>>
 }
 
 export type ProviderAccess = { readonly token: string; readonly scopes: readonly string[] | undefined }
@@ -369,7 +371,8 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
       value.installationId,
       fullName,
       repository?.contents,
-      repository?.workflows
+      repository?.workflows,
+      ...Object.entries(repository?.also ?? {}).flat()
     ].join('\n')
 
     const kept = installationTokens.get(key)
@@ -391,19 +394,28 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
       }
     )
 
-    const minted = (more: JsonObject = {}) =>
+    const minted = (more: NonNullable<RepositoryAccess['also']> = {}) =>
       forgeJson<HttpError>(
         request.pipe(
           repository === undefined
             ? identity
             : HttpClientRequest.bodyJsonUnsafe({
                 repositories: [repository.name],
-                permissions: { contents: repository.contents, ...more }
+                permissions: { contents: repository.contents, ...repository.also, ...more }
               })
         ),
         status =>
-          status === 422 && Object.keys(more).length > 0
-            ? new HttpError(status, permissionMissing, 'The GitHub installation lacks a permission asked for its token')
+          status === 422 && (Object.keys(more).length > 0 || repository?.also !== undefined)
+            ? new HttpError(
+                status,
+                permissionMissing,
+                `The GitHub installation lacks a permission asked for its token: ${Object.entries({
+                  ...repository?.also,
+                  ...more
+                })
+                  .map(([name, access]) => `${name}:${access}`)
+                  .join(', ')}`
+              )
             : tokenRequestFailure('GitHub installation token request', status)
       ).pipe(withForgeTls(value.tls))
 

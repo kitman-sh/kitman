@@ -11,6 +11,7 @@ export {
   type ClaimLaunch,
   type CommandLaunch,
   type CompareLaunch,
+  type ProfileChangeLaunch,
   type TrainLaunch,
   type ConversationLaunch,
   type DeployLaunch,
@@ -73,6 +74,8 @@ export { compareDeferred } from './compare'
 export { changedSurfacesDeferred, deletedFilesDeferred, surfacesDeferred } from './surfaces'
 
 export { captureDeferred, captureVariants, undeclaredBaseline } from './capture'
+
+export { profileChangeDeferred } from './profile-change'
 
 export { trainDeferred } from './train'
 

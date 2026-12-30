@@ -8,10 +8,13 @@ import type * as Scope from 'effect/Scope'
 import { copyFromCheckout } from './checkout-files'
 import {
   applyPatch,
+  applyPatchOver,
+  checkoutTree,
   gitAt,
   mergeInto,
   settleCheckout,
   stageAll,
+  withoutLinksOut,
   withScratchIndex,
   type GitCommand
 } from './checkout-git'
@@ -344,6 +347,109 @@ describe('staging a checkout', () => {
   )
 })
 
+describe('the tree of a checkout without the links that lead out of it', () => {
+  it.live('keeps what a path had before in the place of such a link, and every other link', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, root, worktree, inClone } = yield* checkout
+        const guest = '/var/tmp/guest/checkout'
+        const base = yield* checkoutTree(worktree)
+        yield* fs.writeFileString(`${root}/secret.txt`, 'the machine\n')
+
+        const inside = {
+          'to-file': 'a.txt',
+          'dir/to-parent': '../a.txt',
+          'to-directory': 'dir',
+          'to-nothing': './not-there',
+          'to-guest': `${guest}/a.txt`
+        }
+
+        const outside = {
+          'out-relative': '../../secret.txt',
+          'dir/out-deeper': '../../x',
+          'out-absolute': `${root}/secret.txt`,
+          'out-beside': `${guest}-other/a.txt`,
+          'out-through-link': 'to-directory/../../x',
+          'út ünicode\n': '/etc/passwd'
+        }
+
+        for (const [path, target] of Object.entries({ ...inside, ...outside }))
+          yield* fs.symlink(target, `${worktree}/${path}`)
+
+        yield* fs.remove(`${worktree}/a.txt`)
+        yield* fs.symlink('/etc/passwd', `${worktree}/a.txt`)
+        yield* fs.writeFileString(`${worktree}/dir/b.txt`, 'edited\n')
+
+        const tree = yield* withoutLinksOut(worktree, guest, base, yield* checkoutTree(worktree))
+        const names = (yield* inClone('ls-tree', '-r', '-z', '--name-only', tree)).split('\0').filter(Boolean)
+
+        expect(names).toEqual(['.gitignore', 'a.txt', 'dir/b.txt', ...Object.keys(inside)].toSorted())
+        expect(yield* inClone('show', `${tree}:a.txt`)).toBe('one\ntwo\nthree\n')
+        expect(yield* inClone('show', `${tree}:dir/b.txt`)).toBe('edited\n')
+      })
+    )
+  )
+
+  it.live('follows a new link through the links the repository has', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, worktree, inClone } = yield* checkout
+
+        const linked = (links: Readonly<Record<string, string>>) =>
+          Effect.forEach(Object.entries(links), ([path, target]) => fs.symlink(target, `${worktree}/${path}`))
+
+        yield* linked({ vendor: '/etc', 'dir/up': '..', loop: 'loop' })
+        const base = yield* checkoutTree(worktree)
+
+        yield* linked({
+          'through-vendor': 'vendor/passwd',
+          'through-two': 'dir/up/vendor/passwd',
+          'through-new': 'through-vendor',
+          'through-up': 'dir/up/a.txt',
+          'through-loop': 'loop/a.txt'
+        })
+
+        const tree = yield* withoutLinksOut(worktree, '/guest', base, yield* checkoutTree(worktree))
+        const added = yield* inClone('diff', '--name-status', '--no-renames', base, tree)
+
+        expect(added.trim().split('\n')).toEqual(['A\tthrough-loop', 'A\tthrough-up'])
+      })
+    )
+  )
+
+  it.live('keeps the directory that such a link took the place of', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, worktree } = yield* checkout
+        yield* fs.makeDirectory(`${worktree}/docs/deep`, { recursive: true })
+        yield* fs.writeFileString(`${worktree}/docs/a.md`, 'a\n')
+        yield* fs.writeFileString(`${worktree}/docs/deep/b.md`, 'b\n')
+        yield* fs.writeFileString(`${worktree}/docs-beside.md`, 'beside\n')
+        const base = yield* checkoutTree(worktree)
+
+        yield* fs.remove(`${worktree}/docs`, { recursive: true })
+        yield* fs.symlink('/data/docs', `${worktree}/docs`)
+
+        expect(yield* withoutLinksOut(worktree, '/guest', base, yield* checkoutTree(worktree))).toBe(base)
+      })
+    )
+  )
+
+  it.live('is the tree itself when no link leads out', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, worktree } = yield* checkout
+        const base = yield* checkoutTree(worktree)
+        yield* fs.symlink('a.txt', `${worktree}/link`)
+        const tree = yield* checkoutTree(worktree)
+
+        expect(yield* withoutLinksOut(worktree, '/guest', base, tree)).toBe(tree)
+        expect(yield* withoutLinksOut(worktree, '/guest', base, base)).toBe(base)
+      })
+    )
+  )
+})
+
 describe('applying a patch to a checkout', () => {
   const adding = (path: string) =>
     `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+planted\n`
@@ -387,6 +493,53 @@ describe('applying a patch to a checkout', () => {
         expect(yield* fs.readFileString(`${worktree}/inside.txt`)).toBe('planted\n')
         expect(yield* fs.exists(`${root}/planted`)).toBe(false)
         expect(yield* fs.exists(mark)).toBe(false)
+      })
+    )
+  )
+
+  it.live('changes the files as they are, over an open merge and what is not committed, and touches no index', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, clone, worktree, inWorktree } = yield* checkout
+        const theirs = yield* commitInClone(clone, 'a.txt', 'one\ntheirs\nthree\n')
+        yield* fs.writeFileString(`${worktree}/a.txt`, 'one\nours\nthree\n')
+        yield* inWorktree('commit', '--quiet', '--all', '-m', 'ours')
+        expect((yield* mergeInto(worktree, theirs, { message: 'Merged' })).status).toBe('conflicts')
+        yield* fs.writeFileString(`${worktree}/loose.txt`, 'loose\n')
+
+        const state = Effect.all([inWorktree('ls-files', '--stage'), inWorktree('rev-parse', 'HEAD', 'MERGE_HEAD')])
+        const before = yield* state
+        const from = yield* checkoutTree(worktree)
+
+        // What someone with the same files made of them.
+        yield* fs.writeFileString(`${worktree}/a.txt`, 'one\nboth\nthree\n')
+        yield* fs.writeFileString(`${worktree}/loose.txt`, 'tight\n')
+        yield* fs.remove(`${worktree}/dir/b.txt`)
+        const patch = yield* inWorktree('diff', '--binary', from, yield* checkoutTree(worktree))
+        yield* inWorktree('restore', '--source', from, '--worktree', '.')
+        expect(yield* checkoutTree(worktree)).toBe(from)
+
+        yield* applyPatchOver(worktree, bytes(patch))
+
+        expect(yield* fs.readFileString(`${worktree}/a.txt`)).toBe('one\nboth\nthree\n')
+        expect(yield* fs.readFileString(`${worktree}/loose.txt`)).toBe('tight\n')
+        expect(yield* fs.exists(`${worktree}/dir/b.txt`)).toBe(false)
+        expect(yield* state).toEqual(before)
+      })
+    )
+  )
+
+  it.live('writes nothing of one that does not fit the files as they are', () =>
+    run(
+      Effect.gen(function* () {
+        const { fs, worktree } = yield* checkout
+        yield* fs.writeFileString(`${worktree}/new.txt`, 'here already\n')
+        const before = yield* checkoutTree(worktree)
+
+        yield* Effect.flip(applyPatchOver(worktree, bytes(adding('inside.txt') + adding('new.txt'))))
+
+        expect(yield* checkoutTree(worktree)).toBe(before)
+        expect(yield* fs.exists(`${worktree}/inside.txt`)).toBe(false)
       })
     )
   )

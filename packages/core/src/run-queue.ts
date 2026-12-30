@@ -1,4 +1,7 @@
 import type { RunsAhead } from './projected-status'
+import type { BuildArchitecture } from './build-platform'
+import { policyLevelNames, type PolicyLevel } from './policy'
+import type { RunSandbox } from './execution-backend'
 import type { ProviderSignIn } from './runner-eligibility'
 import { toDate, toIso } from './time'
 import { projectPlatformNames, type ProjectPlatform } from './project-platform'
@@ -297,9 +300,13 @@ export type RunnerCapability =
   | 'versions'
   | 'command'
   | 'profile'
+  | 'profileChange'
   | 'isolate'
   | 'applyChange'
   | 'finishedWork'
+
+/** What keeps work from ever running in `vm`: its Agent's own sandbox, its login or its project. */
+export type BarredFromVm = 'docker_agent' | 'subscription_login' | 'macos_project'
 
 /** Why an online Runner that reaches a Work Unit cannot run it. */
 export type RunnerLack =
@@ -308,17 +315,38 @@ export type RunnerLack =
   | { readonly kind: 'agent_steps' }
   /** The platform the project needs. */
   | { readonly kind: 'platform'; readonly platform: ProjectPlatform }
+  /** It reports no Docker builds on any of the `architectures` that may build the platform a `build` is for. */
+  | { readonly kind: 'docker_build'; readonly architectures: readonly BuildArchitecture[] }
   /**
    * None of the choices the Step may launch on, for want of `harnesses`, of the sign-ins `signIns` or of a provider in
-   * the name of `models`; with none of them, it launches on the default Harness.
+   * the name of `models`, or as the Step may not use the only login of `subscriptions`, its Harnesses signed in to with
+   * its owner's subscription alone, or for want of a key for `apiKeys` while subscription logins are blocked; with none
+   * of them, it launches on the default Harness.
    */
   | {
       readonly kind: 'harness'
       readonly harnesses: readonly string[]
       readonly signIns?: readonly ProviderSignIn[]
       readonly models?: readonly string[]
+      readonly subscriptions?: readonly string[]
+      readonly apiKeys?: {
+        readonly blockedBy: PolicyLevel
+        /** `provider` for a key of one provider of a Harness that has others. */
+        readonly harnesses: readonly { readonly harness: string; readonly provider?: string }[]
+      }
     }
   | { readonly kind: 'sandbox'; readonly sandbox: string }
+  /** It does not run `work` where a person had the Run work, or none of `harnesses` there. */
+  | {
+      readonly kind: 'run_sandbox'
+      readonly sandbox: RunSandbox
+      readonly work: 'agents' | 'checks'
+      readonly harnesses?: readonly string[]
+    }
+  /** The Run was started in `vm`, where `barredBy` keeps this work from ever running. */
+  | { readonly kind: 'never_in_vm'; readonly barredBy: BarredFromVm }
+  /** It gives an Environment no more memory than the work ran out of. */
+  | { readonly kind: 'memory'; readonly ranOutAtMib: number }
   /** The Loop opens the network, and the Runner runs its programs in `vm`. */
   | { readonly kind: 'open_network_in_vm' }
 
@@ -344,6 +372,7 @@ const capabilityWords: Record<RunnerCapability, string> = {
   versions: 'version reads',
   command: 'commands',
   profile: 'work that reads kitman.config.ts',
+  profileChange: 'reads of what a change does to kitman.config.ts',
   isolate: 'isolated checks',
   applyChange: 'applyChange Steps',
   finishedWork: 'Steps whose finished work waits to be pushed'
@@ -380,18 +409,53 @@ export const signInWords = (signIns: readonly ProviderSignIn[]) =>
 const harnessLackWords = ({
   harnesses,
   signIns = [],
-  models = []
+  models = [],
+  subscriptions = [],
+  apiKeys
 }: Extract<RunnerLack, { readonly kind: 'harness' }>) => {
   const words = [
     ...(harnesses.length === 0 ? [] : [`has none of its Harnesses (${listed(harnesses)})`]),
     ...(signIns.length === 0 ? [] : [`is not signed in to ${signInWords(signIns)}`]),
     ...(models.length === 0
       ? []
-      : [`cannot launch ${listed(models)}, which ${models.length === 1 ? 'names' : 'name'} no provider`])
+      : [`cannot launch ${listed(models)}, which ${models.length === 1 ? 'names' : 'name'} no provider`]),
+    ...(subscriptions.length === 0
+      ? []
+      : [
+          `signs in to ${listed(subscriptions)} in vm only with a subscription, which serves only Runs its owner requested`
+        ]),
+    ...(apiKeys === undefined
+      ? []
+      : [
+          `has no API key for ${listed(apiKeys.harnesses.map(({ harness, provider }) => (provider === undefined ? harness : `${provider} on ${harness}`)))} while ${policyLevelNames[apiKeys.blockedBy]} blocks subscription logins (policy "subscriptions")`
+        ])
   ]
 
   return words.length === 0 ? 'has no default Harness' : listed(words)
 }
+
+const barredFromVmWords: Record<BarredFromVm, string> = {
+  docker_agent: 'its Agent requires docker',
+  subscription_login: 'it signs in with a Claude subscription',
+  macos_project: 'its project needs macOS'
+}
+
+const runSandboxWords: Record<RunSandbox, string> = { vm: 'in vm', current: 'outside vm' }
+
+const runSandboxLackWords = ({
+  sandbox,
+  work,
+  harnesses = []
+}: Extract<RunnerLack, { readonly kind: 'run_sandbox' }>) => {
+  const where = `${runSandboxWords[sandbox]}, where the Run was started`
+
+  return harnesses.length === 0
+    ? `cannot run one Run's ${work} ${where}`
+    : `starts no agent on ${harnesses.join(' or ')} ${where}`
+}
+
+/** An amount of memory as people read it. */
+export const inGib = (memoryMib: number) => `${Number((memoryMib / 1024).toFixed(1))} GiB`
 
 const lackWords = (runner: LackingRunner) => {
   switch (runner.lack.kind) {
@@ -401,10 +465,18 @@ const lackWords = (runner: LackingRunner) => {
       return 'takes no agent Steps'
     case 'platform':
       return `runs no ${projectPlatformNames[runner.lack.platform]} projects`
+    case 'docker_build':
+      return `does not build Docker images on ${runner.lack.architectures.join(' or ')}`
     case 'harness':
       return harnessLackWords(runner.lack)
     case 'sandbox':
       return runner.lack.sandbox === 'host' ? 'does not run Steps on its host' : `has no ${runner.lack.sandbox} sandbox`
+    case 'run_sandbox':
+      return runSandboxLackWords(runner.lack)
+    case 'never_in_vm':
+      return `cannot run it in vm, where the Run was started: ${barredFromVmWords[runner.lack.barredBy]}`
+    case 'memory':
+      return `gives an Environment no more than the ${inGib(runner.lack.ranOutAtMib)} of memory it ran out of`
     case 'open_network_in_vm':
       return 'runs Loop programs in vm, where none opens the network'
   }

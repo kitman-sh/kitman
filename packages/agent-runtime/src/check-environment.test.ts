@@ -9,11 +9,12 @@ import { CheckEnvironmentLost } from './check-environment'
 import { budget, failing, none, passing, reportedBy, sandboxed } from './check-environment.test-support'
 import { makeCheckEnvironments } from './check-environments'
 import { CheckStalled, makeCheckHistory } from './check-stall'
-import { checkedOrigin, checkedWork } from './checked-origin.test-support'
+import { checkedOrigin, checkedWork, checkedWorkId } from './checked-origin.test-support'
 import { processAlive } from './detached-process.test-support'
 import { HarnessAdapters, harnessNetworkHosts, modelHosts } from './harness-adapters'
 import { lfsObject, withLfsObject } from './git-lfs.test-support'
 import { type EngineValue, type EnvironmentNetwork } from './environment/engine'
+import { budgetWithMemory } from './resource-budget'
 import { runFileCapability } from './run-file-capability.test-support'
 import { resolvesKit, unlinkAlways, unlinkedWorkspace, unlinkOnce } from './unlinked-workspace.test-support'
 
@@ -88,7 +89,7 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
       expect(specs).toEqual([
         {
           runnerId: 'runner-1',
-          work: { kind: 'check', runId: 'run-1', workUnitId: 'verification-1', repoBindingId: 'repo-1' },
+          work: { kind: 'check', runId: 'run-1', workUnitId: checkedWorkId, repoBindingId: 'repo-1' },
           image,
           cpus: 3,
           memory: 5,
@@ -107,6 +108,30 @@ describe.skipIf(process.platform !== 'linux')("a Verification's checks in an Env
       expect(specs).not.toMatchObject([{ network: { allowed: expect.arrayContaining(['nodejs.org']) } }])
       expect(yield* here.engine.list({})).toEqual([])
       expect(here.removed).toHaveLength(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('have an Environment with the memory given for one, not that of work on the host', () =>
+    Effect.gen(function* () {
+      const here = yield* engineRunningHere()
+      const memory: number[] = []
+
+      const recording: EngineValue = {
+        ...here.engine,
+        create: spec => {
+          memory.push(spec.memory)
+
+          return here.engine.create(spec)
+        }
+      }
+
+      const outcome = yield* verifying(
+        { sandbox: inVm(recording), budget, environmentBudget: budgetWithMemory(budget, 8 * 1024 ** 3) },
+        checkedWork(yield* checkedOrigin(none), [{ name: 'heap', command: 'echo "$NODE_OPTIONS"' }])
+      )
+
+      expect(memory).toEqual([8])
+      expect(outcome.evidence?.head.checks).toMatchObject([{ outputTail: '--max-old-space-size=5222\n' }])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -542,7 +567,69 @@ until [ -e ${ready} ]; do sleep 0.1; done`
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.live('are lost, and none fails, when their Environment ends under them', () =>
+  const ranOut = (check: string) => ({
+    status: 'failed',
+    failureSummary: `Check "${check}" ran out of memory with 5 GiB`,
+    outOfMemory: { work: { kind: 'check', check }, memoryMib: 5 * 1024 }
+  })
+
+  it.live('end as out of memory, with no evidence, when one fails once its VM had no memory left', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      const here = yield* engineRunningHere({ runsOutOfMemory: ({ name }) => name === 'lint' || name === 'test' })
+      const environments = makeCheckEnvironments({ engine: here.engine, runnerId: 'runner-1', noteKey: 'note-key' })
+      const verification = checkedWork(repository, [passing, failing])
+
+      expect(
+        yield* verifying({ sandbox: inVm(here.engine, undefined, { environments }), budget }, verification)
+      ).toEqual(ranOut('lint'))
+      expect(yield* here.engine.list({})).toEqual([])
+      expect(yield* reportedBy(environments)).toMatchObject([{ workUnitId: verification.id, end: 'ended' }])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('end as out of memory when one waits in vain for a process the kernel ended', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      const here = yield* engineRunningHere({ runsOutOfMemory: ({ name }) => name === 'slow' })
+
+      expect(
+        yield* verifying(
+          { sandbox: inVm(here.engine), checkTimeout: '1 second', budget },
+          checkedWork(repository, [{ name: 'slow', command: 'sleep 60' }])
+        )
+      ).toEqual(ranOut('slow'))
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('end as out of memory when their setup, or one at the baseline, runs out', () =>
+    Effect.gen(function* () {
+      const failingSetup = { '.devcontainer/devcontainer.json': '{"postCreateCommand": "exit 9"}' }
+      const inSetup = yield* engineRunningHere({ runsOutOfMemory: ({ name }) => name === '@setup' })
+
+      expect(
+        yield* verifying(
+          { sandbox: inVm(inSetup.engine), budget },
+          checkedWork(yield* checkedOrigin({ main: failingSetup, feature: {} }), [passing])
+        )
+      ).toEqual({
+        status: 'failed',
+        failureSummary: 'The setup ran out of memory with 5 GiB',
+        outOfMemory: { work: { kind: 'setup' }, memoryMib: 5 * 1024 }
+      })
+
+      const atBaseline = yield* engineRunningHere({ runsOutOfMemory: ({ name }) => name === 'feature' })
+
+      expect(
+        yield* verifying(
+          { sandbox: inVm(atBaseline.engine), budget },
+          checkedWork(yield* checkedOrigin(none), [{ name: 'feature', command: 'cat feature.txt' }])
+        )
+      ).toEqual(ranOut('feature'))
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('end as out of memory when the machine ends their VM for memory', () =>
     Effect.gen(function* () {
       const repository = yield* checkedOrigin(none)
       const here = yield* engineRunningHere()
@@ -550,15 +637,13 @@ until [ -e ${ready} ]; do sleep 0.1; done`
       const verification = checkedWork(repository, [{ name: 'slow', command: 'sleep 60' }])
 
       const verifyingIt = yield* Effect.forkChild(
-        Effect.flip(verifying({ sandbox: inVm(here.engine, undefined, { environments }) }, verification))
+        verifying({ sandbox: inVm(here.engine, undefined, { environments }), budget }, verification)
       )
 
       while (!here.memory.ran.some(({ name }) => name === 'slow')) yield* Effect.sleep('20 millis')
       yield* here.memory.kill('environment-1', 'out_of_memory')
 
-      expect(yield* Fiber.join(verifyingIt)).toEqual(
-        new CheckEnvironmentLost({ reason: 'Environment environment-1 is gone' })
-      )
+      expect(yield* Fiber.join(verifyingIt)).toEqual(ranOut('slow'))
       expect(yield* here.engine.list({})).toEqual([])
       expect(yield* reportedBy(environments)).toEqual([
         {
@@ -569,6 +654,26 @@ until [ -e ${ready} ]; do sleep 0.1; done`
           loss: 'out_of_memory'
         }
       ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('are lost, and none fails, when their Environment ends under them', () =>
+    Effect.gen(function* () {
+      const repository = yield* checkedOrigin(none)
+      const here = yield* engineRunningHere()
+
+      const verifyingIt = yield* Effect.forkChild(
+        Effect.flip(
+          verifying({ sandbox: inVm(here.engine) }, checkedWork(repository, [{ name: 'slow', command: 'sleep 60' }]))
+        )
+      )
+
+      while (!here.memory.ran.some(({ name }) => name === 'slow')) yield* Effect.sleep('20 millis')
+      yield* here.memory.kill('environment-1')
+
+      expect(yield* Fiber.join(verifyingIt)).toEqual(
+        new CheckEnvironmentLost({ reason: 'Environment environment-1 is gone' })
+      )
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

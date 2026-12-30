@@ -745,6 +745,32 @@ contract('Program Loops start on Events and Schedules, and waitFor resumes on Ev
 
         // A comment makes no approval Event, so the Kitman approval stands when the pipeline passes.
         yield* ingestInTeam(watched('comment', 'change_request.comment', { changeRequestId, head, body: 'Looks fine' }))
+
+        // Kitman keeping the branch up to date there does not count as work on the ChangeRequest.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(runs).values({
+              id: `${changeRequestId}-sync`,
+              workspaceId,
+              teamId: deliveryTeamId,
+              loopId: 'sync-branch',
+              resourceVersion: 1,
+              claimable: false,
+              status: 'running',
+              stateJson: { stepStates: [], resultMetadata: {} },
+              triggerJson: {
+                event: 'branch.behind',
+                eventId: 'sync',
+                occurredAt: '2026-12-29T00:00:00Z',
+                metadata: {}
+              },
+              inputJson: { branch: `kitman/DLV-1/${changeRequestId}`, syncsBranch: true },
+              branch: `kitman/DLV-1/${changeRequestId}`,
+              repoBindingId: `${id}-repo`
+            })
+          )
+        )
+
         const released = yield* ingestInTeam(pipeline('passed', head, true))
         expect(released.starts).toEqual([{ loop: releaseSlug, runId: expect.any(String) }])
         expect(yield* releases()).toEqual([

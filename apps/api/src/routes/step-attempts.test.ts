@@ -1,5 +1,5 @@
 import type { Question } from '@kitman/core'
-import { encodeJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import { TestFailure } from '@kitman/core/test-failure'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -38,13 +38,12 @@ const asked: Question = {
   updatedAt: '2026-12-01T00:00:00.000Z'
 }
 
-const ask = (
+const post = (
+  path: string,
   body: Parameters<typeof encodeJsonStringSync>[0],
-  answer: Effect.Effect<Question, ApplicationError> = Effect.succeed(asked)
+  tool: Pick<RunnerService['Service'], 'askFromStep' | 'requestNetworkHostFromStep'>
 ) =>
   Effect.gen(function* () {
-    const received: StepQuestion[] = []
-
     const context = Context.empty().pipe(
       Context.add(
         RunnerService,
@@ -53,17 +52,15 @@ const ask = (
           stepBrief: notUsed,
           submitStepOutput: notUsed,
           recordStepSessionUpdate: notUsed,
-          askFromStep: (_attempt: string, _credential: string, question: StepQuestion) => {
-            received.push(question)
-
-            return answer
-          },
+          askFromStep: notUsed,
+          requestNetworkHostFromStep: notUsed,
           stepQuestion: notUsed,
           stepRunFiles: notUsed,
           stepFailedChecks: notUsed,
           stepCheckOutput: notUsed,
           stepRunFile: notUsed,
-          stepVisionRecord: notUsed
+          stepVisionRecord: notUsed,
+          ...tool
         } as never)
       ),
       Context.add(
@@ -84,7 +81,7 @@ const ask = (
 
     const response = yield* Effect.promise(() =>
       app.handle(
-        new Request('http://localhost/v1/step-attempts/attempt-1/questions', {
+        new Request(`http://localhost/v1/step-attempts/attempt-1/${path}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', [StepCredentialHeader]: 'credential' },
           body: encodeJsonStringSync(body)
@@ -92,7 +89,25 @@ const ask = (
       )
     )
 
-    return { status: response.status, received, body: yield* Effect.promise(() => response.text()) }
+    return { status: response.status, body: yield* Effect.promise(() => response.text()) }
+  })
+
+const ask = (
+  body: Parameters<typeof encodeJsonStringSync>[0],
+  answer: Effect.Effect<Question, ApplicationError> = Effect.succeed(asked)
+) =>
+  Effect.gen(function* () {
+    const received: StepQuestion[] = []
+
+    const response = yield* post('questions', body, {
+      askFromStep: (_attempt, _credential, question) => {
+        received.push(question)
+
+        return answer
+      }
+    })
+
+    return { ...response, received }
   })
 
 const split = [{ title: ' Show the split ', promise: 'A person sees it.', criteria: ['The web form shows the split.'] }]
@@ -181,6 +196,47 @@ describe('StepAttempt questions route', () => {
       const { status, received } = yield* ask({ prompt: 'Split?', split: [{ title: 'A', promise: 'B.' }] })
 
       expect(status).toBe(400)
+      expect(received).toEqual([])
+    })
+  )
+})
+
+describe('StepAttempt network hosts route', () => {
+  const requestHost = (body: Parameters<typeof encodeJsonStringSync>[0]) =>
+    Effect.gen(function* () {
+      const received: unknown[] = []
+
+      const response = yield* post('network-hosts', body, {
+        requestNetworkHostFromStep: (...request) => {
+          received.push(request)
+
+          return Effect.succeed({ result: 'blocked', level: 'team' })
+        }
+      })
+
+      return { ...response, received }
+    })
+
+  it.effect('passes the host and the reason to the service, and answers what it says', () =>
+    Effect.gen(function* () {
+      const request = { host: 'docs.example.com', reason: 'It holds the API reference.' }
+      const { status, received, body } = yield* requestHost(request)
+
+      expect(status).toBe(200)
+      expect(received).toEqual([['attempt-1', 'credential', request]])
+      expect(decodeJsonStringSync(body)).toEqual({ result: 'blocked', level: 'team' })
+    })
+  )
+
+  it.effect.each([
+    { host: 'https://docs.example.com/api', reason: 'Docs.' },
+    { host: 'docs.example.com', reason: ' ' }
+  ])('refuses %j', request =>
+    Effect.gen(function* () {
+      const { status, received, body } = yield* requestHost(request)
+
+      expect(status).toBe(400)
+      expect(body).toContain('A network host is localhost, a name with a dot')
       expect(received).toEqual([])
     })
   )

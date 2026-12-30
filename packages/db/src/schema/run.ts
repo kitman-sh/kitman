@@ -36,17 +36,20 @@ import type {
   VersionsSpec,
   CompareSpec,
   DescribedSurfacesReading,
+  ProfileChangeSpec,
   SurfacesSpec,
   TrainSpec,
   CommandLaunched,
   CommandRepository,
   ControlCommand,
+  RunnerExecutionBackend,
   RunClosureKind,
   RunEvent,
   RunMessage,
   RunMessagePayload
 } from '@kitman/core'
 import type { RunnerHostCause } from '@kitman/core/runner-host-cause'
+import type { RanOutOfMemory } from '@kitman/core/runner-size'
 import { organizations, teams } from './better-auth'
 import { missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
 import { events } from './trigger-dispatch'
@@ -915,6 +918,8 @@ export const runVerifications = pgTable(
     surfacesJson: jsonb('surfaces_json').$type<SurfacesSpec>(),
     /** The Surfaces a `surfaces` Step's Runner read, with the definitions a Step given one of them is held to. */
     surfacesReadJson: jsonb('surfaces_read_json').$type<DescribedSurfacesReading>(),
+    /** A `profileChange` Step's revisions, between which it reads the Repository Profile's difference in place of checks. */
+    profileChangeJson: jsonb('profile_change_json').$type<ProfileChangeSpec>(),
     /** A `buildTrain` Step's heads, which it merges and pushes as one branch in place of checks. */
     trainJson: jsonb('train_json').$type<TrainSpec>(),
     /** A `command` Step's request, which runs one Repository Command in place of checks. */
@@ -925,8 +930,12 @@ export const runVerifications = pgTable(
     repositoriesJson: jsonb('repositories_json').$type<readonly CommandRepository[]>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
     rerunFailed: boolean('rerun_failed').default(false).notNull(),
+    /** How often it ran out of memory, and what of it did last; null while it never did. */
+    outOfMemoryJson: jsonb('out_of_memory_json').$type<RanOutOfMemory & { readonly times: number }>(),
     status: text('status').$type<'waiting' | 'completed' | 'failed' | 'canceled'>().default('waiting').notNull(),
     attempt: integer('attempt').default(1).notNull(),
+    /** What its Runner said its commands ran in; null from one that does not say. */
+    ranIn: text('ran_in').$type<RunnerExecutionBackend>(),
     /** Each check its Runner ended as stalled, oldest first. */
     stallsJson: jsonb('stalls_json').$type<readonly CheckStall[]>().default([]).notNull(),
     /** When its Run last resumed it after it failed: its earlier stalls and results no longer count. */

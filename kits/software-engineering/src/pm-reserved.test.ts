@@ -698,6 +698,22 @@ describe('releaseDecisionOf', () => {
   })
 
   it.each([
+    ['release', 'publish/grant-fallback:v1.4.0'],
+    ['release', 'publish#2/grant-fallback:v1.4.0'],
+    ['release', 'grant-deploy-target'],
+    ['deploy', 'run/grant-fallback:production'],
+    ['deploy', 'promote[production]/run/grant-fallback:production']
+  ])('leaves %s %s to a person, however automatic delivery is and whatever a grant covers', (loop, name) => {
+    const grounds = groundsOf(
+      { loop, name, options: [], recommended: '' },
+      [automatic],
+      grantUpTo('deploy', ['production'])
+    )
+
+    expect(releaseDecisionOf(grounds, name)?.by).toBe('person')
+  })
+
+  it.each([
     ['release', 'approve/reject-why'],
     ['release', 'approve/edit:2'],
     ['conductor', 'released/release-gate-failed'],

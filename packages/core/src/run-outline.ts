@@ -255,7 +255,7 @@ const filledIn = (parts: readonly string[], text: string, shortest: 0 | 1): read
 const launchedAgent = ['agent', 'agentWork', 'agentWorkOnce']
 
 /** Their launch is an Activity too, and all of it when it fails. */
-const launchedAsAgent = ['agentWorkAs', 'syncBase', 'applyChange']
+const launchedAsAgent = ['agentWorkAs', 'syncBase', 'syncBaseCleanly', 'applyChange']
 
 /** `suggestVerification` still stands in the outlines of Kits built with it. */
 const asked = ['ask', 'suggestVerification']
@@ -1744,8 +1744,10 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     branch_pipeline: ['branchPipeline'],
     merge_queue: ['mergeQueue'],
     enqueue_change_request: ['enqueueChangeRequest'],
+    dequeue_change_request: ['dequeueChangeRequest'],
     approve_change_request: ['approveChangeRequest'],
     close_change_request: ['closeChangeRequest'],
+    discard_branch: ['discardBranch'],
     rerun_pipeline: ['rerunPipeline'],
     report_pipeline: ['reportPipeline'],
     release: ['release'],
@@ -1831,9 +1833,10 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     changed_surfaces: ['changedSurfaces'],
     deleted_files: ['deletedFiles'],
     capture: ['capture', 'captureBaseline'],
+    profile_change: ['profileChange'],
     train: ['buildTrain'],
     versions: ['versions'],
-    sync: ['syncBase'],
+    sync: ['syncBase', 'syncBaseCleanly'],
     apply: ['applyChange'],
     step: [],
     stop: ['childRetryDropped']

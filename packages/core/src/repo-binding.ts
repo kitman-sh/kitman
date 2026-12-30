@@ -50,13 +50,21 @@ export const RepoBindingCredentialRef = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('ssh_agent') })
 ])
 
-/** What a Runner asks a forge credential for: `push` only for a Work Unit with a write checkout. */
-export const ForgeAccessPurpose = Schema.Literals(['fetch', 'push'])
+/** What a git transfer of a Runner does. */
+export const ForgeTransferPurpose = Schema.Literals(['fetch', 'push'])
+
+export type ForgeTransferPurpose = (typeof ForgeTransferPurpose)['Type']
+
+/** What a token a person enters for a repository is for: a Runner's git transfers, or an agent's use of its forge. */
+export const RepoTokenPurposes = ['fetch', 'push', 'agent'] as const
+
+/**
+ * What a Runner asks a forge credential for: `push` only for a Work Unit with a write checkout, and `agent`, to read
+ * the repository and comment there, only for an agent Step.
+ */
+export const ForgeAccessPurpose = Schema.Literals(RepoTokenPurposes)
 
 export type ForgeAccessPurpose = (typeof ForgeAccessPurpose)['Type']
-
-/** What a token a person enters for a repository is for: a Runner's git transfers, or an agent's reads of its forge. */
-export const RepoTokenPurposes = ['fetch', 'push', 'agent'] as const
 
 export const RepoTokenPurpose = Schema.Literals(RepoTokenPurposes)
 
@@ -81,7 +89,7 @@ export const gitlabTokenReadsItself = {
 export const gitlabTransferPermissions = {
   fetch: 'download_code',
   push: 'push_code'
-} as const satisfies Record<ForgeAccessPurpose, keyof typeof gitlabPermissionLabels>
+} as const satisfies Record<ForgeTransferPurpose, keyof typeof gitlabPermissionLabels>
 
 /**
  * What an entered token must hold for each purpose: the `permissions` of a fine-grained token, from GitLab 19.2, or the
@@ -99,6 +107,15 @@ export const enteredTokenNeeds = {
   { permissions: readonly (keyof typeof gitlabPermissionLabels)[]; scope: string | undefined }
 >
 
+/** What a GitHub installation token for an agent may do. A pull request's comments are an issue's there. */
+export const githubAgentPermissions = {
+  contents: 'read',
+  issues: 'write',
+  pull_requests: 'read',
+  checks: 'read',
+  actions: 'read'
+} as const
+
 /** The command that enters a repository's token, as a person runs it. */
 export const repoTokenSetCommand = (repository: string, purpose: string) =>
   `<command> | kitman repo token set ${repository} --purpose ${purpose}`
@@ -111,7 +128,7 @@ export const repoTokenPurposeRefused = 'A token is for fetch, push or agent'
  */
 export const RunnerAccess = Schema.Union([
   Schema.Struct({ state: Schema.Literals(['made', 'entered']) }),
-  Schema.Struct({ state: Schema.Literal('missing'), purposes: Schema.Array(ForgeAccessPurpose) }),
+  Schema.Struct({ state: Schema.Literal('missing'), purposes: Schema.Array(ForgeTransferPurpose) }),
   Schema.Struct({ state: Schema.Literal('connection'), endsAt: Timestamp })
 ])
 

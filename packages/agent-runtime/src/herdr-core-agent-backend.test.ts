@@ -15,6 +15,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Exit from 'effect/Exit'
@@ -34,7 +35,14 @@ import { SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { TestClock } from 'effect/testing'
 import { AgentBackend, type AgentBackendRequest } from './agent-backend'
+import { kitmanTestImage } from './check-engine.test-support'
+import type { AgentForgeAccess } from './agent-forge'
+import { makeCheckEnvironments } from './check-environments'
 import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
+import { Engine } from './environment/engine'
+import { engineFiles } from './environment/engine-files'
+import { makeInMemoryEngine } from './environment/in-memory-engine.test-support'
+import type { StepEnvironments } from './environment/step-environment'
 import { harnessAdapter } from './harness-adapters'
 import { herdrCoreAgentBackendLayer, paneSettleMs, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
 import { StepProcesses, stepProcessEnvironment, stepProcessesLayer } from './step-processes'
@@ -225,6 +233,7 @@ const backendLayer = (
     blockedGraceMs: 50,
     idleGraceMs: 30,
     outputPollMs: 10,
+    memoryPollMs: 10,
     home: harnessHome,
     sandboxBackends: ['host', 'srt', 'docker'],
     srtCommand: ['/opt/srt/bin/srt'],
@@ -595,6 +604,71 @@ describe('herdr-core Agent Backend', () => {
         { messageId: 'message-1', delivered: true },
         { messageId: 'message-2', delivered: false }
       ])
+    })
+  )
+
+  it.live('tells the agent that the kernel ended commands of its for memory, once for those that end together', () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const ended = [0, 1, 3]
+      let lastAt = 0
+      let endedLater = false
+      const logged: unknown[] = []
+
+      const stepProcesses = Layer.succeed(
+        StepProcesses,
+        StepProcesses.of({
+          scoped: true,
+          contain: (_runnerId, _attemptId, argv) => Effect.succeed(argv),
+          dockerEnvironment: () => Effect.succeed({}),
+          reapAttempt: () => Effect.succeed([]),
+          reapRunner: () => Effect.succeed([]),
+          attemptRunning: () => Effect.succeed(false),
+          watchCommands: () => () => Effect.succeed(false),
+          watchMemory: () =>
+            Effect.succeed({
+              limitBytes: 6.4 * 1024 ** 3,
+              ended: Effect.map(Clock.currentTimeMillis, now => {
+                const together = ended.shift()
+
+                if (together !== undefined) {
+                  lastAt = now
+
+                  return together
+                }
+
+                if (endedLater || now - lastAt < 1_500) return 0
+                endedLater = true
+
+                return 2
+              })
+            }),
+          problems: Effect.succeed([])
+        })
+      )
+
+      const attempt = yield* Effect.forkChild(
+        AgentBackend.use(backend =>
+          Effect.result(backend.execute(request({ settled: Effect.sync(() => endedLater && told()) })))
+        ).pipe(
+          Effect.map(Result.merge),
+          Effect.provide(backendLayer(core, undefined, undefined, stepProcesses, { memoryBurstMs: 1_000 })),
+          capturingLogs(logged)
+        )
+      )
+
+      const told = () => sentTexts(core).length > 2
+
+      yield* core.answered('terminal.send', 3)
+      yield* core.report('t1', 'done')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core)).toEqual([
+        start,
+        expect.stringContaining('6.4 GiB together'),
+        expect.stringContaining('6.4 GiB together')
+      ])
+      expect(logged).toContainEqual(['agent_command_out_of_memory', expect.objectContaining({ ended: 3 })])
     })
   )
 
@@ -1236,6 +1310,35 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
+  it.live("goes on past the Step timeout while the Step's clock stands still, and fails once it is out of time", () =>
+    Effect.gen(function* () {
+      const core = fakeCore({ holdsTurn: true })
+      const outOfTime = yield* Ref.make(false)
+      const asked = yield* Ref.make(0)
+
+      const attempt = yield* Effect.forkChild(
+        execute(
+          core,
+          request({
+            settled: Effect.succeed(false),
+            executionTimeoutMs: 20,
+            outOfTime: Effect.andThen(
+              Ref.update(asked, count => count + 1),
+              Ref.get(outOfTime)
+            )
+          })
+        )
+      )
+
+      yield* core.answered('terminal.send')
+      yield* Ref.get(asked).pipe(Effect.repeat({ until: count => count >= 2, schedule: Schedule.spaced('5 millis') }))
+      expect(attempt.pollUnsafe()).toBeUndefined()
+
+      yield* Ref.set(outOfTime, true)
+      expect(yield* Fiber.join(attempt)).toMatchObject({ status: 'failed', reason: 'timeout' })
+    })
+  )
+
   it.live('ends the Step at its timeout though a command its agent started never ends, and stops that command', () =>
     Effect.gen(function* () {
       const core = fakeCore({ holdsTurn: true })
@@ -1456,6 +1559,11 @@ describe('herdr-core Agent Backend', () => {
       name: 'an srt Agent that opens the network',
       request: request({ sandbox: { backend: 'srt', policy: srtPolicy('open') } }),
       reason: 'sandbox_network_unsupported'
+    },
+    {
+      name: 'an Agent in `vm` on a Runner that has no Environments for agents',
+      request: request({ sandbox: { backend: 'vm', policy: srtPolicy({ hosts: [] }) } }),
+      reason: 'sandbox_unavailable'
     },
     {
       name: 'an unadvertised SandboxBackend',
@@ -2214,6 +2322,7 @@ describe('herdr-core Agent Backend', () => {
           reapRunner: () => Effect.succeed([]),
           attemptRunning: () => Effect.succeed(false),
           watchCommands: () => () => Effect.succeed(false),
+          watchMemory: () => Effect.undefined,
           problems: Effect.succeed([])
         })
       )
@@ -2337,6 +2446,7 @@ describe('herdr-core Agent Backend', () => {
             reapAttempt: (runnerId, attemptId) => Effect.sync(() => (reaped.push(`${runnerId} ${attemptId}`), [])),
             attemptRunning: () => Effect.succeed(false),
             watchCommands: () => () => Effect.succeed(false),
+            watchMemory: () => Effect.undefined,
             reapRunner: () => Effect.succeed([]),
             problems: Effect.succeed([])
           })
@@ -3206,6 +3316,190 @@ describe("a Step's Secrets", () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  /** Runs a Claude Code Step with `secrets` in an Environment that no agent can start in, on a Runner with a key. */
+  const ranInEnvironment = (
+    { forge, ...launch }: Partial<AgentBackendRequest['launch']> & { readonly forge?: AgentForgeAccess },
+    overrides: Partial<AgentBackendRequest> = {},
+    memory = makeInMemoryEngine()
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const engine = Context.get(yield* Layer.build(memory.layer), Engine)
+      const directory = yield* fs.makeTempDirectoryScoped()
+      yield* fs.writeFileString(`${directory}/herdr-core`, '\u007FELF', { mode: 0o755 })
+
+      const environments: StepEnvironments = {
+        engine,
+        files: engineFiles(directory, 'runner-1'),
+        environments: makeCheckEnvironments({ engine, runnerId: 'runner-1', noteKey: 'note-key' }),
+        certificate: Effect.succeed('certificate of runner-1'),
+        harnesses: () =>
+          Effect.succeed({
+            mounts: [{ source: `${directory}/harnesses`, target: '/opt/kitman' }],
+            env: {},
+            harnesses: { claude: { version: '2.0.0', program: '/opt/kitman/claude' } },
+            kitman: '/opt/kitman/kitman'
+          }),
+        budget: Effect.succeed({ nanoCpus: 2e9, memoryBytes: 2 * 1024 ** 3 }),
+        image: kitmanTestImage
+      }
+
+      const configDir = `${directory}/config`
+      yield* fs.makeDirectory(configDir)
+
+      yield* executeWith(
+        fakeCore(),
+        withLaunch(
+          {
+            brief: { ...brief, harness: 'claude' },
+            session: {
+              id: 'session-1',
+              configDir,
+              workspaceRestored: false,
+              ...(forge === undefined ? undefined : { forge })
+            },
+            ...launch
+          },
+          {
+            workspace: { path: yield* fs.makeTempDirectoryScoped() },
+            sandbox: { backend: 'vm', policy: srtPolicy({ hosts: [] }) },
+            executionTimeoutMs: 1_000,
+            ...overrides
+          }
+        ),
+        { sandboxBackends: ['vm'], environments }
+      ).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { PATH: directory, ANTHROPIC_API_KEY: 'sk-ant-runner-key-planted' } })
+          )
+        )
+      )
+
+      return { memory, home: yield* fs.readFileString(`${configDir}/home/.claude.json`) }
+    }).pipe(Effect.scoped)
+
+  it.live("has Egress swap the Runner's key at Anthropic's API alone, and the Step's Secrets at their own hosts", () =>
+    Effect.gen(function* () {
+      const { memory, home } = yield* ranInEnvironment({
+        secrets: { GRAFANA_TOKEN: planted },
+        secretDestinations: grafana.secretDestinations
+      })
+
+      expect(memory.secretsGiven[0]).toEqual({
+        'secret://runner/step-attempt-1': { value: 'ksa1.credential', hosts: ['kitman.test'] },
+        'secret://runner/ANTHROPIC_API_KEY': { value: 'sk-ant-runner-key-planted', hosts: ['api.anthropic.com'] },
+        'secret://team/GRAFANA_TOKEN': { value: planted, hosts: ['grafana.example.com'] }
+      })
+      // Claude Code asks about a key it was not told to use, by the end of what it holds.
+      expect(home).toContain('secret://runner/ANTHROPIC_API_KEY'.slice(-20))
+      expect(home).not.toContain('planted')
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live("has Egress swap the reference to an agent's forge there alone, and gives it each renewed token", () =>
+    Effect.gen(function* () {
+      const reference = 'secret://forge/github'
+      const hosts = ['github.com', 'api.github.com']
+      const memory = makeInMemoryEngine()
+
+      yield* ranInEnvironment(
+        {
+          forge: {
+            reference,
+            entry: { value: 'first', hosts },
+            env: { GH_TOKEN: reference },
+            renewing: hold => Effect.andThen(hold(reference, { value: 'second', hosts }), Effect.never)
+          },
+          preflight: () =>
+            Effect.suspend(() => (memory.secretsGiven.length > 1 ? Effect.void : Effect.fail('not renewed'))).pipe(
+              Effect.retry({ schedule: Schedule.spaced('20 millis'), times: 100 }),
+              Effect.orDie
+            )
+        },
+        {},
+        memory
+      )
+
+      const given = memory.secretsGiven.map(secrets => secrets[reference])
+
+      expect([given[0], given.at(-1)]).toEqual([
+        { value: 'first', hosts },
+        { value: 'second', hosts }
+      ])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('tells Kitman MCP that the Step is in an Environment', () =>
+    Effect.gen(function* () {
+      const started: (readonly string[])[] = []
+
+      yield* ranInEnvironment({
+        preflight: ({ args }) => Effect.sync(() => void started.push(args))
+      })
+
+      expect(started).toEqual([expect.arrayContaining(['KITMAN_STEP_SANDBOX=vm'])])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live("gives a Step in an Environment its own key in the place of the Runner's", () =>
+    Effect.gen(function* () {
+      const { memory } = yield* ranInEnvironment({
+        secrets: { ANTHROPIC_API_KEY: planted },
+        secretDestinations: { ANTHROPIC_API_KEY: { scope: 'team', hosts: ['api.anthropic.com'], version: 'v1' } }
+      })
+
+      expect(memory.secretsGiven[0]).toEqual({
+        'secret://runner/step-attempt-1': { value: 'ksa1.credential', hosts: ['kitman.test'] },
+        'secret://team/ANTHROPIC_API_KEY': { value: planted, hosts: ['api.anthropic.com'] }
+      })
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.live('records what Egress refused of an Environment because of a Secret, once each, and without a value', () =>
+    Effect.gen(function* () {
+      const refusals: unknown[] = []
+      const memory = makeInMemoryEngine()
+
+      const refused = {
+        reason: 'secret_refused',
+        reference: 'secret://team/GRAFANA_TOKEN',
+        host: 'evil.example.com',
+        port: 443,
+        detail: 'The Secret may be sent only to grafana.example.com.'
+      } as const
+
+      yield* ranInEnvironment(
+        {
+          secrets: { GRAFANA_TOKEN: planted },
+          secretDestinations: grafana.secretDestinations,
+          preflight: () =>
+            Effect.forEach(
+              [
+                refused,
+                refused,
+                { ...refused, reason: 'secret_not_in_header', host: undefined, port: 5432, detail: 'It was not HTTP.' }
+              ] as const,
+              ({ host, ...refusal }) =>
+                memory.refuse('environment-1', { ...refusal, ...(host === undefined ? undefined : { host }) }),
+              { discard: true }
+            )
+        },
+        { recordRefusal: refusal => Effect.sync(() => void refusals.push(refusal)) },
+        memory
+      )
+
+      expect(refusals).toEqual([
+        {
+          reference: 'secret://team/GRAFANA_TOKEN',
+          host: 'evil.example.com',
+          reason: 'The Secret may be sent only to grafana.example.com.'
+        },
+        { reference: 'secret://team/GRAFANA_TOKEN', host: 'an unnamed host at port 5432', reason: 'It was not HTTP.' }
+      ])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
   it.live("gives Claude Code in srt the Runner's CLAUDE_CODE_OAUTH_TOKEN unchanged, and no copy of a login", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -3405,6 +3699,116 @@ describe("a Step's Secrets", () => {
       expect(terminalEnv(core)).toMatchObject(expected)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  describe('while subscription logins are blocked', () => {
+    const policies = { subscriptions: { level: 'workspace' } } as const
+    const bothLogins = { ANTHROPIC_API_KEY: 'sk-ant-api03-planted', CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken }
+
+    it.live('starts no agent on a Runner with only a subscription, and names the policy and its level', () =>
+      Effect.gen(function* () {
+        for (const backend of ['host', 'srt'] as const) {
+          const core = fakeCore()
+
+          const outcome = yield* execute(
+            core,
+            withLaunch(
+              { brief: { ...brief, harness: 'claude' }, policies },
+              { sandbox: { backend, policy: srtPolicy({ hosts: [] }) } }
+            )
+          ).pipe(
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken } })
+            )
+          )
+
+          expect(outcome).toMatchObject({
+            status: 'failed',
+            reason: 'subscriptions_blocked',
+            summary: expect.stringContaining('blocked by the Workspace (policy "subscriptions")')
+          })
+          expect(callsTo(core, 'terminal.run')).toEqual([])
+        }
+      })
+    )
+
+    it.live(
+      'signs the owner’s own Step in with the API key on a Runner with both, and never with the subscription',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const config = `${harnessHome}/.claude.json`
+
+          yield* fs.makeDirectory(harnessHome, { recursive: true })
+          yield* Effect.addFinalizer(() => Effect.ignore(fs.remove(config)))
+
+          const start = (core: FakeCore, launch: Partial<AgentBackendRequest['launch']> = {}) =>
+            execute(core, withLaunch({ brief: { ...brief, harness: 'claude' }, policies, ...launch })).pipe(
+              Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', ...bothLogins } })))
+            )
+
+          const answers = Effect.map(fs.readFileString(config), decodeJsonStringSync)
+          const unapproved = fakeCore()
+
+          yield* fs.writeFileString(config, '{}')
+          expect(yield* start(unapproved)).toMatchObject({ status: 'failed', reason: 'subscriptions_blocked' })
+          expect(callsTo(unapproved, 'terminal.run')).toEqual([])
+
+          const ownKey = 'sk-ant-api03-planted-for-the-step'
+          const own = fakeCore()
+
+          yield* start(own, {
+            secrets: { ANTHROPIC_API_KEY: ownKey },
+            secretDestinations: { ANTHROPIC_API_KEY: { scope: 'team', hosts: ['api.anthropic.com'], version: 'v1' } }
+          })
+          expect(terminalEnv(own)).toMatchObject({ ANTHROPIC_API_KEY: ownKey, CLAUDE_CODE_OAUTH_TOKEN: '' })
+          expect(yield* answers).toMatchObject({ customApiKeyResponses: { approved: [ownKey.slice(-20)] } })
+
+          yield* fs.writeFileString(
+            config,
+            encodeUnknownJsonStringSync({
+              customApiKeyResponses: { approved: [bothLogins.ANTHROPIC_API_KEY.slice(-20)], rejected: [] }
+            })
+          )
+
+          const core = fakeCore()
+
+          yield* start(core)
+
+          expect(terminalEnv(core)).toMatchObject({
+            ANTHROPIC_API_KEY: 'sk-ant-api03-planted',
+            CLAUDE_CODE_OAUTH_TOKEN: ''
+          })
+
+          const step = yield* srtStep('claude', bothLogins, { policies })
+
+          expect(step.env).toMatchObject({ ANTHROPIC_API_KEY: 'secret://runner/ANTHROPIC_API_KEY' })
+          expect(step.kept).not.toContain('CLAUDE_CODE_OAUTH_TOKEN')
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('leaves every account’s login out of the copy a Pi Step gets, and keeps its keys', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const file = `${harnessHome}/.pi/agent/auth.json`
+
+        yield* fs.makeDirectory(`${harnessHome}/.pi/agent`, { recursive: true })
+        yield* fs.writeFileString(
+          file,
+          encodeUnknownJsonStringSync({
+            'openai-codex': { type: 'oauth', access: 'chatgpt-planted', refresh: 'r', expires: 4102444800000 },
+            groq: { type: 'api_key', key: 'gsk-planted' }
+          })
+        )
+
+        const held = Effect.map(srtStep('pi', {}, { policies }), step =>
+          Object.values(step.registry).map(({ value }) => value)
+        )
+
+        expect(yield* held.pipe(Effect.ensuring(Effect.ignore(fs.remove(file))))).toEqual(['gsk-planted'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
 
   it.live('refuse a Claude subscription as a Secret on the host and in srt, before anything starts', () =>
     Effect.gen(function* () {
@@ -3997,6 +4401,7 @@ describe('herdr-core Agent Backend Kit setup', () => {
             KITMAN_STEP_CREDENTIAL: 'ksa1.credential',
             KITMAN_API_URL: 'https://kitman.test',
             KITMAN_STEP_WORKSPACE: '/runner/worktree/task-1',
+            KITMAN_STEP_SANDBOX: 'host',
             KITMAN_STEP_LOG_DIR: expect.stringMatching(/\/kitman-harness-[^/]+\/tmp$/u)
           },
           {

@@ -150,6 +150,10 @@ export {
   CloseChangeRequestRequest,
   CloseChangeRequestResult,
   CloseChangeRequestStep,
+  discardBranch,
+  DiscardBranchRequest,
+  DiscardBranchResult,
+  DiscardBranchStep,
   comment,
   CommentRequest,
   CommentStep,
@@ -202,6 +206,10 @@ export {
   Enqueued,
   EnqueueChangeRequestRequest,
   EnqueueChangeRequestStep,
+  dequeueChangeRequest,
+  Dequeued,
+  DequeueChangeRequestRequest,
+  DequeueChangeRequestStep,
   ClaimOffers,
   ClaimOffersRequest,
   ClaimOffersStep,
@@ -472,6 +480,7 @@ export {
   ScriptedFailure,
   scriptedAsk,
   scriptedFailure,
+  scriptedOverrun,
   testCalledRunId,
   testLoop,
   type HostActivities,
@@ -557,6 +566,8 @@ export { capture, captureBaseline, captureLimits, CaptureResult } from './captur
 
 export { linkToRunFile } from '@kitman/core/run-file-link'
 
+export { ProfileChange, profileChange } from './profile-change'
+
 export { command, CommandResult } from './command'
 
 export * from './version-scheme'
@@ -584,6 +595,8 @@ export {
 } from '@kitman/core/plan-review'
 
 export { isUnansweredQuestion, unansweredQuestionReason } from '@kitman/core/loop'
+
+export { spentWords, StepTime, timeWords } from '@kitman/core/step-time'
 
 export {
   ReleaseFallback,

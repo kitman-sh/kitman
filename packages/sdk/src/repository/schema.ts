@@ -1,3 +1,4 @@
+import { BuildPlatform } from '@kitman/core/build-platform'
 import {
   furtherRepositoriesMax,
   FurtherRepository,
@@ -137,9 +138,9 @@ export type RepositoryDeployCommand = typeof RepositoryDeployCommand.Type
 
 const Names = Schema.Array(NonEmptyString)
 
-export const RepositoryBuildPlatform = Schema.Literals(['linux/amd64', 'linux/arm64'])
+export const RepositoryBuildPlatform = BuildPlatform
 
-export type RepositoryBuildPlatform = typeof RepositoryBuildPlatform.Type
+export type RepositoryBuildPlatform = BuildPlatform
 
 /** The `build` command. `platforms` makes it the one that builds and pushes the repository's images, for each of them. */
 export const RepositoryBuildCommand = Schema.Union([
@@ -304,7 +305,12 @@ export const RepositorySandbox = Schema.Struct({
   /** The name of the Registry Connection its pushes use. */
   registry: Schema.optionalKey(RepositoryRegistry),
   /** Switches its agents' web search off; allowed when left out. A config that extends one with it cannot lift it. */
-  webSearch: Schema.optionalKey(Schema.Literal('blocked'))
+  webSearch: Schema.optionalKey(Schema.Literal('blocked')),
+  /**
+   * Keeps its agents off subscription logins, so each signs in with an API key; allowed when left out. A config that
+   * extends one with it cannot lift it.
+   */
+  subscriptions: Schema.optionalKey(Schema.Literal('blocked'))
 }).check(
   Schema.makeFilter(
     ({ image, dockerfile }) =>

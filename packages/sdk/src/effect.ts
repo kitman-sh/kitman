@@ -130,6 +130,10 @@ import type {
   RunnerTeamGrantList,
   RunnerHarnessHoldClearResult,
   RunnerHarnessHoldList,
+  RunnerLogin,
+  RunnerLoginInput,
+  RunnerLoginList,
+  RunnerLoginRemoveResult,
   RunnerWorkspaceAttachment,
   RunnerWorkspaceAttachmentCreate,
   RunnerWorkspaceAttachmentDeleteResult,
@@ -4459,6 +4463,31 @@ export class KitmanEffectClient {
     harness: string
   ): Effect.Effect<RunnerHarnessHoldClearResult, KitmanClientError> {
     return this.request('clearRunnerHarnessHold', `/runners/${segment(runnerId)}/harness-holds/${segment(harness)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  listRunnerLogins(runnerId: string): Effect.Effect<RunnerLoginList, KitmanClientError> {
+    return this.request('listRunnerLogins', `/runners/${segment(runnerId)}/logins`, {
+      headers: this.headers()
+    })
+  }
+
+  setRunnerLogin(
+    runnerId: string,
+    harness: string,
+    input: RunnerLoginInput
+  ): Effect.Effect<RunnerLogin, KitmanClientError> {
+    return this.request('setRunnerLogin', `/runners/${segment(runnerId)}/logins/${segment(harness)}`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  removeRunnerLogin(runnerId: string, harness: string): Effect.Effect<RunnerLoginRemoveResult, KitmanClientError> {
+    return this.request('removeRunnerLogin', `/runners/${segment(runnerId)}/logins/${segment(harness)}`, {
       method: 'DELETE',
       headers: this.headers()
     })

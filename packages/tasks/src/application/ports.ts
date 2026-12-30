@@ -564,8 +564,11 @@ export type CatalogScope =
   | { readonly kind: 'team'; readonly teamId: string; readonly before: CatalogAudience }
   | { readonly kind: 'taskType'; readonly typeId: string }
 
-/** `overdue`: a change it counts has happened, so it should have a value. */
-export type CatalogAwait = 'no_change' | 'awaiting_schedule' | 'overdue'
+/** Why a catalog measure never had a value; `overdue` when Kitman should have recorded one, with why. */
+export type CatalogAwait =
+  | { readonly reason: 'no_change' }
+  | { readonly reason: 'awaiting_schedule' }
+  | { readonly reason: 'overdue'; readonly overdueReason: string }
 
 /**
  * Recomputes the catalog measures a trigger names that Kitman records when their data or population changes. It reads
@@ -615,7 +618,12 @@ export type MeasuredVision = {
 
 export type OrderedMeasureValue = MeasureValue & { readonly id: string; readonly sequence: number }
 
-export type MeasureHistory = { readonly latest?: MeasureValue; readonly values: readonly MeasureValue[] }
+export type MeasureHistory = {
+  readonly latest?: MeasureValue
+  readonly values: readonly MeasureValue[]
+  /** Whether it was ever given a value, also one not every reader of its Vision may see. */
+  readonly hasValues: boolean
+}
 
 /** Visions' measures and their values. Infrastructure failures are defects. */
 export class MeasureRepository extends Context.Service<

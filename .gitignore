@@ -16,3 +16,4 @@ coverage
 .benchmark/
 .benchmark-checks/
 *.tsbuildinfo
+.kitman-build-entry-*.ts

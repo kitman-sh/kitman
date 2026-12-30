@@ -1,7 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it, vi } from '@effect/vitest'
 import type {
-  ForgeAccessPurpose,
+  ForgeTransferPurpose,
   FurtherRepository,
   HeldRepository,
   VerificationWorkUnit,
@@ -170,7 +170,7 @@ const kitmanOf = (
   refuses?: { readonly hold?: string; readonly access?: string }
 ) => {
   const listed: (readonly FurtherRepository[])[] = []
-  const asked: (readonly [string, ForgeAccessPurpose])[] = []
+  const asked: (readonly [string, ForgeTransferPurpose])[] = []
 
   const source: CommandRepositories = {
     hold: (_, entries) =>

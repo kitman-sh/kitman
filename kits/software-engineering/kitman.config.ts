@@ -1,5 +1,6 @@
 import { defineKit } from '@kitman-sh/sdk/loop'
 import {
+  allowHost,
   backport,
   build,
   deploy,
@@ -17,6 +18,8 @@ import {
   hindsight,
   land,
   landEpic,
+  settleBranch,
+  syncBranch,
   review,
   revert,
   conductor,
@@ -196,6 +199,7 @@ export {
 /** Kitman's Kit for building software: its Loops, the Agents they run, and the skills those use. */
 export default defineKit({
   loops: [
+    allowHost,
     backport,
     build,
     deploy,
@@ -214,6 +218,8 @@ export default defineKit({
     hindsight,
     land,
     landEpic,
+    syncBranch,
+    settleBranch,
     review,
     revert,
     conductor,

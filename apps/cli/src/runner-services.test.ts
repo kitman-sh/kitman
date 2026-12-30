@@ -1155,7 +1155,7 @@ describe('kitman runner status, logs, restart and remove', () => {
     )
   )
 
-  it.live('remove says how to remove the Engine it leaves running', () =>
+  it.live('remove deletes its Engine too', () =>
     cliTest(home =>
       Effect.gen(function* () {
         yield* machine(home, ['runner-1'])
@@ -1163,11 +1163,11 @@ describe('kitman runner status, logs, restart and remove', () => {
         const engineUnit = `${home}/.config/systemd/user/kitman-engine-runner-1.service`
         yield* writeText(engineUnit, '[Unit]\nDescription=Kitman Engine\n')
         const { kitman } = setup([runner('runner-1', 'laptop')])
+        const fs = yield* FileSystem.FileSystem
 
         yield* kitman(['runner', 'remove'])
 
-        expect(yield* logged).toContain('kitman runner engine remove --runner runner-1')
-        expect(yield* readText(engineUnit)).toContain('Kitman Engine')
+        expect(yield* fs.exists(engineUnit)).toBe(false)
       })
     )
   )

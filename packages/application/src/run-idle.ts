@@ -31,7 +31,7 @@ import { runEvent, runSubjectsIn } from './run-events'
 const child = alias(runs, 'awaited_child')
 
 /**
- * Whether anything will move the Run: a Step attempt, open Question, Durable Wait (an open conversation among them,
+ * Whether anything will move the Run: a Step attempt, open Question but one about a host, Durable Wait (an open conversation among them,
  * claimed or not), awaited Child Run, running verification or Runner claim, or an orchestration Work Unit not yet
  * claimed or claimed under a live lease. One whose lease was released or ran out waits for nothing to call it back, so
  * it does not count.
@@ -62,7 +62,7 @@ export const occupiedIn = (tx: Transaction, runId: string, now: Date) => {
               tx
                 .select(one)
                 .from(questions)
-                .where(and(eq(questions.runId, runId), eq(questions.status, 'open')))
+                .where(and(eq(questions.runId, runId), eq(questions.status, 'open'), isNull(questions.networkHost)))
             ),
             exists(
               tx

@@ -1,5 +1,15 @@
-import type { HeldBackWork, RunnerVmWork, SizedWork, VerificationToSize, WorkSize } from '@kitman/core'
+import type {
+  HeldBackWork,
+  RunnerRunSandboxes,
+  RunnerVmWork,
+  RunSandbox,
+  SizedWork,
+  VerificationToSize,
+  WorkSize
+} from '@kitman/core'
+import { afterOutOfMemory } from '@kitman/core/runner-size'
 import type { runVerifications } from '@kitman/db'
+import { and, not, or, type SQL } from 'drizzle-orm'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import { expectedSize } from '../expected-size'
@@ -11,12 +21,47 @@ export interface EnvironmentClaim {
   readonly inEnvironments?: readonly RunnerVmWork[] | undefined
   /** The memory the Runner has for one more Environment; no limit when left out. */
   readonly freeMemoryMib?: number | undefined
+  /** The most memory the Runner gives one Environment; unknown when left out. */
+  readonly environmentMemoryMib?: number | undefined
   /** Offered no work that needs an Environment of its own. */
   readonly withoutEnvironments?: boolean | undefined
+  /** Offered no work of a Run a person started in `vm`. */
+  readonly withoutVmRuns?: boolean | undefined
+  /** Where the Runner runs a Run's work when a person chose it; none when left out. */
+  readonly runSandboxes?: RunnerRunSandboxes | undefined
 }
 
 export const leavesOut = ({ withoutEnvironments, inEnvironments }: EnvironmentClaim, work: RunnerVmWork) =>
   withoutEnvironments === true && inEnvironments?.includes(work) === true
+
+/** The work of this kind a claim is offered while its Runner starts no Environment for some of it; all when undefined. */
+export const offeredOutsideEnvironments = (
+  claim: EnvironmentClaim,
+  work: RunnerVmWork,
+  offered: {
+    /** The Runner starts no Environment for work its own settings run in one. */
+    readonly without: boolean | undefined
+    readonly needsNone: SQL | undefined
+    /** Offered all the same. */
+    readonly goesOn: SQL | undefined
+    /** The work whose Run was started in this sandbox. */
+    readonly startedIn: (sandbox: RunSandbox) => SQL | undefined
+  }
+) => {
+  const inVm = offered.startedIn('vm')
+  const outsideVmRuns = inVm === undefined ? undefined : not(inVm)
+
+  if (offered.without === true || leavesOut(claim, work))
+    return or(and(offered.needsNone, outsideVmRuns), offered.goesOn, offered.startedIn('current'))
+
+  if (claim.withoutEnvironments !== true && claim.withoutVmRuns !== true) return undefined
+
+  return outsideVmRuns === undefined ? undefined : or(outsideVmRuns, offered.goesOn)
+}
+
+/** Whether a Runner that gives an Environment at most `mostMib` can give one more than `ranOutAtMib`. */
+export const givesMoreThan = (mostMib: number | undefined, ranOutAtMib: number) =>
+  mostMib !== undefined && mostMib > ranOutAtMib
 
 /** The first work in line that needs an Environment does not fit: the claim is made again without any that needs one. */
 export class WorkHeldBack extends Data.TaggedError('WorkHeldBack')<{ readonly heldBack: HeldBackWork }> {
@@ -27,19 +72,38 @@ export class WorkHeldBack extends Data.TaggedError('WorkHeldBack')<{ readonly he
   }
 }
 
-/** What a Runner is expected to need for work it runs in an Environment. */
+/**
+ * What a Runner is expected to need for work it runs in an Environment, and no more memory than it gives one. Work that
+ * `ranOutAtMib` needs at least twice that.
+ */
 export const sizeInEnvironment = (
   tx: Transaction,
   claim: EnvironmentClaim & { readonly runnerId: string },
   work: RunnerVmWork,
-  sized: { readonly work: SizedWork | VerificationToSize; readonly repoBindingId: string | null }
+  sized: {
+    readonly work: SizedWork | VerificationToSize
+    readonly repoBindingId: string | null
+    /** The Run's own choice, over what the Runner's settings say. */
+    readonly runSandbox: RunSandbox | null
+    readonly ranOutAtMib?: number | undefined
+  }
 ): Effect.Effect<WorkSize | undefined, Error> =>
-  claim.inEnvironments?.includes(work) === true
-    ? expectedSize(tx, {
-        runnerId: claim.runnerId,
-        repoBindingId: sized.repoBindingId ?? undefined,
-        work: sized.work
-      })
+  (sized.runSandbox === null ? claim.inEnvironments?.includes(work) === true : sized.runSandbox === 'vm')
+    ? Effect.map(
+        expectedSize(tx, {
+          runnerId: claim.runnerId,
+          repoBindingId: sized.repoBindingId ?? undefined,
+          work: sized.work
+        }),
+        learned => {
+          const expected = afterOutOfMemory(learned, sized.ranOutAtMib ?? 0)
+
+          return {
+            ...expected,
+            memoryMib: Math.min(expected.memoryMib, claim.environmentMemoryMib ?? expected.memoryMib)
+          }
+        }
+      )
     : Effect.undefined
 
 /** Fails with `WorkHeldBack` when the claim's Runner has too little memory for what `unit` is expected to need. */
