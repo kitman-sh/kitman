@@ -8,6 +8,7 @@ import * as Effect from 'effect/Effect'
 import { inRepository } from './change-request-ready'
 import { tasksOf } from './change-request-tasks'
 import type { Transaction } from './program-journal'
+import { conductorLoop } from './program-run/shared'
 import {
   drainMaxWaitMinutesIn,
   missionBranchTriggerIn,
@@ -21,9 +22,6 @@ type ChangeRequestRow = typeof changeRequests.$inferSelect
 type Merge = Pick<ChangeRequestRow, 'id' | 'workspaceId' | 'teamId' | 'repoBindingId' | 'sourceBranch'>
 
 const activeStatuses = ['pending', 'running', 'blocked'] as const
-
-/** The Loop whose Run lands its ChangeRequest from start to end; a Build calls it to land its own. */
-const conductorLoop = 'conductor'
 
 /** A Run granted merging, for itself or, as a Build is, for a Loop it calls. */
 const mayMerge = arrayContains(runs.grantedCapabilities, ['merge_change_request'])

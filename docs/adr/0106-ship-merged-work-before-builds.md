@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-01
 - Amends: [ADR-0089](0089-finish-what-is-started-then-the-most-urgent.md) (the claim order's ranks)
+- Amended by: [ADR-0132](0132-release-when-the-line-drains.md) (a merged Conductor a `drain` Release waits for ships too)
 
 ## Context
 
