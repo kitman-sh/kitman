@@ -1,3 +1,4 @@
+import { expect } from '@effect/vitest'
 import { journalSuccess } from '@kitman/core'
 import { toDate } from '@kitman/core/time'
 import { readOutlines } from '@kitman-sh/sdk/build'
@@ -95,9 +96,12 @@ export const journalRows = (runId: string, journal: readonly string[], subject: 
 /** The outlines the PM Loops are built with. */
 export const kitOutlines = readOutlines(fileURLToPath(new URL('../../../kits/software-engineering', import.meta.url)))
 
-/** The processor time this process has used, which stands still while it waits for a processor. */
+/**
+ * The processor time this thread has used, which stands still while it waits for a processor. That of the process also
+ * counts what collects garbage and compiles beside it.
+ */
 export const processorMillis = () => {
-  const { user, system } = process.cpuUsage()
+  const { user, system } = process.threadCpuUsage()
 
   return (user + system) / 1_000
 }
@@ -121,6 +125,8 @@ export const referenceMillis = () => {
       row = next
     }
 
+    expect(row).toHaveLength(outline.length + 1)
+
     return processorMillis() - start
   }
 
@@ -131,7 +137,7 @@ export const referenceMillis = () => {
 /**
  * The longest a read of PM Runs may keep the main thread from anything else, in `referenceMillis`: under half a second on
  * a machine that takes 60 ms for that, where Docker's health check waits 3 seconds for `/v1/health`. The reads take up to
- * 3.5 on crowded processors, and 13 to 130 without the turns of `takingTurns`.
+ * 2.5, also on crowded processors, and 13 to 230 without the turns of `takingTurns`.
  */
 export const heldUpLimit = 7
 
@@ -161,5 +167,9 @@ export const heldUpDuring = <A, E, R>(work: Effect.Effect<A, E, R>) =>
     yield* beat
     yield* Fiber.interrupt(beating)
 
-    return { result, heldUp: (2 * longest) / (before + referenceMillis()) }
+    const heldUp = (2 * longest) / (before + referenceMillis())
+    // Vitest hides what a passing test logs, and only this shows in CI how near the limit it is.
+    process.stderr.write(`main thread held up: ${heldUp.toFixed(2)} (${Math.round(longest)} ms)\n`)
+
+    return { result, heldUp }
   })
