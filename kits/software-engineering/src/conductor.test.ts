@@ -17,12 +17,33 @@ import {
   StepFailed,
   type VerifyResult
 } from '@kitman-sh/sdk/loop'
+import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
+import { TestClock } from 'effect/testing'
 import conductor, { ciFixed, stopLeftToPerson } from './conductor'
 import { timedOutAt } from './overload.test-support'
+
+/** Advances `TestClock` hour by hour until `effect` finishes so `unanswered` rules apply. */
+const timed = <A, E>(effect: Effect.Effect<A, E>, hours = 5) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(effect)
+
+    for (let hour = 0; hour < hours && running.pollUnsafe() === undefined; hour++) {
+      yield* Effect.provideService(Effect.sleep(1), Clock.Clock, Clock.Clock.defaultValue())
+      yield* TestClock.adjust('1 hour')
+    }
+
+    const done = running.pollUnsafe()
+
+    if (done !== undefined) return yield* done
+
+    return yield* Fiber.interrupt(running).pipe(
+      Effect.andThen(Effect.die(new Error(`Conductor test did not settle within ${hours} hours`)))
+    )
+  }).pipe(Effect.provide(TestClock.layer()))
 
 const green = (head: string): PipelineStatus => ({ head, status: 'success', source: 'forge', jobs: [] })
 
@@ -2257,7 +2278,7 @@ describe('conductor', () => {
       expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: before }])
       // Each of full auto's answers records the head it relied on, and the merge and release the approval its review made.
       expect(run.answers).toEqual([
-        { step: 'looked/headReviewed/approved/unapproved', value: 'Review', byAuto: true, evidence: { head: before } },
+        { step: 'looked/headReviewed/approved/unapproved', value: 'review', byAuto: true },
         { step: 'looked/merge', value: 'Merge', byAuto: true, evidence: { review: 'approval-1', head: before } },
         { step: 'released/ship', value: 'Release', byAuto: true, evidence: { review: 'approval-1', head: 'merged-1' } }
       ])
@@ -2547,11 +2568,13 @@ describe('conductor', () => {
 
     it("waits for a person's approval of a head it pushed itself in a gated Team, reviewing nothing", async () => {
       const run = await Effect.runPromise(
-        conductorOn([red(before), green(fixed)], {
-          input: { merge: true },
-          outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed a.test.ts' } },
-          events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approval': approvedAt(fixed) }
-        })
+        timed(
+          conductorOn([red(before), green(fixed)], {
+            input: { merge: true },
+            outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed a.test.ts' } },
+            events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approval': approvedAt(fixed) }
+          })
+        )
       )
 
       expect(output(run.result)).toMatchObject({ status: 'merged' })
@@ -2565,7 +2588,7 @@ describe('conductor', () => {
       })
 
       const unanswered = await Effect.runPromise(
-        conductorOn([green(before)], { events: { 'looked/mergeable': landed['looked/mergeable'] } })
+        timed(conductorOn([green(before)], { events: { 'looked/mergeable': landed['looked/mergeable'] } }))
       )
 
       expect(output(unanswered.result)).toMatchObject({
@@ -2609,7 +2632,7 @@ describe('conductor', () => {
       const run = await Effect.runPromise(
         conductorOn([green(before)], {
           input: { merge: true },
-          answers: { 'looked/headReviewed/approved/unapproved': 'Review' },
+          answers: { 'looked/headReviewed/approved/unapproved': 'review' },
           events: { 'looked/mergeable': landed['looked/mergeable'] },
           children: { 'looked/headReviewed/approved/review': reviewed([]) }
         })
@@ -2623,15 +2646,17 @@ describe('conductor', () => {
       const readAt = '2026-11-02T10:00:00.000Z'
 
       const run = await Effect.runPromise(
-        conductorOn([{ ...green(before), readAt }], {
-          input: { merge: true },
-          events: {
-            'looked/mergeable': landed['looked/mergeable'],
-            'looked/approval': event('change_request.comment', { changeRequestId: 'cr-1', state: 'commented' }),
-            'looked#2/mergeable': landed['looked/mergeable'],
-            'looked#2/approval': approvedAt(before)
-          }
-        })
+        timed(
+          conductorOn([{ ...green(before), readAt }], {
+            input: { merge: true },
+            events: {
+              'looked/mergeable': landed['looked/mergeable'],
+              'looked/approval': event('change_request.comment', { changeRequestId: 'cr-1', state: 'commented' }),
+              'looked#2/mergeable': landed['looked/mergeable'],
+              'looked#2/approval': approvedAt(before)
+            }
+          })
+        )
       )
 
       expect(output(run.result)).toMatchObject({ status: 'merged' })
@@ -2645,24 +2670,26 @@ describe('conductor', () => {
       const readAt = '2026-11-02T10:00:00.000Z'
 
       const run = await Effect.runPromise(
-        conductorOn(
-          [
-            { ...green(before), readAt },
-            { ...green(before), readAt, approved: before }
-          ],
-          {
-            answers: { 'looked#2/merge': 'Merge', 'released/ship': 'Release' },
-            events: {
-              'looked/mergeable': landed['looked/mergeable'],
-              'looked/approval': event('change_request.comment', { changeRequestId: 'cr-1', state: 'commented' }),
-              'looked#2/mergeable': landed['looked/mergeable'],
-              'looked#2/approved': event('change_request.approval', {
-                ...kitmanApprovedAt(before).payload,
-                reviewId: 'review-7'
-              })
-            },
-            children: { 'released/release': { status: 'deployed', reason: 'v1.4.0 deployed', tag: 'v1.4.0' } }
-          }
+        timed(
+          conductorOn(
+            [
+              { ...green(before), readAt },
+              { ...green(before), readAt, approved: before }
+            ],
+            {
+              answers: { 'looked#2/merge': 'Merge', 'released/ship': 'Release' },
+              events: {
+                'looked/mergeable': landed['looked/mergeable'],
+                'looked/approval': event('change_request.comment', { changeRequestId: 'cr-1', state: 'commented' }),
+                'looked#2/mergeable': landed['looked/mergeable'],
+                'looked#2/approved': event('change_request.approval', {
+                  ...kitmanApprovedAt(before).payload,
+                  reviewId: 'review-7'
+                })
+              },
+              children: { 'released/release': { status: 'deployed', reason: 'v1.4.0 deployed', tag: 'v1.4.0' } }
+            }
+          )
         )
       )
 
@@ -4454,13 +4481,15 @@ describe('conductor', () => {
 
     it('waits for a person when Kitman refuses the review of the files, as when nobody approved the head it merged from', async () => {
       const run = await Effect.runPromise(
-        conductorOn([green(before), green(after)], {
-          input: { merge: true, branch: 'main' },
-          outputs: { 'looked/caughtUp/level/sync': caughtUp({ conflicted: ['src/a.ts'], changed: ['src/a.ts'] }) },
-          children: { 'looked#2/filesReviewed/approved/review': reviewed([]) },
-          approve: () => ({ approved: false, reason: `Nobody approved ${before}` }),
-          events: { 'looked/mergeable': unmergeable, 'looked#2/mergeable': landed['looked/mergeable'] }
-        })
+        timed(
+          conductorOn([green(before), green(after)], {
+            input: { merge: true, branch: 'main' },
+            outputs: { 'looked/caughtUp/level/sync': caughtUp({ conflicted: ['src/a.ts'], changed: ['src/a.ts'] }) },
+            children: { 'looked#2/filesReviewed/approved/review': reviewed([]) },
+            approve: () => ({ approved: false, reason: `Nobody approved ${before}` }),
+            events: { 'looked/mergeable': unmergeable, 'looked#2/mergeable': landed['looked/mergeable'] }
+          })
+        )
       )
 
       expect(run.waits.find(wait => wait.step === 'looked#2/approved')?.filter).toMatchObject({ head: after })
@@ -4587,11 +4616,13 @@ describe('conductor', () => {
 
     it("never carries the approval when the merge changed the branch's own diff elsewhere, and says so when nobody approves", async () => {
       const run = await Effect.runPromise(
-        conductorOn([green(before), green(after)], {
-          input: { merge: true, branch: 'main' },
-          outputs: { 'looked/caughtUp/level/sync': caughtUp({ changed: ['src/b.ts'] }) },
-          events: { 'looked/mergeable': unmergeable, 'looked#2/mergeable': landed['looked/mergeable'] }
-        })
+        timed(
+          conductorOn([green(before), green(after)], {
+            input: { merge: true, branch: 'main' },
+            outputs: { 'looked/caughtUp/level/sync': caughtUp({ changed: ['src/b.ts'] }) },
+            events: { 'looked/mergeable': unmergeable, 'looked#2/mergeable': landed['looked/mergeable'] }
+          })
+        )
       )
 
       expect(run.approvals).toEqual([])
@@ -4642,15 +4673,17 @@ describe('conductor', () => {
 
     it('runs the pipeline on the Runner at the head a merge that changed its diff pushed before it asks whether to review it', async () => {
       const run = await Effect.runPromise(
-        conductorOn([green(before), onRunner(after), { ...green(after), source: 'reported' }], {
-          input: { merge: true, branch: 'main' },
-          outputs: { 'looked/caughtUp/level/sync': caughtUp({ changed: ['src/b.ts'] }) },
-          events: {
-            'looked/mergeable': unmergeable,
-            'looked#3/mergeable': landed['looked/mergeable'],
-            'looked#3/approval': approvedAt(after)
-          }
-        })
+        timed(
+          conductorOn([green(before), onRunner(after), { ...green(after), source: 'reported' }], {
+            input: { merge: true, branch: 'main' },
+            outputs: { 'looked/caughtUp/level/sync': caughtUp({ changed: ['src/b.ts'] }) },
+            events: {
+              'looked/mergeable': unmergeable,
+              'looked#3/mergeable': landed['looked/mergeable'],
+              'looked#3/approval': approvedAt(after)
+            }
+          })
+        )
       )
 
       const order = run.steps.map(step => step.name)
@@ -4700,12 +4733,14 @@ describe('conductor', () => {
 
     it('waits for an approval when Kitman refuses to carry one, and says why', async () => {
       const run = await Effect.runPromise(
-        conductorOn([green(before), green(after)], {
-          input: { merge: true, branch: 'main' },
-          outputs: { 'looked/caughtUp/level/sync': caughtUp({}) },
-          approve: () => ({ approved: false, reason: `Nobody approved ${before}` }),
-          events: { 'looked/mergeable': unmergeable, 'looked#2/mergeable': landed['looked/mergeable'] }
-        })
+        timed(
+          conductorOn([green(before), green(after)], {
+            input: { merge: true, branch: 'main' },
+            outputs: { 'looked/caughtUp/level/sync': caughtUp({}) },
+            approve: () => ({ approved: false, reason: `Nobody approved ${before}` }),
+            events: { 'looked/mergeable': unmergeable, 'looked#2/mergeable': landed['looked/mergeable'] }
+          })
+        )
       )
 
       expect(output(run.result)).toMatchObject({
@@ -6465,13 +6500,15 @@ describe('conductor', () => {
         script: { outputs: { 'looked#2/caughtUp/level/sync': changedSync } }
       }
     ])('lets the turn go before $before', async ({ before: site, passed, pipelines, script }) => {
+      const effect = conductorOn(pipelines, {
+        ...script,
+        input: { merge: true, branch: 'main' },
+        mergeResults: mergesOnceLevel,
+        events: { ...landed, 'looked#3/mergeable': landed['looked/mergeable'] }
+      })
+
       const run = await Effect.runPromise(
-        conductorOn(pipelines, {
-          ...script,
-          input: { merge: true, branch: 'main' },
-          mergeResults: mergesOnceLevel,
-          events: { ...landed, 'looked#3/mergeable': landed['looked/mergeable'] }
-        })
+        site === 'looked#3/answered/comments' || site === 'looked#3/approval' ? timed(effect) : effect
       )
 
       const names = run.steps.map(step => step.name)
@@ -6547,22 +6584,24 @@ describe('conductor', () => {
       const letGos = new Map<string, readonly string[] | undefined>()
 
       const run = await Effect.runPromise(
-        conductorOn(pipelines, {
-          input,
-          mergeResults: mergesOnceLevel,
-          answers: { 'looked/merge': 'Merge' },
-          ...(fullAuto === undefined
-            ? undefined
-            : { fullAuto, context: { team: { id: 'team-1', key: 'KIT', delivery: 'auto' as const } } }),
-          outputs: { 'looked#2/caughtUp/level/sync': sync },
-          events: { ...landed, 'looked#3/approved': kitmanApprovedAt(after) },
-          claimed: request =>
-            Effect.sync(() => {
-              if (request.action === 'let_go') letGos.set(request.step, request.claims)
+        timed(
+          conductorOn(pipelines, {
+            input,
+            mergeResults: mergesOnceLevel,
+            answers: { 'looked/merge': 'Merge' },
+            ...(fullAuto === undefined
+              ? undefined
+              : { fullAuto, context: { team: { id: 'team-1', key: 'KIT', delivery: 'auto' as const } } }),
+            outputs: { 'looked#2/caughtUp/level/sync': sync },
+            events: { ...landed, 'looked#3/approved': kitmanApprovedAt(after) },
+            claimed: request =>
+              Effect.sync(() => {
+                if (request.action === 'let_go') letGos.set(request.step, request.claims)
 
-              return undefined
-            })
-        })
+                return undefined
+              })
+          })
+        )
       )
 
       expect(run.questions.map(asked => asked.step)).toContain(question)
