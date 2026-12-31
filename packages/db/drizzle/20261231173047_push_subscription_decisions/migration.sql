@@ -8,14 +8,12 @@ CREATE TABLE "decision_push_outbox" (
 	"sent_at" timestamp,
 	"created_at" timestamp DEFAULT now() NOT NULL,
 	CONSTRAINT "decision_push_outbox_pkey" PRIMARY KEY("device_id","decision_ref","decision_id")
-);
---> statement-breakpoint
+);--> statement-breakpoint
 ALTER TABLE "push_subscriptions" ADD COLUMN "decisions" boolean DEFAULT true NOT NULL;--> statement-breakpoint
 CREATE INDEX "decision_push_outbox_due_idx" ON "decision_push_outbox" ("due_at") WHERE "sent_at" IS NULL;--> statement-breakpoint
 CREATE INDEX "decision_push_outbox_decision_idx" ON "decision_push_outbox" ("decision_ref","decision_id");--> statement-breakpoint
 ALTER TABLE "decision_push_outbox" ADD CONSTRAINT "decision_push_outbox_device_id_push_subscriptions_id_fkey" FOREIGN KEY ("device_id") REFERENCES "push_subscriptions"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "decision_push_outbox" ADD CONSTRAINT "decision_push_outbox_workspace_id_organizations_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "organizations"("id") ON DELETE CASCADE;
---> statement-breakpoint
+ALTER TABLE "decision_push_outbox" ADD CONSTRAINT "decision_push_outbox_workspace_id_organizations_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "organizations"("id") ON DELETE CASCADE;--> statement-breakpoint
 CREATE OR REPLACE FUNCTION public.kitman_enqueue_decision_push(
   p_workspace_id text,
   p_decision_ref text,
@@ -53,8 +51,7 @@ BEGIN
     AND ps."user_id" = ANY(p_recipients)
   ON CONFLICT ("device_id", "decision_ref", "decision_id") DO NOTHING;
 END;
-$$;
---> statement-breakpoint
+$$;--> statement-breakpoint
 CREATE OR REPLACE FUNCTION public.kitman_enqueue_question_decision_push()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -118,12 +115,10 @@ BEGIN
   PERFORM public.kitman_enqueue_decision_push(NEW."workspace_id", 'question', NEW."id", "recipients");
   RETURN NULL;
 END;
-$$;
---> statement-breakpoint
+$$;--> statement-breakpoint
 CREATE TRIGGER "questions_decision_push_trg"
 AFTER INSERT OR UPDATE ON "questions"
-FOR EACH ROW EXECUTE FUNCTION public.kitman_enqueue_question_decision_push();
---> statement-breakpoint
+FOR EACH ROW EXECUTE FUNCTION public.kitman_enqueue_question_decision_push();--> statement-breakpoint
 CREATE OR REPLACE FUNCTION public.kitman_enqueue_proposal_decision_push()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -203,8 +198,7 @@ BEGIN
   PERFORM public.kitman_enqueue_decision_push(NEW."workspace_id", 'proposal', NEW."id", "recipients");
   RETURN NULL;
 END;
-$$;
---> statement-breakpoint
+$$;--> statement-breakpoint
 CREATE TRIGGER "proposals_decision_push_trg"
 AFTER INSERT OR UPDATE ON "proposals"
 FOR EACH ROW EXECUTE FUNCTION public.kitman_enqueue_proposal_decision_push();
