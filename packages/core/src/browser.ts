@@ -16,6 +16,7 @@ export {
   shownRunnerSetting,
   RunnerFlightDeckLiveSnapshot,
   RunnerOperationsLiveSnapshot,
+  PinnedHarnessIds,
   runnerUpdate,
   autoComputeConcurrency,
   autoIoConcurrency,
@@ -31,6 +32,10 @@ export { Slug } from './common'
 export { TimeZone } from './me'
 
 export { ImageUrl } from './workspace'
+
+export { AgentEfforts } from './loop-layers'
+
+export { antigravityRejectsEffort } from './model-profile'
 
 export type { ReleaseChannel } from './release-channel'
 

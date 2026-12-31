@@ -254,7 +254,10 @@ describe('section tabs', () => {
   })
 
   test('exports the Agents list and detail tab contracts', () => {
-    expect(agentListTabs).toEqual([{ value: 'agents', label: 'Agents' }])
+    expect(agentListTabs).toEqual([
+      { value: 'agents', label: 'Agents' },
+      { value: 'profiles', label: 'Profiles' }
+    ])
     expect(agentDetailTabs).toEqual([
       { value: 'overview', label: 'Overview' },
       { value: 'report', label: 'Report' }

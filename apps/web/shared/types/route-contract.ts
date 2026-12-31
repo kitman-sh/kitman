@@ -44,7 +44,10 @@ export const formerAgentsSlug = 'agents'
 
 export const agentPath = (id: string) => `${agentsPath}/${encodeURIComponent(id)}`
 
-export const agentListTabs = [{ value: 'agents', label: 'Agents' }] as const
+export const agentListTabs = [
+  { value: 'agents', label: 'Agents' },
+  { value: 'profiles', label: 'Profiles' }
+] as const
 
 export type AgentListTab = (typeof agentListTabs)[number]['value']
 
